@@ -1,6 +1,7 @@
 //! Túnel do Connect e Caddy como filho do servidor: sobem na ordem certa, voltam depois de cair e morrem com ele.
 //!
 //! No Mac nada mata o filho junto com o pai: o Caddy que sobrou é encerrado por `kill_leftover` na volta do Hangar.
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
 use std::io;
@@ -41,6 +42,8 @@ const TICK: Duration = Duration::from_millis(250);
 const ACCOUNT_SYNC_EVERY: Duration = Duration::from_secs(60);
 /// Certificado e conferência de fora, juntos. Estourado, nada se pede de novo: o limite semanal é de todas as máquinas.
 const READY_PATIENCE: Duration = Duration::from_secs(180);
+/// Depois do prazo, o Caddy segue tentando o certificado sozinho: a conferência continua, devagar.
+const LATE_CHECK_EVERY: Duration = Duration::from_secs(30);
 
 /// Confere de fora, até o prazo, que o host do dono responde; o erro é o detalhe da última tentativa.
 /// Quem dá é o servidor; sem ela, o certificado no disco basta.
@@ -63,18 +66,30 @@ pub struct Status {
 struct Stages {
     now: Arc<watch::Sender<Option<ConnectStage>>>,
     reached: Arc<Mutex<Option<ConnectStep>>>,
+    /// O `failed` de agora sai sozinho quando o túnel ou o Caddy voltam: ainda não é o fim da ligação.
+    passing: Arc<AtomicBool>,
 }
 
 impl Stages {
     fn new() -> Self {
-        Self { now: Arc::new(watch::channel(None).0), reached: Arc::default() }
+        Self { now: Arc::new(watch::channel(None).0), reached: Arc::default(), passing: Arc::default() }
+    }
+
+    fn passing(&self) -> bool {
+        self.passing.load(Ordering::SeqCst)
     }
 
     fn reached(&self) -> MutexGuard<'_, Option<ConnectStep>> {
         self.reached.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn set(&self, mut stage: ConnectStage) {
+    fn set(&self, stage: ConnectStage) {
+        self.publish(stage, false);
+    }
+
+    fn publish(&self, mut stage: ConnectStage, passing: bool) {
+        // Antes do aviso: quem acorda com o passo novo já lê se ele é passageiro.
+        self.passing.store(passing, Ordering::SeqCst);
         if stage.step == ConnectStep::Failed {
             stage.at = stage.at.or(*self.reached());
         } else {
@@ -119,8 +134,8 @@ struct Live {
     login_error: Option<ConnectError>,
     /// O serviço aceitou o login e recusou o endereço do dono.
     proxy_error: Option<ConnectError>,
-    /// O serviço recusou o endereço de um site à parte (convite, prévia, webhooks): o do dono segue no ar.
-    site_error: Option<(String, ConnectError)>,
+    /// O serviço recusou o endereço destes sites à parte (convite, prévia, webhooks): o do dono segue no ar.
+    site_errors: BTreeMap<String, ConnectError>,
     /// `connect.json` existe e não se leu; sai na próxima leitura que der certo.
     state_error: Option<String>,
     preview_port_error: Option<String>,
@@ -432,7 +447,7 @@ impl Supervisor {
         let error = live.port_error.clone().or_else(|| live.state_error.clone()).or_else(|| self.devices.fault().map(str::to_owned))
             .or_else(|| live.start_error.clone()).or_else(|| coded(&live.program_error)).or_else(|| coded(&live.proxy_error))
             .or_else(|| coded(&live.login_error)).or(falling)
-            .or_else(|| live.site_error.as_ref().map(|(_, error)| error.msg.clone()));
+            .or_else(|| live.site_errors.values().next().map(|error| error.msg.clone()));
         Status { enabled: live.tunnel && live.caddy.running && live.proxy_error.is_none(), running: live.active, host: live.host.clone(), error,
             stage: self.stages.now.borrow().clone() }
     }
@@ -459,7 +474,7 @@ impl Supervisor {
         live.tunnel = false;
         live.login_error = None;
         live.proxy_error = None;
-        live.site_error = None;
+        live.site_errors.clear();
         live.program_error = None;
         live.caddy = ChildState::default();
     }
@@ -636,8 +651,7 @@ impl Supervisor {
     /// com a supervisão parada só tenta subir outra vez.
     pub async fn begin_link(&self, request: LinkRequest) -> Result<Linking, ConnectError> {
         let held = self.linking.clone().lock_owned().await;
-        // O passo atingido conta só desta ligação: recusa antes da conta não chega a passo nenhum.
-        *self.stages.reached() = None;
+        // O passo atingido fica como está até a conta: a recusa abaixo não pode apagar o da ligação em curso.
         if let Some(refusal) = self.port_refusal() {
             return Err(refusal);
         }
@@ -764,7 +778,7 @@ impl Supervisor {
 
     /// O serviço recusou o endereço deste site: o link não abriria para ninguém.
     fn site_refused(&self, host: &str) -> Option<ConnectError> {
-        lock(&self.live).site_error.as_ref().filter(|(refused, _)| refused == host).map(|(_, error)| error.clone())
+        lock(&self.live).site_errors.get(host).cloned()
     }
 
     /// Desiste antes do prazo quando a subida falhou: esperar não a muda.
@@ -786,6 +800,28 @@ impl Supervisor {
     /// Muda para `true` quando a conta passa a ser lida: Connect ligado depois da subida ou PC liberado na conta.
     pub fn account_read(&self) -> watch::Receiver<bool> {
         self.account_sync.read.subscribe()
+    }
+
+    /// Onde a ligação terminou: `ready` ou o passo em que falhou; parada ou desligada no meio devolve `None`. Queda
+    /// do túnel ou do Caddy, que se desfaz sozinha, só conta se durar `READY_PATIENCE`.
+    pub async fn link_end(&self) -> Option<ConnectStep> {
+        let mut stages = self.stages.now.subscribe();
+        loop {
+            let step = stages.wait_for(|stage| stage.as_ref().is_none_or(|stage| matches!(stage.step, ConnectStep::Ready | ConnectStep::Failed)))
+                .await.ok()?.as_ref()?.step;
+            if step == ConnectStep::Ready {
+                return Some(step);
+            }
+            if !self.stages.passing() {
+                return self.reached();
+            }
+            let back = stages.wait_for(|stage| stage.as_ref().is_none_or(|stage| stage.step != ConnectStep::Failed) || !self.stages.passing());
+            match tokio::time::timeout(READY_PATIENCE, back).await {
+                Err(_) => return self.reached(),
+                Ok(Err(_)) => return None,
+                Ok(Ok(_)) => {}
+            }
+        }
     }
 
     pub fn preview_answered(&self) {
@@ -852,41 +888,60 @@ pub struct Linking {
 /// `through_proxy`: o túnel sobe pelo proxy do ambiente.
 async fn progress(live: Shared, stages: Stages, host: String, certs: PathBuf, reach: Option<ReachCheck>, through_proxy: bool) {
     loop {
-        let stage = {
+        let (stage, passing) = {
             let live = lock(&live);
             let failure = live.login_error.as_ref().or(live.proxy_error.as_ref()).or(live.program_error.as_ref());
             match failure {
-                Some(error) => ConnectStage::failed(error.code),
-                None if !live.tunnel => ConnectStage::at(ConnectStep::TunnelLogin),
-                None if !live.caddy.running => ConnectStage::at(ConnectStep::StartingSite),
+                // A recusa do login pelo serviço não passa sozinha como uma queda da rede.
+                Some(error) => (ConnectStage::failed(error.code), error.code != "connect_tunnel_login_refused"),
+                None if !live.tunnel => (ConnectStage::at(ConnectStep::TunnelLogin), false),
+                None if !live.caddy.running => (ConnectStage::at(ConnectStep::StartingSite), false),
                 None => break,
             }
         };
-        stages.set(stage);
+        stages.publish(stage, passing);
         tokio::time::sleep(TICK).await;
     }
     stages.at(ConnectStep::Certificate);
+    // A conferência de fora sai sem proxy e não chegaria onde só o túnel chega por ele: aí o certificado no disco basta.
+    let reach = reach.filter(|_| !through_proxy);
     let deadline = tokio::time::Instant::now() + READY_PATIENCE;
     while !has_certificate(&certs, &host) {
         if tokio::time::Instant::now() >= deadline {
             tracing::warn!(code = "connect_certificate_timeout", "o certificado do Connect não chegou no prazo; o Caddy segue tentando");
             stages.fail("connect_certificate_timeout");
-            return;
+            return late_checks(&stages, &host, &certs, reach.as_ref()).await;
         }
         tokio::time::sleep(TICK).await;
     }
-    // A conferência de fora sai sem proxy e não chegaria onde só o túnel chega por ele: aí o certificado no disco basta.
-    let Some(reach) = reach.filter(|_| !through_proxy) else {
+    let Some(reach) = reach else {
         stages.at(ConnectStep::Ready);
         return;
     };
     stages.at(ConnectStep::CheckingOutside);
-    if let Err(detail) = reach(host, deadline.saturating_duration_since(tokio::time::Instant::now())).await {
+    if let Err(detail) = reach(host.clone(), deadline.saturating_duration_since(tokio::time::Instant::now())).await {
         tracing::warn!(code = "connect_outside_unreachable", "o site do Connect não respondeu de fora no prazo: {detail}");
         stages.fail("connect_outside_unreachable");
-        return;
+        return late_checks(&stages, &host, &certs, Some(&reach)).await;
     }
     stages.at(ConnectStep::Ready);
+}
+
+/// Depois do prazo, sem pedir nada de novo: o site que abre tarde ainda chega a `ready`, e com ele o aviso às máquinas.
+/// Vive na tarefa de passos, que a parada, o desligar e a nova subida abortam.
+async fn late_checks(stages: &Stages, host: &str, certs: &Path, reach: Option<&ReachCheck>) {
+    loop {
+        tokio::time::sleep(LATE_CHECK_EVERY).await;
+        if !has_certificate(certs, host) {
+            continue;
+        }
+        if let Some(reach) = reach && reach(host.to_owned(), LATE_CHECK_EVERY).await.is_err() {
+            continue;
+        }
+        tracing::info!(code = "connect_ready_late", "o site do Connect abriu de fora depois do prazo");
+        stages.at(ConnectStep::Ready);
+        return;
+    }
 }
 
 /// O Caddy grava em `certificates/<emissor>/<host>/<host>.crt`. Poucas entradas locais: lidas sem thread à parte.
@@ -942,25 +997,22 @@ async fn watch_tunnel(mut states: watch::Receiver<TunnelState>, live: Shared, lo
 fn apply_tunnel(live: &mut Live, state: TunnelState) -> bool {
     let failed = |code, msg: String| Some(ConnectError::new(StatusCode::BAD_GATEWAY, code, msg));
     let (logged, login_error, refused) = match state {
-        TunnelState::Connecting => (false, None, None),
-        TunnelState::LoggedIn => (true, None, None),
-        TunnelState::ProxyRefused { host, reason } => {
-            let owner = live.host.as_deref() == Some(host.as_str());
-            let error = ConnectError::new(StatusCode::BAD_GATEWAY, "connect_tunnel_proxy_refused",
-                format!("o serviço do Connect recusou o endereço {host}: {reason}"));
-            (true, None, Some((owner, host, error)))
-        }
+        TunnelState::Connecting => (false, None, BTreeMap::new()),
+        TunnelState::LoggedIn => (true, None, BTreeMap::new()),
+        TunnelState::ProxyRefused { refused } => (true, None, refused),
         TunnelState::LoginRefused { reason } => (false,
-            failed("connect_tunnel_login_refused", format!("o serviço do Connect recusou a entrada desta máquina: {reason}")), None),
-        TunnelState::Down { cause } => (false, failed("connect_tunnel_down", format!("o túnel do Connect está fora: {cause}")), None),
+            failed("connect_tunnel_login_refused", format!("o serviço do Connect recusou a entrada desta máquina: {reason}")), BTreeMap::new()),
+        TunnelState::Down { cause } => (false, failed("connect_tunnel_down", format!("o túnel do Connect está fora: {cause}")), BTreeMap::new()),
     };
     live.tunnel = logged;
     live.login_error = login_error;
-    (live.proxy_error, live.site_error) = match refused {
-        Some((true, _, error)) => (Some(error), None),
-        Some((false, host, error)) => (None, Some((host, error))),
-        None => (None, None),
-    };
+    let mut errors: BTreeMap<String, ConnectError> = refused.into_iter().map(|(host, reason)| {
+        let error = ConnectError::new(StatusCode::BAD_GATEWAY, "connect_tunnel_proxy_refused",
+            format!("o serviço do Connect recusou o endereço {host}: {reason}"));
+        (host, error)
+    }).collect();
+    live.proxy_error = live.host.as_ref().and_then(|owner| errors.remove(owner));
+    live.site_errors = errors;
     logged
 }
 
@@ -1386,10 +1438,14 @@ mod tests {
     use tokio::sync::mpsc;
     use tokio::time::Instant;
 
+    fn refused_state(host: &str, reason: &str) -> TunnelState {
+        TunnelState::ProxyRefused { refused: BTreeMap::from([(host.to_owned(), reason.to_owned())]) }
+    }
+
     #[test]
     fn a_refused_address_keeps_the_session_logged_and_says_why() {
         let mut live = Live { host: Some(HOST.into()), ..Live::default() };
-        let state = TunnelState::ProxyRefused { host: HOST.into(), reason: "dominio recusado".into() };
+        let state = refused_state(HOST, "dominio recusado");
         assert!(apply_tunnel(&mut live, state), "o Caddy sobe com a sessão logada");
         assert_eq!(live.proxy_error.as_ref().map(|error| error.code), Some("connect_tunnel_proxy_refused"));
 
@@ -1413,14 +1469,14 @@ mod tests {
             let mut live = lock(&supervisor.live);
             live.host = Some(HOST.into());
             live.caddy.running = true;
-            assert!(apply_tunnel(&mut live, TunnelState::ProxyRefused { host: guest.into(), reason: "convite recusado".into() }));
+            assert!(apply_tunnel(&mut live, refused_state(guest, "convite recusado")));
         }
         let status = supervisor.status();
         assert!(status.enabled, "a recusa do convite derrubou o Connect do dono: {status:?}");
         assert!(status.error.as_deref().is_some_and(|error| error.contains(guest)), "a recusa do convite sumiu: {status:?}");
         assert_eq!(supervisor.site_refused(guest).map(|error| error.code), Some("connect_tunnel_proxy_refused"), "o link do convite sairia sem abrir");
         assert!(supervisor.site_refused("pc1--preview.acme.hangar.dev.br").is_none(), "a recusa do convite não vale para a prévia");
-        apply_tunnel(&mut lock(&supervisor.live), TunnelState::ProxyRefused { host: HOST.into(), reason: "dono recusado".into() });
+        apply_tunnel(&mut lock(&supervisor.live), refused_state(HOST, "dono recusado"));
         assert!(!supervisor.status().enabled, "a recusa do endereço do dono derruba o Connect");    }
 
     #[tokio::test(start_paused = true)]
@@ -1432,7 +1488,7 @@ mod tests {
             let mut live = lock(&live);
             live.host = Some(HOST.into());
             live.caddy.running = true;
-            apply_tunnel(&mut live, TunnelState::ProxyRefused { host: "pc1--guest.acme.hangar.dev.br".into(), reason: "convite recusado".into() });
+            apply_tunnel(&mut live, refused_state("pc1--guest.acme.hangar.dev.br", "convite recusado"));
         }
         let stages = Stages::new();
         let mut seen = stages.now.subscribe();
@@ -1528,12 +1584,13 @@ mod tests {
         let mut seen = stages.now.subscribe();
         let (check, mut calls) = reach(Ok(()));
         let started = tokio::time::Instant::now();
-        start_progress(&live, &stages, &dir, Some(check)).await.unwrap();
+        let task = start_progress(&live, &stages, &dir, Some(check));
         let failed = until_step(&mut seen, ConnectStep::Failed).await;
         assert_eq!(failed.code.as_deref(), Some("connect_certificate_timeout"));
         assert!(tokio::time::Instant::now() - started >= READY_PATIENCE);
         assert_eq!(*stages.reached(), Some(ConnectStep::Certificate));
-        assert!(calls.try_recv().is_err(), "sem certificado não há o que conferir de fora");    }
+        assert!(calls.try_recv().is_err(), "sem certificado não há o que conferir de fora");
+        task.abort();    }
 
     #[tokio::test(start_paused = true)]
     async fn a_certificate_that_never_answers_from_outside_fails_as_unreachable() {
@@ -1545,10 +1602,11 @@ mod tests {
         let stages = Stages::new();
         let mut seen = stages.now.subscribe();
         let (check, _calls) = reach(Err("HTTP 502".to_owned()));
-        start_progress(&live, &stages, &dir, Some(check)).await.unwrap();
+        let task = start_progress(&live, &stages, &dir, Some(check));
         let failed = until_step(&mut seen, ConnectStep::Failed).await;
         assert_eq!(failed.code.as_deref(), Some("connect_outside_unreachable"));
-        assert_eq!(*stages.reached(), Some(ConnectStep::CheckingOutside));    }
+        assert_eq!(*stages.reached(), Some(ConnectStep::CheckingOutside));
+        task.abort();    }
 
     #[tokio::test(start_paused = true)]
     async fn a_refused_tunnel_shows_as_failed_and_the_steps_go_on_when_it_logs_in() {
@@ -1885,6 +1943,152 @@ mod tests {
         assert!(!status.running, "{status:?}");
         assert_eq!(status.stage.as_ref().and_then(|stage| stage.code.as_deref()), Some("connect_start_failed"));
         assert!(status.error.as_deref().is_some_and(|error| error.contains("pânico")), "{status:?}");    }
+
+    /// A conferência de fora que responde o que estiver em `answer` na hora da chamada.
+    fn switchable_reach(first: Result<(), String>) -> (ReachCheck, Arc<Mutex<Result<(), String>>>) {
+        let answer = Arc::new(Mutex::new(first));
+        let shared = answer.clone();
+        let check: ReachCheck = Arc::new(move |_, _| {
+            let answer = shared.lock().unwrap().clone();
+            Box::pin(async move { answer })
+        });
+        (check, answer)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_certificate_that_arrives_after_the_deadline_still_reaches_ready() {
+        let tmp = tempfile_dir("certificado-tarde");
+        let dir = tmp.path().to_path_buf();
+        let live = Shared::default();
+        { let mut live = lock(&live); live.tunnel = true; live.caddy.running = true; }
+        let stages = Stages::new();
+        let mut seen = stages.now.subscribe();
+        let (check, mut calls) = reach(Ok(()));
+        let task = start_progress(&live, &stages, &dir, Some(check));
+        let failed = until_step(&mut seen, ConnectStep::Failed).await;
+        assert_eq!(failed.code.as_deref(), Some("connect_certificate_timeout"));
+        certificate(&dir);
+        until_step(&mut seen, ConnectStep::Ready).await;
+        assert!(calls.try_recv().is_ok(), "pronto só depois da conferência de fora");
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_site_that_answers_from_outside_after_the_deadline_still_reaches_ready() {
+        let tmp = tempfile_dir("fora-tarde");
+        let dir = tmp.path().to_path_buf();
+        certificate(&dir);
+        let live = Shared::default();
+        { let mut live = lock(&live); live.tunnel = true; live.caddy.running = true; }
+        let stages = Stages::new();
+        let mut seen = stages.now.subscribe();
+        let (check, answer) = switchable_reach(Err("HTTP 502".to_owned()));
+        let task = start_progress(&live, &stages, &dir, Some(check));
+        let failed = until_step(&mut seen, ConnectStep::Failed).await;
+        assert_eq!(failed.code.as_deref(), Some("connect_outside_unreachable"));
+        *answer.lock().unwrap() = Ok(());
+        until_step(&mut seen, ConnectStep::Ready).await;
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_second_link_keeps_the_step_of_the_link_in_progress() {
+        let (supervisor, linked, _dir) = linked_supervisor("segunda-ligacao", None, "http://127.0.0.1:9");
+        supervisor.start(&linked).await.unwrap();
+        // Sem a tarefa de passos, que regravaria o passo a cada volta e esconderia a recusa que o apagou.
+        supervisor.run.lock().await.as_mut().expect("a supervisão subiu").end_progress().await;
+        let before = supervisor.reached();
+        assert!(before.is_some(), "a ligação em curso já passou de um passo");
+        let request = LinkRequest { service_url: linked.service_url.clone(), account: linked.account.clone(), password: "senha-de-teste".into(),
+            machine_name: linked.machine_id.clone(), create_account: false, email: None };
+        let refused = supervisor.begin_link(request).await.err().expect("a máquina de pé recusa outra ligação");
+        assert_eq!(refused.code, "connect_already_linked");
+        assert_eq!(supervisor.reached(), before, "a recusa apagou o passo da ligação em curso");
+        supervisor.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_refused_site_reaches_whoever_published_it() {
+        let tmp = tempfile_dir("dois-recusados");
+        let dir = tmp.path().to_path_buf();
+        let supervisor = Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765);
+        lock(&supervisor.live).host = Some(HOST.into());
+        let linked = test_linked();
+        let (guest, preview) = (linked.guest_host.clone(), linked.preview_host.clone());
+        let mut fake = crate::tunnel::fake_frps::FakeFrps::new(&linked.frps_token);
+        fake.refuse_proxy(&guest, Some("convite recusado"));
+        fake.refuse_proxy(&preview, Some("prévia recusada"));
+        let sites = [HOST, &guest, &preview].map(|host| crate::tunnel::Site { host: host.to_owned() }).to_vec();
+        let tunnel = Tunnel::start(TunnelConfig { dialer: fake.dialer(), token: linked.frps_token.clone(), machine_key: linked.machine_key.clone(),
+            hostname: "teste".to_owned(), sites });
+        let watcher = tokio::spawn(watch_tunnel(tunnel.events(), supervisor.live.clone(), watch::channel(false).0));
+        // Os três pedidos chegam ao frps falso; o relógio parado só anda com as respostas já tratadas.
+        let mut asked = 0;
+        while asked < 3 {
+            if let crate::tunnel::fake_frps::Seen::Msg(crate::tunnel::codec::Msg::NewProxy(_)) = tokio::time::timeout(Duration::from_secs(300), fake.next()).await.unwrap() {
+                asked += 1;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let reason = |host: &str| supervisor.site_refused(host).map(|error| error.msg);
+        assert!(reason(&guest).is_some_and(|msg| msg.contains("convite recusado")), "{:?}", reason(&guest));
+        assert!(reason(&preview).is_some_and(|msg| msg.contains("prévia recusada")), "a recusa da prévia não chegou a quem a publicou: {:?}", reason(&preview));
+        assert!(supervisor.status().error.as_deref().is_some_and(|error| error.contains(&guest)), "o erro da tela segue o primeiro site recusado");
+        tunnel.stop().await;
+        watcher.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_passing_tunnel_drop_does_not_end_the_link() {
+        let tmp = tempfile_dir("queda-passageira");
+        let dir = tmp.path().to_path_buf();
+        certificate(&dir);
+        let supervisor = Arc::new(Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765));
+        supervisor.stages.at(ConnectStep::TunnelLogin);
+        let mut seen = supervisor.stages();
+        let end = tokio::spawn({ let supervisor = supervisor.clone(); async move { supervisor.link_end().await } });
+        let steps = tokio::spawn(progress(supervisor.live.clone(), supervisor.stages.clone(), HOST.to_owned(), dir.clone(), None, false));
+        apply_tunnel(&mut lock(&supervisor.live), TunnelState::Down { cause: "rede".into() });
+        until_step(&mut seen, ConnectStep::Failed).await;
+        { let mut live = lock(&supervisor.live); apply_tunnel(&mut live, TunnelState::LoggedIn); live.caddy.running = true; }
+        until_step(&mut seen, ConnectStep::Ready).await;
+        assert_eq!(end.await.unwrap(), Some(ConnectStep::Ready), "a queda passageira do túnel contou como fim da ligação");
+        steps.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tunnel_that_stays_down_ends_the_link_where_it_stopped_after_the_patience() {
+        let tmp = tempfile_dir("queda-longa");
+        let dir = tmp.path().to_path_buf();
+        let supervisor = Arc::new(Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765));
+        supervisor.stages.at(ConnectStep::TunnelLogin);
+        let mut seen = supervisor.stages();
+        let end = tokio::spawn({ let supervisor = supervisor.clone(); async move { supervisor.link_end().await } });
+        let steps = tokio::spawn(progress(supervisor.live.clone(), supervisor.stages.clone(), HOST.to_owned(), dir.clone(), None, false));
+        apply_tunnel(&mut lock(&supervisor.live), TunnelState::Down { cause: "rede".into() });
+        until_step(&mut seen, ConnectStep::Failed).await;
+        let failed_at = Instant::now();
+        let ended = tokio::time::timeout(Duration::from_secs(600), end).await.expect("o fim da ligação não chegou").unwrap();
+        assert_eq!(ended, Some(ConnectStep::TunnelLogin));
+        assert!(Instant::now() - failed_at >= READY_PATIENCE, "contou antes de dar tempo ao túnel voltar");
+        steps.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_login_refused_by_the_service_ends_the_link_at_once() {
+        let tmp = tempfile_dir("login-recusado-fim");
+        let dir = tmp.path().to_path_buf();
+        let supervisor = Arc::new(Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765));
+        supervisor.stages.at(ConnectStep::TunnelLogin);
+        let end = tokio::spawn({ let supervisor = supervisor.clone(); async move { supervisor.link_end().await } });
+        let steps = tokio::spawn(progress(supervisor.live.clone(), supervisor.stages.clone(), HOST.to_owned(), dir.clone(), None, false));
+        apply_tunnel(&mut lock(&supervisor.live), TunnelState::LoginRefused { reason: "conta vencida".into() });
+        let started = Instant::now();
+        let ended = tokio::time::timeout(Duration::from_secs(600), end).await.expect("o fim da ligação não chegou").unwrap();
+        assert_eq!(ended, Some(ConnectStep::TunnelLogin));
+        assert!(Instant::now() - started < Duration::from_secs(5), "a recusa do serviço esperou como queda passageira");
+        steps.abort();
+    }
 
     /// Apagada quando sai de escopo, também no teste que falha.
     fn tempfile_dir(name: &str) -> tempfile::TempDir {

@@ -367,6 +367,22 @@ describe('credencial de aparelho e rota do Connect', () => {
     release();
   });
 
+  test('primeira lista seguida do evento connect lê o alcance uma vez só', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/alcance'))).toBe(true));
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await settle();
+    await settle();
+
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/alcance'))).toHaveLength(1);
+    expect(created).toHaveLength(1);
+    release();
+  });
+
   test('túnel que volta com o Connect já gravado tira a lista do Tailscale uma vez', async () => {
     machine(connectUrl);
     useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });

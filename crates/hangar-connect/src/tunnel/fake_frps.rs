@@ -153,7 +153,7 @@ async fn serve_control(shared: &Shared, control: MuxStream) {
     let _ = shared.seen.send(Seen::Login(login.clone()));
     let mut error = shared.behavior.lock().unwrap().refuse_login.clone().unwrap_or_default();
     if login.privilege_key != crypto::privilege_key(&shared.token, login.timestamp) {
-        // Texto do `frps` 0.71.0.
+        // Texto do `frps` da `FRP_VERSION`.
         error = "token in login doesn't match token from configuration".to_owned();
     }
     let run_id = if login.run_id.is_empty() {
@@ -217,7 +217,7 @@ fn answer(shared: &Shared, proxies: &mut BTreeSet<String>, msg: Msg) -> Option<M
         Msg::NewProxy(proxy) if behavior.answer_proxies => {
             let error = match behavior.refuse_proxies.get(&proxy.proxy_name) {
                 Some(reason) => reason.clone(),
-                // Texto do `frps` 0.71.0 para o nome já registrado nesta sessão.
+                // Texto do `frps` da `FRP_VERSION` para o nome já registrado nesta sessão.
                 None if proxies.contains(&proxy.proxy_name) => format!("proxy [{}] already exists", proxy.proxy_name),
                 None => {
                     proxies.insert(proxy.proxy_name.clone());

@@ -338,7 +338,9 @@ async fn link(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<So
                 Ok(())
             }
             Err(error) => {
-                if let Some(step) = supervisor.reached() { count_link(&state, step, started); }
+                // Só conta a falha na conta: a recusa de antes dela não chega a passo nenhum e deixa o da ligação em curso.
+                let at_account = supervisor.reached().filter(|step| matches!(step, ConnectStep::SigningIn | ConnectStep::Registering));
+                if let Some(step) = at_account { count_link(&state, step, started); }
                 Err(error)
             }
         }
@@ -366,14 +368,7 @@ async fn retry(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<S
 
 /// `connect_link` no primeiro fim da ligação: pronta, ou o passo em que falhou. Desligada no meio não conta.
 async fn count_link_end(st: Arc<AppState>, started: Instant) {
-    let mut stages = st.connect_supervisor.stages();
-    let ended = stages.wait_for(|stage| stage.as_ref().is_none_or(|stage| matches!(stage.step, ConnectStep::Ready | ConnectStep::Failed)))
-        .await.ok().and_then(|stage| stage.as_ref().map(|stage| stage.step));
-    let step = match ended {
-        Some(ConnectStep::Failed) => st.connect_supervisor.reached(),
-        other => other,
-    };
-    if let Some(step) = step { count_link(&st, step, started); }
+    if let Some(step) = st.connect_supervisor.link_end().await { count_link(&st, step, started); }
 }
 
 fn count_link(st: &AppState, step: ConnectStep, started: Instant) {

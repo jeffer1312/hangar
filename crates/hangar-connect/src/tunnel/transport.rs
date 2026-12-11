@@ -1,5 +1,5 @@
 //! Transporte até o `frps`: TCP (direto ou pelo proxy HTTP/SOCKS5 do ambiente), TLS verificado, WebSocket
-//! em `/~!frp` e yamux por cima, como o `frpc` 0.71.0 com `protocol = "wss"`.
+//! em `/~!frp` e yamux por cima, como o `frpc` com `protocol = "wss"`.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -147,25 +147,30 @@ impl fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
-/// Primeiro proxy do ambiente para chegar a `target`. Nunca impede a subida: o que não dá para usar
-/// vira aviso e conexão direta, e o erro traz a variável que ficou de fora para a conexão direta que falhar a citar.
+/// Primeiro proxy do ambiente que dá para usar para chegar a `target`; o que não dá vira aviso e passa a
+/// vez à variável seguinte. Nunca impede a subida: sem nenhum que sirva, a conexão é direta, e o erro traz a
+/// primeira variável que ficou de fora para a conexão direta que falhar a citar.
 pub fn env_proxy(get: impl Fn(&str) -> Option<String>, target: &str) -> Result<Option<Proxy>, &'static str> {
     if NO_PROXY_VARS.iter().filter_map(|var| get(var)).any(|list| no_proxy_matches(&list, target)) {
         return Ok(None);
     }
+    let mut ignored = None;
     for var in PROXY_VARS {
         let Some(raw) = get(var) else { continue };
         let raw = raw.trim();
         if raw.is_empty() {
             continue;
         }
-        // O valor pode ter senha: o aviso cita só a variável e o motivo.
-        return Proxy::parse(raw).map(Some).map_err(|reason| {
-            tracing::warn!(var, %reason, "proxy do ambiente sem uso no túnel do Connect; conexão direta");
-            var
-        });
+        match Proxy::parse(raw) {
+            Ok(proxy) => return Ok(Some(proxy)),
+            Err(reason) => {
+                // O valor pode ter senha: o aviso cita só a variável e o motivo.
+                tracing::warn!(var, %reason, "proxy do ambiente sem uso no túnel do Connect");
+                ignored.get_or_insert(var);
+            }
+        }
     }
-    Ok(None)
+    ignored.map_or(Ok(None), Err)
 }
 
 /// Lista separada por vírgula: o domínio vale para ele e os subdomínios, com ou sem ponto inicial;
@@ -639,7 +644,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn escrita_grande_sai_em_quadros_binarios() {
+    async fn large_write_goes_out_as_binary_frames() {
         let (client, mut server) = ws_pair().await;
         let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         let sent = data.clone();
@@ -661,7 +666,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn texto_e_binario_lidos_como_bytes() {
+    async fn text_and_binary_read_as_bytes() {
         let (client, mut server) = ws_pair().await;
         server.send(Message::text("abc")).await.unwrap();
         server.send(Message::binary(vec![0u8, 1, 2])).await.unwrap();
@@ -702,7 +707,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handshake_tls_websocket_e_yamux_ate_o_servidor() {
+    async fn tls_websocket_and_yamux_handshake_reach_the_server() {
         let (root, leaf, key) = test_pki();
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut server_tls = rustls::ServerConfig::builder_with_provider(provider)
@@ -778,7 +783,7 @@ mod tests {
     /// Stream que ninguém lê não pode parar a sessão: o `frps` derruba tudo se o ping do yamux
     /// ficar sem resposta, e o Go guarda os dados de cada stream até a janela.
     #[tokio::test]
-    async fn stream_sem_leitor_nao_trava_os_outros() {
+    async fn stream_without_reader_does_not_block_the_others() {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let mux = Mux::client(client_io);
         let (_server, mut inbound) = Mux::server(server_io);
@@ -826,7 +831,7 @@ mod tests {
     /// Passar do teto do yamux derruba a sessão inteira: quem segura conexões paradas no host público
     /// não pode levar junto o canal de controle.
     #[tokio::test]
-    async fn streams_alem_do_teto_falham_sem_derrubar_o_controle() {
+    async fn streams_past_the_limit_fail_without_dropping_control() {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let mux = Mux::client(client_io);
         let (_server, mut inbound) = Mux::server(server_io);
@@ -892,7 +897,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connect_pelo_proxy_do_ambiente() {
+    async fn connect_through_the_environment_proxy() {
         let proxy = proxy_from_env(proxy_env, "connect.example").unwrap();
         assert_eq!((proxy.host.as_str(), proxy.port), ("proxy.local", 3128));
         let (mut client, server) = tokio::io::duplex(4096);
@@ -911,7 +916,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn proxy_que_recusa_vira_erro() {
+    async fn refusing_proxy_becomes_error() {
         let proxy = proxy_from_env(proxy_env, "connect.example").unwrap();
         let (mut client, server) = tokio::io::duplex(4096);
         let fake = fake_proxy(server, "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n", b"");
@@ -925,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_ignorado_diz_so_a_variavel() {
+    fn ignored_proxy_names_only_the_variable() {
         let ignored = env_proxy(vars(vec![("HTTPS_PROXY", format!("ftp://{}@proxy.local", "usuario:senha-secreta"))]), "connect.example");
         assert_eq!(ignored, Err("HTTPS_PROXY"));
         let used = env_proxy(vars(vec![("HTTPS_PROXY", "http://proxy.local:3128".into())]), "connect.example");
@@ -933,7 +938,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn conexao_direta_que_falha_cita_o_proxy_ignorado() {
+    async fn failed_direct_connection_cites_the_ignored_proxy() {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);
@@ -943,9 +948,19 @@ mod tests {
         assert!(error.contains("proxy do ambiente ignorado (HTTPS_PROXY)"), "{error}");
     }
 
+    #[test]
+    fn unsupported_proxy_falls_through_to_the_next_variable() {
+        let env = vars(vec![
+            ("HTTPS_PROXY", format!("https://{}@proxy.local:3129", "user:pass")),
+            ("http_proxy", "http://corp.local:3128".into()),
+        ]);
+        let proxy = env_proxy(env, "connect.example").map(|proxy| proxy.map(|p| (p.host, p.port)));
+        assert_eq!(proxy, Ok(Some(("corp.local".to_owned(), 3128))));
+    }
+
     /// O `frpc` aceitava esses e o túnel não: viram conexão direta, nunca erro.
     #[test]
-    fn proxy_sem_suporte_vira_conexao_direta() {
+    fn unsupported_proxy_becomes_direct_connection() {
         for raw in ["https://proxy.local:3129", "ntlm://proxy.local:3128", "http://proxy.local:porta"] {
             let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", raw.to_owned())]), "connect.example");
             assert!(proxy.is_none(), "{raw}: {proxy:?}");
@@ -953,7 +968,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_parse_le_host_porta_e_usuario() {
+    fn proxy_parse_reads_host_port_and_user() {
         let parsed = |raw: &str| Proxy::parse(raw).map(|p| (p.kind, p.host, p.port, p.auth));
         let auth = Some(("ana".to_owned(), "s@nha".to_owned()));
         let userinfo = "ana:s%40nha";
@@ -969,7 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn no_proxy_por_sufixo_de_dominio() {
+    fn no_proxy_by_domain_suffix() {
         let target = "connect.hangar.dev.br";
         let with = |no_proxy: &str| {
             proxy_from_env(
@@ -1006,7 +1021,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn socks5_sem_senha_abre_o_caminho() {
+    async fn socks5_without_password_opens_the_path() {
         let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", "socks5://proxy.local".into())]), "connect.example").unwrap();
         assert_eq!((proxy.kind, proxy.host.as_str(), proxy.port), (ProxyKind::Socks5, "proxy.local", 1080));
         let (mut client, server) = tokio::io::duplex(4096);
@@ -1023,7 +1038,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn socks5_com_usuario_e_senha() {
+    async fn socks5_with_user_and_password() {
         let url = format!("socks5h://{}@proxy.local:1081", "ana:s%40nha");
         let proxy = proxy_from_env(vars(vec![("http_proxy", url)]), "connect.example").unwrap();
         assert_eq!((proxy.kind, proxy.port), (ProxyKind::Socks5, 1081));
@@ -1050,7 +1065,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn socks5_que_recusa_vira_erro() {
+    async fn refusing_socks5_becomes_error() {
         let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", "socks5://proxy.local".into())]), "connect.example").unwrap();
         let (mut client, server) = tokio::io::duplex(4096);
         // Código 5: conexão recusada pelo destino.

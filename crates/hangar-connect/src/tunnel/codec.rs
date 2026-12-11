@@ -343,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_do_login_omite_as_chaves() {
+    fn login_debug_omits_the_keys() {
         let login = Login {
             hostname: "pc-de-teste".into(),
             privilege_key: "assinatura-do-token".into(),
@@ -356,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn login_minimo_sai_com_client_spec_vazio() {
+    fn minimal_login_has_empty_client_spec() {
         let out = encode(&Msg::Login(Login { version: "0.71.0".into(), ..Default::default() }));
         // {"version":"0.71.0","client_spec":{}} tem 37 bytes.
         assert_eq!(&out[..9], &[b'o', 0, 0, 0, 0, 0, 0, 0, 37]);
@@ -364,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn new_proxy_https_leva_tipo_e_dominio() {
+    fn new_proxy_https_carries_type_and_domain() {
         let out = encode(&Msg::NewProxy(NewProxy {
             proxy_name: "pc.conta.hangar.dev.br".into(),
             proxy_type: "https".into(),
@@ -384,7 +384,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_work_conn_lido_aos_pedacos() {
+    async fn start_work_conn_read_in_pieces() {
         let bytes = frame(
             b's',
             r#"{"proxy_name":"pc.conta.hangar.dev.br","src_addr":"1.2.3.4","dst_addr":"10.0.0.1","src_port":5678,"dst_port":443}"#,
@@ -406,7 +406,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nao_consome_bytes_depois_do_quadro() {
+    async fn does_not_consume_bytes_after_the_frame() {
         let mut bytes = frame(b'1', r#"{"version":"0.71.0","run_id":"abc"}"#);
         bytes.extend_from_slice(b"cifrado");
         let mut dec = Decoder::new(&bytes[..]);
@@ -421,14 +421,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tipo_desconhecido_recusado() {
+    async fn unknown_type_refused() {
         let bytes = frame(b'z', "{}");
         let err = Decoder::new(&bytes[..]).next().await.unwrap_err();
         assert!(matches!(err, CodecError::UnknownType(b'z')), "{err:?}");
     }
 
     #[tokio::test]
-    async fn corpo_acima_do_teto_recusado() {
+    async fn body_over_the_limit_refused() {
         let mut bytes = vec![b'h'];
         bytes.extend_from_slice(&10241i64.to_be_bytes());
         let err = Decoder::new(&bytes[..]).next().await.unwrap_err();
@@ -436,7 +436,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn corpo_no_teto_aceito() {
+    async fn body_at_the_limit_accepted() {
         let body = format!(r#"{{"error":"{}"}}"#, "x".repeat(MAX_BODY - 12));
         assert_eq!(body.len(), MAX_BODY);
         let bytes = frame(b'4', &body);
@@ -445,7 +445,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fim_no_meio_do_quadro_e_erro() {
+    async fn eof_mid_frame_is_error() {
         let bytes = frame(b'h', "{}");
         let err = Decoder::new(&bytes[..5]).next().await.unwrap_err();
         assert!(matches!(err, CodecError::Truncated), "{err:?}");

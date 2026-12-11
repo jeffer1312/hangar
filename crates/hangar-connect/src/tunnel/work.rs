@@ -224,7 +224,7 @@ fn as_v6(ip: IpAddr) -> Ipv6Addr {
 #[cfg(test)]
 mod tests {
     #[tokio::test]
-    async fn conexao_com_o_caddy_sai_com_nodelay() {
+    async fn caddy_connection_has_nodelay() {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let tcp = connect_tcp(listener.local_addr().unwrap()).await.unwrap();
         assert!(tcp.nodelay().unwrap(), "o Nagle segura o pedaço seguinte até o ACK atrasado do Caddy");
@@ -255,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn cabecalho_ipv4_com_bytes_literais() {
+    fn ipv4_header_with_literal_bytes() {
         let header = proxy_header(&start(HOST, ("1.2.3.4", 5678), ("10.0.0.1", 443))).unwrap().unwrap();
         let want: Vec<u8> = vec![
             0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A, // assinatura
@@ -271,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn cabecalho_ipv6_com_bytes_literais() {
+    fn ipv6_header_with_literal_bytes() {
         let header = proxy_header(&start(HOST, ("2001:db8::1", 5678), ("2001:db8::2", 443))).unwrap().unwrap();
         let mut want: Vec<u8> = vec![
             0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A, 0x21,
@@ -285,21 +285,21 @@ mod tests {
     }
 
     #[test]
-    fn origem_ipv4_e_destino_ipv6_saem_como_ipv6_com_ipv4_mapeado() {
+    fn ipv4_source_and_ipv6_destination_become_ipv4_mapped_ipv6() {
         let header = proxy_header(&start(HOST, ("1.2.3.4", 5678), ("2001:db8::2", 443))).unwrap().unwrap();
         assert_eq!(&header[13..16], &[0x21, 0x00, 0x24]);
         assert_eq!(&header[16..32], &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 1, 2, 3, 4]);
     }
 
     #[test]
-    fn destino_vazio_vale_127_0_0_1() {
+    fn empty_destination_means_127_0_0_1() {
         let header = proxy_header(&start(HOST, ("1.2.3.4", 5678), ("", 443))).unwrap().unwrap();
         assert_eq!(&header[13..16], &[0x11, 0x00, 0x0C]);
         assert_eq!(&header[20..24], &[127, 0, 0, 1]);
     }
 
     #[test]
-    fn sem_origem_ou_sem_porta_nao_ha_cabecalho() {
+    fn no_header_without_source_or_port() {
         assert_eq!(proxy_header(&start(HOST, ("", 5678), ("10.0.0.1", 443))).unwrap(), None);
         assert_eq!(proxy_header(&start(HOST, ("1.2.3.4", 0), ("10.0.0.1", 443))).unwrap(), None);
     }
@@ -364,7 +364,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn start_work_conn_com_erro_fecha_sem_ligar_no_local() {
+    async fn start_work_conn_with_error_closes_without_dialing_local() {
         let mut rig = rig(None);
         let mut refused = start(HOST, ("1.2.3.4", 5678), ("10.0.0.1", 443));
         refused.error = "proxy fechado".to_owned();
@@ -374,7 +374,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn proxy_desconhecido_fecha_sem_ligar_no_local() {
+    async fn unknown_proxy_closes_without_dialing_local() {
         let mut rig = rig(None);
         let mut stream = accept(&mut rig, start("outro.conta.hangar.dev.br", ("", 0), ("", 0))).await;
         assert_eq!(read_until_closed(&mut stream).await, b"");
@@ -382,7 +382,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn origem_vazia_copia_sem_cabecalho_e_fecha_os_dois_lados() {
+    async fn empty_source_copies_without_header_and_closes_both_sides() {
         let mut rig = rig(None);
         let mut stream = accept(&mut rig, start(HOST, ("", 0), ("", 0))).await;
         stream.write_all(b"hello").await.unwrap();
@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn com_origem_o_cabecalho_vai_antes_dos_dados() {
+    async fn with_source_the_header_goes_before_the_data() {
         let mut rig = rig(None);
         let mut stream = accept(&mut rig, start(HOST, ("1.2.3.4", 5678), ("10.0.0.1", 443))).await;
         stream.write_all(b"hello").await.unwrap();
@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn local_que_nao_atende_em_10_s_fecha_o_stream() {
+    async fn local_not_answering_in_10_s_closes_the_stream() {
         let never = LocalDialer::custom(|| std::future::pending::<io::Result<DuplexStream>>());
         let mut rig = rig(Some(never));
         let mut stream = accept(&mut rig, start(HOST, ("", 0), ("", 0))).await;
@@ -427,7 +427,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn fim_do_canal_de_pedidos_derruba_as_conexoes_em_curso() {
+    async fn end_of_request_channel_drops_ongoing_connections() {
         let mut rig = rig(None);
         let mut stream = accept(&mut rig, start(HOST, ("", 0), ("", 0))).await;
         stream.write_all(b"x").await.unwrap();

@@ -1,4 +1,4 @@
-//! Cliente do túnel do Connect falando o protocolo do `frpc` 0.71.0 com o `frps` da VPS.
+//! Cliente do túnel do Connect falando o protocolo do `frpc` da `control::FRP_VERSION` com o `frps` da VPS.
 
 pub mod codec;
 pub mod control;
@@ -8,6 +8,7 @@ pub mod fake_frps;
 pub mod transport;
 pub mod work;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -25,8 +26,8 @@ pub enum TunnelState {
     Connecting,
     LoggedIn,
     LoginRefused { reason: String },
-    /// Logado, mas o `frps` recusou o proxy deste host; os demais seguem no ar.
-    ProxyRefused { host: String, reason: String },
+    /// Logado, mas o `frps` recusou o proxy destes hosts (host → motivo); os demais seguem no ar.
+    ProxyRefused { refused: BTreeMap<String, String> },
     Down { cause: String },
 }
 

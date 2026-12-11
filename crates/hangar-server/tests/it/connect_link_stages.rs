@@ -215,6 +215,30 @@ async fn no_certificate_in_time_fails_with_the_tunnel_and_the_caddy_still_up() {
 }
 
 #[tokio::test]
+async fn a_certificate_after_the_deadline_still_takes_the_link_to_ready() {
+    let (_service, address) = spawn_service(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Arc::new(Store::new(dir.path().to_path_buf(), None));
+    let frps = frps();
+    let supervisor = supervisor_with(dir.path(), devices.clone(), 8765, &frps).with_reach(answering(Ok(())));
+    let machine = machine_with(dir, supervisor, devices);
+    let mut stages = machine.supervisor.stages();
+    assert_eq!(link(&machine, address).await.0, 200);
+    until_stage(&mut stages, "o Caddy não subiu", |stage| stage.step == ConnectStep::Certificate).await;
+
+    // Relógio parado: o prazo de 3 min e as conferências de 30 s depois dele correm sem esperar, com teto bem acima.
+    tokio::time::pause();
+    let waited = tokio::time::timeout(Duration::from_secs(600), stages.wait_for(|stage| stage.as_ref().is_some_and(|s| s.step == ConnectStep::Failed))).await;
+    assert_eq!(waited.expect("o prazo do certificado não estourou").unwrap().clone().and_then(|stage| stage.code), Some("connect_certificate_timeout".to_owned()));
+    certificate(machine.dir.path());
+    let ready = tokio::time::timeout(Duration::from_secs(600), stages.wait_for(|stage| stage.as_ref().is_some_and(|s| s.step == ConnectStep::Ready))).await;
+    ready.expect("o certificado que chegou tarde não levou a ligação a ready").unwrap();
+    tokio::time::resume();
+    assert_eq!(connect_state(&machine).await["stage"], json!({"step": "ready"}));
+    machine.supervisor.stop().await;
+}
+
+#[tokio::test]
 async fn retry_starts_again_from_the_download_and_keeps_the_saved_link() {
     let (service, address) = spawn_service(false).await;
     let dir = tempfile::tempdir().unwrap();

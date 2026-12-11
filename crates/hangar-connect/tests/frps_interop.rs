@@ -1,4 +1,4 @@
-//! Prova do túnel contra o `frps` 0.71.0 de verdade: o binário oficial em `HANGAR_FRPS_BIN`, um TLS de teste
+//! Prova do túnel contra o `frps` de verdade, na `FRP_VERSION`: o binário oficial em `HANGAR_FRPS_BIN`, um TLS de teste
 //! na frente encaminhando o WebSocket em claro, como o proxy reverso da VPS, e o plugin HTTP do
 //! `frps` atendido pelo próprio teste.
 #![cfg(feature = "frps-interop")]
@@ -465,13 +465,13 @@ impl Rig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn frps_de_verdade_tem_a_versao_fixada() {
+async fn real_frps_has_the_pinned_version() {
     let out = Command::new(frps_bin()).arg("--version").output().await.expect("o frps não abriu");
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0.71.0");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn login_proxy_https_e_visitante_com_proxy_v2() {
+async fn login_https_proxy_and_visitor_with_proxy_v2() {
     let mut rig = Rig::start("login", None).await;
     rig.wait_state("LoggedIn", |state| *state == TunnelState::LoggedIn).await;
 
@@ -491,7 +491,7 @@ async fn login_proxy_https_e_visitante_com_proxy_v2() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn plugin_recusa_o_login_com_o_motivo_dele() {
+async fn plugin_refuses_login_with_its_reason() {
     let reason = "maquina removida da conta";
     let rig = Rig::start("recusa", Some(reason.to_owned())).await;
     let state = rig.wait_state("LoginRefused", |state| matches!(state, TunnelState::LoginRefused { .. })).await;
@@ -500,7 +500,7 @@ async fn plugin_recusa_o_login_com_o_motivo_dele() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn frps_reiniciado_o_cliente_volta_e_o_proxy_reaparece() {
+async fn restarted_frps_client_returns_and_proxy_reappears() {
     let mut rig = Rig::start("reinicio", None).await;
     rig.wait_state("LoggedIn", |state| *state == TunnelState::LoggedIn).await;
     rig.wait_proxy_up().await;

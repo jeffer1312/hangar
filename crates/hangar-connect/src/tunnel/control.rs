@@ -101,8 +101,7 @@ async fn session(
         Ok(channel) => channel,
         Err(ended) => return ended,
     };
-    let mut control =
-        Control { mux: &mux, writer, run_id: run_id.as_str(), proxies: BTreeMap::new(), owner: None, state, ponged: false };
+    let mut control = Control { mux: &mux, writer, run_id: run_id.as_str(), proxies: BTreeMap::new(), state, ponged: false };
     // Só o Pong sem erro prova a sessão: com o plugin recusando o batimento o login ainda passa, e
     // zerar a espera aí refaria o login a cada segundo.
     match control.serve(reader, sites, stop, work).await {
@@ -179,8 +178,6 @@ struct Control<'a> {
     writer: ControlWriter,
     run_id: &'a str,
     proxies: BTreeMap<String, Proxy>,
-    /// O primeiro site pedido, o endereço do dono: a recusa dele não pode ficar atrás da de um site à parte.
-    owner: Option<String>,
     state: &'a watch::Sender<TunnelState>,
     ponged: bool,
 }
@@ -269,7 +266,6 @@ impl Control<'_> {
     }
 
     async fn apply_sites(&mut self, sites: &[Site]) -> Result<(), String> {
-        self.owner = sites.first().map(|site| site.host.clone());
         let wanted = hosts(sites);
         let gone: Vec<String> = self.proxies.keys().filter(|host| !wanted.contains(*host)).cloned().collect();
         for host in gone {
@@ -312,18 +308,17 @@ impl Control<'_> {
         Ok(())
     }
 
-    /// Logado, ou a recusa de proxy ainda de pé: a do dono antes, senão a primeira.
+    /// Logado, ou todas as recusas de proxy ainda de pé: cada site publicado precisa ver a sua.
     fn publish_state(&self) {
-        let next = self
+        let refused: BTreeMap<String, String> = self
             .proxies
             .iter()
             .filter_map(|(host, proxy)| match proxy {
-                Proxy::Refused { reason, .. } | Proxy::Waiting { refused: Some(reason), .. } => Some((host, reason)),
+                Proxy::Refused { reason, .. } | Proxy::Waiting { refused: Some(reason), .. } => Some((host.clone(), reason.clone())),
                 _ => None,
             })
-            .min_by_key(|(host, _)| self.owner.as_ref() != Some(*host))
-            .map(|(host, reason)| TunnelState::ProxyRefused { host: host.clone(), reason: reason.clone() })
-            .unwrap_or(TunnelState::LoggedIn);
+            .collect();
+        let next = if refused.is_empty() { TunnelState::LoggedIn } else { TunnelState::ProxyRefused { refused } };
         self.state.send_if_modified(|state| {
             let changed = *state != next;
             *state = next;
@@ -433,7 +428,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn login_aceito_vira_logged_in() {
+    async fn accepted_login_becomes_logged_in() {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &[]);
         let login = next_login(&mut fake).await;
@@ -450,7 +445,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn login_recusado_vira_login_refused_com_o_texto() {
+    async fn refused_login_becomes_login_refused_with_the_reason() {
         let fake = FakeFrps::new(TOKEN);
         fake.refuse_login(Some("conta vencida"));
         let handle = start(&fake, &[]);
@@ -460,7 +455,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn token_errado_e_recusado_pelo_frps() {
+    async fn wrong_token_is_refused_by_frps() {
         let fake = FakeFrps::new("outro-token-do-servidor");
         let handle = start(&fake, &[]);
         let state = wait_state(&handle, |s| *s != TunnelState::Connecting).await;
@@ -469,7 +464,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn segundo_login_manda_o_run_id_do_primeiro() {
+    async fn second_login_sends_the_first_run_id() {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &[]);
         assert_eq!(next_login(&mut fake).await.run_id, "");
@@ -482,7 +477,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn new_proxy_sem_resposta_e_reenviado_em_20_s() {
+    async fn unanswered_new_proxy_is_resent_after_20_s() {
         let mut fake = FakeFrps::new(TOKEN);
         fake.answer_proxies(false);
         let handle = start(&fake, &["pc.conta.hangar.dev.br"]);
@@ -496,17 +491,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn proxy_recusado_vira_proxy_refused_e_tenta_de_novo_em_30_s() {
+    async fn refused_proxy_becomes_proxy_refused_and_retries_after_30_s() {
         let mut fake = FakeFrps::new(TOKEN);
         fake.refuse_proxy("pc.conta.hangar.dev.br", Some("proxy already exists"));
         let handle = start(&fake, &["pc.conta.hangar.dev.br"]);
         next_login(&mut fake).await;
         assert_eq!(next(&mut fake).await, new_proxy("pc.conta.hangar.dev.br"));
         let state = wait_state(&handle, |s| matches!(s, TunnelState::ProxyRefused { .. })).await;
-        assert_eq!(
-            state,
-            TunnelState::ProxyRefused { host: "pc.conta.hangar.dev.br".to_owned(), reason: "proxy already exists".to_owned() }
-        );
+        assert_eq!(state, refused_state(&[("pc.conta.hangar.dev.br", "proxy already exists")]));
         let refused = Instant::now();
         fake.refuse_proxy("pc.conta.hangar.dev.br", None);
         assert_eq!(next(&mut fake).await, new_proxy("pc.conta.hangar.dev.br"));
@@ -516,22 +508,27 @@ mod tests {
         handle.stop().await;
     }
 
+    fn refused_state(refused: &[(&str, &str)]) -> TunnelState {
+        TunnelState::ProxyRefused { refused: refused.iter().map(|(host, reason)| ((*host).to_owned(), (*reason).to_owned())).collect() }
+    }
+
+    /// Cada site recusado leva a própria recusa: uma só esconderia a dos outros de quem os publicou.
     #[tokio::test(start_paused = true)]
-    async fn recusa_do_endereco_do_dono_vence_a_de_um_site_opcional() {
+    async fn every_refused_proxy_reaches_the_state() {
         let mut fake = FakeFrps::new(TOKEN);
-        // O convite vem antes na ordem dos nomes: a recusa dele não pode esconder a do dono.
-        let (owner, guest) = ("pc.conta.hangar.dev.br", "pc--guest.conta.hangar.dev.br");
+        let (owner, guest, preview) = ("pc.conta.hangar.dev.br", "pc--guest.conta.hangar.dev.br", "pc--preview.conta.hangar.dev.br");
         fake.refuse_proxy(guest, Some("convite recusado"));
         fake.refuse_proxy(owner, Some("dono recusado"));
-        let handle = start(&fake, &[owner, guest]);
+        fake.refuse_proxy(preview, Some("prévia recusada"));
+        let handle = start(&fake, &[owner, guest, preview]);
         next_login(&mut fake).await;
-        let state = wait_state(&handle, |s| matches!(s, TunnelState::ProxyRefused { host, .. } if host == owner)).await;
-        assert_eq!(state, TunnelState::ProxyRefused { host: owner.to_owned(), reason: "dono recusado".to_owned() });
+        let want = refused_state(&[(owner, "dono recusado"), (guest, "convite recusado"), (preview, "prévia recusada")]);
+        assert_eq!(wait_state(&handle, |s| matches!(s, TunnelState::ProxyRefused { refused } if refused.len() == 3)).await, want);
         handle.stop().await;
     }
 
     #[tokio::test(start_paused = true)]
-    async fn set_sites_sem_o_site_manda_close_proxy() {
+    async fn set_sites_without_a_site_sends_close_proxy() {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &["a.conta.hangar.dev.br", "b.conta.hangar.dev.br"]);
         next_login(&mut fake).await;
@@ -549,7 +546,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn pong_com_erro_fecha_a_sessao_e_refaz_o_login() {
+    async fn pong_with_error_closes_the_session_and_logs_in_again() {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &[]);
         next_login(&mut fake).await;
@@ -564,7 +561,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn sem_pong_por_90_s_derruba_e_refaz_o_login() {
+    async fn no_pong_for_90_s_drops_and_logs_in_again() {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &[]);
         next_login(&mut fake).await;
@@ -607,7 +604,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn req_work_conn_chega_com_o_run_id_da_sessao() {
+    async fn req_work_conn_arrives_with_the_session_run_id() {
         let mut fake = FakeFrps::new(TOKEN);
         let mut run = spawn_run(&fake, &[]);
         next_login(&mut fake).await;
@@ -623,7 +620,7 @@ mod tests {
     /// `frps` lento: o reenvio do NewProxy recebe "already exists" com o proxy já no ar, e essa
     /// resposta não pode marcar o site como recusado.
     #[tokio::test(start_paused = true)]
-    async fn resposta_do_reenvio_com_o_proxy_no_ar_e_ignorada() {
+    async fn resend_answer_with_the_proxy_up_is_ignored() {
         let mut fake = FakeFrps::new(TOKEN);
         fake.delay_replies(Duration::from_secs(25));
         let mut run = spawn_run(&fake, &["pc.conta.hangar.dev.br"]);
@@ -640,7 +637,7 @@ mod tests {
 
     /// Login aceito com o batimento recusado não é sessão boa: a espera entre tentativas segue dobrando.
     #[tokio::test(start_paused = true)]
-    async fn batimento_sempre_recusado_dobra_a_espera_entre_logins() {
+    async fn always_refused_heartbeat_doubles_the_wait_between_logins() {
         let mut fake = FakeFrps::new(TOKEN);
         fake.pong_error(Some("máquina removida"));
         let handle = start(&fake, &[]);

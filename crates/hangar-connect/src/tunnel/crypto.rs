@@ -171,13 +171,13 @@ mod tests {
     }
 
     #[test]
-    fn privilege_key_e_md5_do_token_com_timestamp() {
+    fn privilege_key_is_md5_of_token_and_timestamp() {
         // printf 'abc1700000000' | md5sum
         assert_eq!(privilege_key("abc", 1_700_000_000), "22bd6333f840eeeee03ad14f75fd96ac");
     }
 
     #[test]
-    fn pbkdf2_bate_com_rfc_6070() {
+    fn pbkdf2_matches_rfc_6070() {
         let mut out = [0u8; 20];
         pbkdf2_sha1(b"password", b"salt", NonZeroU32::new(1).unwrap(), &mut out);
         assert_eq!(out.to_vec(), unhex("0c60c80f961f0e71f3a9b524af6012062fe037a6"));
@@ -186,13 +186,13 @@ mod tests {
     }
 
     #[test]
-    fn channel_key_usa_sal_frp_e_64_iteracoes() {
+    fn channel_key_uses_frp_salt_and_64_iterations() {
         // hashlib.pbkdf2_hmac('sha1', b'abc', b'frp', 64, 16)
         assert_eq!(channel_key("abc").to_vec(), unhex("62e5ed67fdd04e5f1f71d779ceb9667f"));
     }
 
     #[tokio::test]
-    async fn escrita_cifra_como_nist_f_3_13() {
+    async fn write_encrypts_like_nist_f_3_13() {
         let iv: [u8; 16] = unhex(NIST_IV).try_into().unwrap();
         let mut w = CryptoWriter::with_iv(Vec::new(), &nist_key(), iv);
         let plain = unhex(NIST_PLAIN);
@@ -207,7 +207,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leitura_decifra_como_nist_f_3_13() {
+    async fn read_decrypts_like_nist_f_3_13() {
         let mut wire = unhex(NIST_IV);
         wire.extend(unhex(NIST_CIPHER));
         let mut r = CryptoReader::new(&wire[..], &nist_key());
@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ida_e_volta_com_escritas_de_1_15_e_17_bytes() {
+    async fn round_trip_with_writes_of_1_15_and_17_bytes() {
         let key = channel_key("token-de-teste");
         let (a, b) = tokio::io::duplex(1024);
         let mut w = CryptoWriter::new(a, &key).unwrap();
@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn iv_muda_a_cada_canal() {
+    async fn iv_changes_per_channel() {
         let key = channel_key("token-de-teste");
         let mut first = CryptoWriter::new(Vec::new(), &key).unwrap();
         let mut second = CryptoWriter::new(Vec::new(), &key).unwrap();
