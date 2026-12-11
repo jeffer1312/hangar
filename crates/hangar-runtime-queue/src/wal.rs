@@ -1850,7 +1850,8 @@ fn open_sqlite(db_path: &Path) -> io::Result<WriterConn> {
         conn,
         sync_mode: SyncMode::Normal,
         file_id,
-        dirty_normal_since_full: false,
+        // Um writer anterior pode ter caído com commits `NORMAL` ainda sem fsync: a primeira barreira os sincroniza.
+        dirty_normal_since_full: true,
     })
 }
 
