@@ -414,10 +414,15 @@ describe('credencial de aparelho e rota do Connect', () => {
   test('primeira lista seguida do evento connect lê o alcance uma vez só', async () => {
     machine(connectUrl);
     useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
+    const rememberConnect = useServers.getState().rememberConnect;
+    onTestFinished(() => useServers.setState({ rememberConnect }));
+    let stored = 0;
+    useServers.setState({ rememberConnect: (...args: Parameters<typeof rememberConnect>) => { stored += 1; return rememberConnect(...args); } });
     const release = useSessions.getState().retain();
     await vi.waitFor(() => expect(created).toHaveLength(1));
     created[0].trigger('sessions', '[]');
-    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/alcance'))).toBe(true));
+    // O aviso chega depois de a leitura da lista gravar a rota.
+    await vi.waitFor(() => expect(stored).toBe(1));
     created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
     await settle();
     await settle();
