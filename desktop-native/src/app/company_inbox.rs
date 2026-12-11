@@ -12,6 +12,13 @@ use super::create::NewSession;
 use crate::api::orgs::{AcceptPairOutcome, OrgInvitesInbox, OrgSessionInvite, org_failure_text};
 
 const POLL_EVERY: Duration = Duration::from_secs(20);
+/// Sem o Connect ligado o servidor recusa todo pedido de convites: a consulta só confere de vez em quando.
+const CONNECT_OFF_RECHECK: Duration = Duration::from_secs(600);
+
+/// `connect_off_for`: há quanto tempo a última leitura disse que o Connect não está ligado.
+fn should_read(connect_off_for: Option<Duration>) -> bool {
+    connect_off_for.is_none_or(|elapsed| elapsed >= CONNECT_OFF_RECHECK)
+}
 
 /// Recebidos que a leitura anterior não tinha. Na primeira leitura da conexão, só os criados depois que ela começou
 /// (`since`, segundos): os que já esperavam antes não tocam.
@@ -100,6 +107,8 @@ pub(in crate::app) struct CompanyInbox {
     poll: Option<Task<()>>,
     poll_connection: u64,
     poll_seq: u64,
+    /// Quando a última leitura disse que o Connect desta conexão não está ligado.
+    connect_off: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1185,6 +1194,7 @@ impl Hangar {
             self.company_inbox.announce.clear();
             self.company_inbox.since = unix_now();
             self.company_inbox.poll_seq += 1;
+            self.company_inbox.connect_off = None;
             cx.notify();
             self.redraw(panes::Area::Nav, cx);
         }
@@ -1204,7 +1214,9 @@ impl Hangar {
                         if this.connection != conn || this.api.is_none() || this.active_invite() {
                             return false;
                         }
-                        this.refresh_company_inbox(cx);
+                        if should_read(this.company_inbox.connect_off.map(|at| at.elapsed())) {
+                            this.refresh_company_inbox(cx);
+                        }
                         true
                     })
                     .unwrap_or(false);
@@ -1214,6 +1226,13 @@ impl Hangar {
             }
         });
         self.company_inbox.poll = Some(task);
+    }
+
+    /// O Connect ligou: a consulta volta a cada 20 s.
+    pub(in crate::app) fn wake_company_inbox(&mut self) {
+        self.company_inbox.connect_off = None;
+        // A recusa que já estava a caminho é de antes da ligação: descartada, não reabre a espera.
+        self.company_inbox.poll_seq += 1;
     }
 
     pub(in crate::app) fn refresh_company_inbox(&mut self, cx: &mut Context<Self>) {
@@ -1231,6 +1250,7 @@ impl Hangar {
                 }
                 match result {
                     Some(Ok(OrgInvitesInbox { received: incoming, sent: outgoing })) => {
+                        this.company_inbox.connect_off = None;
                         let changed = this.company_inbox.incoming != incoming || this.company_inbox.outgoing != outgoing;
                         if let Some(set) = this.company_inbox.pending_complete.get_mut(&server_key) {
                             set.retain(|id| incoming.iter().any(|i| i.id == *id));
@@ -1256,6 +1276,10 @@ impl Hangar {
                         }
                     }
                     Some(Err(err)) if matches!(err.code.as_deref(), Some("connect_not_linked" | "connect_not_running" | "connect_unlinked")) => {
+                        // Ligado e ainda subindo passa sozinho em segundos: só o desligado espaça a consulta.
+                        if err.code.as_deref() != Some("connect_not_running") {
+                            this.company_inbox.connect_off = Some(std::time::Instant::now());
+                        }
                         if !this.company_inbox.incoming.is_empty() || !this.company_inbox.outgoing.is_empty() {
                             this.company_inbox.incoming.clear();
                             this.company_inbox.outgoing.clear();
@@ -1411,5 +1435,20 @@ impl Hangar {
                 .close_button(!busy)
         });
         Some(shown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    /// Sem o Connect ligado o servidor recusa todo pedido de convites: depois da recusa, a consulta só lê de novo após 10 min.
+    #[test]
+    fn invites_poll_waits_ten_minutes_after_connect_said_off() {
+        assert!(should_read(None), "Connect ligado ou nunca recusado lê a cada volta");
+        assert!(!should_read(Some(Duration::from_secs(20))));
+        assert!(!should_read(Some(Duration::from_secs(599))));
+        assert!(should_read(Some(Duration::from_secs(600))));
     }
 }
