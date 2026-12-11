@@ -893,8 +893,8 @@ fn agy_is_bg_task_line(line: &str) -> bool {
         && t.contains(']')
 }
 
-/// Linhas de continuação de uma opção: a permissão quebra com recuo, o `ask_question` quebra rente à
-/// margem; num pane de 47 colunas uma opção de 200 caracteres ocupa cinco linhas.
+/// Teto de linhas de continuação de uma opção: a permissão quebra com recuo, o `ask_question` quebra rente à
+/// margem, e uma opção longa num pane estreito ocupa várias linhas.
 const AGY_OPTION_WRAP_LINES: usize = 6;
 
 /// Localiza o bloco de opções numeradas imediatamente acima de `end`, juntando as linhas de
