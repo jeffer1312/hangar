@@ -17,11 +17,10 @@ use std::time::{Duration, Instant};
 
 /// Versões que a gaveta guarda por nome de origem; sem teto ela cresce para sempre.
 const DRIFT_CAP: usize = 3;
-/// Runtime que o CLI e o servidor regravam por conta com tmp+rename (e a trava que o CLI cria ao
-/// gravar o `.claude.json`): ligado, cada passada acharia deriva de novo, mandaria para a gaveta ou
-/// subiria a cópia da conta para o `~/.claude`.
-const ACCOUNT_RUNTIME: [&str; 8] = ["sessions", "telemetry", "feedback", "image-cache", ".last-update-result.json", ".hangar-models.json",
-    ".claude.json.lock", "mcp-needs-auth-cache.json"];
+/// Runtime e travas do CLI, por conta: ligado ao `~/.claude`, cada passada acharia deriva, e a trava da
+/// renovação dividida deixa duas renovações do mesmo login correrem juntas.
+const ACCOUNT_RUNTIME: [&str; 10] = ["sessions", "telemetry", "feedback", "image-cache", ".last-update-result.json", ".hangar-models.json",
+    ".claude.json.lock", "mcp-needs-auth-cache.json", ".oauth_refresh.lock", ".oauth_refresh.lock.owner"];
 /// Nunca viram atalho: nossos (`.drift`, marcador), da conta (login, `projects/` pelo custo por
 /// pasta), cópia (`settings.json`, que o CLI regravava atravessando o link) e apelidos (cópia velha
 /// subia por cima dos novos).

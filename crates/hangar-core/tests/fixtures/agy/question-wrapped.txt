@@ -1,0 +1,19 @@
+? Dois túneis salvos do mesmo analista podem usar a mesma
+porta local?
+? Frutas?
+
+Question
+────────────────────────────────────────────────────────────
+
+Question 1/2: Dois túneis salvos do mesmo analista podem
+usar a mesma porta local?
+
+> 1. (Recomendado) Permitir porta local repetida entre
+túneis manuais, mas impedir conflito entre dois túneis
+automáticos ou ligados ao mesmo tempo
+  2. Porta local única por analista entre todos os túneis
+salvos, cada túnel com sua porta exclusiva
+  3. Write-in...
+
+  ↑/↓ Navigate · → Next · enter Select · esc Skip
+esc to cancel			 auto · Gemini 4 Neon · high

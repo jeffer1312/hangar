@@ -54,7 +54,8 @@ pub fn list(root: &Path) -> (Vec<Installed>, Vec<String>) {
         };
         let dir = entry.path();
         let Some(name) = dir.file_name().and_then(|n| n.to_str()) else { continue };
-        if !dir.is_dir() || !validate::valid_id(name) { continue; }
+        // Pasta com id de embutido é uma cópia antiga de um tema que virou oficial: o embutido vale no lugar dela.
+        if !dir.is_dir() || !validate::valid_id(name) || crate::builtin::get(name).is_some() { continue; }
         match load(&dir) {
             Ok(theme) if theme.id == name => found.push(Installed { theme, dir }),
             Ok(theme) => problems.push(format!("{name}: o id do arquivo é \"{}\"", theme.id)),

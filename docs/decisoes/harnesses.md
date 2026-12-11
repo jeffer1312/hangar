@@ -770,9 +770,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ignora `showThinkingSummaries`. Pensamento e ferramenta em voo têm fonte e evento SSE próprios,
   nunca a prévia da resposta.
 - **Runtime por conta não vira atalho** (`sessions/`, `telemetry/`, `feedback/`, `image-cache/`,
-  `.claude.json.lock`, `mcp-needs-auth-cache.json`, caches por config dir; lista em
-  `ACCOUNT_RUNTIME` de `accounts/claude_config.rs`) — senão cada reconciliação acha "deriva" e
-  gaveta de novo.
+  `.claude.json.lock`, `mcp-needs-auth-cache.json`, a trava da renovação do token
+  `.oauth_refresh.lock` e o dono dela, caches por config dir; lista em `ACCOUNT_RUNTIME` de
+  `accounts/claude_config.rs`) — senão cada reconciliação acha "deriva" e gaveta de novo, e a trava
+  da renovação dividida deixa duas renovações do mesmo login correrem juntas (relatório `szuy5pse`,
+  11/12/2026: as duas contas da máquina perderam o login no mesmo dia).
 - **O diálogo de confiança do Claude Code derruba três coisas**: a chave do pre-trust usa barra
   normal no Windows, `is_overlay` tem que ignorar as linhas em branco do fim do pane, e o Enter
   às cegas cai em "No, exit".

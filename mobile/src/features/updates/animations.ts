@@ -72,6 +72,7 @@ import { WebhooksConnectAnimation } from './WebhooksConnectAnimation';
 import { MachineMoveAnimation } from './MachineMoveAnimation';
 import { AgentMcpsAnimation } from './AgentMcpsAnimation';
 import { NewFolderRootAnimation } from './NewFolderRootAnimation';
+import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -148,6 +149,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'continuar-em-outra-maquina': MachineMoveAnimation,
   'mcps-dos-agentes': AgentMcpsAnimation,
   'nova-pasta-raiz': NewFolderRootAnimation,
+  'pergunta-na-pilula': PendingQuestionPillAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

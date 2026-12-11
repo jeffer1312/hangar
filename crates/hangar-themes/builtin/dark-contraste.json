@@ -1,0 +1,96 @@
+{
+  "format": 1,
+  "id": "dark-contraste",
+  "name": "Dark contraste",
+  "description": "Preto puro com as cores do tema escuro do T3 Code e alto contraste: texto quase branco, cartões #111, campo de digitação #0e0e0e, bordas em branco translúcido, Inter e JetBrains Mono.",
+  "author": "Hangar",
+  "dark": {
+    "background": "#000000",
+    "sidebar": "#000000",
+    "surface": "#111111",
+    "inset": "#080808",
+    "hover": "#141414",
+    "user_bubble": "#1e1e1e",
+    "selected": "#141414",
+    "popover": "#111111",
+    "raised": "#111111",
+    "text": "#f5f5f5",
+    "text_muted": "#a1a1a1",
+    "text_faint": "#8f8f8f",
+    "accent": "#346bf1",
+    "on_accent": "#ffffff",
+    "line": "#ffffff",
+    "line_strong": "#ffffff",
+    "border": "#ffffff14",
+    "border_strong": "#ffffff1c",
+    "accent_soft": "#346bf124",
+    "accent_text": "#51a2ff",
+    "tab_text": "#a1a1a1",
+    "tab_active_background": "#141414",
+    "tab_active_border": "#ffffff1c",
+    "tab_background": "#000000",
+    "tab_border": "#ffffff14",
+    "composer_background": "#0e0e0e",
+    "composer_border": "#ffffff0d",
+    "link": "#51a2ff",
+    "code_background": "#0a0a0a",
+    "code_text": "#f5f5f5",
+    "success": {
+      "color": "#00d492",
+      "background": "#00d49229"
+    },
+    "warning": {
+      "color": "#ffb900",
+      "background": "#ffb90029"
+    },
+    "danger": {
+      "color": "#ff6467",
+      "background": "#ff646729"
+    },
+    "info": {
+      "color": "#51a2ff",
+      "background": "#51a2ff29"
+    },
+    "syntax": {
+      "keyword": "#e5e5e5",
+      "function": "#93c5fd",
+      "type": "#fcd34d",
+      "string": "#86efac",
+      "comment": "#8f8f8f"
+    },
+    "input_background": "#ffffff09"
+  },
+  "fonts": {
+    "ui": "Inter",
+    "mono": "JetBrains Mono"
+  },
+  "radii": {
+    "panel": 14,
+    "control": 8,
+    "pill": true
+  },
+  "accent_source": "fixed",
+  "settings": {
+    "panels": "attached",
+    "navigation": "bottom_tabs",
+    "background": "plain",
+    "background_scope": "everywhere",
+    "wallpaper": "window",
+    "surface_material": "opaque",
+    "transparency": 0,
+    "solidity": 70,
+    "ui_text_offset": 0,
+    "sidebar_height": "full",
+    "sidebar_compact": false,
+    "tabs_full": false,
+    "tool_look": "terminal",
+    "ask_highlight": "accent",
+    "answer_buttons": "prominent",
+    "composer_pills": "ghost",
+    "composer_button": "circle",
+    "column": 100,
+    "text_contrast": 100,
+    "text_size": 120,
+    "line_height": 105
+  }
+}

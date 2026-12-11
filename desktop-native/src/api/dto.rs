@@ -726,6 +726,8 @@ pub struct AskPayload {
     #[serde(default)] pub questions: Vec<AskItem>,
     /// Outras chamadas do mesmo turno esperando depois desta (o Claude Code as abre juntas).
     #[serde(default)] pub more_after: usize,
+    /// Antigravity sem terminal: a resposta volta pelo formulário do ACP, que aceita texto livre na múltipla escolha.
+    #[serde(default)] pub form: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

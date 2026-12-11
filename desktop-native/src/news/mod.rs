@@ -51,6 +51,7 @@ mod password_vault;
 mod placement_suggest;
 mod plugins;
 mod plugin_float;
+mod question_pill;
 mod questions_panel;
 mod ready_themes;
 mod resource_catalog;
@@ -195,6 +196,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "descricao-da-sessao" => Some(session_description::render),
         "troca-automatica-agentes" => Some(limit_switch::render),
         "perguntas-no-painel" => Some(questions_panel::render),
+        "pergunta-na-pilula" => Some(question_pill::render),
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
