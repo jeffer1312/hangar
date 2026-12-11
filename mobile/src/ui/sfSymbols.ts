@@ -72,6 +72,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   FolderDown: 'folder',
   FolderGit2: 'folder',
   FolderOpen: 'folder',
+  FolderPlus: 'folder.badge.plus',
   FolderSearch: 'folder.badge.questionmark',
   Gauge: 'gauge.with.dots.needle.33percent',
   GitBranch: 'arrow.triangle.branch',

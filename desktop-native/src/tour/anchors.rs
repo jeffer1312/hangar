@@ -111,11 +111,15 @@ pub const TOPBAR_CENTRAL: &str = "topbar-central";
 pub const CENTRAL_COMPOSER: &str = "central-composer";
 /// O botão ⋯ do cabeçalho da árvore de arquivos, com ignorados pelo Git, editores e gerenciador de arquivos.
 pub const TREE_ACTIONS: &str = "tree-actions";
+/// O botão "Nova pasta" no rodapé do seletor de pasta da Nova sessão.
+pub const NEW_FOLDER: &str = "create-new-folder";
+/// O "+" no fim das abas de pastas da Nova sessão, que acrescenta uma pasta mapeada.
+pub const ADD_ROOT: &str = "create-add-root";
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, TOPBAR_CENTRAL, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS];
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, TOPBAR_CENTRAL, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

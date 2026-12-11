@@ -95,6 +95,11 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a da nova pasta aponta o botão Nova pasta do seletor de pasta e fala de criar e já escolher', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'new-folder', anchor: 'create-folder', need: 'none', screen: 'home' });
+    expect(tourText('new-folder')).toEqual({ title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

@@ -25,7 +25,7 @@ import { permissionLabel } from '../pills/permissionLabel';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { antigravityAccountLabel } from '../accounts/antigravity';
 import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
-import { TourAnchor } from '../tour/TourAnchor';
+import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
 import { semEsforco } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
 import { useServers } from '../../stores/servers';
@@ -1015,6 +1015,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const noProject = picked === NO_PROJECT_CWD;
   const folderLabel = noProject ? m.native_new_chat_no_project() : picked ? basename(picked) : m.native_new_chat_folder();
   const folderRef = useRef<View>(null);
+  // A dica da Nova pasta aponta a pasta do título: o botão mora no menu que ela abre, numa camada acima do balão.
+  const folderTour = useTourAnchor(layout === 'conversation' ? 'create-folder' : null);
+  const setFolderRef = useCallback((view: View | null) => { folderRef.current = view; folderTour.ref(view); }, [folderTour.ref]);
   const branchRef = useRef<View>(null);
   // Branch nova sem nome digitado leva o nome final da sessão, que só existe ao criar.
   // A pasta escolhida pode já ser uma worktree que existe: a pílula diz isso, não "atual".
@@ -1717,7 +1720,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             <View style={styles.heroMachine}>{machinePill}</View>
             <View style={[styles.headingLine, styles.heroLinkRow]}>
               <Text style={styles.heroHint}>{`${m.native_new_chat_no_project_line()} · `}</Text>
-              <Pressable ref={folderRef} onPress={() => openFolder(folderRef.current)} hitSlop={LINK_SLOP} accessibilityRole="button"
+              <Pressable ref={setFolderRef} onLayout={folderTour.onLayout} onPress={() => openFolder(folderRef.current)} hitSlop={LINK_SLOP} accessibilityRole="button"
                 accessibilityLabel={`${m.native_new_chat_folder()}: ${folderLabel}`}>
                 <Text style={[styles.headingLink, styles.heroLink]}>{m.native_new_chat_choose_folder()}</Text>
               </Pressable>
@@ -1728,7 +1731,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
           <>
             <Text style={styles.heroText} accessibilityRole="header">{m.native_new_chat_hero_in()}</Text>
             <View style={styles.headingLine}>
-              <Pressable ref={folderRef} onPress={() => openFolder(folderRef.current)} hitSlop={12} accessibilityRole="button"
+              <Pressable ref={setFolderRef} onLayout={folderTour.onLayout} onPress={() => openFolder(folderRef.current)} hitSlop={12} accessibilityRole="button"
                 accessibilityLabel={`${m.native_new_chat_folder()}: ${folderLabel}`} style={styles.headingFolder}>
                 <Icon name="Folder" size={24} color={theme.tokens.accent.base} />
                 <Text style={[styles.heroText, styles.headingFolderText]} numberOfLines={1}>{folderLabel}</Text>

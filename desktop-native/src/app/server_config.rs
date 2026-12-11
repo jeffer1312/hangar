@@ -488,15 +488,13 @@ impl ServerConfig {
 
     /// `scan_roots` é a string "a,b" do `CP_SCAN_ROOTS`; a tela edita como lista.
     fn roots(&self) -> Vec<String> {
-        text_of(&self.current("scan_roots")).split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect()
+        super::folder_picker::split_roots(&text_of(&self.current("scan_roots"))).into_iter().map(str::to_owned).collect()
     }
 
     /// Devolve se adicionou: vazio ou repetido não mexe, e quem digitou não perde o texto.
     fn add_root(&mut self, path: &str) -> bool {
-        let (path, mut list) = (path.trim(), self.roots());
-        if path.is_empty() || list.iter().any(|r| r == path) { return false; }
-        list.push(path.to_owned());
-        self.stage("scan_roots", Value::String(list.join(",")))
+        super::folder_picker::roots_with(&text_of(&self.current("scan_roots")), &[], path)
+            .is_some_and(|saved| self.stage("scan_roots", Value::String(saved)))
     }
 
     fn remove_root(&mut self, path: &str) {

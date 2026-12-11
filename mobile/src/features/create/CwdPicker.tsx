@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { FlatList, Pressable, Text, TextInput, View, ScrollView } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { getRootsForServer, relativeTime, scanDirForServer } from '@hangar/core';
+import { getConfigForServer, getRootsForServer, makeDir, patchConfigForServer, relativeTime, scanDirForServer } from '@hangar/core';
 import type { FsRoot, FsEntry, FsScanError, Server, WorktreeRepo, WorktreeStatus } from '@hangar/core';
-import { groupFolders, type FolderRow } from './folderGroups';
+import { groupFolders, samePath, type FolderRow } from './folderGroups';
 import { displayTitle } from '../worktrees/worktreeUi';
 import { readProject } from '../../stores/createPreferences';
 import { loadErrorText } from './loadError';
 import { useCanceledLoadRetry } from './useCanceledLoadRetry';
+import { addScanRoot } from './scanRoots';
+import {
+  AddRootChip, AddRootForm, C_ROW, CompactFolderRow, CompactRowSeparator, NewFolderButton, NewFolderForm, RootChip,
+} from './CwdPickerParts';
+import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { INK } from '../../theme/scale';
 import { useSettingsColors } from '../config/colors';
@@ -28,8 +33,6 @@ function relPath(root: string, path: string): string {
   return parent && path.startsWith(parent) ? path.slice(parent.length) : path;
 }
 
-// Linha do menu compacto: nome e, embaixo, quando foi mexida.
-const C_ROW = 56;
 const WT_ROW = 44;
 
 function parentOf(path: string): string {
@@ -41,6 +44,17 @@ type Item =
   | { kind: 'folder'; entry: FsEntry; group?: FolderRow }
   | { kind: 'worktree'; entry: FsEntry; status: WorktreeStatus }
   | { kind: 'merged'; repo: string; count: number };
+// O servidor recusa nome vazio, começado por ponto ou com barra: nem manda o pedido.
+const folderNameOk = (name: string) => !!name && !name.startsWith('.') && !/[/\\]/.test(name);
+
+function mkdirError(cause: unknown): string {
+  const code = (cause as { status?: number } | null)?.status;
+  if (code === 409) return m.criar_nova_pasta_ja_existe();
+  if (code === 400) return m.criar_nova_pasta_nome_invalido();
+  if (code === 403) return m.criar_nova_pasta_sem_permissao();
+  return m.arquivo_criar_pasta_erro({ erro: loadErrorText(cause, String(cause)) });
+}
+
 const itemKey = (it: Item) => (it.kind === 'merged' ? `merged:${it.repo}` : it.entry.path);
 const NO_REPOS: WorktreeRepo[] = [];
 
@@ -94,6 +108,22 @@ export function CwdPicker({
   const initialScanIndex = useRef(0);
   const startRootsRetry = useCanceledLoadRetry(useCallback(() => setRootsTry((n) => n + 1), []));
   const startScanRetry = useCanceledLoadRetry(useCallback(() => setScanTry((n) => n + 1), []));
+  // Nova pasta: nasce na pasta listada; `listTry` relê só a lista, sem refazer a escolha automática.
+  const [newOpen, setNewOpen] = useState(false);
+  const [newBusy, setNewBusy] = useState(false);
+  const [newError, setNewError] = useState('');
+  const [listTry, setListTry] = useState(0);
+  // Adicionar pasta à lista (vira raiz). `addedRoots` marca a releitura feita aqui: ela abre a raiz
+  // nova e não pode disparar a escolha automática do projeto lembrado.
+  const [rootOpen, setRootOpen] = useState(false);
+  const [rootBusy, setRootBusy] = useState(false);
+  const [rootError, setRootError] = useState('');
+  const addedRoots = useRef<FsRoot[] | null>(null);
+
+  useEffect(() => {
+    setNewOpen(false); setNewError('');
+    setRootOpen(false); setRootError('');
+  }, [server]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -127,7 +157,7 @@ export function CwdPicker({
   useEffect(() => { initialScanIndex.current = 0; }, [server, roots, autoSelect]);
 
   useEffect(() => {
-    if (rootsLoading || rootsError || !roots.length || !autoSelect) return;
+    if (rootsLoading || rootsError || !roots.length || !autoSelect || roots === addedRoots.current) return;
     const controller = new AbortController();
     const retry = startScanRetry();
     setScanError(null);
@@ -182,7 +212,7 @@ export function CwdPicker({
       })
       .finally(() => { if (!controller.signal.aborted) setScanning(false); });
     return () => { retry.cancel(); controller.abort(); };
-  }, [activeRoot, path, server, rootsLoading, scanTry, startScanRetry]);
+  }, [activeRoot, path, server, rootsLoading, scanTry, listTry, startScanRetry]);
 
   // A busca lê cada raiz uma vez por tentativa, sem reiniciar os pedidos a cada letra.
   useEffect(() => {
@@ -223,6 +253,96 @@ export function CwdPicker({
     const p = manualPath.trim();
     if (p) choose(p);
   };
+
+  const listed = activeRoot ? path || activeRoot.path : '';
+  const toggleNewFolder = () => {
+    setNewOpen((v) => !v);
+    setNewError('');
+    setQuery('');
+  };
+  const createFolder = async (name: string) => {
+    if (!activeRoot || newBusy || !name) return;
+    if (!folderNameOk(name)) {
+      setNewError(m.criar_nova_pasta_nome_invalido());
+      haptic.error();
+      return;
+    }
+    const root = activeRoot.path;
+    setNewBusy(true);
+    setNewError('');
+    try {
+      const entry = await makeDir(root, listed === root ? null : listed, name, server);
+      haptic.success();
+      setNewOpen(false);
+      setListTry((n) => n + 1);
+      choose(entry.path, root);
+    } catch (cause) {
+      setNewError(mkdirError(cause));
+      haptic.error();
+    } finally {
+      setNewBusy(false);
+    }
+  };
+
+  const toggleAddRoot = () => {
+    setRootOpen((v) => !v);
+    setRootError('');
+  };
+  const addRoot = async (typed: string) => {
+    if (rootBusy || !typed) return;
+    const fail = (text: string) => { setRootError(text); haptic.error(); };
+    if (roots.some((r) => samePath(r.path, typed))) return fail(m.criar_raiz_ja_existe());
+    setRootBusy(true);
+    setRootError('');
+    try {
+      const saved = (await getConfigForServer(server)).campos.scan_roots?.valor;
+      const next = addScanRoot(saved, typed, roots.map((r) => r.path));
+      if (next === null) return fail(m.criar_raiz_ja_existe());
+      await patchConfigForServer(server, { scan_roots: next });
+      const before = new Set(roots.map((r) => r.path));
+      const fresh = await getRootsForServer(server);
+      addedRoots.current = fresh;
+      setRoots(fresh);
+      // O servidor devolve o caminho real ("~" expandido), só pastas que existem e sem repetir a mesma pasta: a que
+      // não virou aba sai do gravado.
+      const added = fresh.find((r) => !before.has(r.path));
+      if (!added) {
+        await patchConfigForServer(server, { scan_roots: typeof saved === 'string' ? saved : '' })
+          .catch((cause) => console.warn('scan_roots_revert_failed', cause));
+        return fail(m.criar_raiz_nao_apareceu());
+      }
+      haptic.success();
+      setRootOpen(false);
+      selectRoot(added);
+    } catch (cause) {
+      fail(m.criar_raiz_falhou({ erro: loadErrorText(cause, String(cause)) }));
+    } finally {
+      setRootBusy(false);
+    }
+  };
+
+  // Formulários comuns às duas vistas, nas cores do menu compacto (as mesmas da tela de PC). Digitar só limpa a
+  // recusa: o texto fica no formulário.
+  const newFolderForm = newOpen && activeRoot ? (
+    <NewFolderForm
+      error={newError}
+      busy={newBusy}
+      where={m.criar_nova_pasta_onde({ pasta: relPath(activeRoot.path, listed) })}
+      onEdit={() => setNewError('')}
+      onCancel={toggleNewFolder}
+      onSubmit={(name) => void createFolder(name)}
+    />
+  ) : null;
+
+  const addRootChip = <AddRootChip open={rootOpen} onPress={toggleAddRoot} />;
+  const addRootForm = rootOpen ? (
+    <AddRootForm machine={server.label} error={rootError} busy={rootBusy} onEdit={() => setRootError('')}
+      onCancel={toggleAddRoot} onSubmit={(typed) => void addRoot(typed)} />
+  ) : null;
+
+  const newFolderButton = (minHeight: number) => activeRoot
+    ? <NewFolderButton open={newOpen} minHeight={minHeight} onPress={toggleNewFolder} />
+    : null;
 
   const q = query.trim().toLowerCase();
   const rootsByPath = new Map(searchRows.map(({ entry, root }) => [entry.path, root]));
@@ -344,39 +464,22 @@ export function CwdPicker({
         keyboardDismissMode="on-drag"
         // Altura explícita: dentro do painel que encolhe, a lista sem altura colapsava em uma linha.
         style={[styles.cList, { height: items.slice(0, 8).reduce((h, it) => h + (it.kind === 'folder' ? C_ROW : WT_ROW), 0) }]}
-        ItemSeparatorComponent={() => <View style={[styles.cSep, { backgroundColor: c.border }]} />}
+        ItemSeparatorComponent={CompactRowSeparator}
         renderItem={({ item }) => {
           if (item.kind !== 'folder') return special(item);
           const e = item.entry;
-          const on = selected === e.path;
-          const when = relativeTime(e.mtime);
           return (
-            <View style={[styles.cRowWrap, on && { backgroundColor: c.accentDim }]}>
-              <Pressable
-                onPress={() => choose(e.path, rootFor(e).path)}
-                accessibilityRole="button"
-                accessibilityLabel={e.name}
-                accessibilityState={{ selected: on }}
-                style={({ pressed }) => [styles.cRow, pressed && !on && { backgroundColor: c.hover }]}
-              >
-                <Icon name="Folder" size={18} color={c.accent} />
-                <View style={styles.cText}>
-                  <Text style={[styles.cName, { color: c.text }]} numberOfLines={1} ellipsizeMode="tail">{e.name}</Text>
-                  {searching ? <Text style={[styles.cPath, { color: c.muted }]} numberOfLines={1}>{rootFor(e).name} · {relPath(rootFor(e).path, e.path)}</Text>
-                    : e.is_git || when ? (
-                      <View style={styles.cMeta}>
-                        {e.is_git ? <Icon name="GitBranch" size={11} color={c.faint} /> : null}
-                        {when ? <Text style={[styles.cWhen, { color: c.faint }]} numberOfLines={1}>{when}</Text> : null}
-                      </View>
-                    ) : null}
-                </View>
-              </Pressable>
-              {item.group ? copiesBadge(item.group) : null}
-              <Pressable onPress={() => drill(e.path, rootFor(e))} style={({ pressed }) => [styles.cDrill, pressed && { backgroundColor: c.hover }]}
-                         accessibilityRole="button" accessibilityLabel={m.native_create_open({ nome: e.name })}>
-                <Icon name="ChevronRight" size={14} color={c.faint} />
-              </Pressable>
-            </View>
+            <CompactFolderRow
+              c={c}
+              name={e.name}
+              selected={selected === e.path}
+              isGit={e.is_git}
+              when={relativeTime(e.mtime)}
+              place={searching ? `${rootFor(e).name} · ${relPath(rootFor(e).path, e.path)}` : undefined}
+              badge={item.group ? copiesBadge(item.group) : null}
+              onPress={() => choose(e.path, rootFor(e).path)}
+              onDrill={() => drill(e.path, rootFor(e))}
+            />
           );
         }}
       />
@@ -392,21 +495,15 @@ export function CwdPicker({
             {textRetry(() => setRootsTry((n) => n + 1))}
           </View>
         ) : !roots.length ? (
-          note(m.arquivo_sem_raizes())
+          <View style={styles.emptyRoots}>{note(m.arquivo_sem_raizes())}{addRootChip}</View>
         ) : (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsScroll} contentContainerStyle={styles.cChips}
                       accessibilityLabel={m.native_create_roots()} keyboardShouldPersistTaps="handled">
-            {roots.map((r) => {
-              const on = activeRoot?.path === r.path;
-              return (
-                <Pressable key={r.path} onPress={() => selectRoot(r)} accessibilityRole="button" accessibilityState={{ selected: on }}
-                           hitSlop={{ top: 6, bottom: 6 }} style={[styles.chip, on && styles.chipOn]}>
-                  <Text style={[styles.chipTxt, on && styles.chipTxtOn]} numberOfLines={1}>{r.name}</Text>
-                </Pressable>
-              );
-            })}
+            {roots.map((r) => <RootChip key={r.path} name={r.name} on={activeRoot?.path === r.path} onPress={() => selectRoot(r)} />)}
+            {addRootChip}
           </ScrollView>
         )}
+        {addRootForm}
 
         {activeRoot ? (
           <View style={[styles.cSearch, { backgroundColor: c.inset }]}>
@@ -439,6 +536,7 @@ export function CwdPicker({
           </View>
         ) : null}
 
+        {newFolderForm}
         <View style={styles.cRows}>{cRows}</View>
         {searching && searchErrors.length ? <View style={styles.cState}>
           {note(searchErrors.join('\n'), true)}
@@ -446,6 +544,7 @@ export function CwdPicker({
         </View> : null}
         {searching && searchLoading && filtered.length ? note(m.comum_carregando()) : null}
 
+        {newOpen ? null : newFolderButton(44)}
         <View style={[styles.cFooter, { borderTopColor: c.border }]}>
           <Pressable onPress={() => setManualOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: manualOpen }}
                      style={({ pressed }) => [styles.cButton, styles.cButtonOutline, { borderColor: c.border }, pressed && { backgroundColor: c.hover }]}>
@@ -502,19 +601,12 @@ export function CwdPicker({
       {retry(() => setRootsTry((n) => n + 1))}
     </View>
   ) : !roots.length ? (
-    <Text style={styles.muted}>{m.arquivo_sem_raizes()}</Text>
+    <View style={styles.emptyRoots}><Text style={styles.muted}>{m.arquivo_sem_raizes()}</Text>{addRootChip}</View>
   ) : (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsScroll} contentContainerStyle={styles.chips}
                 accessibilityLabel={m.native_create_roots()} keyboardShouldPersistTaps="handled">
-      {roots.map((r) => {
-        const on = activeRoot?.path === r.path;
-        return (
-          <Pressable key={r.path} onPress={() => selectRoot(r)} accessibilityRole="button" accessibilityState={{ selected: on }}
-                     hitSlop={{ top: 6, bottom: 6 }} style={[styles.chip, on && styles.chipOn]}>
-            <Text style={[styles.chipTxt, on && styles.chipTxtOn]} numberOfLines={1}>{r.name}</Text>
-          </Pressable>
-        );
-      })}
+      {roots.map((r) => <RootChip key={r.path} name={r.name} on={activeRoot?.path === r.path} onPress={() => selectRoot(r)} />)}
+      {addRootChip}
     </ScrollView>
   );
 
@@ -583,6 +675,7 @@ export function CwdPicker({
   return (
     <View style={styles.container}>
       {rootsBlock}
+      {addRootForm}
 
       {activeRoot ? (
         <>
@@ -616,6 +709,7 @@ export function CwdPicker({
         </>
       ) : null}
 
+      {newFolderForm}
       <View style={styles.rows}>{rows}</View>
       {searching && searchErrors.length ? <View style={styles.state}>
         <Text style={styles.error} accessibilityRole="alert">{searchErrors.join('\n')}</Text>
@@ -635,6 +729,7 @@ export function CwdPicker({
           <Icon name="FolderOpen" size={14} color={theme.tokens.text.secondary} />
           <Text style={styles.ghostTxt}>{m.native_create_computer_folder()}</Text>
         </Pressable>
+        {newFolderButton(36)}
       </View>
       {manualOpen ? (
         <View style={styles.manual}>
@@ -670,17 +765,6 @@ const styles = StyleSheet.create((theme) => ({
   error: { fontSize: theme.base.text.xs, color: theme.tokens.status.error },
   chipsScroll: { flexGrow: 0, flexShrink: 0 },
   chips: { flexDirection: 'row', gap: theme.base.space[2] },
-  chip: {
-    height: 32,
-    paddingHorizontal: theme.base.space[3],
-    borderRadius: theme.base.radius.full,
-    borderWidth: 1,
-    borderColor: theme.tokens.border.default,
-    justifyContent: 'center',
-  },
-  chipOn: { backgroundColor: theme.tokens.accent.dim, borderColor: theme.tokens.accent.base },
-  chipTxt: { fontSize: theme.base.text.xs, color: theme.tokens.text.primary },
-  chipTxtOn: { fontWeight: theme.base.weight.medium },
   skeleton: { borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.border.default },
   skeletonSoft: { opacity: 0.6 },
   chipSkeleton: { width: 96, height: 32, borderRadius: theme.base.radius.full },
@@ -734,7 +818,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   when: { flexShrink: 0, fontSize: theme.base.text.xxs, color: theme.tokens.text.muted, opacity: 0.8 },
   drill: { width: 40, height: 44, borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center' },
-  footer: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
+  footer: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[2] },
   outline: {
     minHeight: 36,
     paddingHorizontal: theme.base.space[3],
@@ -775,17 +859,8 @@ const styles = StyleSheet.create((theme) => ({
   cList: { flexGrow: 0, flexShrink: 1 },
   cSkeletons: { gap: theme.base.space[4], paddingVertical: theme.base.space[3], paddingLeft: theme.base.space[2] },
   cSkeleton: { height: 8, borderRadius: theme.base.radius.full },
-  cRowWrap: { flexDirection: 'row', alignItems: 'center', borderRadius: theme.base.radius.md },
-  cRow: { flex: 1, minWidth: 0, height: C_ROW, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingLeft: theme.base.space[2], borderRadius: theme.base.radius.md },
-  cText: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
-  cMeta: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
-  cName: { flexShrink: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
-  cWhen: { flexShrink: 1, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] },
   cBadge: { height: 24, paddingHorizontal: theme.base.space[2], borderRadius: theme.base.radius.full, justifyContent: 'center', marginLeft: theme.base.space[1] },
   cBadgeTxt: { fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.semibold },
-  cDrill: { width: 44, height: C_ROW, borderRadius: theme.base.radius.md, alignItems: 'center', justifyContent: 'center' },
-  // Recuo até o texto: 8 de margem + ícone 18 + gap 12.
-  cSep: { height: StyleSheet.hairlineWidth, marginLeft: theme.base.space[10] - theme.base.space[0.5] },
   cChips: { flexDirection: 'row', gap: theme.base.space[1.5] },
   cFooter: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingTop: theme.base.space[2], borderTopWidth: StyleSheet.hairlineWidth },
   cButton: { flex: 1, minWidth: 0, height: 44, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.md, alignItems: 'center', justifyContent: 'center' },
@@ -804,4 +879,6 @@ const styles = StyleSheet.create((theme) => ({
   wtBranch: { flex: 1, minWidth: 0, fontSize: theme.base.text.xs, fontFamily: theme.base.fontMono },
   wtChip: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
   wtMore: { fontSize: theme.base.text.xs },
+  // Raízes vazias com o "+" ao lado.
+  emptyRoots: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
 }));
