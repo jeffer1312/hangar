@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { errorClass, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
 import type { AccountSession, EventSourceLike, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
 import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
@@ -101,6 +101,8 @@ const MACHINE_EVENTS_RETRY_MS = [5000, 10_000, 30_000, 60_000];
 let machineEvents: { source: EventSourceLike; key: string } | null = null;
 let machineEventsTimer: ReturnType<typeof setTimeout> | undefined;
 let machineEventsFailures = 0;
+// A falha do serviço (stream ou leitura) já está no diário: só ping ou online do stream encerram a queda.
+let machineEventsLogged = false;
 let machineEventsSeq = 0;
 // Conta (serviço e token) que o stream recusou com 401: só outra conta abre de novo.
 let machineEventsRefused: string | null = null;
@@ -373,11 +375,9 @@ function waitingOnNetwork(s: Server) {
   return !s.invite && !!connectHostOf(s) && !lastFailureHttp.get(s.id) && (failures.has(s.id) || isServerParked(s.id));
 }
 
+// A espera e o recuo sobrevivem ao fechamento: máquina que cai e volta não reabre o stream antes da hora.
 function closeMachineEvents() {
   machineEventsSeq++;
-  clearTimeout(machineEventsTimer);
-  machineEventsTimer = undefined;
-  machineEventsFailures = 0;
   const current = machineEvents;
   machineEvents = null;
   current?.source.close();
@@ -404,11 +404,16 @@ function syncMachineEvents(get: () => SessionsState, set: (p: Partial<SessionsSt
   });
 }
 
+// A VPS fora não é a máquina: só a primeira falha seguida vai ao diário.
+function machineEventsFailed(error: unknown) {
+  if (!machineEventsLogged) registrarDiag({ evento: 'servidor.checagem_falhou', nivel: 'aviso', tela: 'lista', codigo: 'connect_events',
+    classe: errorClass(error) });
+  machineEventsLogged = true;
+}
+
 function openMachineEventsStream(account: AccountSession, key: string, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
   const failed = (status: number) => {
-    // A VPS fora não é a máquina: só a primeira falha seguida vai ao diário.
-    if (machineEventsFailures === 0) registrarDiag({ evento: 'servidor.checagem_falhou', nivel: 'aviso', tela: 'lista', codigo: 'connect_events',
-      classe: errorClass({ status }) });
+    machineEventsFailed({ status });
     if (status === 401) {
       machineEventsRefused = key;
       return;
@@ -430,16 +435,25 @@ function openMachineEventsStream(account: AccountSession, key: string, get: () =
   const current = { source, key };
   machineEvents = current;
   const live = () => machineEvents === current;
+  const healthy = () => {
+    machineEventsFailures = 0;
+    machineEventsLogged = false;
+  };
   // Sem ouvir o ping, o vigia do adaptador fecharia o stream calado.
   source.addEventListener('ping', () => {
-    if (live()) machineEventsFailures = 0;
+    if (live()) healthy();
   });
   source.addEventListener('online', (e) => {
     if (!live()) return;
-    machineEventsFailures = 0;
+    healthy();
     const event = parseMachineOnline(e.data);
     if (event) retryOnlineMachine(event.host.toLowerCase(), get, set);
   });
+  // O aviso que saiu enquanto o stream abria (ou depois que o serviço o fechou por atraso) não chega por ele.
+  listMachines(account).then((machines) => {
+    if (!live()) return;
+    for (const machine of machines) if (machine.online) retryOnlineMachine(machine.host.toLowerCase(), get, set);
+  }, machineEventsFailed);
   source.onerror = (event) => {
     if (!live()) return;
     machineEvents = null;
@@ -1330,6 +1344,10 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   pause();
   connecting.clear();
   machineEventsRefused = null;
+  clearTimeout(machineEventsTimer);
+  machineEventsTimer = undefined;
+  machineEventsFailures = 0;
+  machineEventsLogged = false;
   connectRetried.clear();
   connectAccount = async () => null;
   foreground = true;

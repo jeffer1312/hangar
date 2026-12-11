@@ -1701,6 +1701,89 @@ describe('recusas e recuperação da lista', () => {
       rel();
     });
 
+    const listUrl = `${service}/v1/machines`;
+    const listings = () => fetchMock.mock.calls.filter(([url]) => url === listUrl).length;
+    // O serviço responde a leitura das máquinas com o túnel dela no estado de `state.up`; `vps.up` falso derruba a leitura.
+    function serviceLists(state: { up: boolean }, vps = { up: true }) {
+      const machineFetch = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url !== listUrl) return machineFetch(url, init);
+        if (!vps.up) throw new TypeError('offline');
+        const body = JSON.stringify([{ machine_id: 'pc1', name: 'pc1', host, online: state.up }]);
+        return { ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body) } as Response;
+      });
+    }
+
+    test('máquina já online quando o stream abre reconecta sem evento', async () => {
+      const { state, attempts } = lostMachine();
+      serviceLists(state);
+      const back: unknown[] = [];
+      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_online') back.push(entry); }, novoReq: () => '' });
+      const rel = await fourDrops();
+      expect(listings()).toBe(1);
+      const before = attempts();
+      state.up = true;
+      notices().at(-1)!.onerror?.({});
+      await advance(5000);
+      expect(listings()).toBe(2);
+      expect(attempts()).toBe(before + 1);
+      expect(useSessions.getState().byServer[0].error).toBeNull();
+      expect(back).toHaveLength(1);
+      rel();
+    });
+
+    test('leitura das máquinas que falha não derruba o stream e vai ao diário uma vez', async () => {
+      const { state, attempts } = lostMachine();
+      const failures: unknown[] = [];
+      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_events') failures.push(entry); }, novoReq: () => '' });
+      const rel = await fourDrops();
+      const stream = notices().at(-1)!;
+      expect(listings()).toBe(1);
+      expect(failures).toHaveLength(1);
+      await advance(120_000);
+      expect(stream.close).not.toHaveBeenCalled();
+      expect(notices()).toHaveLength(1);
+      stream.onerror?.({});
+      await advance(5000);
+      expect(listings()).toBe(2);
+      expect(failures).toHaveLength(1);
+      const before = attempts();
+      state.up = true;
+      notices().at(-1)!.trigger('online', online());
+      await settle();
+      expect(attempts()).toBe(before + 1);
+      rel();
+    });
+
+    test('máquina que cai e volta com a VPS fora não pula a espera de reabertura', async () => {
+      const { state } = lostMachine();
+      const rel = useSessions.getState().retain();
+      await settle();
+      machineStreams()[0].onerror?.({});
+      await settle();
+      expect(notices()).toHaveLength(1);
+      notices()[0].onerror?.({});
+      // Volta e cai de novo antes dos 5 s da espera.
+      state.up = true;
+      await advance(2000);
+      expect(useSessions.getState().byServer[0].error).toBeNull();
+      state.up = false;
+      machineStreams().at(-1)!.onerror?.({});
+      await settle();
+      expect(notices()).toHaveLength(1);
+      await advance(2999);
+      expect(notices()).toHaveLength(1);
+      await advance(1);
+      expect(notices()).toHaveLength(2);
+      // O recuo segue de onde estava: a próxima espera é de 10 s, não de 5 s.
+      notices().at(-1)!.onerror?.({});
+      await advance(9999);
+      expect(notices()).toHaveLength(2);
+      await advance(1);
+      expect(notices()).toHaveLength(3);
+      rel();
+    });
+
     test('online com a máquina ainda fora registra a volta uma vez por queda', async () => {
       lostMachine();
       const back: unknown[] = [];
