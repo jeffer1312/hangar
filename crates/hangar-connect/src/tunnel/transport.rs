@@ -706,6 +706,33 @@ mod tests {
         req.headers().get(name).map(|v| v.to_str().unwrap().to_owned())
     }
 
+    /// O `frps` que aceita o TCP e não responde ao aperto de mão não pode prender a ligação.
+    #[tokio::test]
+    async fn silent_server_after_tcp_times_out_the_dial() {
+        let (root, _, _) = test_pki();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (hello_tx, hello_rx) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut first = [0u8; 1];
+            tcp.read_exact(&mut first).await.unwrap();
+            hello_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+            drop(tcp);
+        });
+
+        let endpoint = Endpoint { server_addr: "localhost".into(), port, extra_root: Some(root), proxy: None, ignored_proxy: None };
+        let attempt = tokio::spawn(async move { connect(&endpoint).await.err() });
+        timeout(CEILING, hello_rx).await.unwrap().unwrap();
+        // O relógio para só com o cliente já esperando a resposta do TLS.
+        tokio::time::pause();
+        tokio::time::advance(DIAL_TIMEOUT).await;
+        let failed = timeout(CEILING, attempt).await.expect("a ligação ficou presa no aperto de mão").unwrap();
+        assert!(matches!(failed, Some(TransportError::Timeout)), "{failed:?}");
+        server.abort();
+    }
+
     #[tokio::test]
     async fn tls_websocket_and_yamux_handshake_reach_the_server() {
         let (root, leaf, key) = test_pki();
