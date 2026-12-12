@@ -1171,8 +1171,10 @@ impl Engine {
             return;
         };
         if self.rpc.contains_key(&request_id) { return; }
-        // Filhas e comandos locais perdem a continuação na restauração; a resposta antiga não deve ganhar outra interpretação.
-        if operation_id.starts_with("subagent:") || operation_id.starts_with("codex-slash:") || frame["params"]["threadId"].as_str().is_some_and(|thread|thread!=self.thread_id) {
+        // Sem a continuação original, essas respostas antigas não podem iniciar outra ação nem prender a sessão.
+        if operation_id.starts_with("subagent:") || operation_id.starts_with("codex-slash:")
+            || (operation_id.starts_with("hook_trust:") && matches!(method, "hooks/list" | "config/batchWrite"))
+            || frame["params"]["threadId"].as_str().is_some_and(|thread|thread!=self.thread_id) {
             self.wires.insert(operation_id,Wire {interaction:None,request_id:Some(request_id),server_request:None,server_epoch:None,final_result:true});
             return;
         }
