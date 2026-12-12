@@ -428,8 +428,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   terminal e sem terminal preserva a thread e suas escolhas; só confirma quando o destino
   carregou a conversa. Assinar eventos com `thread/resume` não sobrescreve sandbox nem aprovação.
   A reaprovação antecipada dos hooks pode receber resposta tardia depois do prazo e a sessão
-  pode ficar ociosa. A compactação e os pedidos de turno sem confirmação continuam bloqueando
-  outra operação que exige a sessão ociosa.
+  pode ficar ociosa. Ao retomar a sessão após reinício do servidor, descarte as respostas de
+  reaprovação interna da execução anterior, que perderam a continuação. A compactação e os
+  pedidos de turno sem confirmação continuam bloqueando outra operação que exige a sessão ociosa.
 
 - **Comandos do compositor do Codex atuam na conversa vinculada.** O catálogo da sessão inclui
   `/goal`, `/plan` e `/pwd` (também `/cwd`), com ou sem terminal. A meta pertence ao Codex:
@@ -3029,6 +3030,12 @@ que permaneciam no mapa aguardando resposta tardia. A guarda exigia o mapa vazio
 a sessão ociosa. Os testes reproduzem a expiração de `hooks/list` e `config/batchWrite` e conferem
 o envio de `thread/compact/start`, além da recusa de outra compactação enquanto a primeira segue
 sem confirmação.
+
+Em 12/12/2026, o servidor recusou duas compactações de uma sessão sem terminal que recebeu e
+concluiu um turno entre elas. Após o reinício, a fila tinha 14 pares de `hooks/list` e
+`config/batchWrite` com escrita aceita e operação lógica incerta. O motor restaurava essas
+chamadas sem a continuação `hook_trust`, e elas bloqueavam a ociosidade indefinidamente.
+O descarte na restauração exige o prefixo interno `hook_trust:` e um desses dois métodos.
 
 A assinatura de eventos não pode impor Full Access: isso desfazia a permissão preservada pelo
 lançador. Monitor de estado e prévia também precisam sobreviver à troca do cliente. Falha ao
