@@ -75,10 +75,11 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
     })) : []),
   ] : [];
   const alternar = () => setAcoes((v) => !v);
+  const linkProps = { plain: true, selectable: false, onLinkLongPress: alternar };
   // Legenda com citação ou elemento (bloco <hangar-ref>): segmentos no lugar do texto cru.
   const renderCaption = (t: string) => (hasContextRefs(t)
-    ? <ContextRefView text={t} onQuoteClick={onQuoteClick} />
-    : <InlineText plain selectable={false} onLinkLongPress={alternar} style={[styles.txt, { color: theme.tokens.text.primary }]}>{t}</InlineText>);
+    ? <ContextRefView text={t} onLinkLongPress={alternar} onQuoteClick={onQuoteClick} />
+    : <InlineText {...linkProps} style={[styles.txt, { color: theme.tokens.text.primary }]}>{t}</InlineText>);
 
   // O texto não é `selectable`: no Android a seleção come o toque longo que abre as ações, e copiar
   // já está lá.
@@ -107,12 +108,12 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
     return bolha(
       <>
         <Text style={[styles.voiceLabel, { color: theme.tokens.text.secondary }]}>{m.voice_message_origin()}</Text>
-        <InlineText plain selectable={false} onLinkLongPress={alternar} style={[styles.txt, { color: theme.tokens.text.primary }]}>{voice.input}</InlineText>
+        <InlineText {...linkProps} style={[styles.txt, { color: theme.tokens.text.primary }]}>{voice.input}</InlineText>
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: showOriginal }}
           onPress={() => setShowOriginal(value => !value)} style={styles.detailsButton}>
           <Text style={{ color: theme.tokens.text.secondary }}>{m.voice_message_original()}</Text>
         </Pressable>
-        {showOriginal ? <InlineText plain selectable={false} onLinkLongPress={alternar} style={[styles.txt, { color: theme.tokens.text.secondary }]}>{text}</InlineText> : null}
+        {showOriginal ? <InlineText {...linkProps} style={[styles.txt, { color: theme.tokens.text.secondary }]}>{text}</InlineText> : null}
       </>,
       voice.input,
       true,
@@ -122,7 +123,7 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   // Se há imagens válidas, exibe legenda + thumbnails; senão fallback texto cru
   if (hasImages) {
     if (!server) return bolha(<>
-      {caption ? <InlineText plain selectable={false} onLinkLongPress={alternar} style={[styles.txt, { color: theme.tokens.text.primary }]}>{caption}</InlineText> : null}
+      {caption ? <InlineText {...linkProps} style={[styles.txt, { color: theme.tokens.text.primary }]}>{caption}</InlineText> : null}
       <Text style={[styles.txt, { color: theme.tokens.status.error }]} accessibilityRole="alert">{m.chat_servidor_removido()}</Text>
     </>, caption || body);
     // Anexo que não é foto (`📎 arquivo:`): o card de download, embaixo das miniaturas.

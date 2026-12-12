@@ -246,7 +246,12 @@ pub fn checkbox(label: &str) -> Option<(bool, &str)> {
         (_, ']') => (false, 0),
         (_, ch) => match chars.next()? { (at, ']') => (!ch.is_whitespace(), at), _ => return None },
     };
-    Some((mark, rest[close + 1..].trim_start()))
+    let label = &rest[close + 1..];
+    if let Some(target) = label.strip_prefix('(')
+        && crate::http_links::url_len(target.trim_start_matches('<')) > 0 {
+        return None;
+    }
+    Some((mark, label.trim_start()))
 }
 
 /// Porta de `proposedPlan` (core): conteúdo entre `<proposed_plan>` em linhas próprias, fora de cerca.
@@ -655,6 +660,11 @@ mod tests {
         let picked = toggle(&multi, &Pick::Text("x".into()), 1);
         assert_eq!(picked, Pick::Options(vec![1]));
         assert_eq!(toggle(&multi, &picked, 1), Pick::Empty);
+    }
+
+    #[test]
+    fn http_links_are_not_checked_options() {
+        assert_eq!(checkbox("[A](https://example.test/a)"), None);
     }
 
     #[test]

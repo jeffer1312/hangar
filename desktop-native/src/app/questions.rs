@@ -105,6 +105,10 @@ pub(crate) fn color_text(text: &str, scope: &str) -> AnyElement {
     let mut swatch_idx = 0usize;
     for span in spans {
         match span {
+            // Um rótulo Markdown pode ter espaços. O TextView faz a quebra sem partir o link.
+            ColorSpan::Text(chunk) if chunk.contains("://") => {
+                row = row.child(div().min_w_0().child(linked_text(chunk, &format!("{scope}-{swatch_idx}"))));
+            }
             ColorSpan::Text(chunk) => for (n, line) in chunk.split('\n').enumerate() {
                 // Quebra explícita: um item de largura toda leva o resto para a linha de baixo do `flex_wrap`.
                 if n > 0 { row = row.child(div().w_full()); }
@@ -127,7 +131,7 @@ pub(crate) fn color_text(text: &str, scope: &str) -> AnyElement {
                             div()
                                 .whitespace_nowrap()
                                 .when(trail > 0, |el| el.mr(px(4. * trail as f32)))
-                                .child(linked_text(trimmed, &format!("{scope}-{swatch_idx}-{n}-{start}"))),
+                                .child(trimmed.to_owned()),
                         );
                     } else if trail > 0 {
                         row = row.child(div().w(px(4. * trail as f32)).flex_shrink_0());
@@ -769,6 +773,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn http_links_still_open_on_the_first_click_after_selecting_text(cx: &mut TestAppContext) {
+        const URL: &str = "http://127.0.0.1:8765/guia?item=2#menu";
+        struct Menu;
+        impl Render for Menu {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(600.)).child(gpui_kit::base::TextSelectionLayer)
+                    .child(div().debug_selector(|| "menu-text".into())
+                        .child(super::linked_text(&format!("Texto para copiar {URL}"), "menu")))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Menu);
+        draw(cx);
+        let bounds = cx.debug_bounds("menu-text").unwrap();
+        let at = |x| point(bounds.left() + px(x), bounds.center().y);
+        cx.simulate_mouse_down(at(2.), gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at(80.), gpui::MouseButton::Left, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_up(at(80.), gpui::MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(cx.update(|window, cx| gpui_kit::base::TextSelection::has_selection(window, cx)));
+        assert!(cx.opened_url().is_none());
+        // Os dois eventos podem chegar no mesmo quadro, antes de a seleção sumir da tela.
+        cx.update(|window, cx| {
+            let position = at(175.);
+            let modifiers = Modifiers::default();
+            let button = gpui::MouseButton::Left;
+            window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position, modifiers, button, click_count: 1, first_mouse: false,
+            }), cx);
+            window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position, modifiers, button, click_count: 1,
+            }), cx);
+        });
+        assert_eq!(cx.opened_url().as_deref(), Some(URL));
+    }
+
+    #[gpui::test]
     fn http_links_in_options_open_without_picking(cx: &mut TestAppContext) {
         const URL: &str = "http://127.0.0.1:8765/a_(b)?x=1&y=2#abcdef";
         struct Choice(bool);
@@ -776,7 +818,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 gpui_kit::component::radio::Radio::new("choice").checked(self.0)
                     .child(div().debug_selector(|| "target".into())
-                        .child(super::color_text(&format!("({URL})."), "option")))
+                        .child(super::color_text(&format!("[Ver guia]({URL}) com a cor #3478E6."), "option")))
                     .child(div().debug_selector(|| "action".into()).child("Selecionar"))
                     .on_click(cx.listener(|this, _, _, _| this.0 = true))
             }

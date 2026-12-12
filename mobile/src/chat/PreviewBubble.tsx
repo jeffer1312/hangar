@@ -51,9 +51,9 @@ export function PreviewBubble({ text, md, full, streaming = true }: Props) {
       {todo ? (
         <View style={styles.todo}>
           <EnrichedMarkdownText markdown={todo.head} markdownStyle={mdStyle} flavor="github" onLinkPress={onMarkdownLinkPress} />
-          <Text style={[styles.todoBody, { color: theme.tokens.text.secondary }]}>
+          <InlineText plain style={[styles.todoBody, { color: theme.tokens.text.secondary }]}>
             {todo.body}
-          </Text>
+          </InlineText>
           {!prose && streaming ? <Caret /> : null}
         </View>
       ) : null}

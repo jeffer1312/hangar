@@ -7446,7 +7446,10 @@ impl Hangar {
             let tabs = ask.payload.questions.iter().enumerate().map(|(qi, item)| {
                 let done = picks.get(qi).is_some_and(|pick| interaction::answer(ask, item, pick).is_some());
                 let label = if item.header.is_empty() { tr("ask_tab").replace("{n}", &(qi + 1).to_string()) } else { item.header.clone() };
-                Tab::new().label(label).when(done, |tab| tab.prefix(chrome::small_icon(IconName::Check, 12., theme::success())))
+                let tab = if label.contains("://") {
+                    Tab::new().aria_label(label.clone()).child(questions::linked_text(&label, &format!("tab-{qi}")))
+                } else { Tab::new().label(label) };
+                tab.when(done, |tab| tab.prefix(chrome::small_icon(IconName::Check, 12., theme::success())))
             }).collect::<Vec<_>>();
             let (fp, form) = (fingerprint.clone(), form.clone());
             TabBar::new("ask-tabs").underline().small().selected_index(tab).children(tabs)

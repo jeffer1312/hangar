@@ -1,7 +1,11 @@
-import { Text, type StyleProp, type TextProps, type TextStyle } from 'react-native';
+import type { ComponentType } from 'react';
+import { Text, type ViewProps, type StyleProp, type TextProps, type TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { httpTextParts, questionParts } from '@hangar/core';
 import { openTextLink } from './openTextLink';
+
+// O Text nativo recebe o fim do toque, mas a tipagem expõe o evento só na View.
+const LinkText: ComponentType<TextProps & Pick<ViewProps, 'onTouchEnd'>> = Text;
 
 interface Props extends Omit<TextProps, 'children'> {
   children: string;
@@ -20,10 +24,11 @@ export function InlineText({ children, plain, onLinkError, onLinkLongPress, link
   return <Text selectable {...props}>{parts.map((part, i) => {
     if (part.kind === 'text') return part.text;
     if (part.kind === 'code') return <Text key={i} style={[{ fontFamily: theme.base.fontMono }, codeStyle]}>{part.text}</Text>;
-    return <Text key={i} accessibilityRole="link"
+    return <LinkText key={i} accessibilityRole="link"
+      onTouchEnd={event => event.stopPropagation()}
       style={{ color: linkColor ?? theme.tokens.accent.base, textDecorationLine: 'underline' }}
       onLongPress={(event) => { event.stopPropagation(); onLinkLongPress?.(); }}
       onPress={(event) => { event.stopPropagation(); openTextLink(part.href ?? part.text, onLinkError); }}
-    >{part.text}</Text>;
+    >{part.text}</LinkText>;
   })}</Text>;
 }

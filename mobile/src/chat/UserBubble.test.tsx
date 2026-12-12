@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { composeWithContextRefs } from '@hangar/core';
 import { describe, expect, it, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -41,6 +42,15 @@ async function render(text: string) {
 }
 
 describe('recados na bolha', () => {
+  it('toque longo no link junto da citação mantém o menu de cópia', async () => {
+    const text = composeWithContextRefs([{ kind: 'quote', source: 'ref', text: 'trecho', before: '', after: '', comment: '' }], 'https://example.test/copy');
+    const { container, root } = await render(text);
+    try {
+      const link = container.querySelector('[role="link"]')!;
+      await act(async () => { link.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
+      expect(container.querySelector('output')?.textContent).toBe(text);
+    } finally { act(() => root.unmount()); }
+  });
   it('toque longo em mensagem só com URL mantém o menu de cópia', async () => {
     const url = 'https://example.test/copy';
     const { container, root } = await render(url);

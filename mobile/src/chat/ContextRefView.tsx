@@ -12,7 +12,12 @@ import { mkMutedMarkdownStyle } from './AssistantBubble';
 // Mensagem do usuário com blocos <hangar-ref>: a citação em destaque (barra à esquerda) com o
 // comentário fora dela, o elemento como cartão compacto, as linhas de arquivo com o nome, as linhas e o
 // código em fonte monoespaçada, e o texto digitado como sempre.
-export function ContextRefView({ text, onQuoteClick }: { text: string; onQuoteClick?: (ref: QuoteRef) => void }) {
+interface ContextActions {
+  onQuoteClick?: (ref: QuoteRef) => void;
+  onLinkLongPress?: () => void;
+}
+
+export function ContextRefView({ text, onQuoteClick, onLinkLongPress }: ContextActions & { text: string }) {
   const { theme } = useUnistyles();
   const segments = useMemo(() => parseContextRefs(text), [text]);
   // O trecho do nativo é a fonte Markdown; o do app e da web, o texto da tela. Os dois passam pelo
@@ -21,13 +26,13 @@ export function ContextRefView({ text, onQuoteClick }: { text: string; onQuoteCl
   return (
     <View style={styles.col}>
       {segments.map((seg, i) => ('ref' in seg
-        ? <RefItem key={i} refItem={seg.ref} md={md} onQuoteClick={onQuoteClick} />
-        : seg.text.trim() ? <InlineText plain key={i} style={styles.txt}>{seg.text.trim()}</InlineText> : null))}
+        ? <RefItem key={i} refItem={seg.ref} md={md} onQuoteClick={onQuoteClick} onLinkLongPress={onLinkLongPress} />
+        : seg.text.trim() ? <InlineText plain selectable={false} onLinkLongPress={onLinkLongPress} key={i} style={styles.txt}>{seg.text.trim()}</InlineText> : null))}
     </View>
   );
 }
 
-function RefItem({ refItem, md, onQuoteClick }: { refItem: ContextRef; md: MarkdownStyle; onQuoteClick?: (ref: QuoteRef) => void }) {
+function RefItem({ refItem, md, onQuoteClick, onLinkLongPress }: ContextActions & { refItem: ContextRef; md: MarkdownStyle }) {
   const { theme } = useUnistyles();
   const [html, setHtml] = useState(false);
   const comment = refItem.comment.trim();
@@ -66,7 +71,7 @@ function RefItem({ refItem, md, onQuoteClick }: { refItem: ContextRef; md: Markd
         <View style={[styles.card, { borderColor: theme.tokens.border.subtle }]}>
           <Text style={[styles.headTxt, { color: theme.tokens.accent.base }]}>{m.cite_element()}</Text>
           <Text style={[styles.name, { color: theme.tokens.text.primary }]}>{contextRefLabel({ ...refItem, comment: '' })}</Text>
-          {refItem.url ? <InlineText plain style={[styles.url, { color: theme.tokens.text.muted }]} numberOfLines={1}>{refItem.url}</InlineText> : null}
+          {refItem.url ? <InlineText plain selectable={false} onLinkLongPress={onLinkLongPress} style={[styles.url, { color: theme.tokens.text.muted }]} numberOfLines={1}>{refItem.url}</InlineText> : null}
           {refItem.html ? (
             <>
               <Pressable onPress={() => setHtml((v) => !v)} hitSlop={6} style={styles.toggle} accessibilityRole="button" accessibilityState={{ expanded: html }}>
@@ -77,7 +82,7 @@ function RefItem({ refItem, md, onQuoteClick }: { refItem: ContextRef; md: Markd
           ) : null}
         </View>
       )}
-      {comment ? <InlineText plain style={styles.txt}>{comment}</InlineText> : null}
+      {comment ? <InlineText plain selectable={false} onLinkLongPress={onLinkLongPress} style={styles.txt}>{comment}</InlineText> : null}
     </>
   );
 }

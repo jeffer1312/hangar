@@ -1,7 +1,7 @@
 <script lang="ts">
   import InlineText from './InlineText.svelte';
   import * as m from '../paraglide/messages';
-  import { kindOf, isPermission as isPermissionFn, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
+  import { kindOf, optionCheckbox, isPermission as isPermissionFn, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
   interface Props {
     question: string;
     options: string[];
@@ -47,12 +47,9 @@
   // DIFERENTES: cada toque alterna uma opção e o picker continua aberto; quem envia é o botão.
   // Sem isso dava pra marcar e não dava pra enviar, e a única saída era Cancelar (relatado com
   // print, 28/08/2026).
-  const CAIXA = /^\[(.?)\]\s*/;
-  const multipla = $derived(options.some((o) => CAIXA.test(o)));
-  const marcadas = $derived(options.filter((o) => /^\[[^\s\]]\]/.test(o)).length);
-  /** Rótulo sem a caixinha — ela vira o estado visual do botão, não texto. */
-  function semCaixa(o: string): string { return o.replace(CAIXA, ''); }
-  function marcada(o: string): boolean { return /^\[[^\s\]]\]/.test(o); }
+  const boxes = $derived(options.map(optionCheckbox));
+  const multipla = $derived(boxes.some(Boolean));
+  const marcadas = $derived(boxes.filter(box => box?.checked).length);
 
   const kinds = $derived(options.map(kindOf));
   const isPermission = $derived(!planReview && isPermissionFn(options));
@@ -75,7 +72,7 @@
         class:option-btn--deny={isPermission && kinds[i] === 'deny'}
         style="animation-delay: {i * 40}ms"
         onclick={() => planKey(opt) === 'changes' ? (feedbackOpen = !feedbackOpen) : displayed.onSelect(i + 1, displayed.interactionId)}
-        aria-pressed={multipla ? marcada(opt) : undefined}
+        aria-pressed={multipla ? !!boxes[i]?.checked : undefined}
         aria-expanded={planKey(opt) === 'changes' ? feedbackOpen : undefined}
         title={planKey(opt) ? opt : undefined}
         aria-label={planKey(opt) ? `${i + 1}. ${opt}` : undefined}
@@ -83,11 +80,11 @@
         <span class="opt-num">{i + 1}.</span>
         {#if multipla}
           <!-- Decorativo: quem anuncia marcado/desmarcado e o aria-pressed do botao. -->
-          <span class="opt-caixa" class:opt-caixa--on={marcada(opt)} aria-hidden="true">
-            {marcada(opt) ? '✔' : ''}
+          <span class="opt-caixa" class:opt-caixa--on={!!boxes[i]?.checked} aria-hidden="true">
+            {!!boxes[i]?.checked ? '✔' : ''}
           </span>
         {/if}
-        <span class="opt-text"><InlineText text={multipla ? semCaixa(opt) : label(opt)} /></span>
+        <span class="opt-text"><InlineText text={multipla ? boxes[i]?.label ?? opt : label(opt)} /></span>
       </button>
       {#if feedbackOpen && planKey(opt) === 'changes'}
         <form class="plan-feedback" onsubmit={(e) => { e.preventDefault(); void sendFeedback(i + 1, displayed.interactionId, displayed.onSelect); }}>

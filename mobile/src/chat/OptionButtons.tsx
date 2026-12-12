@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { kindOf, isPermission, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
+import { kindOf, optionCheckbox, isPermission, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../theme/superficie';
 import { haptic } from '../ui/haptics';
@@ -33,9 +33,6 @@ const PLAN_LABEL: Record<PlanChoiceKey, () => string> = {
 
 // MÚLTIPLA ESCOLHA: o TUI desenha a caixinha antes do rótulo ("[ ] Alfa", "[✔] Alfa"), e só por ela
 // dá pra saber. Marcar e enviar são ações diferentes: o toque alterna, quem envia é o botão.
-const CAIXA = /^\[(.?)\]\s*/;
-const marcada = (o: string) => /^\[[^\s\]]\]/.test(o);
-
 export function OptionButtons(props: Props) {
   return <OptionButtonsContent key={props.interactionId} {...props} />;
 }
@@ -48,8 +45,9 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
   const kinds = options.map((o) => kindOf(o));
-  const multipla = options.some((o) => CAIXA.test(o));
-  const marcadas = options.filter(marcada).length;
+  const boxes = options.map(optionCheckbox);
+  const multipla = boxes.some(Boolean);
+  const marcadas = boxes.filter(box => box?.checked).length;
   const locked = useRef(false);
   const mounted = useRef(true);
   const [busy, setBusy] = useState(false);
@@ -104,7 +102,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
               }}
               disabled={busy}
               accessibilityLabel={planKey ? `${i + 1}. ${opt}` : undefined}
-              accessibilityState={{ disabled: busy, busy, checked: multipla ? marcada(opt) : undefined, expanded: changes ? feedbackOpen : undefined }}
+              accessibilityState={{ disabled: busy, busy, checked: multipla ? !!boxes[i]?.checked : undefined, expanded: changes ? feedbackOpen : undefined }}
               style={[
                 styles.btn,
                 { backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.default },
@@ -127,11 +125,11 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
               </Text>
               {multipla ? (
                 <View
-                  style={[styles.caixa, { borderColor: theme.tokens.border.default }, marcada(opt) && { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base }]}
+                  style={[styles.caixa, { borderColor: theme.tokens.border.default }, !!boxes[i]?.checked && { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base }]}
                   accessibilityElementsHidden
                   importantForAccessibility="no-hide-descendants"
                 >
-                  {marcada(opt) ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
+                  {!!boxes[i]?.checked ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
                 </View>
               ) : null}
               <InlineText
@@ -145,7 +143,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
                   isDeny && { color: theme.tokens.status.error },
                 ]}
               >
-                {multipla ? opt.replace(CAIXA, '') : planKey ? PLAN_LABEL[planKey]() : opt}
+                {multipla ? boxes[i]?.label ?? opt : planKey ? PLAN_LABEL[planKey]() : opt}
               </InlineText>
             </Pressable>
             {changes && feedbackOpen ? (

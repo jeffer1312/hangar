@@ -2,6 +2,10 @@ export type QuestionPart = { kind: 'text' | 'code' | 'link'; text: string; href?
 
 /** Texto puro: só HTTP(S) ganha ação; os caracteres exibidos continuam intactos. */
 export function httpTextParts(text: string): QuestionPart[] {
+  return splitLinks(text, true);
+}
+
+function bareLinks(text: string): QuestionPart[] {
   const out: QuestionPart[] = [];
   let last = 0;
   for (const hit of text.matchAll(/https?:\/\/[^\s<>"`“”‘’]+/gi)) {
@@ -37,23 +41,32 @@ export function httpTextParts(text: string): QuestionPart[] {
 
 /** Parte a pergunta em texto, código e links, preservando rótulos Markdown. */
 export function questionParts(question: string): QuestionPart[] {
+  return splitLinks(question, false);
+}
+
+function splitLinks(question: string, plain: boolean): QuestionPart[] {
   const out: QuestionPart[] = [];
   const tokens = /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(/g;
   let last = 0;
   for (const hit of question.matchAll(tokens)) {
-    if (hit.index < last) continue;
+    if (hit.index < last || (plain && hit[1])) continue;
     const target = hit[1] ? null : markdownTarget(question, hit.index + hit[0].length);
     if (!hit[1] && !target) continue;
-    out.push(...httpTextParts(question.slice(last, hit.index)));
+    out.push(...bareLinks(question.slice(last, hit.index)));
     if (hit[1]) out.push({ kind: 'code', text: hit[2] });
-    else out.push({ kind: 'link', text: hit[3], href: target!.href });
+    else if (target && plain) {
+      // A mensagem digitada conserva até a sintaxe. Só o destino declarado vira link.
+      const start = target.from;
+      out.push({ kind: 'text', text: question.slice(hit.index, start) },
+        { kind: 'link', text: target.href }, { kind: 'text', text: question.slice(start + target.href.length, target.end) });
+    } else if (target) out.push({ kind: 'link', text: hit[3], href: target.href });
     last = target?.end ?? hit.index + hit[0].length;
   }
-  out.push(...httpTextParts(question.slice(last)));
+  out.push(...bareLinks(question.slice(last)));
   return out;
 }
 
-function markdownTarget(text: string, start: number): { href: string; end: number } | null {
+function markdownTarget(text: string, start: number): { href: string; from: number; end: number } | null {
   const angle = text[start] === '<';
   const from = start + (angle ? 1 : 0);
   if (!/^https?:\/\//i.test(text.slice(from))) return null;
@@ -64,7 +77,7 @@ function markdownTarget(text: string, start: number): { href: string; end: numbe
     if (closes) {
       const href = text.slice(from, i);
       try { if (!new URL(href).hostname) return null; } catch { return null; }
-      return { href, end: i + (angle ? 2 : 1) };
+      return { href, from, end: i + (angle ? 2 : 1) };
     }
     if (/\s|[<>]/.test(char)) return null;
     if (char === '(') depth++;

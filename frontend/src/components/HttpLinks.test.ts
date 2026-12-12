@@ -8,6 +8,28 @@ import UserBubble from './UserBubble.svelte';
 const url = 'http://127.0.0.1:51942/a_(b)?x=1&y=2#parte';
 
 describe('HTTP(S) nas superfícies de texto', () => {
+  it('rótulo de uma letra não cria uma opção marcada', async () => {
+    const target = document.createElement('div');
+    const comp = mount(OptionButtons, { target, props: {
+      question: 'q', options: [`[A](${url})`], onSelect: vi.fn(), onSubmit: vi.fn(), onCancel: vi.fn(),
+    } });
+    try {
+      await tick();
+      expect(target.querySelector('.opt-text a')?.textContent).toBe('A');
+      expect(target.querySelector('[aria-pressed]')).toBeNull();
+    } finally { await unmount(comp); }
+  });
+
+  it('mensagem conserva a escrita literal de um link e abre apenas seu destino', async () => {
+    const target = document.createElement('div');
+    const text = `[https://example.test/origem](${url})`;
+    const comp = mount(UserBubble, { target, props: { text } });
+    try {
+      await tick();
+      expect(target.querySelector('.bubble-text')?.textContent).toBe(text);
+      expect([...target.querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual([url]);
+    } finally { await unmount(comp); }
+  });
   it('link da opção abre sem marcar nem enviar a resposta', async () => {
     const target = document.createElement('div');
     const onSelect = vi.fn(); const onSubmit = vi.fn();
