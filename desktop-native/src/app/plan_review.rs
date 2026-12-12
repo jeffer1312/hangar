@@ -10,6 +10,7 @@ pub(super) struct ReviewState {
     expanded: Option<ExpandedReview>,
     /// O rascunho pertence ao pedido exibido, mesmo se outro repetir o plano.
     feedback: Option<Feedback>,
+    pub(super) selection_error: Option<String>,
 }
 
 struct Feedback { request_id: String, input: Entity<InputState>, _change: Subscription }
@@ -43,7 +44,11 @@ impl Hangar {
         let same_call = self.plan_review.current.as_ref().zip(current.as_ref()).is_some_and(|((old_key, old), (key, next))| {
             old_key == key && old.request_id() == next.request_id()
         });
-        if !same_call { self.close_plan_review(window, cx); self.plan_review.feedback = None; }
+        if !same_call {
+            self.close_plan_review(window, cx);
+            self.plan_review.feedback = None;
+            self.plan_review.selection_error = None;
+        }
         self.plan_review.current = current;
         self.plan_review.generation += 1;
         self.plan_review.file = None;
@@ -103,6 +108,7 @@ impl Hangar {
             cx.notify();
             return;
         }
+        self.plan_review.selection_error = None;
         self.act(action, snapshot, cx);
     }
 
@@ -224,15 +230,13 @@ impl Hangar {
         let request = expected.clone();
         choices = choices.child(Button::new(if expanded { "plan-review-cancel-expanded" } else { "plan-review-cancel" }).small().ghost().disabled(busy || detached)
             .label(tr("cancel")).on_click(cx.listener(move |this, _, _, cx| this.review_action(&request, Action::Cancel, String::new(), cx))));
-        // Em tela cheia o cartão cobre a faixa de erro da conversa.
-        let warning = self.action_feedback.get(&expected.0).filter(|(_, warning)| expanded && *warning);
         // O texto cede antes (peso quase zero aqui); só sem texto a mostrar o rodapé encolhe e rola, sem cortar decisões.
         let footer = div().id("plan-review-footer").p_3().flex_shrink(0.001).min_h_0().overflow_y_scroll().border_t_1().border_color(theme::border()).flex().flex_col().gap_2()
             .child(div().flex().flex_wrap().gap_2().items_center()
                 .child(div().flex_1().text_xs().text_color(theme::muted()).child(tr("plan_review_decision")))
                 .when_some(plan.path.as_ref(), |el, path| el.child(div().max_w_full().text_xs().text_color(theme::muted()).truncate().child(composer::safe_name(path)))))
             .child(choices)
-            .when_some(warning, |el, (note, _)| el.child(div().text_sm().text_color(theme::warning()).child(note.clone())))
+            .when_some(self.plan_review.selection_error.as_ref(), |el, note| el.child(div().text_sm().text_color(theme::warning()).child(note.clone())))
             .children(feedback_row);
         let space = self.question_space_height(true, window);
         Some(div().flex().flex_col().min_h_0().when(expanded, |el| el.size_full()).when(!expanded, |el| el.max_h(px(space)))

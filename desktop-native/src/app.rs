@@ -6184,6 +6184,12 @@ impl Hangar {
                 Action::QueueSteer(_) | Action::QueueReorder(..) => return,
             },
         };
+        if current && note.1 && matches!(action, Action::Select(_) | Action::SelectText(..)) && self.plan_review_available() {
+            if snapshot == select_snapshot(&self.chat.state) {
+                self.plan_review.selection_error = Some(note.0);
+            }
+            return;
+        }
         self.action_feedback.insert(key, note);
     }
 
@@ -10568,7 +10574,7 @@ fn select_text_body(snapshot: &str, option: usize, text: &str) -> Option<Value> 
     let text = text.trim();
     if text.is_empty() { return None; }
     let mut body = select_body(snapshot, Some(option))?;
-    body["text"] = json!(text);
+    body["text"] = json!(text.replace('\t', " "));
     Some(body)
 }
 
@@ -12961,6 +12967,7 @@ mod tests {
             interaction_id: Some("i1".into()), ..Default::default() };
         let snapshot = select_snapshot(&state);
         assert_eq!(select_text_body(&snapshot, 3, "  Use Postgres  "), Some(serde_json::json!({"option":3, "interaction_id":"i1", "text":"Use Postgres"})));
+        assert_eq!(select_text_body(&snapshot, 3, "Conferir a fila.\tManter o rascunho.").unwrap()["text"], "Conferir a fila. Manter o rascunho.");
         assert!(select_text_body(&snapshot, 3, "   ").is_none());
         assert!(select_text_body("invalid", 3, "x").is_none());
     }
