@@ -245,11 +245,12 @@ vi.mock('./draftAttachments', () => ({
   removeDraftAttachment: vi.fn(),
 }));
 const pasteInput = vi.hoisted(() => ({ onPaste: null as null | ((files: import('@mattermost/react-native-paste-input').PastedFile[], error: string | null) => void) }));
-vi.mock('../ui/MultilineInput', () => ({ MultilineInput: ({ value, onChangeText, accessibilityLabel, ref, onPaste, onSelectionChange }: {
+vi.mock('../ui/MultilineInput', () => ({ MultilineInput: ({ value, onChangeText, onFocus, accessibilityLabel, ref, onPaste, onSelectionChange }: {
   value: string; onChangeText: (text: string) => void; accessibilityLabel?: string; ref?: import('react').Ref<HTMLTextAreaElement>;
+  onFocus?: () => void;
   onPaste?: NonNullable<typeof pasteInput.onPaste>;
   onSelectionChange?: (event: { nativeEvent: { selection: { start: number; end: number } } }) => void;
-}) => (pasteInput.onPaste = onPaste ?? null, createElement('textarea', { ref, 'aria-label': accessibilityLabel, value, readOnly: true,
+}) => (pasteInput.onPaste = onPaste ?? null, createElement('textarea', { ref, 'aria-label': accessibilityLabel, value, readOnly: true, onFocus,
   onInput: (e: { currentTarget: HTMLTextAreaElement }) => {
     onChangeText(e.currentTarget.value);
     onSelectionChange?.({ nativeEvent: { selection: { start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd } } });
@@ -414,6 +415,14 @@ async function render(el: ReturnType<typeof createElement>) {
 }
 const button = (container: HTMLElement, label: string) => [...container.querySelectorAll('button, [role="button"]')]
   .find((el) => el.textContent === label || el.getAttribute('aria-label') === label) as HTMLElement | undefined;
+
+// Depois de Enviar, a próxima edição começa quando a pessoa volta ao campo.
+const resumeTyping = (container: HTMLElement, value: string) => act(() => {
+  const field = container.querySelector('textarea')!;
+  field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+});
 
 const header = { name: 'g1-orq', state: null, onBack: () => {}, onMore: () => {}, onTitlePress: () => {} };
 const sheet = { open: true, onClose: () => {}, serverId: 's1', name: 'g1-orq' };
@@ -1260,10 +1269,7 @@ describe('primeiro texto recuperado no Composer', () => {
     const { container, root } = await render(createElement(Composer, props));
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="composer_enviar_mensagem"]')!.click());
     const field = container.querySelector('textarea')!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'texto novo');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    resumeTyping(container, 'texto novo');
     firstInput.attempt!.phase = 'sent';
     await act(async () => done());
     expect(field.value).toBe('texto novo');
@@ -1392,11 +1398,7 @@ describe('primeiro envio incerto com os stores reais', () => {
     const { container, root } = await render(createElement(Composer, props));
     act(() => button(container, 'composer_draft_recover')!.click());
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="composer_enviar_mensagem"]')!.click());
-    act(() => {
-      const field = container.querySelector('textarea')!;
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'edição durante envio');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    resumeTyping(container, 'edição durante envio');
     await act(async () => done());
     expect(container.querySelector('textarea')!.value).toBe('edição durante envio');
     expect(JSON.parse(storage.memory.get('draft.v1:s1::recuperada')!).text).toBe('edição durante envio');
@@ -1882,7 +1884,7 @@ describe('Orientar texto do composer com os stores reais', () => {
     expect(realFirstInput.steer).not.toHaveBeenCalled();
     // O campo já esvaziou: Orientar some ou fica desligado até terminar.
     expect(steer(container)?.disabled ?? true).toBe(true);
-    type(container, 'outra');
+    resumeTyping(container, 'outra');
     expect(steer(container)!.disabled).toBe(true);
     await act(async () => done());
     act(() => root.unmount());
