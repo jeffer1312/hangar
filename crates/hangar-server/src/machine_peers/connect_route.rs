@@ -158,15 +158,15 @@ impl Slot {
 
     /// `failed_at`: a máquina espera o `COOLDOWN` a partir dali. Devolve se outra passagem foi pedida durante
     /// esta: aí a vez solta sem espera.
-    fn end(self, failed_at: Option<Instant>) -> bool {
+    fn end(mut self, failed_at: Option<Instant>) -> bool {
+        // Sem o id, o `Drop` que vem depois de soltar a trava não apaga a vez que outra passagem já tomou.
+        let id = std::mem::take(&mut self.0);
         let mut states = states();
-        let again = matches!(states.get(&self.0), Some(State::Running { again: true }));
-        if again {
-            states.remove(&self.0);
-        } else if let Some(at) = failed_at {
-            states.insert(self.0.clone(), State::FailedAt(at));
+        let again = matches!(states.get(&id), Some(State::Running { again: true }));
+        match failed_at {
+            Some(at) if !again => { states.insert(id, State::FailedAt(at)); }
+            _ => if matches!(states.get(&id), Some(State::Running { .. })) { states.remove(&id); },
         }
-        drop(states);
         again
     }
 }
