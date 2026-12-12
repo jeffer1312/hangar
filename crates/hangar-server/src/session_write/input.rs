@@ -932,11 +932,16 @@ pub async fn deliver_reply(st: &AppState, name: &str, text: &str) -> (StatusCode
     write_input(st, name, text, false).await
 }
 
+/// Entrega no turno sem interrompê-lo, com a mesma fila de reserva do modo "Na conversa" do app.
+pub async fn deliver_conversation(st: &AppState, name: &str, text: &str) -> (StatusCode, Value) {
+    write_input_entry(st, name, text, Delivery::Conversation).await.0
+}
+
 /// O mesmo recado, com o id da linha que ele criou na fila de `name`, para tirá-la depois se ainda esperar.
 /// A entrada do Rust tem esse id, e a adormecida cuja vida nova já pegou a fila também; a fila da adormecida,
 /// abrindo ou sem dono voltam `None`.
 pub async fn deliver_reply_entry(st: &AppState, name: &str, text: &str) -> ((StatusCode, Value), Option<String>) {
-    write_input_entry(st, name, text, false).await
+    write_input_entry(st, name, text, Delivery::Queue).await
 }
 
 /// Entregue ou não, ninguém confirmou: o ator saiu depois de receber, o motor não respondeu, ou o `/clear`
@@ -1059,10 +1064,14 @@ async fn queue_bound_input(st:&AppState,runtime:&crate::runtime::gateway::Runtim
 /// O `/input` do dono feito por dentro, com a resposta inteira (o recado do par externo devolve
 /// o que a entrega respondeu).
 pub async fn write_input(st: &AppState, name: &str, text: &str, steer: bool) -> (StatusCode, Value) {
-    write_input_entry(st, name, text, steer).await.0
+    let delivery = if steer { Delivery::Steer } else { Delivery::Queue };
+    write_input_entry(st, name, text, delivery).await.0
 }
 
-async fn write_input_entry(st: &AppState, name: &str, text: &str, steer: bool) -> ((StatusCode, Value), Option<String>) {
+enum Delivery { Queue, Steer, Conversation }
+
+async fn write_input_entry(st: &AppState, name: &str, text: &str, delivery: Delivery) -> ((StatusCode, Value), Option<String>) {
+    let steer = matches!(delivery, Delivery::Steer);
     let route = match st.state.runtime.get() {
         Some(runtime) => route_write(runtime, name, WriteRoute::Input, st.write_gate_wait).await,
         None => Write::Unowned,
@@ -1090,7 +1099,8 @@ async fn write_input_entry(st: &AppState, name: &str, text: &str, steer: bool) -
             super::codex::slash_answer(&sent)
         }
         Write::Rust(held, target) => {
-            let (result, entry) = send_with_entry(st, name, &target, text, steer, false, None, false).await;
+            let conversation = conversation_route(matches!(delivery, Delivery::Conversation), &target, text);
+            let (result, entry) = send_with_entry(st, name, &target, text, steer, conversation, None, false).await;
             drop(held);
             let entry = (result.0.is_success() && queued(text)).then_some(entry);
             return (result, entry);

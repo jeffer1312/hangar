@@ -1278,13 +1278,43 @@ async fn codex_live_actor(dir:&std::path::Path,cano:std::net::SocketAddr,live:Op
     codex_live_actor_as(dir,cano,live,true).await
 }
 
-/// `headless: false` sem conversa identificada faz a subida recusar: é o ator que sai com erro.
-async fn codex_live_actor_as(dir:&std::path::Path,cano:std::net::SocketAddr,live:Option<LiveSender>,headless:bool) -> RuntimeHandle {
-    let target = RuntimeTarget { key:"key".into(),generation:1,name:"session".into(),provider:"codex".into(),
+fn codex_live_target(dir:&std::path::Path,cano:std::net::SocketAddr,headless:bool) -> RuntimeTarget {
+    RuntimeTarget { key:"key".into(),generation:1,name:"session".into(),provider:"codex".into(),
         metadata:json!({"name":"session","headless":headless,"thread_id":if headless { "thread-1" } else { "" },"initialized":true,"ready":headless}),
         binding:CanoBinding { pid:42,escuta:format!("tcp:{cano}"),token:"secret-test".into(),versao:2 },
         lease_path:dir.join("key.lock"),state_path:dir.join("key.queue-state.json"),projection_dir:dir.join("projection"),
-        transcript:dir.join("chat.jsonl"),created:0.0 };
+        transcript:dir.join("chat.jsonl"),created:0.0 }
+}
+
+#[tokio::test]
+async fn linked_reply_reaches_the_running_codex_turn_once() {
+    use hangar_server::runtime::gateway::RuntimeRegistry;
+    use hangar_server::session_write::input::{deliver_conversation, deliver_reply};
+
+    if crate::run_in_isolated_home(module_path!(), "linked_reply_reaches_the_running_codex_turn_once") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (cano, server, _push) = codex_cano(vec![]).await;
+    let state = hangar_server::routes::AppState::new(crate::fake::config("127.0.0.1"));
+    let registry = std::sync::Arc::new(RuntimeRegistry::new("parent".into()));
+    assert!(state.state.runtime.set(registry.clone()).is_ok());
+    let mut target = codex_live_target(dir.path(), cano, true);
+    target.metadata["codex_home"] = json!(dir.path());
+    registry.open(target).await.unwrap();
+    let (_, start) = deliver_reply(&state, "session", "início").await;
+    assert_eq!(start["delivered"], true, "{start}");
+    let (_, answer) = deliver_conversation(&state, "session", "[de: filha] pronto").await;
+    registry.shutdown().await.unwrap();
+    let methods = tokio::time::timeout(std::time::Duration::from_secs(10), server).await.unwrap().unwrap();
+    assert_eq!(answer["steered"], true, "{answer}");
+    let turns: Vec<_> = methods.iter().map(String::as_str).filter(|m| m.starts_with("turn/")).collect();
+    assert_eq!(turns, ["turn/start", "turn/steer"]);
+}
+
+/// `headless: false` sem conversa identificada faz a subida recusar: é o ator que sai com erro.
+async fn codex_live_actor_as(dir:&std::path::Path,cano:std::net::SocketAddr,live:Option<LiveSender>,headless:bool) -> RuntimeHandle {
+    let target = codex_live_target(dir,cano,headless);
     let lease = acquire_lease(&target.lease_path).unwrap();
     let store = Store::open(&target.state_path,&target.projection_dir,State::new("key",1,"session",vec![])).unwrap();
     let queue = QueueActor::start(store,lease);
