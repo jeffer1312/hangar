@@ -1,4 +1,4 @@
-//! Transporte até o `frps`: TCP (direto ou pelo proxy HTTP/SOCKS5 do ambiente), TLS verificado, WebSocket
+//! Transporte até o `frps`: TCP (direto ou pelo proxy HTTP/HTTPS/SOCKS5 do ambiente), TLS verificado, WebSocket
 //! em `/~!frp` e yamux por cima, como o `frpc` com `protocol = "wss"`.
 
 use std::collections::VecDeque;
@@ -24,6 +24,7 @@ use tokio_tungstenite::tungstenite::http::{header, HeaderValue};
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::WebSocketStream;
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+use tokio_util::either::Either;
 
 /// Stream da sessão; o aberto por este lado segura uma vaga do `Opener` até ser solto.
 #[derive(Debug)]
@@ -81,7 +82,7 @@ pub struct Endpoint {
     /// Nome do servidor: vai no SNI, no `Host` e no `Origin`.
     pub server_addr: String,
     pub port: u16,
-    /// Única raiz aceita, no lugar das do sistema; só os testes, com certificado do `rcgen`.
+    /// Única raiz aceita, no lugar das do sistema, também para o proxy `https://`; só os testes, com certificado do `rcgen`.
     pub extra_root: Option<CertificateDer<'static>>,
     pub proxy: Option<Proxy>,
     /// A variável do proxy do ambiente que não deu para usar: a falha da conexão direta a cita, sem o valor.
@@ -92,6 +93,8 @@ pub struct Endpoint {
 pub enum ProxyKind {
     /// `CONNECT` por HTTP.
     Http,
+    /// `CONNECT` por HTTP dentro de TLS com o proxy, como o `frpc` fazia com `https://`.
+    Https,
     /// RFC 1928, com usuário e senha pela RFC 1929.
     Socks5,
 }
@@ -194,10 +197,11 @@ impl Proxy {
             None => (ProxyKind::Http, format!("http://{raw}")),
             Some((scheme, _)) => match scheme.to_ascii_lowercase().as_str() {
                 "http" => (ProxyKind::Http, raw.to_owned()),
+                "https" => (ProxyKind::Https, raw.to_owned()),
                 // Nos dois o nome vai ao proxy, que resolve, como no `frpc`.
                 "socks5" | "socks5h" => (ProxyKind::Socks5, raw.to_owned()),
                 // O que vem antes do `://` num valor malformado pode ser usuário e senha.
-                _ => return Err("esquema sem suporte (só http://, socks5:// e socks5h://)".to_owned()),
+                _ => return Err("esquema sem suporte (só http://, https://, socks5:// e socks5h://)".to_owned()),
             },
         };
         let invalid = || "endereço do proxy inválido".to_owned();
@@ -207,6 +211,7 @@ impl Proxy {
         let host = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
         let default_port = match kind {
             ProxyKind::Http => 80,
+            ProxyKind::Https => 443,
             ProxyKind::Socks5 => 1080,
         };
         // O `Url` guarda usuário e senha ainda codificados.
@@ -228,7 +233,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     match proxy.kind {
-        ProxyKind::Http => http_connect(io, proxy, host, port).await,
+        ProxyKind::Http | ProxyKind::Https => http_connect(io, proxy, host, port).await,
         ProxyKind::Socks5 => socks5_connect(io, proxy, host, port).await,
     }
 }
@@ -355,28 +360,46 @@ pub async fn connect(endpoint: &Endpoint) -> Result<Mux, TransportError> {
     Ok(Mux::client(WsIo::new(ws)))
 }
 
-async fn dial(endpoint: &Endpoint) -> Result<WebSocketStream<TlsStream<TcpStream>>, TransportError> {
+/// Caminho até o `frps` antes do TLS dele: TCP, ou o TLS com um proxy `https://`.
+type ToFrps = Either<TcpStream, TlsStream<TcpStream>>;
+
+async fn dial(endpoint: &Endpoint) -> Result<WebSocketStream<TlsStream<ToFrps>>, TransportError> {
     let tls = tls_config(endpoint.extra_root.clone())?;
     let name = ServerName::try_from(endpoint.server_addr.clone())
         .map_err(|e| TransportError::Tls(io::Error::new(io::ErrorKind::InvalidInput, e)))?;
     let host = endpoint.server_addr.as_str();
-    let tcp = match &endpoint.proxy {
+    let io = match &endpoint.proxy {
         Some(proxy) => {
             let mut tcp = TcpStream::connect((proxy.host.as_str(), proxy.port)).await.map_err(|e| {
                 TransportError::Proxy(format!("não conectou ao proxy {}:{}: {e}", proxy.host, proxy.port))
             })?;
             hangar_core::net::nodelay(&mut tcp);
-            proxy_connect(&mut tcp, proxy, host, endpoint.port).await?;
-            tcp
+            let mut io = match proxy.kind {
+                ProxyKind::Https => Either::Right(proxy_tls(tls.clone(), proxy, tcp).await?),
+                ProxyKind::Http | ProxyKind::Socks5 => Either::Left(tcp),
+            };
+            proxy_connect(&mut io, proxy, host, endpoint.port).await?;
+            io
         }
         None => {
             let mut tcp = TcpStream::connect((host, endpoint.port)).await.map_err(TransportError::Tcp)?;
             hangar_core::net::nodelay(&mut tcp);
-            tcp
+            Either::Left(tcp)
         }
     };
-    let tls = tokio_rustls::TlsConnector::from(tls).connect(name, tcp).await.map_err(TransportError::Tls)?;
+    let tls = tokio_rustls::TlsConnector::from(tls).connect(name, io).await.map_err(TransportError::Tls)?;
     ws_handshake(tls, host).await
+}
+
+/// Mesma conferência do certificado do `frps`, com o nome do proxy.
+async fn proxy_tls(
+    tls: Arc<rustls::ClientConfig>,
+    proxy: &Proxy,
+    tcp: TcpStream,
+) -> Result<TlsStream<TcpStream>, TransportError> {
+    let fail = |e: io::Error| TransportError::Proxy(format!("TLS com o proxy {}:{} falhou: {e}", proxy.host, proxy.port));
+    let name = ServerName::try_from(proxy.host.clone()).map_err(|e| fail(io::Error::new(io::ErrorKind::InvalidInput, e)))?;
+    tokio_rustls::TlsConnector::from(tls).connect(name, tcp).await.map_err(fail)
 }
 
 /// As raízes do sistema são lidas uma vez por processo; erro não fica guardado e a próxima ligação
@@ -830,6 +853,93 @@ mod tests {
         assert!(!cause.is_empty());
     }
 
+    fn tls_acceptor(leaf: CertificateDer<'static>, key: PrivateKeyDer<'static>) -> tokio_rustls::TlsAcceptor {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(rustls::ALL_VERSIONS)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf], key)
+            .unwrap();
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
+    }
+
+    /// Proxy `https://` de teste: TLS com o certificado dado, lê o CONNECT, responde 200 e liga o resto à
+    /// porta `upstream`. Devolve o SNI e o pedido recebidos.
+    fn fake_https_proxy(
+        listener: TcpListener,
+        acceptor: tokio_rustls::TlsAcceptor,
+        upstream: u16,
+    ) -> JoinHandle<io::Result<(Option<String>, String)>> {
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await?;
+            let mut tls = acceptor.accept(tcp).await?;
+            let sni = tls.get_ref().1.server_name().map(str::to_owned);
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(tls.read_u8().await?);
+            }
+            tls.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await?;
+            tls.flush().await?;
+            let mut upstream = TcpStream::connect(("127.0.0.1", upstream)).await?;
+            tokio::spawn(async move {
+                let _ = tokio::io::copy_bidirectional(&mut tls, &mut upstream).await;
+            });
+            Ok((sni, String::from_utf8_lossy(&head).into_owned()))
+        })
+    }
+
+    /// `https://` no ambiente: TLS até o proxy antes do CONNECT, e o TLS do `frps` por dentro dele.
+    #[tokio::test]
+    async fn https_proxy_carries_the_frps_tls_inside_its_own() {
+        let (root, leaf, key) = test_pki();
+        let acceptor = tls_acceptor(leaf, key);
+        let frps = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let frps_port = frps.local_addr().unwrap().port();
+        let frps_acceptor = acceptor.clone();
+        let (frps_tx, frps_rx) = oneshot::channel();
+        let frps_task = tokio::spawn(async move {
+            let (tcp, _) = frps.accept().await.unwrap();
+            let tls = frps_acceptor.accept(tcp).await.unwrap();
+            let sni = tls.get_ref().1.server_name().map(str::to_owned);
+            let ws = tokio_tungstenite::accept_async(tls).await.unwrap();
+            frps_tx.send(sni).unwrap();
+            std::future::pending::<()>().await;
+            drop(ws);
+        });
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let proxy_task = fake_https_proxy(proxy_listener, acceptor, frps_port);
+
+        let raw = format!("https://localhost:{proxy_port}");
+        let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", raw)]), "localhost").expect("proxy https:// ficou sem uso");
+        let endpoint = Endpoint { server_addr: "localhost".into(), port: frps_port, extra_root: Some(root), proxy: Some(proxy), ignored_proxy: None };
+        timeout(CEILING, connect(&endpoint)).await.unwrap().unwrap();
+
+        let (proxy_sni, head) = timeout(CEILING, proxy_task).await.unwrap().unwrap().unwrap();
+        assert_eq!(proxy_sni.as_deref(), Some("localhost"));
+        assert!(head.starts_with(&format!("CONNECT localhost:{frps_port} HTTP/1.1\r\n")), "{head}");
+        assert_eq!(timeout(CEILING, frps_rx).await.unwrap().unwrap().as_deref(), Some("localhost"));
+        frps_task.abort();
+    }
+
+    /// O certificado do proxy `https://` é conferido: assinado por outra raiz, nada sai para ele.
+    #[tokio::test]
+    async fn https_proxy_with_an_untrusted_certificate_is_refused() {
+        let (root, _, _) = test_pki();
+        let (_, other_leaf, other_key) = test_pki();
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let proxy_task = fake_https_proxy(proxy_listener, tls_acceptor(other_leaf, other_key), 9);
+
+        let raw = format!("https://localhost:{proxy_port}");
+        let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", raw)]), "localhost").expect("proxy https:// ficou sem uso");
+        let endpoint = Endpoint { server_addr: "localhost".into(), port: 9, extra_root: Some(root), proxy: Some(proxy), ignored_proxy: None };
+        let err = timeout(CEILING, connect(&endpoint)).await.unwrap().err();
+        assert!(matches!(&err, Some(TransportError::Proxy(msg)) if msg.contains("TLS com o proxy")), "{err:?}");
+        assert!(timeout(CEILING, proxy_task).await.unwrap().unwrap().is_err(), "o proxy recebeu o CONNECT");
+    }
+
     /// Stream que ninguém lê não pode parar a sessão: o `frps` derruba tudo se o ping do yamux
     /// ficar sem resposta, e o Go guarda os dados de cada stream até a janela.
     #[tokio::test]
@@ -1059,7 +1169,7 @@ mod tests {
     #[test]
     fn unsupported_proxy_falls_through_to_the_next_variable() {
         let env = vars(vec![
-            ("HTTPS_PROXY", format!("https://{}@proxy.local:3129", "user:pass")),
+            ("HTTPS_PROXY", format!("ntlm://{}@proxy.local:3129", "user:pass")),
             ("http_proxy", "http://corp.local:3128".into()),
         ]);
         let proxy = env_proxy(env, "connect.example").map(|proxy| proxy.map(|p| (p.host, p.port)));
@@ -1069,7 +1179,7 @@ mod tests {
     /// O `frpc` aceitava esses e o túnel não: viram conexão direta, nunca erro.
     #[test]
     fn unsupported_proxy_becomes_direct_connection() {
-        for raw in ["https://proxy.local:3129", "ntlm://proxy.local:3128", "http://proxy.local:porta"] {
+        for raw in ["ntlm://proxy.local:3128", "http://proxy.local:porta"] {
             let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", raw.to_owned())]), "connect.example");
             assert!(proxy.is_none(), "{raw}: {proxy:?}");
         }
@@ -1084,6 +1194,7 @@ mod tests {
         assert_eq!(parsed(&format!("{userinfo}@proxy.local:3128")), Ok((ProxyKind::Http, "proxy.local".to_owned(), 3128, auth.clone())));
         assert_eq!(parsed("http://[::1]"), Ok((ProxyKind::Http, "::1".to_owned(), 80, None)));
         assert_eq!(parsed("socks5://[::1]:1081"), Ok((ProxyKind::Socks5, "::1".to_owned(), 1081, None)));
+        assert_eq!(parsed("HTTPS://proxy.local"), Ok((ProxyKind::Https, "proxy.local".to_owned(), 443, None)));
         assert_eq!(parsed(&format!("SOCKS5H://{userinfo}@proxy.local")), Ok((ProxyKind::Socks5, "proxy.local".to_owned(), 1080, auth)));
         let bad_encoding = format!("http://{}@proxy.local", "ana:%ff");
         for bad in ["http://", "http://:3128", "http://proxy.local:99999", &bad_encoding] {

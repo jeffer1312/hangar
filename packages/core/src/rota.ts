@@ -220,11 +220,12 @@ function lanPermitida(url: string): boolean {
   return !(apiEnv().origin?.startsWith('https:') && url.startsWith('http:'));
 }
 
-async function aprender(s: Server, current: () => boolean, base = s.baseUrl, timeout = PRAZO_PRINCIPAL_MS): Promise<LanInfo | null> {
+// `newest`: nenhuma leitura que começou depois desta já respondeu; só assim a resposta grava.
+async function aprender(s: Server, current: () => boolean, newest: () => boolean, base = s.baseUrl, timeout = PRAZO_PRINCIPAL_MS): Promise<LanInfo | null> {
   const r = await perguntar(base, s.token, timeout);
   if (!r?.identificador || !current()) return null;
   const lan = { url: (r.lan_url ?? '').replace(/\/+$/, ''), id: r.identificador };
-  if (lan.url !== s.lan?.url || lan.id !== s.lan?.id) apiEnv().rememberLan?.(s.id, lan, s);
+  if (newest() && (lan.url !== s.lan?.url || lan.id !== s.lan?.id)) apiEnv().rememberLan?.(s.id, lan, s);
   return lan;
 }
 
@@ -294,9 +295,17 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
   const waitSavedTurn = async (turn: Promise<boolean>) => {
     if (!await turn || settled || !current()) throw new Error('saved_not_needed');
   };
+  // A máquina pode trocar de rede no meio da decisão: a resposta atrasada de uma leitura mais velha não apaga a nova.
+  let reads = 0;
+  let newestAnswered = 0;
   const inspect = async (base: string, timeout: number) => {
     const started = Date.now();
-    const learned = await aprender(s, current, base, timeout);
+    const order = ++reads;
+    const learned = await aprender(s, current, () => {
+      if (order < newestAnswered) return false;
+      newestAnswered = order;
+      return true;
+    }, base, timeout);
     const elapsed = Date.now() - started;
     if (!learned) throw new Error('primary_unavailable');
     if (base === s.baseUrl) primaryAnswered = true;

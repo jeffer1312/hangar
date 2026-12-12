@@ -45,21 +45,28 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>, only: Opt
         Ok(ids) => ids,
         Err(_) => return report(&st, "", "peers_read_failed", "a lista de máquinas não foi lida"),
     };
-    let now = Instant::now();
-    ids.retain(|id| only.as_ref().is_none_or(|only| only == id) && !busy(&key(&service.store.path, id), now));
-    if ids.is_empty() {
+    ids.retain(|id| only.as_ref().is_none_or(|only| only == id));
+    // A vez é tomada antes da leitura da conta: o aviso que chega durante ela acha a vez em curso e pede outra
+    // passagem, em vez de perder para esta, que pode ter lido a lista de antes da máquina que avisou.
+    let slots: Vec<(String, Slot)> = ids.into_iter().filter_map(|id| Slot::claim(&service.store.path, &id).map(|slot| (id, slot))).collect();
+    if slots.is_empty() {
         return;
     }
     let machines = match machines {
         Some(machines) => machines,
         None => match account_machines(&linked).await {
             Ok(machines) => machines,
-            Err(failure) => return report(&st, "", failure.code, "a lista de máquinas da conta não foi lida"),
+            Err(failure) => {
+                report(&st, "", failure.code, "a lista de máquinas da conta não foi lida");
+                for (id, slot) in slots {
+                    if slot.end(None) { spawn_again(&st, id); }
+                }
+                return;
+            }
         },
     };
     let machines = Arc::new(machines);
-    for id in ids {
-        let Some(slot) = Slot::claim(&service.store.path, &id) else { continue };
+    for (id, slot) in slots {
         let (st, service, machines, link) = (st.clone(), service.clone(), machines.clone(), link.clone());
         tokio::spawn(async move {
             let again = match enroll(&service, &id, &link, &machines).await {
@@ -122,6 +129,7 @@ fn states() -> MutexGuard<'static, HashMap<Key, State>> {
 }
 
 /// Em curso ou ainda na espera.
+#[cfg(test)]
 fn busy(key: &Key, now: Instant) -> bool {
     states().get(key).is_some_and(|state| state.busy(now))
 }
@@ -141,7 +149,7 @@ pub fn forget_failure(path: &Path, id: &str) {
 struct Slot(Key);
 
 impl Slot {
-    /// Conferida de novo sob a trava: entre o filtro do `run` e aqui, outra vez pode ter acabado em falha.
+    /// Sob a trava: dois eventos juntos não tomam a mesma vez, e a que está na espera não é dada.
     fn claim(path: &Path, id: &str) -> Option<Self> {
         let (mut states, key) = (states(), key(path, id));
         if states.get(&key).is_some_and(|state| state.busy(Instant::now())) {
@@ -489,6 +497,57 @@ mod tests {
         assert_eq!(notice(&st, "note").await, StatusCode::OK);
         release.notify_one();
         tokio::time::timeout(patience, asked.recv()).await.expect("o aviso no meio da vez não rodou outra passagem").unwrap();
+        server.abort();
+    }
+
+    /// O aviso que chega enquanto a passagem lê a lista da conta não se perde: a lista lida pode ser de antes da máquina
+    /// que avisou entrar na conta, e a passagem seguinte relê a lista e soma o caminho.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_notice_during_the_account_read_runs_another_pass_with_the_new_list() {
+        use axum::http::StatusCode;
+        use crate::session_write::json_response;
+        let (account_tx, mut account_asked) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (enroll_tx, mut enrolled) = tokio::sync::mpsc::unbounded_channel::<()>();
+        // A primeira leitura da conta espera o aviso e responde a lista de antes, sem `note`; as outras só saem depois
+        // de a primeira passagem perguntar a `note`, com ela na lista.
+        let (release_tx, release) = tokio::sync::watch::channel(false);
+        let (asked_note_tx, asked_note) = tokio::sync::watch::channel(false);
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = axum::Router::new()
+            .route("/v1/machines", axum::routing::get(move || {
+                let _ = account_tx.send(());
+                let first = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                let (mut release, mut asked_note) = (release.clone(), asked_note.clone());
+                async move {
+                    if first {
+                        let _ = release.wait_for(|open| *open).await;
+                        return json_response(StatusCode::OK, json!([]));
+                    }
+                    let _ = asked_note.wait_for(|asked| *asked).await;
+                    json_response(StatusCode::OK,
+                        json!([{"machine_id": "note", "name": "note", "host": "note.ana.hangar.dev.br", "online": true}]))
+                }
+            }))
+            .route("/api/connect", axum::routing::get(move || {
+                asked_note_tx.send_replace(true);
+                async { json_response(StatusCode::OK, json!({"host": "note.ana.hangar.dev.br"})) }
+            }))
+            .route("/api/connect/devices/self", axum::routing::post(move || {
+                let _ = enroll_tx.send(());
+                async { json_response(StatusCode::OK, json!({"device_id": "aparelho-1", "token": "credencial-1"})) }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let home = tempfile::tempdir().unwrap();
+        let st = linked_machine(home.path(), addr);
+        let patience = Duration::from_secs(10);
+
+        tokio::spawn(run(st.clone(), None, Some("note".to_owned())));
+        tokio::time::timeout(patience, account_asked.recv()).await.expect("a passagem não leu a conta").unwrap();
+        assert_eq!(notice(&st, "note").await, StatusCode::OK);
+        release_tx.send_replace(true);
+        tokio::time::timeout(patience, enrolled.recv()).await.expect("o aviso durante a leitura da conta se perdeu").unwrap();
         server.abort();
     }
 

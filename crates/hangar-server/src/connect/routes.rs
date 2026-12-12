@@ -25,7 +25,7 @@ use super::peers::{self, PeerLinker};
 use super::preview::LINK_PARAM;
 use super::state::{LinkRequest, Linked};
 use super::supervisor::{Linking, ReachCheck};
-use hangar_api::status::ConnectStep;
+use hangar_api::status::{ConnectStage, ConnectStep};
 use crate::machine_peers::store::valid_id;
 use crate::routes::{AppState, cors, on_connect_port, owner_gate};
 use crate::session_write::json_response;
@@ -313,19 +313,33 @@ pub(crate) fn spawn_announce_publish_starts(st: &Arc<AppState>) -> tokio::task::
     })
 }
 
+/// A ligação gravada volta na subida do servidor por `resume`, que não passa por `spawn_finish` nem por
+/// `publish_starts`: o mesmo aviso às máquinas quando ela chega a `ready`. Sem ligação gravada, espera à toa.
+pub(crate) fn spawn_announce_resumed(st: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    announce_on_ready(st, true)
+}
+
 /// Só a ligação mais recente avisa: a espera de uma anterior que não chegou a `ready` desiste quando outra começa.
 static ANNOUNCE_TURN: AtomicU64 = AtomicU64::new(0);
 
 /// Conferido de fora (`ready`), as máquinas do `peers.json` são avisadas uma vez; parado ou desligado antes, nada.
 fn announce_when_ready(st: &Arc<AppState>) {
+    announce_on_ready(st, false);
+}
+
+fn announce_on_ready(st: &Arc<AppState>, boot: bool) -> tokio::task::JoinHandle<()> {
     let turn = ANNOUNCE_TURN.fetch_add(1, Ordering::SeqCst) + 1;
     let (mut stages, state) = (st.connect_supervisor.stages(), st.clone());
     tokio::spawn(async move {
         let current = || ANNOUNCE_TURN.load(Ordering::SeqCst) == turn;
-        let ready = stages.wait_for(|stage| !current() || stage.as_ref().is_none_or(|stage| stage.step == ConnectStep::Ready)).await
-            .is_ok_and(|stage| stage.as_ref().is_some_and(|stage| stage.step == ConnectStep::Ready));
-        if ready && current() { crate::machine_peers::connect_route::announce_linked(&state); }
-    });
+        if reaches_ready(&mut stages, current, boot).await && current() { crate::machine_peers::connect_route::announce_linked(&state); }
+    })
+}
+
+/// `boot`: o passo vazio é o de antes do `resume` e a espera segue; fora da subida, vazio é o Connect parado.
+async fn reaches_ready(stages: &mut tokio::sync::watch::Receiver<Option<ConnectStage>>, current: impl Fn() -> bool, boot: bool) -> bool {
+    stages.wait_for(|stage| !current() || stage.as_ref().map_or(!boot, |stage| stage.step == ConnectStep::Ready)).await
+        .is_ok_and(|stage| stage.as_ref().is_some_and(|stage| stage.step == ConnectStep::Ready))
 }
 
 /// Responde quando a conta e o registro passam. Em tarefa própria: o serviço troca a chave ao registrar, e cliente
@@ -722,5 +736,26 @@ mod tests {
 
         count(link_epoch(&st));
         assert_eq!(counted(&telemetry, Event::ConnectLink, "step"), vec![("ready".to_owned(), 1)]);
+    }
+
+    /// Na subida, o passo vazio é o de antes do `resume`: a espera do aviso passa por ele e pela falha passageira até
+    /// `ready`. Fora da subida, vazio é o Connect parado, e outra ligação no meio tira a vez.
+    #[tokio::test]
+    async fn the_boot_announce_waits_past_the_empty_stage_until_ready() {
+        use futures_util::FutureExt as _;
+        let (stage, mut stages) = tokio::sync::watch::channel(None);
+        let mut boot = Box::pin(reaches_ready(&mut stages, || true, true));
+        assert!((&mut boot).now_or_never().is_none(), "o passo vazio da subida não é parada");
+        stage.send_replace(Some(ConnectStage::at(ConnectStep::DownloadingCaddy)));
+        assert!((&mut boot).now_or_never().is_none());
+        stage.send_replace(Some(ConnectStage::failed("connect_certificate_timeout")));
+        assert!((&mut boot).now_or_never().is_none(), "a falha passageira não encerra a espera");
+        stage.send_replace(Some(ConnectStage::at(ConnectStep::Ready)));
+        assert_eq!(boot.now_or_never(), Some(true));
+
+        let (_stage, mut stopped) = tokio::sync::watch::channel(None);
+        assert_eq!(reaches_ready(&mut stopped, || true, false).now_or_never(), Some(false), "fora da subida, vazio é parado");
+        let (_stage, mut replaced) = tokio::sync::watch::channel(None);
+        assert_eq!(reaches_ready(&mut replaced, || false, true).now_or_never(), Some(false), "outra ligação tirou a vez");
     }
 }

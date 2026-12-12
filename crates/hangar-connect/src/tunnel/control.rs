@@ -101,7 +101,16 @@ async fn session(
         Ok(channel) => channel,
         Err(ended) => return ended,
     };
-    let mut control = Control { mux: &mux, writer, run_id: run_id.as_str(), proxies: BTreeMap::new(), state, ponged: false };
+    let mut control = Control {
+        mux: &mux,
+        writer,
+        run_id: run_id.as_str(),
+        proxies: BTreeMap::new(),
+        owed: BTreeMap::new(),
+        stale: BTreeMap::new(),
+        state,
+        ponged: false,
+    };
     // Só o Pong sem erro prova a sessão: com o plugin recusando o batimento o login ainda passa, e
     // zerar a espera aí refaria o login a cada segundo.
     match control.serve(reader, sites, stop, work).await {
@@ -178,6 +187,11 @@ struct Control<'a> {
     writer: ControlWriter,
     run_id: &'a str,
     proxies: BTreeMap<String, Proxy>,
+    /// NewProxy ainda sem resposta, por nome: o `frps` responde a cada um, na ordem em que chegaram.
+    owed: BTreeMap<String, u32>,
+    /// Das respostas devidas, as de um registro já removido: chegam antes das do registro novo de
+    /// mesmo nome e não valem para ele.
+    stale: BTreeMap<String, u32>,
     state: &'a watch::Sender<TunnelState>,
     ponged: bool,
 }
@@ -240,6 +254,10 @@ impl Control<'_> {
                 let _ = work.send(WorkRequest { opener: self.mux.opener(), run_id: self.run_id.to_owned() });
             }
             Msg::NewProxyResp(resp) => {
+                take_one(&mut self.owed, &resp.proxy_name);
+                if take_one(&mut self.stale, &resp.proxy_name) {
+                    return Ok(());
+                }
                 // Só vale com resposta pendente, como no `frpc`: a do reenvio, chegando com o proxy
                 // já no ar, é "already exists". O sucesso atrasado vale também sobre a recusa de um
                 // envio anterior: o proxy está registrado no `frps`.
@@ -275,6 +293,9 @@ impl Control<'_> {
         let gone: Vec<String> = self.proxies.keys().filter(|host| !wanted.contains(*host)).cloned().collect();
         for host in gone {
             self.proxies.remove(&host);
+            if let Some(owed) = self.owed.get(&host) {
+                self.stale.insert(host.clone(), *owed);
+            }
             self.send(&Msg::CloseProxy(CloseProxy { proxy_name: host })).await?;
         }
         for host in wanted {
@@ -304,6 +325,7 @@ impl Control<'_> {
             ..NewProxy::default()
         });
         self.send(&msg).await?;
+        *self.owed.entry(host.clone()).or_default() += 1;
         let refused = match self.proxies.remove(&host) {
             Some(Proxy::Refused { reason, .. }) => Some(reason),
             Some(Proxy::Waiting { refused, .. }) => refused,
@@ -362,6 +384,16 @@ pub(super) async fn wait_until(due: Option<Instant>) {
         Some(at) => sleep_until(at).await,
         None => std::future::pending().await,
     }
+}
+
+/// Desconta um do nome; `false` se não havia nenhum.
+fn take_one(counts: &mut BTreeMap<String, u32>, name: &str) -> bool {
+    let Some(count) = counts.get_mut(name) else { return false };
+    *count -= 1;
+    if *count == 0 {
+        counts.remove(name);
+    }
+    true
 }
 
 fn hosts(sites: &[Site]) -> BTreeSet<String> {
@@ -615,7 +647,7 @@ mod tests {
         work: mpsc::UnboundedReceiver<WorkRequest>,
         stop: watch::Sender<bool>,
         task: tokio::task::JoinHandle<()>,
-        _sites: watch::Sender<Vec<Site>>,
+        sites: watch::Sender<Vec<Site>>,
     }
 
     fn spawn_run(fake: &FakeFrps, sites: &[&str]) -> Run {
@@ -631,7 +663,7 @@ mod tests {
             sites: Vec::new(),
         };
         let task = tokio::spawn(run(config, state_tx, sites_rx, stop_rx, work_tx));
-        Run { state, work, stop, task, _sites: sites_tx }
+        Run { state, work, stop, task, sites: sites_tx }
     }
 
     #[tokio::test(start_paused = true)]
@@ -683,6 +715,29 @@ mod tests {
         assert!(fake.send(Msg::ReqWorkConn(ReqWorkConn {})));
         timeout(CEILING, run.work.recv()).await.unwrap().unwrap();
         assert_eq!(*run.state.borrow(), logged_in(&[host]));
+        run.stop.send_replace(true);
+        timeout(CEILING, run.task).await.unwrap().unwrap();
+    }
+
+    /// Site tirado e posto de volta antes de o `frps` responder: a resposta do registro removido não
+    /// vale para o novo, e a recusa do novo chega ao estado.
+    #[tokio::test(start_paused = true)]
+    async fn answer_of_a_removed_registration_does_not_apply_to_the_new_one() {
+        let host = "pc.conta.hangar.dev.br";
+        let mut fake = FakeFrps::new(TOKEN);
+        fake.delay_replies(Duration::from_secs(5));
+        let mut run = spawn_run(&fake, &[host]);
+        next_login(&mut fake).await;
+        assert_eq!(next(&mut fake).await, new_proxy(host));
+        fake.refuse_proxy(host, Some("recusado"));
+        run.sites.send_replace(Vec::new());
+        assert_eq!(next(&mut fake).await, Seen::Msg(Msg::CloseProxy(CloseProxy { proxy_name: host.to_owned() })));
+        run.sites.send_replace(vec![site(host)]);
+        assert_eq!(next(&mut fake).await, new_proxy(host));
+        // Sai depois das duas respostas: quando chega, o controle já tratou as duas.
+        assert!(fake.send(Msg::ReqWorkConn(ReqWorkConn {})));
+        timeout(CEILING, run.work.recv()).await.unwrap().unwrap();
+        assert_eq!(*run.state.borrow(), refused_state(&[(host, "recusado")]));
         run.stop.send_replace(true);
         timeout(CEILING, run.task).await.unwrap().unwrap();
     }

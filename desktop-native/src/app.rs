@@ -5737,19 +5737,7 @@ impl Hangar {
         let (connection, tx, path) = (self.connection, self.tx.clone(), path.clone());
         self.file_cards.insert((key.clone(), source.clone()), FileCard::Busy);
         self.runtime.spawn(async move {
-            let result = match api.request_page(&key.name, &path).await {
-                Ok(body) => match body["open_url"].as_str() {
-                    None => {
-                        crate::log_line("página: resposta de file/page sem open_url");
-                        Err(tr("invalid_response"))
-                    }
-                    Some(url) => api.page_url(url).ok_or_else(|| {
-                        crate::log_line(&format!("página: open_url recusado ({})", crate::api::page_url_problem(url)));
-                        tr("invalid_response")
-                    }),
-                },
-                Err(error) => Err(Self::fetch_failure(&error)),
-            };
+            let result = api.request_page(&key.name, &path).await.map_err(|error| Self::fetch_failure(&error));
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::PageOpened(key, source, result) }).await;
         });
         cx.notify();

@@ -101,6 +101,8 @@ const PARKED_CHECK_MS = 300_000;
 const PARKED_CHECK_TIMEOUT_MS = 15_000;
 let parkedCheckTimer: ReturnType<typeof setTimeout> | undefined;
 const MACHINE_EVENTS_RETRY_MS = [5000, 10_000, 30_000, 60_000];
+// O serviço não repete o mesmo host no stream aberto: a leitura do Connect que falhou depois do aviso se repete aqui.
+const CONNECT_ROUTE_RETRY_MS = [2000, 10_000, 30_000];
 let machineEvents: { source: EventSourceLike; key: string } | null = null;
 let machineEventsTimer: ReturnType<typeof setTimeout> | undefined;
 let machineEventsFailures = 0;
@@ -751,6 +753,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   let connectChecked = false;
   // Uma leitura desta conexão já achou a rota do Connect: o primeiro aviso do host não precisa de outra.
   let connectFound = false;
+  let connectRetry: ReturnType<typeof setTimeout> | undefined;
+  let connectRetries = 0;
   const failed = (alreadyCounted = false) => {
     if (countedFailure) return;
     countedFailure = true;
@@ -789,7 +793,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   };
   // Trocar o token reconecta o servidor; a rota do Connect é aprendida na conexão seguinte e reabre a lista por ela.
   // `returned`: o túnel acabou de voltar, e a rota em uso foi decidida sem ele.
-  const refreshConnect = (returned = false) => {
+  const refreshConnect = (returned = false, retry?: () => void) => {
     const current = useServers.getState().servers.find((server) => server.id === s.id);
     if (!current?.lan?.id) return;
     const read = ++connectReadSeq;
@@ -804,6 +808,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (!latest()) return;
       // Sem rota ainda (o alcance pode chegar depois do evento): o mesmo host, quando vier de novo, tenta outra vez.
       if (!route) connectHosts.delete(s.id);
+      if (!route && isCurrent(attempt)) retry?.();
       if (!route || !isCurrent(attempt)) return;
       const learned = useServers.getState().rememberConnect(server.id, route, server);
       connectFound = true;
@@ -1076,12 +1081,24 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const known = connectHosts.has(s.id);
       const previous = connectHosts.get(s.id);
       connectHosts.set(s.id, event.host);
+      // Aviso novo: a repetição da leitura do anterior acaba aqui.
+      clearTimeout(connectRetry);
+      connectRetries = 0;
       if (!event.host || (known && previous === event.host)) return;
       // Primeiro aviso do host: só a leitura que já achou a rota o cobre; em andamento ela pode voltar sem rota.
       if (!known && connectFound) return;
       forgetReach(s.id);
       connectChecked = true;
-      refreshConnect(known);
+      const retry = () => {
+        if (connectRetries >= CONNECT_ROUTE_RETRY_MS.length) return;
+        connectRetry = setTimeout(() => {
+          // O stream fechou: a conexão seguinte recebe o host de novo e lê por conta própria.
+          if (!active()) return;
+          forgetReach(s.id);
+          refreshConnect(known, retry);
+        }, CONNECT_ROUTE_RETRY_MS[connectRetries++]);
+      };
+      refreshConnect(known, retry);
     });
     // Revisões do trabalho da máquina: o mapa inteiro a cada troca. Repetido ou torto mantém o último.
     es.addEventListener('work_reviews', (e) => {

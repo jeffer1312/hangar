@@ -411,6 +411,63 @@ describe('credencial de aparelho e rota do Connect', () => {
     release();
   });
 
+  test('aviso do host com o alcance falhando na hora: a leitura se repete sozinha e acha o Connect', async () => {
+    vi.useFakeTimers();
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let refusing = true;
+    const reads = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/alcance')).length;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === '/api/alcance' && refusing ? response({}, 503) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(created).toHaveLength(1);
+    created[0].trigger('sessions', '[]');
+    await vi.advanceTimersByTimeAsync(0);
+    const beforeEvent = reads();
+    // O serviço manda o host uma vez só no stream aberto; a leitura que ele dispara falha.
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(beforeEvent + 1);
+    expect(useServers.getState().servers[0].connect).toBeUndefined();
+
+    refusing = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(useServers.getState().servers[0].connect).toEqual({ url: connectUrl, id: 'home' });
+    release();
+  });
+
+  test('a repetição da leitura do Connect tem teto e para quando o aviso muda', async () => {
+    vi.useFakeTimers();
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    const reads = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/alcance')).length;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === '/api/alcance' ? response({}, 503) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.advanceTimersByTimeAsync(3000);
+    created[0].trigger('sessions', '[]');
+    await vi.advanceTimersByTimeAsync(0);
+    const beforeEvent = reads();
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.advanceTimersByTimeAsync(600_000);
+    const retried = reads() - beforeEvent - 1;
+    expect(retried).toBeGreaterThan(0);
+    expect(retried).toBeLessThanOrEqual(3);
+
+    const settledReads = reads();
+    created[0].trigger('connect', JSON.stringify({ host: 'pc2.acme.hangar.dev.br' }));
+    await vi.advanceTimersByTimeAsync(1000);
+    created[0].trigger('connect', JSON.stringify({ host: null }));
+    await vi.advanceTimersByTimeAsync(600_000);
+    // Só a leitura do host novo: o aviso que virou nulo cancela a repetição dela.
+    expect(reads()).toBe(settledReads + 1);
+    expect(created).toHaveLength(1);
+    release();
+  });
+
   test('primeira lista seguida do evento connect lê o alcance uma vez só', async () => {
     machine(connectUrl);
     useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });

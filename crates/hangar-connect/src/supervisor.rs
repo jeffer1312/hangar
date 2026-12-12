@@ -9,7 +9,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -55,7 +55,7 @@ pub type ReachCheck = Arc<dyn Fn(String, Duration) -> Pin<Box<dyn Future<Output 
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
-    /// Túnel logado e Caddy de pé, sem endereço recusado pelo serviço.
+    /// Proxy do dono aceito pelo `frps` na sessão de agora do túnel e Caddy de pé.
     pub enabled: bool,
     /// A supervisão ligada, mesmo com o túnel entrando ou o Caddy esperando para voltar.
     pub running: bool,
@@ -69,28 +69,33 @@ pub struct Status {
 #[derive(Clone)]
 struct Stages {
     now: Arc<watch::Sender<Option<ConnectStage>>>,
+    /// O mesmo passo, com o que só o fim da ligação lê: num valor só, nunca metade de uma publicação.
+    seen: Arc<watch::Sender<Seen>>,
     reached: Arc<Mutex<Option<ConnectStep>>>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Seen {
+    stage: Option<ConnectStage>,
     /// O `failed` de agora sai sozinho quando o túnel ou o Caddy voltam: ainda não é o fim da ligação.
-    passing: Arc<AtomicBool>,
+    passing: bool,
     /// Muda a cada ligação ou nova tentativa: quem acompanha uma não fica com o resultado da seguinte.
-    attempt: Arc<AtomicU64>,
+    attempt: u64,
 }
 
 impl Stages {
     fn new() -> Self {
-        Self { now: Arc::new(watch::channel(None).0), reached: Arc::default(), passing: Arc::default(), attempt: Arc::default() }
-    }
-
-    fn attempt(&self) -> u64 {
-        self.attempt.load(Ordering::SeqCst)
-    }
-
-    fn passing(&self) -> bool {
-        self.passing.load(Ordering::SeqCst)
+        Self { now: Arc::new(watch::channel(None).0), seen: Arc::new(watch::channel(Seen::default()).0), reached: Arc::default() }
     }
 
     fn reached(&self) -> MutexGuard<'_, Option<ConnectStep>> {
         self.reached.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Antes do passo novo: quem acorda com ele já vê que a tentativa mudou.
+    fn next_attempt(&self) {
+        let _publishing = self.reached();
+        self.seen.send_modify(|seen| seen.attempt += 1);
     }
 
     fn set(&self, stage: ConnectStage) {
@@ -98,14 +103,18 @@ impl Stages {
     }
 
     fn publish(&self, mut stage: ConnectStage, passing: bool) {
-        // Antes do aviso: quem acorda com o passo novo já lê se ele é passageiro.
-        self.passing.store(passing, Ordering::SeqCst);
+        // A trava segura a publicação inteira: duas ao mesmo tempo não deixam os dois canais com passos diferentes.
+        let mut reached = self.reached();
         if stage.step == ConnectStep::Failed {
-            stage.at = stage.at.or(*self.reached());
+            stage.at = stage.at.or(*reached);
         } else {
-            *self.reached() = Some(stage.step);
+            *reached = Some(stage.step);
         }
         // Quem espera o passo só acorda quando ele muda, não a cada volta do laço que o confere.
+        self.seen.send_if_modified(|seen| {
+            let next = Seen { stage: Some(stage.clone()), passing, attempt: seen.attempt };
+            *seen != next && { *seen = next; true }
+        });
         self.now.send_if_modified(|now| now.as_ref() != Some(&stage) && { *now = Some(stage); true });
     }
 
@@ -118,6 +127,8 @@ impl Stages {
     }
 
     fn clear(&self) {
+        let _publishing = self.reached();
+        self.seen.send_if_modified(|seen| { seen.passing = false; seen.stage.take().is_some() });
         self.now.send_if_modified(|now| now.take().is_some());
     }
 }
@@ -154,6 +165,13 @@ struct Live {
     state_error: Option<String>,
     preview_port_error: Option<String>,
     hook_port_error: Option<String>,
+}
+
+impl Live {
+    /// Queda do túnel ainda dentro de `TUNNEL_DOWN_ALERT`: reconexão, não aviso na tela.
+    fn reconnecting(&self) -> bool {
+        self.down_since.is_some_and(|since| since.elapsed() < TUNNEL_DOWN_ALERT)
+    }
 }
 
 type Shared = Arc<Mutex<Live>>;
@@ -466,13 +484,13 @@ impl Supervisor {
             format!("caddy caiu {} vezes (saída {exit}); veja connect-caddy.log na pasta de logs do Hangar", caddy.restarts)
         });
         let coded = |error: &Option<ConnectError>| error.as_ref().map(|error| error.msg.clone());
-        let reconnecting = live.down_since.is_some_and(|since| since.elapsed() < TUNNEL_DOWN_ALERT);
-        let login_error = live.login_error.as_ref().filter(|_| !reconnecting).map(|error| error.msg.clone());
+        let login_error = live.login_error.as_ref().filter(|_| !live.reconnecting()).map(|error| error.msg.clone());
         let error = live.port_error.clone().or_else(|| live.state_error.clone()).or_else(|| self.devices.fault().map(str::to_owned))
             .or_else(|| live.start_error.clone()).or_else(|| coded(&live.program_error)).or_else(|| coded(&live.proxy_error))
             .or(login_error).or(falling)
             .or_else(|| live.site_errors.values().next().map(|error| error.msg.clone()));
-        Status { enabled: live.tunnel && live.caddy.running && live.proxy_error.is_none(), running: live.active, host: live.host.clone(), error,
+        // Logado não basta: depois de uma reconexão, o `frps` ainda pode recusar o endereço do dono.
+        Status { enabled: live.owner_up && live.caddy.running, running: live.active, host: live.host.clone(), error,
             stage: self.stages.now.borrow().clone() }
     }
 
@@ -734,8 +752,7 @@ impl Supervisor {
             live.host = Some(linked.host.clone());
             live.active = true;
         }
-        // Antes do passo novo: quem acorda com ele já vê que a tentativa mudou.
-        self.stages.attempt.fetch_add(1, Ordering::SeqCst);
+        self.stages.next_attempt();
         self.stages.at(ConnectStep::DownloadingCaddy);
         Linking { linked, _held: held }
     }
@@ -836,27 +853,34 @@ impl Supervisor {
     /// do túnel ou do Caddy, que se desfaz sozinha, só conta se durar `READY_PATIENCE`. Vale para a tentativa de
     /// agora: outra que começa depois encerra a espera com `None`.
     pub fn link_end(&self) -> impl Future<Output = Option<ConnectStep>> + '_ {
-        let (attempt, mut stages) = (self.stages.attempt(), self.stages.now.subscribe());
+        let mut seen = self.stages.seen.subscribe();
+        let attempt = seen.borrow_and_update().attempt;
+        // Passo, indicador e tentativa saem do mesmo valor: a falha final é o `at` dele, não uma leitura à parte.
+        let current = move |seen: &Seen| seen.stage.clone().filter(|_| seen.attempt == attempt);
         async move {
-            let replaced = || self.stages.attempt() != attempt;
             loop {
-                let step = stages.wait_for(|stage| replaced() || stage.as_ref().is_none_or(|stage| matches!(stage.step, ConnectStep::Ready | ConnectStep::Failed)))
-                    .await.ok()?.as_ref()?.step;
-                if replaced() {
-                    return None;
+                let ended = seen.wait_for(|seen| current(seen).is_none_or(|stage| matches!(stage.step, ConnectStep::Ready | ConnectStep::Failed)))
+                    .await.ok()?.clone();
+                let stage = current(&ended)?;
+                if stage.step == ConnectStep::Ready {
+                    return Some(stage.step);
                 }
-                if step == ConnectStep::Ready {
-                    return Some(step);
+                if !ended.passing {
+                    return stage.at;
                 }
-                if !self.stages.passing() {
-                    return self.reached();
-                }
-                let back = stages.wait_for(|stage| replaced() || stage.as_ref().is_none_or(|stage| stage.step != ConnectStep::Failed) || !self.stages.passing());
-                match tokio::time::timeout(READY_PATIENCE, back).await {
-                    Err(_) if replaced() => return None,
-                    Err(_) => return self.reached(),
-                    Ok(Err(_)) => return None,
-                    Ok(Ok(_)) => {}
+                let back = seen.wait_for(|seen| current(seen).is_none_or(|stage| stage.step != ConnectStep::Failed) || !seen.passing);
+                let waited = tokio::time::timeout(READY_PATIENCE, back).await.map(|back| back.is_ok());
+                match waited {
+                    Err(_) => {
+                        let now = seen.borrow_and_update().clone();
+                        match current(&now) {
+                            None => return None,
+                            Some(stage) if stage.step == ConnectStep::Failed => return stage.at,
+                            Some(_) => {}
+                        }
+                    }
+                    Ok(false) => return None,
+                    Ok(true) => {}
                 }
             }
         }
@@ -928,7 +952,9 @@ async fn progress(live: Shared, stages: Stages, host: String, certs: PathBuf, re
     loop {
         let (stage, passing) = {
             let live = lock(&live);
-            let failure = live.login_error.as_ref().or(live.proxy_error.as_ref()).or(live.program_error.as_ref()).map(|error| error.code);
+            // Queda curta segue como túnel entrando: o `failed` apareceria na tela durante a reconexão.
+            let login_error = live.login_error.as_ref().filter(|_| !live.reconnecting());
+            let failure = login_error.or(live.proxy_error.as_ref()).or(live.program_error.as_ref()).map(|error| error.code);
             // Porta na mão de outro processo segura o Caddy; as quedas seguidas dele seguem tentando. As duas podem sair sozinhas.
             let blocked = live.port_error.as_ref().map(|_| "connect_port_busy");
             let falling = (!live.caddy.running && live.caddy.restarts >= CADDY_FALLS).then_some("connect_child_down");
@@ -1191,6 +1217,8 @@ enum Ended {
     Stopped,
     PortLost,
     SiteChanged,
+    /// O programa voltou ao disco: túnel, porta e sites são conferidos de novo antes de abrir.
+    Fetched,
     Exited(Option<i32>),
     Failed,
 }
@@ -1214,7 +1242,7 @@ async fn keep(spec: Spec, live: Shared, mut gate: Gate, mut stop: watch::Receive
             child.running = false;
             let exit = match ended {
                 Ended::Stopped => return,
-                Ended::PortLost | Ended::SiteChanged => continue,
+                Ended::PortLost | Ended::SiteChanged | Ended::Fetched => continue,
                 Ended::Exited(code) => code,
                 Ended::Failed => None,
             };
@@ -1247,6 +1275,9 @@ async fn run_once(spec: &Spec, live: &Shared, bound: &mut watch::Receiver<bool>,
             lock(live).program_error = Some(error);
             return Ended::Failed;
         }
+        tracing::info!(code = "connect_program_restored", child = spec.name, "programa do Connect baixado de novo");
+        // O download vai a minutos: o túnel pode ter caído e a porta ou um site mudado nesse tempo.
+        return Ended::Fetched;
     }
     let (mut child, mut tree) = match spawn_child(spec) {
         Ok(started) => started,
@@ -1552,7 +1583,8 @@ mod tests {
             let mut live = lock(&supervisor.live);
             live.host = Some(HOST.into());
             live.caddy.running = true;
-            assert!(apply_tunnel(&mut live, refused_state(guest, "convite recusado")));
+            let state = TunnelState::ProxyRefused { refused: BTreeMap::from([(guest.to_owned(), "convite recusado".to_owned())]), up: BTreeSet::from([HOST.to_owned()]) };
+            assert!(apply_tunnel(&mut live, state));
         }
         let status = supervisor.status();
         assert!(status.enabled, "a recusa do convite derrubou o Connect do dono: {status:?}");
@@ -1808,8 +1840,30 @@ mod tests {
         drop(requested.expect("o download não começou").expect("o servidor do pacote parou"));
     }
 
-    /// Os avisos com este `code` nesta thread, uma mensagem por aviso.
-    struct Logged(&'static str, mpsc::UnboundedSender<()>);
+    thread_local! {
+        static LISTENER: std::cell::RefCell<Option<(&'static [&'static str], mpsc::UnboundedSender<&'static str>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Os avisos com esses códigos, emitidos nesta thread, vão ao canal enquanto a guarda viver. O assinante é um
+    /// só e global: com um `set_default` por teste em paralelo, o cache de interesse do `tracing` pode desligar o
+    /// ponto de log e o aviso esperado nunca chega.
+    fn listen(codes: &'static [&'static str], tx: mpsc::UnboundedSender<&'static str>) -> Listening {
+        static GLOBAL: std::sync::Once = std::sync::Once::new();
+        GLOBAL.call_once(|| { let _ = tracing::subscriber::set_global_default(Logged); });
+        LISTENER.with(|listener| *listener.borrow_mut() = Some((codes, tx)));
+        Listening
+    }
+
+    struct Listening;
+
+    impl Drop for Listening {
+        fn drop(&mut self) {
+            LISTENER.with(|listener| *listener.borrow_mut() = None);
+        }
+    }
+
+    struct Logged;
 
     impl tracing::Subscriber for Logged {
         fn enabled(&self, _: &tracing::Metadata<'_>) -> bool { true }
@@ -1817,18 +1871,23 @@ mod tests {
         fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
         fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
         fn event(&self, event: &tracing::Event<'_>) {
-            struct Coded(&'static str, bool);
+            struct Coded(&'static [&'static str], Option<&'static str>);
             impl tracing::field::Visit for Coded {
                 fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                    self.1 |= field.name() == "code" && value == self.0;
+                    if field.name() == "code" && let Some(code) = self.0.iter().find(|code| **code == value) {
+                        self.1 = Some(code);
+                    }
                 }
                 fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
             }
-            let mut coded = Coded(self.0, false);
-            event.record(&mut coded);
-            if coded.1 {
-                let _ = self.1.send(());
-            }
+            LISTENER.with(|listener| {
+                let Some((codes, tx)) = &*listener.borrow() else { return };
+                let mut coded = Coded(codes, None);
+                event.record(&mut coded);
+                if let Some(code) = coded.1 {
+                    let _ = tx.send(code);
+                }
+            });
         }
         fn enter(&self, _: &tracing::span::Id) {}
         fn exit(&self, _: &tracing::span::Id) {}
@@ -1843,7 +1902,10 @@ mod tests {
         let dir = h.dir.clone();
         h.spec.program = dir.join("bin/teste").join(PROGRAM);
         let run = run_once(&h.spec, &h.live, &mut h.gate.bound, &mut h.gate.sites, &mut h.stop_rx);
-        let ended = tokio::time::timeout(Duration::from_secs(20), run).await.expect("o Caddy que sumiu não voltou nem abriu");
+        let ended = tokio::time::timeout(Duration::from_secs(20), run).await.expect("o Caddy que sumiu não voltou");
+        assert!(matches!(ended, Ended::Fetched), "o Caddy baixado não voltou: {:?}", lock(&h.live).program_error);
+        let run = run_once(&h.spec, &h.live, &mut h.gate.bound, &mut h.gate.sites, &mut h.stop_rx);
+        let ended = tokio::time::timeout(Duration::from_secs(20), run).await.expect("o Caddy baixado não abriu");
         assert!(matches!(ended, Ended::Exited(Some(7))), "o Caddy baixado não abriu: {:?}", lock(&h.live).program_error);
         assert_eq!(*hits.borrow(), 1, "baixado uma vez");
         assert!(dir.join("bin/teste").join(PROGRAM).is_file());    }
@@ -1873,7 +1935,7 @@ mod tests {
         let (spec, gate, stop_rx) = (h.spec, h.gate, h.stop_rx);
         // A supervisão roda nesta thread (runtime de uma thread só): os avisos dela chegam aqui.
         let (fell, mut falls) = mpsc::unbounded_channel();
-        let _falls = tracing::subscriber::set_default(Logged("connect_child_down", fell));
+        let _falls = listen(&["connect_child_down"], fell);
         let task = tokio::spawn(keep(spec, live.clone(), gate, stop_rx));
         tokio::time::timeout(Duration::from_secs(20), falls.recv()).await.expect("o Caddy não caiu").unwrap();
         let mut published = test_linked();
@@ -2314,7 +2376,7 @@ mod tests {
         let task = start_progress(&live, &stages, &dir, None);
         let failed = until_step(&mut seen, ConnectStep::Failed).await;
         assert_eq!(failed.code.as_deref(), Some("connect_child_down"));
-        assert!(stages.passing(), "o Caddy segue tentando: a falha ainda pode sair sozinha");
+        assert!(stages.seen.borrow().passing, "o Caddy segue tentando: a falha ainda pode sair sozinha");
         { let mut live = lock(&live); live.caddy.running = true; live.caddy.restarts = 0; }
         until_step(&mut seen, ConnectStep::Certificate).await;
         task.abort();
@@ -2350,12 +2412,106 @@ mod tests {
         }
         let (seen, mut logged) = mpsc::unbounded_channel();
         {
-            let _log = tracing::subscriber::set_default(Logged("connect_frpc_not_removed", seen));
+            let _log = listen(&["connect_frpc_not_removed"], seen);
             remove_frpc_files(dir);
         }
         let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755));
         assert!(logged.try_recv().is_ok(), "a pasta que não se leu saiu calada");
         assert!(!frpc.exists(), "a pasta ilegível parou a limpeza das outras");
+    }
+
+    #[test]
+    fn the_owner_host_is_up_only_after_the_frps_accepts_its_proxy_in_this_session() {
+        let tmp = tempfile_dir("dono-sem-aceite");
+        let dir = tmp.path().to_path_buf();
+        let supervisor = Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765);
+        {
+            let mut live = lock(&supervisor.live);
+            live.host = Some(HOST.into());
+            live.caddy.running = true;
+            // Sessão nova do túnel: logada, com o proxy do dono ainda sem resposta do `frps`.
+            assert!(apply_tunnel(&mut live, logged_in(&[])), "o Caddy sobe com a sessão logada");
+        }
+        assert!(!supervisor.status().enabled, "o host do dono foi dado por no ar antes do aceite do proxy dele");
+        apply_tunnel(&mut lock(&supervisor.live), logged_in(&[HOST]));
+        assert!(supervisor.status().enabled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_tunnel_drop_while_linking_keeps_the_login_step_and_a_long_one_fails() {
+        let tmp = tempfile_dir("queda-curta-passo");
+        let dir = tmp.path().to_path_buf();
+        let (live, stages) = (Shared::default(), Stages::new());
+        let mut seen = stages.now.subscribe();
+        let task = start_progress(&live, &stages, &dir, None);
+        let started = Instant::now();
+        apply_tunnel(&mut lock(&live), TunnelState::Down { cause: "rede".into() });
+        tokio::time::sleep(TUNNEL_DOWN_ALERT / 2).await;
+        assert_eq!(step_now(&stages), Some(ConnectStep::TunnelLogin), "a reconexão curta apareceu como falha na tela");
+        let failed = until_step(&mut seen, ConnectStep::Failed).await;
+        assert_eq!(failed.code.as_deref(), Some("connect_tunnel_down"));
+        assert!(Instant::now() - started >= TUNNEL_DOWN_ALERT, "a queda virou falha antes do prazo do aviso");
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_link_reads_the_step_and_whether_it_passes_from_the_same_value() {
+        let tmp = tempfile_dir("fim-um-valor");
+        let dir = tmp.path().to_path_buf();
+        let supervisor = Arc::new(Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765));
+        supervisor.stages.at(ConnectStep::TunnelLogin);
+        supervisor.stages.publish(ConnectStage::failed("connect_tunnel_down"), true);
+        // O túnel voltou e o passo seguinte está no meio da publicação: o passo atingido já mudou.
+        *supervisor.stages.reached() = Some(ConnectStep::Certificate);
+        let end = tokio::spawn({ let supervisor = supervisor.clone(); async move { supervisor.link_end().await } });
+        tokio::task::yield_now().await;
+        supervisor.stages.publish(ConnectStage::at(ConnectStep::Certificate), false);
+        supervisor.stages.at(ConnectStep::Ready);
+        let ended = tokio::time::timeout(Duration::from_secs(600), end).await.expect("o fim da ligação não chegou").unwrap();
+        assert_eq!(ended, Some(ConnectStep::Ready), "o fim juntou o passo de uma publicação com o indicador de outra");
+    }
+
+    /// Serve `body` uma vez: avisa por `requested` quando o pedido chega e só responde depois de `release`.
+    async fn serve_on_release(body: Vec<u8>) -> (String, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/pacote", listener.local_addr().unwrap());
+        let ((requested, requested_rx), (release, release_rx)) = (oneshot::channel(), oneshot::channel::<()>());
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let _ = requested.send(());
+            if release_rx.await.is_err() { return; }
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+        });
+        (url, requested_rx, release)
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_that_drops_while_the_missing_caddy_downloads_holds_the_caddy_until_it_logs_in_again() {
+        let data = tar_gz(PROGRAM, script_text("exit 7").as_bytes());
+        let (url, requested, release) = serve_on_release(data.clone()).await;
+        let mut h = harness("caddy-sumiu-sem-tunel", PathBuf::new(), Some(package_at(url, &data)), &[300]);
+        h.spec.program = h.dir.join("bin/teste").join(PROGRAM);
+        let live = h.live.clone();
+        // A supervisão roda nesta thread (runtime de uma thread só): os avisos dela chegam aqui.
+        let (logged, mut codes) = mpsc::unbounded_channel();
+        let _log = listen(&["connect_program_restored", "connect_child_down"], logged);
+        let task = tokio::spawn(keep(h.spec, live.clone(), h.gate, h.stop_rx));
+        tokio::time::timeout(Duration::from_secs(20), requested).await.expect("o download não começou").unwrap();
+        h._open[0].send_replace(false);
+        release.send(()).unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(20), codes.recv()).await.expect("o Caddy não voltou ao disco").unwrap();
+        assert_eq!(code, "connect_program_restored");
+        assert!(!lock(&live).caddy.running, "o Caddy baixado abriu com o túnel fora");
+        h._open[0].send_replace(true);
+        let code = tokio::time::timeout(Duration::from_secs(20), codes.recv()).await.expect("o Caddy não abriu com o túnel de volta").unwrap();
+        assert_eq!(code, "connect_child_down");
+        h.stop.send_replace(true);
+        tokio::time::timeout(Duration::from_secs(10), task).await.expect("a supervisão não parou").unwrap();
     }
 
     /// Apagada quando sai de escopo, também no teste que falha.

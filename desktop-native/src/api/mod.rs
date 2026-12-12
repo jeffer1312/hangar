@@ -323,7 +323,7 @@ fn rebase_page_url(route: &Url, open_url: &str) -> Option<Url> {
 }
 
 /// Por que `rebase_page_url` recusou o `open_url`, para o diário: só o caso, nunca o endereço (ele leva o bilhete).
-pub fn page_url_problem(open_url: &str) -> &'static str {
+fn page_url_problem(open_url: &str) -> &'static str {
     match Url::parse(open_url) {
         Err(_) => "unparseable",
         Ok(page) if !matches!(page.scheme(), "http" | "https") => "scheme",
@@ -942,17 +942,26 @@ impl Api {
         Ok(self.checked(r, false).await?.bytes().await.map_err(|_| Failure::transport(false))?.to_vec())
     }
 
-    /// O servidor monta `file/page` com o endereço em que escuta, que daqui pode não alcançar; o token do dono nunca vai.
-    pub fn page_url(&self, open_url: &str) -> Option<String> { rebase_page_url(&route::owner_route(self), open_url).map(|url| url.to_string()) }
-
-    /// Página isolada do HTML citado (`file/page`, mesma autorização do `/file`), com o bilhete dela em `open_url`. O bilhete
-    /// só abre pela porta do dono: sem caminho até ela, nem depois de perguntar ao salvo, o pedido não sai pelo Connect.
-    pub async fn request_page(&self, session: &str, path: &str) -> Result<Value, Failure> {
+    /// Página isolada do HTML citado (`file/page`, mesma autorização do `/file`): devolve o endereço com o bilhete dela, que
+    /// só abre essa página. O bilhete só abre pela porta do dono: sem caminho até ela, nem depois de perguntar ao salvo, o
+    /// pedido não sai pelo Connect. O token do dono nunca entra na URL.
+    pub async fn request_page(&self, session: &str, path: &str) -> Result<String, Failure> {
         route::reach_owner(self).await;
         // O pedido sai pela mesma porta que a consulta confirmou, nunca pela rota em uso (que pode ser o Connect).
-        let Some(mut url) = route::owner_port_base(self) else { return Err(Failure::local("connection_failed")) };
+        let Some(base) = route::owner_port_base(self) else { return Err(Failure::local("connection_failed")) };
+        let mut url = base.clone();
         url.path_segments_mut().expect("validated HTTP base").pop_if_empty().extend(["api", "sessions", session, "file", "page"]);
-        self.send_to(Method::POST, url, Some(json!({"path": path})), 30).await
+        let body = self.send_to(Method::POST, url, Some(json!({"path": path})), 30).await?;
+        let Some(open_url) = body["open_url"].as_str() else {
+            crate::log_line("página: resposta de file/page sem open_url");
+            return Err(Failure::local("invalid_response"));
+        };
+        // O servidor monta o endereço com o que ele escuta. Sobre a base do POST: a rota pode ter voltado ao Connect
+        // enquanto ele corria, e o bilhete só abre na porta que o criou.
+        rebase_page_url(&base, open_url).map(|url| url.to_string()).ok_or_else(|| {
+            crate::log_line(&format!("página: open_url recusado ({})", page_url_problem(open_url)));
+            Failure::local("invalid_response")
+        })
     }
 
     /// Diagrama desenhado pelo servidor (`POST /api/mermaid`). Só 503, rede e prazo podem passar numa nova tentativa.

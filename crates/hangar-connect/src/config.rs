@@ -60,7 +60,7 @@ pub fn tunnel_sites(linked: &Linked) -> Result<Vec<Site>, ConnectError> {
     Ok(hosts.into_iter().map(|host| Site { host }).collect())
 }
 
-/// O `frps` da ligação, pelo proxy HTTP ou SOCKS5 do ambiente quando há um. O certificado dele é público.
+/// O `frps` da ligação, pelo proxy HTTP, HTTPS ou SOCKS5 do ambiente quando há um. O certificado dele é público.
 pub fn frps(linked: &Linked) -> Result<Endpoint, ConnectError> {
     frps_with(linked, |name| std::env::var(name).ok())
 }
@@ -167,7 +167,7 @@ mod tests {
     /// Proxy sem suporte no túnel não impede a subida: o `frpc` nem lia `HTTPS_PROXY`.
     #[test]
     fn proxy_https_no_ambiente_sobe_direto() {
-        let endpoint = frps_with(&Linked::sample(), env(vec![("HTTPS_PROXY", "https://proxy.local:3129".into())]))
+        let endpoint = frps_with(&Linked::sample(), env(vec![("HTTPS_PROXY", "ftp://proxy.local:2121".into())]))
             .expect("proxy sem suporte impediu a subida");
         assert_eq!((endpoint.server_addr.as_str(), endpoint.port), ("connect.hangar.dev.br", 443));
         assert!(endpoint.proxy.is_none(), "{:?}", endpoint.proxy);

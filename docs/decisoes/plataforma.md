@@ -962,8 +962,8 @@ não mudaram.
   conexão inteira, não só o stream novo.
 - **Certificado conferido.** O de `connect.hangar.dev.br` é público (Let's Encrypt) e o cliente o
   confere pelas raízes do sistema; o `frpc` não conferia (`InsecureSkipVerify`).
-- **Proxy do ambiente.** `HTTPS_PROXY`/`HTTP_PROXY` em http e socks5, com `NO_PROXY`; esquema sem
-  suporte vai direto, nunca vira erro. Com o túnel subindo por proxy a conferência de fora é pulada
+- **Proxy do ambiente.** `HTTPS_PROXY`/`HTTP_PROXY` em http, https (TLS até o proxy, conferido pelas
+  raízes do sistema, como o `frpc`) e socks5, com `NO_PROXY`; esquema sem suporte vai direto, nunca vira erro. Com o túnel subindo por proxy a conferência de fora é pulada
   (ela sai sem proxy e não chegaria): valem o certificado no disco, o proxy do endereço do dono aceito
   pelo `frps` na sessão de agora do túnel e o Caddy de pé. Só logado não basta: o `frps` pode ainda não ter
   respondido ao proxy, ou recusá-lo depois.

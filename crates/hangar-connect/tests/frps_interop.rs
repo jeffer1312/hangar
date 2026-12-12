@@ -124,11 +124,21 @@ fn fixed_port_range() -> std::ops::Range<u16> {
     start..end
 }
 
+/// Uma pasta por usuário: no `/tmp` compartilhado a de outro usuário não deixa criar as travas.
+fn lock_dir() -> PathBuf {
+    #[cfg(unix)]
+    // SAFETY: `geteuid()` não falha nem tem efeito colateral.
+    let name = format!("hangar-frps-interop-ports-{}", unsafe { libc::geteuid() });
+    #[cfg(not(unix))]
+    let name = "hangar-frps-interop-ports".to_owned();
+    std::env::temp_dir().join(name)
+}
+
 fn lease_port() -> PortLease {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let range = fixed_port_range();
     let size = u32::from(range.end - range.start);
-    let dir = std::env::temp_dir().join("hangar-frps-interop-ports");
+    let dir = lock_dir();
     std::fs::create_dir_all(&dir).unwrap();
     // Começo diferente por processo: suítes paralelas não disputam as mesmas portas.
     let offset = std::process::id().wrapping_mul(7919);

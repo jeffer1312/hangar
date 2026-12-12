@@ -652,6 +652,25 @@ describe('rota do Connect', () => {
     } finally { prazos.mockRestore(); }
   });
 
+  it('leitura da rede local que começou antes e volta depois não grava por cima da que decidiu', async () => {
+    vi.useFakeTimers();
+    const prazos = prazosNoRelogioFalso();
+    const LAN_B = 'http://10.0.0.7:8765';
+    const lembrados = env(null);
+    try {
+      // A máquina trocou de rede entre as duas leituras: o salvo ainda diz a rede antiga e responde por último.
+      rede({ [TS]: { ...maqDevice, lan_url: LAN, atraso: 3500 }, [CONNECT]: { ...maqDevice, lan_url: LAN_B }, [LAN_B]: maqDevice });
+      provaMuda(CONNECT, 1);
+      const decided = decidirRota(device());
+      await vi.advanceTimersByTimeAsync(5200);
+      await decided;
+      expect(baseOf(device({ lan: { url: LAN_B, id: 'maq' } }))).toBe(LAN_B);
+      expect(lembrados.s1).toEqual({ url: LAN_B, id: 'maq' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lembrados.s1).toEqual({ url: LAN_B, id: 'maq' });
+    } finally { prazos.mockRestore(); }
+  });
+
   it('o Connect que responde com a prova errada não é repetido', async () => {
     vi.useFakeTimers();
     env(null);
