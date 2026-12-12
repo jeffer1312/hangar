@@ -6184,8 +6184,11 @@ impl Hangar {
                 Action::QueueSteer(_) | Action::QueueReorder(..) => return,
             },
         };
-        if current && note.1 && matches!(action, Action::Select(_) | Action::SelectText(..)) && self.plan_review_available() {
-            if snapshot == select_snapshot(&self.chat.state) {
+        // Uma recusa atrasada do plano anterior não pertence à faixa geral da conversa.
+        let plan_choice = matches!(action, Action::SelectText(..))
+            || (current && matches!(action, Action::Select(_)) && self.plan_review_available());
+        if note.1 && plan_choice {
+            if current && snapshot == select_snapshot(&self.chat.state) {
                 self.plan_review.selection_error = Some(note.0);
             }
             return;
