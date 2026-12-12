@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
     pieces?: { result: Promise<unknown>; abort: () => void } | null) => Promise<void>),
   transcribe: vi.fn(),
   diskUpload: vi.fn(),
+  fieldHandlers: null as null | { onChangeText: (text: string) => void; onFocus: () => void; onBlur: () => void },
   navigation: { addListener: () => () => {}, isFocused: () => true },
 }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
@@ -65,9 +66,14 @@ vi.mock('./draftAttachments', () => ({ retainDraftAttachment: async (attachment:
 vi.mock('./ComposerField', () => ({
   ComposerBox: ({ children, field, below, footer }: { children: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode }) =>
     createElement('div', null, children, field, below, footer),
-  ComposerInput: ({ value, onCancelRecording }: { value: string; onCancelRecording?: () => void }) => createElement('div', null,
-    createElement('textarea', { value, readOnly: true }),
-    onCancelRecording ? createElement('button', { 'aria-label': 'cancel-recording', onClick: onCancelRecording }) : null),
+  ComposerInput: ({ value, onChangeText, onFocus, onBlur, onCancelRecording }: {
+    value: string; onChangeText: (text: string) => void; onFocus: () => void; onBlur: () => void; onCancelRecording?: () => void;
+  }) => {
+    h.fieldHandlers = { onChangeText, onFocus, onBlur };
+    return createElement('div', null,
+      createElement('textarea', { value, readOnly: true }),
+      onCancelRecording ? createElement('button', { 'aria-label': 'cancel-recording', onClick: onCancelRecording }) : null);
+  },
   ComposerActions: ({ mic, send, afterSettings }: { mic: { onPress: () => void; disabled: boolean }; send: { onPress: () => void; disabled: boolean }; afterSettings?: ReactNode }) =>
     createElement('div', null,
       createElement('button', { 'aria-label': 'record', disabled: mic.disabled, onClick: mic.onPress }),
@@ -89,7 +95,7 @@ vi.mock('../ui/ContextRefTray', () => ({ ContextRefTray: () => null }));
 vi.mock('./CiteReplyModal', () => ({ CiteReplyModal: () => null }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 
-import { AppState } from 'react-native';
+import { AppState, Keyboard } from 'react-native';
 import { finishDictation, readDictation, readDraft, writeDictation, writeDraft } from '../stores/drafts';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -120,6 +126,11 @@ beforeEach(() => {
   overwriteGetLocale(() => 'pt');
   useDeliveryMode.setState({ mode: 'queued' });
   h.disk.clear(); h.listeners = []; vi.clearAllMocks();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/api/jev/delivery') return new Response('{"available":false}');
+    throw new Error(`unexpected-request:${path}`);
+  }));
   useContextRefs.setState({ drafts: {} });
   Object.assign(AppState, { currentState: 'active' });
   h.chat = { use: create(() => ({ pending: [], events: [], draftUpdate: 0, queueEdit: null, queueEditExit: null })), dropQueueEdit: vi.fn() };
@@ -135,7 +146,96 @@ beforeEach(() => {
 afterEach(async () => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   (await vi.importActual<typeof import('../stores/chat')>('../stores/chat'))._resetChatsForTests();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+async function autocorrectSend(hasAttachment: boolean) {
+  const real = await vi.importActual<typeof import('../stores/chat')>('../stores/chat');
+  h.chat = real.chatStore('srv', 'sess');
+  configureApi({ getBaseUrl: () => h.server.baseUrl, getToken: () => h.server.token, onUnauthorized: () => {}, origin: null,
+    createEventSource: () => ({ addEventListener() {}, removeEventListener() {}, close() {},
+      onerror: null, onopen: null, readyState: 1 }) });
+  let acknowledge!: (response: Response) => void;
+  const input = vi.fn((_url: string, _options?: RequestInit) => new Promise<Response>((resolve) => { acknowledge = resolve; }));
+  vi.stubGlobal('fetch', (url: string, options?: RequestInit) => String(url).endsWith('/input')
+    ? input(url, options) : Promise.resolve(new Response('{"available":false}')));
+  let finishUpload!: () => void;
+  h.diskUpload.mockImplementation(() => new Promise<Response>((resolve) => { finishUpload = () => resolve(new Response('{"path":"/up/a.png"}')); }));
+  writeDraft('srv', 'sess', { version: 1, text: 'nova versao', revision: 7, transcript: '/sessions/current', submission: null,
+    attachments: hasAttachment ? [{ uri: 'file:///a.png', name: 'a.png', mime: 'image/png', kind: 'image' }] : [] });
+  const { container } = await mount();
+  const field = container.querySelector('textarea')!;
+  vi.spyOn(Keyboard, 'dismiss').mockImplementation(() => {
+    h.fieldHandlers!.onChangeText('nova versão');
+    h.fieldHandlers!.onBlur();
+  });
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="send-fixture"]')!.click());
+  return { field, input, acknowledge: (response = new Response('{}')) => acknowledge(response), finishUpload: () => finishUpload() };
+}
+
+it.each([false, true])('limpa o campo quando fechar o teclado aplica autocorreção no envio (anexo: %s)', async (hasAttachment) => {
+  const { field, input, acknowledge, finishUpload } = await autocorrectSend(hasAttachment);
+  if (hasAttachment) {
+    expect(h.diskUpload).toHaveBeenCalledTimes(1);
+    expect(input).not.toHaveBeenCalled();
+    await act(async () => h.fieldHandlers!.onChangeText('nova versão'));
+    await act(async () => finishUpload());
+  }
+  expect(input).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(input.mock.calls[0]![1]!.body as string).text).toBe(hasAttachment ? '/up/a.png nova versao' : 'nova versao');
+  expect(field.value).toBe('');
+  // O evento nativo pode chegar depois da limpeza ou da confirmação do servidor.
+  await act(async () => h.fieldHandlers!.onChangeText('nova versão'));
+  expect(field.value).toBe('');
+  await act(async () => acknowledge());
+  await act(async () => h.fieldHandlers!.onChangeText('nova versão'));
+  expect(field.value).toBe('');
+  expect(readDraft('srv', 'sess')?.text ?? '').toBe('');
+  expect(readDraft('srv', 'sess')?.attachments ?? []).toEqual([]);
+});
+
+it.each([false, true])('preserva texto novo após retomar o foco durante o envio (anexo: %s)', async (hasAttachment) => {
+  const { field, acknowledge, finishUpload } = await autocorrectSend(hasAttachment);
+  if (hasAttachment) await act(async () => finishUpload());
+  expect(field.value).toBe('');
+  await act(async () => {
+    h.fieldHandlers!.onFocus();
+    h.fieldHandlers!.onChangeText('próxima mensagem');
+  });
+  await act(async () => acknowledge());
+  expect(field.value).toBe('próxima mensagem');
+  expect(readDraft('srv', 'sess')?.text).toBe('próxima mensagem');
+});
+
+it('preserva a edição retomada durante o upload em vez de limpá-la com o envio anterior', async () => {
+  const { field, input, acknowledge, finishUpload } = await autocorrectSend(true);
+  expect(input).not.toHaveBeenCalled();
+  await act(async () => {
+    h.fieldHandlers!.onFocus();
+    h.fieldHandlers!.onChangeText('próxima mensagem');
+  });
+  await act(async () => finishUpload());
+  expect(JSON.parse(input.mock.calls[0]![1]!.body as string).text).toBe('/up/a.png nova versao');
+  await act(async () => acknowledge());
+  expect(field.value).toBe('próxima mensagem');
+  expect(readDraft('srv', 'sess')?.text).toBe('próxima mensagem');
+});
+
+it.each([false, true])('devolve o texto enviado ao campo se o servidor recusar após autocorreção (anexo: %s)', async (hasAttachment) => {
+  const { field, acknowledge, finishUpload } = await autocorrectSend(hasAttachment);
+  if (hasAttachment) await act(async () => finishUpload());
+  expect(field.value).toBe('');
+  await act(async () => acknowledge(new Response('{"detail":"recusado"}', { status: 400 })));
+  expect(field.value).toBe('nova versao');
+  expect(readDraft('srv', 'sess')?.submission?.status).toBe('rejected');
+  expect(readDraft('srv', 'sess')?.attachments).toHaveLength(hasAttachment ? 1 : 0);
+  await act(async () => {
+    h.fieldHandlers!.onFocus();
+    h.fieldHandlers!.onChangeText('texto revisado');
+  });
+  expect(field.value).toBe('texto revisado');
+  expect(readDraft('srv', 'sess')?.text).toBe('texto revisado');
 });
 
 it.each(['', 'Confira este trecho'])('limpa o campo após enviar citação com comentário e texto %j', async (typed) => {
