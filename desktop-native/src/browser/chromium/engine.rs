@@ -456,8 +456,8 @@ async fn answer<T>(background: &BackgroundExecutor, method: &str, call: impl Fut
     }
 }
 
-/// Documento do agente posto direto na página: HTML, largura da coluna e fundo opaco (tema próprio).
-type Document = (Rc<str>, f32, Option<(u8, u8, u8)>);
+/// Documento do agente posto direto na página: HTML, largura da coluna e tema inicial.
+type Document = (Rc<str>, f32, crate::browser::PageStyle);
 
 type Publish = Rc<dyn Fn(&dyn Fn(&mut model::PageState))>;
 
@@ -603,8 +603,8 @@ impl Starter {
     }
 
     /// Página da conversa: alvo num contexto próprio (sem os cookies do painel) e documento posto direto, sem travar a
-    /// interface. Sem `background` o fundo é transparente; com ele, opaco nessa cor.
-    pub fn start_page(self, html: Rc<str>, width: f32, background: Option<(u8, u8, u8)>, events: async_channel::Sender<Event>)
+    /// interface. Sem `style.background` o fundo é transparente; com ele, opaco nessa cor.
+    pub fn start_page(self, html: Rc<str>, width: f32, style: crate::browser::PageStyle, events: async_channel::Sender<Event>)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         async move {
             self.fresh(Kind::Pages, async |browser| {
@@ -617,7 +617,7 @@ impl Starter {
                     drop(browser.call(None, "Target.disposeBrowserContext", json!({"browserContextId": context})));
                     return Err(format!("recusa de download no contexto da pagina: {e}"));
                 }
-                let opened = self.open(browser, Context::Own(context.clone()), Some((html.clone(), width, background)), events.clone(), None).await;
+                let opened = self.open(browser, Context::Own(context.clone()), Some((html.clone(), width, style)), events.clone(), None).await;
                 // Falhou no meio: fechar o contexto fecha junto o alvo que já tenha nascido nele.
                 if opened.is_err() { drop(browser.call(None, "Target.disposeBrowserContext", json!({"browserContextId": context}))); }
                 opened
@@ -728,13 +728,13 @@ impl Starter {
         let page_en = session.call("Page.enable", json!({}));
         // Queda do renderer chega só por aqui (`Inspector.targetCrashed`, na sessão da página).
         let insp_en = session.call("Inspector.enable", json!({}));
-        let doc_calls = document.as_ref().map(|(_, _, background)| {
+        let doc_calls = document.as_ref().map(|(_, _, style)| {
             let rt_en = session.call("Runtime.enable", json!({}));
             let bind = session.call("Runtime.addBinding", json!({"name": "hangarHost"}));
-            let (r, g, b, a) = background.map_or((0, 0, 0, 0), |(r, g, b)| (r, g, b, 1));
-            let bg_ov = session.call("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}}));
+            let bg_ov = session.call("Emulation.setDefaultBackgroundColorOverride", style.backdrop());
+            let media = style.media().map(|params| session.call("Emulation.setEmulatedMedia", params));
             let tree = session.call("Page.getFrameTree", json!({}));
-            (rt_en, bind, bg_ov, tree)
+            (rt_en, bind, bg_ov, media, tree)
         });
         // Várias páginas abertas não disputam o foco: `focus`/`release_focus` contam com isto.
         let focus_en = session.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
@@ -757,10 +757,11 @@ impl Starter {
             .as_i64().ok_or("getWindowForTarget sem windowId")?;
         answer(&self.background, "Page.enable", page_en).await?;
         answer(&self.background, "Inspector.enable", insp_en).await?;
-        let frame = if let Some((rt_en, bind, bg_ov, tree)) = doc_calls {
+        let frame = if let Some((rt_en, bind, bg_ov, media, tree)) = doc_calls {
             answer(&self.background, "Runtime.enable", rt_en).await?;
             answer(&self.background, "Runtime.addBinding", bind).await?;
             answer(&self.background, "Emulation.setDefaultBackgroundColorOverride", bg_ov).await?;
+            if let Some(call) = media { answer(&self.background, "Emulation.setEmulatedMedia", call).await?; }
             answer(&self.background, "Page.getFrameTree", tree).await?["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned()
         } else {
             String::new()
@@ -771,21 +772,18 @@ impl Starter {
 
         let (width, height) = document.as_ref().map_or((1280, 800), |(_, width, _)| (width.round() as i64, 600));
         let bounds_call = browser.call(None, "Browser.setWindowBounds", json!({"windowId": window, "bounds": {"width": width, "height": height}}));
-        if browser.is_shell() {
-            // O `chrome-headless-shell` não tem barra de janela (`decoration = 0`): pula a medição e envia o HTML junto.
-            let set_doc = document.as_ref().map(|(html, _, _)| session.call("Page.setDocumentContent", json!({"frameId": frame, "html": &**html})));
-            answer(&self.background, "Browser.setWindowBounds", bounds_call).await?;
-            if let Some(set_doc) = set_doc {
-                answer(&self.background, "Page.setDocumentContent", set_doc).await?;
-            }
-            return Ok((window, 0.));
-        }
-        // Chrome completo pode ter barra de janela mesmo em headless: aplica bounds antes de medir `outerHeight-innerHeight`.
         answer(&self.background, "Browser.setWindowBounds", bounds_call).await?;
-        let measured = answer(&self.background, "Runtime.evaluate",
-            session.call("Runtime.evaluate", json!({"expression": "outerHeight-innerHeight", "returnByValue": true}))).await?;
-        let decoration = measured["result"]["value"].as_f64().unwrap_or(0.).max(0.) as f32;
-        if let Some((html, _, _)) = &document {
+        // Só o Chrome completo pode ter barra de janela mesmo em headless.
+        let decoration = if browser.is_shell() { 0. } else {
+            let measured = answer(&self.background, "Runtime.evaluate",
+                session.call("Runtime.evaluate", json!({"expression": "outerHeight-innerHeight", "returnByValue": true}))).await?;
+            measured["result"]["value"].as_f64().unwrap_or(0.).max(0.) as f32
+        };
+        if let Some((html, _, style)) = document {
+            let mut current = *style;
+            while let Some(media) = current.refresh_media(crate::theme::is_dark()) {
+                answer(&self.background, "Emulation.setEmulatedMedia", session.call("Emulation.setEmulatedMedia", media)).await?;
+            }
             let set_doc = session.call("Page.setDocumentContent", json!({"frameId": frame, "html": &**html}));
             answer(&self.background, "Page.setDocumentContent", set_doc).await?;
         }
@@ -1181,9 +1179,9 @@ impl Engine {
     pub fn evaluate(&self, expression: &str) { self.send("Runtime.evaluate", json!({"expression": expression})); }
 
     /// Atualiza a cor de fundo padrão do alvo (opaca atrás do cartão, ou transparente).
-    pub fn set_background(&self, background: Option<(u8, u8, u8)>) {
-        let (r, g, b, a) = background.map_or((0, 0, 0, 0), |(r, g, b)| (r, g, b, 1));
-        self.send("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}}));
+    pub fn set_page_style(&self, style: crate::browser::PageStyle) {
+        self.send("Emulation.setDefaultBackgroundColorOverride", style.backdrop());
+        if let Some(media) = style.media() { self.send("Emulation.setEmulatedMedia", media); }
     }
 
     async fn finish_load(call: impl Future<Output = Result<Value, String>>, publish: Publish, target: String) {

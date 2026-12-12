@@ -371,8 +371,8 @@ impl Running {
     pub(super) fn push_theme(&mut self, bg: Option<(u8, u8, u8)>) {
         let key = theme_key(bg);
         if self.theme_sent == Some(key) { return; }
-        if self.theme_sent.is_none_or(|sent| sent.bg != key.bg) {
-            self.engine.set_background(key.bg);
+        if self.theme_sent.is_none_or(|sent| sent.bg != key.bg || sent.dark != key.dark) {
+            self.engine.set_page_style(crate::browser::PageStyle { background: key.bg, dark: Some(key.dark) });
         }
         if self.theme_sent.is_none_or(|sent| sent.font != key.font) && let Some(faces) = embedded_faces(key.font) {
             self.engine.evaluate(faces);
@@ -529,6 +529,13 @@ pub(super) fn shot_width(width: f32) -> u32 {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+impl PageRef {
+    pub(super) fn style(&self, background: Option<(u8, u8, u8)>) -> crate::browser::PageStyle {
+        crate::browser::PageStyle { background, dark: (!self.own_theme).then(theme::is_dark) }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn hsla_rgb(color: Hsla) -> (u8, u8, u8) {
     let c = color.to_rgb();
     let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
@@ -627,12 +634,65 @@ fn palette() -> [Hsla; 10] {
 /// O que o script do tema lê do app: chave igual, script igual, sem montá-lo a cada quadro.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct ThemeKey { dark: bool, colors: [Hsla; 10], font: &'static str, bg: Option<(u8, u8, u8)> }
+pub(super) struct ThemeKey { surface: (u8, u8, u8), dark: bool, colors: [Hsla; 10], font: &'static str, bg: Option<(u8, u8, u8)> }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
-    ThemeKey { dark: theme::is_dark(), colors: palette(), font: crate::appearance::get().font.family(), bg }
+    let look = crate::appearance::get();
+    let surface = bg.unwrap_or_else(|| {
+        let base = theme::background();
+        hsla_rgb(if look.effective_reading() == crate::appearance::Reading::Sheet { base.blend(theme::sheet()) } else { base })
+    });
+    ThemeKey { surface, dark: theme::is_dark(), colors: palette(), font: look.font.family(), bg }
 }
+
+// O HTML pode fixar a cor do texto sem pintar o fundo. A folha do Hangar é refeita a cada
+// troca de tema, então a correção não altera o estilo do autor nem sobrevive à troca.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const PAGE_CONTRAST: &str = r#"(()=>{
+    const sheet=document.getElementById("hangar-theme")?.sheet, body=document.body;
+    if(!sheet||!body)return;
+    body.__hangarPaintObserver?.disconnect();
+    for(const el of body.querySelectorAll("[data-hangar-painted]"))el.removeAttribute("data-hangar-painted");
+    const painted=el=>{
+        const s=getComputedStyle(el);
+        return s.backgroundImage!=="none"||!/(?:^rgba\(.+,|\/)\s*0\)$/.test(s.backgroundColor);
+    };
+    if(painted(document.documentElement)||painted(body))return;
+    const rgb=getComputedStyle(body).color.match(/^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/);
+    if(!rgb)return;
+    const alpha=Number(rgb[4]??1);
+    if(!alpha)return;
+    const luminance=channels=>{
+        const [r,g,b]=channels.map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4);
+        return 0.2126*r+0.7152*g+0.0722*b;
+    };
+    const bg=luminance(backdrop);
+    const text=luminance(backdrop.map((c,i)=>alpha*rgb[i+1]+(1-alpha)*c));
+    if((Math.max(bg,text)+0.05)/(Math.min(bg,text)+0.05)>=4.5)return;
+    // A caixa que pinta o próprio fundo pode depender da cor herdada do corpo.
+    const protect=nodes=>{
+        const inherited=getComputedStyle(body).color, boxes=[];
+        for(const el of nodes)if(painted(el)&&getComputedStyle(el).color===inherited)boxes.push(el);
+        for(const el of boxes)el.setAttribute("data-hangar-painted","");
+    };
+    protect(body.querySelectorAll("*"));
+    body.__hangarPaintObserver=new MutationObserver(records=>{
+        const changed=new Set();
+        for(const record of records){
+            const roots=record.type==="attributes"?[record.target]:record.addedNodes;
+            for(const el of roots)if(el.nodeType===1){
+                if(el!==body)changed.add(el);
+                for(const child of el.querySelectorAll("*"))changed.add(child);
+            }
+        }
+        for(const el of changed)el.removeAttribute("data-hangar-painted");
+        if(changed.size)protect(changed);
+    });
+    body.__hangarPaintObserver.observe(body,{childList:true,subtree:true,attributeFilter:["class","style"]});
+    sheet.insertRule(":where([data-hangar-painted]){color:"+rgb[0]+"}",sheet.cssRules.length);
+    sheet.insertRule("html body{color:"+foreground+"!important}",sheet.cssRules.length);
+})()"#;
 
 /// Script que entrega o tema do app à página, nos nomes de variável da spec.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -643,7 +703,9 @@ fn theme_script(key: ThemeKey) -> String {
     vars.insert("--font-sans".into(), font_stack(key.font).into());
     vars.insert("--font-mono".into(), format!("\"{}\", ui-monospace, monospace", theme::MONO).into());
     let params = json!({"theme": if key.dark { "dark" } else { "light" }, "styles": {"variables": vars}});
-    format!("window.__hangarApply&&window.__hangarApply({params})")
+    let (r, g, b) = key.surface;
+    let foreground = hex(key.colors[0]);
+    format!("(()=>{{const backdrop=[{r},{g},{b}],foreground='{foreground}';window.__hangarApply?.({params});{PAGE_CONTRAST}}})()")
 }
 
 impl Hangar {
@@ -775,7 +837,7 @@ impl Hangar {
         let (url, html) = (view.page.url.clone(), view.html.clone());
         if url.is_none() && html.is_none() { return; }
         // Tema próprio nasce no branco; seguindo o app, usa o fundo sólido do cartão quando há superfície opaca atrás.
-        let background = card_background(view.page.own_theme);
+        let style = view.page.style(card_background(view.page.own_theme));
         view.busy = true;
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
@@ -784,7 +846,7 @@ impl Hangar {
             let starter = handle.update(cx, |_, window, cx| Engine::prepare(window, cx)).map_err(|e| e.to_string()).and_then(|r| r);
             let engine = match (starter, url) {
                 (Ok(starter), Some(url)) => starter.start_url(url, events).await,
-                (Ok(starter), None) => starter.start_page(html.unwrap_or_else(|| "".into()), width, background, events).await,
+                (Ok(starter), None) => starter.start_page(html.unwrap_or_else(|| "".into()), width, style, events).await,
                 (Err(error), _) => Err(error),
             }.map(Rc::new);
             // Cartão que saiu ou recolheu no meio: o motor cai em `page_engine_ready` e fecha alvo e contexto.
@@ -1393,6 +1455,24 @@ mod tests {
         assert_eq!((line["evento"].as_str(), line["codigo"].as_str(), line["quantidade"].as_u64()), (Some("page.exceptions"), Some("page_exception"), Some(3)));
         let keys: Vec<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
         assert!(keys.iter().all(|k| ["evento", "nivel", "codigo", "quantidade"].contains(k)), "nada da página: {keys:?}");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn sheet_contrast_tracks_solidity_without_painting_the_card() {
+        use crate::appearance::{Appearance, Reading, ThemeMode, with_test_appearance};
+        let mut look = Appearance::default();
+        look.theme = ThemeMode::Dark;
+        look.reading = Reading::Sheet;
+        for solidity in [0, 100] {
+            look.sheet_solidity = solidity;
+            with_test_appearance(look, || {
+                let key = super::theme_key(super::card_background(false));
+                assert!(key.bg.is_none());
+                let surface = if solidity == 100 { crate::theme::sheet() } else { crate::theme::background() };
+                assert_eq!(key.surface, super::hsla_rgb(surface));
+            });
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]

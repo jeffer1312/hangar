@@ -38,8 +38,8 @@ pub(super) struct Page {
 const ZOOM_SETTLE_MS: u64 = 120;
 
 impl Starter {
-    /// Documento do agente posto direto na página. Sem `background` o fundo é transparente; com ele, opaco nessa cor.
-    pub fn start_page(self, html: Rc<str>, width: f32, background: Option<(u8, u8, u8)>, events: async_channel::Sender<Event>)
+    /// Documento do agente posto direto na página. Sem `style.background` o fundo é transparente; com ele, opaco nessa cor.
+    pub fn start_page(self, html: Rc<str>, width: f32, style: crate::browser::PageStyle, events: async_channel::Sender<Event>)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         // O WebView2 nasce aqui, fora de qualquer empréstimo da App (ver `start`).
         let timers = self.background.clone();
@@ -51,11 +51,15 @@ impl Starter {
             // não tem `chrome.webview` nem roda script de inicialização, e o binding do CDP vale em qualquer documento.
             cdp.call("Runtime.enable", json!({})).await?;
             cdp.call("Runtime.addBinding", json!({"name": "hangarHost"})).await?;
-            let (r, g, b, a) = background.map_or((0, 0, 0, 0), |(r, g, b)| (r, g, b, 1));
-            cdp.call("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}})).await?;
+            cdp.call("Emulation.setDefaultBackgroundColorOverride", style.backdrop()).await?;
+            if let Some(media) = style.media() { cdp.call("Emulation.setEmulatedMedia", media).await?; }
             let tree = cdp.call("Page.getFrameTree", json!({})).await?;
             let frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned();
             // Diálogo na carga já é respondido (`settling`); o teto largo é para a WebView2 que trava por outro motivo.
+            let mut current = style;
+            while let Some(media) = current.refresh_media(crate::theme::is_dark()) {
+                cdp.call("Emulation.setEmulatedMedia", media).await?;
+            }
             let content = cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html}));
             match futures::future::select(std::pin::pin!(content), std::pin::pin!(timers.timer(DOCUMENT_LIMIT))).await {
                 futures::future::Either::Left((done, _)) => { done?; }
