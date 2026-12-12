@@ -1,7 +1,10 @@
-import { useRef } from 'react';
+import { useRef, type ComponentType } from 'react';
 import { View, type GestureResponderEvent, type ViewProps } from 'react-native';
 
 type Props = ViewProps & { disabled?: boolean; onPress: () => void };
+
+// O Android entrega Enter como onClick, usado pelo Pressable mas ausente de ViewProps.
+const OptionView: ComponentType<ViewProps & { onClick?: (event: GestureResponderEvent) => void }> = View;
 
 // O Pressable pai intercepta o movimento que o Text nativo usa para selecionar no Android.
 export function SelectionPressable({ onPress, disabled, ...props }: Props) {
@@ -17,9 +20,10 @@ export function SelectionPressable({ onPress, disabled, ...props }: Props) {
     cancel();
     if (!disabled && p && event.nativeEvent.timestamp - p.start < 500) onPress();
   }
-  return <View {...props} accessible focusable={!disabled}
-    accessibilityActions={[{ name: 'activate' }]}
-    onAccessibilityAction={({ nativeEvent }) => { if (!disabled && nativeEvent.actionName === 'activate') onPress(); }}
+  return <OptionView {...props} accessible focusable={!disabled}
+    onClick={(event) => {
+      if (!disabled && event.target === event.currentTarget && !('pointerType' in event.nativeEvent)) onPress();
+    }}
     onTouchStart={({ nativeEvent: e }) => { touch.current = e.touches.length === 1 ? { x: e.pageX, y: e.pageY, start: e.timestamp } : null; }}
     onTouchMove={move} onTouchCancel={cancel} onTouchEnd={end}
   />;
