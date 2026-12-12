@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 function domProps(props: any) {
-  const { style, accessibilityRole, accessibilityLabel, accessibilityState, accessibilityLiveRegion, numberOfLines, onPress, ...rest } = props;
+  const { style, accessibilityRole, accessibilityLabel, accessibilityState, numberOfLines, onPress, ...rest } = props;
   // O `Pressable` aceita estilo em função do estado: o teste vê o de repouso.
   const raw = typeof style === 'function' ? style({ pressed: false }) : style;
   const normalizedStyle = Array.isArray(raw) ? Object.assign({}, ...raw.flat(Infinity).filter(Boolean)) : raw;
@@ -15,8 +15,6 @@ function domProps(props: any) {
     ...(accessibilityState?.busy !== undefined ? { 'aria-busy': String(accessibilityState.busy) } : {}),
     // O valor falado do controle: é onde fica o que o desenho mostra só como ícone.
     ...(props.accessibilityValue?.text ? { 'aria-valuetext': props.accessibilityValue.text } : {}),
-    // O TalkBack anuncia a troca do texto só com a região viva ligada.
-    ...(accessibilityLiveRegion ? { 'aria-live': accessibilityLiveRegion === 'none' ? 'off' : accessibilityLiveRegion } : {}),
     ...(onPress ? { onClick: onPress } : {}),
   };
 }

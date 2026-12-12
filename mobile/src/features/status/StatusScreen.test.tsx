@@ -223,16 +223,16 @@ describe('tela Status', () => {
     const tile = (value: string) => c.querySelector(`[aria-label="${m.status_outside_connect()}: ${value}"]`);
     expect(tile(m.status_connect_failed())).not.toBeNull();
     expect(tile(m.status_on())).toBeNull();
-    const failure = [...c.querySelectorAll('[aria-live]')].find((e) => e.textContent === m.connect_failed_outside());
-    expect(failure?.getAttribute('aria-live')).toBe('polite');
+    const failure = [...c.querySelectorAll('[accessibilityliveregion]')].find((e) => e.textContent === m.connect_failed_outside());
+    expect(failure?.getAttribute('accessibilityliveregion')).toBe('polite');
   });
 
   it('passo da ligação é anunciado pelo leitor de tela quando muda', async () => {
     calls.getStatus.mockResolvedValue({ ...FIXTURE, outside: { connect: { enabled: true, running: false, stage: { step: 'certificate' } } } } satisfies StatusSnapshot);
     calls.openStream.mockReturnValue(fakeSource());
     const c = await mount();
-    const line = [...c.querySelectorAll('[aria-live]')].find((e) => e.textContent === m.connect_step_now({ step: m.connect_step_certificate() }));
-    expect(line?.getAttribute('aria-live')).toBe('polite');
+    const line = [...c.querySelectorAll('[accessibilityliveregion]')].find((e) => e.textContent === m.connect_step_now({ step: m.connect_step_certificate() }));
+    expect(line?.getAttribute('accessibilityliveregion')).toBe('polite');
   });
 
   it('Connect que parou num servidor sem o passo: só o erro, sem "parou em"', async () => {
