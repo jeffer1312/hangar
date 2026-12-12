@@ -248,6 +248,10 @@ Preserve `COLORTERM=truecolor` e `CLAUDE_CODE_TMUX_TRUECOLOR=1` antes de iniciar
 
 ## Agent skills
 
+Para produzir ou revisar vídeos de divulgação, demonstrações e novidades do Hangar, siga
+[`hangar-video`](.agents/skills/hangar-video/SKILL.md). A skill é do repositório. O modelo
+executável em `site/tools/video/` usa gravações de demonstração e funciona sem chave de voz.
+
 ### Skills de terceiros
 
 Skills de terceiros para quem trabalha no código moram em `.agents/skills/` (Codex e outros

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Vídeos do Hangar"
+  short_description: "Grave e monte demonstrações do Hangar nos dois formatos"
+  default_prompt: "Use $hangar-video para criar um vídeo do Hangar com uma demonstração real."

@@ -1,0 +1,20 @@
+{
+  "name": "@hangar/video",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "preview": "node scripts/video.mjs preview",
+    "render": "node scripts/video.mjs render",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@remotion/bundler": "4.0.549",
+    "@remotion/renderer": "4.0.549",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.549"
+  }
+}

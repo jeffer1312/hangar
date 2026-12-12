@@ -1,0 +1,34 @@
+{
+  "agents": {
+    "file": "site/media/pt/agents.mp4",
+    "platform": "desktop",
+    "language": "pt-BR",
+    "version": null,
+    "duration": 16.033,
+    "safe": [0, 86, 1592, 824]
+  },
+  "orq": {
+    "file": "site/media/pt/orq.mp4",
+    "platform": "desktop",
+    "language": "pt-BR",
+    "version": null,
+    "duration": 13.2,
+    "safe": [0, 86, 1592, 824]
+  },
+  "pair": {
+    "file": "site/media/pt/pair.mp4",
+    "platform": "desktop",
+    "language": "pt-BR",
+    "version": null,
+    "duration": 14.767,
+    "safe": [0, 90, 1592, 818]
+  },
+  "question": {
+    "file": "site/media/pt/phone-approve-v2.mp4",
+    "platform": "android",
+    "language": "pt-BR",
+    "version": null,
+    "duration": 18.119,
+    "safe": [0, 110, 540, 724]
+  }
+}
