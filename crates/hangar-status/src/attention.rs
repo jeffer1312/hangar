@@ -95,7 +95,11 @@ pub fn attention(snapshot: &StatusSnapshot, package_version: Option<&str>) -> Ve
     }
     if let Some(connect) = snapshot.outside.as_ref().and_then(|o| o.connect.as_ref()) {
         let stopped = connect.stage.as_ref().filter(|stage| stage.step == ConnectStep::Failed).and_then(|stage| stage.code.clone());
-        if let Some(cause) = connect.error.clone().filter(|_| !(connect.enabled && connect.running)).or(stopped) {
+        let up = connect.enabled && connect.running;
+        // Com os dois de pé, a conferência de fora é a própria máquina batendo no endereço público: a rede dela pode
+        // barrar isso com o site abrindo para os outros aparelhos.
+        let stopped = stopped.filter(|code| !(up && code == "connect_outside_unreachable"));
+        if let Some(cause) = connect.error.clone().filter(|_| !up).or(stopped) {
             push(Severity::Bad, "connect_failed", AttentionTarget::Outside, vec![cause]);
         }
     }
@@ -251,6 +255,10 @@ mod tests {
         });
         let list: Vec<_> = attention(&snap, None).into_iter().map(|a| (a.code, a.severity, a.target, a.args)).collect();
         assert_eq!(list, vec![("connect_failed".to_owned(), Severity::Bad, AttentionTarget::Outside, vec!["connect_certificate_timeout".to_owned()])]);
+        if let Some(ConnectState { stage: Some(stage), .. }) = snap.outside.as_mut().and_then(|o| o.connect.as_mut()) {
+            stage.code = Some("connect_outside_unreachable".to_owned());
+        }
+        assert_eq!(attention(&snap, None), vec![], "a conferência de fora feita da própria máquina falha com o site no ar");
         // Sem código o aviso sairia como "Connect com erro: " e mais nada.
         if let Some(ConnectState { stage: Some(stage), .. }) = snap.outside.as_mut().and_then(|o| o.connect.as_mut()) {
             stage.code = None;
