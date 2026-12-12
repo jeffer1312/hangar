@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { buildAnswers, type PickState } from './buildAnswers';
+import { askDraftKey, clearAskDraft, readAskDraft, saveAskDraft } from './askDraft';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { semEmoji } from '../../ui/semEmoji';
@@ -11,27 +12,33 @@ import { superficie } from '../../theme/superficie';
 import { useAskColor } from '../../ui/AskFill';
 
 interface Props {
+  /** A conversa da pergunta (servidor e sessão), que separa os rascunhos. */
+  scope: string;
   payload: AskQuestionPayload;
-  onSubmit: (answers: AnswerItem[], payload: AskQuestionPayload) => Promise<void>;
+  /** `true` quando a resposta foi entregue; só então o rascunho sai (falha ou recusa o guardam para reabrir). */
+  onSubmit: (answers: AnswerItem[], payload: AskQuestionPayload) => Promise<boolean | void>;
   onClose?: (payload: AskQuestionPayload) => void;
 }
 
 export function AskStepper(props: Props) {
-  const key = JSON.stringify([props.payload.interaction_id, props.payload.request_id, props.payload.questions]);
-  return <AskStepperContent key={key} {...props} />;
+  return <AskStepperContent key={askDraftKey(props.scope, props.payload)} {...props} />;
 }
 
-function AskStepperContent({ payload, onSubmit, onClose }: Props) {
+function AskStepperContent({ scope, payload, onSubmit, onClose }: Props) {
   const { theme } = useUnistyles();
   const displayed = { ...payload };
   const questions = payload.questions ?? [];
 
-  const [step, setStep] = useState(0);
+  // Fechar a folha para ler a conversa e reabrir pela pílula volta na mesma pergunta, com as escolhas feitas.
+  const [draft] = useState(() => readAskDraft(scope, payload));
+  const [step, setStep] = useState(draft?.step ?? 0);
   const [picks, setPicks] = useState<PickState[]>(
-    () => questions.map(() => ({ kind: 'option', indices: [] }) as PickState),
+    () => draft?.picks ?? questions.map(() => ({ kind: 'option', indices: [] }) as PickState),
   );
-  const [textOpen, setTextOpen] = useState(false);
-  const [textValue, setTextValue] = useState('');
+  const [textOpen, setTextOpen] = useState(draft?.typing !== undefined);
+  const [textValue, setTextValue] = useState(draft?.typing ?? '');
+  useEffect(() => saveAskDraft(scope, payload, { step, picks, ...(textOpen ? { typing: textValue } : {}) }),
+    [scope, payload, step, picks, textOpen, textValue]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
 
@@ -83,7 +90,7 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
     setSending(true);
     setError('');
     try {
-      await onSubmit(buildAnswers(questions, picks), displayed);
+      if ((await onSubmit(buildAnswers(questions, picks), displayed)) === true) clearAskDraft(scope, payload);
       haptic.success();
     } catch (e) {
       haptic.error();
@@ -166,13 +173,14 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
 
   const q = questions[step];
   // Mesma regra de `desktop-native/src/interaction.rs`: no Antigravity o campo livre só existe quando
-  // a pergunta traz "Other" em escolha única (ou não traz opções), e "Conversar sobre isso" não existe.
+  // a pergunta traz "Other" em escolha única (ou não traz opções; no formulário, também na múltipla), e
+  // "Conversar sobre isso" não existe.
   const isCodex = payload.provider === 'codex';
   const isAntigravity = payload.provider === 'antigravity';
   const allowsText = isCodex
     ? Boolean(q.isOther) || q.options.length === 0
     : isAntigravity
-      ? (Boolean(q.isOther) && !q.multiSelect) || q.options.length === 0
+      ? (Boolean(q.isOther) && (!q.multiSelect || Boolean(payload.form))) || q.options.length === 0
       : true;
   const allowsChat = !isCodex && !isAntigravity;
   const directTextOnly = (isCodex || isAntigravity) && q.options.length === 0;

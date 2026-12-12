@@ -15,11 +15,11 @@ use crate::runtime::gateway::{AuthHit,LimitHit,RuntimeRegistry};
 use crate::runtime::protocol::UsageLimit;
 use crate::session_open::{Account,AccountSource,AgentProvider,ChangeReason,SessionChange,SessionSpec};
 
-/// A recusa é do login da conta (refazer o login a resolve), não da conta suspensa ou fora da organização.
-pub(crate) fn login_refusal(code:&str) -> bool {
-    use crate::runtime::{claude_reopen::RELAUNCH_LOGIN_REFUSED,gateway::WAKE_LOGIN_NEEDED};
-    matches!(code,"authentication_failed" | "api_401" | WAKE_LOGIN_NEEDED | RELAUNCH_LOGIN_REFUSED)
-}
+/// Recusas do login da conta (refazer o login a resolve), não da conta suspensa ou fora da organização.
+pub(crate) const LOGIN_REFUSALS:[&str;4] = ["authentication_failed","api_401",
+    crate::runtime::gateway::WAKE_LOGIN_NEEDED,crate::runtime::claude_reopen::RELAUNCH_LOGIN_REFUSED];
+
+pub(crate) fn login_refusal(code:&str) -> bool { LOGIN_REFUSALS.contains(&code) }
 
 /// O que fazer com a sessão que bateu o limite.
 #[derive(Debug,PartialEq)]

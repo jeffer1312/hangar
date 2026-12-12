@@ -598,6 +598,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/sessions/{}/shortcut-terminals/{}/close", "sessions.shortcut_terminals.close"),
     ("/api/sessions/{}/subagents/{}", "sessions.subagents.item"),
     ("/api/sessions/{}/tool-progress/{}", "sessions.tool_progress.item"),
+    ("/api/sessions/{}/visual/{}/compare", "sessions.visual.compare"),
     ("/api/sessions/{}/workflows/{}", "sessions.workflows.item"),
     ("/api/whatsapp/outbox/{}/{}", "whatsapp.outbox.item"),
     ("/api/sessions/{}/workflows/{}/agents/{}", "sessions.workflows.agents.item"),

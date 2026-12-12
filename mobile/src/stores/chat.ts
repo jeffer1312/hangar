@@ -168,6 +168,8 @@ export interface ChatApi {
   setForeground: (active: boolean) => void;
   openAsk: (payload: AskQuestionPayload, piId?: string | null) => void;
   closeAsk: () => void;
+  // A pílula da pergunta pendente: volta à folha fechada sem trocar a pergunta.
+  reopenAsk: () => void;
   markAskDismissed: () => void;
   // Geração da conversa (incrementada em reset/rebind) para descartar respostas atrasadas como `steerSession`.
   generation: () => number;
@@ -1430,10 +1432,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     openAsk(payload: AskQuestionPayload, piId: string | null = null) {
       useChatStore.setState({ askPayload: payload, askOpen: true, askPiId: piId });
     },
-    // Fechar SEM responder: pergunta do Pi/Kimi fica marcada pra não reabrir sozinha (Chat.svelte:728).
+    // Fechar SEM responder: pergunta do Pi/Kimi fica marcada pra não reabrir sozinha (Chat.svelte:728). Ela segue
+    // pendente (a pílula reabre): o ID fica para o tool_result que a encerrar tirar a pergunta.
     closeAsk() {
       const { askPiId } = useChatStore.getState();
-      useChatStore.setState({ askOpen: false, ...(askPiId ? { askPiDismissed: askPiId, askPiId: null } : {}) });
+      useChatStore.setState({ askOpen: false, ...(askPiId ? { askPiDismissed: askPiId } : {}) });
+    },
+    reopenAsk() {
+      if (useChatStore.getState().askPayload) useChatStore.setState({ askOpen: true });
     },
     // Respondida com sucesso: mesma marcação — o tool_result demora ~1s a aterrissar (Chat.svelte:1622-1626).
     markAskDismissed() {

@@ -99,8 +99,8 @@ fn text<'a>(estado: &'a Map<String, Value>, key: &str) -> &'a str { estado.get(k
 /// A falha atual, se houver: o `ts` muda a cada escrita, então a chave leva também a versão e o erro.
 fn failure_key(estado: &Map<String, Value>, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
     if text(estado, "fase") != "pronto" || estado.get("ok") != Some(&Value::Bool(false)) { return None; }
-    // Parada da máquina no meio de uma rodada de outra vida do servidor não é falha a relatar.
-    if text(estado, "codigo") == crate::update::INTERRUPTED { return None; }
+    // Parada da máquina no meio de uma rodada de outra vida do servidor, ou índice fora do ar, não é falha a relatar.
+    if crate::update::is_harmless(text(estado, "codigo")) { return None; }
     let at = chrono::DateTime::parse_from_rfc3339(text(estado, "ts")).ok()?;
     if now.signed_duration_since(at) > FRESH { return None; }
     Some(format!("{}|{}|{}", text(estado, "ts"), text(estado, "versao_para"), text(estado, "erro")))
@@ -608,7 +608,7 @@ mod tests {
 
         use crate::update::UpdateError;
         use hangar_package::ExtractError;
-        let errors = [UpdateError::Locked, UpdateError::Io(String::new()), UpdateError::Index(String::new()), UpdateError::NoPlatform(String::new()),
+        let errors = [UpdateError::Locked, UpdateError::Io(String::new()), UpdateError::Index(String::new()), UpdateError::IndexUnreachable(String::new()), UpdateError::NoPlatform(String::new()),
             UpdateError::Download(String::new()), UpdateError::Sha { expected: String::new(), got: String::new() }, UpdateError::Step(String::new()),
             UpdateError::StepFailed { id: String::new(), exit: "code_1", detail: String::new() }, UpdateError::Swap(String::new()), UpdateError::Package(ExtractError::ManifestInvalid(String::new())),
             UpdateError::Package(ExtractError::ShaMismatch(String::new())), UpdateError::Package(ExtractError::UnsafePath(String::new())),
@@ -631,10 +631,13 @@ mod tests {
     }
 
     /// A rodada interrompida pela máquina parada conta na telemetria, mas não sai sozinha como relatório.
+    /// O índice da release que não respondeu também não.
     #[test]
     fn interrupted_round_is_counted_but_not_reported() {
         let round = |codigo: &str| estado(json!({"fase": "pronto", "ok": false, "origem": "auto", "versao_de": "0.1.0.8600", "versao_para": "0.1.0.8700", "codigo": codigo}));
         assert_eq!(failure_key(&round(crate::update::INTERRUPTED), at()), None);
+        assert_eq!(failure_key(&round("update_index_unreachable"), at()), None, "504 do GitHub no índice");
+        assert!(failure_key(&round("update_index_unavailable"), at()).is_some(), "índice quebrado na publicação continua saindo");
         assert!(failure_key(&round(crate::update::ABANDONED), at()).is_some(), "abandonada nesta vida continua saindo");
         let home = tempfile::tempdir().unwrap();
         let t = telemetry(home.path());

@@ -549,11 +549,9 @@ pub(super) async fn acquire_codex_pool(
     policy
         .prepare_codex(launch.env.get("CODEX_HOME").ok_or_else(|| failure("codex_account_invalid"))?)
         .await?;
-    if force_reload && !known_threads.is_empty() {
-        let old_key = super::codex_pool::shared_pool_key(&target.metadata["cano"])
-            .and_then(|ck| codex_pool.pool_key_for_cano_key(ck));
-        let unsub_key = old_key.as_ref().unwrap_or(&pool_key);
-        codex_pool.unsubscribe_threads(unsub_key, known_threads).await?;
+    let released = codex_pool.release_stale(&target.metadata["cano"], &pool_key, sidecar_dir, known_threads).await?;
+    if force_reload && !released && !known_threads.is_empty() {
+        codex_pool.unsubscribe_threads(&pool_key, known_threads).await?;
     }
     let recorded_pid = (allow_surviving && target.binding.pid != 0).then_some(target.binding.pid);
     let recorded_pool = allow_surviving
@@ -2206,9 +2204,11 @@ impl RuntimeRegistry {
     /// com a fila parada, porque o que estiver nela seria recusado também.
     pub fn auth_failed(&self,name:&str,config_dir:Option<std::path::PathBuf>,code:&str) {
         let dir=config_dir.filter(|dir|!dir.as_os_str().is_empty()).unwrap_or_else(||self.codex_environment().claude_base.clone());
-        let mut fields=crate::accounts::claude_refresh::login_facts(&dir).fields();
+        let facts=crate::accounts::claude_refresh::login_facts(&dir);
+        let mut fields=facts.fields();
         fields["conta_id"]=crate::accounts::claude_config::account_id(&dir).into();
         self.diag.report_with("rust.claude_auth_failed",name,code,"a API recusou o login da conta",fields);
+        crate::accounts::claude_refresh::report_login_lost(&dir,&facts,code,Some(name));
         let Some(sink)=self.auth_refusals.get() else {
             self.diag.report("runtime.limit_sink_closed",name,"auth_sink_absent","o vigia da troca de conta não existe; a recusa do login se perdeu");
             return;

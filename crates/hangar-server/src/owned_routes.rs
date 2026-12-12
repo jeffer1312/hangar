@@ -181,7 +181,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     // Prints de antes e depois (`visual.rs`).
     if let Some(rest) = tail.and_then(|t| t.strip_prefix("visual")).filter(|r| r.is_empty() || r.starts_with('/')) {
         let parts: Vec<&str> = rest.split('/').skip(1).collect();
-        return matches!((method.as_str(), parts.as_slice()), ("GET" | "PUT", []) | ("PUT", [_, "masks"]) | ("GET", [_, _]));
+        return matches!((method.as_str(), parts.as_slice()), ("GET" | "PUT", []) | ("POST", ["mark"]) | ("PUT", [_, "masks"]) | ("GET", [_, _]));
     }
     // Grupos (`groups::routes`): o convidado é recusado pelo porteiro, antes da rota.
     if matches!((method.as_str(), tail), ("POST", Some("pair" | "group-message" | "pair-remote" | "unpair-remote"))

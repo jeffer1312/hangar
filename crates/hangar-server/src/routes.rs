@@ -1234,6 +1234,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/description", axum::routing::put(crate::session_description::route).post(crate::session_description::route))
         // Prints de antes e depois da tela: só o dono, nunca repassados (o Python não tem as rotas).
         .route("/api/sessions/{name}/visual", get(crate::visual::session_route).put(crate::visual::session_route))
+        .route("/api/sessions/{name}/visual/mark", axum::routing::post(crate::visual::mark_route))
         .route("/api/sessions/{name}/visual/{id}/masks", axum::routing::put(crate::visual::masks_route))
         .route("/api/sessions/{name}/visual/{id}/{file}", get(crate::visual::image_route))
         // Continuar sozinho depois de queda: interruptor e Cancelar, só do dono (o Python não tem a rota).

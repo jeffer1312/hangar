@@ -230,7 +230,7 @@ mod voice_ui;
 mod quotes;
 mod questions;
 pub(crate) use questions::{AskParts, arrive as ask_arrive, card_toggle as ask_card_toggle, card_with_toggle as ask_card_with_toggle,
-    docked_back_button as question_docked_back, panel as ask_panel};
+    docked_back_button as question_docked_back, panel as ask_panel, reopen_pill as ask_reopen_pill};
 mod mermaid;
 pub(crate) mod setup;
 /// Variável do ambiente do script com o código de uso único do askpass (`setup::askpass`).
@@ -473,6 +473,16 @@ fn column_padding() -> f32 { if COLUMN_FRAME.get() >= 1280. { 32. } else { 24. }
 
 /// Põe uma faixa na coluna da conversa: mesma margem e mesma largura das mensagens.
 fn in_column(el: impl IntoElement) -> Div { in_column_with(el, false) }
+
+/// O material das pílulas sobre a conversa ("Ir para o fim", a pergunta minimizada), sem ícone nem rótulo. O hover usa
+/// o mesmo material; o `hover()` do tema é translúcido na caixa solta.
+pub(crate) fn floating_pill(id: &'static str, border: Hsla, cx: &App) -> Button {
+    // `elevated`, um degrau acima da conversa: com `raised` a pílula sumia no fundo.
+    let fill = theme::popup_fill(theme::elevated());
+    let hover = fill.blend(theme::text().alpha(0.06));
+    Button::new(id).custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text()).hover(hover).active(hover))
+        .bg(fill).h(px(30.)).pr(px(13.)).rounded(px(15.)).border_1().border_color(border).shadow(theme::popover_shadow()).text_size(px(13.))
+}
 
 /// `in_column` que cede altura quando falta espaço: o conteúdo precisa encolher ou rolar por conta própria.
 fn in_column_with(el: impl IntoElement, shrink: bool) -> Div {
@@ -7032,15 +7042,8 @@ impl Hangar {
 
     /// "Ir para o fim" flutuando no pé da conversa, centrada na coluna, só enquanto ela está solta e longe do fim.
     fn render_jump_pill(&self, cx: &mut Context<Self>) -> AnyElement {
-        // O hover usa o mesmo material da pílula; o `hover()` do tema é translúcido na caixa solta.
         let glass = appearance::get().surface_material == appearance::SurfaceMaterial::Glass;
-        let fill = theme::popup_fill(theme::elevated());
-        let hover = fill.blend(theme::text().alpha(0.06));
-        let pill = Button::new("jump-latest")
-            .custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text()).hover(hover).active(hover))
-            // `elevated`, um degrau acima da conversa: com `raised` a pílula sumia no fundo.
-            .bg(fill).h(px(30.)).pl(px(11.)).pr(px(13.)).rounded(px(15.)).border_1().border_color(theme::border_strong())
-            .shadow(theme::popover_shadow()).text_size(px(13.))
+        let pill = floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
             .icon(Icon::new(IconName::ArrowDown).size(px(13.)).text_color(theme::faint())).label(tr("latest"))
             .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx)));
         let pill = if glass { chrome::Glass::new(pill, px(15.)).into_any_element() } else { pill.into_any_element() };
@@ -7412,15 +7415,25 @@ impl Hangar {
     fn render_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_ask_form(window, cx);
         let ask = self.chat.ask.clone()?;
+        // Minimizada, a pergunta vira a pílula logo acima do compositor: a conversa fica livre para reler o contexto, e
+        // o clique a traz de volta na mesma aba, com as escolhas feitas.
+        if self.ask_form.minimized {
+            let total = ask.payload.questions.len();
+            let pill = questions::reopen_pill(self.ask_form.tab, total, cx).on_click(cx.listener(|this, _, _, cx| {
+                this.ask_form.minimized = false;
+                this.redraw(panes::Area::Conversation, cx);
+                cx.notify();
+            }));
+            return Some(in_column_with(div().flex().justify_center().child(pill).into_any_element(), true).py_2().into_any_element());
+        }
         // A lista cede espaço para o campo e as ações quando a janela é baixa.
         let options_max = (f32::from(window.viewport_size().height) - 680.).clamp(64., 190.);
         let parts = self.ask_parts(&ask, &questions::FormRef::Selected, &questions::AnswerTarget::Selected, options_max, cx);
-        let minimized = self.ask_form.minimized;
-        Some(in_column_with(questions::card(minimized, parts.progress, parts.tabs, parts.body, parts.footer,
+        Some(in_column_with(questions::card(parts.progress, parts.tabs, parts.body, parts.footer,
             // O `py_2` do `in_column` abaixo fica fora do cartão, dentro da área.
             &self.ask_form.body_scroll, self.question_space_height(true, window) - 16.,
             cx.listener(|this, _, window, cx| {
-                this.ask_form.minimized = !this.ask_form.minimized;
+                this.ask_form.minimized = true;
                 // O campo sai da árvore ao recolher: o foco volta para um controle que continua visível.
                 this.composer.update(cx, |input, cx| input.focus(window, cx));
                 // Reaberta com a conversa rolada, a pergunta pode ir ao painel: quem decide é o desenho da conversa.

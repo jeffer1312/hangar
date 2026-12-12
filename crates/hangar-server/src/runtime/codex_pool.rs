@@ -176,6 +176,31 @@ fn remove_record_if_pid(codex_dir: &Path, cano_key: &str, expected_pid: u32) {
     }
 }
 
+/// Algum sidecar aponta para o pool com thread fora de `mine`; arquivo que não se lê conta como sim.
+fn pool_used_by_others(codex_dir: &Path, cano_key: &str, mine: &HashSet<String>) -> bool {
+    let entries = match std::fs::read_dir(codex_dir) {
+        Ok(entries) => entries,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(meta) = super::queue::read_replaced(&path).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()) else {
+            return true;
+        };
+        if meta["headless"] == true
+            && shared_pool_key(&meta["cano"]) == Some(cano_key)
+            && known_threads_from_meta(&meta).iter().any(|tid| !mine.contains(tid))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Coleta todas as threads persistidas em sidecars Codex que apontam para `cano_key`, para segurar
 /// pedidos de aprovação enquanto os atores ainda estão reanexando após reinício do servidor.
 fn sidecar_threads_for_pool(codex_dir: &Path, cano_key: &str) -> HashSet<String> {
@@ -739,6 +764,52 @@ impl CodexSharedPool {
         let _slot = self.install_slot(pool_key.clone(), cano, connection, sidecar_dir.to_owned(), true);
         drop(_guard);
         self.unsubscribe_threads(&pool_key, known_threads).await
+    }
+
+    /// Solta as threads da sessão do pool gravado no sidecar quando ele não é o da chave atual: o
+    /// app-server antigo segue vivo e recusaria o `thread/resume` no novo ("already has an active writer").
+    /// Devolve se o pool gravado era outro.
+    pub async fn release_stale(
+        &self,
+        recorded_cano: &Value,
+        current: &PoolKey,
+        sidecar_dir: &Path,
+        known_threads: &HashSet<String>,
+    ) -> Result<bool, RuntimeError> {
+        let Some(old) = shared_pool_key(recorded_cano).filter(|old| *old != current.cano_key()) else {
+            return Ok(false);
+        };
+        let Err(error) = self.unsubscribe_surviving_shared(recorded_cano, sidecar_dir, known_threads).await else {
+            return Ok(true);
+        };
+        // Sem outra sessão nele (anexada ou gravada), encerrar o app-server antigo é o que solta a thread.
+        // A trava de abertura do pool antigo impede um anexo novo entre a conferência e o `kill`.
+        let old_key = match self.pool_key_for_cano_key(old) {
+            Some(key) => Some(key),
+            None => {
+                let (dir, key) = (sidecar_dir.to_owned(), old.to_owned());
+                tokio::task::spawn_blocking(move || load_record(&dir, &key).map(|record| record.key)).await.ok().flatten()
+            }
+        };
+        let Some(old_key) = old_key else { return Err(error) };
+        let lock = self.opening_lock(&old_key);
+        let _guard = lock.lock().await;
+        let in_use = self.live_slot(&old_key).is_some_and(|slot| slot.leases.load(Ordering::Acquire) > 0);
+        let (dir, key, mine) = (sidecar_dir.to_owned(), old.to_owned(), known_threads.clone());
+        let others = tokio::task::spawn_blocking(move || pool_used_by_others(&dir, &key, &mine)).await.unwrap_or(true);
+        if in_use || others {
+            tracing::warn!(pool_key = %old, code = %error.code, in_use, others, "o pool antigo não soltou a thread e segue vivo: outra sessão pode estar nele");
+            return Err(error);
+        }
+        let Ok(cano) = serde_json::from_value::<Cano>(recorded_cano.clone()) else { return Err(error) };
+        tracing::warn!(pool_key = %old, code = %error.code, "o pool antigo não soltou a thread; encerrado");
+        if let Err(kill) = self.inner.backend.kill(&cano, old, sidecar_dir).await {
+            tracing::warn!(pool_key = %old, code = %kill.code, "o pool antigo não encerrou");
+            return Err(error);
+        }
+        let (dir, key) = (sidecar_dir.to_owned(), old.to_owned());
+        let _ = tokio::task::spawn_blocking(move || remove_record(&dir, &key)).await;
+        Ok(true)
     }
 
     /// Adquire uma conexão virtual para a sessão: reutiliza slot vivo, adota processo sobrevivente
@@ -2123,6 +2194,7 @@ async fn run_mux(ctx: MuxContext) {
                                             .unwrap_or("Codex recusou thread/unsubscribe");
                                         Err(RuntimeError::new("codex_pool_unsubscribe", msg))
                                     };
+                                    let released = res.as_ref().ok().and_then(|_| pending_unsub_threads.get(&id_str).cloned());
                                     finish_unsub_id(
                                         &id_str,
                                         res,
@@ -2130,6 +2202,13 @@ async fn run_mux(ctx: MuxContext) {
                                         &mut unsubscribed_threads,
                                         &mut pending_unsub_waiters,
                                     );
+                                    if let Some(tid) = released {
+                                        reconnecting_threads.remove(&tid);
+                                        // Slot adotado só para soltar threads nunca recebe sessão: sem prazo, o app-server ficaria vivo.
+                                        if sessions.is_empty() && reconnecting_threads.is_empty() && idle_deadline.is_none() {
+                                            idle_deadline = Some(Instant::now() + idle_ttl);
+                                        }
+                                    }
                                     continue;
                                 }
                                 if let Some(rpc) = pending_rpcs.remove(&id_str) {
@@ -2338,6 +2417,10 @@ async fn run_mux(ctx: MuxContext) {
             _ = grace_fut => {
                 reconnect_grace_deadline = None;
                 reconnecting_threads.clear();
+                // Quem não religou na janela não segura mais o slot sem sessão.
+                if sessions.is_empty() && idle_deadline.is_none() {
+                    idle_deadline = Some(Instant::now() + idle_ttl);
+                }
                 for (key_id, held) in std::mem::take(&mut held_reconnect_reqs) {
                     live_pending.remove(&key_id);
                     let _ = send_internal_frame(
@@ -3693,5 +3776,203 @@ mod tests {
 
         io_a.stop_preserving_threads().await;
         b.connection.start(1, 32).stop_preserving_threads().await;
+    }
+
+    #[tokio::test]
+    async fn release_stale_unsubscribes_the_old_pool_and_reaps_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let old_key = test_key(&home);
+        let old_cano_key = old_key.cano_key();
+        let new_key = PoolKey { env_fingerprint: "fp-b".into(), ..old_key.clone() };
+
+        let surviving_pid = 4343u32;
+        backend.alive_pids.lock().unwrap().insert((surviving_pid, old_cano_key.clone()));
+        let mut cano = Cano {
+            pid: surviving_pid,
+            escuta: format!("mock:{surviving_pid}"),
+            token: "tok".into(),
+            ts: 1.0,
+            versao: 2,
+            extra: Default::default(),
+        };
+        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(old_cano_key));
+        save_record(&sidecars, &PoolRecord { pool_key: old_cano_key.clone(), key: old_key.clone(), cano: cano.clone() }).unwrap();
+        let recorded = serde_json::to_value(&cano).unwrap();
+
+        let (unsub_tx, unsub_rx) = oneshot::channel();
+        let server_task = tokio::spawn(async move {
+            let (_pid, stream) = connected_rx.recv().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            let mut unsub_tx = Some(unsub_tx);
+            while let Some((op, frame)) = read_cano_input(&mut reader).await {
+                write_cano_ack(&mut w, &op).await;
+                if frame["method"].as_str() == Some("thread/unsubscribe") {
+                    if let Some(tx) = unsub_tx.take() {
+                        let _ = tx.send(frame["params"]["threadId"].as_str().unwrap_or("").to_owned());
+                    }
+                    write_cano_output(&mut w, json!({"id": frame["id"], "result": {"status": "unsubscribed"}})).await;
+                }
+            }
+        });
+
+        let pool = CodexSharedPool::with_backend(Duration::from_millis(80), backend.clone());
+        let threads = HashSet::from(["thr-a".to_owned()]);
+        assert!(!pool.release_stale(&recorded, &old_key, &sidecars, &threads).await.unwrap());
+        assert_eq!(backend.connects.load(Ordering::SeqCst), 0, "pool da mesma chave fica para a adoção");
+
+        let exited = pool.inner.slot_exited.notified();
+        assert!(pool.release_stale(&recorded, &new_key, &sidecars, &threads).await.unwrap());
+        let unsub_tid = tokio::time::timeout(Duration::from_secs(5), unsub_rx).await.unwrap().unwrap();
+        assert_eq!(unsub_tid, "thr-a", "a thread sai do app-server antigo antes do resume no novo");
+
+        tokio::time::timeout(Duration::from_secs(5), exited).await.unwrap();
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 1, "o app-server antigo, sem sessão, expira");
+        assert!(!record_path(&sidecars, &old_cano_key).exists());
+        server_task.abort();
+    }
+
+    fn surviving_old_pool(backend: &MockBackend, sidecars: &Path, old_key: &PoolKey, pid: u32) -> Value {
+        let cano_key = old_key.cano_key();
+        backend.alive_pids.lock().unwrap().insert((pid, cano_key.clone()));
+        let mut cano = Cano { pid, escuta: format!("mock:{pid}"), token: "tok".into(), ts: 1.0, versao: 2, extra: Default::default() };
+        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
+        save_record(sidecars, &PoolRecord { pool_key: cano_key, key: old_key.clone(), cano: cano.clone() }).unwrap();
+        serde_json::to_value(&cano).unwrap()
+    }
+
+    fn unsubscribe_server(
+        mut connected_rx: mpsc::UnboundedReceiver<(u32, tokio::io::DuplexStream)>,
+        refuse: bool,
+    ) -> (Arc<StdMutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let seen_server = seen.clone();
+        let task = tokio::spawn(async move {
+            let (_pid, stream) = connected_rx.recv().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            // Sem o prazo do `read_cano_input`: com o relógio pausado ele venceria e fecharia o cano.
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.is_ok_and(|n| n > 0) {
+                let envelope: Value = serde_json::from_str(&std::mem::take(&mut line)).unwrap();
+                let op = envelope["operation_id"].as_str().unwrap().to_owned();
+                let frame: Value = serde_json::from_str(envelope["frame"].as_str().unwrap()).unwrap();
+                write_cano_ack(&mut w, &op).await;
+                if frame["method"].as_str() == Some("thread/unsubscribe") {
+                    seen_server.lock().unwrap().push(frame["params"]["threadId"].as_str().unwrap_or("").to_owned());
+                    let reply = if refuse { json!({"id": frame["id"], "error": {"message": "recusado"}}) }
+                        else { json!({"id": frame["id"], "result": {"status": "unsubscribed"}}) };
+                    write_cano_output(&mut w, reply).await;
+                }
+            }
+        });
+        (seen, task)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn release_stale_keeps_the_old_pool_while_another_session_still_reconnects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, connected_rx) = MockBackend::new();
+        let old_key = test_key(&home);
+        let new_key = PoolKey { env_fingerprint: "fp-b".into(), ..old_key.clone() };
+        let recorded = surviving_old_pool(&backend, &sidecars, &old_key, 4444);
+        std::fs::write(sidecars.join("b.json"), json!({"headless": true, "key": "kb", "cano": recorded, "thread_id": "thr-b"}).to_string()).unwrap();
+        let (seen, server_task) = unsubscribe_server(connected_rx, false);
+
+        let pool = CodexSharedPool::with_backend(Duration::from_millis(80), backend.clone());
+        assert!(pool.release_stale(&recorded, &new_key, &sidecars, &HashSet::from(["thr-a".to_owned()])).await.unwrap());
+        // Relógio pausado: o prazo ocioso venceria aqui se o slot expirasse com a sessão B ainda por religar.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 0, "a sessão B ainda tem a thread no pool antigo");
+
+        let exited = pool.inner.slot_exited.notified();
+        assert!(pool.release_stale(&recorded, &new_key, &sidecars, &HashSet::from(["thr-b".to_owned()])).await.unwrap());
+        tokio::time::timeout(Duration::from_secs(5), exited).await.unwrap();
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 1, "sem thread esperando, o pool antigo expira");
+        assert_eq!(*seen.lock().unwrap(), vec!["thr-a".to_owned(), "thr-b".to_owned()]);
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn release_stale_kills_an_old_pool_that_refuses_to_let_go() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, connected_rx) = MockBackend::new();
+        let old_key = test_key(&home);
+        let new_key = PoolKey { env_fingerprint: "fp-b".into(), ..old_key.clone() };
+        let recorded = surviving_old_pool(&backend, &sidecars, &old_key, 4545);
+        let (seen, server_task) = unsubscribe_server(connected_rx, true);
+
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        assert!(pool.release_stale(&recorded, &new_key, &sidecars, &HashSet::from(["thr-a".to_owned()])).await.unwrap(),
+            "a sessão abre no pool novo");
+        assert_eq!(*seen.lock().unwrap(), vec!["thr-a".to_owned()]);
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 1, "sem sessão deste servidor nele, o pool antigo é encerrado");
+        assert!(!record_path(&sidecars, &old_key.cano_key()).exists());
+        server_task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_pool_no_session_comes_back_to_expires_after_the_reconnect_grace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, connected_rx) = MockBackend::new();
+        let old_key = test_key(&home);
+        let new_key = PoolKey { env_fingerprint: "fp-b".into(), ..old_key.clone() };
+        let recorded = surviving_old_pool(&backend, &sidecars, &old_key, 4646);
+        std::fs::write(sidecars.join("b.json"), json!({"headless": true, "key": "kb", "cano": recorded, "thread_id": "thr-b"}).to_string()).unwrap();
+        let (_seen, server_task) = unsubscribe_server(connected_rx, false);
+
+        let pool = CodexSharedPool::with_backend(Duration::from_millis(80), backend.clone());
+        let exited = pool.inner.slot_exited.notified();
+        assert!(pool.release_stale(&recorded, &new_key, &sidecars, &HashSet::from(["thr-a".to_owned()])).await.unwrap());
+        tokio::time::timeout(RECONNECT_REQUEST_GRACE * 4, exited).await.unwrap();
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 1, "a sessão B não voltou: o pool antigo não fica vivo para sempre");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn release_stale_does_not_kill_an_old_pool_another_session_still_points_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, connected_rx) = MockBackend::new();
+        let old_key = test_key(&home);
+        let new_key = PoolKey { env_fingerprint: "fp-b".into(), ..old_key.clone() };
+        let recorded = surviving_old_pool(&backend, &sidecars, &old_key, 4747);
+        std::fs::write(sidecars.join("b.json"), json!({"headless": true, "key": "kb", "cano": recorded, "thread_id": "thr-b"}).to_string()).unwrap();
+        let (_seen, server_task) = unsubscribe_server(connected_rx, true);
+
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let error = pool.release_stale(&recorded, &new_key, &sidecars, &HashSet::from(["thr-a".to_owned()])).await.unwrap_err();
+        assert_eq!(error.code, "codex_pool_unsubscribe");
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 0, "o turno da sessão B no pool antigo não é derrubado");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn release_stale_does_not_kill_when_a_session_file_cannot_be_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, connected_rx) = MockBackend::new();
+        let old_key = test_key(&home);
+        let new_key = PoolKey { env_fingerprint: "fp-b".into(), ..old_key.clone() };
+        let recorded = surviving_old_pool(&backend, &sidecars, &old_key, 4848);
+        std::fs::write(sidecars.join("b.json"), "{ meio gravado").unwrap();
+        let (_seen, server_task) = unsubscribe_server(connected_rx, true);
+
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let error = pool.release_stale(&recorded, &new_key, &sidecars, &HashSet::from(["thr-a".to_owned()])).await.unwrap_err();
+        assert_eq!(error.code, "codex_pool_unsubscribe");
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 0, "sessão que não se lê pode estar no pool antigo");
+        server_task.abort();
     }
 }

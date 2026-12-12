@@ -1005,6 +1005,9 @@ pub const HEALTH: &[Health] = &[
     Health { code: "claude_refresh_failed", event: "health.claude_login", description: "A renovação do login de uma conta Claude falhou.",
         causes: &["account_key", "previous_window_close", "validate", "nonce", "login_record", "login_record_write", "window_refresh",
             "window_close", "timeout", "login_needed_missing", "login_needed_expired", "quick_cli"] },
+    Health { code: "claude_login_lost", event: "health.claude_login", description: "O login de uma conta Claude foi recusado ou apagado.",
+        causes: &["authentication_failed", "api_401", "wake_login_needed", "relaunch_login_refused", "oauth_org_not_allowed",
+            "account_on_hold", "verification_required", "hangar_renewal"] },
 ];
 
 /// Causas de `mcp.tool` com código `tool_failed`: o lugar onde a ferramenta parou.
