@@ -62,6 +62,7 @@ function renderInline(input: string, opts: MarkdownOptions): string {
   }).join('');
   if (opts.fileLinks) {
     source = source.replace(/\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g, (whole, label: string, target: string) => {
+      if (target.includes('\u0000')) return whole;
       const ref = reference(target, true);
       if (!ref) return whole;
       // A miniatura já identifica o anexo.

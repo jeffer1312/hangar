@@ -25,7 +25,7 @@ pub(crate) fn text_html(text: &str) -> String {
         let boundary = at == 0 || text[..at].chars().next_back().is_some_and(|c| !c.is_alphanumeric() && !matches!(c, '_' | '+' | '.' | '-' | ':' | '/'));
         let mut end = if boundary { url_len(rest) } else { 0 };
         for marker in ["**", "*"] {
-            if end > 0 && text[..at].ends_with(marker) && rest[..end].ends_with(marker) {
+            if end > 0 && rest[..end].ends_with(marker) && text[..at].matches(marker).count() % 2 == 1 {
                 end -= marker.len();
                 break;
             }
@@ -74,23 +74,39 @@ pub(crate) fn url_len(text: &str) -> usize {
 
 fn markdown_target(text: &str) -> Option<(&str, usize)> {
     if let Some(inner) = text.strip_prefix('<') {
-        let (url, _) = inner.split_once(">)")?;
-        return (!url.contains(char::is_whitespace) && url_len(url) > 0).then_some((url, url.len() + 3));
+        let (url, tail) = inner.split_once('>')?;
+        return (!url.contains(char::is_whitespace) && url_len(url) > 0)
+            .then_some((url, url.len() + 2 + link_suffix(tail)?));
     }
     let mut depth = 0;
     for (at, c) in text.char_indices() {
-        if c.is_whitespace() { return None; }
         match c {
             '(' => depth += 1,
             ')' if depth > 0 => depth -= 1,
-            ')' => {
+            ')' | ' ' | '\t' if depth == 0 => {
                 let url = &text[..at];
-                return (url_len(url) > 0).then_some((url, at + 1));
+                return (url_len(url) > 0).then_some((url, at + link_suffix(&text[at..])?));
             }
+            c if c.is_whitespace() => return None,
             _ => {}
         }
     }
     None
+}
+
+fn link_suffix(tail: &str) -> Option<usize> {
+    let mut rest = tail.trim_start_matches([' ', '\t']);
+    if rest.len() < tail.len() && !rest.starts_with(')') {
+        let close = match rest.chars().next()? {
+            c @ ('"' | '\'') => c,
+            '(' => ')',
+            _ => return None,
+        };
+        let (title, after) = rest[1..].split_once(close)?;
+        if title.contains('\n') { return None; }
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    rest.starts_with(')').then_some(tail.len() - rest.len() + 1)
 }
 
 fn anchor(label: &str, url: &str, html: &mut String) {
@@ -149,6 +165,14 @@ mod tests {
         let html = text_html("<img src=x onerror=alert(1)>");
         assert!(!html.contains("<img"));
         assert!(html.contains("&lt;img"));
+    }
+
+    #[test]
+    fn http_links_exclude_phrase_emphasis_and_optional_titles() {
+        let html = text_html("**Veja https://example.test/a?x=1#parte** e [guia](https://example.test/doc?q=1#fim \"Manual\")");
+        assert_eq!(hrefs(&html), ["https://example.test/a?x=1#parte", "https://example.test/doc?q=1#fim"]);
+        assert!(html.contains(">guia</a>"));
+        assert_eq!(hrefs(&text_html("https://example.test/?q=*")), ["https://example.test/?q=*"]);
     }
 
     #[test]

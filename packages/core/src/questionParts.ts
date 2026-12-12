@@ -28,8 +28,8 @@ function bareLinks(text: string): QuestionPart[] {
       end--;
     }
     url = url.slice(0, end);
-    const mark = text.slice(Math.max(0, hit.index - 2), hit.index).match(/\*+$/)?.[0];
-    if (mark && url.endsWith(mark)) url = url.slice(0, -mark.length);
+    const mark = url.match(/\*{1,2}$/)?.[0];
+    if (mark && text.slice(0, hit.index).split(mark).length % 2 === 0) url = url.slice(0, -mark.length);
     try { if (!new URL(url).hostname) continue; } catch { continue; }
     if (hit.index > last) out.push({ kind: 'text', text: text.slice(last, hit.index) });
     out.push({ kind: 'link', text: url });
@@ -73,11 +73,13 @@ function markdownTarget(text: string, start: number): { href: string; from: numb
   let depth = 0;
   for (let i = from; i < text.length; i++) {
     const char = text[i];
-    const closes = angle ? char === '>' && text[i + 1] === ')' : char === ')' && depth === 0;
+    const closes = angle ? char === '>' : depth === 0 && /[)\t ]/.test(char);
     if (closes) {
+      const suffix = text.slice(i + Number(angle)).match(/^(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*\)/);
+      if (!suffix) return null;
       const href = text.slice(from, i);
       try { if (!new URL(href).hostname) return null; } catch { return null; }
-      return { href, from, end: i + (angle ? 2 : 1) };
+      return { href, from, end: i + Number(angle) + suffix[0].length };
     }
     if (/\s|[<>]/.test(char)) return null;
     if (char === '(') depth++;

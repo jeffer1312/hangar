@@ -7,6 +7,14 @@ import { overwriteGetLocale } from '../paraglide/runtime';
 beforeEach(() => overwriteGetLocale(() => 'pt'));
 
 describe('links HTTP seguros', () => {
+  it('mantém a ênfase da frase e não interpreta o título do link como arquivo', () => {
+    const html = renderMarkdown('**Veja https://example.test/a?x=1#parte** e [guia](https://example.test/doc?q=1#fim "Manual")', { fileLinks: true });
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    expect(doc.querySelector('strong a')?.getAttribute('href')).toBe('https://example.test/a?x=1#parte');
+    expect(doc.querySelector('.file-citation')).toBeNull();
+    expect(doc.links[1]?.getAttribute('href')).toBe('https://example.test/doc?q=1#fim');
+    expect(doc.links[1]?.textContent).toBe('guia');
+  });
   it.each([true, false])('preserva destino completo e código no rótulo com fileLinks=%s', (fileLinks) => {
     const html = renderMarkdown('[`guia`](https://example.test/a_(b)?x=1&y=2#parte) e **https://example.test/fim**.', { fileLinks });
     const doc = new DOMParser().parseFromString(html, 'text/html');
