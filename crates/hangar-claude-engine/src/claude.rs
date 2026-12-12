@@ -2903,6 +2903,13 @@ mod tests {
 
     #[test]
     fn exit_plan_mode_deny_forwards_user_feedback_text_and_keeps_default_when_empty() {
+        fn control_response(effects: &[Effect]) -> &Value {
+            effects.iter().find_map(|effect| match effect {
+                Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(&frame["response"]["response"]),
+                _ => None,
+            }).expect("control_response")
+        }
+
         let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
         engine.set_interactions("key".into(), Arc::new(InteractionStore::default())).unwrap();
         let ask_plan = |req_id: &str| json!({
@@ -2928,11 +2935,9 @@ mod tests {
             kind: OperationKind::Select,
             payload: json!({"option": 3, "interaction_id": id1, "text": "  troque o passo 2  "}),
         }, clock(11.5)).unwrap();
-        let resp1 = effects1.iter().find_map(|e| match e {
-            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
-            _ => None,
-        }).expect("control_response");
+        let resp1 = control_response(&effects1);
         assert_eq!(resp1["behavior"], "deny");
+        assert!(resp1.get("updatedPermissions").is_none());
         assert!(resp1["message"].as_str().unwrap().contains("troque o passo 2"), "feedback perdido: {resp1}");
         engine.apply(EngineInput::WriteAck { operation_id: "sel-1".into(), outcome: WriteOutcome::Written }, clock(11.6)).unwrap();
 
@@ -2944,10 +2949,7 @@ mod tests {
             kind: OperationKind::Select,
             payload: json!({"option": 2, "interaction_id": id2, "text": "   "}),
         }, clock(12.5)).unwrap();
-        let resp2 = effects2.iter().find_map(|e| match e {
-            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
-            _ => None,
-        }).expect("control_response");
+        let resp2 = control_response(&effects2);
         assert_eq!(resp2["behavior"], "deny");
         assert_eq!(resp2["message"], "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele.");
         engine.apply(EngineInput::WriteAck { operation_id: "sel-2".into(), outcome: WriteOutcome::Written }, clock(12.6)).unwrap();
@@ -2958,10 +2960,7 @@ mod tests {
             operation_id: "sel-3".into(), kind: OperationKind::Select,
             payload: json!({"option": 1, "interaction_id": id3}),
         }, clock(13.5)).unwrap();
-        let resp3 = effects3.iter().find_map(|effect| match effect {
-            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
-            _ => None,
-        }).expect("control_response");
+        let resp3 = control_response(&effects3);
         assert_eq!(resp3["behavior"], "allow");
         assert_eq!(resp3["updatedInput"], json!({"plan":"# Plano"}));
     }
