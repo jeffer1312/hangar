@@ -659,10 +659,16 @@ const PAGE_CONTRAST: &str = r#"(()=>{
         return s.backgroundImage!=="none"||!/(?:^rgba\(.+,|\/)\s*0\)$/.test(s.backgroundColor);
     };
     if(painted(document.documentElement)||painted(body))return;
-    const rgb=getComputedStyle(body).color.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+    const rgb=getComputedStyle(body).color.match(/^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/);
     if(!rgb)return;
-    const [r,g,b]=rgb.slice(1).map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4);
-    const text=0.2126*r+0.7152*g+0.0722*b;
+    const alpha=Number(rgb[4]??1);
+    if(!alpha)return;
+    const luminance=channels=>{
+        const [r,g,b]=channels.map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4);
+        return 0.2126*r+0.7152*g+0.0722*b;
+    };
+    const bg=luminance(backdrop);
+    const text=luminance(backdrop.map((c,i)=>alpha*rgb[i+1]+(1-alpha)*c));
     if((Math.max(bg,text)+0.05)/(Math.min(bg,text)+0.05)>=4.5)return;
     // A caixa que pinta o próprio fundo pode depender da cor herdada do corpo.
     const protect=nodes=>{
@@ -672,11 +678,18 @@ const PAGE_CONTRAST: &str = r#"(()=>{
     };
     protect(body.querySelectorAll("*"));
     body.__hangarPaintObserver=new MutationObserver(records=>{
-        for(const record of records)for(const el of record.addedNodes){
-            if(el.nodeType===1)protect([el,...el.querySelectorAll("*")]);
+        const changed=new Set();
+        for(const record of records){
+            const roots=record.type==="attributes"?[record.target]:record.addedNodes;
+            for(const el of roots)if(el.nodeType===1){
+                if(el!==body)changed.add(el);
+                for(const child of el.querySelectorAll("*"))changed.add(child);
+            }
         }
+        for(const el of changed)el.removeAttribute("data-hangar-painted");
+        if(changed.size)protect(changed);
     });
-    body.__hangarPaintObserver.observe(body,{childList:true,subtree:true});
+    body.__hangarPaintObserver.observe(body,{childList:true,subtree:true,attributeFilter:["class","style"]});
     sheet.insertRule(":where([data-hangar-painted]){color:"+rgb[0]+"}",sheet.cssRules.length);
     sheet.insertRule("html body{color:"+foreground+"!important}",sheet.cssRules.length);
 })()"#;
@@ -691,9 +704,8 @@ fn theme_script(key: ThemeKey) -> String {
     vars.insert("--font-mono".into(), format!("\"{}\", ui-monospace, monospace", theme::MONO).into());
     let params = json!({"theme": if key.dark { "dark" } else { "light" }, "styles": {"variables": vars}});
     let (r, g, b) = key.surface;
-    let bg = hangar_themes::color::luminance(u32::from_be_bytes([0, r, g, b]));
     let foreground = hex(key.colors[0]);
-    format!("(()=>{{const bg={bg},foreground='{foreground}';window.__hangarApply?.({params});{PAGE_CONTRAST}}})()")
+    format!("(()=>{{const backdrop=[{r},{g},{b}],foreground='{foreground}';window.__hangarApply?.({params});{PAGE_CONTRAST}}})()")
 }
 
 impl Hangar {
