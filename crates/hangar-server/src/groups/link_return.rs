@@ -1402,10 +1402,11 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
         Ok(_) | Err(Refusal::NoAnswer(_) | Refusal::Unchecked(_)) => {}
     }
     if !still_same(current().as_deref().map(Vec::as_slice), child, reply_at) { return Outcome::Moved; }
-    let Some(Reply { text, key, dropped }) = reply(&signed(child, check), found, || rate.allow(child, Instant::now())) else { return Outcome::Done };
+    let Some(reply) = reply(&signed(child, check), found, || rate.allow(child, Instant::now())) else { return Outcome::Done };
+    let dropped = reply.dropped;
     if let Some((code, reason)) = dropped { report(st, child, code, reason, ""); }
     if dropped == Some(RATE_LIMITED) && !rate.notice_once(child, Instant::now()) { return Outcome::Done; }
-    match deliver(st, check.parent, &text).await {
+    match deliver(st, check.parent, &reply).await {
         Sent::Yes => count(child, check, delivered_result(dropped), false),
         Sent::Maybe => {
             report(st, child, "link_return_maybe_delivered", "a resposta saiu para o pai e a confirmação não veio; talvez entregue, não repete", "");
@@ -1420,7 +1421,7 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
         }
     }
     if dropped.is_none() || dropped == Some(UNCHECKED) { rate.record(child, Instant::now()); }
-    let (dir, name, notice) = (st.hangar_dir.clone(), child.to_owned(), dropped.is_some());
+    let (dir, name, notice, key) = (st.hangar_dir.clone(), child.to_owned(), dropped.is_some(), reply.key);
     let written = blocking(move || link_state::update(&dir, |all| {
         if let Some(entry) = all.get_mut(&name) { entry.returned_at = Some(reply_at); entry.returned_key = Some(key); entry.returned_notice = notice; }
     })).await;
@@ -1467,13 +1468,18 @@ enum Sent {
 
 /// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
 /// nem abriu) é falha passageira: tenta de novo até a resposta passar de `MAX_AGE`.
-async fn deliver(st: &AppState, parent: &str, text: &str) -> Sent {
+async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
+    use crate::session_write::input;
     let Some((server, name)) = parent.split_once("::") else {
-        let (status, answer) = crate::session_write::input::deliver_reply(st, parent, text).await;
+        let (status, answer) = if reply.in_conversation() {
+            input::deliver_conversation(st, parent, &reply.text).await
+        } else {
+            input::deliver_reply(st, parent, &reply.text).await
+        };
         return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
     };
     let path = format!("/api/sessions/{}/input", super::exit::segment(name));
-    remote_sent(st.peers.call_unsent(server, reqwest::Method::POST, &path, Some(&serde_json::json!({"text": text}))).await)
+    remote_sent(st.peers.call_unsent(server, reqwest::Method::POST, &path, Some(&reply.remote_input())).await)
 }
 
 fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::PeerError, bool)>) -> Sent {
@@ -1496,6 +1502,17 @@ fn delivered_line(child: &str) -> serde_json::Value {
 /// O que segue ao pai; `dropped` = a resposta não foi inteira, com o código e o motivo do diário.
 #[derive(Debug, PartialEq)]
 struct Reply { text: String, key: String, dropped: Option<(&'static str, &'static str)> }
+
+impl Reply {
+    // O pai pode estar esperando o resultado no próprio turno. Avisos continuam na fila comum.
+    fn in_conversation(&self) -> bool { self.dropped.is_none() }
+
+    fn remote_input(&self) -> serde_json::Value {
+        let mut body = serde_json::json!({"text": self.text});
+        if self.in_conversation() { body["delivery"] = "conversation".into(); }
+        body
+    }
+}
 
 const RATE_LIMITED: (&str, &str) = ("link_return_rate_limited", "retornos demais da filha em 10 min; parece laço com o pai");
 const NO_ANSWER: (&str, &str) = ("link_return_no_answer", "turno da filha sem resposta final em texto (interrompido ou parado em ferramenta)");
@@ -1569,6 +1586,18 @@ mod tests {
         assert_eq!(signed("f", &check()), "f", "o pai daqui lê o nome cru");
         let Reply { text, .. } = reply(&signed("f", &remote), Ok(("feito", "k".into())), || true).unwrap();
         assert_eq!(text, "[de: lab::f] feito");
+    }
+
+    #[test]
+    fn child_answer_joins_the_parent_turn_but_a_notice_stays_queued() {
+        let answer = reply("lab::f", Ok(("feito", "k".into())), || true).unwrap().remote_input();
+        assert_eq!(answer["text"], "[de: lab::f] feito");
+        assert_eq!(answer["delivery"], "conversation");
+        assert!(answer.get("steer").is_none());
+
+        let notice = reply("lab::f", Err(Refusal::NoAnswer("k".into())), || true).unwrap().remote_input();
+        assert!(notice.get("delivery").is_none());
+        assert!(notice.get("steer").is_none());
     }
 
     #[test]

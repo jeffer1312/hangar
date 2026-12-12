@@ -330,7 +330,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `linked_parent` lá. `child_status` e `child_answer` (MCP) só alcançam filha ligada desta máquina. A
   resposta final de turno pedido pelo pai volta sozinha como `[de: <filha>]` (de outra máquina,
   `[de: <id B>::filha]`, pela rede, com a mesma fila de 2 h; só Claude e Codex), por uma assinatura
-  interna da lista que não conta como app aberto; sem esperar bloqueante. A pergunta
+  interna da lista que não conta como app aberto. A resposta final usa "Na conversa" tanto no
+  pai local quanto no remoto, para entrar no turno sem interrompê-lo. Se o pai não puder
+  recebê-la no turno, a entrada fica na fila. Avisos de resposta descartada seguem na fila. A pergunta
   (`AskUserQuestion`) da filha desta máquina chega ao pai uma vez por `interaction_id` e é respondida
   por `child_answer` (sem a tool no catálogo, por `hangar-send --responder`, que chama a mesma função pela rota
   `POST /api/sessions/{name}/child-answer` do roteador do MCP); a mesma chamada avisada de novo com outro ID
@@ -5794,6 +5796,12 @@ provedor, grupos e recados. Faltavam quatro coisas, que entraram assim.
   tarefa leva de minutos a horas, a chamada MCP estoura o tempo, e o pai preso em "trabalhando" não
   atende ninguém. O recado já acorda o pai parado; faltava só ele chegar sem depender da filha
   lembrar de mandar.
+- **Resposta final durante o turno do pai (12/12/2026).** Nove respostas automáticas esperaram
+  de 5 min 7 s a 23 min 44 s na fila de um pai Codex sem terminal. Dois recados explícitos
+  entraram no mesmo turno enquanto as respostas ainda esperavam. O diário registrava o aceite
+  pela fila e o histórico só mostrava as respostas depois de orientar cada uma à mão.
+  A entrega usa o modo "Na conversa" do próprio pai, que escolhe como receber sem cortar o
+  trabalho. A fila continua responsável pela entrada se a orientação não puder sair.
 - **Retorno automático, com freios medidos na revisão.** A resposta volta quando a filha está
   parada há 20 s e a última mensagem do usuário é `[de: <pai>]` ou o pedido inicial (turno que você
   deu na filha não volta). A identidade da resposta é gravada em `~/.hangar/link-returns.json`: o
