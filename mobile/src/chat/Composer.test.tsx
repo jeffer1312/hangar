@@ -46,8 +46,6 @@ vi.mock('../stores/servers', () => {
   const state = () => ({ servers: [h.server] });
   return { useServers: Object.assign((select: (value: ReturnType<typeof state>) => unknown) => select(state()), { getState: state }) };
 });
-vi.mock('../stores/newConversation', () => ({ readFirstInput: () => null, useNewConversation: { getState: () => ({ issues: {} }) },
-  attachInsert: (_attach: unknown, path: string) => path, withAttach: (body: string, inserts: string) => `${inserts} ${body}` }));
 vi.mock('../features/ditado/EstiloPill', () => ({ DictationStyleMenu: () => null, useDictationStyleLabel: () => 'raw' }));
 vi.mock('../features/ditado/dictationOrganization', () => ({ useDictationOrganization: () => 'off' }));
 vi.mock('../features/ditado/ditadoEstiloStore', () => ({ dictationStyleStore: () => ({ getState: () => ({ pronto: true, valor: 'cru' }) }) }));
@@ -150,6 +148,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+const expectedImageMessage = () => `nova versao — 📎 ${m.board_imagem()}: /up/a.png`;
+
 async function autocorrectSend(hasAttachment: boolean) {
   const real = await vi.importActual<typeof import('../stores/chat')>('../stores/chat');
   h.chat = real.chatStore('srv', 'sess');
@@ -166,16 +166,35 @@ async function autocorrectSend(hasAttachment: boolean) {
     attachments: hasAttachment ? [{ uri: 'file:///a.png', name: 'a.png', mime: 'image/png', kind: 'image' }] : [] });
   const { container } = await mount();
   const field = container.querySelector('textarea')!;
-  vi.spyOn(Keyboard, 'dismiss').mockImplementation(() => {
+  await act(async () => h.fieldHandlers!.onFocus());
+  vi.spyOn(Keyboard, 'dismiss').mockImplementationOnce(() => {
     h.fieldHandlers!.onChangeText('nova versão');
     h.fieldHandlers!.onBlur();
   });
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="send-fixture"]')!.click());
-  return { field, input, acknowledge: (response = new Response('{}')) => acknowledge(response), finishUpload: () => finishUpload() };
+  const send = container.querySelector<HTMLButtonElement>('[aria-label="send-fixture"]')!;
+  await act(async () => send.click());
+  expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
+  const sentText = (index = 0) => JSON.parse(input.mock.calls[index]![1]!.body as string).text;
+  return { field, send, input, sentText, acknowledge: (response = new Response('{}')) => acknowledge(response), finishUpload: () => finishUpload() };
 }
 
+it('reenvia após recusa sem refocar o campo nem subir o anexo de novo', async () => {
+  const { field, send, input, sentText, acknowledge, finishUpload } = await autocorrectSend(true);
+  await act(async () => finishUpload());
+  await act(async () => acknowledge(new Response('{"detail":"recusado"}', { status: 400 })));
+  await act(async () => h.fieldHandlers!.onChangeText('nova versão'));
+  expect(field.value).toBe('nova versao');
+  await act(async () => send.click());
+  expect(input).toHaveBeenCalledTimes(2);
+  expect(h.diskUpload).toHaveBeenCalledTimes(1);
+  await act(async () => acknowledge());
+  expect(sentText(1)).toBe(expectedImageMessage());
+  expect(field.value).toBe('');
+  expect(readDraft('srv', 'sess')?.submission ?? null).toBeNull();
+});
+
 it.each([false, true])('limpa o campo quando fechar o teclado aplica autocorreção no envio (anexo: %s)', async (hasAttachment) => {
-  const { field, input, acknowledge, finishUpload } = await autocorrectSend(hasAttachment);
+  const { field, input, sentText, acknowledge, finishUpload } = await autocorrectSend(hasAttachment);
   if (hasAttachment) {
     expect(h.diskUpload).toHaveBeenCalledTimes(1);
     expect(input).not.toHaveBeenCalled();
@@ -183,7 +202,7 @@ it.each([false, true])('limpa o campo quando fechar o teclado aplica autocorreç
     await act(async () => finishUpload());
   }
   expect(input).toHaveBeenCalledTimes(1);
-  expect(JSON.parse(input.mock.calls[0]![1]!.body as string).text).toBe(hasAttachment ? '/up/a.png nova versao' : 'nova versao');
+  expect(sentText()).toBe(hasAttachment ? expectedImageMessage() : 'nova versao');
   expect(field.value).toBe('');
   // O evento nativo pode chegar depois da limpeza ou da confirmação do servidor.
   await act(async () => h.fieldHandlers!.onChangeText('nova versão'));
@@ -209,14 +228,14 @@ it.each([false, true])('preserva texto novo após retomar o foco durante o envio
 });
 
 it('preserva a edição retomada durante o upload em vez de limpá-la com o envio anterior', async () => {
-  const { field, input, acknowledge, finishUpload } = await autocorrectSend(true);
+  const { field, input, sentText, acknowledge, finishUpload } = await autocorrectSend(true);
   expect(input).not.toHaveBeenCalled();
   await act(async () => {
     h.fieldHandlers!.onFocus();
     h.fieldHandlers!.onChangeText('próxima mensagem');
   });
   await act(async () => finishUpload());
-  expect(JSON.parse(input.mock.calls[0]![1]!.body as string).text).toBe('/up/a.png nova versao');
+  expect(sentText()).toBe(expectedImageMessage());
   await act(async () => acknowledge());
   expect(field.value).toBe('próxima mensagem');
   expect(readDraft('srv', 'sess')?.text).toBe('próxima mensagem');
