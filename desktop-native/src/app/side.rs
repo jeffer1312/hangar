@@ -4,6 +4,7 @@ use super::*;
 use crate::status::StatusFields;
 use crate::appearance::SideTab;
 
+const RESIZE_WIDTH: f32 = 10.;
 const MIN_WIDTH: f32 = 240.;
 // Navegador, como no web: abaixo de 400 uma página não serve, e nasce com 42% da janela.
 const BROWSER_MIN: f32 = 400.;
@@ -416,6 +417,11 @@ pub(super) fn now_seconds() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.)
 }
 
+// A janela nativa do navegador recebe os cliques antes da GPUI. Deixe a alça fora dela.
+fn browser_body() -> Div {
+    div().flex_1().min_h_0().flex().flex_col().pl(px(RESIZE_WIDTH))
+}
+
 /// Aviso do painel (`.aviso` do web): alerta em âmbar, grave em vermelho.
 pub(super) fn notice(text: String, serious: bool) -> Div {
     let color = if serious { theme::danger() } else { theme::warning() };
@@ -494,7 +500,16 @@ impl Hangar {
 
     pub(super) fn side_dragging(&self) -> bool { self.side.drag.is_some() }
 
-    pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn finish_side_drag(&mut self, x: f32, cx: &mut Context<Self>) {
+        let Some((start, _, _)) = self.side.drag else { return };
+        // Um clique sem arrasto preserva a largura automática do navegador.
+        if x != start || self.side.browser_width.is_some() || !self.side_browser() {
+            self.drag_side(x, true, cx);
+        }
+        self.end_drag(cx);
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
         if self.side.drag.take().is_none() { return; }
         // Grava só ao soltar: durante o arrasto a largura vive no `Side`.
         let mut next = appearance::get();
@@ -1535,7 +1550,8 @@ impl Hangar {
         let queued = if readable { self.pending_count() } else { 0 };
         let orq_body = if orq && tab == Some(SideTab::Context) { self.render_orq_panel(cx) } else { div().into_any_element() };
         let review_body = if tab == Some(SideTab::Review) { self.render_work_review(width, window, cx) } else { None };
-        let handle = div().id("side-resize").absolute().left_0().top_0().bottom_0().w(px(6.)).cursor_col_resize()
+        let handle_width = if tab == Some(SideTab::Browser) { RESIZE_WIDTH } else { 6. };
+        let handle = div().id("side-resize").absolute().left_0().top_0().bottom_0().w(px(handle_width)).cursor_col_resize()
             .hover(|el| el.bg(theme::accent_dim()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 let room = Side::room(f32::from(window.viewport_size().width), theme::is_floating(), this.nav_width());
@@ -1565,7 +1581,7 @@ impl Hangar {
                     Some(SideTab::Questions) => self.render_side_questions(window, cx),
                     Some(SideTab::Ports) => div().id("side-ports-scroll").flex_1().min_h_0().overflow_y_scroll()
                         .child(div().px_4().py(px(14.)).child(self.render_ports_tab(window, cx))).into_any_element(),
-                    Some(SideTab::Browser) => div().flex_1().min_h_0().flex().flex_col().children(self.browser_use_rows(cx))
+                    Some(SideTab::Browser) => browser_body().children(self.browser_use_rows(cx))
                         .child(match self.remote_browser_shown() {
                             Some(remote) => {
                                 let detached_key = self.side_key().filter(|k| self.is_remote_browser_detached(k, remote.entity_id()));
@@ -1815,6 +1831,27 @@ mod tests {
     fn token_and_duration_formats() {
         assert_eq!((tokens(590.), tokens(40_400.), tokens(1_000_000.), tokens(1_250_000.)), ("590".into(), "40k".into(), "1M".into(), "1.3M".into()));
         assert_eq!((duration(1_500.), duration(42_000.), duration(125_000.)), ("1.5s".into(), "42s".into(), "2m05s".into()));
+    }
+
+    #[gpui::test]
+    fn browser_leaves_the_resize_strip_free(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, Render, Window, canvas, div, prelude::*};
+        use std::{cell::Cell, rc::Rc};
+
+        struct Panel(Rc<Cell<f32>>);
+
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let left = self.0.clone();
+                div().size_full().flex().flex_col().border_l_1().child(super::browser_body()
+                    .child(canvas(|_, _, _| {}, move |bounds, _, _, _| left.set(bounds.origin.x.into())).size_full()))
+            }
+        }
+
+        let left = Rc::new(Cell::new(0.));
+        let (_, window) = cx.add_window_view(|_, _| Panel(left.clone()));
+        window.update(|window, cx| { let _ = window.draw(cx); });
+        assert!(left.get() >= super::RESIZE_WIDTH, "browser starts at {} px", left.get());
     }
 
     #[test]

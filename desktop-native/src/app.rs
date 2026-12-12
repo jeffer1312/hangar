@@ -12614,8 +12614,11 @@ impl Render for Hangar {
             .when(self.side_dragging(), |el| el.cursor_col_resize()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                     this.drag_side(f32::from(event.position.x), event.pressed_button == Some(MouseButton::Left), cx);
-                }))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx))))
+                })))
+            // Um arrasto curto pode terminar antes do primeiro redesenho após o clique.
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                if event.button == MouseButton::Left { this.finish_side_drag(f32::from(event.position.x), cx); }
+            }))
             .when(self.nav_resizing(), |el| el.cursor_col_resize()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                     this.drag_nav(f32::from(event.position.x), event.pressed_button == Some(MouseButton::Left), cx);

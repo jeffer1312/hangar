@@ -371,8 +371,8 @@ impl Running {
     pub(super) fn push_theme(&mut self, bg: Option<(u8, u8, u8)>) {
         let key = theme_key(bg);
         if self.theme_sent == Some(key) { return; }
-        if self.theme_sent.is_none_or(|sent| sent.bg != key.bg) {
-            self.engine.set_background(key.bg);
+        if self.theme_sent.is_none_or(|sent| sent.bg != key.bg || sent.dark != key.dark) {
+            self.engine.set_page_style(crate::browser::PageStyle { background: key.bg, dark: Some(key.dark) });
         }
         if self.theme_sent.is_none_or(|sent| sent.font != key.font) && let Some(faces) = embedded_faces(key.font) {
             self.engine.evaluate(faces);
@@ -529,6 +529,13 @@ pub(super) fn shot_width(width: f32) -> u32 {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+impl PageRef {
+    pub(super) fn style(&self, background: Option<(u8, u8, u8)>) -> crate::browser::PageStyle {
+        crate::browser::PageStyle { background, dark: (!self.own_theme).then(theme::is_dark) }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn hsla_rgb(color: Hsla) -> (u8, u8, u8) {
     let c = color.to_rgb();
     let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
@@ -634,6 +641,24 @@ fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
     ThemeKey { dark: theme::is_dark(), colors: palette(), font: crate::appearance::get().font.family(), bg }
 }
 
+// O HTML pode fixar a cor do texto sem pintar o fundo. A folha do Hangar é refeita a cada
+// troca de tema, então a correção não altera o estilo do autor nem sobrevive à troca.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const PAGE_CONTRAST: &str = r#"(()=>{
+    const sheet=document.getElementById("hangar-theme")?.sheet, body=document.body;
+    if(!sheet||!body)return;
+    for(const el of [document.documentElement,body]){
+        const s=getComputedStyle(el);
+        if(s.backgroundImage!=="none"||s.backgroundColor!=="rgba(0, 0, 0, 0)")return;
+    }
+    const rgb=getComputedStyle(body).color.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+    if(!rgb)return;
+    const [r,g,b]=rgb.slice(1).map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4);
+    const text=0.2126*r+0.7152*g+0.0722*b;
+    if((Math.max(bg,text)+0.05)/(Math.min(bg,text)+0.05)<4.5)
+        sheet.insertRule("html body{color:var(--foreground)!important}",sheet.cssRules.length);
+})()"#;
+
 /// Script que entrega o tema do app à página, nos nomes de variável da spec.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn theme_script(key: ThemeKey) -> String {
@@ -643,7 +668,9 @@ fn theme_script(key: ThemeKey) -> String {
     vars.insert("--font-sans".into(), font_stack(key.font).into());
     vars.insert("--font-mono".into(), format!("\"{}\", ui-monospace, monospace", theme::MONO).into());
     let params = json!({"theme": if key.dark { "dark" } else { "light" }, "styles": {"variables": vars}});
-    format!("window.__hangarApply&&window.__hangarApply({params})")
+    let (r, g, b) = key.bg.unwrap_or_else(|| hsla_rgb(theme::background()));
+    let bg = hangar_themes::color::luminance(u32::from_be_bytes([0, r, g, b]));
+    format!("(()=>{{const bg={bg};window.__hangarApply?.({params});{PAGE_CONTRAST}}})()")
 }
 
 impl Hangar {
@@ -775,7 +802,7 @@ impl Hangar {
         let (url, html) = (view.page.url.clone(), view.html.clone());
         if url.is_none() && html.is_none() { return; }
         // Tema próprio nasce no branco; seguindo o app, usa o fundo sólido do cartão quando há superfície opaca atrás.
-        let background = card_background(view.page.own_theme);
+        let style = view.page.style(card_background(view.page.own_theme));
         view.busy = true;
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
@@ -784,7 +811,7 @@ impl Hangar {
             let starter = handle.update(cx, |_, window, cx| Engine::prepare(window, cx)).map_err(|e| e.to_string()).and_then(|r| r);
             let engine = match (starter, url) {
                 (Ok(starter), Some(url)) => starter.start_url(url, events).await,
-                (Ok(starter), None) => starter.start_page(html.unwrap_or_else(|| "".into()), width, background, events).await,
+                (Ok(starter), None) => starter.start_page(html.unwrap_or_else(|| "".into()), width, style, events).await,
                 (Err(error), _) => Err(error),
             }.map(Rc::new);
             // Cartão que saiu ou recolheu no meio: o motor cai em `page_engine_ready` e fecha alvo e contexto.
