@@ -543,6 +543,17 @@ describe('contratos de conversa com servidor explícito', () => {
     expect(fetchMock.mock.calls.every(([url]) => String(url).startsWith('https://b.test/'))).toBe(true);
   });
 
+  it('feedback do plano mantém o ID e envia uma linha mesmo ao colar etapas no celular ou na Web', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"ok":true}'));
+    const draft = 'Conferir a fila.\r\n\tManter o rascunho.';
+    await selectOptionForServer(target, 'sessao', 3, 'plan-a', draft);
+    await selectOption('sessao', 3, 'plan-b', target, draft);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init?.body as string))).toEqual([
+      { option: 3, interaction_id: 'plan-a', text: 'Conferir a fila. Manter o rascunho.' },
+      { option: 3, interaction_id: 'plan-b', text: 'Conferir a fila. Manter o rascunho.' },
+    ]);
+  });
+
   it('seletor por servidor leva o texto do pedido de alteração do plano', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"ok":true}'));
     await selectOptionForServer(target, 'sessao', 3, 'plan-a', 'troque o passo 2');

@@ -25,6 +25,7 @@ interface Props {
 }
 
 const PLAN_LABEL: Record<PlanChoiceKey, () => string> = {
+  approve: () => m.native_plan_review_approve(),
   bypass: () => m.native_plan_review_bypass(), auto_mode: () => m.native_plan_review_auto_mode(),
   manual: () => m.native_plan_review_manual(), auto: () => m.native_plan_review_auto(),
   changes: () => m.native_plan_review_changes(), keep: () => m.native_plan_review_keep(),

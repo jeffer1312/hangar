@@ -66,13 +66,15 @@ describe('OptionButtons: identidade exibida', () => {
 
 describe('OptionButtons: aprovação de plano', () => {
   const opcoes = ['Yes, and use auto mode', 'Yes, manually approve edits', 'Tell Claude what to change'];
-  // O mock do TextInput não traduz onChangeText: chama o handler React direto.
   const digitar = (el: Element, text: string) => {
-    const key = Object.keys(el).find((k) => k.startsWith('__reactProps$'))!;
-    (el as unknown as Record<string, { onChangeText: (t: string) => void }>)[key].onChangeText(text);
+    (el as HTMLTextAreaElement).value = text;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
   };
 
-  it('rótulos curtos com o completo acessível; "o que mudar" manda o texto', async () => {
+  it.each([
+    { mode: 'terminal', options: opcoes, labels: ['1.auto', '2.manual', '3.mudar'] },
+    { mode: 'sem-terminal', options: ['Aprovar plano', 'Continuar planejando', 'Tell Claude what to change'], labels: ['1.Approve plan', '2.manter', '3.mudar'] },
+  ])('$mode: rótulos acessíveis, feedback na opção 3 e rascunho preservado em erro', async ({ options, labels }) => {
     const container = document.createElement('div');
     const root = createRoot(container);
     let rejeitar!: (e: Error) => void;
@@ -80,11 +82,11 @@ describe('OptionButtons: aprovação de plano', () => {
       .mockResolvedValueOnce(undefined)
       .mockImplementationOnce(() => new Promise<void>((_r, reject) => { rejeitar = reject; }));
     await act(async () => root.render(createElement(OptionButtons, {
-      question: 'Proceed?', options: opcoes, interactionId: 'plan-a', planReview: true, onSelect, onCancel: vi.fn(),
+      question: 'Proceed?', options, interactionId: 'plan-a', planReview: true, onSelect, onCancel: vi.fn(),
     })));
     const botoes = [...container.querySelectorAll('button')].slice(0, 3);
-    expect(botoes.map((b) => b.textContent)).toEqual(['1.auto', '2.manual', '3.mudar']);
-    expect(botoes.map((b) => b.getAttribute('aria-label'))).toEqual(opcoes.map((o, i) => `${i + 1}. ${o}`));
+    expect(botoes.map((b) => b.textContent)).toEqual(labels);
+    expect(botoes.map((b) => b.getAttribute('aria-label'))).toEqual(options.map((o, i) => `${i + 1}. ${o}`));
 
     await act(async () => botoes[0].click());
     expect(onSelect).toHaveBeenLastCalledWith(1, 'plan-a');
@@ -101,6 +103,22 @@ describe('OptionButtons: aprovação de plano', () => {
     await act(async () => rejeitar(new Error('409: erro_interacao_desatualizada')));
     expect(container.querySelector('[role="alert"]')!.textContent).toBe('409: erro_interacao_desatualizada');
     expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('  troque o passo 2 ');
+    act(() => root.unmount());
+  });
+
+  it('sem terminal: aprovar e continuar planejando enviam somente a opção e o ID', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onSelect = vi.fn();
+    await act(async () => root.render(createElement(OptionButtons, {
+      question: 'plan', options: ['Aprovar plano', 'Continuar planejando', 'Tell Claude what to change'],
+      interactionId: 'headless-plan', planReview: true, onSelect, onCancel: vi.fn(),
+    })));
+    const buttons = container.querySelectorAll('button');
+    await act(async () => buttons[0].click());
+    await act(async () => buttons[1].click());
+    expect(onSelect.mock.calls).toEqual([[1, 'headless-plan'], [2, 'headless-plan']]);
+    expect(container.querySelector('textarea')).toBeNull();
     act(() => root.unmount());
   });
 });

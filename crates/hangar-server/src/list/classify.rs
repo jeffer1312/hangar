@@ -185,6 +185,10 @@ fn headless_state(row: &mut SessionRow, retrato: Option<&BTreeMap<String, Value>
     row.label = text("label");
     row.question = text("question");
     row.options = state["options"].as_array().map(|o| o.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect());
+    // Os atalhos da lista enviam só o número. A terceira escolha do plano precisa do campo do chat.
+    if row.provider == "claude" && state["claude_plan_pending"].is_object() && let Some(options) = &mut row.options {
+        options.truncate(2);
+    }
     row.interaction_id = text("interaction_id");
     row.status_line = text("status_line");
     row.limit_reset = text("limit_reset");
@@ -997,6 +1001,21 @@ mod tests {
         Classifier::default().classify(std::slice::from_mut(&mut counted), &Facts { headless: Some(&owned), ..facts }, &io).await;
         assert_eq!(counted.pending_questions, 1);
         assert_eq!(*io.calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn headless_plan_quick_actions_only_offer_choices_without_text() {
+        let mut row: SessionRow = serde_json::from_value(serde_json::json!({
+            "name": "s", "provider": "claude", "headless": true
+        })).unwrap();
+        let view = BTreeMap::from([("s".to_owned(), serde_json::json!({"view": {"alive": true, "public_state": {
+            "state": "awaiting_input", "question": "Aprovar o plano?", "interaction_id": "plan-a",
+            "claude_plan_pending": {"plan": "# Plano"},
+            "options": ["Aprovar plano", "Continuar planejando", "Tell Claude what to change"]
+        }}}))]);
+        headless_state(&mut row, Some(&view), None);
+        assert_eq!(row.interaction_id.as_deref(), Some("plan-a"));
+        assert_eq!(row.options, Some(vec!["Aprovar plano".into(), "Continuar planejando".into()]));
     }
 
     #[test]

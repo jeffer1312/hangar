@@ -6023,6 +6023,7 @@
   "native_plan_review_bypass": "Aprovar com Bypass",
   "native_plan_review_manual": "Aprovar com revisão manual",
   "native_plan_review_auto": "Aprovar e aceitar edições",
+  "native_plan_review_approve": "Aprovar plano",
   "native_plan_review_changes": "Pedir alterações",
   "native_plan_review_keep": "Continuar planejando",
   "native_plan_review_auto_mode": "Aprovar com modo automático",
