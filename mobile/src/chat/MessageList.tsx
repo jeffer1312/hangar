@@ -83,6 +83,7 @@ interface Props {
   session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers'> | null;
   olderFailed: '' | 'failed' | 'unjoinable';
   olderLoading?: boolean;
+  olderRevision?: number;
   // Só o chat principal navega pelas mensagens próprias. A lista de um subagente omite esta opção.
   hasOlder?: boolean;
   onLoadOlder: () => void;
@@ -134,6 +135,7 @@ export function MessageList({
   session,
   olderFailed,
   olderLoading,
+  olderRevision = 0,
   hasOlder,
   onLoadOlder,
   pending = [],
@@ -239,9 +241,9 @@ export function MessageList({
   const lista = useRef<LegendListRef>(null);
   const reading = useRef({ y: 0, atEnd: true });
   const [ownCursor, setOwnCursor] = useState<string | null>(null);
-  const [ownWaiting, setOwnWaiting] = useState(false);
+  const [waitingSince, setWaitingSince] = useState<number | null>(null);
+  const ownWaiting = waitingSince !== null;
   const ownJump = useRef(false);
-  const requestedFrom = useRef<string | undefined>(undefined);
   const ownTarget = useMemo(() => {
     if (hasOlder === undefined) return -1;
     const current = ownCursor === null ? -1 : data.findLastIndex(row => row.id === ownCursor);
@@ -255,7 +257,7 @@ export function MessageList({
   const resetOwnJump = useCallback(() => {
     ownJump.current = false;
     setOwnCursor(null);
-    setOwnWaiting(false);
+    setWaitingSince(null);
   }, []);
   const [toolGroupPaused, setToolGroupPaused] = useState(false);
   const toolGroupPausedRef = useRef(false);
@@ -433,37 +435,31 @@ export function MessageList({
     resetOwnJump();
     reading.current = { y: 0, atEnd: true };
     setLongeDoFim(false);
-  }, [serverId, sessionName, resetOwnJump]);
+  }, [serverId, sessionName, session?.provider, resetOwnJump]);
   const previousOwnMessage = useCallback(() => {
     if (ownTarget < 0) {
       if (hasOlder) {
         ownJump.current = true;
-        requestedFrom.current = events[0]?.id;
-        setOwnWaiting(true);
+        setWaitingSince(olderRevision);
         if (!olderLoading) onLoadOlder();
       }
       return;
     }
     ownJump.current = true;
     setOwnCursor(data[ownTarget].id);
-    setOwnWaiting(false);
+    setWaitingSince(null);
     reading.current.atEnd = false;
     stopGesture();
     void lista.current?.scrollToIndex({ index: ownTarget, animated: false, viewPosition: 0, viewOffset: layoutRef.current.quoteGap });
-  }, [ownTarget, hasOlder, stopGesture, data, events, olderLoading, onLoadOlder]);
+  }, [ownTarget, hasOlder, stopGesture, data, olderRevision, olderLoading, onLoadOlder]);
   useEffect(() => {
-    if (!ownWaiting || !ownJump.current) return;
-    if (olderLoading) { requestedFrom.current = undefined; return; }
-    // O erro da tentativa anterior ainda pode estar na tela no instante do novo toque.
-    if (requestedFrom.current === events[0]?.id && hasOlder && ownTarget < 0) return;
+    if (waitingSince === null || !ownJump.current || olderLoading || waitingSince === olderRevision) return;
     if (olderFailed || (ownTarget < 0 && !hasOlder)) {
-      setOwnWaiting(false);
+      setWaitingSince(null);
       ownJump.current = ownCursor !== null;
     } else previousOwnMessage();
-  }, [events, ownWaiting, ownTarget, ownCursor, olderLoading, hasOlder, olderFailed, previousOwnMessage]);
+  }, [waitingSince, olderRevision, ownTarget, ownCursor, olderLoading, hasOlder, olderFailed, previousOwnMessage]);
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    // A medida anterior ao salto pode chegar depois dele; só um gesto ou Ir para o fim retoma a leitura ao vivo.
-    if (ownJump.current && !dragging.current) return;
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     let y = contentOffset.y;
     let height = contentSize.height;
@@ -482,7 +478,8 @@ export function MessageList({
     }
     if (!Number.isFinite(y) || !Number.isFinite(height) || !(viewport > 0)) return;
     const falta = height - y - viewport;
-    reading.current = { y, atEnd: falta < 64 };
+    // A citação precisa da posição do salto, mas só um gesto pode voltar a acompanhar o fim.
+    reading.current = { y, atEnd: falta < 64 && (!ownJump.current || dragging.current) };
     if (reading.current.atEnd && ownJump.current) resetOwnJump();
     if (reading.current.atEnd && toolGroupPausedRef.current) resumeFollowing();
     setLongeDoFim(falta > viewport);
@@ -556,6 +553,12 @@ export function MessageList({
     const later = setTimeout(keepAtEnd, 250);
     return () => { cancelAnimationFrame(frame); clearTimeout(later); };
   }, [bottomInset, pendingCount, rowCount, hasPreview, waitingPageCount]);
+  const followLatest = useCallback(() => {
+    stopGesture();
+    resetOwnJump();
+    resumeFollowing();
+    setLongeDoFim(false);
+  }, [stopGesture, resumeFollowing, resetOwnJump]);
   // Modal "Responder ao trecho" desta conversa: guarda o ponto ao abrir (o teclado e a bandeja mudam
   // a altura da lista enquanto ele está aberto) e volta a ele ao fechar; "Finalizar" vai ao fim.
   useEffect(() => {
@@ -567,6 +570,7 @@ export function MessageList({
       if (s.request || prev.request?.draftKey !== ownKey || !saved) return;
       const point = saved;
       saved = null;
+      if (s.finished) followLatest();
       // Sem animação também no "Finalizar": o campo ganha foco logo depois e o teclado encolhe a
       // lista; com a rolagem ainda andando, a lista não estava no fim e a última mensagem ficava
       // atrás do campo de mensagem.
@@ -578,14 +582,11 @@ export function MessageList({
       // De novo depois que o teclado baixa e o campo de mensagem é medido com a bandeja nova.
       setTimeout(restore, 350);
     });
-  }, [serverId, sessionName]);
+  }, [serverId, sessionName, followLatest]);
   const irProFim = useCallback(() => {
-    stopGesture();
-    resetOwnJump();
-    resumeFollowing();
-    setLongeDoFim(false);
+    followLatest();
     void lista.current?.scrollToEnd({ animated: look !== 'terminal' });
-  }, [stopGesture, resumeFollowing, resetOwnJump, look]);
+  }, [followLatest, look]);
 
   const elevado = hexParaRgb(theme.tokens.bg.elevated);
 

@@ -1356,14 +1356,18 @@ test('página vazia depois de uma falha tira o "tocar pra tentar"', async () => 
     return pageResponse([]);
   }));
 
+  const before = chat.use.getState().olderRevision;
   chat.loadOlder();
   await tick();
   await tick();
   expect(chat.use.getState().olderFailed).toBe('failed');
+  const failed = chat.use.getState().olderRevision;
+  expect(failed).not.toBe(before);
   chat.loadOlder();
   await tick();
   await tick();
   expect(chat.use.getState().olderFailed).toBe('');
+  expect(chat.use.getState().olderRevision).not.toBe(failed);
 });
 
 test('página que chega com a cauda em voo não fica depois dela quando a cauda troca a lista', async () => {

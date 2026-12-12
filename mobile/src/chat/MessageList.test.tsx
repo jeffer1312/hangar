@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, configureLocale, type ChatEvent, type OrqEntry, type SessionInfo } from '@hangar/core';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { MessageList } from './MessageList';
+import { closeCiteDialog, openCiteDialog } from '../stores/citeDialog';
+import { contextRefsKey } from '../stores/contextRefs';
 import { chatStore, _resetChatsForTests } from '../stores/chat';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -46,7 +48,7 @@ vi.mock('./TaskList', () => ({ TaskList: () => null }));
 vi.mock('./tools/ToolCard', () => ({ ToolCard: () => null }));
 vi.mock('./tools/ToolDetailSheet', () => ({ ToolDetailSheet: () => null }));
 vi.mock('./tools/HtmlPageCard', () => ({ HtmlPageCard: () => null }));
-type ListHandle = Pick<LegendListRef, 'scrollToEnd' | 'scrollToIndex'> & {
+type ListHandle = Pick<LegendListRef, 'scrollToEnd' | 'scrollToIndex' | 'scrollToOffset'> & {
   getState: () => Partial<ReturnType<LegendListRef['getState']>>;
 };
 type ListProps = {
@@ -69,6 +71,7 @@ type ListProps = {
   onStartReached?: () => void;
 };
 const list = vi.hoisted(() => ({ memoRows: false, render: vi.fn(), data: vi.fn(), alignment: vi.fn(), props: vi.fn<(props: ListProps) => void>(),
+  scrollToOffset: vi.fn<LegendListRef['scrollToOffset']>(),
   scrollToEnd: vi.fn<LegendListRef['scrollToEnd']>(), scrollToIndex: vi.fn<LegendListRef['scrollToIndex']>(), geometry: {} as Partial<ReturnType<LegendListRef['getState']>> }));
 vi.mock('@legendapp/list/react-native', () => {
   // Como o real, com `list.memoRows`: a linha só é redesenhada quando o item muda.
@@ -76,7 +79,8 @@ vi.mock('@legendapp/list/react-native', () => {
   const Row = memo(({ item, renderItem }: RowProps) => renderItem({ item }), (a, b) => a.item === b.item);
   return { LegendList: (props: ListProps) => {
     const { data, renderItem, ListFooterComponent, alignItemsAtEnd, ref } = props;
-    useImperativeHandle(ref, () => ({ scrollToEnd: list.scrollToEnd, scrollToIndex: list.scrollToIndex, getState: () => list.geometry }));
+    useImperativeHandle(ref, () => ({ scrollToEnd: list.scrollToEnd, scrollToIndex: list.scrollToIndex,
+      scrollToOffset: list.scrollToOffset, getState: () => list.geometry }));
     list.props(props);
     list.render(renderItem);
     list.data(data);
@@ -113,6 +117,7 @@ beforeEach(() => {
   list.alignment.mockClear();
   list.props.mockClear();
   list.scrollToEnd.mockClear();
+  list.scrollToOffset.mockClear();
   list.scrollToIndex.mockReset().mockResolvedValue(undefined);
   list.geometry = {};
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{"ok":true}', { status: 200 })));
@@ -160,6 +165,38 @@ it('Minhas mensagens sobe entre mensagens próprias, pausa o fim e reinicia pelo
   expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 2 }));
 });
 
+it('cancelar a citação preserva a posição alcançada por Minhas mensagens', () => {
+  vi.useFakeTimers();
+  const { container } = mount(createElement(MessageList, props([event({ id: 'own' })],
+    { sessionName: 'sess', serverId: 'a', hasOlder: false })));
+  scrollList(1500, 2000, 500);
+  act(() => ownMessagesButton(container)!.click());
+  scrollList(320, 2000, 500);
+  act(() => {
+    openCiteDialog(contextRefsKey('a', 'sess'), { kind: 'quote', source: 'reply', before: '', after: '', text: 'Trecho', comment: '' });
+    closeCiteDialog();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(list.scrollToOffset).toHaveBeenCalledWith(expect.objectContaining({ offset: 320 }));
+  expect(latestList().maintainScrollAtEnd).toBe(false);
+});
+
+it('finalizar a citação depois de Minhas mensagens retoma o fim e reinicia os saltos', () => {
+  vi.useFakeTimers();
+  const { container } = mount(createElement(MessageList, props([event({ id: 'own' })],
+    { sessionName: 'sess', serverId: 'a', hasOlder: false })));
+  act(() => ownMessagesButton(container)!.click());
+  expect(ownMessagesButton(container)!.disabled).toBe(true);
+  act(() => {
+    openCiteDialog(contextRefsKey('a', 'sess'), { kind: 'quote', source: 'reply', before: '', after: '', text: 'Trecho', comment: '' });
+    closeCiteDialog(true);
+    vi.advanceTimersToNextFrame();
+  });
+  expect(list.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+  expect(latestList().maintainScrollAtEnd).toBe(true);
+  expect(ownMessagesButton(container)!.disabled).toBe(false);
+});
+
 it('não oferece mensagens próprias no histórico de um subagente', () => {
   const { container } = mount(createElement(MessageList, props([event({ id: 'parent-instruction' })], {
     sessionName: 'sess', serverId: 'a', session: undefined, stateEvent: null, nestedScrollEnabled: true,
@@ -182,12 +219,12 @@ it('Minhas mensagens busca páginas sem perguntas e conclui o salto quando a per
   expect(previous().disabled).toBe(true);
   act(() => root.render(createElement(MessageList, { ...initial, olderLoading: true })));
   const reply = event({ id: 'old-reply', kind: 'assistant_msg', text: 'Continuação da resposta antiga' });
-  act(() => root.render(createElement(MessageList, { ...initial, events: [reply, current], olderLoading: false })));
+  act(() => root.render(createElement(MessageList, { ...initial, events: [reply, current], olderLoading: false, olderRevision: 1 })));
   expect(onLoadOlder).toHaveBeenCalledTimes(2);
   expect(list.scrollToIndex).not.toHaveBeenCalled();
-  act(() => root.render(createElement(MessageList, { ...initial, events: [reply, current], olderLoading: true })));
+  act(() => root.render(createElement(MessageList, { ...initial, events: [reply, current], olderLoading: true, olderRevision: 1 })));
   const oldest = event({ id: 'oldest', text: 'Primeira pergunta' });
-  act(() => root.render(createElement(MessageList, { ...initial, events: [oldest, reply, current], olderLoading: false, hasOlder: false })));
+  act(() => root.render(createElement(MessageList, { ...initial, events: [oldest, reply, current], olderLoading: false, hasOlder: false, olderRevision: 2 })));
   expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
   expect(previous().disabled).toBe(true);
 });
@@ -202,16 +239,29 @@ it('Minhas mensagens permite tentar a página novamente depois da falha e comple
   act(() => previous().click());
   list.scrollToIndex.mockClear();
   act(() => previous().click());
-  act(() => root.render(createElement(MessageList, { ...initial, olderLoading: true })));
-  act(() => root.render(createElement(MessageList, { ...initial, olderFailed: 'failed' })));
+  // O React pode agrupar o início e a falha no mesmo quadro.
+  act(() => root.render(createElement(MessageList, { ...initial, olderFailed: 'failed', olderRevision: 1 })));
   expect(previous().disabled).toBe(false);
   act(() => previous().click());
   expect(onLoadOlder).toHaveBeenCalledTimes(2);
   expect(previous().disabled).toBe(true);
-  act(() => root.render(createElement(MessageList, { ...initial, olderFailed: 'failed', olderLoading: true })));
-  act(() => root.render(createElement(MessageList, { ...initial, hasOlder: false,
+  act(() => root.render(createElement(MessageList, { ...initial, olderFailed: 'failed', olderLoading: true, olderRevision: 1 })));
+  act(() => root.render(createElement(MessageList, { ...initial, hasOlder: false, olderRevision: 2,
     events: [event({ id: 'oldest', text: 'Pergunta antiga' }), current] })));
   expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+});
+
+it('Minhas mensagens cancela a espera pela página do provedor anterior', () => {
+  vi.useFakeTimers();
+  const initial = props([event({ id: 'current' })], { sessionName: 'sess', serverId: 'a', hasOlder: true, onLoadOlder: vi.fn() });
+  const { container, root } = mount(createElement(MessageList, initial));
+  act(() => ownMessagesButton(container)!.click());
+  act(() => ownMessagesButton(container)!.click());
+  expect(ownMessagesButton(container)!.disabled).toBe(true);
+  act(() => root.render(createElement(MessageList, { ...initial, session: { provider: 'codex' },
+    events: [event({ id: 'new-conversation' })], hasOlder: false })));
+  expect(ownMessagesButton(container)!.disabled).toBe(false);
+  expect(latestList().maintainScrollAtEnd).toBe(true);
 });
 
 it('Ir para o fim cancela o salto em espera e outra conversa começa pela última mensagem', () => {
@@ -223,7 +273,7 @@ it('Ir para o fim cancela o salto em espera e outra conversa começa pela últim
   act(() => previous().click());
   act(() => container.querySelector<HTMLButtonElement>(`[aria-label="${m.msg_ir_ultima()}"]`)!.click());
   list.scrollToIndex.mockClear();
-  act(() => root.render(createElement(MessageList, { ...initial, hasOlder: false,
+  act(() => root.render(createElement(MessageList, { ...initial, hasOlder: false, olderRevision: 1,
     events: [event({ id: 'oldest' }), event({ id: 'current' })] })));
   expect(list.scrollToIndex).not.toHaveBeenCalled();
   act(() => previous().click());

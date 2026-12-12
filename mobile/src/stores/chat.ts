@@ -130,6 +130,7 @@ export interface ChatState {
   olderLoading: boolean;
   // A tela sabe quando deixar de oferecer páginas anteriores.
   olderDone: boolean;
+  olderRevision: number;
   // O servidor recusou o stream de vez (401/404): insistir não muda a resposta, então paramos de
   // reconectar e a tela oferece tentar de novo. Sem isto o retry seguia para sempre, calado.
   sseRecusado: boolean;
@@ -223,6 +224,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     olderFailed: '',
     olderLoading: false,
     olderDone: false,
+    olderRevision: 0,
     sseRecusado: false,
     pending: [],
     queuePanel: null,
@@ -537,7 +539,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       // Cortada por `stopOlder`, que já desligou o indicador: a página nova, se houver, é dona dele.
       if (olderAbort !== abort) return;
       olderAbort = null;
-      useChatStore.setState({ olderLoading: false });
+      // O React pode agrupar o início e o fim da requisição, inclusive numa falha sem eventos novos.
+      useChatStore.setState(s => ({ olderLoading: false, olderRevision: s.olderRevision + 1 }));
       if (again) loadOlder();
     });
   }
