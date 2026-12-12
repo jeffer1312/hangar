@@ -79,6 +79,7 @@ named_enum!(Event {
     ServerStartupStep => "server_startup_step",
     LinkReturn => "link_return",
     MachineMove => "machine_move",
+    ConnectLink => "connect_link",
 });
 
 named_enum!(
@@ -312,6 +313,11 @@ dim_enum!(
         Restore => "restore",
     }
 );
+
+/// Até onde a ligação ao Connect chegou (`connect_link`): `ready` é o site conferido de fora; os outros, o passo em que parou.
+pub const CONNECT_LINK_STEPS: &[&str] = &[
+    "signing_in", "registering", "downloading_caddy", "tunnel_login", "starting_site", "certificate", "checking_outside", "ready",
+];
 
 /// Caminho que o app usou para chegar ao servidor (`client_route`, `chat_open`, `app_ready`).
 pub const CLIENT_ROUTES: &[&str] = &["principal", "rede_local", "tailscale", "connect"];
@@ -1043,7 +1049,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "update_arrived_failed", "update_arrived_invalid", "update_arrived_seen_failed", "update_arrived_absent",
     "video_thumb_failed", "subagents_read_failed", "ceiling_refresh_failed", "ceiling_refresh_timeout",
     "connect_install_id_invalid", "connect_install_id_no_random", "connect_install_id_unreadable", "connect_install_id_unsaved",
-    "connect_account_unreadable", "connect_account_delete_failed", "connect_route_store_failed", "connect_screen_failed",
+    "connect_account_unreadable", "connect_account_delete_failed", "connect_events", "connect_online", "connect_route_store_failed", "connect_screen_failed",
     "connect_vouch_network", "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
     "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
@@ -1268,6 +1274,13 @@ mod tests {
     }
 
     #[test]
+    fn connect_link_counts_where_the_link_stopped_and_never_a_free_step() {
+        assert_eq!(Event::parse("connect_link"), Some(Event::ConnectLink));
+        assert_eq!(Code::known("checking_outside", CONNECT_LINK_STEPS).as_str(), "checking_outside");
+        assert_eq!(Code::known("failed", CONNECT_LINK_STEPS), Code::OTHER, "a falha conta pelo passo em que parou");
+    }
+
+    #[test]
     fn machine_move_values_pass_only_through_their_lists() {
         assert_eq!(Event::parse("machine_move"), Some(Event::MachineMove));
         assert_eq!(MoveResult::parse("back_here"), Some(MoveResult::BackHere));
@@ -1403,7 +1416,7 @@ mod tests {
         names.extend(PeerKind::ALL.iter().map(|v| v.as_str()));
         names.extend(OpenStep::ALL.iter().map(|v| v.as_str()));
         names.extend(StartupStep::ALL.iter().map(|v| v.as_str()));
-        names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS, CLIENT_CODES, FAMILIES, ERROR_CLASSES, TARGETS,
+        names.extend([CLIENT_ROUTES, CONNECT_LINK_STEPS, EFFORTS, CACHE, DICTATION_PROVIDERS, CLIENT_CODES, FAMILIES, ERROR_CLASSES, TARGETS,
             UPDATE_CHECK_RESULTS, SERVER_CODES, WARN_CODES, WARN_MODULES, WARN_CAUSES].concat());
         names.extend(API_ROUTES.iter().map(|(_, code)| *code));
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));

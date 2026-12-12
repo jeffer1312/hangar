@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configureApi, _resetApiEnvForTests, type ApiEnv, type EventSourceLike } from './apiEnv';
 import { configureDiag, _resetDiagForTests } from './diag';
+import { getLocale, overwriteGetLocale } from './paraglide/runtime';
+import * as m from './paraglide/messages';
 import {
-  _resetStatusEventRejectsForTests, fitBands, getStatus, healthOf, statusBands, openStatusStream, parseStatusEvent, type StatusBandPoint, type StatusHealth,
+  _resetStatusEventRejectsForTests, connectFailureText, connectStageView, fitBands, getStatus, healthOf, statusBands, openStatusStream, parseStatusEvent, type StatusBandPoint, type StatusHealth,
   type StatusNamedUse, type StatusPart, type StatusPcBlock, type StatusSessionUse, type StatusShare,
-  type StatusAppReport, type StatusAttention, type StatusAttentionTarget, type StatusConnectState, type StatusDeadSession,
+  type StatusAppReport, type StatusAttention, type StatusAttentionTarget, type StatusConnectStage, type StatusConnectState, type StatusDeadSession,
   type StatusDirSize, type StatusDiskUse, type StatusExit, type StatusExitKind, type StatusExitsBlock, type StatusHostBlock,
   type StatusHourBucket, type StatusLeftoversBlock, type StatusMachine, type StatusMachineState, type StatusOutsideBlock,
   type StatusPoint, type StatusRouteStat, type StatusServerBlock, type StatusSessionsBlock, type StatusSeverity,
@@ -102,7 +104,10 @@ const snapshot = obj<StatusSnapshot>({
     disk_home: disk, disk_tmp: opt(disk), dir_hangar: dir, dir_build_cache: dir, cpu_pct: opt(num),
   })),
   outside: opt(obj<StatusOutsideBlock>({
-    connect: opt(obj<StatusConnectState>({ enabled: bool, running: bool, error: opt(str) })), funnel: opt(bool), keyring_locked: opt(bool),
+    connect: opt(obj<StatusConnectState>({
+      enabled: bool, running: bool, error: opt(str),
+      stage: opt(obj<StatusConnectStage>({ step: str, done_bytes: opt(num), total_bytes: opt(num), code: opt(str), at: opt(str) })),
+    })), funnel: opt(bool), keyring_locked: opt(bool),
   })),
   leftovers: opt(obj<StatusLeftoversBlock>({ tmux_orphans: opt(list(str)), cano_orphans: opt(num) })),
   pc: opt(obj<StatusPcBlock>({
@@ -159,6 +164,18 @@ describe('retrato de status: contrato C1', () => {
     const snap = parseStatusEvent(JSON.stringify(MINIMAL));
     expect(snap).toEqual(MINIMAL);
     for (const block of BLOCKS) expect(snap?.[block], block).toBeUndefined();
+  });
+
+  it('o passo da ligação ao Connect (C3) casa com o tipo', () => {
+    const stages = [
+      { step: 'downloading_caddy', done_bytes: 12_582_912, total_bytes: 41_943_040 },
+      { step: 'tunnel_login' },
+      { step: 'failed', code: 'connect_download_failed', at: 'downloading_caddy' },
+    ];
+    for (const stage of stages) {
+      const raw = { ...MINIMAL, outside: { connect: { enabled: true, running: false, stage } } };
+      expect(snapshot(raw, '$'), stage.step).toEqual([]);
+    }
   });
 
   it('evento que não é retrato vira null', () => {
@@ -291,5 +308,102 @@ describe('statusBands', () => {
     [0, 0, 0.335].forEach((v, i) => expect(old.cpu[i]).toBeCloseTo(v, 9));
     expect(statusBands({ host: host(0, 0) })).toBeNull();
     expect(statusBands({})).toBeNull();
+  });
+});
+
+describe('connectFailureText: código da ligação no aviso da tela Status', () => {
+  it('traduz o código conhecido e deixa o resto de fora', () => {
+    expect(connectFailureText('connect_certificate_timeout')).toBe(m.connect_failed_certificate());
+    expect(connectFailureText('porta 8768 ocupada')).toBeUndefined();
+    expect(connectFailureText('constructor')).toBeUndefined();
+  });
+});
+
+describe('connectStageView: passo da ligação ao Connect', () => {
+  const MIB = 1024 * 1024;
+  const progressOf = (view: ReturnType<typeof connectStageView>) => view.kind === 'working' ? view.progress : undefined;
+  const locale = getLocale();
+  afterEach(() => overwriteGetLocale(() => locale));
+
+  it('nome do servidor que coincide com propriedade herdada não vira texto', () => {
+    overwriteGetLocale(() => 'pt');
+    expect(connectStageView({ step: 'constructor' })).toEqual({ kind: 'working', text: 'Ligando…' });
+    expect(connectStageView({ step: 'failed', code: 'toString', at: 'constructor' })).toEqual({ kind: 'failed', text: 'Algo deu errado ao ligar o Connect.' });
+  });
+
+  it('passo em andamento vira "Ligando: <passo>…", sem barra', () => {
+    overwriteGetLocale(() => 'pt');
+    expect(connectStageView({ step: 'certificate' })).toEqual({ kind: 'working', text: 'Ligando: Emitindo o certificado…' });
+    expect(connectStageView({ step: 'tunnel_login' })).toEqual({ kind: 'working', text: 'Ligando: Abrindo o túnel…' });
+  });
+
+  it('download com total ganha barra e MB com uma casa', () => {
+    overwriteGetLocale(() => 'pt');
+    expect(connectStageView({ step: 'downloading_caddy', done_bytes: 12 * MIB, total_bytes: 40 * MIB })).toEqual({
+      kind: 'working', text: 'Ligando: Baixando o Caddy…', progress: { fraction: 0.3, text: '12,0 de 40,0 MB' },
+    });
+    overwriteGetLocale(() => 'en');
+    expect(progressOf(connectStageView({ step: 'downloading_caddy', done_bytes: 12.25 * MIB, total_bytes: 40 * MIB }))?.text).toBe('12.3 of 40.0 MB');
+  });
+
+  it('download sem total não inventa barra; byte além do total não passa de cheio', () => {
+    overwriteGetLocale(() => 'pt');
+    expect(connectStageView({ step: 'downloading_caddy', done_bytes: 5 * MIB })).toEqual({ kind: 'working', text: 'Ligando: Baixando o Caddy…' });
+    expect(progressOf(connectStageView({ step: 'downloading_caddy', done_bytes: 41 * MIB, total_bytes: 40 * MIB }))?.fraction).toBe(1);
+  });
+
+  it('passo desconhecido (servidor mais novo) mostra o "Ligando…" genérico', () => {
+    overwriteGetLocale(() => 'pt');
+    expect(connectStageView({ step: 'warming_up' })).toEqual({ kind: 'working', text: 'Ligando…' });
+  });
+
+  it('pronto não pede linha própria', () => {
+    expect(connectStageView({ step: 'ready' })).toEqual({ kind: 'ready' });
+  });
+
+  it('falha traduz o código e diz o passo em que parou, pelo `at` do servidor', () => {
+    overwriteGetLocale(() => 'pt');
+    // O túnel caiu enquanto o certificado saía: o passo vem do servidor, não da família do código.
+    expect(connectStageView({ step: 'failed', code: 'connect_tunnel_down', at: 'certificate' })).toEqual({
+      kind: 'failed', text: m.connect_failed_tunnel_down(), at: 'Parou em: Emitindo o certificado',
+    });
+  });
+
+  it('falha sem `at` (servidor antigo) ou com passo desconhecido mostra só o erro', () => {
+    overwriteGetLocale(() => 'pt');
+    const text = m.connect_failed_certificate();
+    expect(connectStageView({ step: 'failed', code: 'connect_certificate_timeout' })).toEqual({ kind: 'failed', text });
+    expect(connectStageView({ step: 'failed', code: 'connect_certificate_timeout', at: 'warming_up' })).toEqual({ kind: 'failed', text });
+  });
+
+  it('cada código do servidor cai no texto da sua família', () => {
+    const cases: [string, string][] = [
+      ['connect_download_failed', m.connect_failed_download()],
+      ['connect_binary_hash', m.connect_failed_binary()],
+      ['connect_binary_missing', m.connect_failed_binary()],
+      ['connect_binary_write_failed', m.connect_failed_write()],
+      ['connect_private_failed', m.connect_failed_write()],
+      ['connect_path_invalid', m.connect_failed_write()],
+      ['connect_platform_unsupported', m.connect_failed_platform()],
+      ['connect_program_blocked', m.connect_failed_program_blocked()],
+      ['connect_program_missing', m.connect_failed_program_missing()],
+      ['connect_start_failed', m.connect_failed_start()],
+      ['connect_leftover_alive', m.connect_failed_start()],
+      ['connect_child_failed', m.connect_failed_start()],
+      ['connect_child_down', m.connect_failed_start()],
+      ['connect_taskkill_missing', m.connect_failed_start()],
+      ['connect_state_unreadable', m.connect_failed_start()],
+      ['connect_service_invalid', m.connect_failed_start()],
+      ['connect_port_is_main', m.connect_failed_port()],
+      ['connect_port_busy', m.connect_failed_port()],
+      ['connect_tunnel_login_refused', m.connect_failed_tunnel_login()],
+      ['connect_tunnel_proxy_refused', m.connect_failed_tunnel_proxy()],
+      ['connect_tunnel_down', m.connect_failed_tunnel_down()],
+      ['connect_certificate_timeout', m.connect_failed_certificate()],
+      ['connect_outside_unreachable', m.connect_failed_outside()],
+      ['connect_algo_novo', m.connect_failed_generic()],
+    ];
+    for (const [code, text] of cases) expect(connectStageView({ step: 'failed', code }), code).toEqual({ kind: 'failed', text });
+    expect(connectStageView({ step: 'failed' })).toEqual({ kind: 'failed', text: m.connect_failed_generic() });
   });
 });

@@ -8,19 +8,25 @@ use super::settings::{settings_alert_banner, settings_box, section_head, Disclos
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use super::sign_in::{email_code, looks_like_email};
 use hangar_connect_client::AccountEmail;
+use hangar_api::status::{ConnectStage, ConnectStep};
+use gpui_kit::component::progress::Progress;
 
 /// O serviço é um só: ninguém digita o endereço dele.
 const SERVICE_URL: &str = "https://connect.hangar.dev.br";
-/// Ninguém avisa de aparelho novo na conta: com a página aberta, quem pede liberação aparece em até isto.
-pub(super) const POLL_EVERY: Duration = Duration::from_secs(10);
+/// Uma volta do relógio da página; ligando, o estado é lido em cada uma.
+pub(super) const POLL_EVERY: Duration = Duration::from_secs(1);
+/// Ninguém avisa de aparelho novo na conta: com a página aberta, quem pede liberação aparece em até tantas voltas.
+const FULL_EVERY: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Status { enabled: bool, running: bool, host: Option<String>, error: Option<String> }
+pub(super) struct Status { enabled: bool, running: bool, host: Option<String>, error: Option<String>, stage: Option<ConnectStage> }
 
 fn parse_status(value: Value) -> Result<Status, String> {
     let flag = |key: &str| value.get(key).and_then(Value::as_bool).ok_or_else(|| tr("invalid_response"));
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    Ok(Status { enabled: flag("enabled")?, running: flag("running")?, host: text("host"), error: text("error") })
+    // Passo ilegível não derruba o resto do estado.
+    let stage = value.get("stage").and_then(|stage| serde_json::from_value(stage.clone()).ok());
+    Ok(Status { enabled: flag("enabled")?, running: flag("running")?, host: text("host"), error: text("error"), stage })
 }
 
 /// `running` é a supervisão ligada, `enabled` os dois filhos de pé: ligado e subindo ainda não é pronto.
@@ -34,6 +40,71 @@ fn phase(status: &Status) -> Phase {
         (false, _, true) => Phase::Stopped,
         (false, _, false) => Phase::Unlinked,
     }
+}
+
+/// Os passos da ligação, na ordem da lista na tela.
+const LINK_STEPS: [ConnectStep; 7] = [ConnectStep::SigningIn, ConnectStep::Registering, ConnectStep::DownloadingCaddy, ConnectStep::TunnelLogin,
+    ConnectStep::StartingSite, ConnectStep::Certificate, ConnectStep::CheckingOutside];
+
+/// O cartão da página. A ligação andando ou parada num passo vale mais que a fase: o certificado e a conferência de fora
+/// andam com o túnel e o Caddy já de pé.
+#[derive(Clone, Debug, PartialEq)]
+enum Shown { Unlinked, Stopped, Steps { at: usize, download: Option<(u64, Option<u64>)> }, Starting, Failed { text: String, at: Option<ConnectStep> }, Ready }
+
+fn shown(status: &Status) -> Shown {
+    let now = phase(status);
+    if let Some(stage) = &status.stage {
+        if let Some(at) = LINK_STEPS.iter().position(|step| *step == stage.step) {
+            return Shown::Steps { at, download: stage.done_bytes.map(|done| (done, stage.total_bytes)) };
+        }
+        // Sem ligação não há o que tentar de novo: a recusa do pedido de ligar aparece no formulário.
+        if stage.step == ConnectStep::Failed && now != Phase::Unlinked {
+            let key = stage.code.as_deref().and_then(stage_failure).unwrap_or("connect_failed_generic");
+            return Shown::Failed { text: tr_shared(key, &[]), at: stage.at.filter(|step| LINK_STEPS.contains(step)) };
+        }
+    }
+    match now {
+        Phase::Unlinked => Shown::Unlinked,
+        Phase::Stopped => Shown::Stopped,
+        Phase::Starting => Shown::Starting,
+        Phase::Ready => Shown::Ready,
+    }
+}
+
+/// O nome do passo na língua da pessoa; passo que esta versão não conhece fica sem nome.
+pub(super) fn step_label(step: ConnectStep) -> Option<String> {
+    (step != ConnectStep::Unknown).then(|| tr_shared(&format!("connect_step_{}", step.as_str()), &[]))
+}
+
+/// A frase de cada código da ligação que parou; `None` é código com frase própria ou que esta versão não conhece.
+pub(super) fn stage_failure(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "connect_download_failed" => "connect_failed_download",
+        "connect_binary_hash" | "connect_binary_missing" => "connect_failed_binary",
+        "connect_binary_write_failed" | "connect_private_failed" | "connect_path_invalid" => "connect_failed_write",
+        "connect_platform_unsupported" => "connect_failed_platform",
+        "connect_program_blocked" => "connect_failed_program_blocked",
+        "connect_program_missing" => "connect_failed_program_missing",
+        "connect_start_failed" | "connect_leftover_alive" | "connect_child_failed" | "connect_child_down" | "connect_taskkill_missing"
+            | "connect_state_unreadable" | "connect_service_invalid" => "connect_failed_start",
+        "connect_tunnel_login_refused" => "connect_failed_tunnel_login",
+        "connect_tunnel_proxy_refused" => "connect_failed_tunnel_proxy",
+        "connect_tunnel_down" => "connect_failed_tunnel_down",
+        "connect_certificate_timeout" => "connect_failed_certificate",
+        "connect_outside_unreachable" => "connect_failed_outside",
+        "connect_port_is_main" | "connect_port_busy" => "connect_failed_port",
+        _ => return None,
+    })
+}
+
+const MIB: f64 = (1u64 << 20) as f64;
+
+/// A barra (0 a 100) e o "12,0 de 40,0 MB" do download; sem o tamanho total não há conta a mostrar.
+fn download_progress(done: u64, total: Option<u64>) -> Option<(f32, String)> {
+    let total = total.filter(|total| *total > 0)?;
+    let mb = |bytes: u64| super::costs::dec(bytes as f64 / MIB, 1);
+    let percent = (done.min(total) as f64 * 100. / total as f64) as f32;
+    Some((percent, tr_shared("connect_download_progress", &[("done", &mb(done)), ("total", &mb(total))])))
 }
 
 /// `Gone` junta o revogado (lápide que a conta guarda para as máquinas) e um estado que este app ainda não conhece.
@@ -166,6 +237,9 @@ fn unused_for_30_days(apps: &[&LocalDevice], now: u64) -> Vec<String> {
 
 /// Sem prévia aberta o Parar não faria nada; com a leitura falhando, ele fica para a prévia que talvez esteja aberta.
 fn shows_stop(open: bool, read_failed: bool) -> bool { open || read_failed }
+
+/// O cartão da prévia: com o Connect pronto, ou fora dele enquanto uma prévia talvez aberta precisa do Parar.
+fn shows_site(shown: &Shown, open: bool, read_failed: bool) -> bool { *shown == Shown::Ready || shows_stop(open, read_failed) }
 
 /// Um pedaço da legenda de uma linha.
 #[derive(Clone, Debug, PartialEq)]
@@ -387,7 +461,8 @@ fn failure_text(error: &Failure) -> String {
         Some("connect_account_machine_unknown" | "connect_account_machine_revoked") => tr("connect_account_machine_unknown"),
         Some("connect_account_device_unknown" | "connect_account_device_revoked") => tr("connect_account_device_gone"),
         Some("connect_machine_remove_unavailable") => tr("connect_machine_remove_unavailable"),
-        _ => Hangar::fetch_failure(error),
+        // Recusa com código de passo da ligação (porta, download, programa bloqueado): a mesma frase do cartão.
+        code => code.and_then(stage_failure).map_or_else(|| Hangar::fetch_failure(error), |key| tr_shared(key, &[])),
     }
 }
 
@@ -591,6 +666,8 @@ impl LinkForm {
 #[derive(Default)]
 pub(in crate::app) struct Connect {
     status: Remote<Status>,
+    /// Voltas do relógio de 1 s com a página aberta; a leitura completa sai a cada `FULL_EVERY`.
+    ticks: u32,
     devices: Remote<Vec<Device>>,
     saving: bool,
     error: Option<String>,
@@ -648,6 +725,11 @@ impl Connect {
         // A leitura em voo era da conexão anterior e a resposta não chega: a rodada lê de novo.
         self.email.loading = false;
         self
+    }
+
+    /// Ligando, o passo muda em segundos: o estado é lido a cada volta do relógio.
+    fn polls_fast(&self) -> bool {
+        self.saving || self.status.ok().is_some_and(|status| matches!(shown(status), Shown::Steps { .. } | Shown::Starting))
     }
 
     /// O e-mail ainda não lido e sem pedido em voo: depois de religar ou de trocar de servidor.
@@ -1036,7 +1118,7 @@ impl Hangar {
             let mut body = json!({"service_url": SERVICE_URL, "account": account, "password": password, "machine_name": machine_name,
                 "create_account": create_account});
             if create_account { body["email"] = json!(email); }
-            // Ligar pode baixar o frpc e o Caddy na primeira vez: prazo longo.
+            // Servidor antigo só responde depois de baixar o Caddy: prazo longo.
             done(ConnectReply::Saved(api.server_send(reqwest::Method::POST, &["connect", "link"], Some(body), 180).await)).await
         });
         cx.notify();
@@ -1056,6 +1138,18 @@ impl Hangar {
         (self.connect.saving, self.connect.error) = (true, None);
         let done = self.connect_send_later();
         self.runtime.spawn(async move { done(ConnectReply::Saved(api.server_send(reqwest::Method::DELETE, &["connect"], None, 30).await)).await });
+        cx.notify();
+    }
+
+    /// "Tentar de novo" da ligação que parou: sobe outra vez com a ligação gravada, sem pedir a senha.
+    fn retry_connect(&mut self, cx: &mut Context<Self>) {
+        if self.connect.saving { return; }
+        let Some(api) = self.api.clone() else { return };
+        (self.connect.saving, self.connect.error) = (true, None);
+        let done = self.connect_send_later();
+        self.runtime.spawn(async move {
+            done(ConnectReply::Saved(api.server_send(reqwest::Method::POST, &["connect", "retry"], None, 30).await)).await
+        });
         cx.notify();
     }
 
@@ -1260,8 +1354,16 @@ impl Hangar {
 
     /// Só com a página aberta: ligado e subindo vira pronto, e o aparelho que pede liberação aparece, sem ninguém clicar.
     pub(super) fn connect_tick(&mut self, cx: &mut Context<Self>) {
-        if self.settings == Some(Page::Connect) && !self.connect.saving {
-            self.load_connect(cx);
+        if self.settings != Some(Page::Connect) { return; }
+        self.connect.ticks = self.connect.ticks.wrapping_add(1);
+        if self.connect.ticks % FULL_EVERY != 0 {
+            // Uma leitura por vez: servidor lento não acumula pedidos.
+            if self.connect.polls_fast() && !self.connect.status.loading { self.load_connect(cx); }
+            return;
+        }
+        self.load_connect(cx);
+        // Com um envio em voo só o estado, que traz o passo da ligação.
+        if !self.connect.saving {
             self.load_connect_devices(cx);
             self.load_local_devices(cx);
             self.load_connect_preview();
@@ -1705,21 +1807,26 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, _, cx| { this.connect.error = None; this.load_connect(cx); })))))),
             None => return SettingsPage::new(header, narrow(page.child(div().text_sm().text_color(theme::muted()).child(tr("loading"))))),
         };
-        // A subida que falhou volta no envio e também no estado: uma frase só na tela.
-        if let Some(error) = status.error.as_ref().filter(|error| self.connect.error.as_ref() != Some(*error)) {
+        let shown = shown(&status);
+        // A subida que falhou volta no envio e também no estado: uma frase só na tela. Parada num passo, o cartão já
+        // diz o motivo traduzido.
+        let failed = matches!(shown, Shown::Failed { .. });
+        if let Some(error) = status.error.as_ref().filter(|error| !failed && self.connect.error.as_ref() != Some(*error)) {
             header = header.note(settings_alert_banner(theme::Alert::Danger, error.clone()).id("connect-run-error").role(Role::Alert));
         }
         // O erro do último envio aparece em toda fase, inclusive sem formulário aberto.
         if let Some(error) = self.connect.error.clone() {
             header = header.note(settings_alert_banner(theme::Alert::Danger, error).id("connect-write-error").role(Role::Alert));
         }
-        let (state, saving) = (phase(&status), self.connect.saving);
+        let (unlinked, saving) = (phase(&status) == Phase::Unlinked, self.connect.saving);
         let host = status.host.clone().unwrap_or_default();
         // Parado ou subindo dá para desligar; ligado, o Desligar mora no topo.
         let off = |cx: &mut Context<Self>| Button::new("connect-off").outline().small().label(tr("connect_off")).disabled(saving)
             .on_click(cx.listener(|this, _, window, cx| this.confirm_unlink(window, cx)));
-        match state {
-            Phase::Unlinked => {
+        let ready = shown == Shown::Ready;
+        let site = shows_site(&shown, self.connect.preview_open.is_some(), self.connect.preview_read_error.is_some());
+        match shown {
+            Shown::Unlinked => {
                 page = match self.connect.entry {
                     None => page.child(self.render_connect_hero(cx)),
                     Some(entry) => page.children(self.render_connect_form(entry, false, cx)),
@@ -1727,13 +1834,23 @@ impl Hangar {
                 // A conta criada com a ligação falhando chega aqui ainda com a etapa do código aberta.
                 return SettingsPage::new(header, narrow(page.children(self.render_email_step(cx))));
             }
-            Phase::Stopped => page = page.children(self.render_connect_form(Entry::Login, true, cx)).child(div().child(off(cx))),
-            Phase::Starting => page = page.child(settings_box().p_6().items_center().gap_2()
+            Shown::Stopped => page = page.children(self.render_connect_form(Entry::Login, true, cx)).child(div().child(off(cx))),
+            // Entrando na conta ainda não há ligação a desligar.
+            Shown::Steps { at, download } => {
+                let off = (!unlinked).then(|| off(cx));
+                page = page.child(link_steps(at, download, off, cx.reduce_motion()));
+            }
+            Shown::Failed { text, at } => {
+                let retry = Button::new("connect-retry-link").primary().small().label(tr_shared("connect_retry", &[])).loading(saving).disabled(saving)
+                    .on_click(cx.listener(|this, _, _, cx| this.retry_connect(cx)));
+                page = page.child(link_failed(text, at, retry, off(cx)));
+            }
+            Shown::Starting => page = page.child(settings_box().p_6().items_center().gap_2()
                 .child(connect_mark("connect-starting-mark", 56., true, cx.reduce_motion()))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("connect_linking_title")))
                 .child(div().max_w(px(400.)).text_sm().text_color(theme::muted()).text_center().whitespace_normal().child(tr("connect_linking_help")))
                 .child(div().pt_1().child(off(cx)))),
-            Phase::Ready => {
+            Shown::Ready => {
                 let account = identity_of(&host).map_or("", |(_, account)| account);
                 let (banner, email) = self.render_connect_email(account, cx);
                 page = page.children(banner).child(self.render_ready_top(&host, email, cx));
@@ -1741,15 +1858,58 @@ impl Hangar {
         }
         // A etapa do e-mail segue aberta em qualquer fase: a conta nova chega nela ainda ligando.
         page = page.children(self.render_email_step(cx));
+        // Entrando na conta: sem ligação, a lista da conta ainda não é desta máquina.
+        if unlinked { return SettingsPage::new(header, narrow(page)); }
         // A lista é da conta, lida com a chave desta máquina: parado ou subindo, os pedidos e os acessos continuam à mão.
         page = page.children(self.render_requests(cx));
-        if state != Phase::Ready {
-            return SettingsPage::new(header, narrow(page.child(self.render_phones(cx)).child(connect_footer())));
+        if !ready {
+            // Fora do pronto a prévia ainda pode estar aberta: o Parar dela fica à mão.
+            let site = site.then(|| self.render_site(cx)).flatten();
+            return SettingsPage::new(header, narrow(page.child(self.render_phones(cx)).children(site).child(connect_footer())));
         }
         let page = page.gap_6().child(self.render_phones(cx)).child(self.render_computers(&host, cx)).children(self.render_site(cx))
             .child(connect_footer());
         SettingsPage::new(header, page)
     }
+}
+
+/// A ligação andando: os passos na ordem, feito, em andamento ou esperando, e a barra do download no passo dele.
+fn link_steps(at: usize, download: Option<(u64, Option<u64>)>, off: Option<Button>, reduce: bool) -> Div {
+    let current = LINK_STEPS.get(at).copied().and_then(step_label).unwrap_or_default();
+    let rows = LINK_STEPS.iter().enumerate().map(|(n, step)| {
+        let mark = match n.cmp(&at) {
+            std::cmp::Ordering::Less => chrome::small_icon(IconName::CircleCheck, 15., theme::success()).into_any_element(),
+            std::cmp::Ordering::Equal => chrome::Spinner::new(SharedString::from(format!("connect-step-{n}")), IconName::LoaderCircle, px(15.),
+                theme::accent()).into_any_element(),
+            std::cmp::Ordering::Greater => chrome::small_icon(IconName::Circle, 15., theme::faint()).into_any_element(),
+        };
+        let bar = download.filter(|_| n == at).and_then(|(done, total)| download_progress(done, total)).map(|(percent, text)| {
+            div().pl(px(25.)).flex().flex_col().gap_1()
+                .child(Progress::new("connect-download").value(percent).accessibility_label(text.clone()))
+                .child(div().text_xs().text_color(theme::muted()).child(text))
+        });
+        div().flex().flex_col().gap_1()
+            .child(div().flex().items_center().gap(px(10.)).text_sm()
+                .text_color(if n <= at { theme::text() } else { theme::muted() })
+                .when(n == at, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .child(mark).child(step_label(*step).unwrap_or_default()))
+            .children(bar)
+    });
+    settings_box().p_5().gap_4()
+        .child(div().flex().items_center().gap_2()
+            .child(connect_mark("connect-starting-mark", 24., true, reduce))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(tr("connect_linking_title"))))
+        .child(div().id("connect-steps").role(Role::Status).aria_label(tr_shared("connect_step_now", &[("step", &current)]))
+            .flex().flex_col().gap(px(8.)).children(rows))
+        .children(off.map(|off| div().child(off)))
+}
+
+/// A ligação que parou: o motivo traduzido, o passo em que parou (quando o servidor diz), Tentar de novo e Desligar.
+fn link_failed(text: String, at: Option<ConnectStep>, retry: Button, off: Button) -> Div {
+    settings_box().p_5().gap_3()
+        .child(settings_alert_banner(theme::Alert::Danger, text).id("connect-link-failed").role(Role::Alert))
+        .children(at.and_then(step_label).map(|step| div().text_sm().text_color(theme::muted()).child(tr_shared("connect_failed_at", &[("step", &step)]))))
+        .child(div().flex().items_center().gap_2().child(retry).child(off))
 }
 
 /// O rodapé: o que trocar a senha faz com os celulares e o crédito da base de cidades (DB-IP, CC BY 4.0, que exige crédito).
@@ -1818,7 +1978,8 @@ pub(crate) fn email_code_step(email: &str, code: Div, error: Option<String>, bus
 
 #[cfg(test)]
 mod tests {
-    use super::{account_groups, address_preview, computer_count, device_view, email_read, failure_text, identity_of, local_groups, machine_label, machine_legend, open_preview_port, other_computers, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, phone_legend, released_text, reminder_due, reminder_shown, request_legend, shows_stop, take_password, tests_legend, tr, unused_for_30_days, Bit, Device, DeviceKind, DeviceStatus, DeviceView, AccountEmail, Failure, InputState, LocalStatus, Phase, Remote, REMINDER_AGAIN};
+    use super::{download_progress, shown, stage_failure, step_label, ConnectStage, ConnectStep, Shown, Status, LINK_STEPS};
+    use super::{account_groups, address_preview, computer_count, device_view, email_read, failure_text, identity_of, local_groups, machine_label, machine_legend, open_preview_port, other_computers, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, phone_legend, released_text, reminder_due, reminder_shown, request_legend, shows_site, shows_stop, take_password, tests_legend, tr, unused_for_30_days, Bit, Device, DeviceKind, DeviceStatus, DeviceView, AccountEmail, Failure, InputState, LocalStatus, Phase, Remote, REMINDER_AGAIN};
     use crate::i18n::tr_shared;
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
@@ -1962,6 +2123,15 @@ mod tests {
         assert!(shows_stop(true, false));
         assert!(shows_stop(false, true), "leitura falhou: a prévia talvez esteja aberta");
         assert!(shows_stop(true, true));
+    }
+
+    #[test]
+    fn an_open_preview_keeps_its_stop_when_the_link_is_not_ready() {
+        let failed = Shown::Failed { text: String::new(), at: None };
+        assert!(shows_site(&Shown::Ready, false, false));
+        assert!(shows_site(&failed, true, false), "prévia aberta com a conferência de fora falhando: o Parar fica");
+        assert!(shows_site(&Shown::Starting, false, true), "leitura falhou: a prévia talvez esteja aberta");
+        assert!(!shows_site(&failed, false, false), "sem prévia, o cartão da falha basta");
     }
 
     /// Pedido (celular ou computador) vai para "Pedidos de acesso"; computador liberado não é celular; os de teste ficam à parte.
@@ -2313,5 +2483,115 @@ mod tests {
         assert_eq!(at(true, false, Some("mesa.conta.connect.hangar.dev.br")), Phase::Starting);
         assert_eq!(at(true, true, Some("mesa.conta.connect.hangar.dev.br")), Phase::Ready);
         assert!(parse_status(json!({"enabled": true})).is_err(), "formato antigo não passa por ligado");
+    }
+
+    fn linked(running: bool, enabled: bool, stage: Option<ConnectStage>) -> Status {
+        Status { enabled, running, host: Some("mesa.conta.hangar.dev.br".into()), error: None, stage }
+    }
+
+    #[test]
+    fn connect_status_reads_the_stage() {
+        let read = |stage: serde_json::Value| parse_status(json!({"enabled": false, "running": true, "host": "a.b.hangar.dev.br", "stage": stage})).unwrap().stage;
+        assert_eq!(read(json!({"step": "downloading_caddy", "done_bytes": 12, "total_bytes": 40})), Some(ConnectStage::downloading(12, Some(40))));
+        assert_eq!(read(json!({"step": "failed", "code": "connect_tunnel_down", "at": "tunnel_login"})),
+            Some(ConnectStage { at: Some(ConnectStep::TunnelLogin), ..ConnectStage::failed("connect_tunnel_down") }));
+        assert_eq!(read(json!({"step": "warp_drive"})).map(|stage| stage.step), Some(ConnectStep::Unknown), "passo de servidor mais novo");
+        assert_eq!(read(json!(3)), None, "passo ilegível não derruba o estado");
+        assert_eq!(parse_status(json!({"enabled": false, "running": false})).unwrap().stage, None, "servidor antigo");
+    }
+
+    /// Enquanto liga, a lista dos passos ocupa o lugar do cartão, também na fase já ligada (certificado, conferência).
+    #[test]
+    fn connect_card_follows_the_stage() {
+        crate::i18n::english_in_this_thread(false);
+        let at = |step| Some(ConnectStage::at(step));
+        let unlinked = Status { host: None, ..linked(false, false, at(ConnectStep::SigningIn)) };
+        assert_eq!(shown(&unlinked), Shown::Steps { at: 0, download: None }, "conta e registro com o pedido ainda em voo");
+        assert_eq!(shown(&linked(true, false, Some(ConnectStage::downloading(5, Some(9))))),
+            Shown::Steps { at: 2, download: Some((5, Some(9))) });
+        assert_eq!(shown(&linked(true, true, at(ConnectStep::Certificate))), Shown::Steps { at: 5, download: None });
+        assert_eq!(shown(&linked(true, true, at(ConnectStep::CheckingOutside))), Shown::Steps { at: 6, download: None });
+        assert_eq!(shown(&linked(true, true, at(ConnectStep::Ready))), Shown::Ready);
+        assert_eq!(shown(&linked(true, true, None)), Shown::Ready, "servidor antigo, sem passo");
+        assert_eq!(shown(&linked(true, false, at(ConnectStep::Unknown))), Shown::Starting, "passo desconhecido cai no ligando de sempre");
+        assert_eq!(shown(&linked(true, false, at(ConnectStep::Ready))), Shown::Starting, "túnel caiu depois de pronto");
+        assert_eq!(shown(&linked(false, false, None)), Shown::Stopped);
+        assert_eq!(shown(&Status { host: None, ..linked(false, false, None) }), Shown::Unlinked);
+
+        // O passo em que parou é o que o servidor diz; sem ele (servidor antigo), só o erro.
+        let failed = |running, enabled, code: &str, at| shown(&linked(running, enabled, Some(ConnectStage { at, ..ConnectStage::failed(code) })));
+        assert_eq!(failed(false, false, "connect_download_failed", Some(ConnectStep::DownloadingCaddy)),
+            Shown::Failed { text: tr_shared("connect_failed_download", &[]), at: Some(ConnectStep::DownloadingCaddy) });
+        assert_eq!(failed(true, true, "connect_outside_unreachable", Some(ConnectStep::CheckingOutside)),
+            Shown::Failed { text: tr_shared("connect_failed_outside", &[]), at: Some(ConnectStep::CheckingOutside) }, "pronto por dentro, parou na conferência");
+        assert_eq!(failed(false, false, "connect_start_failed", None), Shown::Failed { text: tr_shared("connect_failed_start", &[]), at: None });
+        assert_eq!(failed(false, false, "connect_from_the_future", Some(ConnectStep::Unknown)),
+            Shown::Failed { text: tr_shared("connect_failed_generic", &[]), at: None }, "código e passo novos: o genérico, sem passo");
+        let unlinked_failed = Status { host: None, ..linked(false, false, Some(ConnectStage::failed("connect_download_failed"))) };
+        assert_eq!(shown(&unlinked_failed), Shown::Unlinked, "sem ligação não há o que tentar de novo");
+    }
+
+    #[test]
+    fn connect_stage_codes_have_their_own_text() {
+        let table = [
+            ("connect_download_failed", "connect_failed_download"), ("connect_binary_hash", "connect_failed_binary"),
+            ("connect_binary_missing", "connect_failed_binary"), ("connect_binary_write_failed", "connect_failed_write"),
+            ("connect_private_failed", "connect_failed_write"), ("connect_path_invalid", "connect_failed_write"),
+            ("connect_platform_unsupported", "connect_failed_platform"), ("connect_program_blocked", "connect_failed_program_blocked"),
+            ("connect_program_missing", "connect_failed_program_missing"), ("connect_start_failed", "connect_failed_start"),
+            ("connect_leftover_alive", "connect_failed_start"), ("connect_child_failed", "connect_failed_start"),
+            ("connect_child_down", "connect_failed_start"), ("connect_taskkill_missing", "connect_failed_start"),
+            ("connect_state_unreadable", "connect_failed_start"), ("connect_service_invalid", "connect_failed_start"),
+            ("connect_tunnel_login_refused", "connect_failed_tunnel_login"), ("connect_tunnel_proxy_refused", "connect_failed_tunnel_proxy"),
+            ("connect_tunnel_down", "connect_failed_tunnel_down"), ("connect_certificate_timeout", "connect_failed_certificate"),
+            ("connect_outside_unreachable", "connect_failed_outside"), ("connect_port_is_main", "connect_failed_port"),
+            ("connect_port_busy", "connect_failed_port"),
+        ];
+        for (code, key) in table {
+            assert_eq!(stage_failure(code), Some(key), "{code}");
+        }
+        assert_eq!(stage_failure("connect_login_refused"), None, "recusa da conta tem frase própria");
+        // A recusa do pedido de ligar com código de passo sai traduzida, não com a frase do servidor.
+        crate::i18n::english_in_this_thread(false);
+        let refused = Failure { code: Some("connect_port_is_main".into()), ..Failure::local("porta 8768 é a do servidor") };
+        assert_eq!(failure_text(&refused), tr_shared("connect_failed_port", &[]));
+    }
+
+    #[test]
+    fn connect_download_shows_megabytes() {
+        const MIB: u64 = 1024 * 1024;
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!(download_progress(12 * MIB, Some(40 * MIB)), Some((30., "12,0 de 40,0 MB".to_owned())));
+        crate::i18n::english_in_this_thread(true);
+        assert_eq!(download_progress(MIB / 2, Some(40 * MIB)).map(|(_, text)| text), Some("0.5 of 40.0 MB".to_owned()));
+        assert_eq!(download_progress(12 * MIB, None), None, "sem o tamanho não há barra nem conta");
+        assert_eq!(download_progress(0, Some(0)), None);
+    }
+
+    #[test]
+    fn connect_step_labels_come_from_the_step() {
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!(step_label(ConnectStep::DownloadingCaddy), Some("Baixando o Caddy".to_owned()));
+        for step in LINK_STEPS {
+            assert!(step_label(step).is_some_and(|label| !label.starts_with("connect_step_")), "{step:?}");
+        }
+        assert_eq!(step_label(ConnectStep::Unknown), None);
+    }
+
+    /// Ligando, o estado é lido a cada volta de 1 s; parado, pronto ou com erro, só na leitura completa.
+    #[test]
+    fn connect_polls_fast_only_while_linking() {
+        let with = |status: Status, saving: bool| {
+            let mut connect = super::Connect { saving, ..Default::default() };
+            connect.status.set(Ok(status));
+            connect.polls_fast()
+        };
+        assert!(with(Status { host: None, ..linked(false, false, None) }, true), "pedido de ligar em voo");
+        assert!(with(linked(true, false, None), false), "subindo, servidor antigo");
+        assert!(with(linked(true, true, Some(ConnectStage::at(ConnectStep::Certificate))), false));
+        assert!(!with(linked(true, true, Some(ConnectStage::at(ConnectStep::Ready))), false));
+        assert!(!with(linked(false, false, Some(ConnectStage::failed("connect_download_failed"))), false));
+        assert!(!with(linked(false, false, None), false));
+        assert!(!super::Connect::default().polls_fast(), "estado ainda não lido");
     }
 }

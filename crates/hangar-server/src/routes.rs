@@ -83,7 +83,7 @@ pub struct AppState {
     pub connect_webhook_reach: Arc<crate::share::owner_routes::Reach>,
     /// Credenciais de dono por aparelho (`~/.hangar/connect`); o teste troca por uma pasta temporária.
     pub connect_devices: Arc<crate::connect::devices::Store>,
-    /// `frpc` e Caddy da ligação desta máquina; liga só na subida real (`main.rs`) ou pela rota.
+    /// Túnel e Caddy da ligação desta máquina; liga só na subida real (`main.rs`) ou pela rota.
     pub connect_supervisor: Arc<crate::connect::supervisor::Supervisor>,
     pub workspace_slots: Arc<tokio::sync::Semaphore>,
     pub workspace_read_slots: Arc<tokio::sync::Semaphore>,
@@ -308,7 +308,8 @@ impl AppState {
         let connectors = hangar_connectors::Host::new(connector_registry, Default::default());
         let connect_devices = Arc::new(crate::connect::devices::Store::new(hangar_dir.join("connect"), None));
         let connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(hangar_dir.join("connect"),
-            crate::runtime::local_policy::log_base().unwrap_or_else(|| hangar_dir.join("logs")), connect_devices.clone(), cfg.listen.port()));
+            crate::runtime::local_policy::log_base().unwrap_or_else(|| hangar_dir.join("logs")), connect_devices.clone(), cfg.listen.port())
+            .with_reach(crate::connect::routes::outside_check()));
         let (share, share_unavailable) = match crate::config::GuestEnv::from_env() {
             Ok(guest) => {
                 let configured = guest.shares_file.is_some();
@@ -533,6 +534,8 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _telemetry_hooks = crate::telemetry_hooks::spawn(&state).map(crate::AbortOnDrop);
     // O Connect gravado volta junto com o servidor: é o evento "Connect ligado" da subida.
     crate::machine_peers::connect_route::spawn(&state, None);
+    let _connect_publish_starts = crate::AbortOnDrop(crate::connect::routes::spawn_announce_publish_starts(&state));
+    let _connect_resumed = crate::AbortOnDrop(crate::connect::routes::spawn_announce_resumed(&state));
     // Abortada na saída: a tarefa segura o estado do servidor, que sobreviveria a ele.
     // As sessões com terminal que o multiplexador perdeu voltam pelo spec; antes da varredura de grupos, que
     // conta como vivos os nomes à espera dele.

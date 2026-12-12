@@ -366,6 +366,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rede. O diário também recua por destino sem rede, até 30 min. Com outro servidor respondendo, esse
   inativo fica parado (`parkServer`): nada automático sai do aparelho para ele. Só uma resposta, abrir
   o servidor, Reconectar ou uma máquina ligada dizer por `/api/peers/check` que ele voltou o liberam.
+  No Expo, enquanto alguma máquina com rota do Connect caiu sem resposta HTTP e está esperando (ou
+  parada), o app em primeiro plano com a conta do Connect guardada mantém UM stream em
+  `GET /v1/machines/events` do serviço, com o token da conta: o aviso `online` com o host dela
+  tenta de novo na hora; sem aviso, segue a espera. Nada de consulta periódica: sem conta no
+  aparelho não há aviso, e o stream fecha quando ninguém mais espera ou o app sai da frente. Erro
+  reabre em 5 s, 10 s, 30 s e depois 60 s (é a VPS, não a máquina); 401 só reabre com outra conta.
+  Uma queda curta do Connect não leva a 1 min de "parado", e o PC desligado não é tentado mais por isso.
   Todos falhando é o túnel do aparelho, e ninguém para.
   Falha com o app em segundo plano não conta (nem marca nem grava prazo): tenta a cada 30 s
   fixos e reconecta todos na volta.
@@ -375,10 +382,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Rede local, depois Connect, depois o endereço salvo: `baseUrl` é identidade, a rota é `baseOf(s)`.**
   Toda URL de chamada a um servidor sai por `baseOf` (ou `getBaseUrl` do `ApiEnv`); `s.baseUrl` cru
   ignora a rota calado. O token só vai ao endereço local e ao Connect depois da prova HMAC
-  (`/api/peers/prova`). Sem Connect, o local só vence se provar antes de o principal responder (IP
+  (`/api/peers/prova`). Com Connect e endereço salvo fora da rede local (IP privado ou de enlace), o
+  salvo e o Tailscale aprendido são reserva: só começam quando a primeira prova do Connect falha ou
+  depois de 2 s sem resposta dela (`CONNECT_HEAD_START_MS`, `CONNECT_HEAD_START` no nativo); Connect
+  provado antes disso deixa o salvo sem pedido nenhum, e a rede local nova é lida no identificador do
+  próprio Connect. Sem Connect, o local só vence se provar antes de o principal responder (IP
   local via VPN é mais lento). No nativo, o que o Connect recusa ou atende só como aparelho (bilhete de
-  página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`). Entre servidores a
+  página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
+  Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
+  desistir: o celular voltando do fundo perde a primeira com a rede ainda acordando (`routeWaitMs`).
+  Connect que liga vira rota sem reiniciar: com o `stage` em `ready` (conferido de fora), a lista manda o
+  evento `connect` (`{"host"}` em `/api/sessions/events`, ao abrir e a cada mudança, `null` quando cai) e
+  cada máquina do `peers.json` recebe `POST /api/peers/connect-linked`, que refaz a rota do Connect só
+  de quem avisou, sem o intervalo de 10 min. Nativo e Expo trocam a senha do dono pela credencial de
+  aparelho, esquecem a rota e reconectam; a rede local provada segue vencendo. O host do evento nunca
+  sai de `status().host`, gravado antes do túnel.
   [Motivo](#rede-local-antes-do-tailscale-baseurl-é-identidade-a-rota-é-baseof).
 - **Configuração compartilhada leva o conteúdo, e o destino resolve caminho e programa.**
   A API, a aplicação e o pós-aplicar são do Rust (`config_sync/`), incluindo espelhos de skills,
@@ -391,10 +411,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   token do dono.** Convites, chaves, porteiro e Funnel moram em `crates/hangar-server/src/share/`;
   Rust fora = 8766 fechada, sem reserva Python. `ShareState::public_guest_url` escolhe o endereço e
   não liga nada (a página e o resgate não têm token); `open_guest_url` abre a entrada e é só de rota
-  do dono. Connect vale ligado e sem Tailscale confirmado (`tailscale` não instalado ou sem login), nunca por falha de um instante; com os dois fica o Funnel. O proxy do `frpc` e o site
+  do dono. Connect vale ligado e sem Tailscale confirmado (`tailscale` não instalado ou sem login), nunca por falha de um instante; com os dois fica o Funnel. O proxy do túnel e o site
   do Caddy nascem no primeiro convite (`guest_published` em `connect.json`) e ficam: cada host gasta
-  um certificado do limite semanal de todo o `hangar.dev.br`. O `frpc` e o Caddy voltam uma vez, em
-  tarefa própria, porque quem pediu pelo Connect perde a conexão ali. O site só entra no Caddyfile
+  um certificado do limite semanal de todo o `hangar.dev.br`. O proxy entra na sessão viva do túnel
+  (`set_sites`, sem login novo) e só o Caddy volta, uma vez, em tarefa própria, porque quem pediu
+  pelo Connect perde a conexão ali. O site só entra no Caddyfile
   com a 8766 aberta por este servidor, senão o Caddy entregaria a internet a quem segura a porta;
   a porta abrindo depois volta só o Caddy. O que o Python
   ainda atende recebe o convidado já decidido em `x-hangar-guest` assinado. Confiança = usuário
@@ -424,11 +445,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Hangar Connect entra por `127.0.0.1:8768`, que é do Rust, e nada que chega por ela é local.**
   O porteiro (`crates/hangar-server/src/connect/`) nega por padrão, recusa a senha do dono ali e só
   deixa passar o aparelho com credencial própria, aprovada na máquina; nunca decidir "local" por
-  cabeçalho. A supervisão do `frpc` e do Caddy, a configuração e os aparelhos moram em
-  `crates/hangar-connect`. O Python não tem porta nem rota do Connect. Cookie de login só autoriza
+  cabeçalho. O túnel em Rust (`hangar-connect/src/tunnel/`, o protocolo do `frpc` 0.71.0 falando com o
+  mesmo `frps` da VPS, sem programa à parte), a supervisão do Caddy, a configuração e os aparelhos
+  moram em `crates/hangar-connect`; mudar a versão do `frps` pede refazer a prova
+  `tests/frps_interop.rs`. A ligação mostra o passo em `stage` (`GET /api/connect` e `/api/status`), e
+  `POST /api/connect/retry` refaz a subida sem apagar ligação nem certificado. O Python não tem porta
+  nem rota do Connect. Cookie de login só autoriza
   `GET`/`HEAD` e, em https, só o `__Host-cp_token`: máquinas do Connect dividem o mesmo site.
   Evidência em
-  [plataforma.md](#hangar-connect-a-entrada-é-do-rust-e-cada-aparelho-tem-credencial-própria-07112026).
+  [plataforma.md](#hangar-connect-a-entrada-é-do-rust-e-cada-aparelho-tem-credencial-própria-07112026)
+  e [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-10122026).
 - **Primeiro acesso é pelo Connect, para o dono e para o convidado, sem endereço.** O cliente manda só
   o nome ao serviço (`/v1/lookup`); a senha do convidado vai só à máquina dele. Contas de convidado moram
   em `~/.hangar/guest-accounts.json` (crate `hangar-guest-accounts`, rotas `/api/guest-accounts` do
@@ -911,6 +937,53 @@ ou relato com itens em letras seguido de texto.
 Por que não `awaiting_input`: esse estado segura a entrega da fila, o retorno da filha ligada, o loop e o
 adormecer. A resposta com letras é um fim de turno comum, e quem fala com a sessão (fila, pai, condutor) tem de
 vê-la livre; por isso a marca é um campo à parte, lido só pela lista, pelos clientes e pelo push.
+
+## Túnel do Connect em Rust no lugar do `frpc` (10/12/2026)
+
+(Pedido do dono.) O Windows Defender marca o `frpc.exe` como "Software Potencialmente Indesejado" e
+apaga o arquivo: numa máquina Windows de usuário o Connect parou por isso. Um botão para liberar no
+Defender foi descartado. O `hangar-server` passou a falar o protocolo do `frpc` 0.71.0
+(`crates/hangar-connect/src/tunnel/`) com o mesmo `frps` da VPS. O `frps`, o plugin dele e o Caddy
+não mudaram.
+
+- **Protocolo (v1 do frp, lido do código Go da 0.71.0).** TCP até a 443, TLS com o nome do servidor
+  e sem ALPN, WebSocket em `/~!frp` com `Origin` (sem ele o `frps` recusa) e yamux por cima.
+  Mensagem = `[tipo:u8][tamanho:i64 big-endian][JSON]`, corpo até 10240 bytes. Login e LoginResp vão
+  em claro; depois, AES-128-CFB com chave PBKDF2-HMAC-SHA1 do token (sal `frp`, 64 iterações) e IV
+  próprio em cada direção. Um proxy https por site. Cada visitante chega num stream novo (NewWorkConn,
+  StartWorkConn) e vai ao Caddy com cabeçalho PROXY v2 levando o IP de quem chamou.
+- **Prazos.** Ping a cada 30 s; sem Pong em 90 s a sessão cai e o login se refaz (espera de 1 s
+  dobrando até 20 s). NewProxy sem resposta é reenviado em 20 s; recusado, de novo em 30 s. Pong com
+  erro (plugin recusando) refaz o login, como no `frpc`. Site novo entra na sessão viva
+  (`set_sites`), sem login novo.
+- **yamux da libp2p, não `tokio-yamux`.** O `tokio-yamux` para de ler o socket quando a fila de 8
+  quadros de um stream enche; o `frps` então derruba a sessão por falta de resposta ao ping do yamux
+  em 10 s. Teto de 448 streams abertos, abaixo dos 512 da libp2p: passar do limite dela derruba a
+  conexão inteira, não só o stream novo.
+- **Certificado conferido.** O de `connect.hangar.dev.br` é público (Let's Encrypt) e o cliente o
+  confere pelas raízes do sistema; o `frpc` não conferia (`InsecureSkipVerify`).
+- **Proxy do ambiente.** `HTTPS_PROXY`/`HTTP_PROXY` em http, https (TLS até o proxy, conferido pelas
+  raízes do sistema, como o `frpc`) e socks5, com `NO_PROXY`; esquema sem suporte vai direto, nunca vira erro. Com o túnel subindo por proxy a conferência de fora é pulada
+  (ela sai sem proxy e não chegaria): valem o certificado no disco, o proxy do endereço do dono aceito
+  pelo `frps` na sessão de agora do túnel e o Caddy de pé. Só logado não basta: o `frps` pode ainda não ter
+  respondido ao proxy, ou recusá-lo depois.
+- **Atualização.** Na subida, também com o Connect desligado, o `frpc` da versão anterior para pelo
+  pid salvo e os arquivos dele saem do disco, para o antivírus parar de avisar. Os nomes de proxy
+  presos no `frps` pelo `frpc` vivo seriam recusados ao túnel novo.
+- **Retorno da ligação.** `stage` com passos fechados (`signing_in` até `ready` ou `failed`, com
+  `code` e `at`, o último passo atingido); o download do Caddy leva `done_bytes`/`total_bytes`.
+  Certificado e conferência de fora têm 3 min juntos, e estourar não pede certificado de novo (limite
+  semanal). `POST /api/connect/retry` refaz a subida sem apagar a ligação.
+- **Troca de rota.** Em `ready` saem o evento `connect` e o aviso `POST /api/peers/connect-linked` às
+  outras máquinas, também quando a publicação de um site (convite, prévia, webhooks) religa o Connect
+  parado (`publish_starts`); publicar com ele de pé não avisa de novo. O caso que motivou: o app que entrou pelo Tailscale com a senha do dono conferia o
+  Connect uma vez por abertura e seguia pelo Tailscale depois de o Connect ligar.
+- **Prova.** `crates/hangar-connect/tests/frps_interop.rs` roda no portão (`gate.yml`) contra o
+  `frps` 0.71.0 de verdade, com o mesmo SHA-256 de release: login, recusa do plugin, `frps`
+  reiniciado e uma requisição HTTPS até um servidor local conferindo o PROXY v2.
+
+Risco: o frp v2 (mensagens AEAD) virar o padrão. O `frps` da VPS fica fixo em 0.71.0 e trocar a versão
+pede refazer a prova antes.
 
 ## Instruções do repositório no AGENTS.md (08/12/2026)
 
@@ -1495,7 +1568,7 @@ Decisões do usuário (22/11):
   launchd, tarefa do Windows) vêm do crate `hangar-managed-binary`, extraído do
   `hangar-cliproxy-setup` neste trabalho; o CLIProxy passou a usá-lo sem mudar texto, código de
   erro, caminho nem unit. O Hangar instala a release mais nova da mesma versão maior e recusa
-  binário com `api` menor que `MIN_API`. O `binaries.rs` do Connect (frpc/Caddy) é uma terceira
+  binário com `api` menor que `MIN_API`. O `binaries.rs` do Connect (hoje só o Caddy) é uma terceira
   cópia e ficou para depois.
 - **Só leitura** (substituído pelo [envio por rascunho aprovado](#whatsapp-envio-por-rascunho-aprovado-24112026):
   a lista fechada passou a permitir o envio só no arquivo de saída). O binário só chama `SendMediaRetryReceipt` (pedido de mídia antiga ao celular) e
@@ -3689,12 +3762,13 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   valendo para máquina sem Connect; com Connect, um IP local alcançado por VPN ganha dele.
 - Connect mudo não segura a decisão: depois de o salvo responder, espera 1,5 s por ele. No nativo, se o salvo
   responde durante a prova da rede local, o prazo só começa quando ela termina: até 2,3 s depois da resposta.
-- Sem rede local conhecida, o nativo espera o salvo por até 1,5 s para descobri-la antes de aceitar o Connect. No
-  core, a rede local descoberta e provada antes de o Connect responder vence.
+- Com o salvo na rede local e sem rede local conhecida, o nativo espera o salvo por até 1,5 s para descobri-la antes
+  de aceitar o Connect. No core, a rede local que o salvo descobre e prova antes de o Connect responder vence (com o
+  salvo fora da rede local, só depois da vez dele, abaixo).
 - O Connect recusa o bilhete de página e parte das rotas do dono (`/api/alcance/pareamento`, `/api/peers/*/token`,
   `/api/connect/link`, `/api/device-install/*`) e atende outras como aparelho, com menos do que o dono pode. O nativo
   guarda se o salvo respondeu desde a última decisão e manda por ele `connect`, `device-install` e `peers` (menos
-  `identificador`); sem ele, a recusa aparece como antes. No core, a importação de máquinas manda a senha ao salvo
+  `identificador`); salvo ainda não perguntado é perguntado na hora, e sem resposta a recusa aparece como antes. No core, a importação de máquinas manda a senha ao salvo
   que provar a identidade.
 - Sem Connect e sem rede local conhecida, o nativo dá à prova da rede local o tempo que o salvo levou para responder.
 - Entre servidores (`groups/peers.rs`), endereço salvo da rede local vem primeiro e o de fora vem depois
@@ -3702,6 +3776,19 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   Connect cai ou estoura o prazo já conectado (o pedido não se repete). O pedido que pode levar senha (`send_secret`: valores
   do cofre, imagem e texto do login no navegador, missão) começa pelo salvo: a VPS invadida é limite aceito do Connect, e
   senha não vai por ele sem necessidade. Salvo que não conectou espera 5 min, para não pagar o prazo dele a cada pedido.
+
+**O endereço salvo vira reserva do Connect (10/12/2026, decisão do dono).** Com Connect conhecido e o endereço salvo
+fora da rede local (IP privado ou de enlace), o salvo e o Tailscale aprendido (`remote`) só começam quando a primeira
+prova do Connect falha (recusa ou sem resposta) ou depois de 2 s sem resposta dela. Connect provado antes disso deixa o
+salvo sem pedido. A prova da rede local continua em paralelo e vencendo; a segunda prova do Connect segue, e o salvo
+que responde antes dela vence como antes. Motivo: o dono não usa mais o Tailscale, e cada abertura do app mandava ao
+endereço salvo uma tentativa inútil, que falhava em milissegundos e enchia o diário de `machines.request_failed`.
+Custo: quem usa o Tailscale com o Connect mudo espera 2 s a mais. O que antes vinha da resposta do salvo vem de outro
+jeito: com o Connect provado, o `/api/peers/identificador` é lido pelo próprio Connect (credencial de aparelho) e a
+rede local nova (IP trocado por DHCP, primeira vez) é aprendida e provada ali, vencendo na mesma decisão quando
+responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`,
+`device-install`) pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
+navegador" aparece enquanto essa pergunta não foi feita, e sem resposta a recusa aparece como antes.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
 ao par). Chamada nova sai por `baseOf(s)` ou pelo `getBaseUrl` do `ApiEnv`; `s.baseUrl` cru numa
@@ -6869,7 +6956,8 @@ loopback (o Caddy é local): o porteiro nega por padrão, recusa a senha do dono
 passar o aparelho com credencial própria, aprovada na máquina. Cabeçalho nunca decide "local".
 
 Por que o `frpc` e o Caddy ficaram do jeito que estão, medido em 2026-11-06 com `frps`/`frpc` 0.71.0
-e Caddy 2.11.6 pelo caminho real (wss até `connect.hangar.dev.br`, traefik 3.6.15, `frps`):
+e Caddy 2.11.6 pelo caminho real (wss até `connect.hangar.dev.br`, traefik 3.6.15, `frps`). O `frpc`
+saiu depois: [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-10122026); o que vale do `frps` abaixo segue igual.
 
 - **O `frps` falha fechado.** Com o receptor do plugin fora, o `Login` novo, o `NewProxy` e o
   `NewUserConn` são recusados e o `Ping` derruba a sessão existente. Plugin recusando só o `Ping`

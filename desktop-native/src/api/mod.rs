@@ -291,6 +291,26 @@ fn session_life_key(code: &str) -> Option<(&str, Option<&'static str>)> {
     }
 }
 
+/// O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
+fn owner_path(path: &[&str]) -> bool {
+    matches!(path, ["alcance", "pareamento"] | ["connect" | "device-install", ..])
+        || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"])
+}
+
+/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs`, `device_install/routes.rs` do servidor):
+/// só isto espera a pergunta ao endereço salvo.
+fn connect_refuses(method: &Method, path: &[&str]) -> bool {
+    match path {
+        ["alcance", "pareamento"] | ["device-install", ..] | ["peers", _, .., "token"] => true,
+        ["peers", "app-list"] => method == Method::PUT,
+        ["connect"] => method == Method::DELETE,
+        ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["connect", "peers", _, "link"] => method == Method::POST,
+        // Pelo Connect o aparelho só revoga a si, o que ele aprovou e pedido pendente.
+        ["connect", "devices", _] => method == Method::DELETE,
+        _ => false,
+    }
+}
+
 /// Caminho e bilhete de `open_url` (só página de sessão) sobre `route`, com o prefixo de caminho dela.
 fn rebase_page_url(route: &Url, open_url: &str) -> Option<Url> {
     let page = Url::parse(open_url).ok()?;
@@ -303,7 +323,7 @@ fn rebase_page_url(route: &Url, open_url: &str) -> Option<Url> {
 }
 
 /// Por que `rebase_page_url` recusou o `open_url`, para o diário: só o caso, nunca o endereço (ele leva o bilhete).
-pub fn page_url_problem(open_url: &str) -> &'static str {
+fn page_url_problem(open_url: &str) -> &'static str {
     match Url::parse(open_url) {
         Err(_) => "unparseable",
         Ok(page) if !matches!(page.scheme(), "http" | "https") => "scheme",
@@ -625,7 +645,7 @@ impl Api {
 
     /// POST com corpo cru numa rota do servidor (evidência do Mission Control). Queda depois de mandar é incerteza.
     pub async fn server_upload(&self, path: &[&str], query: &[(&str, &str)], bytes: Vec<u8>) -> Result<Value, Failure> {
-        let r = self.client.post(self.server_url(path, query)).header(header::CONTENT_TYPE, "application/octet-stream")
+        let r = self.client.post(self.server_target(&Method::POST, path, query).await).header(header::CONTENT_TYPE, "application/octet-stream")
             .body(bytes).timeout(Duration::from_secs(UPLOAD_SECONDS)).send_by(self).await.map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
@@ -922,8 +942,27 @@ impl Api {
         Ok(self.checked(r, false).await?.bytes().await.map_err(|_| Failure::transport(false))?.to_vec())
     }
 
-    /// O servidor monta `file/page` com o endereço em que escuta, que daqui pode não alcançar; o token do dono nunca vai.
-    pub fn page_url(&self, open_url: &str) -> Option<String> { rebase_page_url(&route::owner_route(self), open_url).map(|url| url.to_string()) }
+    /// Página isolada do HTML citado (`file/page`, mesma autorização do `/file`): devolve o endereço com o bilhete dela, que
+    /// só abre essa página. O bilhete só abre pela porta do dono: sem caminho até ela, nem depois de perguntar ao salvo, o
+    /// pedido não sai pelo Connect. O token do dono nunca entra na URL.
+    pub async fn request_page(&self, session: &str, path: &str) -> Result<String, Failure> {
+        route::reach_owner(self).await;
+        // O pedido sai pela mesma porta que a consulta confirmou, nunca pela rota em uso (que pode ser o Connect).
+        let Some(base) = route::owner_port_base(self) else { return Err(Failure::local("connection_failed")) };
+        let mut url = base.clone();
+        url.path_segments_mut().expect("validated HTTP base").pop_if_empty().extend(["api", "sessions", session, "file", "page"]);
+        let body = self.send_to(Method::POST, url, Some(json!({"path": path})), 30).await?;
+        let Some(open_url) = body["open_url"].as_str() else {
+            crate::log_line("página: resposta de file/page sem open_url");
+            return Err(Failure::local("invalid_response"));
+        };
+        // O servidor monta o endereço com o que ele escuta. Sobre a base do POST: a rota pode ter voltado ao Connect
+        // enquanto ele corria, e o bilhete só abre na porta que o criou.
+        rebase_page_url(&base, open_url).map(|url| url.to_string()).ok_or_else(|| {
+            crate::log_line(&format!("página: open_url recusado ({})", page_url_problem(open_url)));
+            Failure::local("invalid_response")
+        })
+    }
 
     /// Diagrama desenhado pelo servidor (`POST /api/mermaid`). Só 503, rede e prazo podem passar numa nova tentativa.
     pub async fn mermaid(&self, source: &str, dark: bool, width: u32) -> MermaidReply {
@@ -1109,12 +1148,16 @@ impl Api {
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
+    /// Como `server_url`. O que o Connect recusa pergunta antes ao endereço salvo ainda não tentado; o que ele atende
+    /// como aparelho sai já e deixa a pergunta correndo.
+    pub(crate) async fn server_target(&self, method: &Method, path: &[&str], query: &[(&str, &str)]) -> Url {
+        if connect_refuses(method, path) { route::reach_owner(self).await; } else if owner_path(path) { route::reach_owner_later(self); }
+        self.server_url(path, query)
+    }
+
     /// `/api/<path>` do servidor (fora de uma sessão), com o método pedido.
     fn server_url(&self, path: &[&str], query: &[(&str, &str)]) -> Url {
-        // O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
-        let owner = matches!(path, ["alcance", "pareamento"] | ["connect" | "device-install", ..])
-            || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"]);
-        let mut url = if owner { route::owner_route(self) } else { self.route() };
+        let mut url = if owner_path(path) { route::owner_route(self) } else { self.route() };
         url.path_segments_mut().expect("validated HTTP base").pop_if_empty().push("api").extend(path);
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         url
@@ -1122,7 +1165,7 @@ impl Api {
 
     /// Leitura do servidor (cotação, diário, estado da atualização): queda é rede, nunca incerteza.
     pub async fn server_read(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.get(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.get(self.server_target(&Method::GET, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|e| Failure::lost("GET", &e, false))?;
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
@@ -1132,7 +1175,7 @@ impl Api {
 
     /// Como `server_events`, com parâmetros na URL.
     pub async fn server_events_query(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Response, Failure> {
-        let req = self.client.get(self.server_url(path, query)).header(header::ACCEPT, "text/event-stream");
+        let req = self.client.get(self.server_target(&Method::GET, path, query).await).header(header::ACCEPT, "text/event-stream");
         let r = tokio::time::timeout(Duration::from_secs(15), req.send_by(self)).await
             .map_err(|_| Failure::transport(false))?.map_err(|_| Failure::transport(false))?;
         // Sucesso volta sem ler o corpo; o prazo só pega o corpo de erro que nunca termina, e o fluxo segue sem prazo.
@@ -1146,7 +1189,7 @@ impl Api {
     /// Como `server_read`, com o valor de um cabeçalho da resposta (o total de conversas da busca).
     pub async fn server_read_header(&self, path: &[&str], query: &[(&str, &str)], seconds: u64, header: &str)
         -> Result<(Value, Option<String>), Failure> {
-        let r = self.client.get(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.get(self.server_target(&Method::GET, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|e| Failure::lost("GET", &e, false))?;
         let r = self.checked(r, false).await?;
         let value = r.headers().get(header).and_then(|h| h.to_str().ok()).map(str::to_owned);
@@ -1155,7 +1198,7 @@ impl Api {
 
     /// Arquivo inteiro do servidor (o diário), com o mesmo teto dos anexos.
     pub async fn server_bytes(&self, path: &[&str], seconds: u64) -> Result<Vec<u8>, Failure> {
-        let r = self.client.get(self.server_url(path, &[])).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.get(self.server_target(&Method::GET, path, &[]).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(false))?;
         Self::capped_bytes(self.checked(r, false).await?).await
     }
@@ -1179,13 +1222,13 @@ impl Api {
 
     /// Mutação no servidor, sem retry: queda depois de enviar é incerteza.
     pub async fn server_post(&self, path: &[&str], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.post(self.server_url(path, &[])).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.post(self.server_target(&Method::POST, path, &[]).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
 
     pub async fn server_post_query(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.post(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.post(self.server_target(&Method::POST, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
@@ -1197,8 +1240,14 @@ impl Api {
 
     pub async fn server_send_query(&self, method: reqwest::Method, path: &[&str], query: &[(&str, &str)], body: Option<Value>,
         seconds: u64) -> Result<Value, Failure> {
+        let target = self.server_target(&method, path, query).await;
+        self.send_to(method, target, body, seconds).await
+    }
+
+    /// `server_send` para uma URL já montada.
+    async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64) -> Result<Value, Failure> {
         let label = method.clone();
-        let mut req = self.client.request(method, self.server_url(path, query));
+        let mut req = self.client.request(method, target);
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
@@ -1226,7 +1275,7 @@ impl Api {
 
     /// DELETE de conta: o 409 de conta em uso com a lista do que a prende volta como `Removed::Held`.
     pub async fn remove_account(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Removed, Failure> {
-        let r = self.client.delete(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.delete(self.server_target(&Method::DELETE, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         if r.status() == StatusCode::CONFLICT {
             let body = r.json::<Value>().await.ok();
@@ -1242,7 +1291,8 @@ impl Api {
     pub async fn hub(&self, method: reqwest::Method, path: &[&str], query: &[(&str, &str)], body: Option<Value>, cookie: Option<&str>,
         seconds: u64) -> Result<(Value, Option<String>), Failure> {
         let (post, label) = (method != reqwest::Method::GET, method.clone());
-        let mut req = self.client.request(method, self.server_url(path, query));
+        let target = self.server_target(&method, path, query).await;
+        let mut req = self.client.request(method, target);
         if let Some(cookie) = cookie {
             let mut value = header::HeaderValue::from_str(cookie).map_err(|_| Failure::local("invalid_token"))?;
             value.set_sensitive(true);
@@ -1275,7 +1325,7 @@ impl Api {
 
     /// DELETE com parâmetros na URL (cancelar o login do Codex leva a tentativa na query).
     pub async fn server_delete(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.delete(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.delete(self.server_target(&Method::DELETE, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         self.checked_as(r, true, "DELETE").await?.json().await.map_err(|_| Failure::transport(true))
     }

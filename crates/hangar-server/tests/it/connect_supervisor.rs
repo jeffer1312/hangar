@@ -1,7 +1,8 @@
 //! Binários, configuração, ligação e filhos do Connect. Serviço, programas e pasta são falsos: nada
-//! daqui chega ao serviço de verdade nem baixa o `frp` ou o Caddy.
+//! daqui chega ao serviço de verdade nem baixa o Caddy; o túnel fala com o `frps` falso em memória.
 use crate::fake::{OWNER, client, config, spawn_fake, spawn_state_for};
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -16,8 +17,10 @@ use axum::routing::{get, post};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hangar_server::connect::CONNECT_PORT;
-use hangar_server::connect::binaries::{Digest, Package, fetch, packages};
-use hangar_server::connect::config::{render_caddyfile, render_frpc};
+use hangar_connect::tunnel::codec::Msg;
+use hangar_connect::tunnel::fake_frps::{FakeFrps, Seen};
+use hangar_server::connect::binaries::{self, Digest, Package, fetch};
+use hangar_server::connect::config::{render_caddyfile, tunnel_sites};
 use hangar_server::connect::devices::{Refusal, Store};
 use hangar_server::connect::state::{self, LinkRequest, Linked};
 use hangar_server::connect::supervisor::{Supervisor, kill_leftover};
@@ -28,6 +31,7 @@ const MACHINE_KEY: &str = "chave-de-maquina-de-teste";
 const FRPS_TOKEN: &str = "token-do-frps-de-teste";
 const PASSWORD: &str = "senha-da-conta-de-teste";
 const SERVER_ENV: &str = "HANGAR_CONNECT_TEST_SERVER_DIR";
+const HOST: &str = "pc1.acme.hangar.dev.br";
 
 pub(crate) fn linked() -> Linked {
     Linked {
@@ -77,30 +81,52 @@ const LONG_RUN: &str = "exec sleep 300";
 #[cfg(windows)]
 const LONG_RUN: &str = "ping -n 300 127.0.0.1 >nul";
 
-/// O `frpc` falso só "entra" quando o arquivo `gate` aparece.
-#[cfg(unix)]
-fn frpc_body(gate: &Path) -> String {
-    format!("until [ -e '{}' ]; do sleep 0.05; done\necho '[I] login to server success, get run id [teste]'\n{LONG_RUN}", gate.display())
+/// O `frps` falso que aceita o token de `linked()`.
+pub(crate) fn frps() -> FakeFrps {
+    FakeFrps::new(FRPS_TOKEN)
 }
 
-#[cfg(windows)]
-fn frpc_body(gate: &Path) -> String {
-    format!(":wait\r\nif exist \"{}\" goto logged\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:logged\r\necho login to server success\r\n{LONG_RUN}", gate.display())
+/// Lê o `frps` falso até chegar o que `wanted` aceita; devolve o caminho, ele incluído.
+pub(crate) async fn until_seen(frps: &mut FakeFrps, what: &str, wanted: impl Fn(&Seen) -> bool) -> Vec<Seen> {
+    let mut path = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let seen = frps.next().await;
+            path.push(seen.clone());
+            if wanted(&seen) {
+                return;
+            }
+        }
+    }).await;
+    assert!(read.is_ok(), "{what}: {path:?}");
+    path
 }
 
-pub(crate) fn gate(dir: &Path) -> PathBuf {
-    dir.join("login-gate")
+pub(crate) fn is_login(seen: &Seen) -> bool {
+    matches!(seen, Seen::Login(_))
+}
+
+pub(crate) fn proxy_for(host: &str) -> impl Fn(&Seen) -> bool + '_ {
+    move |seen| matches!(seen, Seen::Msg(Msg::NewProxy(proxy)) if proxy.proxy_name == host)
 }
 
 pub(crate) fn supervisor(dir: &Path, devices: Arc<Store>, main_port: u16) -> Supervisor {
-    let frpc = script(dir, "fake-frpc", &frpc_body(&gate(dir)));
+    supervisor_with(dir, devices, main_port, &frps())
+}
+
+/// O `frps` falso pode sair de cena: o túnel guarda o caminho até ele.
+pub(crate) fn supervisor_with(dir: &Path, devices: Arc<Store>, main_port: u16, frps: &FakeFrps) -> Supervisor {
     let caddy = script(dir, "fake-caddy", LONG_RUN);
-    Supervisor::new(dir.to_path_buf(), dir.join("logs"), devices, main_port).with_programs(frpc, caddy)
+    Supervisor::new(dir.to_path_buf(), dir.join("logs"), devices, main_port).with_programs(caddy, frps.dialer())
 }
 
 /// Sem servidor na frente: a porta conta como aberta por ele.
 pub(crate) fn alone(dir: &Path) -> Supervisor {
-    let supervisor = supervisor(dir, Arc::new(Store::new(dir.to_path_buf(), None)), 8765);
+    alone_with(dir, &frps())
+}
+
+pub(crate) fn alone_with(dir: &Path, frps: &FakeFrps) -> Supervisor {
+    let supervisor = supervisor_with(dir, Arc::new(Store::new(dir.to_path_buf(), None)), 8765, frps);
     supervisor.port_opened();
     supervisor
 }
@@ -129,14 +155,14 @@ fn kill_pid(pid: u32) {
 }
 
 #[derive(Default)]
-struct Service {
+pub(crate) struct Service {
     refuse_login: bool,
     name_taken: bool,
     /// Resposta do registro da máquina; `None` é sucesso.
     machine_refusal: Option<StatusCode>,
     sessions: Mutex<Vec<Value>>,
     accounts: Mutex<Vec<Value>>,
-    machines: Mutex<Vec<(String, Value)>>,
+    pub(crate) machines: Mutex<Vec<(String, Value)>>,
 }
 
 async fn signup(State(service): State<Arc<Service>>, body: Bytes) -> (StatusCode, String) {
@@ -167,7 +193,7 @@ async fn register(State(service): State<Arc<Service>>, headers: HeaderMap, body:
         "frps_token": machine.frps_token, "service_public_key": machine.service_public_key}).to_string())
 }
 
-async fn spawn_service(refuse_login: bool) -> (Arc<Service>, SocketAddr) {
+pub(crate) async fn spawn_service(refuse_login: bool) -> (Arc<Service>, SocketAddr) {
     spawn_service_with(Service { refuse_login, ..Service::default() }).await
 }
 
@@ -186,22 +212,23 @@ struct Machine {
     addr: SocketAddr,
     devices: Arc<Store>,
     supervisor: Arc<Supervisor>,
+    frps: FakeFrps,
 }
 
 async fn machine_on(main_port: u16, connect: Option<SocketAddr>) -> Machine {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(gate(dir.path()), "").unwrap();
     let (_python, _) = spawn_fake().await;
     let mut state = AppState::new(config("127.0.0.1"));
     let devices = Arc::new(Store::new(dir.path().to_path_buf(), None));
-    let supervisor = Arc::new(supervisor(dir.path(), devices.clone(), main_port));
+    let frps = frps();
+    let supervisor = Arc::new(supervisor_with(dir.path(), devices.clone(), main_port, &frps));
     if connect.is_none() && main_port != CONNECT_PORT {
         supervisor.port_opened();
     }
     state.connect_devices = devices.clone();
     state.connect_supervisor = supervisor.clone();
     state.connect = connect;
-    Machine { addr: spawn_state_for(&_python, state).await, dir, devices, supervisor }
+    Machine { addr: spawn_state_for(&_python, state).await, dir, devices, supervisor, frps }
 }
 
 async fn machine() -> Machine {
@@ -254,7 +281,7 @@ async fn serve_bytes(bytes: Vec<u8>) -> (String, Arc<AtomicUsize>) {
     (format!("http://{addr}/package"), hits)
 }
 
-fn tar_gz(member: &str, content: &[u8]) -> Vec<u8> {
+pub(crate) fn tar_gz(member: &str, content: &[u8]) -> Vec<u8> {
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
     let mut entry = tar::Header::new_gnu();
     entry.set_size(content.len() as u64);
@@ -270,40 +297,33 @@ fn zip_of(member: &str, content: &[u8]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
-fn package(url: String, data: &[u8], member: &str) -> Package {
-    Package { version: "teste", url, member: member.to_owned(), file: "frpc".to_owned(), digest: sha256(data) }
+pub(crate) fn package(url: String, data: &[u8], member: &str) -> Package {
+    Package { version: "teste", url, member: member.to_owned(), file: "caddy".to_owned(), digest: sha256(data) }
 }
 
 #[tokio::test]
-async fn frpc_config_matches_the_proven_file() {
+async fn tunnel_logs_in_with_the_machine_key_and_publishes_the_owner_host() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let supervisor = alone(dir);
+    let mut frps = frps();
+    let supervisor = alone_with(dir, &frps);
     supervisor.start(&linked()).await.unwrap();
     let caddyfile = std::fs::read_to_string(dir.join("Caddyfile")).unwrap();
     assert!(caddyfile.contains("\thttp_port 18080\n\thttps_port 18443\n"), "{caddyfile}");
-    assert_eq!(std::fs::read_to_string(dir.join("frpc.toml")).unwrap(), format!(r#"serverAddr = "connect.hangar.dev.br"
-serverPort = 443
-transport.protocol = "wss"
-auth.method = "token"
-auth.token = "{FRPS_TOKEN}"
-loginFailExit = false
-metadatas.key = "{MACHINE_KEY}"
-transport.heartbeatInterval = 30
 
-[[proxies]]
-name = "pc1.acme.hangar.dev.br"
-type = "https"
-localIP = "127.0.0.1"
-localPort = 18443
-customDomains = ["pc1.acme.hangar.dev.br"]
-transport.proxyProtocolVersion = "v2"
-"#));
+    let path = until_seen(&mut frps, "o túnel não publicou o host do dono", proxy_for(HOST)).await;
+    let Seen::Login(login) = &path[0] else { panic!("o login vem primeiro: {path:?}") };
+    // É pela chave de máquina que o plugin do `frps` acha a máquina; o token o `frps` falso confere.
+    assert_eq!(login.metas, BTreeMap::from([("key".to_owned(), MACHINE_KEY.to_owned())]));
+    let Some(Seen::Msg(Msg::NewProxy(proxy))) = path.last() else { unreachable!() };
+    assert_eq!((proxy.proxy_type.as_str(), proxy.custom_domains.clone()), ("https", vec![HOST.to_owned()]));
+    until("Connect de pé", || supervisor.status().enabled).await;
+    assert!(!dir.join("frpc.toml").exists(), "o frpc saiu");
     supervisor.stop().await;
 }
 
 #[test]
-fn frpc_config_rejects_injection() {
+fn tunnel_and_caddyfile_reject_injection() {
     for bad in ["abcdefghij\"\nserverAddr = \"evil.example", "abcdefghijklmnop\n", "abcdefghijklmnop\"", "", "curta"] {
         let mut token = linked();
         token.frps_token = bad.into();
@@ -314,13 +334,13 @@ fn frpc_config_rejects_injection() {
         let mut addr = linked();
         addr.frps_addr = bad.into();
         for value in [token, key, host, addr] {
-            assert_eq!(render_frpc(&value).unwrap_err().code, "connect_service_invalid", "{bad:?}");
+            assert_eq!(tunnel_sites(&value).unwrap_err().code, "connect_service_invalid", "{bad:?}");
             assert_eq!(render_caddyfile(&value, Path::new("/casa")).unwrap_err().code, "connect_service_invalid", "{bad:?}");
         }
     }
     let mut short = linked();
     short.host = "acme.hangar".into();
-    assert!(render_frpc(&short).is_err(), "host precisa de dois pontos");
+    assert!(tunnel_sites(&short).is_err(), "host precisa de dois pontos");
 }
 
 #[test]
@@ -340,6 +360,7 @@ fn caddyfile_binds_loopback_and_disables_http_challenge() {
 \t\t\t}
 \t\t\ttls
 \t\t}
+\t\tprotocols h1 h2
 \t\ttimeouts {
 \t\t\tread_header 10s
 \t\t\tread_body 1h
@@ -357,6 +378,7 @@ pc1.acme.hangar.dev.br {
 \t\t\tdisable_http_challenge
 \t\t}
 \t}
+\theader Alt-Svc clear
 \treverse_proxy 127.0.0.1:8768
 }
 ");
@@ -366,36 +388,32 @@ pc1.acme.hangar.dev.br {
 #[tokio::test]
 async fn binary_with_wrong_hash_is_refused() {
     let (url, _hits) = serve_bytes(b"pacote adulterado".to_vec()).await;
-    let [frp, caddy] = packages("linux", "amd64").unwrap();
-    assert!(matches!(frp.digest, Digest::Sha256(_)));
-    assert!(matches!(caddy.digest, Digest::Sha512(_)));
-    for mut package in [frp, caddy] {
-        package.url = url.clone();
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(fetch(&package, dir.path()).await.unwrap_err().code, "connect_binary_hash");
-        assert!(!dir.path().join("bin").exists(), "nada chega ao disco");
-    }
+    let mut package = binaries::package("linux", "amd64").unwrap();
+    assert!(matches!(package.digest, Digest::Sha512(_)));
+    package.url = url;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(fetch(&package, dir.path()).await.unwrap_err().code, "connect_binary_hash");
+    assert!(!dir.path().join("bin").exists(), "nada chega ao disco");
 }
 
 #[test]
-fn package_names_follow_each_project() {
-    let [frp, caddy] = packages("darwin", "arm64").unwrap();
-    assert!(frp.url.ends_with("/v0.71.0/frp_0.71.0_darwin_arm64.tar.gz"), "{}", frp.url);
+fn package_names_follow_the_caddy_project() {
+    let caddy = binaries::package("darwin", "arm64").unwrap();
     assert!(caddy.url.ends_with("/v2.11.6/caddy_2.11.6_mac_arm64.tar.gz"), "{}", caddy.url);
-    let [frp, caddy] = packages("windows", "amd64").unwrap();
-    assert_eq!((frp.member.as_str(), frp.file.as_str()), ("frp_0.71.0_windows_amd64/frpc.exe", "frpc.exe"));
+    let caddy = binaries::package("windows", "amd64").unwrap();
+    assert_eq!((caddy.member.as_str(), caddy.file.as_str()), ("caddy.exe", "caddy.exe"));
     assert!(caddy.url.ends_with("/caddy_2.11.6_windows_amd64.zip"), "{}", caddy.url);
-    assert_eq!(packages("windows", "arm64").err().unwrap().code, "connect_platform_unsupported");
+    assert_eq!(binaries::package("windows", "arm64").err().unwrap().code, "connect_platform_unsupported");
 }
 
 #[tokio::test]
 async fn package_is_installed_once_per_version() {
-    let data = tar_gz("frp_x/frpc", b"programa");
+    let data = tar_gz("caddy", b"programa");
     let (url, hits) = serve_bytes(data.clone()).await;
-    let package = package(url, &data, "frp_x/frpc");
+    let package = package(url, &data, "caddy");
     let dir = tempfile::tempdir().unwrap();
     let installed = fetch(&package, dir.path()).await.unwrap();
-    assert_eq!(installed, dir.path().join("bin/teste/frpc"));
+    assert_eq!(installed, dir.path().join("bin/teste/caddy"));
     assert_eq!(std::fs::read(&installed).unwrap(), b"programa");
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&installed).unwrap().permissions()) & 0o777, 0o755);
@@ -408,24 +426,24 @@ async fn package_is_installed_once_per_version() {
 async fn existing_binary_gets_the_execute_permission() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let dest = dir.path().join("bin/teste/frpc");
+    let dest = dir.path().join("bin/teste/caddy");
     std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
     std::fs::write(&dest, "programa").unwrap();
     std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600)).unwrap();
     let (url, hits) = serve_bytes(Vec::new()).await;
-    fetch(&package(url, b"", "frpc"), dir.path()).await.unwrap();
+    fetch(&package(url, b"", "caddy"), dir.path()).await.unwrap();
     assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o755);
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn zip_package_is_read_and_missing_member_is_refused() {
-    let data = zip_of("frp_x/frpc.exe", b"programa");
+    let data = zip_of("caddy.exe", b"programa");
     let (url, _hits) = serve_bytes(data.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let missing = fetch(&package(url.clone(), &data, "outro"), dir.path()).await.unwrap_err();
     assert_eq!(missing.code, "connect_binary_missing");
-    let installed = fetch(&package(url, &data, "frp_x/frpc.exe"), dir.path()).await.unwrap();
+    let installed = fetch(&package(url, &data, "caddy.exe"), dir.path()).await.unwrap();
     assert_eq!(std::fs::read(installed).unwrap(), b"programa");
 }
 
@@ -462,7 +480,6 @@ async fn unreadable_state_reaches_status_and_a_new_link_keeps_the_old_file() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let supervisor = alone(dir);
-    std::fs::write(gate(dir), "").unwrap();
     std::fs::write(dir.join("connect.json"), "{quebrado").unwrap();
 
     supervisor.resume().await;
@@ -472,53 +489,37 @@ async fn unreadable_state_reaches_status_and_a_new_link_keeps_the_old_file() {
     assert!(supervisor.read_linked().await.is_err());
 
     // Registro recusado não tira o arquivo do lugar: pode ser um bom que falhou por um instante.
-    assert!(supervisor.link(request(refusing)).await.is_err());
+    assert!(supervisor.begin_link(request(refusing)).await.is_err());
     assert_eq!(std::fs::read_to_string(dir.join("connect.json")).unwrap(), "{quebrado");
 
-    supervisor.link(request(accepting)).await.unwrap();
+    let linking = supervisor.begin_link(request(accepting)).await.unwrap();
+    supervisor.finish_link(linking).await.unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("connect.json.bad")).unwrap(), "{quebrado");
     assert!(state::read(dir).unwrap().is_some());
     assert_eq!(supervisor.status().error, None);
     supervisor.stop().await;
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn refused_address_reaches_status_until_the_next_login() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let frpc = script(dir, "fake-frpc", &format!("echo '[I] login to server success, get run id [teste]'
-printf '\\033[1;33m[W] [pc1.acme.hangar.dev.br] start error: dominio recusado\\033[0m\\n'
-until [ -e '{}' ]; do sleep 0.05; done
-echo '[I] login to server success, get run id [outra]'
-{LONG_RUN}", gate(dir).display()));
-    let caddy = script(dir, "fake-caddy", LONG_RUN);
-    let supervisor = Supervisor::new(dir.to_path_buf(), dir.join("logs"), Arc::new(Store::new(dir.to_path_buf(), None)), 8765).with_programs(frpc, caddy);
-    supervisor.port_opened();
+    let frps = frps();
+    frps.refuse_proxy(HOST, Some("dominio recusado"));
+    let supervisor = alone_with(dir, &frps);
     supervisor.start(&linked()).await.unwrap();
 
     until("a recusa no status", || supervisor.status().error.is_some()).await;
     let error = supervisor.status().error.unwrap();
     assert!(error.ends_with("dominio recusado"), "{error}");
+    // Recusa de endereço vem com a sessão logada: o Caddy sobe.
     until("Caddy de pé", || has_pid(dir, "caddy")).await;
     assert!(!supervisor.status().enabled, "login sem endereço não é ligado");
 
-    std::fs::write(gate(dir), "").unwrap();
+    frps.refuse_proxy(HOST, None);
+    assert!(frps.disconnect());
     until("Connect de pé", || supervisor.status().enabled).await;
     assert_eq!(supervisor.status().error, None);
-    supervisor.stop().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn unreadable_frpc_log_reaches_status() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    let supervisor = alone(dir);
-    supervisor.start(&linked()).await.unwrap();
-    until("o frpc não nasceu", || has_pid(dir, "frpc")).await;
-    std::fs::remove_file(dir.join("logs/connect-frpc.log")).unwrap();
-    until("a falha de leitura no status", || supervisor.status().error.is_some_and(|error| error.contains("não consegui ler"))).await;
     supervisor.stop().await;
 }
 
@@ -530,53 +531,57 @@ async fn child_logs_are_private() {
     let dir = tmp.path();
     let supervisor = alone(dir);
     std::fs::create_dir_all(dir.join("logs")).unwrap();
-    let old = dir.join("logs/connect-frpc.log");
+    let old = dir.join("logs/connect-caddy.log");
     std::fs::write(&old, "de antes\n").unwrap();
     std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
-    std::fs::write(gate(dir), "").unwrap();
     supervisor.start(&linked()).await.unwrap();
     until("Caddy de pé", || has_pid(dir, "caddy")).await;
-    for name in ["connect-frpc.log", "connect-caddy.log"] {
-        assert_eq!(std::fs::metadata(dir.join("logs").join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
-    }
+    assert_eq!(std::fs::metadata(&old).unwrap().permissions().mode() & 0o777, 0o600);
     supervisor.stop().await;
 }
 
 #[tokio::test]
-async fn enabled_true_only_when_both_children_run() {
+async fn enabled_true_only_when_the_tunnel_and_caddy_run() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let supervisor = alone(dir);
+    let mut frps = frps();
+    frps.refuse_login(Some("conta vencida"));
+    let supervisor = alone_with(dir, &frps);
     let idle = supervisor.status();
     assert!(!idle.enabled && !idle.running);
 
     supervisor.start(&linked()).await.unwrap();
-    until("o frpc não nasceu", || has_pid(dir, "frpc")).await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    let mut seen = until_seen(&mut frps, "o túnel não tentou entrar", is_login).await;
+    until("a recusa do login no status", || supervisor.status().error.is_some_and(|error| error.ends_with("conta vencida"))).await;
     let waiting = supervisor.status();
-    assert!(waiting.running && !waiting.enabled, "só o frpc de pé não é ligado");
-    assert_eq!(waiting.host.as_deref(), Some("pc1.acme.hangar.dev.br"));
-    assert!(!dir.join("caddy.pid").exists(), "o Caddy espera o login do frpc");
+    assert!(waiting.running && !waiting.enabled, "túnel sem login não é ligado");
+    assert_eq!(waiting.host.as_deref(), Some(HOST));
+    assert!(!dir.join("caddy.pid").exists(), "o Caddy espera o login do túnel");
 
-    std::fs::write(gate(dir), "").unwrap();
+    frps.refuse_login(None);
+    seen.extend(until_seen(&mut frps, "o túnel não voltou a entrar", proxy_for(HOST)).await);
     until("os dois não subiram", || supervisor.status().enabled).await;
+    assert_eq!(supervisor.status().error, None);
 
-    let (frpc, caddy) = (pid_of(dir, "frpc"), pid_of(dir, "caddy"));
-    kill_pid(caddy);
+    kill_pid(pid_of(dir, "caddy"));
     until("a queda do Caddy não apareceu", || !supervisor.status().enabled).await;
     assert!(supervisor.status().running, "a supervisão segue");
 
     supervisor.stop().await;
     let stopped = supervisor.status();
     assert!(!stopped.enabled && !stopped.running);
-    until("o frpc ficou de pé depois do stop", || !alive(frpc)).await;
+    // `Closed` não diz de qual sessão é, e o da recusada pode chegar tarde: cada login fecha uma vez, então só
+    // com todos fechados a sessão aceita também caiu.
+    let open = |seen: &[Seen]| seen.iter().filter(|seen| is_login(seen)).count() > seen.iter().filter(|seen| matches!(seen, Seen::Closed)).count();
+    while open(&seen) {
+        seen.extend(until_seen(&mut frps, "o túnel ficou de pé depois do stop", |seen| matches!(seen, Seen::Closed)).await);
+    }
 }
 
 #[tokio::test]
 async fn caddy_stops_when_the_port_is_lost_and_comes_back_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    std::fs::write(gate(dir), "").unwrap();
     let supervisor = alone(dir);
     supervisor.start(&linked()).await.unwrap();
     until("os dois não subiram", || supervisor.status().enabled).await;
@@ -596,25 +601,25 @@ async fn caddy_stops_when_the_port_is_lost_and_comes_back_with_it() {
 }
 
 #[tokio::test]
-async fn caddy_waits_for_a_new_login_after_frpc_falls() {
+async fn caddy_waits_for_a_new_login_after_the_tunnel_falls() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    std::fs::write(gate(dir), "").unwrap();
-    let supervisor = alone(dir);
+    let frps = frps();
+    let supervisor = alone_with(dir, &frps);
     supervisor.start(&linked()).await.unwrap();
     until("os dois não subiram", || supervisor.status().enabled).await;
-    let (frpc, caddy) = (pid_of(dir, "frpc"), pid_of(dir, "caddy"));
+    let caddy = pid_of(dir, "caddy");
 
-    std::fs::remove_file(gate(dir)).unwrap();
-    kill_pid(frpc);
-    until("o frpc não voltou", || read_pid(dir, "frpc").is_some_and(|pid| pid != frpc)).await;
+    frps.refuse_login(Some("fora"));
+    assert!(frps.disconnect());
+    until("a queda do túnel não apareceu", || !supervisor.status().enabled).await;
     kill_pid(caddy);
     // Passa da espera do Caddy depois da primeira queda.
     tokio::time::sleep(Duration::from_secs(6)).await;
     assert_eq!(pid_of(dir, "caddy"), caddy, "sem login novo o Caddy não nasce");
     assert!(!supervisor.status().enabled);
 
-    std::fs::write(gate(dir), "").unwrap();
+    frps.refuse_login(None);
     until("o Caddy não voltou com o login", || supervisor.status().enabled).await;
     assert_ne!(pid_of(dir, "caddy"), caddy);
     supervisor.stop().await;
@@ -622,28 +627,26 @@ async fn caddy_waits_for_a_new_login_after_frpc_falls() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn simultaneous_start_leaves_one_of_each() {
+async fn simultaneous_start_leaves_one_caddy() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    std::fs::write(gate(dir), "").unwrap();
     let births = dir.join("births");
-    let frpc = script(dir, "counted-frpc", &format!("echo $$ >> '{}'\n{}", births.display(), frpc_body(&gate(dir))));
-    let caddy = script(dir, "fake-caddy", LONG_RUN);
+    let caddy = script(dir, "counted-caddy", &format!("echo $$ >> '{}'\n{LONG_RUN}", births.display()));
     let supervisor = Supervisor::new(dir.to_path_buf(), dir.join("logs"), Arc::new(Store::new(dir.to_path_buf(), None)), 8765)
-        .with_programs(frpc, caddy);
+        .with_programs(caddy, frps().dialer());
     supervisor.port_opened();
     let machine = linked();
     let (first, second) = tokio::join!(supervisor.start(&machine), supervisor.start(&machine));
     first.unwrap();
     second.unwrap();
     until("os dois não subiram", || supervisor.status().enabled).await;
-    // Logo depois do login o `frpc` falso ainda faz o `exec sleep`, e no meio dele o `cmdline` vem vazio:
+    // Logo depois de nascer o Caddy falso ainda faz o `exec sleep`, e no meio dele o `cmdline` vem vazio:
     // o shell vivo antes do `exec` não basta.
-    let slept = || hangar_server::runtime::process::argv(pid_of(dir, "frpc")).is_some_and(|argv| argv.first().is_some_and(|c| c == "sleep"));
-    until("o frpc não terminou o exec", slept).await;
+    let slept = || hangar_server::runtime::process::argv(pid_of(dir, "caddy")).is_some_and(|argv| argv.first().is_some_and(|c| c == "sleep"));
+    until("o Caddy não terminou o exec", slept).await;
     let text = std::fs::read_to_string(&births).unwrap();
     let living: Vec<u32> = text.lines().map(|line| line.parse().unwrap()).filter(|pid| alive(*pid)).collect();
-    assert_eq!(living, vec![pid_of(dir, "frpc")], "{text}");
+    assert_eq!(living, vec![pid_of(dir, "caddy")], "{text}");
     supervisor.stop().await;
 }
 
@@ -652,24 +655,11 @@ async fn child_log_is_rotated_when_it_starts() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     std::fs::create_dir_all(dir.join("logs")).unwrap();
-    std::fs::write(dir.join("logs/connect-frpc.log"), vec![b'x'; (4 << 20) + 1]).unwrap();
+    std::fs::write(dir.join("logs/connect-caddy.log"), vec![b'x'; (4 << 20) + 1]).unwrap();
     let supervisor = alone(dir);
     supervisor.start(&linked()).await.unwrap();
-    until("o frpc não nasceu", || has_pid(dir, "frpc")).await;
-    assert!(dir.join("logs/connect-frpc.log.1").exists());
-    supervisor.stop().await;
-}
-
-#[tokio::test]
-async fn repeated_crash_shows_up_in_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
-    let (frpc, caddy) = (script(dir, "crash", "exit 3"), script(dir, "fake-caddy", LONG_RUN));
-    let supervisor = Supervisor::new(dir.to_path_buf(), dir.join("logs"), Arc::new(Store::new(dir.to_path_buf(), None)), 8765)
-        .with_programs(frpc, caddy);
-    supervisor.start(&linked()).await.unwrap();
-    until("as quedas não apareceram", || supervisor.status().error.is_some_and(|error| error.contains("frpc caiu"))).await;
-    assert!(!supervisor.status().enabled);
+    until("o Caddy não nasceu", || has_pid(dir, "caddy")).await;
+    assert!(dir.join("logs/connect-caddy.log.1").exists());
     supervisor.stop().await;
 }
 
@@ -740,18 +730,15 @@ async fn link_saves_the_identity_and_never_the_password() {
     let dir = machine.dir.path();
     let saved = std::fs::read_to_string(dir.join("connect.json")).unwrap();
     assert!(saved.contains(MACHINE_KEY) && !saved.contains(PASSWORD));
-    let frpc = std::fs::read_to_string(dir.join("frpc.toml")).unwrap();
-    assert!(frpc.contains(&format!("metadatas.key = \"{MACHINE_KEY}\"")) && frpc.contains("serverPort = 443"));
     #[cfg(unix)]
-    for name in ["connect.json", "frpc.toml"] {
-        let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join(name)).unwrap().permissions());
-        assert_eq!(mode & 0o777, 0o600, "{name}");
-    }
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("connect.json")).unwrap().permissions()) & 0o777, 0o600);
     assert!(matches!(machine.devices.redeem("{}", "", "x"), Err(Refusal::Ticket)), "a chave do serviço chegou à loja");
 
     let supervisor = machine.supervisor.clone();
     until("os dois não subiram", || supervisor.status().enabled).await;
-    let status = connect_status(&machine).await;
+    let mut status = connect_status(&machine).await;
+    // O passo segue no certificado, que o Caddy falso nunca emite: ele tem teste próprio (`connect_link_stages`).
+    assert!(status.as_object_mut().unwrap().remove("stage").is_some(), "{status}");
     assert_eq!(status, json!({"enabled": true, "running": true, "host": "pc1.acme.hangar.dev.br", "error": null}));
     let reach = client().get(format!("http://{}/api/alcance", machine.addr)).bearer_auth(OWNER).send().await.unwrap();
     let reach: Value = serde_json::from_str(&reach.text().await.unwrap()).unwrap();
@@ -830,7 +817,7 @@ async fn link_is_refused_when_the_main_port_is_the_connect_port() {
 async fn caddy_is_never_born_while_another_process_holds_the_port() {
     let (_service, address) = spawn_service(false).await;
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let machine = machine_on(8765, Some(busy.local_addr().unwrap())).await;
+    let mut machine = machine_on(8765, Some(busy.local_addr().unwrap())).await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while !connect_status(&machine).await["error"].as_str().is_some_and(|error| error.contains("indisponível")) {
         assert!(Instant::now() < deadline, "o motivo do bind não apareceu");
@@ -838,10 +825,9 @@ async fn caddy_is_never_born_while_another_process_holds_the_port() {
     }
 
     assert_eq!(link(&machine, address).await.status(), 200);
+    until_seen(&mut machine.frps, "o túnel não entrou", proxy_for(HOST)).await;
     let dir = machine.dir.path();
-    let log = dir.join("logs/connect-frpc.log");
-    until("o frpc não entrou", || std::fs::read_to_string(&log).is_ok_and(|text| text.contains("login to server success"))).await;
-    // Passa do tique que leria o login.
+    // Folga para um Caddy que nascesse errado aparecer.
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(!has_pid(dir, "caddy"), "com a porta de outro, o Caddy publicaria esse processo na internet");
     let waiting = connect_status(&machine).await;
@@ -874,12 +860,13 @@ async fn device_cannot_link_or_forget() {
 #[tokio::test]
 async fn forget_removes_the_tls_key() {
     let (_service, address) = spawn_service(false).await;
-    let machine = machine().await;
+    let mut machine = machine().await;
     assert_eq!(link(&machine, address).await.status(), 200);
     let supervisor = machine.supervisor.clone();
     until("os dois não subiram", || supervisor.status().enabled).await;
-    let dir = machine.dir.path();
-    let (frpc, caddy) = (pid_of(dir, "frpc"), pid_of(dir, "caddy"));
+    let dir = machine.dir.path().to_path_buf();
+    let dir = dir.as_path();
+    let caddy = pid_of(dir, "caddy");
     let key = dir.join("caddy/certificates/acme/pc1.acme.hangar.dev.br/pc1.acme.hangar.dev.br.key");
     std::fs::create_dir_all(key.parent().unwrap()).unwrap();
     std::fs::write(&key, "chave tls").unwrap();
@@ -890,7 +877,8 @@ async fn forget_removes_the_tls_key() {
     for name in ["connect.json", "frpc.toml", "Caddyfile", "frpc.pid", "caddy.pid"] {
         assert!(!dir.join(name).exists(), "{name}");
     }
-    assert!(!alive(frpc) && !alive(caddy));
+    assert!(!alive(caddy));
+    until_seen(&mut machine.frps, "o túnel ficou de pé depois de desligar", |seen| matches!(seen, Seen::Closed)).await;
     assert_eq!(connect_status(&machine).await, json!({"enabled": false, "running": false, "host": null, "error": null}));
     assert!(matches!(machine.devices.redeem("{}", "", "x"), Err(Refusal::NotLinked)));
 }
@@ -1015,19 +1003,56 @@ async fn server_process_for_children_die() {
 async fn children_die_with_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    std::fs::write(gate(dir), "").unwrap();
     let mut server = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "connect_supervisor::server_process_for_children_die", "--ignored", "--nocapture"])
         .env(SERVER_ENV, dir).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
         .spawn().unwrap();
     // O pid sai quando o `spawn` volta, e o `exec` ainda pode estar no meio: até ele terminar o
     // `cmdline` do filho vem vazio.
-    let up = |name| read_pid(dir, name).is_some_and(alive);
-    until("os filhos não nasceram", || up("frpc") && up("caddy")).await;
-    let (frpc, caddy) = (pid_of(dir, "frpc"), pid_of(dir, "caddy"));
+    until("o Caddy não nasceu", || read_pid(dir, "caddy").is_some_and(alive)).await;
+    let caddy = pid_of(dir, "caddy");
 
     server.kill().unwrap();
     server.wait().unwrap();
-    until("o frpc sobreviveu ao servidor", || !alive(frpc)).await;
     until("o Caddy sobreviveu ao servidor", || !alive(caddy)).await;
+}
+
+/// Quem atualiza de uma versão com o `frpc` o tem rodando, com o pid salvo e o programa em `bin/`.
+fn old_frpc(dir: &Path) -> (PathBuf, ChildGuard) {
+    let (runner, args) = long_runner();
+    let old = dir.join("bin/0.71.0").join(format!("frpc{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::copy(&runner, &old).unwrap();
+    let child = ChildGuard(Some(spawn_copy(&old, &args)));
+    std::fs::write(dir.join("frpc.pid"), child.0.as_ref().unwrap().id().to_string()).unwrap();
+    std::fs::write(dir.join("frpc.toml"), "serverAddr = \"connect.hangar.dev.br\"\n").unwrap();
+    (old, child)
+}
+
+#[tokio::test]
+async fn the_old_frpc_stops_and_leaves_the_disk_on_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (old, mut child) = old_frpc(dir);
+    wait_exe_ready(child.0.as_ref().unwrap().id(), &old).await;
+    let supervisor = alone(dir);
+    supervisor.start(&linked()).await.unwrap();
+    assert!(child.0.as_mut().unwrap().try_wait().unwrap().is_some(), "o frpc antigo segue de pé");
+    for gone in [old.clone(), dir.join("frpc.toml"), dir.join("frpc.pid"), dir.join("bin/0.71.0")] {
+        assert!(!gone.exists(), "{}", gone.display());
+    }
+    until("Connect de pé pelo túnel novo", || supervisor.status().enabled).await;
+    supervisor.stop().await;
+}
+
+#[tokio::test]
+async fn the_old_frpc_leaves_the_disk_even_unlinked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (old, child) = old_frpc(dir);
+    wait_exe_ready(child.0.as_ref().unwrap().id(), &old).await;
+    let supervisor = alone(dir);
+    supervisor.resume().await;
+    assert!(!old.exists() && !dir.join("frpc.toml").exists() && !dir.join("frpc.pid").exists());
+    assert!(!supervisor.status().running, "sem ligação nada sobe");
 }

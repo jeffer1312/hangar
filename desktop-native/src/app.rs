@@ -5724,7 +5724,7 @@ impl Hangar {
         cfg!(any(target_os = "linux", target_os = "windows"))
             && matches!(source, Source::Cited(_))
             && matches!(composer::extension(name).as_str(), "html" | "htm")
-            && key.and_then(|key| self.api_for(&key.server)).is_some_and(|api| api::route::reaches_owner_port(&api.identity()))
+            && key.and_then(|key| self.api_for(&key.server)).is_some_and(|api| api::route::may_reach_owner_port(&api.identity()))
     }
 
     /// O servidor guarda o HTML citado como página isolada da conversa (`file/page`, mesma autorização do `/file`) e
@@ -5733,23 +5733,11 @@ impl Hangar {
     fn open_html_page(&mut self, key: SessionKey, source: Source, cx: &mut Context<Self>) {
         let Source::Cited(path) = &source else { return };
         // A rota pode ter mudado depois do desenho do botão.
-        let Some(api) = self.api_for(&key.server).filter(|api| api::route::reaches_owner_port(&api.identity())) else { return };
+        let Some(api) = self.api_for(&key.server).filter(|api| api::route::may_reach_owner_port(&api.identity())) else { return };
         let (connection, tx, path) = (self.connection, self.tx.clone(), path.clone());
         self.file_cards.insert((key.clone(), source.clone()), FileCard::Busy);
         self.runtime.spawn(async move {
-            let result = match api.server_send(reqwest::Method::POST, &["sessions", &key.name, "file", "page"], Some(json!({"path": path})), 30).await {
-                Ok(body) => match body["open_url"].as_str() {
-                    None => {
-                        crate::log_line("página: resposta de file/page sem open_url");
-                        Err(tr("invalid_response"))
-                    }
-                    Some(url) => api.page_url(url).ok_or_else(|| {
-                        crate::log_line(&format!("página: open_url recusado ({})", crate::api::page_url_problem(url)));
-                        tr("invalid_response")
-                    }),
-                },
-                Err(error) => Err(Self::fetch_failure(&error)),
-            };
+            let result = api.request_page(&key.name, &path).await.map_err(|error| Self::fetch_failure(&error));
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::PageOpened(key, source, result) }).await;
         });
         cx.notify();

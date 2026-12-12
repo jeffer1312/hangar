@@ -592,6 +592,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfb-mode"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "738b8d467867f80a71351933f70461f5b56f24d5c93e0cf216e59229c968d330"
+dependencies = [
+ "cipher 0.4.4",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1882,26 +1891,39 @@ dependencies = [
 name = "hangar-connect"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "axum",
  "base64 0.23.1",
+ "bytes",
+ "cfb-mode",
  "flate2",
  "form_urlencoded",
  "futures-util",
+ "hangar-api",
  "hangar-connect-client",
  "hangar-core",
  "hyper",
  "hyper-util",
  "libc",
+ "md-5",
  "memchr",
+ "percent-encoding",
+ "rcgen",
  "reqwest",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "subtle",
  "sysinfo",
  "tar",
+ "tempfile",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-util",
  "tracing",
+ "yamux",
  "zip",
 ]
 
@@ -6152,6 +6174,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7392,6 +7420,21 @@ dependencies = [
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "yamux"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f4e661d6ba6f09a768e31c6f3d88f9fac596ad5d376515d598a37b62d220b34"
+dependencies = [
+ "futures",
+ "log",
+ "nohash-hasher",
+ "parking_lot",
+ "pin-project",
+ "static_assertions",
+ "web-time",
 ]
 
 [[package]]

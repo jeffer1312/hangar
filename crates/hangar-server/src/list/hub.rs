@@ -24,6 +24,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
+use hangar_api::status::{ConnectStage, ConnectStep};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -31,6 +32,7 @@ use tokio::sync::{mpsc, watch};
 use super::bridge::{ListBridge, ListError, Partial, Produced};
 use super::facts_files;
 use super::sig;
+use crate::connect::supervisor::{Status as ConnectStatus, Supervisor};
 use crate::devices::Registry;
 use crate::diag::DiagClient;
 use crate::routes::{AppState, cors, pass, who};
@@ -101,6 +103,9 @@ struct Published {
     /// `{drafts}` dos rascunhos de WhatsApp pendentes; só o dono recebe.
     whatsapp_outbox: Option<Bytes>,
     whatsapp_outbox_seq: u64,
+    /// `{host}` do Connect que os apps podem usar, ou `null`; só o dono recebe.
+    connect: Option<Bytes>,
+    connect_seq: u64,
 }
 
 /// `clients`: listas do dono (o que o Python conta como app aberto); `guests`, as da 8766 e a
@@ -117,6 +122,8 @@ pub struct ListHub {
     integrations_approvals: watch::Receiver<Arc<hangar_integrations::approvals::ApprovalFeed>>,
     /// Rascunhos de WhatsApp pendentes; ligado por `whatsapp_outbox::spawn`, na subida.
     whatsapp: std::sync::OnceLock<OutboxFeed>,
+    /// Ligado na primeira lista do dono (`events`).
+    connect: std::sync::OnceLock<Arc<Supervisor>>,
 }
 
 impl Default for ListHub {
@@ -127,6 +134,7 @@ impl Default for ListHub {
             vault: watch::channel(Arc::default()).1,
             integrations_approvals: watch::channel(Arc::default()).1,
             whatsapp: std::sync::OnceLock::new(),
+            connect: std::sync::OnceLock::new(),
         }
     }
 }
@@ -156,6 +164,9 @@ impl ListHub {
 
     /// A primeira ligação vale: o WhatsApp do servidor é um só.
     pub fn bind_whatsapp(&self, outbox: watch::Receiver<Option<Arc<hangar_whatsapp::outbox::Feed>>>) { let _ = self.whatsapp.set(outbox); }
+
+    /// A primeira ligação vale: o Connect do servidor é um só.
+    pub fn bind_connect(&self, supervisor: &Arc<Supervisor>) { let _ = self.connect.set(supervisor.clone()); }
 
     fn subscribe(self: &Arc<Self>, list: &Arc<ListBridge>, devices: &Arc<Registry>, diag: &DiagClient, owner: bool) -> Subscription {
         let mut r = lock(&self.refs);
@@ -231,6 +242,8 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     devices: Option<Arc<str>>, vault: Option<Arc<crate::vault::requests::Feed>>,
     integrations_approvals: Option<Arc<hangar_integrations::approvals::ApprovalFeed>>,
     whatsapp_outbox: Option<Arc<hangar_whatsapp::outbox::Feed>>,
+    /// Host do último `connect` publicado; `None` antes do primeiro.
+    connect: Option<Option<String>>,
     notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
     work_reviews_read: Option<(u64, Arc<Vec<SessionRow>>, Arc<crate::list::facts::ListFacts>)> }
@@ -272,8 +285,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let mut integrations_approvals = hub.integrations_approvals.clone();
     let mut outbox = hub.whatsapp.get().cloned();
     let review = list.work_review.get().cloned();
+    let mut connect = None;
     loop {
         bind_outbox(&hub, &mut outbox);
+        bind_connect(&hub, &mut connect);
         let clients = {
             let mut r = lock(&hub.refs);
             if r.clients + r.guests == 0 {
@@ -306,6 +321,8 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         publish_vault(&hub.tx, &mut last, vault.borrow_and_update().clone());
         publish_integrations_approvals(&hub.tx, &mut last, integrations_approvals.borrow_and_update().clone());
         publish_whatsapp_outbox(&hub.tx, &mut last, current_outbox(&mut outbox));
+        // Sem o supervisor ligado o produtor não sabe do Connect: um `null` aqui seria falso para a lista que chega já.
+        if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
         // Só a lista do dono recebe: sem ela (convidado, assinatura interna) nada é lido.
         if clients > 0 {
             publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
@@ -339,6 +356,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 () = outbox_changed(&mut outbox) => {
                     publish_whatsapp_outbox(&hub.tx, &mut last, current_outbox(&mut outbox));
+                    continue;
+                }
+                () = connect_changed(&mut connect) => {
+                    if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
                     continue;
                 }
                 () = list.tags.changed.notified(), if clients > 0 => {
@@ -772,6 +793,44 @@ fn publish_work_reviews(tx: &watch::Sender<Arc<Published>>, last: &mut Last, ver
     tx.send_replace(Arc::new(next));
 }
 
+/// Fora da rodada; sai na primeira volta (a lista nova sabe que não há Connect) e quando o host muda.
+fn publish_connect(tx: &watch::Sender<Arc<Published>>, last: &mut Last, host: Option<String>) {
+    if last.connect.as_ref() == Some(&host) { return; }
+    let mut next = (**tx.borrow()).clone();
+    next.connect = Some(sse_frame("connect", &json!({"host": host}).to_string(), None));
+    next.connect_seq += 1;
+    last.connect = Some(host);
+    tx.send_replace(Arc::new(next));
+}
+
+/// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o
+/// túnel cai). É o texto que o `/api/alcance` anuncia: outro faria o app nativo pedir credencial a cada lista aberta.
+fn ready_host(status: &ConnectStatus) -> Option<String> {
+    let ready = status.stage.as_ref().is_some_and(|stage| stage.step == ConnectStep::Ready);
+    status.host.clone().filter(|_| ready && status.enabled)
+}
+
+/// O supervisor e o passo dele. O túnel não avisa quando cai: o tique relê o estado.
+type ConnectFeed = (Arc<Supervisor>, watch::Receiver<Option<ConnectStage>>);
+
+/// Lista aberta antes da primeira do dono: até a ligação, o produtor a procura a cada volta.
+fn bind_connect(hub: &ListHub, connect: &mut Option<ConnectFeed>) {
+    if connect.is_none() { *connect = hub.connect.get().map(|supervisor| (supervisor.clone(), supervisor.stages())); }
+}
+
+/// `None` enquanto o supervisor não foi ligado ao hub; `Some(None)` é "sem Connect pronto".
+fn connect_host(connect: &mut Option<ConnectFeed>) -> Option<Option<String>> {
+    let (supervisor, stages) = connect.as_mut()?;
+    stages.borrow_and_update();
+    Some(ready_host(&supervisor.status()))
+}
+
+/// O passo mudou; sem Connect ligado ao hub, nunca.
+async fn connect_changed(connect: &mut Option<ConnectFeed>) {
+    if let Some((_, stages)) = connect.as_mut() && stages.changed().await.is_ok() { return; }
+    std::future::pending::<()>().await;
+}
+
 /// Fora da rodada, como `tags`: sai só quando um aparelho entra (o registro troca o `Arc`).
 fn publish_devices(tx: &watch::Sender<Arc<Published>>, last: &mut Last, json: Arc<str>) {
     publish_snapshot(tx, &mut last.devices, json, "devices", |p| (&mut p.devices, &mut p.devices_seq));
@@ -794,7 +853,7 @@ fn nav_entries(nav: &[(String, crate::nav_requests::Marker)]) -> Vec<(String, f6
 
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, nav: HashMap<String, f64> }
+struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -847,6 +906,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
     if let Some(w) = p.whatsapp_outbox.as_ref().filter(|_| sent.whatsapp_outbox != p.whatsapp_outbox_seq) {
         sent.whatsapp_outbox = p.whatsapp_outbox_seq;
         out.push(w.clone());
+    }
+    if let Some(c) = p.connect.as_ref().filter(|_| sent.connect != p.connect_seq) {
+        sent.connect = p.connect_seq;
+        out.push(c.clone());
     }
     for (name, ts, frame) in p.nav.iter() {
         if sent.nav.get(name) != Some(ts) {
@@ -1004,6 +1067,7 @@ pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
                     diag.report("rust.devices", "", "devices_task_failed", "registro do aparelho caiu");
                 }
             }
+            st.hub.bind_connect(&st.connect_supervisor);
             tokio::spawn(client_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, true), tx));
         }
         (Some(grant), Some(share)) => {
@@ -1467,6 +1531,42 @@ mod tests {
         let is_outbox = |f: &Bytes| f.starts_with(b"event: whatsapp_outbox\r\n");
         assert!(drain(owner_rx).await.iter().any(is_outbox));
         assert!(!drain(guest_rx).await.iter().any(is_outbox));
+    }
+
+    /// Os hosts dos quadros `connect`, em ordem.
+    #[test]
+    fn without_the_supervisor_bound_the_producer_says_nothing_about_connect() {
+        assert_eq!(connect_host(&mut None), None, "um null aqui chegaria à lista do dono antes do host de verdade");
+    }
+
+    fn connect_hosts(frames: Vec<Bytes>) -> Vec<Value> {
+        frames.iter().filter_map(|f| std::str::from_utf8(f).ok()?.strip_prefix("event: connect\r\ndata: ")?.split("\r\n").next()
+            .and_then(|data| serde_json::from_str::<Value>(data).ok())).map(|data| data["host"].clone()).collect()
+    }
+
+    /// C4: o host sai só conferido de fora e com o túnel de pé; a lista nova recebe o último, e cada entrada e saída
+    /// (passo ou túnel) gera um evento.
+    #[test]
+    fn the_connect_event_carries_the_host_only_while_ready_and_up_and_reaches_a_new_list() {
+        let host = "casa.jeff.hangar.dev.br";
+        let status = |step: Option<ConnectStep>, enabled: bool| ConnectStatus { enabled, running: true, host: Some(host.into()),
+            error: None, stage: step.map(ConnectStage::at) };
+        let (tx, _rx) = watch::channel(Arc::new(Published::default()));
+        let (mut last, mut sent) = (Last::default(), Sent::default());
+        let mut publish = |s: ConnectStatus| publish_connect(&tx, &mut last, ready_host(&s));
+        publish(status(Some(ConnectStep::CheckingOutside), true));
+        assert_eq!(connect_hosts(frames(&tx.borrow(), &mut sent)), [Value::Null], "a lista nova recebe o evento mesmo sem Connect");
+        publish(status(Some(ConnectStep::CheckingOutside), true));
+        assert!(connect_hosts(frames(&tx.borrow(), &mut sent)).is_empty(), "igual não sai de novo");
+        publish(status(Some(ConnectStep::Ready), true));
+        assert_eq!(connect_hosts(frames(&tx.borrow(), &mut sent)), [json!(host)], "entrou em ready");
+        assert_eq!(connect_hosts(frames(&tx.borrow(), &mut Sent::default())), [json!(host)], "quem abre a lista agora recebe o host");
+        publish(status(Some(ConnectStep::Ready), false));
+        assert_eq!(connect_hosts(frames(&tx.borrow(), &mut sent)), [Value::Null], "o túnel caiu com o passo ainda em ready");
+        publish(status(Some(ConnectStep::Ready), true));
+        assert_eq!(connect_hosts(frames(&tx.borrow(), &mut sent)), [json!(host)], "o túnel voltou");
+        publish(status(None, false));
+        assert_eq!(connect_hosts(frames(&tx.borrow(), &mut sent)), [Value::Null], "saiu de ready: Connect parado");
     }
 
     #[tokio::test]

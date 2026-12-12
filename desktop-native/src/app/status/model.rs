@@ -4,7 +4,7 @@
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 
 use hangar_api::status::{
-    Attention, AttentionTarget, ConnectState, DirSize, DiskUse, Exit, ExitKind, HostBlock, LeftoversBlock, Machine, MachineState,
+    Attention, AttentionTarget, ConnectState, ConnectStep, DirSize, DiskUse, Exit, ExitKind, HostBlock, LeftoversBlock, Machine, MachineState,
     OutsideBlock, Part, PcBlock, ServerBlock, SessionUse, SessionsBlock, Severity, SlowBlock, StatusSnapshot, UpdateBlock, WatchdogKind,
 };
 
@@ -313,6 +313,10 @@ pub(super) fn attention_text(item: &Attention, now: DateTime<Utc>) -> String {
     let no_top = item.code == "host_memory_full" && values.get(1).is_none_or(String::is_empty);
     if item.code == "host_memory_full" && let Some(size) = values.get_mut(2) && let Ok(bytes) = size.parse::<u64>() {
         *size = mb(bytes as f64);
+    }
+    // A ligação que parou num passo manda o código do passo; a frase é a mesma da tela do Connect.
+    if item.code == "connect_failed" && let Some(cause) = values.get_mut(0) && let Some(key) = super::super::connect::stage_failure(cause) {
+        *cause = tr_shared(key, &[]);
     }
     // A queda vem como horário; a frase diz há quanto tempo.
     if item.code == "machine_down" && let Some(since) = values.get_mut(1) {
@@ -807,12 +811,18 @@ fn host_block(host: &HostBlock) -> Host {
 // Acesso de fora e limpeza
 
 fn connect_tile(state: &ConnectState) -> Tile {
-    let (tone, value) = match (state.enabled, state.running) {
-        // A mesma regra do aviso `connect_failed`: com os dois filhos de pé o erro é passageiro.
-        (enabled, running) if state.error.is_some() && !(enabled && running) => (Tone::Bad, tr_shared("status_connect_failed", &[])),
-        (true, true) => (Tone::Ok, tr("status_on")),
-        (true, false) => (Tone::Warn, tr("status_connect_stopped")),
-        (false, _) => (Tone::Faint, tr("status_off")),
+    let step = state.stage.as_ref().map(|stage| stage.step);
+    // Passo em andamento tem nome; pronto, parado e desconhecido ficam com a frase de antes.
+    let linking = step.filter(|step| !matches!(step, ConnectStep::Ready | ConnectStep::Failed)).and_then(super::super::connect::step_label);
+    let (tone, value) = match (state.enabled, state.running, linking) {
+        // A mesma regra do aviso `connect_failed`: com os dois filhos de pé o erro é passageiro. A ligação que parou num
+        // passo é erro mesmo assim (certificado, conferência de fora).
+        (enabled, running, _) if (state.error.is_some() && !(enabled && running)) || step == Some(ConnectStep::Failed) =>
+            (Tone::Bad, tr_shared("status_connect_failed", &[])),
+        (_, _, Some(step)) => (Tone::Warn, tr_shared("connect_step_now", &[("step", &step)])),
+        (true, true, None) => (Tone::Ok, tr("status_on")),
+        (true, false, None) => (Tone::Warn, tr("status_connect_stopped")),
+        (false, _, None) => (Tone::Faint, tr("status_off")),
     };
     Tile { icon: TileIcon::Globe, tone, title: "Connect".into(), value }
 }
@@ -915,6 +925,31 @@ mod tests {
         let Block::Health(health) = &blocks[0] else { unreachable!() };
         assert_eq!(health.items[0].text, format!("Connect com erro: {cause}"));
         assert!(health.items[0].connect);
+    }
+
+    #[test]
+    fn connect_attention_with_a_stage_code_reads_as_its_phrase() {
+        crate::i18n::english_in_this_thread(false);
+        let mut snapshot = fixture();
+        snapshot.attention = vec![Attention { severity: Severity::Bad, code: "connect_failed".into(), target: AttentionTarget::Outside, args: vec!["connect_certificate_timeout".into()] }];
+        let blocks = view_model_in(&snapshot, &brt());
+        let Block::Health(health) = &blocks[0] else { unreachable!() };
+        assert_eq!(health.items[0].text, format!("Connect com erro: {}", tr_shared("connect_failed_certificate", &[])));
+    }
+
+    /// Ligando, o bloco diz o passo; a ligação que parou num passo é erro mesmo com os dois filhos de pé.
+    #[test]
+    fn connect_tile_shows_the_linking_step() {
+        use hangar_api::status::{ConnectStage, ConnectStep};
+        crate::i18n::english_in_this_thread(false);
+        let tile = |enabled, running, stage| connect_tile(&ConnectState { enabled, running, error: None, stage });
+        let linking = tile(true, false, Some(ConnectStage::downloading(1, Some(2))));
+        assert_eq!((linking.tone, linking.value.as_str()), (Tone::Warn, "Ligando: Baixando o Caddy…"));
+        assert_eq!(tile(true, true, Some(ConnectStage::at(ConnectStep::Certificate))).value, "Ligando: Emitindo o certificado…");
+        let failed = tile(true, true, Some(ConnectStage::failed("connect_outside_unreachable")));
+        assert_eq!((failed.tone, failed.value), (Tone::Bad, tr_shared("status_connect_failed", &[])));
+        assert_eq!(tile(true, true, Some(ConnectStage::at(ConnectStep::Ready))).tone, Tone::Ok);
+        assert_eq!(tile(true, false, Some(ConnectStage::at(ConnectStep::Unknown))).value, tr("status_connect_stopped"), "passo desconhecido: o de antes");
     }
 
     #[test]

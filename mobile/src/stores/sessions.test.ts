@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { baseOf, configureApi, configureDiag, definirArmazem, _resetRotasForTests, estaDesligado, isServerParked, registrarFalha, registrarSucesso, retryAfterMs, retentarAgora } from '@hangar/core';
 import { prefs } from './prefs';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -13,7 +13,7 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 import { useServers } from './servers';
-import { useSessions, WARM_RESUME_COALESCE_MS, _resetSessionsForTests, configureBootSnapshotStorage, markLeavingPair, setPairNotice, setMachineDiscovery } from './sessions';
+import { useSessions, WARM_RESUME_COALESCE_MS, _resetSessionsForTests, configureBootSnapshotStorage, markLeavingPair, setPairNotice, setMachineDiscovery, setConnectAccount, connectAccountChanged } from './sessions';
 import { BOOT_SNAPSHOT_KEY, saveBootSnapshot } from './bootSnapshot';
 import { workReviewSummaries } from '../features/workReview/summaries';
 
@@ -282,7 +282,267 @@ describe('credencial de aparelho e rota do Connect', () => {
 
     expect(useServers.getState().servers[0]).toMatchObject({ token: 'device-token', deviceId: 'dev1', ownerToken: 'owner-password', remote });
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/connect/devices/self'))).toHaveLength(1);
+    // A rota aprendida reabre a lista já por ela.
+    await vi.waitFor(() => expect(created).toHaveLength(3));
+    expect(created[2].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
+    release();
+  });
+
+  test('a rota do Connect que não se grava deixa a classe do erro no diário', async () => {
+    machine(connectUrl);
+    const diagnostics: Record<string, unknown>[] = [];
+    configureDiag({ registrar: (entry) => { diagnostics.push({ ...entry }); }, novoReq: () => 'connect-teste' });
+    const rememberDevice = useServers.getState().rememberDevice;
+    onTestFinished(() => useServers.setState({ rememberDevice }));
+    useServers.setState({ rememberDevice: () => { throw new SyntaxError('cofre ilegível'); } });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(diagnostics).toContainEqual(expect.objectContaining({ evento: 'connect.rota_nao_gravada', classe: 'json_invalid' })),
+      { timeout: 5000 });
+    release();
+  });
+
+  test('Connect que liga com o app aberto pelo Tailscale troca a senha e reabre a lista pelo Connect', async () => {
+    machine(connectUrl);
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let connect: string | null = null;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === '/api/alcance' ? response({ enderecos: [], connect }) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('connect', JSON.stringify({ host: null }));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/alcance'))).toBe(true));
+    await settle();
+    expect(useServers.getState().servers[0].credential).toBeUndefined();
+
+    // Mesmo dentro dos 30 s em que a leitura de `/api/alcance` fica guardada.
+    connect = connectUrl;
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(useServers.getState().servers[0].credential).toBe('device'));
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    created[1].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(created).toHaveLength(3));
+
+    expect(useServers.getState().servers[0]).toMatchObject({ token: 'device-token', connect: { url: connectUrl, id: 'home' }, remote });
+    expect(created[2].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
+    release();
+  });
+
+  test('o mesmo host de novo tenta outra vez quando a primeira leitura ainda não trazia o Connect', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let connect: string | null = null;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === '/api/alcance' ? response({ enderecos: [], connect }) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await settle();
+    await settle();
+    expect(useServers.getState().servers[0].connect).toBeUndefined();
+
+    connect = connectUrl;
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(useServers.getState().servers[0].connect).toMatchObject({ url: connectUrl, id: 'home' }));
+    release();
+  });
+
+  test('evento connect repetido não troca a credencial de novo nem reabre a lista', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    created[0].trigger('sessions', '[]');
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await settle();
+    await settle();
+
+    expect(created).toHaveLength(1);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/connect/devices/self'))).toBe(false);
+    release();
+  });
+
+  test('evento connect durante a primeira leitura, que volta sem rota, ainda leva ao Connect', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let connect: string | null = null;
+    let releaseFirst: (() => void) | undefined;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (new URL(url).pathname !== '/api/alcance') return answer(url, init);
+      const body = { enderecos: [], connect };
+      // A primeira leitura sai antes do túnel e só volta depois do evento.
+      if (!releaseFirst) await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      return response(body);
+    });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+    connect = connectUrl;
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    releaseFirst?.();
+    await vi.waitFor(() => expect(useServers.getState().servers[0].connect).toMatchObject({ url: connectUrl, id: 'home' }));
+    release();
+  });
+
+  test('rota do Connect que falhou ao gravar é lida de novo no próximo aviso do host', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const rememberConnect = useServers.getState().rememberConnect;
+    onTestFinished(() => useServers.setState({ rememberConnect }));
+    let failOnce = true;
+    useServers.setState({ rememberConnect: (...args: Parameters<typeof rememberConnect>) => {
+      if (failOnce) { failOnce = false; throw new SyntaxError('cofre ilegível'); }
+      return rememberConnect(...args);
+    } });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(failOnce).toBe(false));
+    await settle();
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(useServers.getState().servers[0].connect).toMatchObject({ url: connectUrl, id: 'home' }));
+    release();
+  });
+
+  test('aviso do host com o alcance falhando na hora: a leitura se repete sozinha e acha o Connect', async () => {
+    vi.useFakeTimers();
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let refusing = true;
+    const reads = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/alcance')).length;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === '/api/alcance' && refusing ? response({}, 503) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(created).toHaveLength(1);
+    created[0].trigger('sessions', '[]');
+    await vi.advanceTimersByTimeAsync(0);
+    const beforeEvent = reads();
+    // O serviço manda o host uma vez só no stream aberto; a leitura que ele dispara falha.
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(beforeEvent + 1);
+    expect(useServers.getState().servers[0].connect).toBeUndefined();
+
+    refusing = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(useServers.getState().servers[0].connect).toEqual({ url: connectUrl, id: 'home' });
+    release();
+  });
+
+  test('a repetição da leitura do Connect tem teto e para quando o aviso muda', async () => {
+    vi.useFakeTimers();
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    const reads = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/alcance')).length;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === '/api/alcance' ? response({}, 503) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.advanceTimersByTimeAsync(3000);
+    created[0].trigger('sessions', '[]');
+    await vi.advanceTimersByTimeAsync(0);
+    const beforeEvent = reads();
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.advanceTimersByTimeAsync(600_000);
+    const retried = reads() - beforeEvent - 1;
+    expect(retried).toBeGreaterThan(0);
+    expect(retried).toBeLessThanOrEqual(3);
+
+    const settledReads = reads();
+    created[0].trigger('connect', JSON.stringify({ host: 'pc2.acme.hangar.dev.br' }));
+    await vi.advanceTimersByTimeAsync(1000);
+    created[0].trigger('connect', JSON.stringify({ host: null }));
+    await vi.advanceTimersByTimeAsync(600_000);
+    // Só a leitura do host novo: o aviso que virou nulo cancela a repetição dela.
+    expect(reads()).toBe(settledReads + 1);
+    expect(created).toHaveLength(1);
+    release();
+  });
+
+  test('primeira lista seguida do evento connect lê o alcance uma vez só', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
+    const rememberConnect = useServers.getState().rememberConnect;
+    onTestFinished(() => useServers.setState({ rememberConnect }));
+    let stored = 0;
+    useServers.setState({ rememberConnect: (...args: Parameters<typeof rememberConnect>) => { stored += 1; return rememberConnect(...args); } });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    // O aviso chega depois de a leitura da lista gravar a rota.
+    await vi.waitFor(() => expect(stored).toBe(1));
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await settle();
+    await settle();
+
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/alcance'))).toHaveLength(1);
+    expect(created).toHaveLength(1);
+    release();
+  });
+
+  test('túnel que volta com o Connect já gravado tira a lista do Tailscale uma vez', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let tunnelUp = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      !tunnelUp && url.startsWith(connectUrl) ? response({}, 502) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0].url.startsWith(connectUrl)).toBe(false);
+    created[0].trigger('connect', JSON.stringify({ host: null }));
+    created[0].trigger('sessions', '[]');
+    await settle();
+
+    tunnelUp = true;
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    expect(created[1].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
+    // A lista reaberta anuncia o mesmo host: não reconecta de novo.
+    created[1].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    created[1].trigger('sessions', '[]');
+    await settle();
+    await settle();
     expect(created).toHaveLength(2);
+    release();
+  });
+
+  test('leitura do Connect vencida por um anúncio mais novo não grava a rota velha nem fecha a lista reaberta', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    const newerUrl = 'https://pc2.acme.hangar.dev.br';
+    const reads: ((connect: string) => void)[] = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (new URL(url).pathname !== '/api/alcance') return answer(url, init);
+      return new Promise<Response>((resolve) => { reads.push((connect) => resolve(response({ enderecos: [], connect }))); });
+    });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    created[0].trigger('connect', JSON.stringify({ host: 'pc2.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    // A leitura do host novo volta primeiro e reabre a lista por ele; a do anterior chega depois.
+    reads[1](newerUrl);
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    reads[0](connectUrl);
+    await settle();
+    await settle();
+
+    expect(useServers.getState().servers[0].connect).toMatchObject({ url: newerUrl });
+    expect(created).toHaveLength(2);
+    expect(created[1].close).not.toHaveBeenCalled();
     release();
   });
 
@@ -699,6 +959,69 @@ test.each([
     await settle();
     for (const timer of timers) clearTimeout(timer);
     for (const controller of controllers) controller.abort();
+    timeout.mockRestore();
+    _resetRotasForTests();
+  }
+});
+
+test('volta do segundo plano: com a lista já aberta, a segunda prova do Connect, mais lenta, ainda chega antes de a lista desistir da rota', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const controller = new AbortController();
+    timers.push(setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms));
+    return controller.signal;
+  });
+  const registrar = vi.fn();
+  configureDiag({ registrar, novoReq: () => 'route-test' });
+  const connect = 'https://home.acme.hangar.dev.br';
+  const target = {
+    id: 'srv1', label: 'srv1', baseUrl: 'https://home.tail.ts.net', token: 'device-token',
+    credential: 'device' as const, deviceId: 'dev1', lan: { url: '', id: 'home' }, connect: { url: connect, id: 'home' },
+  };
+  useServers.setState({ servers: [target], activeId: target.id });
+  const key = createHash('sha256').update('device-token').digest('hex');
+  // Antes da pausa a prova responde na hora; na volta, a rede ainda acorda.
+  let waking = false;
+  let provas = 0;
+  fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+    const parsed = new URL(url);
+    if (parsed.origin !== connect) return Promise.reject(new TypeError('Network request failed'));
+    if (parsed.pathname === '/api/peers/prova') {
+      const desafio = parsed.searchParams.get('desafio');
+      const prova = createHmac('sha256', key).update(`${desafio}|home|${parsed.host}`).digest('hex');
+      if (!waking) return Promise.resolve(response({ identificador: 'home', prova }));
+      // A primeira fica sem resposta até o prazo; a segunda leva 1,5 s.
+      if (++provas === 1) return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
+      return new Promise((resolve) => { timers.push(setTimeout(() => resolve(response({ identificador: 'home', prova })), 1500)); });
+    }
+    if (parsed.pathname === '/api/sessions') return Promise.resolve(response([{ name: 'principal', state: 'working', jsonl: '/j/principal.jsonl' }]));
+    return Promise.reject(new Error(`unexpected_request: ${url}`));
+  });
+  const listReads = () => fetchMock.mock.calls.filter(([url]) => url === `${connect}/api/sessions`).length;
+  const release = useSessions.getState().retain();
+  try {
+    await settle();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(baseOf(target)).toBe(connect);
+    const streamsBefore = created.length;
+    const readsBefore = listReads();
+    useSessions.getState().setForeground(false);
+    waking = true;
+    useSessions.getState().setForeground(true);
+    await settle();
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(provas).toBe(2);
+    expect(baseOf(target)).toBe(connect);
+    expect(listReads()).toBeGreaterThan(readsBefore);
+    expect(created.length).toBeGreaterThan(streamsBefore);
+    expect(created.at(-1)!.url.startsWith(`${connect}/api/sessions/events`)).toBe(true);
+    expect(useSessions.getState().byServer[0].error).toBeNull();
+    expect(registrar).not.toHaveBeenCalledWith(expect.objectContaining({ evento: 'rota.falhou' }), expect.anything());
+  } finally {
+    release();
+    for (const timer of timers) clearTimeout(timer);
     timeout.mockRestore();
     _resetRotasForTests();
   }
@@ -1261,14 +1584,20 @@ describe('recusas e recuperação da lista', () => {
 
   test('só para o servidor depois de o Connect também falhar', async () => {
     const proofs = serverBehindConnect(false);
+    // O Connect sem resposta ganha uma segunda prova 1 s depois, antes de a decisão desistir dele.
+    const connectRetried = async () => {
+      for (let i = 0; i < 4; i++) await settle();
+      await advance(1000);
+      for (let i = 0; i < 4; i++) await settle();
+    };
     const rel = useSessions.getState().retain();
-    for (let i = 0; i < 4; i++) await settle();
+    await connectRetried();
     created.find((es) => es.url.includes('8765'))!.trigger('sessions', '[]');
     for (const delay of [2000, 5000, 30000]) {
       expect(isServerParked('srv2')).toBe(false);
       created.filter((es) => es.url.includes('8766')).at(-1)!.onerror?.({});
       await advance(delay);
-      for (let i = 0; i < 4; i++) await settle();
+      await connectRetried();
     }
 
     expect(isServerParked('srv2')).toBe(true);
@@ -1334,6 +1663,322 @@ describe('recusas e recuperação da lista', () => {
     await failSecondServerThreeTimes();
     expect(isServerParked('srv2')).toBe(false);
     rel();
+  });
+
+  describe('aviso do Connect de que a máquina em queda de rede voltou', () => {
+    const service = 'https://connect.test';
+    const host = 'pc1.acme.hangar.dev.br';
+    const eventsUrl = `${service}/v1/machines/events`;
+    const online = (machineHost = host) => JSON.stringify({ machine_id: 'pc1', host: machineHost });
+    const notices = () => created.filter((es) => es.url === eventsUrl);
+    const machineStreams = () => created.filter((es) => es.url !== eventsUrl);
+
+    // Só a máquina, sem nenhuma outra respondendo: ela não para e fica na espera longa.
+    function lostMachine(withAccount = true) {
+      const machine = { ...useServers.getState().servers[0], connect: { url: `https://${host}`, id: 'pc1' } };
+      useServers.setState({ servers: [machine], activeId: null });
+      const state = { up: false };
+      if (withAccount) setConnectAccount(async () => ({ serviceUrl: service, token: 'account-token' }));
+      fetchMock.mockImplementation(async () => {
+        if (!state.up) throw new TypeError('offline');
+        return response([]);
+      });
+      const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${machine.baseUrl}/api/sessions`).length;
+      return { state, attempts };
+    }
+
+    // Quatro quedas de rede seguidas: a quinta tentativa só sai 60 s depois.
+    async function fourDrops() {
+      const rel = useSessions.getState().retain();
+      await settle();
+      for (const [index, delay] of [2000, 5000, 30000].entries()) {
+        machineStreams()[index].onerror?.({});
+        await advance(delay);
+      }
+      expect(retryAfterMs('srv1')).toBe(60_000);
+      return rel;
+    }
+
+    test('abre um stream só com máquina esperando e conta guardada', async () => {
+      lostMachine();
+      const rel = useSessions.getState().retain();
+      await settle();
+      expect(notices()).toHaveLength(0);
+      machineStreams()[0].onerror?.({});
+      await settle();
+      expect(notices()).toHaveLength(1);
+      expect(notices()[0].opts.headers).toEqual({ Authorization: 'Bearer account-token' });
+      await advance(120_000);
+      expect(notices()).toHaveLength(1);
+      rel();
+    });
+
+    test('online do host da máquina tenta de novo na hora', async () => {
+      const { state, attempts } = lostMachine();
+      const rel = await fourDrops();
+      const before = attempts();
+      state.up = true;
+      notices().at(-1)!.trigger('online', online());
+      await settle();
+      expect(attempts()).toBe(before + 1);
+      expect(useSessions.getState().byServer[0].error).toBeNull();
+      rel();
+    });
+
+    test('online de outra máquina não mexe na espera', async () => {
+      const { state, attempts } = lostMachine();
+      const rel = await fourDrops();
+      const before = attempts();
+      state.up = true;
+      notices().at(-1)!.trigger('online', online('pc2.acme.hangar.dev.br'));
+      await settle();
+      expect(attempts()).toBe(before);
+      rel();
+    });
+
+    test('a máquina de volta fecha o stream', async () => {
+      const { state } = lostMachine();
+      const rel = await fourDrops();
+      const stream = notices().at(-1)!;
+      state.up = true;
+      stream.trigger('online', online());
+      await settle();
+      expect(stream.close).toHaveBeenCalled();
+      await advance(120_000);
+      expect(notices().at(-1)).toBe(stream);
+      rel();
+    });
+
+    test('segundo plano fecha o stream e a volta reabre', async () => {
+      lostMachine();
+      const rel = await fourDrops();
+      const stream = notices().at(-1)!;
+      const count = notices().length;
+      useSessions.getState().setForeground(false);
+      expect(stream.close).toHaveBeenCalled();
+      await advance(120_000);
+      expect(notices()).toHaveLength(count);
+      useSessions.getState().setForeground(true);
+      await settle();
+      expect(notices()).toHaveLength(count + 1);
+      rel();
+    });
+
+    test('sem conta no aparelho não abre stream nenhum', async () => {
+      lostMachine(false);
+      const rel = await fourDrops();
+      await advance(300_000);
+      expect(notices()).toHaveLength(0);
+      rel();
+    });
+
+    test('erro reabre em 5 s, 10 s, 30 s e 60 s, com uma entrada no diário', async () => {
+      lostMachine();
+      const failures: unknown[] = [];
+      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_events') failures.push(entry); }, novoReq: () => '' });
+      const rel = await fourDrops();
+      for (const wait of [5000, 10_000, 30_000, 60_000, 60_000]) {
+        const count = notices().length;
+        notices().at(-1)!.onerror?.({});
+        await advance(wait - 1);
+        expect(notices()).toHaveLength(count);
+        await advance(1);
+        expect(notices()).toHaveLength(count + 1);
+      }
+      expect(failures).toHaveLength(1);
+      rel();
+    });
+
+    test('401 não reabre até a conta mudar', async () => {
+      lostMachine();
+      const rel = await fourDrops();
+      const count = notices().length;
+      notices().at(-1)!.onerror?.({ xhrStatus: 401 });
+      await advance(600_000);
+      expect(notices()).toHaveLength(count);
+      setConnectAccount(async () => ({ serviceUrl: service, token: 'new-token' }));
+      await advance(1_800_000);
+      expect(notices()).toHaveLength(count + 1);
+      expect(notices().at(-1)!.opts.headers).toEqual({ Authorization: 'Bearer new-token' });
+      rel();
+    });
+
+    const listUrl = `${service}/v1/machines`;
+    const listings = () => fetchMock.mock.calls.filter(([url]) => url === listUrl).length;
+    // O serviço inscreve o stream antes de responder: a abertura é o sinal de que ele já recebe os avisos.
+    async function opened() {
+      notices().at(-1)!.trigger('open', '');
+      await settle();
+    }
+    // O serviço responde a leitura das máquinas com o túnel dela no estado de `state.up`; `vps.up` falso derruba a leitura.
+    function serviceLists(state: { up: boolean }, vps = { up: true }) {
+      const machineFetch = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url !== listUrl) return machineFetch(url, init);
+        if (!vps.up) throw new TypeError('offline');
+        const body = JSON.stringify([{ machine_id: 'pc1', name: 'pc1', host, online: state.up }]);
+        return { ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body) } as Response;
+      });
+    }
+
+    test('máquina já online quando o stream abre reconecta sem evento', async () => {
+      const { state, attempts } = lostMachine();
+      serviceLists(state);
+      const back: unknown[] = [];
+      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_online') back.push(entry); }, novoReq: () => '' });
+      const rel = await fourDrops();
+      await opened();
+      expect(listings()).toBe(1);
+      const before = attempts();
+      state.up = true;
+      notices().at(-1)!.onerror?.({});
+      await advance(5000);
+      await opened();
+      expect(listings()).toBe(2);
+      expect(attempts()).toBe(before + 1);
+      expect(useSessions.getState().byServer[0].error).toBeNull();
+      expect(back).toHaveLength(1);
+      rel();
+    });
+
+    test('leitura das máquinas que falha não derruba o stream e vai ao diário uma vez', async () => {
+      const { state, attempts } = lostMachine();
+      const failures: unknown[] = [];
+      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_events') failures.push(entry); }, novoReq: () => '' });
+      const rel = await fourDrops();
+      const stream = notices().at(-1)!;
+      await opened();
+      expect(listings()).toBe(1);
+      expect(failures).toHaveLength(1);
+      await advance(120_000);
+      expect(stream.close).not.toHaveBeenCalled();
+      expect(notices()).toHaveLength(1);
+      stream.onerror?.({});
+      await advance(5000);
+      await opened();
+      expect(listings()).toBe(2);
+      expect(failures).toHaveLength(1);
+      const before = attempts();
+      state.up = true;
+      notices().at(-1)!.trigger('online', online());
+      await settle();
+      expect(attempts()).toBe(before + 1);
+      rel();
+    });
+
+    test('máquina que cai e volta com a VPS fora não pula a espera de reabertura', async () => {
+      const { state } = lostMachine();
+      const rel = useSessions.getState().retain();
+      await settle();
+      machineStreams()[0].onerror?.({});
+      await settle();
+      expect(notices()).toHaveLength(1);
+      notices()[0].onerror?.({});
+      // Volta e cai de novo antes dos 5 s da espera.
+      state.up = true;
+      await advance(2000);
+      expect(useSessions.getState().byServer[0].error).toBeNull();
+      state.up = false;
+      machineStreams().at(-1)!.onerror?.({});
+      await settle();
+      expect(notices()).toHaveLength(1);
+      await advance(2999);
+      expect(notices()).toHaveLength(1);
+      await advance(1);
+      expect(notices()).toHaveLength(2);
+      // O recuo segue de onde estava: a próxima espera é de 10 s, não de 5 s.
+      notices().at(-1)!.onerror?.({});
+      await advance(9999);
+      expect(notices()).toHaveLength(2);
+      await advance(1);
+      expect(notices()).toHaveLength(3);
+      rel();
+    });
+
+    test('online com a máquina ainda fora registra a volta uma vez por queda', async () => {
+      lostMachine();
+      const back: unknown[] = [];
+      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_online') back.push(entry); }, novoReq: () => '' });
+      const rel = await fourDrops();
+      for (let i = 0; i < 3; i++) {
+        notices().at(-1)!.trigger('online', online());
+        await advance(1000);
+      }
+      expect(back).toHaveLength(1);
+      rel();
+    });
+
+    test('sair da conta fecha o stream dela, e o aviso que ainda chegar não tenta a máquina', async () => {
+      const { state, attempts } = lostMachine();
+      const rel = await fourDrops();
+      const stream = notices().at(-1)!;
+      const count = notices().length;
+      setConnectAccount(async () => null);
+      connectAccountChanged();
+      expect(stream.close).toHaveBeenCalled();
+      const before = attempts();
+      state.up = true;
+      stream.trigger('online', online());
+      await settle();
+      expect(attempts()).toBe(before);
+      await advance(300_000);
+      expect(notices()).toHaveLength(count);
+      rel();
+    });
+
+    test('trocar de conta troca o stream pelo da conta nova', async () => {
+      lostMachine();
+      const rel = await fourDrops();
+      const stream = notices().at(-1)!;
+      setConnectAccount(async () => ({ serviceUrl: service, token: 'other-token' }));
+      connectAccountChanged();
+      expect(stream.close).toHaveBeenCalled();
+      await settle();
+      expect(notices().at(-1)).not.toBe(stream);
+      expect(notices().at(-1)!.opts.headers).toEqual({ Authorization: 'Bearer other-token' });
+      rel();
+    });
+
+    test('a leitura das máquinas espera o stream abrir: a que saísse antes perderia o aviso de antes da inscrição', async () => {
+      const { state, attempts } = lostMachine();
+      serviceLists(state);
+      const rel = await fourDrops();
+      expect(listings()).toBe(0);
+      // A máquina entra depois da leitura e antes de o serviço inscrever o stream: só a leitura depois da abertura a vê.
+      state.up = true;
+      const before = attempts();
+      notices().at(-1)!.trigger('open', '');
+      await settle();
+      expect(listings()).toBe(1);
+      expect(attempts()).toBe(before + 1);
+      rel();
+    });
+
+    test('máquina parada volta pelo aviso', async () => {
+      const first = useServers.getState().servers[0];
+      const parked = { ...second, connect: { url: `https://${host}`, id: 'pc1' } };
+      useServers.setState({ servers: [first, parked], activeId: first.id });
+      setConnectAccount(async () => ({ serviceUrl: service, token: 'account-token' }));
+      const state = { up: false };
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes('/api/peers/check')) return response({ identificador: '', motivo: '', tempo_ms: 1, estado: 'falhou' });
+        if (url.startsWith(parked.baseUrl) && !state.up) throw new TypeError('offline');
+        return response([]);
+      });
+      const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${parked.baseUrl}/api/sessions`).length;
+      const rel = useSessions.getState().retain();
+      await settle();
+      machineStreams().find((es) => !es.url.includes('8766'))!.trigger('sessions', '[]');
+      await failSecondServerThreeTimes();
+      expect(isServerParked('srv2')).toBe(true);
+      const before = attempts();
+      state.up = true;
+      notices().at(-1)!.trigger('online', online());
+      await settle();
+      expect(isServerParked('srv2')).toBe(false);
+      expect(attempts()).toBeGreaterThan(before);
+      rel();
+    });
   });
 
   test('volta ao app não reinicia a espera de inativo depois de três falhas seguidas', async () => {

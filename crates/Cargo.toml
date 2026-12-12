@@ -107,6 +107,9 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 regex = "=1.13.1"
 unicode-normalization = "=0.1.25"
 md-5 = "=0.10.6"
+# Cifra do canal de controle do túnel do Connect (AES-128-CFB do frp), na geração do cipher 0.4.
+aes = "=0.8.4"
+cfb-mode = "=0.8.2"
 sha1_smol = "=1.0.1"
 # Busca de bytes nos transcripts; já vem pelo regex, sem crate novo.
 memchr = "=2.8.3"
@@ -175,6 +178,12 @@ proptest = "=1.12.0"
 num-bigint = "=0.5.1"
 ring = "=0.17.14"
 tokio-tungstenite = "=0.29.0"
+# Túnel do Connect (`hangar-connect/src/tunnel/transport.rs`): yamux da libp2p, que segue lendo a conexão com
+# stream parado (sem leitura o ping do `frps` fica sem resposta e ele derruba a sessão), e TLS sobre o TCP com a
+# configuração rustls do próprio crate. O `tokio-util` adapta os streams dele ao tokio.
+yamux = "=0.14.1"
+tokio-util = "=0.7.19"
+tokio-rustls = { version = "=0.26.6", default-features = false }
 # Aparelho iOS pelo cabo (`device_install`): versão provada no iPad, a mesma que o isideload usa, e com o
 # mesmo backend de cripto dele (ring).
 idevice = { version = "=0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "afc", "installation_proxy", "misagent", "core_device_proxy", "remote_pairing", "tcp", "tunnel_tcp_stack", "xpc", "rsd", "pair"] }

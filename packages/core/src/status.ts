@@ -3,6 +3,8 @@
 import { apiFetchForServer, ensureConfirmedRoute } from './api';
 import { apiEnv, type EventSourceLike } from './apiEnv';
 import { novoReq, registrar as registrarDiag } from './diag';
+import { intlLocale } from './i18n';
+import * as m from './paraglide/messages';
 import { baseOf } from './rota';
 import type { Server } from './servers';
 
@@ -186,7 +188,95 @@ export interface StatusPcBlock {
 }
 
 /** `enabled`: supervisão ligada pela pessoa; `running`: os dois filhos de pé; `error`: último erro, só com a máquina ligada. */
-export interface StatusConnectState { enabled: boolean; running: boolean; error?: string }
+export interface StatusConnectState { enabled: boolean; running: boolean; error?: string; stage?: StatusConnectStage }
+
+/**
+ * Passo da ligação (contrato C3); `done_bytes`/`total_bytes` só no download, `code` e `at` (último passo atingido) só em `failed`.
+ * `step` fica `string`: servidor mais novo pode mandar passo que este cliente não conhece.
+ */
+export interface StatusConnectStage { step: string; done_bytes?: number; total_bytes?: number; code?: string; at?: string }
+
+/** `working`: a linha "Ligando: <passo>…" e, no download com total, a barra; `failed`: o erro e onde parou. */
+export type ConnectStageView =
+  | { kind: 'working'; text: string; progress?: { fraction: number; text: string } }
+  | { kind: 'failed'; text: string; at?: string }
+  | { kind: 'ready' };
+
+const CONNECT_STEP_TEXT: Record<string, () => string> = {
+  signing_in: m.connect_step_signing_in,
+  registering: m.connect_step_registering,
+  downloading_caddy: m.connect_step_downloading_caddy,
+  tunnel_login: m.connect_step_tunnel_login,
+  starting_site: m.connect_step_starting_site,
+  certificate: m.connect_step_certificate,
+  checking_outside: m.connect_step_checking_outside,
+};
+
+const CONNECT_FAILURES: Record<string, () => string> = {
+  connect_download_failed: m.connect_failed_download,
+  connect_binary_hash: m.connect_failed_binary,
+  connect_binary_missing: m.connect_failed_binary,
+  connect_binary_write_failed: m.connect_failed_write,
+  connect_private_failed: m.connect_failed_write,
+  connect_path_invalid: m.connect_failed_write,
+  connect_platform_unsupported: m.connect_failed_platform,
+  connect_program_blocked: m.connect_failed_program_blocked,
+  connect_program_missing: m.connect_failed_program_missing,
+  connect_start_failed: m.connect_failed_start,
+  connect_leftover_alive: m.connect_failed_start,
+  connect_child_failed: m.connect_failed_start,
+  connect_child_down: m.connect_failed_start,
+  connect_taskkill_missing: m.connect_failed_start,
+  connect_state_unreadable: m.connect_failed_start,
+  connect_service_invalid: m.connect_failed_start,
+  connect_port_is_main: m.connect_failed_port,
+  connect_port_busy: m.connect_failed_port,
+  connect_tunnel_login_refused: m.connect_failed_tunnel_login,
+  connect_tunnel_proxy_refused: m.connect_failed_tunnel_proxy,
+  connect_tunnel_down: m.connect_failed_tunnel_down,
+  connect_certificate_timeout: m.connect_failed_certificate,
+  connect_outside_unreachable: m.connect_failed_outside,
+};
+
+const MIB = 1024 * 1024;
+
+// O formatador custa caro para montar a cada leitura: um por idioma.
+let mbFormatCache: { locale: string; format: Intl.NumberFormat } | null = null;
+function mbFormat(): Intl.NumberFormat {
+  const locale = intlLocale();
+  if (mbFormatCache?.locale !== locale) {
+    mbFormatCache = { locale, format: new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) };
+  }
+  return mbFormatCache.format;
+}
+
+// O nome vem do servidor: `constructor` ou `toString` achariam a função herdada do Object.
+const own = <T>(table: Record<string, T>, key: string | undefined): T | undefined =>
+  key !== undefined && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+
+/** A frase de um código da ligação que parou; `undefined` para o que este cliente não conhece. */
+export const connectFailureText = (code: string): string | undefined => own(CONNECT_FAILURES, code)?.();
+
+/** O que a tela diz do passo da ligação, já no idioma do aparelho. */
+export function connectStageView(stage: StatusConnectStage): ConnectStageView {
+  if (stage.step === 'ready') return { kind: 'ready' };
+  if (stage.step === 'failed') {
+    const text = own(CONNECT_FAILURES, stage.code)?.() ?? m.connect_failed_generic();
+    // Servidor antigo não manda `at`, e passo que este cliente não conhece não tem nome: fica só o erro.
+    const at = own(CONNECT_STEP_TEXT, stage.at);
+    return at ? { kind: 'failed', text, at: m.connect_failed_at({ step: at() }) } : { kind: 'failed', text };
+  }
+  const name = own(CONNECT_STEP_TEXT, stage.step);
+  if (!name) return { kind: 'working', text: m.native_connect_turning_on() };
+  const text = m.connect_step_now({ step: name() });
+  const { done_bytes: done, total_bytes: total } = stage;
+  if (stage.step !== 'downloading_caddy' || done === undefined || !total) return { kind: 'working', text };
+  const mb = mbFormat();
+  return {
+    kind: 'working', text,
+    progress: { fraction: Math.min(done / total, 1), text: m.connect_download_progress({ done: mb.format(done / MIB), total: mb.format(total / MIB) }) },
+  };
+}
 
 export interface StatusOutsideBlock {
   connect?: StatusConnectState;

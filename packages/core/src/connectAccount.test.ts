@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail, confirmEmail, confirmPasswordReset, deleteAccount, deviceStatus,
   endAccountSessions, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn,
-  signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
+  openMachineEvents, parseMachineOnline, signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
 import { installCode } from './installCode';
 import { _resetRotasForTests } from './rota';
 import type { Server } from './servers';
@@ -677,5 +677,26 @@ describe('signInAnywhere', () => {
   it('cofre vazio entra sem máquinas', async () => {
     machines({ 'casa.ana.hangar.dev.br': { password: PASSWORD, blob: null } });
     expect(await signInAnywhere('lhais@casa', PASSWORD, deps)).toEqual({ kind: 'guest', host: 'casa.ana.hangar.dev.br', servers: [] });
+  });
+});
+
+describe('avisos de máquina da conta', () => {
+  it('abre o stream do serviço só com o token da conta', () => {
+    const create = vi.fn(() => ({ addEventListener() {}, removeEventListener() {}, close() {}, onerror: null, onopen: null, readyState: 0 }));
+    configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized, origin: null, createEventSource: create });
+    openMachineEvents({ serviceUrl: `${SERVICE}/`, token: 'account-token', device: { id: 'd1', secret: 's1' } });
+    expect(create).toHaveBeenCalledWith(`${SERVICE}/v1/machines/events`,
+      { withCredentials: false, headers: { Authorization: 'Bearer account-token' } });
+  });
+
+  it('recusa serviço em http fora do loopback', () => {
+    expect(() => openMachineEvents({ serviceUrl: 'http://connect.example', token: 't' })).toThrow('connect_service_insecure');
+  });
+
+  it('lê o aviso online e descarta o torto', () => {
+    expect(parseMachineOnline('{"machine_id":"m1","host":"pc1.acme.hangar.dev.br"}')).toEqual({ machine_id: 'm1', host: 'pc1.acme.hangar.dev.br' });
+    expect(parseMachineOnline('{"machine_id":"m1"}')).toBeNull();
+    expect(parseMachineOnline('{"machine_id":"m1","host":"não é host"}')).toBeNull();
+    expect(parseMachineOnline('{')).toBeNull();
   });
 });
