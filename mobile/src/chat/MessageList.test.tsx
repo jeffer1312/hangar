@@ -46,7 +46,7 @@ vi.mock('./TaskList', () => ({ TaskList: () => null }));
 vi.mock('./tools/ToolCard', () => ({ ToolCard: () => null }));
 vi.mock('./tools/ToolDetailSheet', () => ({ ToolDetailSheet: () => null }));
 vi.mock('./tools/HtmlPageCard', () => ({ HtmlPageCard: () => null }));
-type ListHandle = Pick<LegendListRef, 'scrollToEnd'> & {
+type ListHandle = Pick<LegendListRef, 'scrollToEnd' | 'scrollToIndex'> & {
   getState: () => Partial<ReturnType<LegendListRef['getState']>>;
 };
 type ListProps = {
@@ -69,14 +69,14 @@ type ListProps = {
   onStartReached?: () => void;
 };
 const list = vi.hoisted(() => ({ memoRows: false, render: vi.fn(), data: vi.fn(), alignment: vi.fn(), props: vi.fn<(props: ListProps) => void>(),
-  scrollToEnd: vi.fn<LegendListRef['scrollToEnd']>(), geometry: {} as Partial<ReturnType<LegendListRef['getState']>> }));
+  scrollToEnd: vi.fn<LegendListRef['scrollToEnd']>(), scrollToIndex: vi.fn<LegendListRef['scrollToIndex']>(), geometry: {} as Partial<ReturnType<LegendListRef['getState']>> }));
 vi.mock('@legendapp/list/react-native', () => {
   // Como o real, com `list.memoRows`: a linha só é redesenhada quando o item muda.
   type RowProps = { item: { id: string }; renderItem: ListProps['renderItem'] };
   const Row = memo(({ item, renderItem }: RowProps) => renderItem({ item }), (a, b) => a.item === b.item);
   return { LegendList: (props: ListProps) => {
     const { data, renderItem, ListFooterComponent, alignItemsAtEnd, ref } = props;
-    useImperativeHandle(ref, () => ({ scrollToEnd: list.scrollToEnd, getState: () => list.geometry }));
+    useImperativeHandle(ref, () => ({ scrollToEnd: list.scrollToEnd, scrollToIndex: list.scrollToIndex, getState: () => list.geometry }));
     list.props(props);
     list.render(renderItem);
     list.data(data);
@@ -113,6 +113,7 @@ beforeEach(() => {
   list.alignment.mockClear();
   list.props.mockClear();
   list.scrollToEnd.mockClear();
+  list.scrollToIndex.mockReset().mockResolvedValue(undefined);
   list.geometry = {};
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{"ok":true}', { status: 200 })));
   // B está ativo, mas o chat abaixo é de A.
@@ -128,7 +129,111 @@ afterEach(() => {
 
 const groupEvents = (count = 2): ChatEvent[] => Array.from({ length: count }, (_, i) => ({ id: `thought-${i}`, kind: 'thinking', text: `thought-${i}-text` }));
 const latestList = () => list.props.mock.lastCall![0];
+const ownMessagesButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(`[aria-label="${m.native_my_messages()}"]`);
 const expandGroup = (container: HTMLElement) => act(() => container.querySelector<HTMLButtonElement>('[data-row] button')!.click());
+
+it('Minhas mensagens sobe entre mensagens próprias, pausa o fim e reinicia pelo botão do fim', () => {
+  vi.useFakeTimers();
+  const events = [
+    event({ id: 'first', text: 'Primeira pergunta' }),
+    event({ id: 'peer', text: '[de: outra] Aviso' }),
+    event({ id: 'last', text: 'Última pergunta' }),
+    event({ id: 'reply', kind: 'assistant_msg', text: 'Resposta longa' }),
+  ];
+  const initial = props(events, { sessionName: 'sess', serverId: 'a', hasOlder: false });
+  const { container, root } = mount(createElement(MessageList, initial));
+  const previous = () => ownMessagesButton(container);
+  expect(previous()).not.toBeNull();
+  act(() => previous()!.click());
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 2, viewPosition: 0 }));
+  expect(latestList().maintainScrollAtEnd).toBe(false);
+  act(() => previous()!.click());
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+  expect(previous()!.disabled).toBe(true);
+  act(() => container.querySelector<HTMLButtonElement>(`[aria-label="${m.msg_ir_ultima()}"]`)!.click());
+  expect(latestList().maintainScrollAtEnd).toBe(true);
+  list.scrollToEnd.mockClear();
+  act(() => root.render(createElement(MessageList, { ...initial, preview: 'Continuação' })));
+  act(() => vi.advanceTimersToNextFrame());
+  expect(list.scrollToEnd).toHaveBeenCalled();
+  act(() => previous()!.click());
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 2 }));
+});
+
+it('não oferece mensagens próprias no histórico de um subagente', () => {
+  const { container } = mount(createElement(MessageList, props([event({ id: 'parent-instruction' })], {
+    sessionName: 'sess', serverId: 'a', session: undefined, stateEvent: null, nestedScrollEnabled: true,
+  })));
+  expect(ownMessagesButton(container)).toBeNull();
+});
+
+it('Minhas mensagens busca páginas sem perguntas e conclui o salto quando a pergunta anterior chega', () => {
+  vi.useFakeTimers();
+  const onLoadOlder = vi.fn();
+  const current = event({ id: 'current', text: 'Pergunta atual' });
+  const initial = props([current], { sessionName: 'sess', serverId: 'a', hasOlder: true, onLoadOlder });
+  const { container, root } = mount(createElement(MessageList, initial));
+  const previous = () => ownMessagesButton(container)!;
+  act(() => previous().click());
+  list.scrollToIndex.mockClear();
+  expect(previous().disabled).toBe(false);
+  act(() => previous().click());
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  expect(previous().disabled).toBe(true);
+  act(() => root.render(createElement(MessageList, { ...initial, olderLoading: true })));
+  const reply = event({ id: 'old-reply', kind: 'assistant_msg', text: 'Continuação da resposta antiga' });
+  act(() => root.render(createElement(MessageList, { ...initial, events: [reply, current], olderLoading: false })));
+  expect(onLoadOlder).toHaveBeenCalledTimes(2);
+  expect(list.scrollToIndex).not.toHaveBeenCalled();
+  act(() => root.render(createElement(MessageList, { ...initial, events: [reply, current], olderLoading: true })));
+  const oldest = event({ id: 'oldest', text: 'Primeira pergunta' });
+  act(() => root.render(createElement(MessageList, { ...initial, events: [oldest, reply, current], olderLoading: false, hasOlder: false })));
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+  expect(previous().disabled).toBe(true);
+});
+
+it('Minhas mensagens permite tentar a página novamente depois da falha e completa o salto', () => {
+  vi.useFakeTimers();
+  const onLoadOlder = vi.fn();
+  const current = event({ id: 'current', text: 'Pergunta atual' });
+  const initial = props([current], { sessionName: 'sess', serverId: 'a', hasOlder: true, onLoadOlder });
+  const { container, root } = mount(createElement(MessageList, initial));
+  const previous = () => ownMessagesButton(container)!;
+  act(() => previous().click());
+  list.scrollToIndex.mockClear();
+  act(() => previous().click());
+  act(() => root.render(createElement(MessageList, { ...initial, olderLoading: true })));
+  act(() => root.render(createElement(MessageList, { ...initial, olderFailed: 'failed' })));
+  expect(previous().disabled).toBe(false);
+  act(() => previous().click());
+  expect(onLoadOlder).toHaveBeenCalledTimes(2);
+  expect(previous().disabled).toBe(true);
+  act(() => root.render(createElement(MessageList, { ...initial, olderFailed: 'failed', olderLoading: true })));
+  act(() => root.render(createElement(MessageList, { ...initial, hasOlder: false,
+    events: [event({ id: 'oldest', text: 'Pergunta antiga' }), current] })));
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+});
+
+it('Ir para o fim cancela o salto em espera e outra conversa começa pela última mensagem', () => {
+  vi.useFakeTimers();
+  const initial = props([event({ id: 'current' })], { sessionName: 'sess', serverId: 'a', hasOlder: true, onLoadOlder: vi.fn() });
+  const { container, root } = mount(createElement(MessageList, initial));
+  const previous = () => ownMessagesButton(container)!;
+  act(() => previous().click());
+  act(() => previous().click());
+  act(() => container.querySelector<HTMLButtonElement>(`[aria-label="${m.msg_ir_ultima()}"]`)!.click());
+  list.scrollToIndex.mockClear();
+  act(() => root.render(createElement(MessageList, { ...initial, hasOlder: false,
+    events: [event({ id: 'oldest' }), event({ id: 'current' })] })));
+  expect(list.scrollToIndex).not.toHaveBeenCalled();
+  act(() => previous().click());
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 1 }));
+  list.scrollToIndex.mockClear();
+  act(() => root.render(createElement(MessageList, { ...initial, serverId: 'b', hasOlder: false,
+    events: [event({ id: 'b-first' }), event({ id: 'current' })] })));
+  act(() => previous().click());
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 1 }));
+});
 
 it('Terminal vai ao fim sem animação e pausa o acompanhamento ao expandir', () => {
   appearance.ferramentas = 'terminal';

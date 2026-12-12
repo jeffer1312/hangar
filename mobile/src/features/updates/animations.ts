@@ -73,9 +73,11 @@ import { MachineMoveAnimation } from './MachineMoveAnimation';
 import { AgentMcpsAnimation } from './AgentMcpsAnimation';
 import { NewFolderRootAnimation } from './NewFolderRootAnimation';
 import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
+import { MyMessagesAnimation } from './MyMessagesAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
+  'my-messages': MyMessagesAnimation,
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,

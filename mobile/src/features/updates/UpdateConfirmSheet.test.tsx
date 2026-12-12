@@ -35,6 +35,7 @@ vi.mock('./GroupTagsAnimation', () => ({ GroupTagsAnimation: () => null }));
 vi.mock('./ConnectEmailAnimation', () => ({ ConnectEmailAnimation: () => null }));
 vi.mock('./SessionDescriptionAnimation', () => ({ SessionDescriptionAnimation: () => null }));
 vi.mock('./PendingQuestionPillAnimation', () => ({ PendingQuestionPillAnimation: () => null }));
+vi.mock('./MyMessagesAnimation', () => ({ MyMessagesAnimation: () => null }));
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
 vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
@@ -76,8 +77,7 @@ vi.mock('./NewFolderRootAnimation', () => ({ NewFolderRootAnimation: () => null 
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
 import { UpdateConfirmSheet } from './UpdateConfirmSheet';
-import { WhatsNewSheet } from './WhatsNewSheet';
-import { createMachineChecks, loadArrivedNews, type ConfirmRequest } from './pending';
+import { createMachineChecks, type ConfirmRequest } from './pending';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 'srv', label: 'fixture-machine', baseUrl: 'https://notes.test', token: 'fixture-token' };
@@ -103,9 +103,21 @@ async function open(notesResponse: () => Response) {
   await act(async () => { await Promise.resolve(); });
   return { request, onClose };
 }
+const apiOptions = () => ({ getBaseUrl: () => 'https://wrong.test', getToken: () => 'wrong', origin: null, onUnauthorized: vi.fn(), createEventSource: vi.fn() });
+
+// A instalação nova precisa esvaziar também o id em memória e as novidades já oferecidas.
+async function freshNews() {
+  vi.resetModules();
+  const core = await import('@hangar/core');
+  core.configureApi(apiOptions());
+  const { loadArrivedNews } = await import('./pending');
+  const { WhatsNewSheet } = await import('./WhatsNewSheet');
+  return { loadArrivedNews, WhatsNewSheet };
+}
+
 beforeEach(() => {
   mocks.fetch.mockReset(); mocks.store.clear();
-  configureApi({ getBaseUrl: () => 'https://wrong.test', getToken: () => 'wrong', origin: null, onUnauthorized: vi.fn(), createEventSource: vi.fn() });
+  configureApi(apiOptions());
   vi.stubGlobal('fetch', mocks.fetch);
   el = document.createElement('div'); document.body.appendChild(el); root = createRoot(el);
 });
@@ -283,6 +295,7 @@ describe('folha "Atualizar?"', () => {
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { device: string; through: number });
 
   it('"O que chegou para você" mostra a lista do servidor filtrada e marca visto ao abrir', async () => {
+    const { loadArrivedNews, WhatsNewSheet } = await freshNews();
     mocks.fetch.mockImplementation(async (url: string) => String(url).endsWith('/seen') ? json({ through: 9 }) : json({ news: notes.news, through: 9 }));
     expect(await loadArrivedNews(server)).toBe(true);
     const [[url]] = mocks.fetch.mock.calls;
@@ -301,6 +314,7 @@ describe('folha "Atualizar?"', () => {
   });
 
   it('lista vazia para o celular não abre e marca visto; servidor sem a rota não abre nada', async () => {
+    const { loadArrivedNews } = await freshNews();
     mocks.fetch.mockImplementation(async (url: string) => String(url).endsWith('/seen') ? json({ through: 10 })
       : json({ news: [notes.news[1]], through: 10 }));
     expect(await loadArrivedNews(server)).toBe(false);

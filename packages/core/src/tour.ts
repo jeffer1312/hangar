@@ -116,6 +116,7 @@ const AREA_STEPS: Record<MobileTourArea, readonly TourStep[]> = {
 
 /** Dicas próprias, fora do tour: cada uma aparece uma vez, quando a peça dela surge na tela. */
 export const MOBILE_TIPS: readonly TourStep[] = [
+  { id: 'my-messages', anchor: 'my-messages', need: 'none', screen: 'chat' },
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
   { id: 'connect-email', anchor: 'connect-email', need: 'none', screen: 'settings' },

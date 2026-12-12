@@ -484,6 +484,12 @@ pub(crate) fn floating_pill(id: &'static str, border: Hsla, cx: &App) -> Button 
         .bg(fill).h(px(30.)).pr(px(13.)).rounded(px(15.)).border_1().border_color(border).shadow(theme::popover_shadow()).text_size(px(13.))
 }
 
+pub(crate) fn own_messages_pill(cx: &App) -> Button {
+    floating_pill("my-messages", theme::border_strong(), cx).pl(px(11.))
+        .icon(Icon::new(IconName::ArrowUp).size(px(13.)).text_color(theme::faint()))
+        .label(tr("my_messages")).accessibility_label(tr("my_messages")).tooltip(tr("my_messages_hint"))
+}
+
 /// `in_column` que cede altura quando falta espaço: o conteúdo precisa encolher ou rolar por conta própria.
 fn in_column_with(el: impl IntoElement, shrink: bool) -> Div {
     div().w_full().when(shrink, |row| row.flex_shrink(1.).min_h_0()).when(!shrink, |row| row.flex_shrink_0())
@@ -3138,6 +3144,7 @@ impl Hangar {
         // ping, lista e estatísticas chegam o tempo todo e não mexem nas linhas.
         let selection = self.selection;
         let (mut rows, mut visible, mut tail, mut keep_end) = (false, true, false, false);
+        let mut resume_message_jump = false;
         let mut notify_areas: Option<panes::AreaSet> = None;
         match payload {
             Payload::Terminal(reply) => {
@@ -3517,6 +3524,8 @@ impl Hangar {
                 let was_installed = self.history_installed;
                 let was_loading = self.loading;
                 let prev_has_older = self.has_older;
+                // Só a resposta aceita da janela atual pode continuar o salto, depois da projeção das linhas.
+                resume_message_jump = std::mem::take(&mut self.follow.waiting_for_message) && result.is_ok();
                 let had_error = self.error.is_some();
                 self.history_task = None;
                 self.set_loading(false);
@@ -3928,6 +3937,7 @@ impl Hangar {
         // Lista que trocou ou tirou a sessão aberta refaz a conversa.
         let selection_changed = self.selection != selection;
         if rows || selection_changed { self.sync_rows(cx); }
+        if resume_message_jump && !selection_changed { self.jump_to_previous_message(cx); }
         if keep_end { self.follow_keep_end(); }
         else if tail {
             self.sync_tail_rows(cx);
@@ -7028,17 +7038,27 @@ impl Hangar {
             |el, t| el.opacity(t).top(px(6. * (1. - t)))).into_any_element()
     }
 
-    /// "Ir para o fim" flutuando no pé da conversa, centrada na coluna, só enquanto ela está solta e longe do fim.
-    fn render_jump_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_jump_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let active = self.follow.own_message.is_some() || self.follow.waiting_for_message;
+        let latest = active || self.follow_detached();
+        let target = self.previous_own_message().is_some();
+        let show_own = active || target || self.has_older;
+        if !latest && !show_own { return None; }
         let glass = appearance::get().surface_material == appearance::SurfaceMaterial::Glass;
-        let pill = floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
-            .icon(Icon::new(IconName::ArrowDown).size(px(13.)).text_color(theme::faint())).label(tr("latest"))
-            .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx)));
-        let pill = if glass { chrome::Glass::new(pill, px(15.)).into_any_element() } else { pill.into_any_element() };
-        let wrap = div().absolute().left_0().right_0().bottom(px(16.)).flex().justify_center().child(pill);
-        if cx.reduce_motion() { return wrap.into_any_element(); }
-        wrap.with_animation("jump-latest-in", Animation::new(WORKING_FADE).with_easing(motion::ease_out),
-            |el, t| el.opacity(t).bottom(px(10. + 6. * t))).into_any_element()
+        let material = |pill: Button| if glass { chrome::Glass::new(pill, px(15.)).into_any_element() } else { pill.into_any_element() };
+        let wrap = div().flex_shrink_0().w_full().py_2().flex().flex_wrap().gap_2().justify_center()
+            .when(show_own, |el| {
+                let pill = own_messages_pill(cx)
+                    .disabled(self.follow.waiting_for_message || !target && (!self.has_older || self.loading || self.replace_on_history))
+                    .on_click(cx.listener(|this, _, _, cx| this.jump_to_previous_message(cx)));
+                el.child(popup::anchor(div().relative().child(material(pill)), crate::tour::anchors::MY_MESSAGES))
+            })
+            .when(latest, |el| el.child(material(floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
+                .icon(Icon::new(IconName::ArrowDown).size(px(13.)).text_color(theme::faint())).label(tr("latest"))
+                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))))));
+        if cx.reduce_motion() { return Some(wrap.into_any_element()); }
+        Some(wrap.with_animation("jump-latest-in", Animation::new(WORKING_FADE).with_easing(motion::ease_out),
+            |el, t| el.opacity(t)).into_any_element())
     }
 
     fn render_tool(&mut self, tool: Tool, row: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -11220,7 +11240,7 @@ impl Hangar {
                         .child(page_card::Paint::edge(&self.pages.paint, false))
                         .child(self.wheel_layer(cx))
                         .children(self.render_rail(cx))
-                        .when(self.follow_detached(), |el| el.child(self.render_jump_pill(cx)))
+                        .children(self.render_jump_pill(cx))
                         .children(self.render_find(cx)));
                     self.schedule_scroll(window, cx);
                     self.sync_question_dock(window, cx);

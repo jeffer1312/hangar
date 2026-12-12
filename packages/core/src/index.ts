@@ -31,6 +31,7 @@ export * from './uso';
 export * from './loop';
 export * from './loopGuide';
 export * from './messageKeys';
+export * from './ownMessages';
 export * from './toolGroups';
 export * from './htmlPage';
 export * from './pensamento';

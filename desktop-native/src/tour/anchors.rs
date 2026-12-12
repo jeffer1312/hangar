@@ -8,6 +8,7 @@ pub const TOPBAR_SEARCH: &str = "topbar-search";
 pub const TOPBAR_TOURS: &str = "topbar-tours";
 pub const TOPBAR_PRESENCE: &str = "topbar-presence";
 pub const COMPOSER: &str = "composer";
+pub const MY_MESSAGES: &str = "my-messages";
 pub const COMPOSER_ACCOUNT: &str = "composer-account";
 /// O microfone do compositor; o da animação de novidade não registra.
 pub const DICTATION_TOGGLE: &str = "dictation-toggle";
@@ -122,7 +123,7 @@ pub const TREE_ACTIONS: &str = "tree-actions";
 pub const NEW_FOLDER: &str = "create-new-folder";
 /// O "+" no fim das abas de pastas da Nova sessão, que acrescenta uma pasta mapeada.
 pub const ADD_ROOT: &str = "create-add-root";
-pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
+pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
