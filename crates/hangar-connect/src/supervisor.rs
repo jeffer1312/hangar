@@ -2481,15 +2481,23 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let supervisor = Arc::new(Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765));
         supervisor.stages.at(ConnectStep::TunnelLogin);
-        supervisor.stages.publish(ConnectStage::failed("connect_tunnel_down"), true);
-        // O túnel voltou e o passo seguinte está no meio da publicação: o passo atingido já mudou.
+        supervisor.stages.publish(ConnectStage::failed("connect_tunnel_down"), false);
+        // O passo seguinte está no meio da publicação: o passo atingido já mudou, o valor publicado ainda é a falha.
         *supervisor.stages.reached() = Some(ConnectStep::Certificate);
+        let ended = tokio::time::timeout(Duration::from_secs(600), supervisor.link_end()).await.expect("o fim da ligação não chegou");
+        assert_eq!(ended, Some(ConnectStep::TunnelLogin), "o fim juntou a falha de uma publicação com o passo de outra");
+
+        // O observador já leu a falha passageira e espera: o passo seguinte, que não passa, não é o fim.
+        supervisor.stages.at(ConnectStep::TunnelLogin);
+        supervisor.stages.publish(ConnectStage::failed("connect_tunnel_down"), true);
         let end = tokio::spawn({ let supervisor = supervisor.clone(); async move { supervisor.link_end().await } });
         tokio::task::yield_now().await;
         supervisor.stages.publish(ConnectStage::at(ConnectStep::Certificate), false);
+        tokio::task::yield_now().await;
+        assert!(!end.is_finished(), "o passo depois da falha passageira foi tomado como o fim");
         supervisor.stages.at(ConnectStep::Ready);
         let ended = tokio::time::timeout(Duration::from_secs(600), end).await.expect("o fim da ligação não chegou").unwrap();
-        assert_eq!(ended, Some(ConnectStep::Ready), "o fim juntou o passo de uma publicação com o indicador de outra");
+        assert_eq!(ended, Some(ConnectStep::Ready));
     }
 
     /// Serve `body` uma vez: avisa por `requested` quando o pedido chega e só responde depois de `release`.
@@ -2527,10 +2535,15 @@ mod tests {
         release.send(()).unwrap();
         let code = tokio::time::timeout(Duration::from_secs(20), codes.recv()).await.expect("o Caddy não voltou ao disco").unwrap();
         assert_eq!(code, "connect_program_restored");
-        assert!(!lock(&live).caddy.running, "o Caddy baixado abriu com o túnel fora");
+        {
+            // Parado sem queda contada: o Caddy baixado não chegou a abrir com o túnel fora.
+            let caddy = &lock(&live).caddy;
+            assert!(!caddy.running && caddy.restarts == 0 && caddy.last_exit.is_none(), "o Caddy baixado abriu com o túnel fora");
+        }
         h._open[0].send_replace(true);
         let code = tokio::time::timeout(Duration::from_secs(20), codes.recv()).await.expect("o Caddy não abriu com o túnel de volta").unwrap();
         assert_eq!(code, "connect_child_down");
+        assert_eq!(lock(&live).caddy.last_exit, Some(7), "a queda não foi a saída do Caddy: ele não chegou a abrir");
         h.stop.send_replace(true);
         tokio::time::timeout(Duration::from_secs(10), task).await.expect("a supervisão não parou").unwrap();
     }

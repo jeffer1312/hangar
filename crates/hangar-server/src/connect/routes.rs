@@ -277,26 +277,29 @@ pub fn outside_check() -> ReachCheck {
     })
 }
 
-/// A subida segue sem quem pediu: o progresso vai pelo `stage`, e a falha também fica em `error`. Em tarefa
-/// própria: o pânico dela vira falha da subida, senão o Connect ficaria "subindo" no passo em que parou.
+/// A subida segue sem quem pediu: o progresso vai pelo `stage`, e a falha também fica em `error`.
 fn spawn_finish(st: &Arc<AppState>, linking: Linking) {
-    let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
+    let (supervisor, announcer) = (st.connect_supervisor.clone(), st.clone());
+    finish_then_announce(st, async move { supervisor.finish_link(linking).await }, move || announce_when_ready(&announcer));
+}
+
+/// `watch_ready` toma a vez do aviso antes da subida: o `ready` dela pode sair antes de `finish_link` voltar, e o
+/// observador da subida do servidor, que ainda espera o primeiro, avisaria junto. Em tarefa própria: o pânico da
+/// subida vira falha dela, senão o Connect ficaria "subindo" no passo em que parou.
+fn finish_then_announce(st: &Arc<AppState>, finishing: impl Future<Output = Result<(), ConnectError>> + Send + 'static,
+    watch_ready: impl FnOnce() -> tokio::task::JoinHandle<()>) {
+    let state = st.clone();
+    let announce = watch_ready();
     tokio::spawn(async move {
-        let finishing = tokio::spawn({
-            let supervisor = supervisor.clone();
-            async move { supervisor.finish_link(linking).await }
-        });
-        match finishing.await {
+        match tokio::spawn(finishing).await {
             // Connect ligado agora: as máquinas já salvas ganham o caminho por ele.
-            Ok(Ok(())) => {
-                crate::machine_peers::connect_route::spawn(&state, None);
-                announce_when_ready(&state);
-            }
+            Ok(Ok(())) => crate::machine_peers::connect_route::spawn(&state, None),
             // A causa já está em `status().error` e no passo `failed`.
-            Ok(Err(_)) => {}
+            Ok(Err(_)) => announce.abort(),
             Err(interrupted) => {
+                announce.abort();
                 tracing::error!(code = "connect_start_failed", "a subida do Connect foi interrompida: {interrupted}");
-                supervisor.start_interrupted(&interrupted.to_string());
+                state.connect_supervisor.start_interrupted(&interrupted.to_string());
             }
         }
     });
@@ -323,16 +326,22 @@ pub(crate) fn spawn_announce_resumed(st: &Arc<AppState>) -> tokio::task::JoinHan
 static ANNOUNCE_TURN: AtomicU64 = AtomicU64::new(0);
 
 /// Conferido de fora (`ready`), as máquinas do `peers.json` são avisadas uma vez; parado ou desligado antes, nada.
-fn announce_when_ready(st: &Arc<AppState>) {
-    announce_on_ready(st, false);
+fn announce_when_ready(st: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    announce_on_ready(st, false)
 }
 
 fn announce_on_ready(st: &Arc<AppState>, boot: bool) -> tokio::task::JoinHandle<()> {
-    let turn = ANNOUNCE_TURN.fetch_add(1, Ordering::SeqCst) + 1;
-    let (mut stages, state) = (st.connect_supervisor.stages(), st.clone());
+    let state = st.clone();
+    watch_ready(&ANNOUNCE_TURN, st.connect_supervisor.stages(), boot, move || crate::machine_peers::connect_route::announce_linked(&state))
+}
+
+/// A vez é tomada aqui, antes da espera: quem a tomou antes desiste no próximo passo.
+fn watch_ready(turns: &'static AtomicU64, mut stages: tokio::sync::watch::Receiver<Option<ConnectStage>>, boot: bool,
+    announce: impl FnOnce() + Send + 'static) -> tokio::task::JoinHandle<()> {
+    let turn = turns.fetch_add(1, Ordering::SeqCst) + 1;
     tokio::spawn(async move {
-        let current = || ANNOUNCE_TURN.load(Ordering::SeqCst) == turn;
-        if reaches_ready(&mut stages, current, boot).await && current() { crate::machine_peers::connect_route::announce_linked(&state); }
+        let current = || turns.load(Ordering::SeqCst) == turn;
+        if reaches_ready(&mut stages, current, boot).await && current() { announce(); }
     })
 }
 
@@ -757,5 +766,50 @@ mod tests {
         assert_eq!(reaches_ready(&mut stopped, || true, false).now_or_never(), Some(false), "fora da subida, vazio é parado");
         let (_stage, mut replaced) = tokio::sync::watch::channel(None);
         assert_eq!(reaches_ready(&mut replaced, || false, true).now_or_never(), Some(false), "outra ligação tirou a vez");
+    }
+
+    /// Só deste teste: a vez dos avisos do servidor muda com outros testes em paralelo.
+    static TEST_TURNS: AtomicU64 = AtomicU64::new(0);
+
+    /// Servidor sem o Connect gravado, com a casa e a pasta do Connect no diretório do teste.
+    fn unlinked_state(home: &std::path::Path) -> Arc<AppState> {
+        let mut app = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "dono".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+        let home_text = home.to_string_lossy().into_owned();
+        app.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), home_text.clone()), ("USERPROFILE".into(), home_text)].into()));
+        let connect_dir = home.join("connect");
+        let devices = Arc::new(Store::new(connect_dir.clone(), None));
+        app.connect_supervisor = Arc::new(super::super::supervisor::Supervisor::new(connect_dir, home.join("logs"), devices, 0));
+        Arc::new(app)
+    }
+
+    /// O servidor subiu sem ligação e a primeira chega a `ready` antes de `finish_link` voltar: o observador da subida
+    /// do servidor, que esperava o primeiro `ready`, não avisa as máquinas junto com o da ligação.
+    #[tokio::test(start_paused = true)]
+    async fn a_link_ready_before_it_returns_is_announced_once() {
+        let home = tempfile::tempdir().unwrap();
+        let st = unlinked_state(home.path());
+        let (stage, stages) = tokio::sync::watch::channel(None);
+        let stage = Arc::new(stage);
+        let (announced, mut announces) = tokio::sync::mpsc::unbounded_channel();
+        let announcer = |who: &'static str| { let announced = announced.clone(); move || { let _ = announced.send(who); } };
+        let boot = watch_ready(&TEST_TURNS, stages.clone(), true, announcer("subida"));
+        stage.send_replace(Some(ConnectStage::at(ConnectStep::DownloadingCaddy)));
+        let finishing = {
+            let stage = stage.clone();
+            async move {
+                stage.send_replace(Some(ConnectStage::at(ConnectStep::Ready)));
+                // O observador da subida lê o `ready` antes de a ligação voltar.
+                let _ = boot.await;
+                Ok(())
+            }
+        };
+        let link = announcer("ligação");
+        finish_then_announce(&st, finishing, move || watch_ready(&TEST_TURNS, stages, false, link));
+        // Relógio parado: o sono só termina com todas as tarefas paradas.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let got: Vec<_> = std::iter::from_fn(|| announces.try_recv().ok()).collect();
+        assert_eq!(got, vec!["ligação"], "o mesmo `ready` foi avisado às máquinas mais de uma vez");
     }
 }

@@ -22,17 +22,19 @@ const COOLDOWN: Duration = Duration::from_secs(600);
 /// Connect ligado nesta máquina, máquina gravada pelo dono ou a tela que acabou de ler a lista da conta
 /// (`machines`). Sem ela, a lista só é lida se houver o que fazer.
 pub fn spawn(st: &Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
-    tokio::spawn(run(st.clone(), machines, None));
+    tokio::spawn(run(st.clone(), machines, None, None));
 }
 
-/// Outra passagem para `id`, com a lista da conta relida: a máquina que avisou pode não estar na que a vez anterior usou.
+/// Outra passagem com a vez que um aviso pediu, sem soltá-la no meio: a passagem da tela, com a lista da conta lida
+/// antes do aviso, não a toma. A lista é relida: a máquina que avisou pode não estar na que a vez anterior usou.
 /// Função à parte: `run` não chama a si mesma, e o `Send` do futuro dela continua dedutível.
-fn spawn_again(st: &Arc<AppState>, id: String) {
-    tokio::spawn(run(st.clone(), None, Some(id)));
+fn spawn_again(st: &Arc<AppState>, slot: Slot) {
+    let id = slot.0.1.clone();
+    tokio::spawn(run(st.clone(), None, Some(id), Some(slot)));
 }
 
-/// `only`: só essa entrada do `peers.json` é conferida.
-async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>, only: Option<String>) {
+/// `only`: só essa entrada do `peers.json` é conferida. `held`: a vez dela, já tomada.
+async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>, only: Option<String>, held: Option<Slot>) {
     let service = match Service::from_state(&st) {
         Ok(service) => service,
         Err(failure) => return report(&st, "", failure.code, "a configuração das máquinas não foi lida"),
@@ -48,7 +50,9 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>, only: Opt
     ids.retain(|id| only.as_ref().is_none_or(|only| only == id));
     // A vez é tomada antes da leitura da conta: o aviso que chega durante ela acha a vez em curso e pede outra
     // passagem, em vez de perder para esta, que pode ter lido a lista de antes da máquina que avisou.
-    let slots: Vec<(String, Slot)> = ids.into_iter().filter_map(|id| Slot::claim(&service.store.path, &id).map(|slot| (id, slot))).collect();
+    let mut held = held;
+    let slots: Vec<(String, Slot)> = ids.into_iter()
+        .filter_map(|id| held.take().or_else(|| Slot::claim(&service.store.path, &id)).map(|slot| (id, slot))).collect();
     if slots.is_empty() {
         return;
     }
@@ -58,8 +62,8 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>, only: Opt
             Ok(machines) => machines,
             Err(failure) => {
                 report(&st, "", failure.code, "a lista de máquinas da conta não foi lida");
-                for (id, slot) in slots {
-                    if slot.end(None) { spawn_again(&st, id); }
+                for (_, slot) in slots {
+                    if let Some(again) = slot.end(None) { spawn_again(&st, again); }
                 }
                 return;
             }
@@ -85,7 +89,7 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>, only: Opt
                     again
                 }
             };
-            if again { spawn_again(&st, id); }
+            if let Some(again) = again { spawn_again(&st, again); }
         });
     }
 }
@@ -160,22 +164,25 @@ impl Slot {
     }
 
     /// A máquina espera o `COOLDOWN` a partir de agora; devolve o mesmo que `end`.
-    fn fail(self) -> bool {
+    fn fail(self) -> Option<Self> {
         self.end(Some(Instant::now()))
     }
 
-    /// `failed_at`: a máquina espera o `COOLDOWN` a partir dali. Devolve se outra passagem foi pedida durante
-    /// esta: aí a vez solta sem espera.
-    fn end(mut self, failed_at: Option<Instant>) -> bool {
+    /// `failed_at`: a máquina espera o `COOLDOWN` a partir dali. Outra passagem pedida durante esta leva a vez
+    /// sem espera e sem soltá-la: é a devolvida.
+    fn end(mut self, failed_at: Option<Instant>) -> Option<Self> {
         // Sem o id, o `Drop` que vem depois de soltar a trava não apaga a vez que outra passagem já tomou.
         let id = std::mem::take(&mut self.0);
         let mut states = states();
-        let again = matches!(states.get(&id), Some(State::Running { again: true }));
-        match failed_at {
-            Some(at) if !again => { states.insert(id, State::FailedAt(at)); }
-            _ => if matches!(states.get(&id), Some(State::Running { .. })) { states.remove(&id); },
+        if let Some(State::Running { again }) = states.get_mut(&id) && *again {
+            *again = false;
+            return Some(Self(id));
         }
-        again
+        match failed_at {
+            Some(at) => { states.insert(id, State::FailedAt(at)); }
+            None => if matches!(states.get(&id), Some(State::Running { .. })) { states.remove(&id); },
+        }
+        None
     }
 }
 
@@ -266,7 +273,7 @@ pub async fn linked_notice(st: &Arc<AppState>, service: &Service, body: &Value) 
         return Err(Error::missing(format!("a máquina '{id}' não está no peers.json")));
     }
     forget_failure(&service.store.path, id);
-    tokio::spawn(run(st.clone(), None, Some(id.to_owned())));
+    tokio::spawn(run(st.clone(), None, Some(id.to_owned()), None));
     Ok(json!({"ok": true}))
 }
 
@@ -492,7 +499,7 @@ mod tests {
         let st = linked_machine(home.path(), addr);
         let patience = Duration::from_secs(10);
 
-        tokio::spawn(run(st.clone(), None, Some("note".to_owned())));
+        tokio::spawn(run(st.clone(), None, Some("note".to_owned()), None));
         tokio::time::timeout(patience, asked.recv()).await.expect("a primeira passagem não chamou a máquina").unwrap();
         assert_eq!(notice(&st, "note").await, StatusCode::OK);
         release.notify_one();
@@ -534,7 +541,7 @@ mod tests {
             }))
             .route("/api/connect/devices/self", axum::routing::post(move || {
                 let _ = enroll_tx.send(());
-                async { json_response(StatusCode::OK, json!({"device_id": "aparelho-1", "token": "credencial-1"})) }
+                async { json_response(StatusCode::OK, json!({"device_id": "aparelho1", "token": "credencial-1"})) }
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -543,22 +550,38 @@ mod tests {
         let st = linked_machine(home.path(), addr);
         let patience = Duration::from_secs(10);
 
-        tokio::spawn(run(st.clone(), None, Some("note".to_owned())));
+        tokio::spawn(run(st.clone(), None, Some("note".to_owned()), None));
         tokio::time::timeout(patience, account_asked.recv()).await.expect("a passagem não leu a conta").unwrap();
         assert_eq!(notice(&st, "note").await, StatusCode::OK);
         release_tx.send_replace(true);
         tokio::time::timeout(patience, enrolled.recv()).await.expect("o aviso durante a leitura da conta se perdeu").unwrap();
+        let path = Service::from_state(&st).unwrap().store.path;
+        let route = tokio::time::timeout(patience, until_route(&path, "note")).await.expect("a credencial emitida não virou caminho gravado");
+        assert_eq!(route, "https://note.ana.hangar.dev.br");
         server.abort();
     }
 
+    /// O caminho do Connect gravado para `id`; quem chama põe o prazo.
+    async fn until_route(path: &Path, id: &str) -> String {
+        loop {
+            let book = super::super::store::Store::new(path.to_path_buf()).tolerant();
+            if let Some(url) = book.get(id).and_then(|entry| entry["connect_url"].as_str()) {
+                return url.to_owned();
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// A vez passa à passagem pedida pelo aviso sem soltar: a passagem da tela, com a lista da conta de antes do aviso,
+    /// não a toma no meio e não deixa a espera do `COOLDOWN` no lugar da rota.
     #[test]
     fn a_notice_during_a_pass_asks_for_another_without_the_cooldown() {
         let path = Path::new("/tmp/peers-again-test.json");
         let slot = Slot::claim(path, "note").unwrap();
         forget_failure(path, "note");
-        assert!(slot.fail(), "o aviso no meio pede outra passagem");
-        let slot = Slot::claim(path, "note").expect("a resposta de antes do aviso não deixa espera");
-        assert!(!slot.fail(), "sem aviso, a falha não pede outra passagem");
+        let again = slot.fail().expect("o aviso no meio pede outra passagem");
+        assert!(Slot::claim(path, "note").is_none(), "outra passagem tomou a vez entre o fim desta e a pedida pelo aviso");
+        assert!(again.fail().is_none(), "sem aviso, a falha não pede outra passagem");
         assert!(Slot::claim(path, "note").is_none(), "e deixa a espera");
     }
 

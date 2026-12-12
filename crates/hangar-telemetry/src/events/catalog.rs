@@ -262,7 +262,7 @@ pub const WARN_CODES: &[&str] = &[
     "connect_device_promote_failed", "connect_devices_unreadable", "connect_download_failed", "connect_frpc_not_removed",
     "connect_machine_peer_left", "connect_outside_unreachable",
     "connect_peer_revoke_failed", "connect_pid_not_written", "connect_port_is_main", "connect_port_lost",
-    "connect_program_blocked", "connect_program_missing", "connect_ready_late",
+    "connect_program_blocked", "connect_program_missing", "connect_program_restored", "connect_ready_late",
     "connect_service_unreachable", "connect_site_changed", "connect_start_failed", "connect_state_unreadable", "connect_stop_failed",
     "connect_stop_forced", "connect_store_failed", "connect_tunnel_down", "connect_tunnel_login_refused", "connect_tunnel_proxy_refused", "connector_call_failed", "costs_antigravity_history_unreadable",
     "costs_shared_pi_omp_root", "cotacao", "credentials_config_failed", "custos_disco", "custos_pasta_ilegivel",
