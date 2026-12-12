@@ -144,12 +144,27 @@ pub fn assert_ran_one(stdout: &[u8]) {
 /// Retorna `true` no processo pai após validar o filho e `false` no processo filho.
 #[track_caller]
 pub fn run_in_isolated_process(module: &str, test: &str, env_key: &str) -> bool {
+    run_with_env(module, test, env_key, &[])
+}
+
+#[track_caller]
+pub fn run_in_isolated_home(module: &str, test: &str) -> bool {
+    let home = tempfile::tempdir().unwrap();
+    run_with_env(module, test, "HANGAR_TEST_ISOLATED_HOME", &[
+        ("HOME", home.path()), ("USERPROFILE", home.path()),
+        ("CODEX_HOME", &home.path().join(".codex")), ("CLAUDE_CONFIG_DIR", &home.path().join(".claude")),
+    ])
+}
+
+#[track_caller]
+fn run_with_env(module: &str, test: &str, env_key: &str, env: &[(&str, &std::path::Path)]) -> bool {
     if std::env::var_os(env_key).is_some() {
         return false;
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &exact_name(module, test), "--test-threads=1", "--nocapture"])
         .env(env_key, "1")
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     assert!(
