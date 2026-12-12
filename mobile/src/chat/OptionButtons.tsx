@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { kindOf, isPermission, questionParts, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
+import { kindOf, isPermission, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../theme/superficie';
 import { haptic } from '../ui/haptics';
 import { Icon } from '../ui/Icon';
 import { semEmoji } from '../ui/semEmoji';
 import { useAskColor } from '../ui/AskFill';
+import { QuestionText } from './QuestionText';
+import { SelectionPressable } from './SelectionPressable';
 
 interface Props {
   question: string;
@@ -83,26 +85,10 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
           <Text style={[styles.permTxt, { color: theme.tokens.accent.base }]}>{semEmoji(m.permissao_pedido())}</Text>
         </View>
       ) : null}
-      {embedded ? null : <Text style={[styles.question, { color: theme.tokens.text.primary }]}>
-        {questionParts(question).map((part, i) =>
-          part.kind === 'code' ? (
-            <Text key={i} style={[styles.qCode, { backgroundColor: superficie(theme, 0.8), color: theme.tokens.text.primary }]}>
-              {part.text}
-            </Text>
-          ) : part.kind === 'link' ? (
-            <Text
-              key={i}
-              accessibilityRole="link"
-              style={{ color: theme.tokens.accent.base, textDecorationLine: 'underline' }}
-              onPress={() => void Linking.openURL(part.text).catch((e: unknown) => setError(e instanceof Error ? e.message : m.comum_falha_envio_opcao()))}
-            >
-              {part.text}
-            </Text>
-          ) : (
-            part.text
-          ),
-        )}
-      </Text>}
+      {embedded ? null : <QuestionText style={[styles.question, { color: theme.tokens.text.primary }]}
+        codeStyle={[styles.qCode, { backgroundColor: superficie(theme, 0.8), color: theme.tokens.text.primary }]}
+        onLinkPress={(url) => void Linking.openURL(url).catch((e: unknown) => setError(e instanceof Error ? e.message : m.comum_falha_envio_opcao()))}
+      >{question}</QuestionText>}
       <View style={styles.list}>
         {options.map((opt, i) => {
           const kind = kinds[i];
@@ -114,7 +100,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
           const sendFeedback = () => void run(() => onSelect(i + 1, interactionId, feedback.trim()), true);
           return (
             <View key={i} style={styles.list}>
-            <Pressable
+            <SelectionPressable
               onPress={() => {
                 if (changes) return setFeedbackOpen((v) => !v);
                 if (multipla) haptic.selection();
@@ -152,7 +138,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
                   {marcada(opt) ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
                 </View>
               ) : null}
-              <Text
+              <QuestionText
                 style={[
                   styles.optTxt,
                   { color: theme.tokens.text.primary },
@@ -162,8 +148,8 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
                 ]}
               >
                 {multipla ? opt.replace(CAIXA, '') : planKey ? PLAN_LABEL[planKey]() : opt}
-              </Text>
-            </Pressable>
+              </QuestionText>
+            </SelectionPressable>
             {changes && feedbackOpen ? (
               <View style={styles.feedback}>
                 <TextInput

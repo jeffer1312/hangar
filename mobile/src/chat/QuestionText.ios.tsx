@@ -1,0 +1,33 @@
+import { StyleSheet, View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
+import { questionParts } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import type { QuestionTextProps } from './QuestionText';
+
+// O Text do iOS copia o parágrafo inteiro. A conversa já usa UITextView para selecionar trechos.
+export function QuestionText({ children, style, codeStyle, onLinkPress }: QuestionTextProps) {
+  const { theme } = useUnistyles();
+  const { color, fontFamily, fontSize, fontWeight, lineHeight, flex } = StyleSheet.flatten(style);
+  const code = StyleSheet.flatten(codeStyle);
+  const markdown = onLinkPress ? questionParts(children).map((part) => {
+    if (part.kind === 'code') return '`' + part.text + '`';
+    if (part.kind === 'link') return '[' + literal(part.text) + '](<' + literal(part.text) + '>)';
+    return literal(part.text);
+  }).join('') : literal(children);
+  const text = <EnrichedMarkdownText selectable markdown={markdown}
+    selectionMenuConfig={{ copy: { label: m.selection_copy() }, copyAsMarkdown: { enabled: false } }}
+    markdownStyle={{
+      paragraph: { color: String(color), fontFamily, fontSize, fontWeight: String(fontWeight ?? 'normal'), lineHeight, marginTop: 0, marginBottom: 0 },
+      link: { color: theme.tokens.accent.base, underline: true },
+      code: { fontFamily: code?.fontFamily, fontSize: code?.fontSize, color: String(color), backgroundColor: String(code?.backgroundColor ?? 'transparent') },
+    }}
+    onLinkPress={({ url }) => onLinkPress?.(url)}
+  />;
+  return flex ? <View style={{ flex }}>{text}</View> : text;
+}
+
+// O conteúdo da pergunta é literal, inclusive marcação, caminhos e recuo de código.
+function literal(text: string) {
+  return text.replace(/[!-/:-@\[-`{-~]/g, '\\$&').replace(/^ +/gm, (s) => '&#32;'.repeat(s.length)).replace(/\r?\n/g, '  \n');
+}
