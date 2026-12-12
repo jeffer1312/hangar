@@ -647,6 +647,7 @@ fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
 const PAGE_CONTRAST: &str = r#"(()=>{
     const sheet=document.getElementById("hangar-theme")?.sheet, body=document.body;
     if(!sheet||!body)return;
+    for(const el of body.querySelectorAll("[data-hangar-painted]"))el.removeAttribute("data-hangar-painted");
     for(const el of [document.documentElement,body]){
         const s=getComputedStyle(el);
         if(s.backgroundImage!=="none"||s.backgroundColor!=="rgba(0, 0, 0, 0)")return;
@@ -655,8 +656,16 @@ const PAGE_CONTRAST: &str = r#"(()=>{
     if(!rgb)return;
     const [r,g,b]=rgb.slice(1).map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4);
     const text=0.2126*r+0.7152*g+0.0722*b;
-    if((Math.max(bg,text)+0.05)/(Math.min(bg,text)+0.05)<4.5)
-        sheet.insertRule("html body{color:var(--foreground)!important}",sheet.cssRules.length);
+    if((Math.max(bg,text)+0.05)/(Math.min(bg,text)+0.05)>=4.5)return;
+    // A caixa que pinta o próprio fundo pode depender da cor herdada do corpo.
+    const painted=[];
+    for(const el of body.querySelectorAll("*")){
+        const s=getComputedStyle(el);
+        if(s.color===rgb[0]&&(s.backgroundImage!=="none"||s.backgroundColor.startsWith("rgb(")))painted.push(el);
+    }
+    for(const el of painted)el.setAttribute("data-hangar-painted","");
+    sheet.insertRule(":where([data-hangar-painted]){color:"+rgb[0]+"}",sheet.cssRules.length);
+    sheet.insertRule("html body{color:"+foreground+"!important}",sheet.cssRules.length);
 })()"#;
 
 /// Script que entrega o tema do app à página, nos nomes de variável da spec.
@@ -670,7 +679,8 @@ fn theme_script(key: ThemeKey) -> String {
     let params = json!({"theme": if key.dark { "dark" } else { "light" }, "styles": {"variables": vars}});
     let (r, g, b) = key.bg.unwrap_or_else(|| hsla_rgb(theme::background()));
     let bg = hangar_themes::color::luminance(u32::from_be_bytes([0, r, g, b]));
-    format!("(()=>{{const bg={bg};window.__hangarApply?.({params});{PAGE_CONTRAST}}})()")
+    let foreground = hex(key.colors[0]);
+    format!("(()=>{{const bg={bg},foreground='{foreground}';window.__hangarApply?.({params});{PAGE_CONTRAST}}})()")
 }
 
 impl Hangar {

@@ -502,8 +502,11 @@ impl Hangar {
 
     pub(super) fn finish_side_drag(&mut self, x: f32, cx: &mut Context<Self>) {
         let Some((start, _, _)) = self.side.drag else { return };
-        // Um clique sem arrasto preserva a largura automática do navegador.
-        if x != start || self.side.browser_width.is_some() || !self.side_browser() {
+        if x == start {
+            // A janela pode ter limitado a largura visível sem mudar a preferência.
+            let saved = appearance::get();
+            (self.side.width, self.side.browser_width) = (saved.side_width, saved.side_browser_width);
+        } else {
             self.drag_side(x, true, cx);
         }
         self.end_drag(cx);
