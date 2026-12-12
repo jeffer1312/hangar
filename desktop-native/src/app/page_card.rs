@@ -634,11 +634,16 @@ fn palette() -> [Hsla; 10] {
 /// O que o script do tema lê do app: chave igual, script igual, sem montá-lo a cada quadro.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct ThemeKey { dark: bool, colors: [Hsla; 10], font: &'static str, bg: Option<(u8, u8, u8)> }
+pub(super) struct ThemeKey { surface: (u8, u8, u8), dark: bool, colors: [Hsla; 10], font: &'static str, bg: Option<(u8, u8, u8)> }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
-    ThemeKey { dark: theme::is_dark(), colors: palette(), font: crate::appearance::get().font.family(), bg }
+    let look = crate::appearance::get();
+    let surface = bg.unwrap_or_else(|| {
+        let base = theme::background();
+        hsla_rgb(if look.effective_reading() == crate::appearance::Reading::Sheet { base.blend(theme::sheet()) } else { base })
+    });
+    ThemeKey { surface, dark: theme::is_dark(), colors: palette(), font: look.font.family(), bg }
 }
 
 // O HTML pode fixar a cor do texto sem pintar o fundo. A folha do Hangar é refeita a cada
@@ -647,23 +652,31 @@ fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
 const PAGE_CONTRAST: &str = r#"(()=>{
     const sheet=document.getElementById("hangar-theme")?.sheet, body=document.body;
     if(!sheet||!body)return;
+    body.__hangarPaintObserver?.disconnect();
     for(const el of body.querySelectorAll("[data-hangar-painted]"))el.removeAttribute("data-hangar-painted");
-    for(const el of [document.documentElement,body]){
+    const painted=el=>{
         const s=getComputedStyle(el);
-        if(s.backgroundImage!=="none"||s.backgroundColor!=="rgba(0, 0, 0, 0)")return;
-    }
+        return s.backgroundImage!=="none"||!/(?:^rgba\(.+,|\/)\s*0\)$/.test(s.backgroundColor);
+    };
+    if(painted(document.documentElement)||painted(body))return;
     const rgb=getComputedStyle(body).color.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
     if(!rgb)return;
     const [r,g,b]=rgb.slice(1).map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4);
     const text=0.2126*r+0.7152*g+0.0722*b;
     if((Math.max(bg,text)+0.05)/(Math.min(bg,text)+0.05)>=4.5)return;
     // A caixa que pinta o próprio fundo pode depender da cor herdada do corpo.
-    const painted=[];
-    for(const el of body.querySelectorAll("*")){
-        const s=getComputedStyle(el);
-        if(s.color===rgb[0]&&(s.backgroundImage!=="none"||s.backgroundColor.startsWith("rgb(")))painted.push(el);
-    }
-    for(const el of painted)el.setAttribute("data-hangar-painted","");
+    const protect=nodes=>{
+        const inherited=getComputedStyle(body).color, boxes=[];
+        for(const el of nodes)if(painted(el)&&getComputedStyle(el).color===inherited)boxes.push(el);
+        for(const el of boxes)el.setAttribute("data-hangar-painted","");
+    };
+    protect(body.querySelectorAll("*"));
+    body.__hangarPaintObserver=new MutationObserver(records=>{
+        for(const record of records)for(const el of record.addedNodes){
+            if(el.nodeType===1)protect([el,...el.querySelectorAll("*")]);
+        }
+    });
+    body.__hangarPaintObserver.observe(body,{childList:true,subtree:true});
     sheet.insertRule(":where([data-hangar-painted]){color:"+rgb[0]+"}",sheet.cssRules.length);
     sheet.insertRule("html body{color:"+foreground+"!important}",sheet.cssRules.length);
 })()"#;
@@ -677,7 +690,7 @@ fn theme_script(key: ThemeKey) -> String {
     vars.insert("--font-sans".into(), font_stack(key.font).into());
     vars.insert("--font-mono".into(), format!("\"{}\", ui-monospace, monospace", theme::MONO).into());
     let params = json!({"theme": if key.dark { "dark" } else { "light" }, "styles": {"variables": vars}});
-    let (r, g, b) = key.bg.unwrap_or_else(|| hsla_rgb(theme::background()));
+    let (r, g, b) = key.surface;
     let bg = hangar_themes::color::luminance(u32::from_be_bytes([0, r, g, b]));
     let foreground = hex(key.colors[0]);
     format!("(()=>{{const bg={bg},foreground='{foreground}';window.__hangarApply?.({params});{PAGE_CONTRAST}}})()")
@@ -1430,6 +1443,24 @@ mod tests {
         assert_eq!((line["evento"].as_str(), line["codigo"].as_str(), line["quantidade"].as_u64()), (Some("page.exceptions"), Some("page_exception"), Some(3)));
         let keys: Vec<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
         assert!(keys.iter().all(|k| ["evento", "nivel", "codigo", "quantidade"].contains(k)), "nada da página: {keys:?}");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn sheet_contrast_tracks_solidity_without_painting_the_card() {
+        use crate::appearance::{Appearance, Reading, ThemeMode, with_test_appearance};
+        let mut look = Appearance::default();
+        look.theme = ThemeMode::Dark;
+        look.reading = Reading::Sheet;
+        for solidity in [0, 100] {
+            look.sheet_solidity = solidity;
+            with_test_appearance(look, || {
+                let key = super::theme_key(super::card_background(false));
+                assert!(key.bg.is_none());
+                let surface = if solidity == 100 { crate::theme::sheet() } else { crate::theme::background() };
+                assert_eq!(key.surface, super::hsla_rgb(surface));
+            });
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]

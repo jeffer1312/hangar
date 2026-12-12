@@ -56,6 +56,13 @@ impl PageStyle {
         Some(serde_json::json!({"features": [{"name": "prefers-color-scheme", "value": mode}]}))
     }
 
+    // O tema automático pode mudar enquanto o motor abre a página.
+    fn refresh_media(&mut self, dark: bool) -> Option<serde_json::Value> {
+        if self.dark? == dark { return None; }
+        self.dark = Some(dark);
+        self.media()
+    }
+
     pub fn backdrop(self) -> serde_json::Value {
         let (r, g, b, a) = self.background.map_or((0, 0, 0, 0), |(r, g, b)| (r, g, b, 1));
         serde_json::json!({"color": {"r": r, "g": g, "b": b, "a": a}})
@@ -202,6 +209,16 @@ mod tests {
             assert_eq!(media["features"][0]["value"], expected);
         }
         assert!(super::PageStyle { background: Some((255, 255, 255)), dark: None }.media().is_none());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn initial_media_rechecks_the_scheme_before_document_scripts() {
+        let mut style = super::PageStyle { background: None, dark: Some(false) };
+        assert_eq!(style.refresh_media(true).unwrap()["features"][0]["value"], "dark");
+        assert!(style.refresh_media(true).is_none());
+        style.dark = None;
+        assert!(style.refresh_media(true).is_none());
     }
 
     fn download(guid: &str, state: model::DownloadState) -> model::Download {

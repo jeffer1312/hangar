@@ -772,21 +772,18 @@ impl Starter {
 
         let (width, height) = document.as_ref().map_or((1280, 800), |(_, width, _)| (width.round() as i64, 600));
         let bounds_call = browser.call(None, "Browser.setWindowBounds", json!({"windowId": window, "bounds": {"width": width, "height": height}}));
-        if browser.is_shell() {
-            // O `chrome-headless-shell` não tem barra de janela (`decoration = 0`): pula a medição e envia o HTML junto.
-            let set_doc = document.as_ref().map(|(html, _, _)| session.call("Page.setDocumentContent", json!({"frameId": frame, "html": &**html})));
-            answer(&self.background, "Browser.setWindowBounds", bounds_call).await?;
-            if let Some(set_doc) = set_doc {
-                answer(&self.background, "Page.setDocumentContent", set_doc).await?;
-            }
-            return Ok((window, 0.));
-        }
-        // Chrome completo pode ter barra de janela mesmo em headless: aplica bounds antes de medir `outerHeight-innerHeight`.
         answer(&self.background, "Browser.setWindowBounds", bounds_call).await?;
-        let measured = answer(&self.background, "Runtime.evaluate",
-            session.call("Runtime.evaluate", json!({"expression": "outerHeight-innerHeight", "returnByValue": true}))).await?;
-        let decoration = measured["result"]["value"].as_f64().unwrap_or(0.).max(0.) as f32;
-        if let Some((html, _, _)) = &document {
+        // Só o Chrome completo pode ter barra de janela mesmo em headless.
+        let decoration = if browser.is_shell() { 0. } else {
+            let measured = answer(&self.background, "Runtime.evaluate",
+                session.call("Runtime.evaluate", json!({"expression": "outerHeight-innerHeight", "returnByValue": true}))).await?;
+            measured["result"]["value"].as_f64().unwrap_or(0.).max(0.) as f32
+        };
+        if let Some((html, _, style)) = document {
+            let mut current = *style;
+            while let Some(media) = current.refresh_media(crate::theme::is_dark()) {
+                answer(&self.background, "Emulation.setEmulatedMedia", session.call("Emulation.setEmulatedMedia", media)).await?;
+            }
             let set_doc = session.call("Page.setDocumentContent", json!({"frameId": frame, "html": &**html}));
             answer(&self.background, "Page.setDocumentContent", set_doc).await?;
         }

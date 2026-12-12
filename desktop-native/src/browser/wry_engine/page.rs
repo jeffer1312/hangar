@@ -56,6 +56,10 @@ impl Starter {
             let tree = cdp.call("Page.getFrameTree", json!({})).await?;
             let frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned();
             // Diálogo na carga já é respondido (`settling`); o teto largo é para a WebView2 que trava por outro motivo.
+            let mut current = style;
+            while let Some(media) = current.refresh_media(crate::theme::is_dark()) {
+                cdp.call("Emulation.setEmulatedMedia", media).await?;
+            }
             let content = cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html}));
             match futures::future::select(std::pin::pin!(content), std::pin::pin!(timers.timer(DOCUMENT_LIMIT))).await {
                 futures::future::Either::Left((done, _)) => { done?; }
