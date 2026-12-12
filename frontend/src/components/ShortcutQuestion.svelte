@@ -1,5 +1,5 @@
 <script lang="ts">
-  import InlineText from './InlineText.svelte';
+  import { linkedText } from './OptionButtons.svelte';
   // Cartão da pergunta de um terminal de atalho (sessão ou No Hangar). Montado UMA vez no App; quem
   // abre (chip, tile, Chat) chama openQuestion(). Fica aberto entre uma pergunta e a seguinte do
   // mesmo terminal e guarda as respostas desta rodada.
@@ -104,7 +104,7 @@
       {/each}
       {#if term?.question && pending}
         <label class="pq-field">
-          <span class="pq-text"><InlineText text={term.question.text} plain /></span>
+          <span class="pq-text">{@render linkedText(term.question.text, true)}</span>
           <input type={hide ? 'password' : 'text'} bind:value={answer} bind:this={field} autocomplete="off"
                  onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void send(); } }} />
           {#if term.question.default}<small>{m.pergunta_padrao()}</small>{/if}

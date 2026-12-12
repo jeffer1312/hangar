@@ -1,5 +1,5 @@
 <script lang="ts">
-import InlineText from './InlineText.svelte';
+import { linkedText } from './OptionButtons.svelte';
 import { intlLocale } from '../lib/locale';
 import { renderMarkdown } from '../lib/markdown';
 import { hasContextRefs, parseCanal, parseRealtimeDelegation, type PeerScope, type QuoteRef } from '@hangar/core';
@@ -92,12 +92,12 @@ import * as m from '../paraglide/messages';
     {:else if hasRefs}
       <ContextRefSegments {text} {onQuoteClick} />
     {:else}
-      <p class="bubble-text"><InlineText text={voice ? voice.input : text} plain /></p>
+      <p class="bubble-text">{@render linkedText(voice ? voice.input : text, true)}</p>
     {/if}
     {#if voice}
       <details class="voice-details">
         <summary>{m.voice_message_original()}</summary>
-        <pre><InlineText {text} plain /></pre>
+        <pre>{@render linkedText(text, true)}</pre>
       </details>
     {/if}
   </div>

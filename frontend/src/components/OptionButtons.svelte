@@ -1,5 +1,14 @@
+<script module lang="ts">
+  import { httpTextParts, questionParts } from '@hangar/core';
+  export { linkedText };
+
+  function openLink(event: MouseEvent) {
+    event.stopPropagation();
+    if (window.getSelection()?.isCollapsed === false) event.preventDefault();
+  }
+</script>
+
 <script lang="ts">
-  import InlineText from './InlineText.svelte';
   import * as m from '../paraglide/messages';
   import { kindOf, optionCheckbox, isPermission as isPermissionFn, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
   interface Props {
@@ -55,13 +64,22 @@
   const isPermission = $derived(!planReview && isPermissionFn(options));
 </script>
 
+{#snippet linkedText(text: string, plain = false)}
+  {#each plain ? httpTextParts(text) : questionParts(text) as part}
+    {#if part.kind === 'link'}
+      <a class="q-link" href={part.href ?? part.text} target="_blank" rel="noopener noreferrer"
+         onclick={openLink} onkeydown={(event) => event.stopPropagation()}>{part.text}</a>
+    {:else if part.kind === 'code'}<code class="q-code">{part.text}</code>{:else}{part.text}{/if}
+  {/each}
+{/snippet}
+
 {#each [{ interactionId, onSelect, onSubmit }] as displayed (displayed.interactionId)}
 <div class="options-wrap">
   {#if isPermission}
     <span class="perm-chip">{m.permissao_pedido()}</span>
   {/if}
   <p class="question">
-    <InlineText text={question} />
+    {@render linkedText(question)}
   </p>
   <div class="options-list">
     {#each options as opt, i}
@@ -84,7 +102,7 @@
             {!!boxes[i]?.checked ? '✔' : ''}
           </span>
         {/if}
-        <span class="opt-text"><InlineText text={multipla ? boxes[i]?.label ?? opt : label(opt)} /></span>
+        <span class="opt-text">{@render linkedText(multipla ? boxes[i]?.label ?? opt : label(opt))}</span>
       </button>
       {#if feedbackOpen && planKey(opt) === 'changes'}
         <form class="plan-feedback" onsubmit={(e) => { e.preventDefault(); void sendFeedback(i + 1, displayed.interactionId, displayed.onSelect); }}>
@@ -155,6 +173,8 @@
     padding: 2px 10px;
     margin-bottom: var(--space-2);
   }
+  .q-link { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
+  .q-code { font-family: var(--font-mono); font-size: 0.85em; background: var(--surface-inset); padding: 2px 6px; border-radius: 4px; word-break: break-all; }
   .option-btn--allow {
     background: var(--accent);
     border-color: var(--accent);

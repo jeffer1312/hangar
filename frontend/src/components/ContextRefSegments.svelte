@@ -1,5 +1,5 @@
 <script lang="ts">
-  import InlineText from './InlineText.svelte';
+  import { linkedText } from './OptionButtons.svelte';
   import { codeLabel, elementLabel, parseContextRefs, type QuoteRef } from '@hangar/core';
   import { renderMarkdown } from '../lib/markdown';
   import * as m from '../paraglide/messages';
@@ -59,7 +59,7 @@
         <div class="cref-el">
           <span class="cref-head">{m.cite_element()}</span>
           <span class="cref-el-name">{elementLabel(ref)}</span>
-          {#if ref.url}<span class="cref-el-url"><InlineText text={ref.url} plain /></span>{/if}
+          {#if ref.url}<span class="cref-el-url">{@render linkedText(ref.url, true)}</span>{/if}
           {#if ref.html}
             <details class="cref-el-html">
               <summary>{m.cite_element_html()}</summary>
@@ -68,9 +68,9 @@
           {/if}
         </div>
       {/if}
-      {#if comment}<p class="cref-comment"><InlineText text={comment} plain /></p>{/if}
+      {#if comment}<p class="cref-comment">{@render linkedText(comment, true)}</p>{/if}
     {:else if seg.text.trim()}
-      <p class="cref-typed"><InlineText text={seg.text.trim()} plain /></p>
+      <p class="cref-typed">{@render linkedText(seg.text.trim(), true)}</p>
     {/if}
   {/each}
 </div>

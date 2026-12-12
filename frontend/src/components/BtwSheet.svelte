@@ -1,5 +1,5 @@
 <script lang="ts">
-  import InlineText from './InlineText.svelte';
+  import { linkedText } from './OptionButtons.svelte';
   import { useSessionServer } from '../lib/sessionServer';
   import { tick, untrack } from 'svelte';
   import BottomSheet from './BottomSheet.svelte';
@@ -112,7 +112,7 @@
         <details class="item" open={i === itens.length - 1}>
           <summary class="pergunta">
             <span class="seta" aria-hidden="true">›</span>
-            <span class="q"><InlineText text={it.question} plain /></span>
+            <span class="q">{@render linkedText(it.question, true)}</span>
             <span class="hora">{fmtWhen(it.ts)}</span>
           </summary>
           <div class="resposta md">{@html renderMarkdown(it.answer)}</div>
@@ -122,7 +122,7 @@
       {/each}
       {#if emVoo}
         <div class="item">
-          <p class="pergunta"><InlineText text={emVoo} plain /></p>
+          <p class="pergunta">{@render linkedText(emVoo, true)}</p>
           <Spinner label={m.btw_respondendo()} />
         </div>
       {/if}

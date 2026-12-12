@@ -1,5 +1,5 @@
 <script lang="ts">
-  import InlineText from './InlineText.svelte';
+  import { linkedText } from './OptionButtons.svelte';
   import { onMount, onDestroy, untrack } from 'svelte';
 import * as m from '../paraglide/messages';
 import { textoProblema } from '../lib/problema';
@@ -536,7 +536,7 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
           {:else if voice}
             <div class="bc-user bc-peer">
               <span class="bc-peer-chip">{m.voice_message_origin()}</span>
-              <p class="bc-peer-text"><InlineText text={voice.input} plain /></p>
+              <p class="bc-peer-text">{@render linkedText(voice.input, true)}</p>
             </div>
           {:else if peer}
             <!-- Recado de par ([de: X]/[grupo: X]): mesma linguagem da bolha do chat cheio
@@ -546,16 +546,16 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
               <span class="bc-peer-chip">{peer.scope === 'group' ? m.board_peer_grupo({ n: peer.from }) : peer.scope === 'panel' ? m.board_peer_painel({ n: peer.from }) : peer.scope === 'external' ? m.board_peer_fora({ n: peer.from }) : m.board_peer_de({ n: peer.from })}</span>
               <!-- Em <p> próprio (padrão do UserBubble): {peer.text} solto como irmão do span
                    herdava o whitespace do template como espaço inicial (pre-wrap o exibe). -->
-              <p class="bc-peer-text"><InlineText text={peer.text} /></p>
+              <p class="bc-peer-text">{@render linkedText(peer.text)}</p>
             </div>
           {:else}
-            <p class="bc-user"><InlineText text={contextRefsPlainText(e.text ?? '')} plain /></p>
+            <p class="bc-user">{@render linkedText(contextRefsPlainText(e.text ?? ''), true)}</p>
           {/if}
         {/if}
       {/each}
       <!-- Meio-apagado enquanto o POST está EM VOO; sólido assim que o backend aceita (ackAt). -->
       {#each pending as p (p.id)}
-        <p class="bc-user" class:bc-pending={!p.ackAt}><InlineText text={contextRefsPlainText(p.text)} plain /></p>
+        <p class="bc-user" class:bc-pending={!p.ackAt}>{@render linkedText(contextRefsPlainText(p.text), true)}</p>
       {/each}
       {#if tailError}
         <div class="bc-recovery" role="alert">
@@ -575,12 +575,12 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
       {/if}
       {#if session.state === 'awaiting_input' && session.question}
         <div class="bc-question">
-          <p><InlineText text={session.question} /></p>
+          <p>{@render linkedText(session.question)}</p>
           {#if session.options?.length}
             {#each [{ server, name: session.name, interactionId: session.interaction_id }] as displayed (displayed.interactionId)}
               <div class="bc-options">
                 {#each session.options as opt, i (i)}
-                  <button class="bc-opt" disabled={!!optBusy && optBusy.interactionId === displayed.interactionId} onclick={() => answer(i, displayed)}><InlineText text={opt} /></button>
+                  <button class="bc-opt" disabled={!!optBusy && optBusy.interactionId === displayed.interactionId} onclick={() => answer(i, displayed)}>{@render linkedText(opt)}</button>
                 {/each}
               </div>
             {/each}
