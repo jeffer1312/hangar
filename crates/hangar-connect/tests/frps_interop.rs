@@ -473,7 +473,7 @@ async fn real_frps_has_the_pinned_version() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn login_https_proxy_and_visitor_with_proxy_v2() {
     let mut rig = Rig::start("login", None).await;
-    rig.wait_state("LoggedIn", |state| *state == TunnelState::LoggedIn).await;
+    rig.wait_state("LoggedIn", |state| matches!(state, TunnelState::LoggedIn { .. })).await;
 
     // O plugin da VPS acha a máquina por metas.key e confere o domínio do proxy.
     let login = rig.plugin_call("Login").await;
@@ -486,7 +486,7 @@ async fn login_https_proxy_and_visitor_with_proxy_v2() {
 
     rig.wait_proxy_up().await;
     rig.visit_through_tunnel().await;
-    assert_eq!(*rig.tunnel().events().borrow(), TunnelState::LoggedIn);
+    assert!(matches!(*rig.tunnel().events().borrow(), TunnelState::LoggedIn { .. }));
     rig.stop().await;
 }
 
@@ -502,7 +502,7 @@ async fn plugin_refuses_login_with_its_reason() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restarted_frps_client_returns_and_proxy_reappears() {
     let mut rig = Rig::start("reinicio", None).await;
-    rig.wait_state("LoggedIn", |state| *state == TunnelState::LoggedIn).await;
+    rig.wait_state("LoggedIn", |state| matches!(state, TunnelState::LoggedIn { .. })).await;
     rig.wait_proxy_up().await;
     rig.visit_through_tunnel().await;
 
@@ -510,11 +510,11 @@ async fn restarted_frps_client_returns_and_proxy_reappears() {
     rig.wait_state("Down depois do frps cair", |state| matches!(state, TunnelState::Down { .. })).await;
     rig.frps = Frps::start(&rig.config).await;
 
-    rig.wait_state("LoggedIn de novo", |state| *state == TunnelState::LoggedIn).await;
+    rig.wait_state("LoggedIn de novo", |state| matches!(state, TunnelState::LoggedIn { .. })).await;
     rig.wait_proxy_up().await;
     rig.visit_through_tunnel().await;
     let log = rig.frps.log_text();
     assert!(!log.contains("already exists"), "o frps novo recusou o proxy repetido:\n{log}");
-    assert_eq!(*rig.tunnel().events().borrow(), TunnelState::LoggedIn);
+    assert!(matches!(*rig.tunnel().events().borrow(), TunnelState::LoggedIn { .. }));
     rig.stop().await;
 }

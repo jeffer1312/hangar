@@ -258,8 +258,8 @@ async fn retry_starts_again_from_the_download_and_keeps_the_saved_link() {
     let (status, body) = retry(&machine).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["host"], json!(HOST));
+    // Sem pacote a baixar, o download passa num instante e o `watch` guarda só o último passo: daqui só o fim é esperado.
     assert_eq!(body["stage"], json!({"step": "downloading_caddy"}), "a resposta traz o passo desta tentativa, não o da anterior");
-    until_stage(&mut stages, "a nova tentativa não voltou ao download", |stage| stage.step == ConnectStep::DownloadingCaddy).await;
     until_stage(&mut stages, "a nova tentativa não chegou ao fim", |stage| stage.step == ConnectStep::Ready).await;
     assert_eq!(std::fs::read(dir.join("connect.json")).unwrap(), saved, "a ligação gravada ficou como estava");
     assert!(dir.join("caddy/certificates/acme-v02.api.letsencrypt.org-directory").join(HOST).join(format!("{HOST}.crt")).is_file(),

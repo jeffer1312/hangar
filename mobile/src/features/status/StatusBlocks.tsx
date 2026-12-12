@@ -417,12 +417,12 @@ function ConnectStageLine({ stage }: { stage: StatusConnectStage }) {
   const view = connectStageView(stage);
   if (view.kind === 'ready') return null;
   if (view.kind === 'failed') return <View style={{ gap: SPACE[0.5], paddingHorizontal: SPACE[3] }}>
-    <Text style={{ color: theme.tokens.status.error, fontSize: theme.base.text.xs }}>{view.text}</Text>
+    <Text accessibilityLiveRegion="polite" style={{ color: theme.tokens.status.error, fontSize: theme.base.text.xs }}>{view.text}</Text>
     {view.at ? <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{view.at}</Text> : null}
   </View>;
   const progress = view.progress;
   return <View style={{ gap: SPACE[1], paddingHorizontal: SPACE[3] }}>
-    <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{view.text}</Text>
+    <Text accessibilityLiveRegion="polite" style={{ color: c.muted, fontSize: theme.base.text.xs }}>{view.text}</Text>
     {progress ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
       <View accessibilityRole="progressbar" accessibilityLabel={view.text} accessibilityValue={{ min: 0, max: 100, now: Math.round(progress.fraction * 100), text: progress.text }}
         style={{ flex: 1, minWidth: 48, height: 6, borderRadius: RADIUS.full, overflow: 'hidden', backgroundColor: withAlpha(c.accent, 0.18) }}>
@@ -439,8 +439,9 @@ export const OutsideCard = memo(function OutsideCard({ outside, leftovers, flash
   const good = theme.tokens.status.success;
   const warn = theme.tokens.status.warning;
   const connect = outside?.connect;
-  // A mesma regra do aviso `connect_failed`: com os dois processos de pé o erro é passageiro.
-  const failed = !!connect?.error && !(connect.enabled && connect.running);
+  // A mesma regra do aviso `connect_failed`: com os dois processos de pé o erro é passageiro. A ligação que parou
+  // num passo é falha mesmo assim (certificado, conferência de fora), como no nativo.
+  const failed = (!!connect?.error && !(connect.enabled && connect.running)) || connect?.stage?.step === 'failed';
   const tmux = leftovers?.tmux_orphans;
   const cano = leftovers?.cano_orphans;
   return <Block title={m.status_outside_title()} flash={flash} onLayout={onLayout}>

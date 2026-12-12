@@ -957,7 +957,9 @@ não mudaram.
   confere pelas raízes do sistema; o `frpc` não conferia (`InsecureSkipVerify`).
 - **Proxy do ambiente.** `HTTPS_PROXY`/`HTTP_PROXY` em http e socks5, com `NO_PROXY`; esquema sem
   suporte vai direto, nunca vira erro. Com o túnel subindo por proxy a conferência de fora é pulada
-  (ela sai sem proxy e não chegaria) e basta o certificado no disco.
+  (ela sai sem proxy e não chegaria): valem o certificado no disco, o proxy do endereço do dono aceito
+  pelo `frps` na sessão de agora do túnel e o Caddy de pé. Só logado não basta: o `frps` pode ainda não ter
+  respondido ao proxy, ou recusá-lo depois.
 - **Atualização.** Na subida, também com o Connect desligado, o `frpc` da versão anterior para pelo
   pid salvo e os arquivos dele saem do disco, para o antivírus parar de avisar. Os nomes de proxy
   presos no `frps` pelo `frpc` vivo seriam recusados ao túnel novo.
@@ -966,7 +968,8 @@ não mudaram.
   Certificado e conferência de fora têm 3 min juntos, e estourar não pede certificado de novo (limite
   semanal). `POST /api/connect/retry` refaz a subida sem apagar a ligação.
 - **Troca de rota.** Em `ready` saem o evento `connect` e o aviso `POST /api/peers/connect-linked` às
-  outras máquinas. O caso que motivou: o app que entrou pelo Tailscale com a senha do dono conferia o
+  outras máquinas, também quando a publicação de um site (convite, prévia, webhooks) religa o Connect
+  parado (`publish_starts`); publicar com ele de pé não avisa de novo. O caso que motivou: o app que entrou pelo Tailscale com a senha do dono conferia o
   Connect uma vez por abertura e seguia pelo Tailscale depois de o Connect ligar.
 - **Prova.** `crates/hangar-connect/tests/frps_interop.rs` roda no portão (`gate.yml`) contra o
   `frps` 0.71.0 de verdade, com o mesmo SHA-256 de release: login, recusa do plugin, `frps`

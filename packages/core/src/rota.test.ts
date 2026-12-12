@@ -577,6 +577,17 @@ describe('rota do Connect', () => {
     expect(baseOf(device({ lan: { url: LAN, id: 'maq' } }))).toBe(LAN);
   });
 
+  it('rede local que o endereço salvo prova durante a leitura do identificador pelo Connect ainda vence', async () => {
+    vi.useFakeTimers();
+    env(null);
+    // Connect provado em 3 s; o salvo começa em 2 s, aprende a rede local em 2,5 s e a prova em 3,5 s, antes de o Connect responder o identificador.
+    rede({ [TS]: { ...maqDevice, atraso: 500, lan_url: LAN }, [LAN]: { ...maqDevice, atraso: 1000 }, [CONNECT]: { ...maqDevice, atraso: 3000 } });
+    const decided = decidirRota(device());
+    await vi.advanceTimersByTimeAsync(10_000);
+    await decided;
+    expect(baseOf(device({ lan: { url: LAN, id: 'maq' } }))).toBe(LAN);
+  });
+
   it('Connect mudo: o endereço salvo começa em 2 s e vence', async () => {
     vi.useFakeTimers();
     env(null);

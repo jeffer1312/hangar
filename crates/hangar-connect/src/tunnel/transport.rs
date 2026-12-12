@@ -61,7 +61,8 @@ const MAX_STREAM_WINDOW: usize = 6 * 1024 * 1024;
 /// O `frpc` não limita; cada conexão de visitante ocupa um stream.
 const MAX_STREAMS: usize = 512;
 /// Streams que este lado abre. Passar de `MAX_STREAMS` derruba a sessão inteira, e o stream solto só
-/// sai da conta do yamux quando a sessão processa o fechamento: a folga cobre os que estão nesse meio.
+/// sai da conta do yamux quando a sessão processa o fechamento, o que a `drive` faz antes de cada
+/// abertura: a folga cobre os fechamentos presos atrás de uma escrita que a rede ainda não aceitou.
 const OPEN_LIMIT: usize = MAX_STREAMS - 64;
 /// O yamux da libp2p não limita a janela por stream: cada um tem os 256 KiB garantidos e só cresce
 /// lendo rápido, dividindo entre todos uma sobra do tamanho da janela de um stream do `frpc`.
@@ -195,7 +196,8 @@ impl Proxy {
                 "http" => (ProxyKind::Http, raw.to_owned()),
                 // Nos dois o nome vai ao proxy, que resolve, como no `frpc`.
                 "socks5" | "socks5h" => (ProxyKind::Socks5, raw.to_owned()),
-                other => return Err(format!("esquema {other}:// sem suporte")),
+                // O que vem antes do `://` num valor malformado pode ser usuário e senha.
+                _ => return Err("esquema sem suporte (só http://, socks5:// e socks5h://)".to_owned()),
             },
         };
         let invalid = || "endereço do proxy inválido".to_owned();
@@ -483,6 +485,7 @@ fn mux_closed() -> TransportError {
 pub struct Opener {
     requests: mpsc::UnboundedSender<OpenRequest>,
     slots: Arc<Semaphore>,
+    down: watch::Receiver<Option<String>>,
 }
 
 impl Opener {
@@ -494,6 +497,15 @@ impl Opener {
         let stream = opened.await.map_err(|_| mux_closed())?.map_err(TransportError::Mux)?;
         Ok(MuxStream { io: stream.compat(), _slot: Some(slot) })
     }
+
+    /// Espera a sessão cair e devolve o motivo.
+    pub async fn closed(&self) -> String {
+        let mut down = self.down.clone();
+        match down.wait_for(Option::is_some).await {
+            Ok(cause) => cause.clone().unwrap_or_default(),
+            Err(_) => "a sessão do túnel foi encerrada".to_owned(),
+        }
+    }
 }
 
 /// Sessão yamux de cliente (ids ímpares). Uma tarefa lê a sessão o tempo todo, mesmo com stream
@@ -501,7 +513,6 @@ impl Opener {
 /// 10 s. Soltar o `Mux` fecha a conexão.
 pub struct Mux {
     opener: Opener,
-    down: watch::Receiver<Option<String>>,
     driver: JoinHandle<()>,
 }
 
@@ -536,8 +547,8 @@ impl Mux {
             let cause = drive(connection, requests, inbound).await;
             down_tx.send_replace(Some(cause));
         });
-        let opener = Opener { requests: requests_tx, slots: Arc::new(Semaphore::new(OPEN_LIMIT)) };
-        Self { opener, down, driver }
+        let opener = Opener { requests: requests_tx, slots: Arc::new(Semaphore::new(OPEN_LIMIT)), down };
+        Self { opener, driver }
     }
 
     pub fn opener(&self) -> Opener {
@@ -550,11 +561,7 @@ impl Mux {
 
     /// Espera a sessão cair e devolve o motivo.
     pub async fn closed(&self) -> String {
-        let mut down = self.down.clone();
-        match down.wait_for(Option::is_some).await {
-            Ok(cause) => cause.clone().unwrap_or_default(),
-            Err(_) => "a sessão do túnel foi encerrada".to_owned(),
-        }
+        self.opener.closed().await
     }
 }
 
@@ -590,32 +597,48 @@ where
                 Err(e) => Poll::Ready(format!("a sessão do túnel caiu: {e}")),
             };
         }
-        // Abre antes de ler: o stream novo só passa a ser ouvido quando a leitura roda depois dele.
-        while let Some(reply) = opening.front() {
+        // Lê antes de cada abertura: é a leitura que tira da tabela do yamux os streams já soltos,
+        // e a tabela cheia derruba a sessão. E lê depois: o stream novo só passa a ser ouvido aí.
+        loop {
+            if let Poll::Ready(cause) = read_inbound(&mut connection, inbound.as_ref(), cx) {
+                return Poll::Ready(cause);
+            }
+            let Some(reply) = opening.front() else { return Poll::Pending };
             if reply.is_closed() {
                 opening.pop_front();
                 continue;
             }
-            let Poll::Ready(result) = connection.poll_new_outbound(cx) else { break };
+            let Poll::Ready(result) = connection.poll_new_outbound(cx) else { return Poll::Pending };
             if let Some(reply) = opening.pop_front() {
                 let _ = reply.send(result);
             }
         }
-        loop {
-            match connection.poll_next_inbound(cx) {
-                Poll::Ready(Some(Ok(stream))) => {
-                    // No frp só o cliente abre stream: no cliente o que vier do servidor é descartado.
-                    if let Some(inbound) = &inbound {
-                        let _ = inbound.send(MuxStream { io: stream.compat(), _slot: None });
-                    }
-                }
-                Poll::Ready(Some(Err(e))) => return Poll::Ready(format!("a sessão do túnel caiu: {e}")),
-                Poll::Ready(None) => return Poll::Ready("a sessão do túnel foi encerrada".to_owned()),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
     })
     .await
+}
+
+/// Lê a sessão até não haver mais nada; `Ready` só com o motivo da queda.
+fn read_inbound<T>(
+    connection: &mut yamux::Connection<Compat<T>>,
+    inbound: Option<&mpsc::UnboundedSender<MuxStream>>,
+    cx: &mut Context<'_>,
+) -> Poll<String>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    loop {
+        match connection.poll_next_inbound(cx) {
+            Poll::Ready(Some(Ok(stream))) => {
+                // No frp só o cliente abre stream: no cliente o que vier do servidor é descartado.
+                if let Some(inbound) = inbound {
+                    let _ = inbound.send(MuxStream { io: stream.compat(), _slot: None });
+                }
+            }
+            Poll::Ready(Some(Err(e))) => return Poll::Ready(format!("a sessão do túnel caiu: {e}")),
+            Poll::Ready(None) => return Poll::Ready("a sessão do túnel foi encerrada".to_owned()),
+            Poll::Pending => return Poll::Pending,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -900,6 +923,64 @@ mod tests {
         let again = timeout(CEILING, mux.open_stream()).await.unwrap();
         assert!(again.is_ok(), "a vaga do stream solto não voltou");
         acker.abort();
+    }
+
+    /// A vaga volta assim que o stream é solto, mas a entrada só sai da tabela do yamux quando a
+    /// sessão processa o fechamento: uma rajada de aberturas não pode encher a tabela antes disso.
+    #[tokio::test]
+    async fn burst_of_opens_after_releases_keeps_the_session() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let mux = Mux::client(client_io);
+        let (_server, mut inbound) = Mux::server(server_io);
+        let mut control = timeout(CEILING, mux.open_stream()).await.unwrap().unwrap();
+        control.write_all(b"c").await.unwrap();
+        control.flush().await.unwrap();
+        let mut server_control = timeout(CEILING, inbound.recv()).await.unwrap().unwrap();
+        let acker = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Some(mut stream) = inbound.recv().await {
+                let _ = stream.write_all(b"a").await;
+                let _ = stream.flush().await;
+                held.push(stream);
+            }
+        });
+
+        let mut opened = Vec::new();
+        for _ in 1..OPEN_LIMIT {
+            let mut stream = timeout(CEILING, mux.open_stream()).await.unwrap().unwrap();
+            stream.write_all(b"w").await.unwrap();
+            stream.flush().await.unwrap();
+            opened.push(stream);
+        }
+        // Todos confirmados pelo servidor antes de soltar.
+        for stream in &mut opened {
+            let mut ack = [0u8; 1];
+            timeout(CEILING, stream.read_exact(&mut ack)).await.unwrap().unwrap();
+        }
+
+        // Mais que a folga entre `OPEN_LIMIT` e `MAX_STREAMS`, tudo antes da sessão rodar de novo.
+        let burst = MAX_STREAMS - OPEN_LIMIT + 1;
+        opened.truncate(opened.len() - burst);
+        let reopened = timeout(CEILING, futures_util::future::join_all((0..burst).map(|_| mux.open_stream())))
+            .await
+            .expect("abrir o stream travou");
+        let failed: Vec<String> = reopened.iter().filter_map(|r| r.as_ref().err().map(ToString::to_string)).collect();
+        assert!(failed.is_empty(), "{failed:?}");
+        control.write_all(b"vivo").await.expect("o canal de controle caiu");
+        control.flush().await.expect("o canal de controle caiu");
+        let mut got = [0u8; 5];
+        timeout(CEILING, server_control.read_exact(&mut got)).await.unwrap().unwrap();
+        assert_eq!(&got, b"cvivo");
+        acker.abort();
+    }
+
+    /// Num valor malformado o que vem antes do `://` pode ser usuário e senha: o motivo não o repete.
+    #[test]
+    fn unsupported_scheme_reason_does_not_repeat_the_value() {
+        let raw = format!("{}://word@proxy.example:8080", "alice:secret");
+        let reason = Proxy::parse(&raw).unwrap_err();
+        assert!(!reason.contains("alice") && !reason.contains("secret"), "{reason}");
+        assert_eq!(env_proxy(vars(vec![("HTTPS_PROXY", raw)]), "connect.example"), Err("HTTPS_PROXY"));
     }
 
     fn proxy_from_env(get: impl Fn(&str) -> Option<String>, target: &str) -> Option<Proxy> {

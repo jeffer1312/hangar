@@ -6816,7 +6816,7 @@
   "connect_failed_tunnel_proxy": "O servidor do Connect recusou o endereço deste computador.",
   "connect_failed_tunnel_down": "O túnel até o servidor do Connect caiu. Ele tenta voltar sozinho.",
   "connect_failed_certificate": "O certificado do seu endereço não ficou pronto a tempo.",
-  "connect_failed_outside": "Seu endereço não respondeu de fora. O túnel e o certificado estão de pé; tente de novo em alguns minutos.",
+  "connect_failed_outside": "Seu endereço não respondeu de fora. O certificado está pronto; tente de novo em alguns minutos.",
   "connect_failed_port": "A porta do Connect está ocupada por outro programa.",
   "native_connect_account_device_gone": "Esse aparelho não está mais na conta.",
   "native_connect_account_machine_unknown": "A conta do Connect não reconhece mais esta máquina.",

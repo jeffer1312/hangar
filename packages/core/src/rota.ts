@@ -360,7 +360,9 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     else {
       const connected = await Promise.race([connectProof, giveUp]);
       // Provado, o Connect responde o identificador no lugar do salvo e ensina a rede local nova.
-      preferred = discovered ?? (connected ? await inspect(connect.url, CONNECT_GRACE_MS).catch(() => connect.url) : null);
+      const viaConnect = connected && !discovered ? await inspect(connect.url, CONNECT_GRACE_MS).catch(() => connect.url) : null;
+      // Lido depois da espera: a rede local que o salvo provou nesse meio-tempo ainda vence o Connect.
+      preferred = discovered ?? viaConnect;
     }
   }
   const chosen = preferred ?? await others ?? (primaryConfirmed ? s.baseUrl : UNCONFIRMED_BASE);

@@ -241,9 +241,14 @@ impl Control<'_> {
             }
             Msg::NewProxyResp(resp) => {
                 // Só vale com resposta pendente, como no `frpc`: a do reenvio, chegando com o proxy
-                // já no ar, é "already exists".
-                let Some(proxy) = self.proxies.get_mut(&resp.proxy_name).filter(|p| matches!(p, Proxy::Waiting { .. }))
-                else {
+                // já no ar, é "already exists". O sucesso atrasado vale também sobre a recusa de um
+                // envio anterior: o proxy está registrado no `frps`.
+                let pending = |p: &&mut Proxy| match p {
+                    Proxy::Waiting { .. } => true,
+                    Proxy::Refused { .. } => resp.error.is_empty(),
+                    Proxy::Up => false,
+                };
+                let Some(proxy) = self.proxies.get_mut(&resp.proxy_name).filter(pending) else {
                     return Ok(());
                 };
                 *proxy = if resp.error.is_empty() {
@@ -308,7 +313,8 @@ impl Control<'_> {
         Ok(())
     }
 
-    /// Logado, ou todas as recusas de proxy ainda de pé: cada site publicado precisa ver a sua.
+    /// Logado, ou todas as recusas de proxy ainda de pé: cada site publicado precisa ver a sua. Os proxies aceitos vão
+    /// junto: o supervisor só dá o site do dono por pronto com o dele aceito.
     fn publish_state(&self) {
         let refused: BTreeMap<String, String> = self
             .proxies
@@ -318,7 +324,8 @@ impl Control<'_> {
                 _ => None,
             })
             .collect();
-        let next = if refused.is_empty() { TunnelState::LoggedIn } else { TunnelState::ProxyRefused { refused } };
+        let up = self.proxies.iter().filter(|(_, proxy)| matches!(proxy, Proxy::Up)).map(|(host, _)| host.clone()).collect();
+        let next = if refused.is_empty() { TunnelState::LoggedIn { up } } else { TunnelState::ProxyRefused { refused, up } };
         self.state.send_if_modified(|state| {
             let changed = *state != next;
             *state = next;
@@ -432,7 +439,7 @@ mod tests {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &[]);
         let login = next_login(&mut fake).await;
-        assert_eq!(wait_state(&handle, |s| *s != TunnelState::Connecting).await, TunnelState::LoggedIn);
+        assert_eq!(wait_state(&handle, |s| *s != TunnelState::Connecting).await, logged_in(&[]));
         assert_eq!(login.version, "0.71.0");
         assert_eq!(login.hostname, "pc-de-teste");
         assert!(["linux", "windows", "darwin"].contains(&login.os.as_str()), "{}", login.os);
@@ -468,11 +475,11 @@ mod tests {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &[]);
         assert_eq!(next_login(&mut fake).await.run_id, "");
-        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        wait_state(&handle, |s| matches!(s, TunnelState::LoggedIn { .. })).await;
         assert!(fake.disconnect());
         assert!(matches!(wait_state(&handle, |s| matches!(s, TunnelState::Down { .. })).await, TunnelState::Down { .. }));
         assert_eq!(next_login(&mut fake).await.run_id, "run-1");
-        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        wait_state(&handle, |s| matches!(s, TunnelState::LoggedIn { .. })).await;
         handle.stop().await;
     }
 
@@ -504,12 +511,36 @@ mod tests {
         assert_eq!(next(&mut fake).await, new_proxy("pc.conta.hangar.dev.br"));
         let waited = refused.elapsed();
         assert!(waited >= Duration::from_secs(30) && waited < Duration::from_secs(40), "{waited:?}");
-        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        wait_state(&handle, |s| matches!(s, TunnelState::LoggedIn { .. })).await;
+        handle.stop().await;
+    }
+
+    fn logged_in(up: &[&str]) -> TunnelState {
+        TunnelState::LoggedIn { up: up.iter().map(|host| (*host).to_owned()).collect() }
+    }
+
+    /// Só a resposta do `frps` põe o proxy no ar, e a sessão nova recomeça sem nenhum.
+    #[tokio::test(start_paused = true)]
+    async fn a_proxy_is_up_only_once_the_frps_accepts_it_in_this_session() {
+        let mut fake = FakeFrps::new(TOKEN);
+        let owner = "pc.conta.hangar.dev.br";
+        fake.answer_proxies(false);
+        let handle = start(&fake, &[owner]);
+        next_login(&mut fake).await;
+        assert_eq!(next(&mut fake).await, new_proxy(owner));
+        assert_eq!(wait_state(&handle, |s| *s != TunnelState::Connecting).await, logged_in(&[]), "no ar sem a resposta do frps");
+        fake.answer_proxies(true);
+        wait_state(&handle, |s| *s == logged_in(&[owner])).await;
+        fake.answer_proxies(false);
+        assert!(fake.disconnect());
+        wait_state(&handle, |s| matches!(s, TunnelState::Down { .. })).await;
+        next_login(&mut fake).await;
+        assert_eq!(wait_state(&handle, |s| !matches!(s, TunnelState::Down { .. })).await, logged_in(&[]), "o aceite da sessão anterior valeu na nova");
         handle.stop().await;
     }
 
     fn refused_state(refused: &[(&str, &str)]) -> TunnelState {
-        TunnelState::ProxyRefused { refused: refused.iter().map(|(host, reason)| ((*host).to_owned(), (*reason).to_owned())).collect() }
+        TunnelState::ProxyRefused { refused: refused.iter().map(|(host, reason)| ((*host).to_owned(), (*reason).to_owned())).collect(), up: BTreeSet::new() }
     }
 
     /// Cada site recusado leva a própria recusa: uma só esconderia a dos outros de quem os publicou.
@@ -523,7 +554,7 @@ mod tests {
         let handle = start(&fake, &[owner, guest, preview]);
         next_login(&mut fake).await;
         let want = refused_state(&[(owner, "dono recusado"), (guest, "convite recusado"), (preview, "prévia recusada")]);
-        assert_eq!(wait_state(&handle, |s| matches!(s, TunnelState::ProxyRefused { refused } if refused.len() == 3)).await, want);
+        assert_eq!(wait_state(&handle, |s| matches!(s, TunnelState::ProxyRefused { refused, .. } if refused.len() == 3)).await, want);
         handle.stop().await;
     }
 
@@ -535,7 +566,7 @@ mod tests {
         let mut opened = vec![next(&mut fake).await, next(&mut fake).await];
         opened.sort_by_key(|seen| format!("{seen:?}"));
         assert_eq!(opened, vec![new_proxy("a.conta.hangar.dev.br"), new_proxy("b.conta.hangar.dev.br")]);
-        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        wait_state(&handle, |s| matches!(s, TunnelState::LoggedIn { .. })).await;
 
         handle.set_sites(vec![site("a.conta.hangar.dev.br"), site("c.conta.hangar.dev.br")]);
         let mut changed = vec![next(&mut fake).await, next(&mut fake).await];
@@ -550,13 +581,13 @@ mod tests {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &[]);
         next_login(&mut fake).await;
-        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        wait_state(&handle, |s| matches!(s, TunnelState::LoggedIn { .. })).await;
         fake.pong_error(Some("conta vencida"));
         let state = wait_state(&handle, |s| matches!(s, TunnelState::Down { .. })).await;
         assert!(matches!(&state, TunnelState::Down { cause } if cause.contains("conta vencida")), "{state:?}");
         fake.pong_error(None);
         assert_eq!(next_login(&mut fake).await.run_id, "run-1");
-        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        wait_state(&handle, |s| matches!(s, TunnelState::LoggedIn { .. })).await;
         handle.stop().await;
     }
 
@@ -565,7 +596,7 @@ mod tests {
         let mut fake = FakeFrps::new(TOKEN);
         let handle = start(&fake, &[]);
         next_login(&mut fake).await;
-        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        wait_state(&handle, |s| matches!(s, TunnelState::LoggedIn { .. })).await;
         let logged = Instant::now();
         fake.answer_pings(false);
         let state = wait_state(&handle, |s| matches!(s, TunnelState::Down { .. })).await;
@@ -608,7 +639,7 @@ mod tests {
         let mut fake = FakeFrps::new(TOKEN);
         let mut run = spawn_run(&fake, &[]);
         next_login(&mut fake).await;
-        timeout(CEILING, run.state.wait_for(|s| *s == TunnelState::LoggedIn)).await.unwrap().unwrap();
+        timeout(CEILING, run.state.wait_for(|s| matches!(s, TunnelState::LoggedIn { .. }))).await.unwrap().unwrap();
         assert!(fake.send(Msg::ReqWorkConn(ReqWorkConn {})));
         let request = timeout(CEILING, run.work.recv()).await.unwrap().unwrap();
         assert_eq!(request.run_id, "run-1");
@@ -630,7 +661,28 @@ mod tests {
         // Sai depois das duas respostas: quando chega, o controle já tratou as duas.
         assert!(fake.send(Msg::ReqWorkConn(ReqWorkConn {})));
         timeout(CEILING, run.work.recv()).await.unwrap().unwrap();
-        assert_eq!(*run.state.borrow(), TunnelState::LoggedIn);
+        assert_eq!(*run.state.borrow(), logged_in(&["pc.conta.hangar.dev.br"]));
+        run.stop.send_replace(true);
+        timeout(CEILING, run.task).await.unwrap().unwrap();
+    }
+
+    /// `frps` lento: a recusa do primeiro NewProxy chega depois do reenvio, que é aceito. O sucesso
+    /// atrasado põe o proxy no ar mesmo com ele já marcado como recusado.
+    #[tokio::test(start_paused = true)]
+    async fn late_success_after_a_refusal_brings_the_proxy_up() {
+        let host = "pc.conta.hangar.dev.br";
+        let mut fake = FakeFrps::new(TOKEN);
+        fake.delay_replies(Duration::from_secs(25));
+        fake.refuse_proxy(host, Some("plugin fora do ar"));
+        let mut run = spawn_run(&fake, &[host]);
+        next_login(&mut fake).await;
+        assert_eq!(next(&mut fake).await, new_proxy(host));
+        fake.refuse_proxy(host, None);
+        assert_eq!(next(&mut fake).await, new_proxy(host));
+        // Sai depois das duas respostas: quando chega, o controle já tratou as duas.
+        assert!(fake.send(Msg::ReqWorkConn(ReqWorkConn {})));
+        timeout(CEILING, run.work.recv()).await.unwrap().unwrap();
+        assert_eq!(*run.state.borrow(), logged_in(&[host]));
         run.stop.send_replace(true);
         timeout(CEILING, run.task).await.unwrap().unwrap();
     }

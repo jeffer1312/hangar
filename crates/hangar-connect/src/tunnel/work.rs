@@ -92,9 +92,19 @@ pub(super) async fn serve(
     }
 }
 
+/// A queda da sessão encerra a conexão inteira: a cópia presa escrevendo no Caddy não veria o fim
+/// do stream.
+async fn work(request: WorkRequest, sites: watch::Receiver<Vec<Site>>, local: LocalDialer) {
+    let opener = request.opener.clone();
+    tokio::select! {
+        () = relay(request, sites, local) => {}
+        _ = opener.closed() => {}
+    }
+}
+
 /// Como o `frpc`: sem prazo até o StartWorkConn, que só chega quando aparece um visitante; o stream
 /// fica de reserva no `frps` até lá e morre com a sessão.
-async fn work(request: WorkRequest, sites: watch::Receiver<Vec<Site>>, local: LocalDialer) {
+async fn relay(request: WorkRequest, sites: watch::Receiver<Vec<Site>>, local: LocalDialer) {
     let mut stream = match request.opener.open().await {
         Ok(stream) => stream,
         Err(e) => return tracing::warn!(error = %e, "conexão de trabalho do túnel não abriu"),
@@ -424,6 +434,68 @@ mod tests {
         assert_eq!(read_until_closed(&mut stream).await, b"");
         let waited = asked.elapsed();
         assert!(waited >= Duration::from_secs(10) && waited < Duration::from_secs(11), "{waited:?}");
+    }
+
+    /// Destino local que avisa quando é solto, sem que o teste precise ler dele.
+    struct Tracked {
+        io: DuplexStream,
+        _alive: tokio::sync::oneshot::Sender<()>,
+    }
+
+    impl AsyncRead for Tracked {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for Tracked {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+            std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+
+    /// Cópia presa escrevendo num Caddy que não lê, com a leitura local parada: a queda da sessão
+    /// ainda solta a conexão local.
+    #[tokio::test(start_paused = true)]
+    async fn session_end_releases_a_copy_stuck_writing_to_local() {
+        let (far_tx, mut far_rx) = mpsc::unbounded_channel();
+        let stuck = LocalDialer::custom(move || {
+            let (near, far) = tokio::io::duplex(16);
+            let (alive_tx, alive) = tokio::sync::oneshot::channel();
+            let sent = far_tx.send((far, alive));
+            let tracked = Tracked { io: near, _alive: alive_tx };
+            async move {
+                sent.map_err(|_| io::Error::other("o teste acabou"))?;
+                Ok(tracked)
+            }
+        });
+        let mut rig = rig(Some(stuck));
+        let mut stream = accept(&mut rig, start(HOST, ("", 0), ("", 0))).await;
+        stream.write_all(&[7u8; 64 * 1024]).await.unwrap();
+        stream.flush().await.unwrap();
+        let (_far, alive) = timeout(CEILING, far_rx.recv()).await.unwrap().unwrap();
+        // Relógio parado: a espera só deixa as tarefas chegarem ao ponto em que travam.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        drop(rig._client);
+        let released = timeout(CEILING, alive).await.expect("a conexão local ficou presa depois da queda da sessão");
+        assert!(released.is_err(), "a conexão local ainda está viva");
     }
 
     #[tokio::test(start_paused = true)]

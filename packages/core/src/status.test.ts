@@ -387,6 +387,7 @@ describe('connectStageView: passo da ligação ao Connect', () => {
       ['connect_state_unreadable', m.connect_failed_start()],
       ['connect_service_invalid', m.connect_failed_start()],
       ['connect_port_is_main', m.connect_failed_port()],
+      ['connect_port_busy', m.connect_failed_port()],
       ['connect_tunnel_login_refused', m.connect_failed_tunnel_login()],
       ['connect_tunnel_proxy_refused', m.connect_failed_tunnel_proxy()],
       ['connect_tunnel_down', m.connect_failed_tunnel_down()],

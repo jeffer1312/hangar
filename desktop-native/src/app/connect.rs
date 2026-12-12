@@ -92,7 +92,7 @@ fn stage_failure(code: &str) -> Option<&'static str> {
         "connect_tunnel_down" => "connect_failed_tunnel_down",
         "connect_certificate_timeout" => "connect_failed_certificate",
         "connect_outside_unreachable" => "connect_failed_outside",
-        "connect_port_is_main" => "connect_failed_port",
+        "connect_port_is_main" | "connect_port_busy" => "connect_failed_port",
         _ => return None,
     })
 }
@@ -237,6 +237,9 @@ fn unused_for_30_days(apps: &[&LocalDevice], now: u64) -> Vec<String> {
 
 /// Sem prévia aberta o Parar não faria nada; com a leitura falhando, ele fica para a prévia que talvez esteja aberta.
 fn shows_stop(open: bool, read_failed: bool) -> bool { open || read_failed }
+
+/// O cartão da prévia: com o Connect pronto, ou fora dele enquanto uma prévia talvez aberta precisa do Parar.
+fn shows_site(shown: &Shown, open: bool, read_failed: bool) -> bool { *shown == Shown::Ready || shows_stop(open, read_failed) }
 
 /// Um pedaço da legenda de uma linha.
 #[derive(Clone, Debug, PartialEq)]
@@ -1820,6 +1823,7 @@ impl Hangar {
         let off = |cx: &mut Context<Self>| Button::new("connect-off").outline().small().label(tr("connect_off")).disabled(saving)
             .on_click(cx.listener(|this, _, window, cx| this.confirm_unlink(window, cx)));
         let ready = shown == Shown::Ready;
+        let site = shows_site(&shown, self.connect.preview_open.is_some(), self.connect.preview_read_error.is_some());
         match shown {
             Shown::Unlinked => {
                 page = match self.connect.entry {
@@ -1858,7 +1862,9 @@ impl Hangar {
         // A lista é da conta, lida com a chave desta máquina: parado ou subindo, os pedidos e os acessos continuam à mão.
         page = page.children(self.render_requests(cx));
         if !ready {
-            return SettingsPage::new(header, narrow(page.child(self.render_phones(cx)).child(connect_footer())));
+            // Fora do pronto a prévia ainda pode estar aberta: o Parar dela fica à mão.
+            let site = site.then(|| self.render_site(cx)).flatten();
+            return SettingsPage::new(header, narrow(page.child(self.render_phones(cx)).children(site).child(connect_footer())));
         }
         let page = page.gap_6().child(self.render_phones(cx)).child(self.render_computers(&host, cx)).children(self.render_site(cx))
             .child(connect_footer());
@@ -1972,7 +1978,7 @@ pub(crate) fn email_code_step(email: &str, code: Div, error: Option<String>, bus
 #[cfg(test)]
 mod tests {
     use super::{download_progress, shown, stage_failure, step_label, ConnectStage, ConnectStep, Shown, Status, LINK_STEPS};
-    use super::{account_groups, address_preview, computer_count, device_view, email_read, failure_text, identity_of, local_groups, machine_label, machine_legend, open_preview_port, other_computers, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, phone_legend, released_text, reminder_due, reminder_shown, request_legend, shows_stop, take_password, tests_legend, tr, unused_for_30_days, Bit, Device, DeviceKind, DeviceStatus, DeviceView, AccountEmail, Failure, InputState, LocalStatus, Phase, Remote, REMINDER_AGAIN};
+    use super::{account_groups, address_preview, computer_count, device_view, email_read, failure_text, identity_of, local_groups, machine_label, machine_legend, open_preview_port, other_computers, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, phone_legend, released_text, reminder_due, reminder_shown, request_legend, shows_site, shows_stop, take_password, tests_legend, tr, unused_for_30_days, Bit, Device, DeviceKind, DeviceStatus, DeviceView, AccountEmail, Failure, InputState, LocalStatus, Phase, Remote, REMINDER_AGAIN};
     use crate::i18n::tr_shared;
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
@@ -2116,6 +2122,15 @@ mod tests {
         assert!(shows_stop(true, false));
         assert!(shows_stop(false, true), "leitura falhou: a prévia talvez esteja aberta");
         assert!(shows_stop(true, true));
+    }
+
+    #[test]
+    fn an_open_preview_keeps_its_stop_when_the_link_is_not_ready() {
+        let failed = Shown::Failed { text: String::new(), at: None };
+        assert!(shows_site(&Shown::Ready, false, false));
+        assert!(shows_site(&failed, true, false), "prévia aberta com a conferência de fora falhando: o Parar fica");
+        assert!(shows_site(&Shown::Starting, false, true), "leitura falhou: a prévia talvez esteja aberta");
+        assert!(!shows_site(&failed, false, false), "sem prévia, o cartão da falha basta");
     }
 
     /// Pedido (celular ou computador) vai para "Pedidos de acesso"; computador liberado não é celular; os de teste ficam à parte.
@@ -2529,6 +2544,7 @@ mod tests {
             ("connect_tunnel_login_refused", "connect_failed_tunnel_login"), ("connect_tunnel_proxy_refused", "connect_failed_tunnel_proxy"),
             ("connect_tunnel_down", "connect_failed_tunnel_down"), ("connect_certificate_timeout", "connect_failed_certificate"),
             ("connect_outside_unreachable", "connect_failed_outside"), ("connect_port_is_main", "connect_failed_port"),
+            ("connect_port_busy", "connect_failed_port"),
         ];
         for (code, key) in table {
             assert_eq!(stage_failure(code), Some(key), "{code}");

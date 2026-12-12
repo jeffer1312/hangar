@@ -305,6 +305,8 @@ fn connect_refuses(method: &Method, path: &[&str]) -> bool {
         ["peers", "app-list"] => method == Method::PUT,
         ["connect"] => method == Method::DELETE,
         ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["connect", "peers", _, "link"] => method == Method::POST,
+        // Pelo Connect o aparelho só revoga a si, o que ele aprovou e pedido pendente.
+        ["connect", "devices", _] => method == Method::DELETE,
         _ => false,
     }
 }
@@ -947,8 +949,10 @@ impl Api {
     /// só abre pela porta do dono: sem caminho até ela, nem depois de perguntar ao salvo, o pedido não sai pelo Connect.
     pub async fn request_page(&self, session: &str, path: &str) -> Result<Value, Failure> {
         route::reach_owner(self).await;
-        if !route::reaches_owner_port(&self.identity()) { return Err(Failure::local("connection_failed")); }
-        self.server_send(Method::POST, &["sessions", session, "file", "page"], Some(json!({"path": path})), 30).await
+        // O pedido sai pela mesma porta que a consulta confirmou, nunca pela rota em uso (que pode ser o Connect).
+        let Some(mut url) = route::owner_port_base(self) else { return Err(Failure::local("connection_failed")) };
+        url.path_segments_mut().expect("validated HTTP base").pop_if_empty().extend(["api", "sessions", session, "file", "page"]);
+        self.send_to(Method::POST, url, Some(json!({"path": path})), 30).await
     }
 
     /// Diagrama desenhado pelo servidor (`POST /api/mermaid`). Só 503, rede e prazo podem passar numa nova tentativa.
@@ -1227,8 +1231,13 @@ impl Api {
 
     pub async fn server_send_query(&self, method: reqwest::Method, path: &[&str], query: &[(&str, &str)], body: Option<Value>,
         seconds: u64) -> Result<Value, Failure> {
-        let label = method.clone();
         let target = self.server_target(&method, path, query).await;
+        self.send_to(method, target, body, seconds).await
+    }
+
+    /// `server_send` para uma URL já montada.
+    async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64) -> Result<Value, Failure> {
+        let label = method.clone();
         let mut req = self.client.request(method, target);
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;

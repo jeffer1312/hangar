@@ -551,7 +551,7 @@ async fn enabled_true_only_when_the_tunnel_and_caddy_run() {
     assert!(!idle.enabled && !idle.running);
 
     supervisor.start(&linked()).await.unwrap();
-    until_seen(&mut frps, "o túnel não tentou entrar", is_login).await;
+    let mut seen = until_seen(&mut frps, "o túnel não tentou entrar", is_login).await;
     until("a recusa do login no status", || supervisor.status().error.is_some_and(|error| error.ends_with("conta vencida"))).await;
     let waiting = supervisor.status();
     assert!(waiting.running && !waiting.enabled, "túnel sem login não é ligado");
@@ -559,7 +559,7 @@ async fn enabled_true_only_when_the_tunnel_and_caddy_run() {
     assert!(!dir.join("caddy.pid").exists(), "o Caddy espera o login do túnel");
 
     frps.refuse_login(None);
-    until_seen(&mut frps, "o túnel não voltou a entrar", proxy_for(HOST)).await;
+    seen.extend(until_seen(&mut frps, "o túnel não voltou a entrar", proxy_for(HOST)).await);
     until("os dois não subiram", || supervisor.status().enabled).await;
     assert_eq!(supervisor.status().error, None);
 
@@ -570,7 +570,12 @@ async fn enabled_true_only_when_the_tunnel_and_caddy_run() {
     supervisor.stop().await;
     let stopped = supervisor.status();
     assert!(!stopped.enabled && !stopped.running);
-    until_seen(&mut frps, "o túnel ficou de pé depois do stop", |seen| matches!(seen, Seen::Closed)).await;
+    // `Closed` não diz de qual sessão é, e o da recusada pode chegar tarde: cada login fecha uma vez, então só
+    // com todos fechados a sessão aceita também caiu.
+    let open = |seen: &[Seen]| seen.iter().filter(|seen| is_login(seen)).count() > seen.iter().filter(|seen| matches!(seen, Seen::Closed)).count();
+    while open(&seen) {
+        seen.extend(until_seen(&mut frps, "o túnel ficou de pé depois do stop", |seen| matches!(seen, Seen::Closed)).await);
+    }
 }
 
 #[tokio::test]

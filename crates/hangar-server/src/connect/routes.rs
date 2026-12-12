@@ -4,7 +4,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::to_bytes;
@@ -302,6 +302,17 @@ fn spawn_finish(st: &Arc<AppState>, linking: Linking) {
     });
 }
 
+/// A publicação (convite, prévia, webhooks) que religa o Connect parado é uma subida como a da ligação: o mesmo aviso às
+/// máquinas quando ela chega a `ready`.
+pub(crate) fn spawn_announce_publish_starts(st: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    let (mut starts, state) = (st.connect_supervisor.publish_starts(), st.clone());
+    tokio::spawn(async move {
+        while starts.changed().await.is_ok() {
+            announce_when_ready(&state);
+        }
+    })
+}
+
 /// Só a ligação mais recente avisa: a espera de uma anterior que não chegou a `ready` desiste quando outra começa.
 static ANNOUNCE_TURN: AtomicU64 = AtomicU64::new(0);
 
@@ -329,18 +340,19 @@ async fn link(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<So
     }
     let body: LinkRequest = match parse(req).await { Ok(body) => body, Err(response) => return response };
     let (supervisor, state, started) = (st.connect_supervisor.clone(), st.clone(), Instant::now());
+    let epoch = link_epoch(&st);
     let outcome = tokio::spawn(async move {
         let linking = supervisor.begin_link(body).await;
         match linking {
             Ok(linking) => {
                 spawn_finish(&state, linking);
-                tokio::spawn(count_link_end(state, started));
+                tokio::spawn(count_link_end(state, epoch, started));
                 Ok(())
             }
             Err(error) => {
                 // Só conta a falha na conta: a recusa de antes dela não chega a passo nenhum e deixa o da ligação em curso.
                 let at_account = supervisor.reached().filter(|step| matches!(step, ConnectStep::SigningIn | ConnectStep::Registering));
-                if let Some(step) = at_account { count_link(&state, step, started); }
+                if let Some(step) = at_account { count_link(&state, epoch, step, started.elapsed()); }
                 Err(error)
             }
         }
@@ -367,14 +379,20 @@ async fn retry(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<S
 }
 
 /// `connect_link` no primeiro fim da ligação: pronta, ou o passo em que falhou. Desligada no meio não conta.
-async fn count_link_end(st: Arc<AppState>, started: Instant) {
-    if let Some(step) = st.connect_supervisor.link_end().await { count_link(&st, step, started); }
+async fn count_link_end(st: Arc<AppState>, epoch: Option<u64>, started: Instant) {
+    if let Some(step) = st.connect_supervisor.link_end().await { count_link(&st, epoch, step, started.elapsed()); }
 }
 
-fn count_link(st: &AppState, step: ConnectStep, started: Instant) {
+/// O aceite em vigor quando a ligação começa; nada com a coleta desligada.
+fn link_epoch(st: &AppState) -> Option<u64> {
+    st.counting().map(|telemetry| telemetry.consent_epoch())
+}
+
+/// Só no aceite em que a ligação começou: o tempo de antes do aceite, ou de antes de um aceite novo, não entra.
+fn count_link(st: &AppState, epoch: Option<u64>, step: ConnectStep, took: Duration) {
     use hangar_telemetry::events::{CONNECT_LINK_STEPS, Code, Dims, Event};
-    if let Some(telemetry) = st.counting() {
-        telemetry.duration(Event::ConnectLink, Dims::new().with("step", Code::known(step.as_str(), CONNECT_LINK_STEPS)), started.elapsed());
+    if let (Some(epoch), Some(telemetry)) = (epoch, st.counting()) {
+        telemetry.duration_in(epoch, Event::ConnectLink, Dims::new().with("step", Code::known(step.as_str(), CONNECT_LINK_STEPS)), took);
     }
 }
 
@@ -673,5 +691,36 @@ async fn account_device_self(State(st): State<Arc<AppState>>, ConnectInfo(peer):
     match blocking(&st, move |store| store.bind_account_device(&caller, &bound)).await {
         Ok(()) => reply(&headers, StatusCode::OK, json!({"account_device": account_device, "status": "approved"})),
         Err(refusal) => refused(&headers, refusal),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry_hooks::{counted, test_state};
+    use hangar_telemetry::events::Event;
+
+    /// `connect_link` conta só no aceite em que a ligação começou: começada com a coleta desligada, ou antes de
+    /// revogar e aceitar de novo, o tempo dela não entra na coleta nova.
+    #[test]
+    fn link_time_counts_only_in_the_consent_it_started_in() {
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), false);
+        let telemetry = st.telemetry.clone().unwrap();
+        let count = |epoch| count_link(&st, epoch, ConnectStep::Ready, Duration::from_secs(40));
+
+        let before_consent = link_epoch(&st);
+        telemetry.set_consent(true).unwrap();
+        count(before_consent);
+        assert!(counted(&telemetry, Event::ConnectLink, "step").is_empty(), "começou com a coleta desligada");
+
+        let before_new_consent = link_epoch(&st);
+        telemetry.set_consent(false).unwrap();
+        telemetry.set_consent(true).unwrap();
+        count(before_new_consent);
+        assert!(counted(&telemetry, Event::ConnectLink, "step").is_empty(), "começou antes do aceite novo");
+
+        count(link_epoch(&st));
+        assert_eq!(counted(&telemetry, Event::ConnectLink, "step"), vec![("ready".to_owned(), 1)]);
     }
 }

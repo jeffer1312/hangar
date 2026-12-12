@@ -8,7 +8,7 @@ pub mod fake_frps;
 pub mod transport;
 pub mod work;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -24,10 +24,11 @@ use work::LocalDialer;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TunnelState {
     Connecting,
-    LoggedIn,
+    /// `up`: hosts com o proxy aceito pelo `frps` nesta sessão; logado não quer dizer site no ar.
+    LoggedIn { up: BTreeSet<String> },
     LoginRefused { reason: String },
-    /// Logado, mas o `frps` recusou o proxy destes hosts (host → motivo); os demais seguem no ar.
-    ProxyRefused { refused: BTreeMap<String, String> },
+    /// Logado, mas o `frps` recusou o proxy destes hosts (host → motivo); os de `up` seguem no ar.
+    ProxyRefused { refused: BTreeMap<String, String>, up: BTreeSet<String> },
     Down { cause: String },
 }
 

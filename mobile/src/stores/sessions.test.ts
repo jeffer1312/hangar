@@ -13,7 +13,7 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 import { useServers } from './servers';
-import { useSessions, WARM_RESUME_COALESCE_MS, _resetSessionsForTests, configureBootSnapshotStorage, markLeavingPair, setPairNotice, setMachineDiscovery, setConnectAccount } from './sessions';
+import { useSessions, WARM_RESUME_COALESCE_MS, _resetSessionsForTests, configureBootSnapshotStorage, markLeavingPair, setPairNotice, setMachineDiscovery, setConnectAccount, connectAccountChanged } from './sessions';
 import { BOOT_SNAPSHOT_KEY, saveBootSnapshot } from './bootSnapshot';
 import { workReviewSummaries } from '../features/workReview/summaries';
 
@@ -459,6 +459,36 @@ describe('credencial de aparelho e rota do Connect', () => {
     release();
   });
 
+  test('leitura do Connect vencida por um anúncio mais novo não grava a rota velha nem fecha a lista reaberta', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    const newerUrl = 'https://pc2.acme.hangar.dev.br';
+    const reads: ((connect: string) => void)[] = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (new URL(url).pathname !== '/api/alcance') return answer(url, init);
+      return new Promise<Response>((resolve) => { reads.push((connect) => resolve(response({ enderecos: [], connect }))); });
+    });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    created[0].trigger('connect', JSON.stringify({ host: 'pc2.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    // A leitura do host novo volta primeiro e reabre a lista por ele; a do anterior chega depois.
+    reads[1](newerUrl);
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    reads[0](connectUrl);
+    await settle();
+    await settle();
+
+    expect(useServers.getState().servers[0].connect).toMatchObject({ url: newerUrl });
+    expect(created).toHaveLength(2);
+    expect(created[1].close).not.toHaveBeenCalled();
+    release();
+  });
+
   // Python atendendo a 8765, `devices.json` ilegível ou revogação: a lista responde 401 ao aparelho.
   function deviceRefused(saved: typeof server & { credential: 'device'; deviceId: string; ownerToken?: string }) {
     machine(connectUrl);
@@ -877,7 +907,7 @@ test.each([
   }
 });
 
-test('volta do segundo plano: a segunda prova do Connect, mais lenta, ainda chega antes de a lista desistir da rota', async () => {
+test('volta do segundo plano: com a lista já aberta, a segunda prova do Connect, mais lenta, ainda chega antes de a lista desistir da rota', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
   const timers: ReturnType<typeof setTimeout>[] = [];
@@ -895,27 +925,42 @@ test('volta do segundo plano: a segunda prova do Connect, mais lenta, ainda cheg
   };
   useServers.setState({ servers: [target], activeId: target.id });
   const key = createHash('sha256').update('device-token').digest('hex');
+  // Antes da pausa a prova responde na hora; na volta, a rede ainda acorda.
+  let waking = false;
   let provas = 0;
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     const parsed = new URL(url);
     if (parsed.origin !== connect) return Promise.reject(new TypeError('Network request failed'));
     if (parsed.pathname === '/api/peers/prova') {
-      // A primeira fica sem resposta até o prazo; a segunda leva 1,5 s, a rede ainda acordando.
-      if (++provas === 1) return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
       const desafio = parsed.searchParams.get('desafio');
       const prova = createHmac('sha256', key).update(`${desafio}|home|${parsed.host}`).digest('hex');
+      if (!waking) return Promise.resolve(response({ identificador: 'home', prova }));
+      // A primeira fica sem resposta até o prazo; a segunda leva 1,5 s.
+      if (++provas === 1) return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
       return new Promise((resolve) => { timers.push(setTimeout(() => resolve(response({ identificador: 'home', prova })), 1500)); });
     }
     if (parsed.pathname === '/api/sessions') return Promise.resolve(response([{ name: 'principal', state: 'working', jsonl: '/j/principal.jsonl' }]));
     return Promise.reject(new Error(`unexpected_request: ${url}`));
   });
+  const listReads = () => fetchMock.mock.calls.filter(([url]) => url === `${connect}/api/sessions`).length;
   const release = useSessions.getState().retain();
   try {
+    await settle();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(baseOf(target)).toBe(connect);
+    const streamsBefore = created.length;
+    const readsBefore = listReads();
+    useSessions.getState().setForeground(false);
+    waking = true;
+    useSessions.getState().setForeground(true);
     await settle();
     await vi.advanceTimersByTimeAsync(7000);
     expect(provas).toBe(2);
     expect(baseOf(target)).toBe(connect);
-    expect(useSessions.getState().rows.map((row) => row.name)).toEqual(['principal']);
+    expect(listReads()).toBeGreaterThan(readsBefore);
+    expect(created.length).toBeGreaterThan(streamsBefore);
+    expect(created.at(-1)!.url.startsWith(`${connect}/api/sessions/events`)).toBe(true);
+    expect(useSessions.getState().byServer[0].error).toBeNull();
     expect(registrar).not.toHaveBeenCalledWith(expect.objectContaining({ evento: 'rota.falhou' }), expect.anything());
   } finally {
     release();
@@ -1703,6 +1748,11 @@ describe('recusas e recuperação da lista', () => {
 
     const listUrl = `${service}/v1/machines`;
     const listings = () => fetchMock.mock.calls.filter(([url]) => url === listUrl).length;
+    // O serviço inscreve o stream antes de responder: a abertura é o sinal de que ele já recebe os avisos.
+    async function opened() {
+      notices().at(-1)!.trigger('open', '');
+      await settle();
+    }
     // O serviço responde a leitura das máquinas com o túnel dela no estado de `state.up`; `vps.up` falso derruba a leitura.
     function serviceLists(state: { up: boolean }, vps = { up: true }) {
       const machineFetch = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
@@ -1720,11 +1770,13 @@ describe('recusas e recuperação da lista', () => {
       const back: unknown[] = [];
       configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_online') back.push(entry); }, novoReq: () => '' });
       const rel = await fourDrops();
+      await opened();
       expect(listings()).toBe(1);
       const before = attempts();
       state.up = true;
       notices().at(-1)!.onerror?.({});
       await advance(5000);
+      await opened();
       expect(listings()).toBe(2);
       expect(attempts()).toBe(before + 1);
       expect(useSessions.getState().byServer[0].error).toBeNull();
@@ -1738,6 +1790,7 @@ describe('recusas e recuperação da lista', () => {
       configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_events') failures.push(entry); }, novoReq: () => '' });
       const rel = await fourDrops();
       const stream = notices().at(-1)!;
+      await opened();
       expect(listings()).toBe(1);
       expect(failures).toHaveLength(1);
       await advance(120_000);
@@ -1745,6 +1798,7 @@ describe('recusas e recuperação da lista', () => {
       expect(notices()).toHaveLength(1);
       stream.onerror?.({});
       await advance(5000);
+      await opened();
       expect(listings()).toBe(2);
       expect(failures).toHaveLength(1);
       const before = attempts();
@@ -1794,6 +1848,52 @@ describe('recusas e recuperação da lista', () => {
         await advance(1000);
       }
       expect(back).toHaveLength(1);
+      rel();
+    });
+
+    test('sair da conta fecha o stream dela, e o aviso que ainda chegar não tenta a máquina', async () => {
+      const { state, attempts } = lostMachine();
+      const rel = await fourDrops();
+      const stream = notices().at(-1)!;
+      const count = notices().length;
+      setConnectAccount(async () => null);
+      connectAccountChanged();
+      expect(stream.close).toHaveBeenCalled();
+      const before = attempts();
+      state.up = true;
+      stream.trigger('online', online());
+      await settle();
+      expect(attempts()).toBe(before);
+      await advance(300_000);
+      expect(notices()).toHaveLength(count);
+      rel();
+    });
+
+    test('trocar de conta troca o stream pelo da conta nova', async () => {
+      lostMachine();
+      const rel = await fourDrops();
+      const stream = notices().at(-1)!;
+      setConnectAccount(async () => ({ serviceUrl: service, token: 'other-token' }));
+      connectAccountChanged();
+      expect(stream.close).toHaveBeenCalled();
+      await settle();
+      expect(notices().at(-1)).not.toBe(stream);
+      expect(notices().at(-1)!.opts.headers).toEqual({ Authorization: 'Bearer other-token' });
+      rel();
+    });
+
+    test('a leitura das máquinas espera o stream abrir: a que saísse antes perderia o aviso de antes da inscrição', async () => {
+      const { state, attempts } = lostMachine();
+      serviceLists(state);
+      const rel = await fourDrops();
+      expect(listings()).toBe(0);
+      // A máquina entra depois da leitura e antes de o serviço inscrever o stream: só a leitura depois da abertura a vê.
+      state.up = true;
+      const before = attempts();
+      notices().at(-1)!.trigger('open', '');
+      await settle();
+      expect(listings()).toBe(1);
+      expect(attempts()).toBe(before + 1);
       rel();
     });
 

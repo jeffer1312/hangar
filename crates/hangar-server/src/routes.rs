@@ -534,6 +534,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _telemetry_hooks = crate::telemetry_hooks::spawn(&state).map(crate::AbortOnDrop);
     // O Connect gravado volta junto com o servidor: é o evento "Connect ligado" da subida.
     crate::machine_peers::connect_route::spawn(&state, None);
+    let _connect_publish_starts = crate::AbortOnDrop(crate::connect::routes::spawn_announce_publish_starts(&state));
     // Abortada na saída: a tarefa segura o estado do servidor, que sobreviveria a ele.
     // As sessões com terminal que o multiplexador perdeu voltam pelo spec; antes da varredura de grupos, que
     // conta como vivos os nomes à espera dele.

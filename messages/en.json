@@ -6816,7 +6816,7 @@
   "connect_failed_tunnel_proxy": "The Connect server refused this computer's address.",
   "connect_failed_tunnel_down": "The tunnel to the Connect server dropped. It reconnects on its own.",
   "connect_failed_certificate": "Your address's certificate wasn't ready in time.",
-  "connect_failed_outside": "Your address didn't answer from outside. The tunnel and certificate are up; try again in a few minutes.",
+  "connect_failed_outside": "Your address didn't answer from outside. The certificate is ready; try again in a few minutes.",
   "connect_failed_port": "The Connect port is taken by another program.",
   "native_connect_account_device_gone": "That device is no longer in the account.",
   "native_connect_account_machine_unknown": "The Connect account no longer recognizes this machine.",

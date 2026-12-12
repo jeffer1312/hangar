@@ -63,6 +63,9 @@ const whatsappOutboxRaw = new Map<string, string>();
 const workReviewsRaw = new Map<string, string>();
 // Último host do Connect que cada máquina anunciou: só a troca dispara a leitura de novo.
 const connectHosts = new Map<string, string | null>();
+// Última leitura do Connect pedida por máquina: a que voltar depois de outra mais nova não grava, não reabre nem esquece o host.
+let connectReadSeq = 0;
+const connectReads = new Map<string, number>();
 const VAULT_STATES = new Set(['open', 'locked', 'absent', 'offline', 'key_lost']);
 /** Campos guardados por máquina a partir de um evento da lista. */
 type KeyedField = 'vault' | 'integrationApprovals' | 'whatsappOutbox';
@@ -383,6 +386,12 @@ function closeMachineEvents() {
   current?.source.close();
 }
 
+/** A conta do Connect mudou (saiu ou entrou outra): o stream da anterior fecha já, sem esperar a próxima conferência. */
+export function connectAccountChanged() {
+  closeMachineEvents();
+  if (storeGet && storeSet) syncMachineEvents(storeGet, storeSet);
+}
+
 // Um stream na conta do Connect enquanto alguma máquina espera, em primeiro plano. Sem conta no aparelho, nada.
 function syncMachineEvents(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
   if (!foreground || refs === 0 || !serversCache.some(waitingOnNetwork)) {
@@ -449,13 +458,17 @@ function openMachineEventsStream(account: AccountSession, key: string, get: () =
     const event = parseMachineOnline(e.data);
     if (event) retryOnlineMachine(event.host.toLowerCase(), get, set);
   });
-  // O aviso que saiu enquanto o stream abria (ou depois que o serviço o fechou por atraso) não chega por ele.
-  listMachines(account).then((machines) => {
+  // O aviso que saiu antes de o stream abrir (ou depois que o serviço o fechou por atraso) não chega por ele.
+  // A leitura espera a abertura: o serviço inscreve o stream antes de responder, então nada cai entre os dois.
+  source.addEventListener('open', () => {
     if (!live()) return;
-    for (const machine of machines) if (machine.online) retryOnlineMachine(machine.host.toLowerCase(), get, set);
-  }).catch((error: unknown) => {
-    // A leitura de um stream que já fechou não conta como falha do atual.
-    if (live()) machineEventsFailed(error);
+    listMachines(account).then((machines) => {
+      if (!live()) return;
+      for (const machine of machines) if (machine.online) retryOnlineMachine(machine.host.toLowerCase(), get, set);
+    }).catch((error: unknown) => {
+      // A leitura de um stream que já fechou não conta como falha do atual.
+      if (live()) machineEventsFailed(error);
+    });
   });
   source.onerror = (event) => {
     if (!live()) return;
@@ -779,12 +792,16 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   const refreshConnect = (returned = false) => {
     const current = useServers.getState().servers.find((server) => server.id === s.id);
     if (!current?.lan?.id) return;
+    const read = ++connectReadSeq;
+    connectReads.set(s.id, read);
+    const latest = () => connectReads.get(s.id) === read;
     void upgradeToDevice(current).then(async (server) => {
       if (server.credential !== current.credential) {
         useServers.getState().rememberDevice(current.id, server, current);
         return;
       }
       const route = await discoverConnectRoute(server);
+      if (!latest()) return;
       // Sem rota ainda (o alcance pode chegar depois do evento): o mesmo host, quando vier de novo, tenta outra vez.
       if (!route) connectHosts.delete(s.id);
       if (!route || !isCurrent(attempt)) return;
@@ -797,6 +814,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         connect(serversCache, get, set, s.id);
       }
     }).catch((error: unknown) => {
+      if (!latest()) return;
       connectHosts.delete(s.id);
       registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed',
         classe: errorClass(error) });
@@ -1155,6 +1173,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       integrationApprovalsRaw.delete(s.id);
       whatsappOutboxRaw.delete(s.id);
       connectHosts.delete(s.id);
+      connectReads.delete(s.id);
       const { [s.id]: _dropped, ...vault } = get().vault;
       const { [s.id]: _droppedApproval, ...integrationApprovals } = get().integrationApprovals;
       const { [s.id]: _droppedDrafts, ...whatsappOutbox } = get().whatsappOutbox;
@@ -1369,6 +1388,7 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   whatsappOutboxRaw.clear();
   workReviewsRaw.clear();
   connectHosts.clear();
+  connectReads.clear();
   clearWorkReviewSummaries();
   clearKeptRowSummaries();
   hidden = new Map<string, string | null>();
