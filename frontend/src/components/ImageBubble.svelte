@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InlineText from './InlineText.svelte';
   import * as m from '../paraglide/messages';
   import { abrirVisor } from '../lib/visor';
   import { hasContextRefs, type QuoteRef } from '@hangar/core';
@@ -53,7 +54,7 @@
   {#if files.length}<FileAttachment sessionName="" refs={files} />{/if}
   {#if caption && hasContextRefs(caption)}
     <div class="image-caption"><ContextRefSegments text={caption} {onQuoteClick} /></div>
-  {:else if caption}<p class="image-caption">{caption}</p>{/if}
+  {:else if caption}<p class="image-caption"><InlineText text={caption} plain /></p>{/if}
 </div>
 
 <style>

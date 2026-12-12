@@ -1,9 +1,34 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, beforeEach } from 'vitest';
 import { renderMarkdown } from './markdown';
 import { svgIcone } from '@hangar/core';
 import { overwriteGetLocale } from '../paraglide/runtime';
 
 beforeEach(() => overwriteGetLocale(() => 'pt'));
+
+describe('links HTTP seguros', () => {
+  it.each([true, false])('preserva destino completo e código no rótulo com fileLinks=%s', (fileLinks) => {
+    const html = renderMarkdown('[`guia`](https://example.test/a_(b)?x=1&y=2#parte) e **https://example.test/fim**.', { fileLinks });
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    expect([...doc.links].map(a => a.getAttribute('href'))).toEqual([
+      'https://example.test/a_(b)?x=1&y=2#parte', 'https://example.test/fim',
+    ]);
+    expect(doc.querySelector('a code')?.textContent).toBe('guia');
+    expect(doc.querySelector('strong a')?.textContent).toBe('https://example.test/fim');
+  });
+  it('não cria âncora dentro de rótulo Markdown nem altera query e parênteses', () => {
+    const html = renderMarkdown('[abrir https://example.test/rotulo](https://example.test/a_(b)?x=1&y=2#parte)');
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    expect([...doc.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['abrir https://example.test/rotulo', 'https://example.test/a_(b)?x=1&y=2#parte'],
+    ]);
+  });
+  it('mantém código e protocolos restritos sem ação', () => {
+    const doc = new DOMParser().parseFromString(renderMarkdown('`https://example.test/code` javascript:alert(1) ftp://example.test'), 'text/html');
+    expect(doc.querySelector('a')).toBeNull();
+    expect(doc.querySelector('code')?.textContent).toBe('https://example.test/code');
+  });
+});
 
 describe('citações de arquivo inline', () => {
   it('aceita arquivo sem extensão no destino explícito do link', () => {

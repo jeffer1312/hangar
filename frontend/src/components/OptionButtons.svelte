@@ -1,6 +1,7 @@
 <script lang="ts">
+  import InlineText from './InlineText.svelte';
   import * as m from '../paraglide/messages';
-  import { kindOf, isPermission as isPermissionFn, questionParts, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
+  import { kindOf, isPermission as isPermissionFn, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
   interface Props {
     question: string;
     options: string[];
@@ -63,8 +64,7 @@
     <span class="perm-chip">{m.permissao_pedido()}</span>
   {/if}
   <p class="question">
-    <!-- Crases viram <code>; URL http(s) vira link que abre fora do app. -->
-    {#each questionParts(question) as part}{#if part.kind === 'code'}<code class="q-code">{part.text}</code>{:else if part.kind === 'link'}<a class="q-link" href={part.text} target="_blank" rel="noopener noreferrer">{part.text}</a>{:else}{part.text}{/if}{/each}
+    <InlineText text={question} />
   </p>
   <div class="options-list">
     {#each options as opt, i}
@@ -87,7 +87,7 @@
             {marcada(opt) ? '✔' : ''}
           </span>
         {/if}
-        <span class="opt-text">{multipla ? semCaixa(opt) : label(opt)}</span>
+        <span class="opt-text"><InlineText text={multipla ? semCaixa(opt) : label(opt)} /></span>
       </button>
       {#if feedbackOpen && planKey(opt) === 'changes'}
         <form class="plan-feedback" onsubmit={(e) => { e.preventDefault(); void sendFeedback(i + 1, displayed.interactionId, displayed.onSelect); }}>
@@ -158,22 +158,12 @@
     padding: 2px 10px;
     margin-bottom: var(--space-2);
   }
-  .q-code {
-    font-family: var(--font-mono);
-    font-size: 0.85em;
-    /* `--surface-inset`, não `--surface-raised`: este é o mesmo token do cartão que agora envolve a
-       pergunta, e o trecho em code sumia dentro dele. */
-    background: var(--surface-inset);
-    padding: 2px 6px;
-    border-radius: 4px;
-    word-break: break-all;
-  }
-  .q-link { color: var(--accent); text-decoration: underline; word-break: break-all; }
   .option-btn--allow {
     background: var(--accent);
     border-color: var(--accent);
   }
   .option-btn--allow .opt-text, .option-btn--allow .opt-num { color: #fff; }
+  .option-btn--allow .opt-text :global(a) { color: inherit; }
   .option-btn--allow:active { background: var(--accent-press); }
   .option-btn--always {
     background: var(--accent-dim);

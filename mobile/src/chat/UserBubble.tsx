@@ -1,6 +1,7 @@
 import { memo, useMemo, useState, type ReactNode, type Ref } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { InlineText } from './InlineText';
 import { ImageThumb, type MediaItem } from './ImageThumb';
 import { FileCard } from './FileCard';
 import { fileKind, hasContextRefs, parseImageMessage, parsePeerMessage, parseRealtimeDelegation, transcriptImageUrlNative, uploadUrlNative, userMessageFiles, fileAuthHeader, type QuoteRef } from '@hangar/core';
@@ -77,7 +78,7 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   // Legenda com citação ou elemento (bloco <hangar-ref>): segmentos no lugar do texto cru.
   const renderCaption = (t: string) => (hasContextRefs(t)
     ? <ContextRefView text={t} onQuoteClick={onQuoteClick} />
-    : <Text style={[styles.txt, { color: theme.tokens.text.primary }]}>{t}</Text>);
+    : <InlineText plain selectable={false} onLinkLongPress={alternar} style={[styles.txt, { color: theme.tokens.text.primary }]}>{t}</InlineText>);
 
   // O texto não é `selectable`: no Android a seleção come o toque longo que abre as ações, e copiar
   // já está lá.
@@ -106,12 +107,12 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
     return bolha(
       <>
         <Text style={[styles.voiceLabel, { color: theme.tokens.text.secondary }]}>{m.voice_message_origin()}</Text>
-        <Text style={[styles.txt, { color: theme.tokens.text.primary }]}>{voice.input}</Text>
+        <InlineText plain selectable={false} onLinkLongPress={alternar} style={[styles.txt, { color: theme.tokens.text.primary }]}>{voice.input}</InlineText>
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: showOriginal }}
           onPress={() => setShowOriginal(value => !value)} style={styles.detailsButton}>
           <Text style={{ color: theme.tokens.text.secondary }}>{m.voice_message_original()}</Text>
         </Pressable>
-        {showOriginal ? <Text style={[styles.txt, { color: theme.tokens.text.secondary }]}>{text}</Text> : null}
+        {showOriginal ? <InlineText plain selectable={false} onLinkLongPress={alternar} style={[styles.txt, { color: theme.tokens.text.secondary }]}>{text}</InlineText> : null}
       </>,
       voice.input,
       true,
@@ -121,7 +122,7 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   // Se há imagens válidas, exibe legenda + thumbnails; senão fallback texto cru
   if (hasImages) {
     if (!server) return bolha(<>
-      {caption ? <Text style={[styles.txt, { color: theme.tokens.text.primary }]}>{caption}</Text> : null}
+      {caption ? <InlineText plain selectable={false} onLinkLongPress={alternar} style={[styles.txt, { color: theme.tokens.text.primary }]}>{caption}</InlineText> : null}
       <Text style={[styles.txt, { color: theme.tokens.status.error }]} accessibilityRole="alert">{m.chat_servidor_removido()}</Text>
     </>, caption || body);
     // Anexo que não é foto (`📎 arquivo:`): o card de download, embaixo das miniaturas.

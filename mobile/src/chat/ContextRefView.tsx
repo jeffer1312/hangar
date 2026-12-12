@@ -4,6 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown';
 import { codeLabel, contextRefLabel, parseContextRefs, type ContextRef, type QuoteRef } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { InlineText } from './InlineText';
+import { onMarkdownLinkPress } from './openTextLink';
 import { Icon } from '../ui/Icon';
 import { mkMutedMarkdownStyle } from './AssistantBubble';
 
@@ -20,7 +22,7 @@ export function ContextRefView({ text, onQuoteClick }: { text: string; onQuoteCl
     <View style={styles.col}>
       {segments.map((seg, i) => ('ref' in seg
         ? <RefItem key={i} refItem={seg.ref} md={md} onQuoteClick={onQuoteClick} />
-        : seg.text.trim() ? <Text key={i} style={styles.txt}>{seg.text.trim()}</Text> : null))}
+        : seg.text.trim() ? <InlineText plain key={i} style={styles.txt}>{seg.text.trim()}</InlineText> : null))}
     </View>
   );
 }
@@ -47,7 +49,7 @@ function RefItem({ refItem, md, onQuoteClick }: { refItem: ContextRef; md: Markd
           ) : (
             <Text style={[styles.headTxt, { color: theme.tokens.accent.base }]}>{m.cite_quoted()}</Text>
           )}
-          <EnrichedMarkdownText markdown={refItem.text} markdownStyle={md} flavor="github" />
+          <EnrichedMarkdownText markdown={refItem.text} markdownStyle={md} flavor="github" onLinkPress={onMarkdownLinkPress} />
         </View>
       ) : refItem.kind === 'code' ? (
         <View style={[styles.quote, { borderColor: theme.tokens.accent.base }]}>
@@ -64,7 +66,7 @@ function RefItem({ refItem, md, onQuoteClick }: { refItem: ContextRef; md: Markd
         <View style={[styles.card, { borderColor: theme.tokens.border.subtle }]}>
           <Text style={[styles.headTxt, { color: theme.tokens.accent.base }]}>{m.cite_element()}</Text>
           <Text style={[styles.name, { color: theme.tokens.text.primary }]}>{contextRefLabel({ ...refItem, comment: '' })}</Text>
-          {refItem.url ? <Text style={[styles.url, { color: theme.tokens.text.muted }]} numberOfLines={1}>{refItem.url}</Text> : null}
+          {refItem.url ? <InlineText plain style={[styles.url, { color: theme.tokens.text.muted }]} numberOfLines={1}>{refItem.url}</InlineText> : null}
           {refItem.html ? (
             <>
               <Pressable onPress={() => setHtml((v) => !v)} hitSlop={6} style={styles.toggle} accessibilityRole="button" accessibilityState={{ expanded: html }}>
@@ -75,7 +77,7 @@ function RefItem({ refItem, md, onQuoteClick }: { refItem: ContextRef; md: Markd
           ) : null}
         </View>
       )}
-      {comment ? <Text style={styles.txt}>{comment}</Text> : null}
+      {comment ? <InlineText plain style={styles.txt}>{comment}</InlineText> : null}
     </>
   );
 }

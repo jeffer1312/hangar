@@ -558,7 +558,7 @@ impl Render for QuestionCard {
         match question {
             Some(question) => {
                 card = card.child(div().flex().flex_col().gap(px(8.))
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).whitespace_normal().child(question.text.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).whitespace_normal().child(questions::linked_text(&question.text, "shortcut-question")))
                     .child(Input::new(&self.input))
                     .when(!question.default.is_empty(), |el| el.child(div().text_size(px(12.)).text_color(theme::faint()).child(tr_shared("pergunta_padrao", &[])))));
             }

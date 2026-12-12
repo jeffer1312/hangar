@@ -1,4 +1,5 @@
 <script lang="ts">
+import InlineText from './InlineText.svelte';
 import { intlLocale } from '../lib/locale';
 import { renderMarkdown } from '../lib/markdown';
 import { hasContextRefs, parseCanal, parseRealtimeDelegation, type PeerScope, type QuoteRef } from '@hangar/core';
@@ -91,12 +92,12 @@ import * as m from '../paraglide/messages';
     {:else if hasRefs}
       <ContextRefSegments {text} {onQuoteClick} />
     {:else}
-      <p class="bubble-text">{voice ? voice.input : text}</p>
+      <p class="bubble-text"><InlineText text={voice ? voice.input : text} plain /></p>
     {/if}
     {#if voice}
       <details class="voice-details">
         <summary>{m.voice_message_original()}</summary>
-        <pre>{text}</pre>
+        <pre><InlineText {text} plain /></pre>
       </details>
     {/if}
   </div>

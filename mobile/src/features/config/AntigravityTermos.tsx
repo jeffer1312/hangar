@@ -260,7 +260,7 @@ export function TermosPainel({ serverLabel, stage, text, sending, failed, error,
           <Text style={[styles.text, { color: c.muted }]}>{m.mobile_antigravity_terms_intro()}</Text>
           <Text selectable style={[styles.terms, { color: c.text, borderColor: c.border, backgroundColor: c.inset }]}>
             {terms.map((part, i) => part.kind === 'link' ? (
-              <Text key={i} accessibilityRole="link" onPress={() => onLink(part.text)}
+              <Text key={i} accessibilityRole="link" onPress={() => onLink(part.href ?? part.text)}
                 style={[styles.link, { color: c.accentText }]}>{part.text}</Text>
             ) : part.text)}
           </Text>

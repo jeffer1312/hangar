@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InlineText from './InlineText.svelte';
   import { onMount, untrack } from 'svelte';
   import type { Snippet } from 'svelte';
   import * as m from '../paraglide/messages';
@@ -230,7 +231,7 @@
               {#if d.task != null}<span class="tag">T{d.task}</span>{/if}
               <span class="muted">{m.orq_decision_unanswered({ time: hhmm(d.ts) })}</span>
             </div>
-            <p class="question">{d.question}</p>
+            <p class="question"><InlineText text={d.question} /></p>
             <div class="row">
               {#if d.parecer}
                 {@const parecer = d.parecer}

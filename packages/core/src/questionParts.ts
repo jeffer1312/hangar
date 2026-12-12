@@ -1,24 +1,74 @@
-export type QuestionPart = { kind: 'text' | 'code' | 'link'; text: string };
+export type QuestionPart = { kind: 'text' | 'code' | 'link'; text: string; href?: string };
 
-// Só http(s) sem espaço; pontuação final fica de fora do link.
-const URL_RE = /https?:\/\/[^\s]+/g;
-const TRAILING = /[:.,;!?)\]}'"]+$/;
+/** Texto puro: só HTTP(S) ganha ação; os caracteres exibidos continuam intactos. */
+export function httpTextParts(text: string): QuestionPart[] {
+  const out: QuestionPart[] = [];
+  let last = 0;
+  for (const hit of text.matchAll(/https?:\/\/[^\s<>"`“”‘’]+/gi)) {
+    if (hit.index > 0 && /[\w+.\-:/]/.test(text[hit.index - 1])) continue;
+    let url = hit[0];
+    const pairs = { ')': '(', ']': '[', '}': '{' };
+    const balance = new Map<string, number>();
+    for (const char of url) {
+      if ('()[]{}'.includes(char)) balance.set(char, (balance.get(char) ?? 0) + 1);
+    }
+    let end = url.length;
+    while (end) {
+      const char = url[end - 1];
+      if (char in pairs) {
+        const opening = pairs[char as keyof typeof pairs];
+        const closings = balance.get(char)!;
+        if (closings <= (balance.get(opening) ?? 0)) break;
+        balance.set(char, closings - 1);
+      } else if (!/[.,;:!?'…]/.test(char)) break;
+      end--;
+    }
+    url = url.slice(0, end);
+    const mark = text.slice(Math.max(0, hit.index - 2), hit.index).match(/\*+$/)?.[0];
+    if (mark && url.endsWith(mark)) url = url.slice(0, -mark.length);
+    try { if (!new URL(url).hostname) continue; } catch { continue; }
+    if (hit.index > last) out.push({ kind: 'text', text: text.slice(last, hit.index) });
+    out.push({ kind: 'link', text: url });
+    last = hit.index + url.length;
+  }
+  if (last < text.length) out.push({ kind: 'text', text: text.slice(last) });
+  return out;
+}
 
-/** Parte a pergunta do cartão em texto, `code` (entre crases) e links. */
+/** Parte a pergunta em texto, código e links, preservando rótulos Markdown. */
 export function questionParts(question: string): QuestionPart[] {
   const out: QuestionPart[] = [];
-  const push = (kind: QuestionPart['kind'], text: string) => { if (text) out.push({ kind, text }); };
-  question.split('`').forEach((chunk, i) => {
-    if (i % 2 === 1) return push('code', chunk);
-    let last = 0;
-    for (const hit of chunk.matchAll(URL_RE)) {
-      const url = hit[0].replace(TRAILING, '');
-      if (url === 'http://' || url === 'https://') continue;
-      push('text', chunk.slice(last, hit.index));
-      push('link', url);
-      last = hit.index + url.length;
-    }
-    push('text', chunk.slice(last));
-  });
+  const tokens = /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(/g;
+  let last = 0;
+  for (const hit of question.matchAll(tokens)) {
+    if (hit.index < last) continue;
+    const target = hit[1] ? null : markdownTarget(question, hit.index + hit[0].length);
+    if (!hit[1] && !target) continue;
+    out.push(...httpTextParts(question.slice(last, hit.index)));
+    if (hit[1]) out.push({ kind: 'code', text: hit[2] });
+    else out.push({ kind: 'link', text: hit[3], href: target!.href });
+    last = target?.end ?? hit.index + hit[0].length;
+  }
+  out.push(...httpTextParts(question.slice(last)));
   return out;
+}
+
+function markdownTarget(text: string, start: number): { href: string; end: number } | null {
+  const angle = text[start] === '<';
+  const from = start + (angle ? 1 : 0);
+  if (!/^https?:\/\//i.test(text.slice(from))) return null;
+  let depth = 0;
+  for (let i = from; i < text.length; i++) {
+    const char = text[i];
+    const closes = angle ? char === '>' && text[i + 1] === ')' : char === ')' && depth === 0;
+    if (closes) {
+      const href = text.slice(from, i);
+      try { if (!new URL(href).hostname) return null; } catch { return null; }
+      return { href, end: i + (angle ? 2 : 1) };
+    }
+    if (/\s|[<>]/.test(char)) return null;
+    if (char === '(') depth++;
+    if (char === ')') depth--;
+  }
+  return null;
 }

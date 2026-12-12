@@ -8,6 +8,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 vi.mock('react-native', async (original) => ({
   ...await original<object>(),
+  Text: ({ children, onLongPress, accessibilityRole, accessibilityLabel }: import('react-native').TextProps) =>
+    createElement('span', { role: accessibilityRole, 'aria-label': accessibilityLabel, onContextMenu: onLongPress }, children),
   Pressable: ({ onLongPress, children }: { onLongPress?: () => void; children: ReactNode }) =>
     createElement('button', { onClick: onLongPress }, children),
 }));
@@ -39,6 +41,15 @@ async function render(text: string) {
 }
 
 describe('recados na bolha', () => {
+  it('toque longo em mensagem só com URL mantém o menu de cópia', async () => {
+    const url = 'https://example.test/copy';
+    const { container, root } = await render(url);
+    try {
+      const link = container.querySelector('[role="link"]')!;
+      await act(async () => { link.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
+      expect(container.querySelector('output')?.textContent).toBe(url);
+    } finally { act(() => root.unmount()); }
+  });
   it.each([
     ['[de: agente] corpo', () => m.board_peer_de({ n: 'agente' }), () => m.peer_message_sender({ name: 'agente' })],
     ['[grupo: agente] corpo', () => m.board_peer_grupo({ n: 'agente' }), () => m.peer_message_group_sender({ name: 'agente' })],

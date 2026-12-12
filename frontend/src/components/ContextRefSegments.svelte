@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InlineText from './InlineText.svelte';
   import { codeLabel, elementLabel, parseContextRefs, type QuoteRef } from '@hangar/core';
   import { renderMarkdown } from '../lib/markdown';
   import * as m from '../paraglide/messages';
@@ -19,8 +20,9 @@
   function quoteButton(ref: QuoteRef) {
     return {
       role: 'button', tabindex: 0, 'aria-label': m.cite_go_to_source(), title: m.cite_go_to_source(),
-      onclick: () => onQuoteClick?.(ref),
+      onclick: (e: MouseEvent) => { if (!(e.target instanceof Element && e.target.closest('a'))) onQuoteClick?.(ref); },
       onkeydown: (e: KeyboardEvent) => {
+        if (e.target instanceof Element && e.target.closest('a')) return;
         if (e.key !== 'Enter' && e.key !== ' ') return;
         e.preventDefault();
         onQuoteClick?.(ref);
@@ -57,7 +59,7 @@
         <div class="cref-el">
           <span class="cref-head">{m.cite_element()}</span>
           <span class="cref-el-name">{elementLabel(ref)}</span>
-          {#if ref.url}<span class="cref-el-url">{ref.url}</span>{/if}
+          {#if ref.url}<span class="cref-el-url"><InlineText text={ref.url} plain /></span>{/if}
           {#if ref.html}
             <details class="cref-el-html">
               <summary>{m.cite_element_html()}</summary>
@@ -66,9 +68,9 @@
           {/if}
         </div>
       {/if}
-      {#if comment}<p class="cref-comment">{comment}</p>{/if}
+      {#if comment}<p class="cref-comment"><InlineText text={comment} plain /></p>{/if}
     {:else if seg.text.trim()}
-      <p class="cref-typed">{seg.text.trim()}</p>
+      <p class="cref-typed"><InlineText text={seg.text.trim()} plain /></p>
     {/if}
   {/each}
 </div>
