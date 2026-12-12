@@ -166,7 +166,7 @@ mod tests {
 
     /// Proxy sem suporte no túnel não impede a subida: o `frpc` nem lia `HTTPS_PROXY`.
     #[test]
-    fn proxy_https_no_ambiente_sobe_direto() {
+    fn unsupported_environment_proxy_still_starts_direct() {
         let endpoint = frps_with(&Linked::sample(), env(vec![("HTTPS_PROXY", "ftp://proxy.local:2121".into())]))
             .expect("proxy sem suporte impediu a subida");
         assert_eq!((endpoint.server_addr.as_str(), endpoint.port), ("connect.hangar.dev.br", 443));
@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn no_proxy_cobrindo_o_servidor_vai_direto() {
+    fn no_proxy_covering_the_server_goes_direct() {
         let endpoint = frps_with(
             &Linked::sample(),
             env(vec![("HTTPS_PROXY", "http://corp.local:3128".into()), ("NO_PROXY", "localhost, .hangar.dev.br".into())]),
@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_http_do_ambiente_continua_valendo() {
+    fn environment_http_proxy_still_applies() {
         let endpoint = frps_with(&Linked::sample(), env(vec![("https_proxy", "http://corp.local:3128".into())])).unwrap();
         let proxy = endpoint.proxy.expect("o proxy http sumiu");
         assert_eq!((proxy.host.as_str(), proxy.port), ("corp.local", 3128));

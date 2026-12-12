@@ -314,6 +314,10 @@ pub(super) fn attention_text(item: &Attention, now: DateTime<Utc>) -> String {
     if item.code == "host_memory_full" && let Some(size) = values.get_mut(2) && let Ok(bytes) = size.parse::<u64>() {
         *size = mb(bytes as f64);
     }
+    // A ligação que parou num passo manda o código do passo; a frase é a mesma da tela do Connect.
+    if item.code == "connect_failed" && let Some(cause) = values.get_mut(0) && let Some(key) = super::super::connect::stage_failure(cause) {
+        *cause = tr_shared(key, &[]);
+    }
     // A queda vem como horário; a frase diz há quanto tempo.
     if item.code == "machine_down" && let Some(since) = values.get_mut(1) {
         *since = parse(since).map(|at| span((now - at).num_seconds())).unwrap_or_else(|| "—".into());
@@ -921,6 +925,16 @@ mod tests {
         let Block::Health(health) = &blocks[0] else { unreachable!() };
         assert_eq!(health.items[0].text, format!("Connect com erro: {cause}"));
         assert!(health.items[0].connect);
+    }
+
+    #[test]
+    fn connect_attention_with_a_stage_code_reads_as_its_phrase() {
+        crate::i18n::english_in_this_thread(false);
+        let mut snapshot = fixture();
+        snapshot.attention = vec![Attention { severity: Severity::Bad, code: "connect_failed".into(), target: AttentionTarget::Outside, args: vec!["connect_certificate_timeout".into()] }];
+        let blocks = view_model_in(&snapshot, &brt());
+        let Block::Health(health) = &blocks[0] else { unreachable!() };
+        assert_eq!(health.items[0].text, format!("Connect com erro: {}", tr_shared("connect_failed_certificate", &[])));
     }
 
     /// Ligando, o bloco diz o passo; a ligação que parou num passo é erro mesmo com os dois filhos de pé.

@@ -254,6 +254,9 @@ function mbFormat(): Intl.NumberFormat {
 const own = <T>(table: Record<string, T>, key: string | undefined): T | undefined =>
   key !== undefined && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
 
+/** A frase de um código da ligação que parou; `undefined` para o que este cliente não conhece. */
+export const connectFailureText = (code: string): string | undefined => own(CONNECT_FAILURES, code)?.();
+
 /** O que a tela diz do passo da ligação, já no idioma do aparelho. */
 export function connectStageView(stage: StatusConnectStage): ConnectStageView {
   if (stage.step === 'ready') return { kind: 'ready' };

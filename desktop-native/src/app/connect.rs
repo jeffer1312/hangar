@@ -77,7 +77,7 @@ pub(super) fn step_label(step: ConnectStep) -> Option<String> {
 }
 
 /// A frase de cada código da ligação que parou; `None` é código com frase própria ou que esta versão não conhece.
-fn stage_failure(code: &str) -> Option<&'static str> {
+pub(super) fn stage_failure(code: &str) -> Option<&'static str> {
     Some(match code {
         "connect_download_failed" => "connect_failed_download",
         "connect_binary_hash" | "connect_binary_missing" => "connect_failed_binary",

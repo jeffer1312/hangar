@@ -6,7 +6,7 @@ import { configureDiag, _resetDiagForTests } from './diag';
 import { getLocale, overwriteGetLocale } from './paraglide/runtime';
 import * as m from './paraglide/messages';
 import {
-  _resetStatusEventRejectsForTests, connectStageView, fitBands, getStatus, healthOf, statusBands, openStatusStream, parseStatusEvent, type StatusBandPoint, type StatusHealth,
+  _resetStatusEventRejectsForTests, connectFailureText, connectStageView, fitBands, getStatus, healthOf, statusBands, openStatusStream, parseStatusEvent, type StatusBandPoint, type StatusHealth,
   type StatusNamedUse, type StatusPart, type StatusPcBlock, type StatusSessionUse, type StatusShare,
   type StatusAppReport, type StatusAttention, type StatusAttentionTarget, type StatusConnectStage, type StatusConnectState, type StatusDeadSession,
   type StatusDirSize, type StatusDiskUse, type StatusExit, type StatusExitKind, type StatusExitsBlock, type StatusHostBlock,
@@ -308,6 +308,14 @@ describe('statusBands', () => {
     [0, 0, 0.335].forEach((v, i) => expect(old.cpu[i]).toBeCloseTo(v, 9));
     expect(statusBands({ host: host(0, 0) })).toBeNull();
     expect(statusBands({})).toBeNull();
+  });
+});
+
+describe('connectFailureText: código da ligação no aviso da tela Status', () => {
+  it('traduz o código conhecido e deixa o resto de fora', () => {
+    expect(connectFailureText('connect_certificate_timeout')).toBe(m.connect_failed_certificate());
+    expect(connectFailureText('porta 8768 ocupada')).toBeUndefined();
+    expect(connectFailureText('constructor')).toBeUndefined();
   });
 });
 

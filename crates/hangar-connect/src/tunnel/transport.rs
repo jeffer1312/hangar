@@ -130,6 +130,8 @@ pub enum TransportError {
     Timeout,
     TooManyStreams,
     Mux(yamux::ConnectionError),
+    /// O caminho pelo proxy do ambiente falhou e a conexão direta também.
+    ProxyThenDirect { proxy: Box<TransportError>, direct: Box<TransportError> },
     /// A conexão direta falhou com um proxy do ambiente fora de uso.
     Direct { ignored_proxy: &'static str, cause: Box<TransportError> },
 }
@@ -144,6 +146,7 @@ impl fmt::Display for TransportError {
             Self::Timeout => f.write_str("o servidor do túnel não respondeu a tempo"),
             Self::TooManyStreams => f.write_str("conexões demais abertas ao mesmo tempo no túnel"),
             Self::Mux(e) => write!(f, "sessão do túnel indisponível: {e}"),
+            Self::ProxyThenDirect { proxy, direct } => write!(f, "{proxy}; sem o proxy também falhou: {direct}"),
             Self::Direct { ignored_proxy, cause } => write!(f, "{cause}; proxy do ambiente ignorado ({ignored_proxy})"),
         }
     }
@@ -178,10 +181,14 @@ pub fn env_proxy(get: impl Fn(&str) -> Option<String>, target: &str) -> Result<O
 }
 
 /// Lista separada por vírgula: o domínio vale para ele e os subdomínios, com ou sem ponto inicial;
-/// `*` vale para todos.
+/// `*` vale para todos. Entrada com porta vale pelo nome: o túnel só fala com uma porta do servidor.
 fn no_proxy_matches(list: &str, host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     list.split(',').map(str::trim).filter(|entry| !entry.is_empty()).any(|entry| {
+        let entry = entry
+            .rsplit_once(':')
+            .filter(|(name, port)| !name.contains(':') && port.parse::<u16>().is_ok())
+            .map_or(entry, |(name, _)| name);
         let domain = entry.trim_start_matches('*').trim_start_matches('.').to_ascii_lowercase();
         entry == "*"
             || (!domain.is_empty()
@@ -352,12 +359,28 @@ where
 
 /// Abre a sessão yamux até o `frps`.
 pub async fn connect(endpoint: &Endpoint) -> Result<Mux, TransportError> {
-    let dialed = tokio::time::timeout(DIAL_TIMEOUT, dial(endpoint)).await.unwrap_or_else(|_| Err(TransportError::Timeout));
-    let ws = dialed.map_err(|cause| match endpoint.ignored_proxy {
-        Some(ignored_proxy) => TransportError::Direct { ignored_proxy, cause: Box::new(cause) },
-        None => cause,
-    })?;
+    let ws = match dial_within(endpoint).await {
+        Ok(ws) => ws,
+        // O `frpc` ignorava as variáveis que o túnel segue: proxy fora do ar ou que corta o WebSocket não deixa o túnel parado.
+        Err(proxy) if endpoint.proxy.is_some() => {
+            tracing::warn!(error = %proxy, "túnel do Connect não passou pelo proxy do ambiente; tentando direto");
+            let direct = Endpoint { proxy: None, ..endpoint.clone() };
+            dial_within(&direct)
+                .await
+                .map_err(|direct| TransportError::ProxyThenDirect { proxy: Box::new(proxy), direct: Box::new(direct) })?
+        }
+        Err(cause) => {
+            return Err(match endpoint.ignored_proxy {
+                Some(ignored_proxy) => TransportError::Direct { ignored_proxy, cause: Box::new(cause) },
+                None => cause,
+            });
+        }
+    };
     Ok(Mux::client(WsIo::new(ws)))
+}
+
+async fn dial_within(endpoint: &Endpoint) -> Result<WebSocketStream<TlsStream<ToFrps>>, TransportError> {
+    tokio::time::timeout(DIAL_TIMEOUT, dial(endpoint)).await.unwrap_or_else(|_| Err(TransportError::Timeout))
 }
 
 /// Caminho até o `frps` antes do TLS dele: TCP, ou o TLS com um proxy `https://`.
@@ -532,8 +555,8 @@ impl Opener {
 }
 
 /// Sessão yamux de cliente (ids ímpares). Uma tarefa lê a sessão o tempo todo, mesmo com stream
-/// que ninguém lê: sem leitura o ping do yamux fica sem resposta e o `frps` derruba a sessão em
-/// 10 s. Soltar o `Mux` fecha a conexão.
+/// que ninguém lê: sem leitura o ping do yamux fica sem resposta e o `frps` derruba a sessão.
+/// Soltar o `Mux` fecha a conexão.
 pub struct Mux {
     opener: Opener,
     driver: JoinHandle<()>,
@@ -936,8 +959,34 @@ mod tests {
         let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", raw)]), "localhost").expect("proxy https:// ficou sem uso");
         let endpoint = Endpoint { server_addr: "localhost".into(), port: 9, extra_root: Some(root), proxy: Some(proxy), ignored_proxy: None };
         let err = timeout(CEILING, connect(&endpoint)).await.unwrap().err();
-        assert!(matches!(&err, Some(TransportError::Proxy(msg)) if msg.contains("TLS com o proxy")), "{err:?}");
+        assert!(
+            matches!(&err, Some(TransportError::ProxyThenDirect { proxy, .. }) if matches!(proxy.as_ref(), TransportError::Proxy(msg) if msg.contains("TLS com o proxy"))),
+            "{err:?}"
+        );
         assert!(timeout(CEILING, proxy_task).await.unwrap().unwrap().is_err(), "o proxy recebeu o CONNECT");
+    }
+
+    /// Proxy do ambiente fora do ar (um Fiddler desligado, por exemplo): o túnel tenta direto em vez de ficar parado.
+    #[tokio::test]
+    async fn dead_environment_proxy_falls_back_to_direct() {
+        let (root, leaf, key) = test_pki();
+        let acceptor = tls_acceptor(leaf, key);
+        let frps = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let frps_port = frps.local_addr().unwrap().port();
+        let frps_task = tokio::spawn(async move {
+            let (tcp, _) = frps.accept().await.unwrap();
+            let tls = acceptor.accept(tcp).await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tls).await.unwrap();
+            std::future::pending::<()>().await;
+            drop(ws);
+        });
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", format!("http://127.0.0.1:{proxy_port}"))]), "localhost").unwrap();
+        let endpoint = Endpoint { server_addr: "localhost".into(), port: frps_port, extra_root: Some(root), proxy: Some(proxy), ignored_proxy: None };
+        timeout(CEILING, connect(&endpoint)).await.unwrap().expect("com o proxy fora do ar o túnel não tentou direto");
+        frps_task.abort();
     }
 
     /// Stream que ninguém lê não pode parar a sessão: o `frps` derruba tudo se o ping do yamux
@@ -1211,7 +1260,7 @@ mod tests {
                 target,
             )
         };
-        for direct in ["*", "hangar.dev.br", ".hangar.dev.br", "*.hangar.dev.br", "x.local, CONNECT.Hangar.dev.br"] {
+        for direct in ["*", "hangar.dev.br", ".hangar.dev.br", "*.hangar.dev.br", "x.local, CONNECT.Hangar.dev.br", "hangar.dev.br:443", "connect.hangar.dev.br:443"] {
             assert!(with(direct).is_none(), "{direct}");
         }
         for proxied in ["evilhangar.dev.br", "outro.hangar.dev.br", "", " , "] {

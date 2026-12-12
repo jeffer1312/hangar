@@ -803,7 +803,11 @@ impl Supervisor {
 
     pub async fn publish_guest(&self) -> Result<Linked, ConnectError> {
         let closed = ConnectError::new(StatusCode::CONFLICT, "connect_guest_port_closed", format!("a porta do convite ({GUEST_PORT}) não abriu neste servidor"));
-        self.publish(&self.guest_port, closed, |linked| &mut linked.guest_published).await.map(|(linked, _)| linked)
+        let (linked, _) = self.publish(&self.guest_port, closed, |linked| &mut linked.guest_published).await?;
+        if let Some(refused) = self.site_refused(&linked.guest_host) {
+            return Err(refused);
+        }
+        Ok(linked)
     }
 
     /// Devolve o host da prévia e se quem chama ainda precisa esperar o site abrir de fora. Vale até a primeira
@@ -1277,7 +1281,7 @@ async fn run_once(spec: &Spec, live: &Shared, bound: &mut watch::Receiver<bool>,
         }
         // Sumiu de novo logo depois do download: conta como queda, com espera, em vez de baixar outra vez na hora.
         if !spec.program.exists() {
-            let error = ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_binary_missing", "o programa do Connect sumiu de novo depois do download");
+            let error = ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_program_missing", "o programa do Connect sumiu de novo depois do download");
             tracing::warn!(code = error.code, child = spec.name, "{}", error.msg);
             lock(live).program_error = Some(error);
             return Ended::Failed;
@@ -1927,7 +1931,7 @@ mod tests {
         let run = run_once(&h.spec, &h.live, &mut h.gate.bound, &mut h.gate.sites, &mut h.stop_rx);
         let ended = tokio::time::timeout(Duration::from_secs(20), run).await.expect("o download não terminou");
         assert!(matches!(ended, Ended::Failed), "voltou ao laço de download sem espera");
-        assert_eq!(lock(&h.live).program_error.as_ref().map(|e| e.code), Some("connect_binary_missing"));
+        assert_eq!(lock(&h.live).program_error.as_ref().map(|e| e.code), Some("connect_program_missing"), "a tela diria corrompido em vez de apontar o antivírus");
         assert_eq!(*hits.borrow(), 1);
     }
 
@@ -2183,6 +2187,20 @@ mod tests {
         starts.borrow_and_update();
         supervisor.publish_guest().await.unwrap();
         assert!(!starts.has_changed().unwrap(), "a publicação na supervisão de pé contou como subida nova");
+        supervisor.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_guest_site_the_service_refused_is_not_handed_out() {
+        let (supervisor, linked, _dir) = linked_supervisor("convite-recusado", None, "http://127.0.0.1:9");
+        supervisor.guest_port_opened();
+        supervisor.publish_guest().await.unwrap();
+        // Relógio parado: deixa o estado inicial do túnel assentar antes da recusa, que ele zeraria.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let refused = ConnectError::new(StatusCode::BAD_GATEWAY, "connect_tunnel_proxy_refused", "o serviço recusou o convite");
+        lock(&supervisor.live).site_errors.insert(linked.guest_host.clone(), refused);
+        let error = supervisor.publish_guest().await.err().expect("o link do convite saiu com o endereço recusado");
+        assert_eq!(error.code, "connect_tunnel_proxy_refused");
         supervisor.stop().await;
     }
 
