@@ -1275,6 +1275,13 @@ async fn run_once(spec: &Spec, live: &Shared, bound: &mut watch::Receiver<bool>,
             lock(live).program_error = Some(error);
             return Ended::Failed;
         }
+        // Sumiu de novo logo depois do download: conta como queda, com espera, em vez de baixar outra vez na hora.
+        if !spec.program.exists() {
+            let error = ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_binary_missing", "o programa do Connect sumiu de novo depois do download");
+            tracing::warn!(code = error.code, child = spec.name, "{}", error.msg);
+            lock(live).program_error = Some(error);
+            return Ended::Failed;
+        }
         tracing::info!(code = "connect_program_restored", child = spec.name, "programa do Connect baixado de novo");
         // O download vai a minutos: o túnel pode ter caído e a porta ou um site mudado nesse tempo.
         return Ended::Fetched;
@@ -1909,6 +1916,20 @@ mod tests {
         assert!(matches!(ended, Ended::Exited(Some(7))), "o Caddy baixado não abriu: {:?}", lock(&h.live).program_error);
         assert_eq!(*hits.borrow(), 1, "baixado uma vez");
         assert!(dir.join("bin/teste").join(PROGRAM).is_file());    }
+
+    #[tokio::test]
+    async fn a_caddy_still_missing_after_the_download_fails_instead_of_downloading_again() {
+        let data = tar_gz(PROGRAM, script_text("exit 7").as_bytes());
+        let (url, hits) = serve(Some(data.clone())).await;
+        let mut h = harness("caddy-sumiu-de-novo", PathBuf::new(), Some(package_at(url, &data)), &[300]);
+        // O download grava em `bin/teste`; o programa esperado em outro lugar continua faltando, como se o antivírus o tirasse.
+        h.spec.program = h.dir.join("bin/outro").join(PROGRAM);
+        let run = run_once(&h.spec, &h.live, &mut h.gate.bound, &mut h.gate.sites, &mut h.stop_rx);
+        let ended = tokio::time::timeout(Duration::from_secs(20), run).await.expect("o download não terminou");
+        assert!(matches!(ended, Ended::Failed), "voltou ao laço de download sem espera");
+        assert_eq!(lock(&h.live).program_error.as_ref().map(|e| e.code), Some("connect_binary_missing"));
+        assert_eq!(*hits.borrow(), 1);
+    }
 
     #[tokio::test]
     async fn stopping_while_the_missing_caddy_downloads_does_not_wait_for_the_download() {
