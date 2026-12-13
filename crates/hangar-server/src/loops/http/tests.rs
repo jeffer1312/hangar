@@ -42,6 +42,45 @@ impl Backend for Fake {
 
 fn row(v: Value) -> SessionRow { serde_json::from_value(v).unwrap() }
 
+#[test]
+fn message_source_loop_owner_requires_proof_for_legacy_clients() {
+    use hangar_telemetry::events::MessageSource;
+    assert!(!loop_owner(Some(MessageSource::Unknown), || false));
+    assert!(loop_owner(Some(MessageSource::Unknown), || true));
+    assert!(!loop_owner(None, || true));
+    assert!(loop_owner(Some(MessageSource::Person), || false));
+}
+
+#[tokio::test]
+async fn message_source_automation_loop_counts_goal_and_retry_without_exposing_owner() {
+    use hangar_telemetry::events::{Event, MessageSource};
+    let home = tempfile::tempdir().unwrap();
+    let st = crate::telemetry_hooks::test_state(home.path(), true);
+    let fake = Fake {
+        store: Store::new(home.path()),
+        rows: vec![row(json!({"name":"s","provider":"claude","headless":true,"jsonl":"s.jsonl"}))],
+        automations: true, config: None, branch: None, queued: Mutex::default(), pushed: Mutex::default(),
+    };
+    let source = MessageContext::authorized(&st, MessageSource::Person);
+    let goal = br#"{"goal":"[de: outra] oi"}"#;
+    let (status, body) = source.scope(handle_request(&fake, "s", Op::Create, goal, Some(&st))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["loop"].get("owner_initiated").is_none());
+    let mut saved = fake.store.get("s").unwrap();
+    assert_eq!(saved["owner_initiated"], true);
+    saved.insert("status".into(), json!("done_claimed"));
+    fake.store.set("s", &saved).unwrap();
+    let (status, body) = source.scope(handle_request(&fake, "s", Op::Resolve, br#"{"accept":false}"#, Some(&st))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["loop"].get("owner_initiated").is_none());
+    let (status, _) = source.scope(handle_request(&fake, "s", Op::Create, goal, Some(&st))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(fake.queued.lock().unwrap()["s"].len(), 2);
+    let mut sent = crate::telemetry_hooks::counted(st.counting().unwrap(), Event::MessageSent, "sent_by");
+    sent.sort();
+    assert_eq!(sent, [("hangar".into(), 1), ("person".into(), 1)]);
+}
+
 #[tokio::test]
 async fn routes_match_the_python() {
     for c in crate::loops::tests::golden()["routes"].as_array().unwrap() {

@@ -299,16 +299,15 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         }
         options.config_dir = String::from_utf8_lossy(&prepared.stdout).trim_end_matches('\n').to_owned();
     }
-    // A sessão que roda o comando é a criadora; noutra máquina ela não existe, e "cli" é não saber.
-    let mut creator = String::new();
-    if remote.is_empty() {
-        creator = identity::me(cx, false, err);
-        if creator == "cli" {
-            creator.clear();
-        }
-        if creator.is_empty() && (cx.var("TMUX").is_some() || cx.var("CP_SESSION_KEY").is_some() || cx.var("HANGAR_CANO_KEY").is_some()) {
-            let _ = writeln!(err, "aviso: não identifiquei esta sessão; conta, modo de permissão e sem terminal não serão herdados");
-        }
+    // A origem do texto atravessa a rede; o nome da criadora só vale nesta máquina.
+    let (caller, attached) = if remote.is_empty() || !options.prompt.is_empty() {
+        identity::sender(cx, !remote.is_empty(), err)
+    } else {
+        (String::new(), false)
+    };
+    let creator = if remote.is_empty() && caller != "cli" { caller.as_str() } else { "" };
+    if remote.is_empty() && creator.is_empty() && (cx.var("TMUX").is_some() || cx.var("CP_SESSION_KEY").is_some() || cx.var("HANGAR_CANO_KEY").is_some()) {
+        let _ = writeln!(err, "aviso: não identifiquei esta sessão; conta, modo de permissão e sem terminal não serão herdados");
     }
     if !options.resume.is_empty() {
         return resume(cx, &endpoint, &remote, &name, &options, out, err);
@@ -318,8 +317,13 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if remote.is_empty() && options.machine.is_empty() && !creator.is_empty() {
         options.machine = "auto".into();
     }
-    let body = creation_body(&name, &options, &creator, customizations);
-    let created = match cx.api(&endpoint.with_total(create_timeout(&options.machine)), "POST", "/api/sessions", Some(body.as_str()), err) {
+    let body = creation_body(&name, &options, creator, customizations);
+    let endpoint = endpoint.with_total(create_timeout(&options.machine));
+    // Mesmo sem prompt, a escolha de máquina pode acrescentar a instrução de um clone.
+    let header = (!options.prompt.is_empty() || !options.machine.is_empty())
+        .then(|| (identity::MESSAGE_SOURCE, identity::message_source(cx, &caller, attached).into()));
+    let fetched = cx.fetch_with(&endpoint, "POST", "/api/sessions", Some(&body), header.as_slice());
+    let created = match crate::http::report(&endpoint, fetched, err) {
         Ok(created) => created,
         Err(_) => return 1,
     };

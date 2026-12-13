@@ -162,7 +162,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   fecha sem matar e reabre no nome novo na mesma geração; falha no meio desfaz e diz o que não voltou.
   O Python só repassa (convidado com conta). Evidência em
   [plataforma.md](#trocar-o-nome-da-sessão-é-do-rust-23102026).
-- **Nova conversa do Claude sem terminal usa uma reserva pré-aquecida** (`crates/hangar-server/src/prewarm/`):
+- **Nova conversa do Claude sem terminal usa uma reserva pré-aquecida fora da beta de memória** (`crates/hangar-server/src/prewarm/`):
   com a tela aberta o cliente pede `PUT /api/sessions/prewarm` e o create leva `prewarm`. A reserva
   nasce pelo mesmo lançador, sem sidecar até a adoção, com chave, id e nome definitivos; adota só
   com impressão, nome, conta, `config_marca` e pasta iguais, senão descarta e abre frio. Falha não
@@ -682,7 +682,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`telemetry-v3`); o booleano legado permanece desligado no aceite de B. Só sai ação comprovada do
   dono e situação de saúde da máquina, com campos de listas fechadas e descrições fixas, e as linhas de
   aviso e erro do log do servidor limpas na máquina (`telemetry_scrub.rs`, até 100 por dia); nunca log
-  bruto nem diário bruto. A época de coleta é conferida a cada POST; `HANGAR_TELEMETRY=0`,
+  bruto nem diário bruto. Em `message_sent`, o aceite de cada destino conta uma vez. Só operações
+  comprovadamente do dono podem informar `sent_by`, inclusive as automações dele e os recados
+  entre agentes. O cabeçalho de origem não concede permissão. O terminal descarta ecos e entradas
+  sem prova de novidade. A época de coleta é conferida a cada POST. `HANGAR_TELEMETRY=0`,
   `DO_NOT_TRACK=1` e CI vencem. O "Não enviar" do dono manda uma única vez por máquina o aviso
   anônimo `POST /v1/declined` (só tipo, versão, sistema e canal; marca `refusal_reported`), nunca com
   desligamento do ambiente nem por convidado. Retratos de hora em hora e final do dia UTC usam o mesmo
@@ -797,6 +800,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A `conta` da linha e o `id` de `/api/credenciais` saem de `accounts::catalog::resolved`; não crie
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
+- **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
+  configuração e confirma exclusões. Toda operação resolve a vida e o projeto atuais. Uma
+  conversa exposta a convidado fica fora da memória. A que recebeu memória privada fica fora
+  do compartilhamento, inclusive se reaberta. A revisão do Sonho na beta usa somente o acervo
+  local de projetos habilitados, em vez do destino Claude descrito a seguir.
+  [Contrato e provas](#memória-privada-do-hangar-13122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no servidor); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
   configuração compartilhada. O `claude -p` do sonho não herda `ANTHROPIC_*`/`CLAUDE_*` e só tem
@@ -7292,6 +7301,49 @@ regressão cobrem a decisão de abertura, a rotação, o reinício e o formato a
 arquivos temporários e relógio controlado. O reparo local removeu somente a marca antiga;
 uma sessão criada pelo Hangar abriu na conta pedida antes e depois de reiniciar o serviço.
 
+## Memória privada do Hangar (13/12/2026)
+
+A beta usa a pasta do dono no servidor. A chave do projeto distingue origens Git, forks e
+pastas locais. Worktrees e origens equivalentes usam a mesma chave. Vincular uma pasta sem
+Git exige ação do dono e não move arquivos. A pasta de trabalho vem da sessão descoberta
+pelo servidor. Um cliente do dono começa com uma busca por sessão e vida e devolve o
+`scope_id` recebido nas operações seguintes. Mudança de projeto invalida a tela antiga.
+O agente apresenta a identidade local e nunca indica outro projeto. A rota `/api/memory`
+e a configuração em `/api/memory/config` ficam fora da porta dos convidados.
+
+A fonte de verdade fica em `~/.hangar/memory/private/<projeto>/note-<id>/<revisão>.md`.
+Cada revisão contém os metadados da nota e o corpo Markdown. A gravação compara
+`expected_revision` sob trava. Em conflito, o cliente recarrega a nota antes de editar.
+A marca `deleted` impede leitura e reindexação mesmo quando as revisões ainda estão no disco.
+O desfazer de uma importação usa
+`<revisão>.undone` para permitir uma reimportação explícita. O arquivo `index.sqlite3` contém
+a busca FTS5 e os vínculos. Com o servidor parado, remover
+apenas esse índice faz a próxima busca reconstruí-lo. Uma interrupção entre a invalidação e
+a publicação do Markdown deixa a releitura pendente. As relações `[[id]]`, `[[derived_from:id]]`,
+`[[solves:id]]` e `[[supersedes:id]]` preservam o destino ao trocar o título. Evidência declarada
+ainda requer conferência. A busca corrente exclui revisões inválidas, superadas e conflitantes.
+
+Resumos são opcionais. O modo manual dispensa modelo. A captura automática considera sessões
+gerenciadas abertas após a escolha do destino. O lote leva o resumo atual e até 96 eventos
+novos em até 16.000 bytes de texto. A verificação a cada 30 segundos tenta concluir após dois
+minutos de inatividade, na compactação ou ao encher o lote. O encerramento dispõe de até dois
+segundos para registrar a pendência com a identidade e os metadados da conversa.
+O servidor confere a geração, a pausa, o projeto inicial, o tamanho e a data do arquivo
+antes de retomar o lote sem a sessão aberta. Esses limites são experimentais. O cursor observado e o
+resumido são distintos para permitir repetição após falha. A troca de configuração invalida o
+trabalho anterior. Se a API mudar durante a pausa da beta, religar volta ao modo manual.
+O Sonho compara as fontes lidas antes de publicar uma síntese separada. Desfazer só alcança a
+revisão que a rodada criou. A troca de destino e a gravação antiga usam a mesma trava.
+
+Na prova com diretórios temporários, excluir o índice preservou as notas e exclusões.
+A revisão encontrou exposição pelo Arquivo e pela Busca após mudança de vida. A proteção
+passou a acompanhar a chave e o identificador da conversa, inclusive o UUID nos nomes
+datados de Pi e omp. A entrega de conteúdo e a concessão de acesso usam a mesma trava.
+Enquanto a mudança de máquina não propaga essa restrição, a saída de uma conversa
+que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo.
+A proteção vale nas rotas do Hangar. Quem executa comandos com a conta do dono ainda tem
+as permissões dessa conta no sistema de arquivos.
+
 ## Sonho da memória (13/11/2026)
 
 Fontes: o vídeo "A Anthropic revelou como faz os agentes do Claude corrigirem a própria memória
@@ -7694,6 +7746,14 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   fluxo para os papéis dele.
 
 ## Telemetria anônima: só o dono, lista fechada, envio diário (26/11/2026)
+
+- **Origem da mensagem (12/12/2026).** O retorno automático da filha e o recado explícito usam
+  o mesmo prefixo `[de: …]`. A sessão de convidado também pode usar o token do dono pelo CLI.
+  Por isso a classificação vem do produtor e a prova de propriedade é independente. A entrada
+  aceita na fila pode ter `delivered=false`, ser promovida, integrar um lote ou reaparecer no
+  histórico. O teste `message_source_terminal_one_echo_two_identical_inputs_both_orders` verifica
+  que o eco do app e duas digitações iguais somam três envios, inclusive com o recibo fora de ordem.
+  O painel mantém os pacotes anteriores em “Sem classificação”.
 
 - **Para que.** Saber quantos donos e máquinas usam o Hangar, como as máquinas se ligam, quais
   recursos são usados, quais erros a pessoa vê e se uma versão ficou mais lenta. Só fatos do próprio

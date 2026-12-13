@@ -3,7 +3,6 @@ import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { InlineText } from '../../chat/InlineText';
 import { buildAnswers, type PickState } from './buildAnswers';
 import { askDraftKey, clearAskDraft, readAskDraft, saveAskDraft } from './askDraft';
 import { haptic } from '../../ui/haptics';
@@ -11,6 +10,8 @@ import { Icon } from '../../ui/Icon';
 import { semEmoji } from '../../ui/semEmoji';
 import { superficie } from '../../theme/superficie';
 import { useAskColor } from '../../ui/AskFill';
+import { QuestionText } from '../../chat/QuestionText';
+import { SelectionPressable } from '../../chat/SelectionPressable';
 
 interface Props {
   /** A conversa da pergunta (servidor e sessão), que separa os rascunhos. */
@@ -147,8 +148,8 @@ function AskStepperContent({ scope, payload, onSubmit, onClose }: Props) {
         <View style={styles.reviewList}>
           {questions.map((q, qi) => (
             <View key={qi} style={[styles.reviewItem, { backgroundColor: superficie(theme), borderColor: theme.tokens.border.subtle }]}>
-              <InlineText style={[styles.reviewQ, { color: theme.tokens.text.secondary }]}>{q.header || q.question}</InlineText>
-              <InlineText style={[styles.reviewA, { color: theme.tokens.text.primary }]}>{pickLabel(qi)}</InlineText>
+              <QuestionText style={[styles.reviewQ, { color: theme.tokens.text.secondary }]}>{q.header || q.question}</QuestionText>
+              <QuestionText style={[styles.reviewA, { color: theme.tokens.text.primary }]}>{pickLabel(qi)}</QuestionText>
             </View>
           ))}
         </View>
@@ -204,16 +205,16 @@ function AskStepperContent({ scope, payload, onSubmit, onClose }: Props) {
       {/* header chip */}
       {q.header ? (
         <View style={[styles.chip, { backgroundColor: theme.tokens.accent.dim }]}>
-          <InlineText style={[styles.chipTxt, { color: theme.tokens.accent.base }]}>{q.header}</InlineText>
+          <QuestionText style={[styles.chipTxt, { color: theme.tokens.accent.base }]}>{q.header}</QuestionText>
         </View>
       ) : null}
-      <InlineText style={[styles.question, { color: theme.tokens.text.primary }]}>{q.question}</InlineText>
+      <QuestionText style={[styles.question, { color: theme.tokens.text.primary }]}>{q.question}</QuestionText>
 
       <View style={styles.optionsList}>
         {q.options.map((opt, i) => {
           const sel = selectedIndices.includes(i);
           return (
-            <Pressable
+            <SelectionPressable
               key={i}
               onPress={() => toggleOption(i)}
               style={[
@@ -237,17 +238,17 @@ function AskStepperContent({ scope, payload, onSubmit, onClose }: Props) {
                 ) : null}
               </View>
               <View style={styles.optContent}>
-                <InlineText style={[styles.optLabel, { color: theme.tokens.text.primary }]}>{opt.label}</InlineText>
+                <QuestionText style={[styles.optLabel, { color: theme.tokens.text.primary }]}>{opt.label}</QuestionText>
                 {opt.description ? (
-                  <InlineText style={[styles.optDesc, { color: theme.tokens.text.secondary }]}>{opt.description}</InlineText>
+                  <QuestionText style={[styles.optDesc, { color: theme.tokens.text.secondary }]}>{opt.description}</QuestionText>
                 ) : null}
                 {opt.preview ? (
                   <View style={[styles.previewBox, { backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.subtle }]}>
-                    <InlineText style={[styles.previewTxt, { color: theme.tokens.text.secondary }]}>{opt.preview}</InlineText>
+                    <QuestionText style={[styles.previewTxt, { color: theme.tokens.text.secondary }]}>{opt.preview}</QuestionText>
                   </View>
                 ) : null}
               </View>
-            </Pressable>
+            </SelectionPressable>
           );
         })}
       </View>

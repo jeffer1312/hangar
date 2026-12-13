@@ -4,7 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { planChoiceKey, type PlanChoiceKey } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../ui/Icon';
-import { InlineText } from './InlineText';
+import { QuestionText } from './QuestionText';
+import { SelectionPressable } from './SelectionPressable';
 
 const labels: Record<PlanChoiceKey, () => string> = {
   approve: () => m.native_plan_review_approve(),
@@ -76,7 +77,7 @@ export function PlanChoices({ options, busy, error, onLinkError, onSelect, onCan
             if (key === 'keep') return null;
             const primary = key === 'approve';
             return (
-              <Pressable key={option} accessibilityRole="button" accessibilityLabel={key ? label : undefined}
+              <SelectionPressable key={option} accessibilityRole="button" accessibilityLabel={key ? label : undefined}
                 accessibilityHint={key && !compact && key !== 'changes' ? raw : undefined}
                 disabled={busy} accessibilityState={{ disabled: busy, busy }}
                 onPress={() => key === 'changes' ? setEditing(option) : onSelect(option)}
@@ -84,10 +85,8 @@ export function PlanChoices({ options, busy, error, onLinkError, onSelect, onCan
               >
                 {primary ? <Icon name="Check" size={17} color={theme.tokens.text.inverse} /> : null}
                 {key === 'changes' ? <Icon name="Pencil" size={16} color={theme.tokens.text.primary} /> : null}
-                {key ? <Text style={[styles.label, primary && styles.primaryLabel]}>{label}</Text> : (
-                  <InlineText style={styles.label} onLinkError={onLinkError}>{raw}</InlineText>
-                )}
-              </Pressable>
+                <QuestionText style={[styles.label, primary && styles.primaryLabel]} onLinkError={onLinkError}>{label}</QuestionText>
+              </SelectionPressable>
             );
           })}
         </View>
@@ -100,10 +99,10 @@ export function PlanChoices({ options, busy, error, onLinkError, onSelect, onCan
       ) : null}
       <View style={styles.row}>
         {keep ? (
-          <Pressable accessibilityRole="button" accessibilityLabel={keep.label} disabled={busy}
+          <SelectionPressable accessibilityRole="button" accessibilityLabel={keep.label} disabled={busy}
             style={styles.link} onPress={() => onSelect(keep.option)}>
-            <Text style={styles.linkText}>{keep.label}</Text>
-          </Pressable>
+            <QuestionText style={styles.linkText}>{keep.label}</QuestionText>
+          </SelectionPressable>
         ) : null}
         <Pressable accessibilityRole="button" disabled={busy} onPress={onCancel} style={styles.link}>
           <Text style={styles.cancel}>{m.comum_cancelar()}</Text>

@@ -132,6 +132,7 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'week-limit', anchor: 'costs-week-limit', need: 'none', screen: 'settings' },
   // A troca automática entre agentes fica na seção Servidor das configurações.
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
+  { id: 'private-memory', anchor: 'settings-private-memory', need: 'none', screen: 'settings' },
   // Os botões de letra parecem enfeite da resposta: a dica diz que tocar responde.
   { id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' },
   // A conta do Google adicional só se escolhe ao abrir a sessão: a dica aponta a escolha na criação.

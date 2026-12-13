@@ -450,6 +450,16 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
     if matches!(caller, OpenCaller::Guest { .. }) && spec.keep_guest_mode() {
         warnings.push("o modo gravado agia sem pedir aprovação; a sessão do convidado voltou ao que pergunta".into());
     }
+    // A primeira chamada do agente pode anteceder o registro do convidado.
+    if matches!(caller, OpenCaller::Guest { .. }) {
+        let identity = hangar_memory::privacy::Identity {
+            name: &spec.name, life: "", key: Some(&spec.key), sid: resume.as_deref().or(spec.conversation.as_deref()),
+        };
+        hangar_memory::privacy::share(&host.home().join(".hangar"), identity).map_err(|err| match err {
+            hangar_memory::Error::Conflict => OpenError::new(404, "erro_transcript_nao_encontrado", "conversa não encontrada"),
+            _ => creation("não foi possível conferir a privacidade da conversa"),
+        })?;
+    }
     let _claim = match adopting.as_deref_mut().and_then(|a| a.claim_for(&spec.name)) {
         Some(claim) => claim,
         None => claim_name(host, &spec.name).await?,
@@ -819,6 +829,7 @@ async fn claude_plan(host: &dyn OpenHost, spec: &SessionSpec, sid: &str, read_on
         None => None,
     };
     let ctx = claude::ClaudeContext { plugin_roots: &roots, bridge: bridge.as_ref(), bridge_key: &key, runtime_config: runtime,
+        memory_beta: hangar_memory::settings::enabled(&host.home().join(".hangar")),
         server_env: host.env(), settings: settings.as_ref(), settings_file: settings_file.as_deref(), read_only, windows, initial_prompt, engine_route: route.as_ref(),
         resume, allow_bypass: false };
     let pane = claude::pane(spec, sid, &ctx);
@@ -1201,6 +1212,14 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             return Err(OpenError::new(500, "erro_criacao_sessao", format!("o prompt inicial não entrou na fila: {}", error.message)).because("first_message_unqueued"));
         }
     }
+    // O prompt passado no comando pode aparecer no transcript antes da confirmação do pane.
+    let in_command = (claude && !host.terminal().windows) || codex_home.is_some();
+    let initial = if spec.provider == AgentProvider::Antigravity && !restore && resume.is_none() && queued.is_none() {
+        Some(crate::telemetry_hooks::terminal::new_antigravity(&spec.name, &spec.key))
+    } else {
+        initial_prompt.filter(|p| in_command && !p.is_empty())
+            .map(|text| crate::telemetry_hooks::terminal::initial(&spec.name, text))
+    };
     if let Err(error) = terminal::spawn(host.mux(), host.terminal(), &pane).await {
         // O stderr é saída crua: fica no log privado, num campo que o relatório não leva.
         tracing::warn!(code = error.code, stderr = %error.stderr, "terminal da sessão não criado");
@@ -1226,6 +1245,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             _ => creation("falha ao criar sessao no tmux").because("tmux_new_session_failed"),
         });
     }
+    if let Some(initial) = initial { initial.commit(); }
     diary.step("limpar_estado_anterior");
     let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), remember_provider, codex_terminal: codex_home.map(str::to_owned), restored: restore,
         first_message: first_message.is_some() };

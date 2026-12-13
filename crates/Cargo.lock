@@ -2374,6 +2374,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-memory"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "hangar-api",
+ "hangar-conversation-transfer",
+ "hangar-core",
+ "hangar-dream",
+ "hangar-transcript",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hangar-mission"
 version = "0.1.0"
 dependencies = [
@@ -2930,6 +2950,7 @@ dependencies = [
  "hangar-local-server",
  "hangar-machine-move",
  "hangar-mcp-stdio",
+ "hangar-memory",
  "hangar-mission",
  "hangar-mods",
  "hangar-nav-client",

@@ -65,7 +65,11 @@ pub(crate) fn search(index: &Index, q: &str, live: &HashMap<String, String>, lim
 }
 
 /// O convidado com login: a pasta dele e os nomes de sessão que ele vê.
-pub(crate) struct Viewer<'a> { pub(crate) root: &'a Path, pub(crate) sees: &'a dyn Fn(&str) -> bool }
+pub(crate) struct Viewer<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) sees: &'a dyn Fn(&str) -> bool,
+    store: &'a crate::login_guests::store::Store,
+}
 
 /// Roda `run` como o convidado com login `guest` (pasta real e nomes que ele vê); `None` = o dono.
 pub(crate) fn as_viewer<T>(store: &crate::login_guests::store::Store, guest: Option<&crate::login_guests::store::Guest>,
@@ -73,7 +77,7 @@ pub(crate) fn as_viewer<T>(store: &crate::login_guests::store::Store, guest: Opt
     let Some(guest) = guest else { return run(None) };
     let root = hangar_workspace::real(&guest.root);
     let sees = |name: &str| store.visible(Some(guest), name, None);
-    run(Some(&Viewer { root: &root, sees: &sees }))
+    run(Some(&Viewer { root: &root, sees: &sees, store }))
 }
 
 impl Viewer<'_> {
@@ -124,6 +128,7 @@ fn found(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, s
                 first = by_name(index, &mut rows, &folded, live, &closed);
                 if let Some(root) = root { rows.retain(|r| inside(root, r.cwd.as_deref())); }
             }
+            if let Some(viewer) = viewer { rows.retain(|row| !viewer.store.private_conversation(&row.session_id)); }
             (from_rows(rows, &terms, live, &closed), considered)
         }
         // shortcut: antes do índice pronto a varredura casa só o texto; o nome entra quando ele fica pronto.
@@ -135,7 +140,8 @@ fn found(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, s
     };
     let mut hits = rank(hits, &first, limit);
     // A conta e os caminhos das contas são do dono.
-    if viewer.is_some() {
+    if let Some(viewer) = viewer {
+        hits.retain(|hit| !viewer.store.private_conversation(&hit.session_id));
         for hit in &mut hits { hit.conta.clear(); hit.config_dir = None; hit.codex_account = None; }
     }
     Ok((hits, considered))
@@ -239,7 +245,7 @@ pub(super) fn scan_with(index: &Index, accounts: &[Account], terms: &[String], l
     let (files, _, _) = ingest::discover(accounts, agents, index, &|_| None);
     // shortcut: o rollout transferido do Claude só entra pelo índice (fronteira e ids do composto); antes
     // dele pronto, a varredura não o lê.
-    let mut order: Vec<_> = files.iter().filter(|(_, f)| f.transfer.is_none()).filter(|(path, f)| f.stat.size <= MAX_FILE_BYTES || {
+    let mut order: Vec<_> = files.iter().filter(|(_, f)| f.transfer.is_none() && viewer.is_none_or(|v| !v.store.private_conversation(&f.sid))).filter(|(path, f)| f.stat.size <= MAX_FILE_BYTES || {
         index.report_once("busca.arquivo_grande", path, || format!("{path}: {} bytes, fora da varredura", f.stat.size));
         false
     }).collect();
@@ -372,6 +378,37 @@ fn scan_file(path: &str, agent: Option<AgentProvider>, cwd: Option<String>, term
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn privacy_guest_cannot_find_a_private_transcript_in_scans_or_index() {
+        use crate::login_guests::store::{Guest, Store};
+        use std::sync::Arc;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let hangar = home.join(".hangar");
+        let dir = home.join(".claude");
+        let projects = dir.join("projects");
+        let folder = projects.join("-proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let catalog = Account {dir, projects, config_dir:None};
+        let index = Index::new(&home.join("idx"), Arc::new(move || Ok(vec![catalog.clone()])), Arc::new(|_,_|{}), Default::default());
+        let guest = Guest { id:"ana".into(), name:"ana".into(), root:home.clone(), sees_owner:false, owner_sees:false };
+        let store = Store::new(home.join("guests.json"));
+        store.bind_memory(hangar.clone());
+        let sid = "00000000-0000-4000-8000-000000000003";
+        let message = serde_json::json!({"type":"user", "uuid":"u1","sessionId":sid,"cwd":home,"message":{"role":"user","content":"privadoteste"}});
+        std::fs::write(folder.join(format!("{sid}.jsonl")),format!("{message}\n")).unwrap();
+        let search = |viewer| as_viewer(&store, viewer, |v| search_in(&index, "privadoteste", &HashMap::new(), 10, v).unwrap());
+        assert_eq!(search(Some(&guest)).len(), 1);
+        hangar_memory::settings::set(&hangar, true).unwrap();
+        hangar_memory::privacy::disclose(&hangar, hangar_memory::privacy::Identity {
+            name:"chat",life:"k:one",key:None,sid:Some(sid)
+        }).unwrap();
+        assert!(search(Some(&guest)).is_empty());
+        index.pass(&mut None).unwrap();
+        assert!(search(Some(&guest)).is_empty());
+        assert_eq!(search(None).len(), 1);
+    }
 
     /// As linhas que cada parser lê, com os dois textos nos campos de mensagem.
     fn shapes(t1: &str, t2: &str) -> Vec<(Option<AgentProvider>, Value)> {

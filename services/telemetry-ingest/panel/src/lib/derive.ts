@@ -4,6 +4,7 @@ import { BAD, BUCKET_LABEL, BUCKETS, EFFORTS, EVENTS, FIELD_LABEL, FLAGS, KEYS, 
 import { fmt, quantity } from "./format";
 import { afterText, happened, has, stateRows, stepText } from "./failure";
 import { SPEED_EVENTS } from "./speed";
+import { messageSources } from "./messageSources";
 import { modelFamily, outcomes, tokens, turnModels } from "./responses";
 import type { Dims, FailureRecord, Summary } from "./types";
 
@@ -106,6 +107,8 @@ export function derive(data: Summary) {
   }
   const agentDays = series(data.days, day => msgDay.get(day) ?? {}, skipToday)
     .map(({ day, value }) => ({ day, ...value, total: Object.values(value).reduce((s, n) => s + (n ?? 0), 0) }));
+  const sources = messageSources(data);
+  const sourceDays = agentDays.map(({ day, total }) => ({ day, total, ...sources.byDay.get(day) }));
   const agentTotals: Partial<Record<AgentKey, number>> = {};
   for (const r of agentDays) for (const k of [...AGENT_ORDER, "outro"] as AgentKey[]) if (r[k]) agentTotals[k] = (agentTotals[k] ?? 0) + r[k]!;
   const agents = ([...AGENT_ORDER, "outro"] as AgentKey[]).filter(k => agentTotals[k]);
@@ -190,7 +193,8 @@ export function derive(data: Summary) {
   const recordsDaily = series(data.days, day => recordDay.get(day) ?? 0, skipToday);
   return {
     skipToday, failures, failTotal, failuresDaily: perDay(isFailure), machinesDaily, turnsDaily: perDay(e => e === "turn_finished"),
-    messages: total("message_sent"), turns: total("turn_finished"),
+    messages: sources.total, messageSources: sources.items, legacyMessages: sources.legacy, sourceDays,
+    turns: total("turn_finished"),
     agentDays, agentTotals, agents,
     features: [...features].sort((x, y) => y[1] - x[1]),
     tools: [...tools].sort((x, y) => y[1].value - x[1].value),

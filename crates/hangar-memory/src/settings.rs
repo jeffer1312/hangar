@@ -1,0 +1,335 @@
+//! Opção exclusiva do dono. Consultar a beta desligada não cria o diretório da memória.
+use std::path::Path;
+
+use hangar_core::fs::{atomic_write, lock_file, read_replaced};
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SummaryMode {
+    #[default]
+    Manual,
+    Session,
+    Account {
+        provider: String,
+        account: String,
+    },
+    Api,
+}
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub enabled: bool,
+    #[serde(default)]
+    pub summary: SummaryMode,
+    pub generation: u64,
+    #[serde(default)]
+    pub capture_since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_destination: Option<String>,
+}
+
+/// Um arquivo inválido nunca ativa a memória no lançamento de um agente.
+pub fn enabled(hangar_dir: &Path) -> bool {
+    read(hangar_dir).is_ok_and(|s| s.enabled)
+}
+
+/// # Errors
+/// Só a ausência do arquivo permite assumir o padrão desligado.
+pub fn read(hangar_dir: &Path) -> Result<Settings, Error> {
+    match read_replaced(&hangar_dir.join("memory/settings.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Desligar e religar invalida os trabalhos iniciados na geração anterior.
+pub fn set(hangar_dir: &Path, value: bool) -> Result<Settings, Error> {
+    configure(hangar_dir, value, None)
+}
+
+/// Impede que o Sonho grave no destino antigo durante a mudança de modo.
+///
+/// # Errors
+/// Retorna erro se não conseguir abrir a trava da instalação.
+pub fn dream_guard(hangar_dir: &Path) -> Result<std::fs::File, Error> {
+    std::fs::create_dir_all(hangar_dir)?;
+    Ok(lock_file(&hangar_dir.join("dream-write.lock"))?)
+}
+
+/// Mudar o destino de resumos também cancela o trabalho preparado na configuração anterior.
+///
+/// # Errors
+/// Recusa uma conta ambígua ou uma configuração que não possa ser gravada.
+pub fn configure(
+    hangar_dir: &Path,
+    value: bool,
+    summary: Option<SummaryMode>,
+) -> Result<Settings, Error> {
+    update(hangar_dir, value, summary, None)
+}
+
+/// O destino autorizado faz parte da geração de captura.
+///
+/// # Errors
+/// Recusa API sem identidade do destino ou configuração inválida.
+pub fn update(
+    hangar_dir: &Path,
+    value: bool,
+    summary: Option<SummaryMode>,
+    destination: Option<String>,
+) -> Result<Settings, Error> {
+    if let Some(SummaryMode::Account { provider, account }) = &summary
+        && (!matches!(provider.as_str(), "claude" | "codex")
+            || !hangar_core::ids::valid_config_name(account))
+    {
+        return Err(Error::Invalid);
+    }
+    let root = hangar_dir.join("memory");
+    let _dream = dream_guard(hangar_dir)?;
+    if root.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&root)?;
+    let _guard = lock_file(&root.join("access.lock"))?;
+    let mut settings = read(hangar_dir)?;
+    // O seletor de resumos reflete o estado que a tela leu antes da edição.
+    if summary.is_some() && settings.enabled != value {
+        return Err(Error::Conflict);
+    }
+    // Ligar a beta não consente com uma API trocada durante a pausa.
+    let (mode, destination) = match summary {
+        Some(SummaryMode::Api) => (SummaryMode::Api, Some(destination.ok_or(Error::Invalid)?)),
+        Some(mode) => (mode, None),
+        None if value
+            && settings.summary == SummaryMode::Api
+            && (destination.is_none() || destination != settings.api_destination) =>
+        {
+            (SummaryMode::Manual, None)
+        }
+        None => (settings.summary.clone(), settings.api_destination.clone()),
+    };
+    if settings.enabled != value
+        || mode != settings.summary
+        || destination != settings.api_destination
+    {
+        settings.summary = mode;
+        settings.api_destination = destination;
+        settings.capture_since = chrono::Utc::now()
+            .timestamp()
+            .try_into()
+            .map_err(|_| Error::Unavailable)?;
+        settings.enabled = value;
+        settings.generation = settings
+            .generation
+            .checked_add(1)
+            .ok_or(Error::Unavailable)?;
+        let data = serde_json::to_vec(&settings).map_err(|_| Error::Unavailable)?;
+        atomic_write(&root.join("settings.json"), &data)?;
+    }
+    Ok(settings)
+}
+
+/// Mantém a escolha estável entre resolver o projeto e acessar o armazenamento.
+/// O chamador faz operações de rede e inferência fora desta seção crítica.
+///
+/// # Errors
+/// Recusa trabalho de uma ativação anterior ou sem configuração válida.
+pub fn with_enabled<T>(
+    hangar_dir: &Path,
+    generation: u64,
+    action: impl FnOnce(&Path) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let root = hangar_dir.join("memory");
+    if !root.try_exists()? {
+        return Err(Error::Disabled);
+    }
+    let _guard = lock_file(&root.join("access.lock"))?;
+    let current = read(hangar_dir)?;
+    if !current.enabled || current.generation != generation {
+        return Err(Error::Disabled);
+    }
+    action(&root)
+}
+
+fn pause_path(root: &Path, project: &str) -> Result<std::path::PathBuf, Error> {
+    if project.len() != 64 || !project.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::Invalid);
+    }
+    let dir = root.join("capture");
+    if dir.is_symlink() || dir.join(project).is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    Ok(dir.join(project))
+}
+
+/// Instante de retomada em segundos. Uma pausa ou metadado ilegível veda o histórico inteiro.
+pub fn resume_since(root: &Path, project: &str) -> u64 {
+    let Ok(path) = pause_path(root, project) else {
+        return u64::MAX;
+    };
+    match read_replaced(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or(u64::MAX),
+        Err(_) => u64::MAX,
+    }
+}
+
+/// A pausa não interfere na consulta às notas já gravadas.
+pub fn paused(root: &Path, project: &str) -> bool {
+    resume_since(root, project) == u64::MAX
+}
+
+/// Guarda o limite da pausa sob a mesma trava do acesso às notas.
+///
+/// # Errors
+/// Recusa identidade inválida e falha de persistência.
+pub fn pause(root: &Path, project: &str, value: bool) -> Result<(), Error> {
+    let path = pause_path(root, project)?;
+    if paused(root, project) == value {
+        return Ok(());
+    }
+    let since = if value {
+        u64::MAX
+    } else {
+        chrono::Utc::now()
+            .timestamp()
+            .try_into()
+            .map_err(|_| Error::Unavailable)?
+    };
+    std::fs::create_dir_all(root.join("capture"))?;
+    atomic_write(&path, since.to_string().as_bytes())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_toggle_does_not_authorize_a_different_api() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let api = Some("primeira".to_owned());
+        let changed = Some("outra".to_owned());
+        set(home, true).unwrap();
+        update(home, true, Some(SummaryMode::Api), api.clone()).unwrap();
+        assert_eq!(
+            update(home, false, None, changed.clone())
+                .unwrap()
+                .api_destination,
+            api
+        );
+        assert_eq!(
+            update(home, true, None, changed.clone()).unwrap().summary,
+            SummaryMode::Manual
+        );
+        assert_eq!(
+            update(home, true, Some(SummaryMode::Api), changed.clone())
+                .unwrap()
+                .api_destination,
+            changed
+        );
+    }
+
+    #[test]
+    fn memory_generator_change_cannot_resume_another_clients_capture() {
+        let temp = tempfile::tempdir().unwrap();
+        set(temp.path(), true).unwrap();
+        let stopped = set(temp.path(), false).unwrap();
+        assert!(matches!(
+            configure(temp.path(), true, Some(SummaryMode::Session)),
+            Err(Error::Conflict)
+        ));
+        assert_eq!(read(temp.path()).unwrap(), stopped);
+    }
+
+    #[test]
+    fn memory_generator_is_opt_in_and_respects_an_explicit_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let first = set(home, true).unwrap();
+        assert_eq!(first.summary, SummaryMode::Manual);
+        let mode = SummaryMode::Account {
+            provider: "codex".into(),
+            account: "pessoal".into(),
+        };
+        let chosen = configure(home, true, Some(mode.clone())).unwrap();
+        assert_eq!(chosen.summary, mode);
+        assert!(chosen.generation > first.generation);
+        assert_eq!(set(home, false).unwrap().summary, mode);
+        assert!(
+            configure(
+                home,
+                true,
+                Some(SummaryMode::Account {
+                    provider: "codex".into(),
+                    account: "../outra".into()
+                })
+            )
+            .is_err()
+        );
+        assert!(!enabled(home));
+    }
+
+    #[test]
+    fn memory_switch_retains_the_generation_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert!(!enabled(home));
+        assert!(!home.join("memory").exists());
+        let first = set(home, true).unwrap();
+        assert!(enabled(home));
+        assert_eq!(read(home).unwrap(), first);
+        assert_eq!(set(home, true).unwrap(), first);
+        set(home, false).unwrap();
+        assert!(!enabled(home));
+        let next = set(home, true).unwrap();
+        assert!(next.generation > first.generation);
+    }
+    #[test]
+    fn old_jobs_cannot_write_after_switching_off_and_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let first = set(home, true).unwrap();
+        set(home, false).unwrap();
+        let next = set(home, true).unwrap();
+        assert!(matches!(
+            with_enabled(home, first.generation, |_| Ok(())),
+            Err(Error::Disabled)
+        ));
+        assert_eq!(with_enabled(home, next.generation, |_| Ok(42)).unwrap(), 42);
+        std::fs::write(home.join("memory/settings.json"), b"{").unwrap();
+        assert!(!enabled(home));
+        assert!(with_enabled(home, next.generation, |_| Ok(())).is_err());
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+    #[test]
+    fn pause_only_applies_to_selected_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        let alpha = crate::fingerprint(b"alpha");
+        let beta = crate::fingerprint(b"beta");
+        pause(path, &alpha, true).unwrap();
+        assert!(paused(path, &alpha));
+        assert!(!paused(path, &beta));
+        assert!(pause(path, "../invalid", true).is_err());
+        pause(path, &alpha, false).unwrap();
+        assert!(!paused(path, &alpha));
+        assert!(resume_since(path, &alpha) > 0);
+    }
+}

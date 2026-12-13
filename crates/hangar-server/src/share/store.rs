@@ -75,6 +75,7 @@ fn new_code() -> String {
 type State = IndexMap<String, Share>;
 
 pub struct ShareStore {
+    memory_home: Option<PathBuf>,
     path: PathBuf,
     clock: Clock,
     state: Mutex<State>,
@@ -95,11 +96,25 @@ impl ShareStore {
             path,
             clock,
             state: Mutex::new(state),
+            memory_home: None,
             taken: AtomicU64::new(0),
             persisted: AtomicU64::new(0),
             written: Mutex::new(0),
             unreadable: AtomicBool::new(unreadable),
         }
+    }
+
+    pub(super) fn with_memory(mut self, home: PathBuf) -> Self {
+        self.memory_home = Some(home);
+        self
+    }
+
+    // Antes do convite: o histórico do agente já pode conter notas privadas.
+    fn protect_memory(&self, session:&str, life: Option<&str>) -> io::Result<()> {
+        if let (Some(dir), Some(life)) = (&self.memory_home, life) {
+            hangar_memory::privacy::share(dir, hangar_memory::privacy::Identity::life(session, life)).map_err(io::Error::other)?;
+        }
+        Ok(())
     }
 
     /// O arquivo de convites não se leu e nada foi gravado desde então.
@@ -138,6 +153,7 @@ impl ShareStore {
     }
 
     fn insert(&self, share: Share) -> io::Result<()> {
+        self.protect_memory(&share.session, share.life.as_deref())?;
         let mut state = self.lock();
         state.insert(share.id.clone(), share);
         self.persist(state)
@@ -196,6 +212,7 @@ impl ShareStore {
             level: Some(level),
             person,
         };
+        self.protect_memory(&share.session, share.life.as_deref())?;
         state.insert(share.id.clone(), share.clone());
         self.persist(state)?;
         Ok(Some((share, code)))
@@ -359,6 +376,7 @@ impl ShareStore {
             .filter(|x| x.parent_id.as_deref() == Some(root_id) && x.revoked_at.is_none())
             .filter_map(|x| x.token_hash.clone()).collect();
         all_holders.insert(token);
+        for (name, life) in sessions { self.protect_memory(name, life.as_deref())?; }
         for (session, life) in sessions {
             let mut holders = all_holders.clone();
             // As cópias que o `attach` deu a outros tokens seguem o nível: senão escreveriam depois do "ver".
@@ -529,6 +547,7 @@ impl ShareStore {
         let mut state = self.lock();
         let mut changed = false;
         for x in state.values_mut().filter(|x| x.session == session && x.revoked_at.is_none()) {
+            if !changed { self.protect_memory(session, Some(&life))?; }
             x.life = Some(life.clone());
             changed = true;
         }
@@ -657,4 +676,17 @@ fn load(path: &std::path::Path, now: f64) -> (State, bool) {
             (State::new(), true)
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn privacy_share_explains_a_refusal_without_masking_storage_errors() {
+    use hangar_memory::privacy::{self, Identity};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ShareStore::open(dir.path().join("shares.json"),Arc::new(||1.0)).with_memory(dir.path().to_owned());
+    hangar_memory::settings::set(dir.path(),true).unwrap();
+    privacy::disclose(dir.path(),Identity::life("chat","k:key")).unwrap();
+    let Err(error) = store.create("chat",Some("k:key".into()),Kind::Share,true) else {panic!("publicou o histórico privado")};
+    assert_eq!(super::owner_routes::io_failed(error).status(),409);
+    assert_eq!(super::owner_routes::io_failed(io::Error::other("disco")).status(),500);
 }

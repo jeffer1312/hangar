@@ -331,7 +331,7 @@ pub(crate) fn is_day(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::{Provider, SenderOrigin, Surface};
+    use crate::events::{MessageSource, Provider, SenderOrigin, Surface};
     use serde_json::json;
 
     fn sample() -> Batch {
@@ -450,6 +450,35 @@ mod tests {
         let batch = sample();
         assert_eq!(serde_json::to_value(&batch).unwrap(), expected);
         assert_eq!(serde_json::from_value::<Batch>(expected).unwrap(), batch);
+    }
+
+    #[test]
+    fn message_source_wire() {
+        let legacy = sample();
+        assert_eq!(legacy.validate(), Ok(()));
+        assert!(!legacy.counters[0].dims.contains_key("sent_by"));
+        assert_eq!(serde_json::from_slice::<Batch>(&serde_json::to_vec(&legacy).unwrap()).unwrap(), legacy);
+
+        let mut batch = legacy;
+        batch.counters.clear();
+        let sources = ["person", "hangar", "agent", "unknown"];
+        assert_eq!(MessageSource::ALL.len(), sources.len());
+        for value in sources {
+            let source = MessageSource::parse(value).expect("origem prevista no contrato");
+            let dims = Dims::new().with("provider", Provider::Codex).with("surface", Surface::Headless)
+                .with("steer", true).with("sent_by", source);
+            batch.counters.push(Counter::new(Event::MessageSent, dims, None, 1));
+        }
+        assert_eq!(MessageSource::parse("[de: outra] segredo"), None);
+        assert_eq!(batch.validate(), Ok(()));
+        let body = serde_json::to_value(&batch).unwrap();
+        for (i, value) in sources.iter().enumerate() {
+            assert_eq!(body["counters"][i], json!({
+                "event": "message_sent", "count": 1,
+                "dims": {"provider": "codex", "surface": "headless", "steer": "true", "sent_by": value}
+            }));
+        }
+        assert_eq!(serde_json::from_value::<Batch>(body).unwrap(), batch);
     }
 
     #[test]

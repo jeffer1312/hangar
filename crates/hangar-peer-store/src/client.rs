@@ -209,11 +209,20 @@ fn transport_kind(error:&reqwest::Error)->&'static str {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Wait { Read, Owner, Open, Clone }
 
+#[derive(Clone)]
 pub struct PeerClient {
     diagnostics: Option<DiagnosticContext>,
     book: Arc<PeerBook>,
     /// Quem leva a senha do dono no corpo (o anúncio) ou pede o que só a senha faz fica sem o Connect.
     connect_route: bool,
+    secret_timeouts: Option<(Duration, Duration)>,
+    message_source: Option<&'static str>,
+    connections: Arc<Connections>,
+}
+
+/// Mudar a origem de um pedido preserva a rota aprendida e as conexões abertas.
+#[derive(Default)]
+struct Connections {
     /// O caminho que vem à frente, por máquina, e desde quando.
     routes: Mutex<HashMap<String, (Route, Instant)>>,
     /// Desde quando o salvo não conecta: o pedido com senha não paga o prazo dele de novo.
@@ -230,14 +239,12 @@ pub struct PeerClient {
     /// `send_secret` (curto e longo): sem redirect.
     secret: OnceLock<reqwest::Client>,
     long: OnceLock<reqwest::Client>,
-    secret_timeouts: Option<(Duration, Duration)>,
 }
 
 impl PeerClient {
     pub fn new(book: PeerBook) -> Self {
-        Self { diagnostics: None, book: Arc::new(book), connect_route: false, routes: Mutex::default(), saved_down: Mutex::default(), http: OnceLock::new(),
-            writes: OnceLock::new(), waiting: OnceLock::new(), opening: OnceLock::new(), cloning: OnceLock::new(), secret: OnceLock::new(), long: OnceLock::new(),
-            secret_timeouts: None }
+        Self { diagnostics: None, book: Arc::new(book), connect_route: false, secret_timeouts: None,
+            message_source: None, connections: Arc::default() }
     }
 
     pub fn with_secret_timeouts(mut self, short: Duration, long: Duration) -> Self {
@@ -247,11 +254,20 @@ impl PeerClient {
 
     pub fn with_connect_route(mut self) -> Self { self.connect_route = true; self }
 
+    /// Marca as escritas de mensagem desta cópia. `excluded` só bloqueia a coleta no destino.
+    pub fn with_message_source(&self, source: &'static str) -> Self {
+        let source = match source {
+            "agent" | "hangar" | "person" | "unknown" => source,
+            _ => "excluded",
+        };
+        Self { message_source: Some(source), ..self.clone() }
+    }
+
     /// `None`: nenhuma chamada boa desde a subida ou desde que a conexão falhou.
-    pub fn route(&self, server: &str) -> Option<Route> { self.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).map(|(route, _)| *route) }
+    pub fn route(&self, server: &str) -> Option<Route> { self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).map(|(route, _)| *route) }
 
     fn remember(&self, server: &str, route: Option<Route>) {
-        let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut routes = self.connections.routes.lock().unwrap_or_else(|e| e.into_inner());
         match route {
             Some(route) if routes.get(server).is_some_and(|(known, _)| *known == route) => {}
             Some(route) => { routes.insert(server.to_owned(), (route, Instant::now())); }
@@ -265,9 +281,9 @@ impl PeerClient {
         let saved = (Route::Saved, cfg.base_url.as_str(), cfg.token.as_str());
         let Some(connect) = cfg.connect.as_ref().filter(|_| self.connect_route) else { return vec![saved] };
         let connect = (Route::Connect, connect.url.as_str(), connect.token.as_str());
-        let last = self.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied();
+        let last = self.connections.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied();
         let connect_first = if secret {
-            self.saved_down.lock().unwrap_or_else(|e| e.into_inner()).get(server).is_some_and(|since| since.elapsed() < CONNECT_RETRY)
+            self.connections.saved_down.lock().unwrap_or_else(|e| e.into_inner()).get(server).is_some_and(|since| since.elapsed() < CONNECT_RETRY)
         } else {
             match last {
                 Some((route, since)) if since.elapsed() < CONNECT_RETRY => route == Route::Connect,
@@ -303,7 +319,7 @@ impl PeerClient {
             other => other,
         };
         if route == Route::Saved {
-            let mut down = self.saved_down.lock().unwrap_or_else(|e| e.into_inner());
+            let mut down = self.connections.saved_down.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(outcome, Err(Failed { unsent: true, .. })) { down.insert(server.to_owned(), Instant::now()); } else { down.remove(server); }
         }
         match outcome {
@@ -327,7 +343,7 @@ impl PeerClient {
             }
             // Conectou e caiu ou passou do prazo: o pedido não se repete, mas o próximo começa pelo salvo.
             Err(Failed { lost: true, error, .. }) if route == Route::Connect && !last => {
-                self.saved_down.lock().unwrap_or_else(|e| e.into_inner()).remove(server);
+                self.connections.saved_down.lock().unwrap_or_else(|e| e.into_inner()).remove(server);
                 self.remember(server, None);
                 self.remember(server, Some(Route::Saved));
                 ControlFlow::Break(Err(error))
@@ -437,11 +453,11 @@ impl PeerClient {
         };
         let reads = method == reqwest::Method::GET || method == reqwest::Method::HEAD;
         let (slot, read, total) = match wait {
-            Wait::Owner => (&self.waiting, OWNER_WAIT_TIMEOUT, OWNER_WAIT_TIMEOUT),
-            Wait::Open => (&self.opening, OPEN_TIMEOUT, OPEN_TIMEOUT),
-            Wait::Clone => (&self.cloning, CLONE_TIMEOUT, CLONE_TIMEOUT),
-            Wait::Read if reads => (&self.http, READ_TIMEOUT, TOTAL_TIMEOUT),
-            Wait::Read => (&self.writes, READ_TIMEOUT, TOTAL_TIMEOUT),
+            Wait::Owner => (&self.connections.waiting, OWNER_WAIT_TIMEOUT, OWNER_WAIT_TIMEOUT),
+            Wait::Open => (&self.connections.opening, OPEN_TIMEOUT, OPEN_TIMEOUT),
+            Wait::Clone => (&self.connections.cloning, CLONE_TIMEOUT, CLONE_TIMEOUT),
+            Wait::Read if reads => (&self.connections.http, READ_TIMEOUT, TOTAL_TIMEOUT),
+            Wait::Read => (&self.connections.writes, READ_TIMEOUT, TOTAL_TIMEOUT),
         };
         let http = match slot.get() {
             Some(http) => http,
@@ -457,7 +473,7 @@ impl PeerClient {
                 operation.emit(serde_json::json!({"evento":"peer.outro_caminho","nivel":"aviso","etapa":route.name()}));
             }
             let (url, method) = (format!("{base}{path}"), method.clone());
-            async move { request_observed(agent, http, server, &url, Some(token), method, body, operation).await }
+            async move { request_observed(agent, self.message_source, http, server, &url, Some(token), method, body, operation).await }
         }).await
     }
 
@@ -473,7 +489,7 @@ impl PeerClient {
             Some((short, long)) => (short, short, long),
             None => (READ_TIMEOUT, TOTAL_TIMEOUT, LONG_POLL_TIMEOUT),
         };
-        let (slot, read, total) = if long { (&self.long, long_timeout, long_timeout) } else { (&self.secret, short_read, short_total) };
+        let (slot, read, total) = if long { (&self.connections.long, long_timeout, long_timeout) } else { (&self.connections.secret, short_read, short_total) };
         let http = match slot.get() {
             Some(http) => http,
             None => {
@@ -652,12 +668,15 @@ pub fn transport(label: &str, e: &dyn std::error::Error) -> PeerError {
 /// token vazio não manda `Authorization`.
 pub async fn request(http: &reqwest::Client, label: &str, url: &str, token: Option<&str>, method: reqwest::Method,
                             body: Option<&Value>) -> Result<(u16, Option<Value>), PeerError> {
-    request_observed(None,http,label,url,token,method,body,None).await.map_err(|failed| failed.error)
+    request_observed(None,None,http,label,url,token,method,body,None).await.map_err(|failed| failed.error)
 }
-async fn request_observed(agent: Option<&str>, http: &reqwest::Client, label: &str, url: &str, token: Option<&str>, method: reqwest::Method,
+async fn request_observed(agent: Option<&str>, message_source: Option<&str>, http: &reqwest::Client, label: &str, url: &str, token: Option<&str>, method: reqwest::Method,
     body:Option<&Value>, operation:Option<&Operation>)->Result<(u16,Option<Value>),Failed> {
     let mut req = http.request(method.clone(), url).header(reqwest::header::CONTENT_TYPE, "application/json");
     if let Some(agent) = agent { req = req.header(reqwest::header::USER_AGENT, agent); }
+    if matches!(method, reqwest::Method::POST | reqwest::Method::PUT | reqwest::Method::DELETE) && let Some(source) = message_source {
+        req = req.header("x-hangar-message-source", source);
+    }
     if let Some(operation)=operation &&!operation.context.request.is_empty(){req=req.header("x-hangar-req",&operation.context.request);}
     if let Some(token) = token.filter(|t| !t.is_empty()) { req = req.bearer_auth(token); }
     if let Some(body) = body { req = req.body(body.to_string()); }
@@ -714,6 +733,46 @@ pub fn chain(e: &dyn std::error::Error) -> String {
 #[cfg(test)]
 mod connect_route_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn message_source_peer_is_optional_bounded_and_scoped_to_the_call() {
+        use serde_json::json;
+
+        const POST: reqwest::Method = reqwest::Method::POST;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let app = axum::Router::new().route("/x", axum::routing::any(move |headers: axum::http::HeaderMap, body: String| {
+            let log = log.clone();
+            async move {
+                let source = headers.get("x-hangar-message-source").map(|v| v.to_str().unwrap().to_owned());
+                log.lock().unwrap().push((source, serde_json::from_str::<Value>(&body).unwrap()));
+                "{}"
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("peers.json");
+        std::fs::write(&file, json!({"lab": {"base_url": url, "token": "dono"}}).to_string()).unwrap();
+        let client = PeerClient::new(PeerBook::new(Some(file)));
+        let body = json!({"op": "message"});
+        client.with_message_source("agent").call_unsent("lab", POST, "/x", Some(&body)).await.unwrap();
+        assert_eq!(client.route("lab"), Some(Route::Saved));
+        client.with_message_source("hangar").call("lab", POST, "/x", Some(&body)).await.unwrap();
+        client.with_message_source("person").call_opening("lab", POST, "/x", Some(&body)).await.unwrap();
+        client.with_message_source("unknown").call_group("lab", POST, "/x", Some(&body)).await.unwrap();
+        client.with_message_source("excluded").call_group_waiting("lab", "/x", &body).await.unwrap();
+        client.with_message_source("nome-privado").call("lab", POST, "/x", Some(&body)).await.unwrap();
+        client.with_message_source("hangar").call_group("lab", reqwest::Method::PUT, "/x", Some(&body)).await.unwrap();
+        client.with_message_source("excluded").call_group("lab", reqwest::Method::DELETE, "/x", Some(&body)).await.unwrap();
+        client.call("lab", POST, "/x", Some(&body)).await.unwrap();
+        let expected = [Some("agent"), Some("hangar"), Some("person"), Some("unknown"), Some("excluded"), Some("excluded"),
+            Some("hangar"), Some("excluded"), None];
+        assert_eq!(*seen.lock().unwrap(), expected.map(|source| (source.map(str::to_owned), body.clone())));
+        let failed = client.with_message_source("agent").call_unsent("missing", POST, "/x", Some(&body)).await;
+        assert!(matches!(failed, Err((PeerError::Unknown, true))));
+    }
 
     #[test]
     fn the_upload_deadline_grows_with_the_package() {
@@ -801,7 +860,7 @@ mod connect_route_tests {
                 "connect_url": format!("http://{connect}"), "connect_token": "aparelho", "connect_device": "abc"}}).to_string()).unwrap();
             let client = PeerClient::new(PeerBook::new(Some(file))).with_connect_route();
             if secret {
-                client.saved_down.lock().unwrap().insert("lab".into(), Instant::now());
+                client.connections.saved_down.lock().unwrap().insert("lab".into(), Instant::now());
                 assert!(client.send_secret(false, "lab", reqwest::Method::POST, "/x", None, 1024).await.is_err());
             } else {
                 assert!(client.call("lab", reqwest::Method::GET, "/x", None).await.is_err());

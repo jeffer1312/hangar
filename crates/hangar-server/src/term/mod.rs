@@ -235,7 +235,7 @@ async fn serve(st: Arc<AppState>, peer: SocketAddr, req: Request, want: Want) ->
         st.diag.report("rust.term_failed", &label, "panel_cap", "teto de painéis de terminal atingido");
         return close_after_accept(ws, 1013, "limite de paineis");
     };
-    ws.on_upgrade(move |socket| run(st, socket, target, cols, rows, slot, watcher, login_watcher))
+    ws.on_upgrade(move |socket| run(st, socket, target, cols, rows, slot, watcher, login_watcher, login || guest.is_some()))
 }
 
 fn mux_down(st: &AppState, ws: WebSocketUpgrade, label: &str) -> Response {
@@ -246,7 +246,7 @@ fn mux_down(st: &AppState, ws: WebSocketUpgrade, label: &str) -> Response {
 enum End { Client, Output, TakenOver, PingTimeout, InputGone, Revoked }
 
 /// `watcher`: o do convidado; o acesso que acaba fecha com 4410, desmontando o painel como sempre.
-async fn run(st: Arc<AppState>, socket: WebSocket, target: String, cols: u16, rows: u16, slot: Arc<Slot>, watcher: Option<Watcher>, login_watcher: Option<crate::login_guests::gate::Watcher>) {
+async fn run(st: Arc<AppState>, socket: WebSocket, target: String, cols: u16, rows: u16, slot: Arc<Slot>, watcher: Option<Watcher>, login_watcher: Option<crate::login_guests::gate::Watcher>, guest: bool) {
     let terms = &st.term;
     let cfg = &terms.cfg;
     let claim = terms.claim(&target, &st.diag).await;
@@ -340,9 +340,12 @@ async fn run(st: Arc<AppState>, socket: WebSocket, target: String, cols: u16, ro
             msg = stream.next() => match msg {
                 // Escrita parada (tmux sem ler) não pode segurar a troca de painel.
                 Some(Ok(Message::Binary(_))) if watcher.as_ref().is_some_and(|w| !w.allows_now()) => break End::Revoked,
-                Some(Ok(Message::Binary(b))) => tokio::select! {
-                    sent = input.send(b) => if sent.is_err() { break End::InputGone },
-                    _ = claim.stop.notified() => break End::TakenOver,
+                Some(Ok(Message::Binary(b))) => {
+                    if guest { crate::telemetry_hooks::terminal::guest_input(&target); }
+                    tokio::select! {
+                        sent = input.send(b) => if sent.is_err() { break End::InputGone },
+                        _ = claim.stop.notified() => break End::TakenOver,
+                    }
                 },
                 Some(Ok(Message::Text(t))) => match resize_of(t.as_str()) {
                     Ok(Some((c, r))) => pty.resize(c, r),

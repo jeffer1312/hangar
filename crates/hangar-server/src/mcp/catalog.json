@@ -2188,6 +2188,103 @@
   }
  },
  {
+  "name": "memory_search",
+  "description": "Pesquisa o projeto desta sessão privada por termos e identificadores. Consulta vazia lista as notas atuais com as fixadas primeiro. Use memory_read para conferir a fonte.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "maxLength": 1024
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 30,
+     "default": 10
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "memory_read",
+  "description": "Lê uma nota do projeto, a evidência e as referências. Use history para conferir versões anteriores, que podem estar superadas.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "history": {
+     "type": "boolean",
+     "default": false
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "memory_save",
+  "description": "Cria uma nota Markdown somente a pedido do dono. Use [[id]] para relacionar notas. Não inclua credenciais. Edição e fixação ficam na página Memória.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "title": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    },
+    "evidence": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "note",
+      "decision",
+      "solution"
+     ]
+    }
+   },
+   "required": [
+    "title",
+    "body"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "memory_forget",
+  "description": "Verifica o ID e a revisão e orienta o dono a confirmar a exclusão na página Memória. A nota permanece até essa confirmação.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "expected_revision": {
+     "type": "integer",
+     "minimum": 1
+    }
+   },
+   "required": [
+    "id",
+    "expected_revision"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
   "name": "fleet_search",
   "description": "Busca em paralelo por assunto, projeto ou arquivo em conversas vivas e arquivadas nas máquinas online (`query`, `machine` opcional, `limit` 20/50). Use o `target` retornado em `session_read` (ou `send` se `live: true`).",
   "inputSchema": {

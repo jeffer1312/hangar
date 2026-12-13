@@ -14,6 +14,7 @@ pub mod current_tool;
 pub mod effort;
 pub mod turn_facts;
 mod peer;
+pub mod terminal_input;
 pub mod interactions;
 pub use hangar_core::pycompat::py;
 pub use hangar_core::pycompat::pyjson;

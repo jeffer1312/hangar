@@ -7425,7 +7425,7 @@ impl Hangar {
         }
         // A lista cede espaço para o campo e as ações quando a janela é baixa.
         let options_max = (f32::from(window.viewport_size().height) - 680.).clamp(64., 190.);
-        let parts = self.ask_parts(&ask, &questions::FormRef::Selected, &questions::AnswerTarget::Selected, options_max, cx);
+        let parts = self.ask_parts(&ask, &questions::FormRef::Selected, &questions::AnswerTarget::Selected, options_max, window, cx);
         Some(in_column_with(questions::card(parts.progress, parts.tabs, parts.body, parts.footer,
             // O `py_2` do `in_column` abaixo fica fora do cartão, dentro da área.
             &self.ask_form.body_scroll, self.question_space_height(true, window) - 16.,
@@ -7440,7 +7440,7 @@ impl Hangar {
     }
 
     /// Abas, corpo e ações de uma pergunta, com o estado em `form` e a resposta indo para `target`.
-    fn ask_parts(&mut self, ask: &Ask, form: &questions::FormRef, target: &questions::AnswerTarget, options_max: f32, cx: &mut Context<Self>) -> questions::AskParts {
+    fn ask_parts(&mut self, ask: &Ask, form: &questions::FormRef, target: &questions::AnswerTarget, options_max: f32, window: &mut Window, cx: &mut Context<Self>) -> questions::AskParts {
         use questions::{AnswerTarget, FormRef};
         let busy = match target {
             AnswerTarget::Selected => self.selected_key().is_some_and(|key| self.flight.busy(&key)),
@@ -7488,6 +7488,8 @@ impl Hangar {
                 let (fp, current, entry, form, others) = (fingerprint.clone(), pick.clone(), item.clone(), form.clone(), others.clone());
                 // Opção que pede o complemento escrito ("Canal (digite qual)"): o campo livre recebe o nome dela e o foco.
                 let write = (!item.multi_select && ask.allows_text(item) && interaction::asks_for_text(option)).then(|| interaction::text_prefix(option));
+                let key = match &form { FormRef::Selected => "selected", FormRef::Member(key) => key.as_str() };
+                let press = questions::OptionPress::new(&format!("form-{key}-{qi}-{oi}"), window, cx);
                 let on_pick = cx.listener(move |this, _: &bool, window, cx| {
                     let next = interaction::toggle(&entry, &current, oi);
                     this.set_pick(&form, &fp, qi, Some(next), false, cx);
@@ -7495,9 +7497,9 @@ impl Hangar {
                 });
                 let id = SharedString::from(format!("ask-{qi}-{oi}"));
                 options = options.child(if item.multi_select {
-                    ask_option(Checkbox::new(id).accessibility_label(option.label.clone()).checked(chosen(oi)).disabled(busy).on_click(on_pick), option, chosen(oi), busy).into_any_element()
+                    ask_option(press.track(Checkbox::new(id)).accessibility_label(option.label.clone()).checked(chosen(oi)).disabled(busy).on_click(press.guard(on_pick)), option, chosen(oi), busy).into_any_element()
                 } else {
-                    ask_option(Radio::new(id).accessibility_label(option.label.clone()).checked(chosen(oi)).disabled(busy).on_click(on_pick), option, chosen(oi), busy).into_any_element()
+                    ask_option(press.track(Radio::new(id)).accessibility_label(option.label.clone()).checked(chosen(oi)).disabled(busy).on_click(press.guard(on_pick)), option, chosen(oi), busy).into_any_element()
                 });
             }
             let mut escapes = div().flex().flex_wrap().gap_2();
@@ -7510,7 +7512,7 @@ impl Hangar {
             let dictation = *form == FormRef::Selected;
             body = body.child(div().flex().flex_col().gap_2()
                 .when(total == 1 && !item.header.is_empty(), |el| el.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::muted())
-                    .child(questions::linked_text(&item.header, &format!("header-{qi}")))))
+                    .child(questions::question_text(&item.header, &format!("header-{qi}")))))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(questions::color_text(&item.question, &format!("q-{qi}"))))
                 .when(item.multi_select, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("ask_multi"))))
                 .when(!item.options.is_empty(), |el| el.child(scrolled("ask-scroll", &options_scroll, options_max, options)))
@@ -7613,7 +7615,7 @@ impl Hangar {
                 .child(scrolled("plan-scroll", &self.plan_scroll.1, 320., div().p_3().child(TextView::new(&view).selectable(true).scrollable(false).code_block_actions(copy_code).on_link_click(open_web_link)))))
                 .when_some(plan.path, |el, path| el.child(div().text_xs().text_color(theme::muted()).child(path)));
         }
-        body = body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(questions::linked_text(&question, "menu-question")));
+        body = body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(questions::question_text(&question, "menu-question")));
         for (i, option) in options.iter().enumerate() {
             let label = match interaction::checkbox(option) { Some((_, rest)) if multi => rest.to_owned(), _ => option.clone() };
             let on = multi && interaction::checkbox(option).is_some_and(|(on, _)| on);
@@ -7621,12 +7623,14 @@ impl Hangar {
             let id = SharedString::from(format!("option-{i}"));
             let label = format!("{}. {label}", i + 1);
             // Marcar no terminal é um /select por toque; o envio das marcadas é outro botão.
+            let press = questions::OptionPress::new(&id, window, cx);
             body = body.child(if multi {
-                Checkbox::new(id).accessibility_label(label.clone()).child(questions::linked_text(&label, &format!("menu-option-{i}"))).checked(on).disabled(busy)
-                    .on_click(cx.listener(move |this, _: &bool, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx))).into_any_element()
+                press.track(Checkbox::new(id)).accessibility_label(label.clone()).checked(on).disabled(busy)
+                    .child(questions::question_text(&label, &format!("menu-option-{i}")))
+                    .on_click(press.guard(cx.listener(move |this, _: &bool, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx)))).into_any_element()
             } else {
-                Button::new(id).w_full().disabled(busy).accessibility_label(label.clone()).child(questions::linked_text(&label, &format!("menu-option-{i}")))
-                    .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx))).into_any_element()
+                press.track(questions::menu_option(id, label, busy))
+                    .on_click(press.guard(cx.listener(move |this, _, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx)))).into_any_element()
             });
         }
         let snap = snapshot.clone();
@@ -8973,7 +8977,7 @@ pub(crate) fn ask_option<E: Styled + InteractiveElement + ParentElement + IntoEl
         .child(div().text_size(rems(0.8125)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(questions::color_text(&option.label, "opt")))
         .when(!option.description.is_empty(), |el| el.child(div().text_xs().text_color(theme::text().opacity(0.78)).child(questions::color_text(&option.description, "desc"))))
         .when_some(option.preview.clone().filter(|p| !p.is_empty()), |el, preview| el.child(div().mt_1().p_2().rounded_md().bg(theme::raised())
-            .font_family(crate::theme::MONO).text_xs().whitespace_nowrap().overflow_x_hidden().child(questions::linked_text(&preview, "preview"))))
+            .font_family(crate::theme::MONO).text_xs().whitespace_nowrap().overflow_x_hidden().child(questions::question_text(&preview, "preview"))))
 }
 
 /// Quadros seguidos que a fileira de abas dos mods espera pela geometria antes de desistir.

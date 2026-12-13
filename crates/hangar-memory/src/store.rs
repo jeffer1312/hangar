@@ -1,0 +1,479 @@
+//! Notas privadas de um único projeto já autorizado pelo servidor.
+
+mod hit;
+mod index;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use hangar_core::fs::{atomic_write, lock_file};
+use hangar_dream::secrets::scrub;
+
+use crate::Error;
+
+pub use hit::{EvidenceStatus, Origin, Relation, SearchHit};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Note,
+    Summary,
+    Decision,
+    Solution,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Validity {
+    #[default]
+    Current,
+    Superseded,
+    Invalid,
+    Conflicted,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    pub id: Option<String>,
+    #[serde(default)]
+    pub expected_revision: u64,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub kind: Kind,
+    pub evidence: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub validity: Validity,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Note {
+    pub id: String,
+    pub revision: u64,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    pub kind: Kind,
+    pub evidence: Option<String>,
+    pub pinned: bool,
+    pub validity: Validity,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub links: Vec<String>,
+    #[serde(default)]
+    pub backlinks: Vec<String>,
+}
+
+pub struct Store {
+    pub(crate) root: PathBuf,
+}
+
+impl Store {
+    /// # Errors
+    /// Sem nome de diretório em UTF-8, a captura não pode verificar a pausa do projeto.
+    pub fn project_id(&self) -> Result<&str, Error> {
+        self.root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::UnknownProject)
+    }
+
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+        }
+    }
+
+    /// Uma nota excluída também retorna [Error::NotFound].
+    pub fn get(&self, id: &str) -> Result<Note, Error> {
+        Ok(self.read_hit(id)?.note)
+    }
+
+    /// Lê a mesma revisão de [Self::get] com as relações do índice.
+    ///
+    /// # Errors
+    /// Retorna os mesmos erros de [Self::get].
+    pub fn read_hit(&self, id: &str) -> Result<SearchHit, Error> {
+        let _lock = self.lock()?;
+        let note = self.latest(id)?;
+        let incoming = index::with_connection(self, |db| index::backlinks(db, id))?;
+        Ok(SearchHit::new(note, String::new(), incoming))
+    }
+
+    /// O marcador prevalece sobre o histórico e impede a recriação pelo mesmo ID.
+    ///
+    /// # Errors
+    /// Retorna os erros de [Self::get] ou [Error::Conflict] se a revisão mudou.
+    pub fn delete(&self, id: &str, expected_revision: u64) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let current = self.latest(id)?;
+        if current.revision != expected_revision {
+            return Err(Error::Conflict);
+        }
+        self.mark_deleted(id, expected_revision)
+    }
+
+    fn mark_deleted(&self, id: &str, expected_revision: u64) -> Result<(), Error> {
+        let dir = self.directory(id)?;
+        index::invalidate(self, id)?;
+        Ok(atomic_write(
+            &dir.join("deleted"),
+            expected_revision.to_string().as_bytes(),
+        )?)
+    }
+
+    /// Busca até 100 notas vigentes. Sem termos, lista as fixadas primeiro.
+    ///
+    /// # Errors
+    /// Retorna [Error::Invalid] para consulta grande ou [Error::Unavailable]
+    /// se não conseguir ler as notas ou reconstruir o índice.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Note>, Error> {
+        Ok(self
+            .search_hits(query, limit)?
+            .into_iter()
+            .map(|hit| hit.note)
+            .collect())
+    }
+
+    /// Inclui o trecho relevante, a origem e os tipos dos vínculos nas duas direções.
+    ///
+    /// # Errors
+    /// Retorna os mesmos erros de [Self::search].
+    pub fn search_hits(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, Error> {
+        if query.len() > 1024 || query.contains('\0') {
+            return Err(Error::Invalid);
+        }
+        self.find(query.trim(), limit.min(100))
+    }
+
+    /// Exporta as notas vigentes de um projeto, sem o teto da busca interativa.
+    ///
+    /// # Errors
+    /// Retorna [Error::Unavailable] se a leitura ou a reconstrução do índice falhar.
+    pub fn current_notes(&self) -> Result<Vec<Note>, Error> {
+        Ok(self
+            .find("", i64::MAX as usize)?
+            .into_iter()
+            .map(|hit| hit.note)
+            .collect())
+    }
+
+    fn find(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, Error> {
+        let _lock = self.lock()?;
+        index::with_connection(self, |db| {
+            let mut notes = Vec::new();
+            for (id, snippet) in index::search(db, query, limit)? {
+                let note = match self.latest(&id) {
+                    Ok(note) if note.validity == Validity::Current => note,
+                    Ok(_) | Err(Error::NotFound) => continue,
+                    Err(error) => return Err(error),
+                };
+                notes.push(SearchHit::new(note, snippet, index::backlinks(db, &id)?));
+            }
+            Ok(notes)
+        })
+    }
+
+    /// Substitui só o SQLite a partir dos arquivos de cada nota.
+    ///
+    /// # Errors
+    /// Retorna [Error::Unavailable] para falhas de acesso ou revisões corrompidas.
+    pub fn rebuild(&self) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        index::rebuild(self)?;
+        Ok(())
+    }
+
+    /// A criação exige revisão zero. Uma revisão obsoleta retorna [Error::Conflict].
+    pub fn save(&self, draft: Draft) -> Result<Note, Error> {
+        self.write(draft, false)
+    }
+
+    pub(crate) fn import_note(&self, draft: Draft) -> Result<Note, Error> {
+        self.write(draft, true)
+    }
+
+    fn write(&self, draft: Draft, importing: bool) -> Result<Note, Error> {
+        let id = draft.id.unwrap_or_else(|| hangar_core::ids::random_hex(16));
+        let _lock = self.lock()?;
+        let dir = self.directory(&id)?;
+        if deleted(&dir)? {
+            return Err(Error::Conflict);
+        }
+        let current = revisions(&dir)?.first().copied().unwrap_or_default();
+        let undone = current > 0 && import_undone(&dir, current)?;
+        let allowed = if importing {
+            current == 0 || undone
+        } else {
+            !undone && draft.expected_revision == current
+        };
+        if !allowed {
+            return Err(Error::Conflict);
+        }
+        let mut note = Note {
+            id,
+            revision: current.checked_add(1).ok_or(Error::Unavailable)?,
+            title: draft.title,
+            body: draft.body,
+            kind: draft.kind,
+            evidence: draft.evidence,
+            pinned: draft.pinned,
+            validity: draft.validity,
+            updated_at: Utc::now(),
+            links: Vec::new(),
+            backlinks: Vec::new(),
+        };
+        sanitize(&mut note)?;
+        private_directory(&dir)?;
+        note.backlinks = hit::ids(&index::invalidate(self, &note.id)?);
+        write_revision(&dir, &note)?;
+        Ok(note)
+    }
+
+    /// Versões da mais recente para a mais antiga.
+    ///
+    /// # Errors
+    /// Retorna [Error::Invalid] para ID inválido, [Error::NotFound] para
+    /// nota ausente e [Error::Unavailable] para falhas de leitura.
+    pub fn history(&self, id: &str) -> Result<Vec<Note>, Error> {
+        let _lock = self.lock()?;
+        let dir = self.directory(id)?;
+        if deleted(&dir)? {
+            return Err(Error::NotFound);
+        }
+        let versions = revisions(&dir)?;
+        if versions.is_empty() || import_undone(&dir, versions[0])? {
+            return Err(Error::NotFound);
+        }
+        versions
+            .into_iter()
+            .map(|revision| read_revision(&dir, id, revision))
+            .collect()
+    }
+
+    /// IDs repetidos invalidam o lote inteiro.
+    pub fn delete_batch(&self, versions: &[(String, u64)]) -> Result<(), Error> {
+        self.remove_batch(versions, None)
+    }
+
+    pub(crate) fn undo_import(&self, batch: &str, versions: &[(String, u64)]) -> Result<(), Error> {
+        self.remove_batch(versions, Some(batch))
+    }
+
+    // A validação precede a primeira escrita. Após falha de disco, o lote pode ser retomado.
+    fn remove_batch(&self, versions: &[(String, u64)], batch: Option<&str>) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = Vec::new();
+        for (id, revision) in versions {
+            if !seen.insert(id) {
+                return Err(Error::Invalid);
+            }
+            let dir = self.directory(id)?;
+            if deleted(&dir)? {
+                if fs::read_to_string(dir.join("deleted"))? != revision.to_string() {
+                    return Err(Error::Conflict);
+                }
+            } else if let Some(batch) = batch {
+                if revisions(&dir)?.first() != Some(revision) {
+                    return Err(Error::Conflict);
+                }
+                if !import_undone(&dir, *revision)? {
+                    let note = read_revision(&dir, id, *revision)?;
+                    if note.evidence != Some(format!("Importação {batch}")) {
+                        return Err(Error::Conflict);
+                    }
+                    pending.push((id, *revision));
+                }
+            } else if self.latest(id)?.revision != *revision {
+                return Err(Error::Conflict);
+            } else {
+                pending.push((id, *revision));
+            }
+        }
+        for (id, revision) in pending {
+            if batch.is_some() {
+                index::invalidate(self, id)?;
+                atomic_write(
+                    &self.directory(id)?.join(format!("{revision}.undone")),
+                    b"1",
+                )?;
+            } else {
+                self.mark_deleted(id, revision)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    /// ID inválido ou falha de leitura impedem confirmar a exclusão permanente.
+    pub fn is_deleted(&self, id: &str) -> Result<bool, Error> {
+        let _lock = self.lock()?;
+        deleted(&self.directory(id)?)
+    }
+
+    fn latest(&self, id: &str) -> Result<Note, Error> {
+        let dir = self.directory(id)?;
+        if deleted(&dir)? {
+            return Err(Error::NotFound);
+        }
+        let revision = revisions(&dir)?.first().copied().ok_or(Error::NotFound)?;
+        if import_undone(&dir, revision)? {
+            return Err(Error::NotFound);
+        }
+        read_revision(&dir, id, revision)
+    }
+
+    fn lock(&self) -> Result<fs::File, Error> {
+        private_directory(&self.root)?;
+        let path = self.root.join("store.lock");
+        reject_symlink(&path)?;
+        Ok(lock_file(&path)?)
+    }
+
+    fn directory(&self, id: &str) -> Result<PathBuf, Error> {
+        if !valid_id(id) {
+            return Err(Error::Invalid);
+        }
+        // O prefixo também evita nomes de dispositivo reservados no Windows.
+        let dir = self.root.join(format!("note-{id}"));
+        reject_symlink(&dir)?;
+        Ok(dir)
+    }
+}
+
+fn deleted(dir: &Path) -> Result<bool, Error> {
+    let path = dir.join("deleted");
+    reject_symlink(&path)?;
+    Ok(path.try_exists()?)
+}
+
+// O desfazer oculta uma revisão específica. Reimportar publica outra sem apagar o histórico.
+fn import_undone(dir: &Path, revision: u64) -> Result<bool, Error> {
+    let path = dir.join(format!("{revision}.undone"));
+    reject_symlink(&path)?;
+    Ok(path.try_exists()?)
+}
+
+fn private_directory(path: &Path) -> Result<(), Error> {
+    reject_symlink(path)?;
+    let mut options = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        options.mode(0o700);
+    }
+    Ok(options.recursive(true).create(path)?)
+}
+
+fn reject_symlink(path: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_symlink() => Err(Error::Unavailable),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn sanitize(note: &mut Note) -> Result<(), Error> {
+    fn clean(value: &mut String, max: usize) -> Result<(), Error> {
+        if value.len() > max || value.trim().is_empty() || value.contains('\0') {
+            return Err(Error::Invalid);
+        }
+        if let std::borrow::Cow::Owned(cleaned) = scrub(value) {
+            if cleaned.len() > max {
+                return Err(Error::Invalid);
+            }
+            *value = cleaned;
+        }
+        Ok(())
+    }
+    clean(&mut note.title, 512)?;
+    clean(&mut note.body, 64 * 1024)?;
+    if let Some(evidence) = &mut note.evidence {
+        clean(evidence, 4096)?;
+    }
+    note.links = hit::ids(&note.relations());
+    note.backlinks.clear();
+    Ok(())
+}
+
+fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+        && scrub(id) == id
+}
+
+fn revisions(dir: &Path) -> Result<Vec<u64>, Error> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut versions = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "md") {
+            let revision = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.parse::<u64>().ok())
+                .ok_or(Error::Unavailable)?;
+            if !entry.file_type()?.is_file()
+                || revision == 0
+                || entry.file_name() != format!("{revision}.md").as_str()
+            {
+                return Err(Error::Unavailable);
+            }
+            versions.push(revision);
+        }
+    }
+    versions.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(versions)
+}
+
+fn write_revision(dir: &Path, note: &Note) -> Result<(), Error> {
+    // O corpo fica em Markdown. O cabeçalho em uma linha aceita títulos com quebras.
+    let mut metadata = serde_json::to_value(note).map_err(|_| Error::Unavailable)?;
+    let fields = metadata.as_object_mut().ok_or(Error::Unavailable)?;
+    for key in ["body", "links", "backlinks"] {
+        fields.remove(key);
+    }
+    let markdown = format!("---\n{metadata}\n---\n{}", note.body);
+    Ok(atomic_write(
+        &dir.join(format!("{}.md", note.revision)),
+        markdown.as_bytes(),
+    )?)
+}
+
+fn read_revision(dir: &Path, id: &str, revision: u64) -> Result<Note, Error> {
+    let path = dir.join(format!("{revision}.md"));
+    if fs::symlink_metadata(&path)?.len() > 128 * 1024 {
+        return Err(Error::Unavailable);
+    }
+    let text = fs::read_to_string(path)?;
+    let (metadata, body) = text
+        .strip_prefix("---\n")
+        .and_then(|text| text.split_once("\n---\n"))
+        .ok_or(Error::Unavailable)?;
+    let mut note: Note = serde_json::from_str(metadata).map_err(|_| Error::Unavailable)?;
+    if note.id != id || note.revision != revision {
+        return Err(Error::Unavailable);
+    }
+    note.body = body.into();
+    sanitize(&mut note).map_err(|_| Error::Unavailable)?;
+    Ok(note)
+}
+
+#[cfg(test)]
+mod tests;

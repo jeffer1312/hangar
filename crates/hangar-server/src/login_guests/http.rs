@@ -102,6 +102,7 @@ impl Service {
             };
         }
         let mut service = Self::new(settings);
+        service.store.bind_memory(state.hangar_dir.clone());
         service.sync.diary.directory = crate::diag::diary_dir_in(&state.accounts.env);
         service.sync.accounts = Arc::new(hangar_guest_accounts::Store::new(hangar_guest_accounts::path(home)));
         let diary = service.sync.diary.directory.clone();

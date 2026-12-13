@@ -41,6 +41,7 @@ mod desktop_tool_look;
 mod dictation_pill;
 mod login_browser;
 mod memory_dream;
+mod private_memory;
 mod model_handoff;
 mod claude_providers;
 mod new_chat_mode;
@@ -159,6 +160,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
+        "private-memory" => Some(private_memory::render),
         "avisos-do-claude" => Some(claude_notices::render),
         "acoes-dos-avisos" => Some(notice_actions::render),
         "tela-de-status" => Some(server_status::render),

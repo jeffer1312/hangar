@@ -16,6 +16,10 @@ use crate::list::bridge::ListBridge;
 use crate::push::watch::TurnEvent;
 use crate::routes::AppState;
 
+mod message;
+pub(crate) mod terminal;
+pub(crate) use message::{count_message_accepted, message_epoch};
+
 static INSTALLED: OnceLock<Arc<Telemetry>> = OnceLock::new();
 /// O servidor desta vida, para quem registra falha de saúde sem ter o estado à mão.
 static APP: OnceLock<std::sync::Weak<AppState>> = OnceLock::new();

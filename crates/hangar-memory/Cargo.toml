@@ -1,0 +1,23 @@
+[package]
+name = "hangar-memory"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hangar-core.workspace = true
+hangar-api.workspace = true
+flate2.workspace = true
+regex.workspace = true
+tar.workspace = true
+hangar-dream.workspace = true
+chrono = { workspace = true, features = ["serde"] }
+rusqlite.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+hangar-conversation-transfer.workspace = true
+hangar-transcript.workspace = true

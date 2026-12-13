@@ -783,6 +783,15 @@ fn inline_transfer_validates_lifecycle_and_binds_boundary_against_recreated_sess
         })
         .unwrap();
 
+    let hangar = home.join(".hangar");
+    let enabled = hangar_memory::settings::set(&hangar, true).unwrap();
+    hangar_memory::settings::with_enabled(&hangar, enabled.generation, |_| {
+        hangar_memory::privacy::disclose(&hangar, hangar_memory::privacy::Identity {
+            name: "sess-recreate", life: "t:17", key: Some(dst_key), sid: Some("source"),
+        })
+    }).unwrap();
+    hangar_memory::settings::set(&hangar, false).unwrap();
+
     let conv1_dir = home.join("kimi-sessions/h/session_11111111-1111-4111-8111-111111111111/agents/main");
     std::fs::create_dir_all(&conv1_dir).unwrap();
     let conv1_path = conv1_dir.join("wire.jsonl");
@@ -819,6 +828,8 @@ fn inline_transfer_validates_lifecycle_and_binds_boundary_against_recreated_sess
         "LiveContext com outra lifecycle_id não pode casar com transferência antiga"
     );
 
+    assert!(!hangar_memory::privacy::private_conversation(&hangar, &recreated_info.session_key));
+
     // A sessão real (lifecycle compatível com geração) casa, expõe images_omitted no divisor e fixa boundary.thread_id.
     let real_life = format!("k:{dst_key}:g:1");
     let real_info = InternalInfo {
@@ -831,6 +842,7 @@ fn inline_transfer_validates_lifecycle_and_binds_boundary_against_recreated_sess
     let divider = events.iter().find_map(|e| e.handoff.as_ref()).expect("divisor handoff");
     assert!(divider.images_omitted, "HandoffDivider deve propagar images_omitted");
 
+    assert!(hangar_memory::privacy::private_conversation(&hangar, &real_info.session_key));
     let saved = store.load(id).unwrap().unwrap();
     assert_eq!(
         saved.boundary.as_ref().map(|b| b.thread_id.as_str()),
@@ -868,6 +880,7 @@ fn inline_transfer_validates_lifecycle_and_binds_boundary_against_recreated_sess
             .is_none(),
         "LiveContext pós-/clear não pode herdar filtro da transferência anterior"
     );
+    assert!(!hangar_memory::privacy::private_conversation(&hangar, &after_clear.session_key));
 }
 
 #[test]

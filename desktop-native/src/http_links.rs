@@ -1,14 +1,43 @@
 /// Texto de conversa escapado, com links HTTP(S) seguros e sem pontuação externa.
 pub(crate) fn text_html(text: &str) -> String {
+    render(text, escape, anchor, true)
+}
+
+pub(crate) fn text_markdown(text: &str) -> String {
+    render(text, markdown_literal, |label, url, out| {
+        out.push('[');
+        markdown_literal(label, out);
+        out.push_str("](<");
+        out.push_str(&url.replace('&', "&amp;").replace('>', "%3E").replace('<', "%3C"));
+        out.push_str(">)");
+    }, false)
+}
+
+fn markdown_literal(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        if ch == '\n' { out.push_str("  \n"); }
+        else if ch == ' ' { out.push_str("&#32;"); }
+        else {
+            if ch.is_ascii_punctuation() { out.push('\\'); }
+            out.push(ch);
+        }
+    }
+}
+
+fn render(text: &str, literal: fn(&str, &mut String), link: fn(&str, &str, &mut String), html_code: bool) -> String {
     let mut html = String::with_capacity(text.len());
     let mut at = 0;
     while at < text.len() {
         let rest = &text[at..];
         if let Some(code) = rest.strip_prefix('`')
             && let Some(end) = code.find('`') {
-            html.push_str("<code>");
-            escape(&code[..end], &mut html);
-            html.push_str("</code>");
+            if html_code {
+                html.push_str("<code>");
+                literal(&code[..end], &mut html);
+                html.push_str("</code>");
+            } else {
+                literal(&rest[..end + 2], &mut html);
+            }
             at += end + 2;
             continue;
         }
@@ -17,7 +46,7 @@ pub(crate) fn text_html(text: &str) -> String {
             && !label[..close].contains(['\n', ']']) {
             let destination = &label[close + 2..];
             if let Some((url, used)) = markdown_target(destination) {
-                anchor(&label[..close], url, &mut html);
+                link(&label[..close], url, &mut html);
                 at += 1 + close + 2 + used;
                 continue;
             }
@@ -31,11 +60,11 @@ pub(crate) fn text_html(text: &str) -> String {
             }
         }
         if end > 0 {
-            anchor(&rest[..end], &rest[..end], &mut html);
+            link(&rest[..end], &rest[..end], &mut html);
             at += end;
         } else {
             let c = rest.chars().next().expect("o trecho ainda contém texto");
-            escape(&rest[..c.len_utf8()], &mut html);
+            literal(&rest[..c.len_utf8()], &mut html);
             at += c.len_utf8();
         }
     }

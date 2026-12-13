@@ -544,6 +544,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     if _session_restore.is_none() {restoration.finish();}
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
+    let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.clone()));
     let _group_sweep = crate::groups::sweep::spawn(state.clone()).map(crate::AbortOnDrop);
     let _link_return = crate::groups::link_return::spawn(state.clone()).map(crate::AbortOnDrop);
     let _notice_fixes = crate::AbortOnDrop(crate::notice_actions::spawn(state.clone()));
@@ -827,7 +828,7 @@ fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> R
             .merge(webhooks),
         None => orgs.merge(webhooks),
     };
-    combined.layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
+    combined.merge(crate::memory::router(state.clone())).layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
 
 async fn owner_only(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request,
@@ -2655,6 +2656,73 @@ mod tests {
         assert_eq!(public.status(), StatusCode::OK);
         let expected = axum::body::to_bytes(public.into_body(), 1024 * 1024).await.unwrap();
         assert!(!serde_json::from_slice::<Vec<serde_json::Value>>(&expected).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn memory_beta_access_is_limited_to_the_owner() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Arc::try_unwrap(test_state().await).ok().unwrap();
+        app.hangar_dir = dir.path().to_path_buf();
+        let state = Arc::new(app);
+        let api = owner_share_router(&state, None);
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        for (token, method, status) in [
+            ("estranho", Method::PUT, StatusCode::UNAUTHORIZED),
+            ("dono", Method::GET, StatusCode::OK),
+            ("dono", Method::PUT, StatusCode::OK),
+            ("dono", Method::GET, StatusCode::OK),
+        ] {
+            let mut req = request("/api/memory/config", "198.51.100.10", false, token);
+            req.extensions_mut().insert(ConnectInfo(peer));
+            *req.method_mut() = method.clone();
+            if method == Method::PUT {
+                *req.body_mut() = Body::from(r#"{"enabled":true}"#);
+            }
+            let before = hangar_memory::settings::enabled(dir.path());
+            let resp = api.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), status);
+            if status == StatusCode::OK {
+                let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+                let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(data["enabled"], before || method == Method::PUT);
+            } else {
+                assert!(!dir.path().join("memory").exists());
+            }
+        }
+        assert!(hangar_memory::settings::enabled(dir.path()));
+    }
+
+    #[tokio::test]
+    async fn private_memory_refuses_unknown_callers_and_ignores_injected_scope() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Arc::try_unwrap(test_state().await).ok().unwrap();
+        app.hangar_dir = dir.path().to_path_buf();
+        let state = Arc::new(app);
+        let api = owner_share_router(&state, None);
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        for (enabled, path, input, expected) in [
+            (false, "/api/memory", r#"{"session":"missing","action":"search","query":"abc"}"#, StatusCode::FORBIDDEN),
+            (true, "/api/memory", r#"{"session":"missing","action":"read","id":"known","cwd":"/tmp","project":"outro"}"#, StatusCode::BAD_REQUEST),
+            (true, "/api/memory", r#"{"session":"","action":"save","note":{"title":"a","body":"privado"}}"#, StatusCode::FORBIDDEN),
+            (true, "/api/memory/config", r#"{"enabled":false}"#, StatusCode::FORBIDDEN),
+        ] {
+            if enabled { hangar_memory::settings::set(dir.path(), true).unwrap(); }
+            let mut req = request(path, "198.51.100.10", false, "dono");
+            req.extensions_mut().insert(ConnectInfo(peer));
+            *req.method_mut() = if path.ends_with("config") {
+                req.headers_mut().insert("x-hangar-session", "missing".parse().unwrap());
+                Method::PUT
+            } else { Method::POST };
+            *req.body_mut() = Body::from(input);
+            let resp = api.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), expected);
+            let raw = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            assert!(!String::from_utf8_lossy(&raw).contains("privado"));
+            assert_eq!(hangar_memory::settings::enabled(dir.path()), enabled);
+            assert!(!dir.path().join("memory/private").exists());
+        }
     }
 
     async fn test_state() -> Arc<AppState> {
