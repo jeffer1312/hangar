@@ -7543,8 +7543,8 @@ consumo sessão por sessão, no nativo e no Expo.
     como raiz e a primeira sessão levava a árvore inteira (uma sessão parada mostrou 840 % de CPU de um
     emulador e de um build de outras duas). O ambiente se lê pelo `sysinfo` (Linux `/proc/<pid>/environ`,
     macOS `KERN_PROCARGS2`, Windows pelo bloco do processo), só dos processos abaixo dos canos dos pools que
-    ainda não mostraram a chave, relido a cada rodada (lido entre o `fork` e o `exec` ele ainda é o do
-    app-server); sem leitura, o comando fica com o pool, nunca com a sessão errada.
+    ainda não mostraram a chave, relido a cada rodada só no primeiro minuto do processo (lido entre o `fork`
+    e o `exec` ele ainda é o do app-server); sem leitura, o comando fica com o pool, nunca com a sessão errada.
   - **Resto do PC** = memória usada da máquina − Hangar − Agentes, com piso zero: o RSS somado conta
     memória compartilhada e passaria do total.
 - **Unidades de CPU fixas no contrato.** Faixas (`Share.cpu_pct`, `BandPoint`) e `HostBlock.cpu_pct` em

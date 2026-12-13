@@ -208,7 +208,11 @@ pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server
     // Depois das sessões: o que sobra do pool (app-server, MCPs) é do provedor e de sessão nenhuma.
     for pool in pools {
         let provider = providers.entry(POOL_PROVIDER).or_default();
-        walk(vec![(pool.cano, Some(ProcessGroup::Cano))], &mut seen, children, procs, provider, &mut groups, &mut Acc::default());
+        // Os filhos saem da pilha antes do cano, já como Codex: o lançador no meio (o node do npm, o shim
+        // do Windows) é agente, não Hangar.
+        let mut stack = vec![(pool.cano, Some(ProcessGroup::Cano))];
+        stack.extend(kids(children, pool.cano).map(|child| (child, Some(ProcessGroup::CodexAppServer))));
+        walk(stack, &mut seen, children, procs, provider, &mut groups, &mut Acc::default());
     }
     let rank = |key: &str| PROVIDERS.iter().position(|p| *p == key).unwrap_or(PROVIDERS.len());
     let mut by_provider: Vec<(&str, Acc)> = providers.into_iter().collect();
@@ -478,6 +482,17 @@ mod tests {
         assert!(items.iter().all(|i| (i.rss_bytes, i.cpu_pct) == (None, None)), "o app-server não é de sessão nenhuma: {items:?}");
         let codex = find(&by_provider, "codex");
         assert_eq!((codex.count, codex.rss_bytes, codex.cpu_pct), (2, Some(210), Some(30.5)), "mas a CPU dele aparece no provedor");
+    }
+
+    #[test]
+    fn a_wrapper_between_the_pool_cano_and_codex_counts_as_agent_not_cano() {
+        // cano(100) → node do npm(101) → codex(102): o node é do Codex, não do Hangar.
+        let procs = Fake::new(&[(100, "hangar-cano", 10, 0.5), (101, "node", 50, 1.0), (102, "codex", 200, 30.0)]);
+        let children: Children = HashMap::from([(100, vec![101]), (101, vec![102])]);
+        let pools = [pool(100, &[("ka", "a")])];
+        let Counted { by_process, .. } = usage(&[headless_codex("a")], &HashMap::new(), None, &children, &pools, &procs);
+        assert_eq!(find(&by_process, "cano").rss_bytes, Some(10), "só o cano na faixa Hangar");
+        assert_eq!(find(&by_process, "codex_app_server").rss_bytes, Some(250));
     }
 
     #[test]

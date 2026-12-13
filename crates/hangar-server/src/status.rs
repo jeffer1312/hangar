@@ -1055,14 +1055,19 @@ fn refresh(system: &mut sysinfo::System) {
     system.refresh_cpu_usage();
 }
 
+/// Algumas rodadas: tempo de sobra para o `exec` de quem foi lido logo depois do `fork`.
+const ENVIRON_YOUNG_SECS: u64 = 60;
+
 /// O ambiente dos processos abaixo dos canos dos pools, no caminho que `pooled_roots` faz: é a chave nele que
-/// leva cada comando à sessão dele. Nível por nível, só de quem ainda não mostrou a chave de uma sessão do pool
-/// (lido entre o `fork` e o `exec`, ele ainda é o do app-server); quem a mostrou para a descida. Ler o de todos
-/// custaria uma leitura por processo da máquina a cada rodada. No Linux a releitura também move a base da CPU
+/// leva cada comando à sessão dele. Nível por nível, só de quem ainda não mostrou a chave de uma sessão do pool;
+/// quem a mostrou para a descida. O processo novo é relido a cada rodada (lido entre o `fork` e o `exec`, ele
+/// ainda tem o ambiente do app-server); o antigo, só uma vez. Ler o de todos custaria uma leitura por processo da
+/// máquina a cada rodada. No Linux a releitura também move a base da CPU
 /// desses processos para logo depois da rodada, um atraso desprezível perto do intervalo entre elas.
 fn pool_environ(system: &mut sysinfo::System, children: &Children, pools: &[SharedPool]) {
     use hangar_status::sessions::{ProcessReading, kids};
-    let kind = sysinfo::ProcessRefreshKind::nothing().with_environ(sysinfo::UpdateKind::Always);
+    let fresh = sysinfo::ProcessRefreshKind::nothing().with_environ(sysinfo::UpdateKind::Always);
+    let once = sysinfo::ProcessRefreshKind::nothing().with_environ(sysinfo::UpdateKind::OnlyIfNotSet);
     let canos = pools.iter().filter(|pool| system.process(sysinfo::Pid::from_u32(pool.cano))
         .is_some_and(|process| hangar_status::leftovers::is_cano(&process.name().to_string_lossy())));
     let canos: Vec<&SharedPool> = canos.collect();
@@ -1072,8 +1077,10 @@ fn pool_environ(system: &mut sysinfo::System, children: &Children, pools: &[Shar
         let mut level: Vec<u32> = kids(children, pool.cano).collect();
         while !level.is_empty() {
             level.retain(|pid| visited.insert(*pid) && !owned(system, *pid));
-            let pids: Vec<sysinfo::Pid> = level.iter().copied().map(sysinfo::Pid::from_u32).collect();
-            system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&pids), false, kind);
+            let (young, old): (Vec<sysinfo::Pid>, Vec<sysinfo::Pid>) = level.iter().copied().map(sysinfo::Pid::from_u32)
+                .partition(|pid| system.process(*pid).is_some_and(|process| process.run_time() < ENVIRON_YOUNG_SECS));
+            system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&young), false, fresh);
+            system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&old), false, once);
             level = level.into_iter().filter(|pid| !owned(system, *pid)).flat_map(|pid| kids(children, pid)).collect();
         }
     }
