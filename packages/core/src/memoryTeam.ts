@@ -89,3 +89,13 @@ export function verifiedRevision(registry: TeamRegistry | null, request: Pick<Te
   const item = registry?.decisions.find(d => d.id === request.id && d.revision === request.revision);
   return item?.can_revise ? reviseDecision(item) : undefined;
 }
+
+export function mayKeepRevision(draft: TeamDraft, previous: TeamRegistry | null, current: TeamRegistry | null, preview: boolean) {
+  if (!previous || !current || previous.project !== current.project || previous.org !== current.org
+    || previous.account !== current.account || current.role === 'reader') return false;
+  const item = current.decisions.find(decision => decision.id === draft.id);
+  if (item) return item.can_revise && item.revision === draft.expected_revision;
+  // A resposta de prévia pode trazer só a primeira página do registro.
+  const checked = current.preview?.draft;
+  return !!(preview && checked && checked.id === draft.id && checked.expected_revision === draft.expected_revision);
+}

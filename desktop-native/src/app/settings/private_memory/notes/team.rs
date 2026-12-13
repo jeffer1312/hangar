@@ -224,15 +224,12 @@ impl Panel {
                     .map(|b| &b.project)
             );
         }
-        if op == "search" {
-            self.before = command["before"].as_u64();
-            self.search = command["query"].as_str().unwrap_or_default().to_owned();
-        } else {
-            self.before = None;
-            self.search.clear();
-            self.query
-                .update(cx, |field, cx| field.set_value("", window, cx));
-        }
+        let page = (op == "search").then(|| {
+            (
+                command["query"].as_str().unwrap_or_default().to_owned(),
+                command["before"].as_u64(),
+            )
+        });
         self.error = None;
         self.notice = None;
         self.confirm = None;
@@ -259,6 +256,17 @@ impl Panel {
                 match result {
                     Ok(data) if data.scope_id == this.project => {
                         this.accept(data, &op, cx);
+                        // O cursor pertence à lista confirmada. Uma busca recusada deixa a lista anterior.
+                        if op != "preview"
+                            && this.status.as_ref().is_some_and(|s| s.registry.is_some())
+                        {
+                            let (query, before) = page.unwrap_or_default();
+                            this.search = query;
+                            this.before = before;
+                            this.query.update(cx, |field, cx| {
+                                field.set_value(this.search.clone(), window, cx)
+                            });
+                        }
                         if let Some((id, revision)) = edit {
                             let decision = this
                                 .status
@@ -353,8 +361,19 @@ impl Panel {
         } else if op == "withdraw" && data.registry.is_some() {
             self.notice = Some(t("memory_team_withdrawn"));
         }
-        if data.registry.is_none() && self.editor.as_ref().is_some_and(|e| e.remote()) {
+        if let Some(editor) = &self.editor
+            && editor.remote()
+            && !editor.authorized(
+                self.status.as_ref().and_then(|s| s.registry.as_ref()),
+                data.registry.as_ref(),
+                op == "preview",
+            )
+        {
             self.editor = None;
+            if let Some(registry) = data.registry.as_mut() {
+                registry.preview = None;
+                self.error = Some(t("memory_team_conflict"));
+            }
         }
         if data.online {
             cx.spawn(async move |this, cx| {

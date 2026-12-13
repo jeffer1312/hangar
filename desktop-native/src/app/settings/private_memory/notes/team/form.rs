@@ -13,6 +13,32 @@ impl Editor {
     pub(super) fn remote(&self) -> bool {
         self.id.is_some()
     }
+    pub(super) fn authorized(
+        &self,
+        previous: Option<&Registry>,
+        current: Option<&Registry>,
+        preview: bool,
+    ) -> bool {
+        let (Some(previous), Some(current), Some(id)) = (previous, current, &self.id) else {
+            return false;
+        };
+        if previous.project != current.project
+            || previous.org != current.org
+            || previous.account != current.account
+            || !current.can_publish()
+        {
+            return false;
+        }
+        if let Some(item) = current.decisions.iter().find(|item| &item.id == id) {
+            return item.revision == self.revision && item.can_revise;
+        }
+        // A prévia retorna a primeira página, mesmo para decisões das páginas seguintes.
+        preview
+            && current.preview.as_ref().is_some_and(|p| {
+                p.draft.id.as_ref() == Some(id) && p.draft.expected_revision == self.revision
+            })
+    }
+
     fn read(&self, cx: &App) -> Draft {
         Draft {
             id: self.id.clone(),

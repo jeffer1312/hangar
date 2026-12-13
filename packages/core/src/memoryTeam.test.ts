@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { _resetApiEnvForTests, configureApi } from './apiEnv';
 import { projectMemory } from './privateMemory';
 import {
-  verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft,
+  mayKeepRevision, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft,
   type TeamDecision, type TeamRegistry, type TeamStatus,
 } from './memoryTeam';
 
@@ -78,4 +78,18 @@ it('confirma o texto com o recibo da prévia no mesmo projeto privado e coletivo
     fetch.mockRestore();
     _resetApiEnvForTests();
   }
+});
+
+it('na renovação, restringe o texto em edição ao mesmo projeto, pessoa e revisão autorizada', () => {
+  const draft = {...reviseDecision(decision),body:'Correção em andamento'};
+  expect(mayKeepRevision(draft,registry,registry,false)).toBe(true);
+  expect(mayKeepRevision(draft,registry,{...registry,project:'equipe-b'},false)).toBe(false);
+  expect(mayKeepRevision(draft,registry,{...registry,account:'bia'},false)).toBe(false);
+  expect(mayKeepRevision(draft,registry,{...registry,role:'reader'},false)).toBe(false);
+  expect(mayKeepRevision(draft,registry,{...registry,decisions:[{...decision,can_revise:false}]},false)).toBe(false);
+  expect(mayKeepRevision(draft,registry,{...registry,decisions:[{...decision,revision:4}]},false)).toBe(false);
+  expect(mayKeepRevision(draft,registry,null,false)).toBe(false);
+  const otherPage = {...registry,decisions:[],preview:{draft,token:'prévia'}};
+  expect(mayKeepRevision(draft,registry,otherPage,false)).toBe(false);
+  expect(mayKeepRevision(draft,registry,otherPage,true)).toBe(true);
 });

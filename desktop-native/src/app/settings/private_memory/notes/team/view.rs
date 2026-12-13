@@ -12,7 +12,13 @@ impl Render for Panel {
             .child(self.action(
                 "team-refresh",
                 t("memory_beta_reload"),
-                json!({"op":"status"}),
+                if self.editor.as_ref().is_some_and(form::Editor::remote)
+                    && (self.before.is_some() || !self.search.is_empty())
+                {
+                    json!({"op":"search","query":self.search,"before":self.before})
+                } else {
+                    json!({"op":"status"})
+                },
                 cx,
             ))
             .child(

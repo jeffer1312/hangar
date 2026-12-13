@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { setStringAsync } from 'expo-clipboard';
 import {
-  verifiedRevision, decisionRevision, expireTeam, teamAccount, teamDraft, teamRole,
-  type DecisionContent, type MemoryNote, type projectMemory, type TeamBinding, type TeamDecision, type TeamDraft, type TeamRegistry, type TeamRequest, type TeamStatus,
+  mayKeepRevision, verifiedRevision, decisionRevision, expireTeam, teamAccount, teamDraft, teamRole,
+  type DecisionContent, type MemoryNote, type projectMemory, type TeamDecision, type TeamDraft, type TeamRegistry, type TeamRequest, type TeamStatus,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { PickerRow, PlainRow } from '../dream/rows';
@@ -45,20 +45,29 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
     setPage(undefined);
   }, []);
 
-  const submit = useCallback((command: TeamRequest, binding: TeamBinding | null, edit?: Pick<TeamDecision, 'id' | 'revision'>) => void request(async () => {
+  const submit = useCallback((command: TeamRequest, previous?: TeamStatus, editor?: TeamDraft,
+    edit?: Pick<TeamDecision, 'id' | 'revision'>) => void request(async () => {
     const generation = epoch.current;
     setError(undefined);
     setNotice(undefined);
     confirm(undefined);
     try {
-      const data = await api.team(command, binding);
+      const data = await api.team(command, previous?.binding ?? null);
       if (epoch.current !== generation || AppState.currentState !== 'active') return;
+      if (editor?.id && command.op !== 'publish'
+        && !mayKeepRevision(editor,previous?.registry ?? null,data.registry,command.op === 'preview')) {
+        setDraft(undefined);
+        if (data.registry) {
+          data.registry = {...data.registry, preview:null};
+          setError(m.memory_team_conflict());
+        }
+      }
       setStatus(data);
       if (data.online) renew(n => n + 1);
       setDetail(undefined);
       setAccess((command.op === 'grant' || command.op === 'recover') && !!data.registry);
       if (command.op === 'search') { setSubmitted(command.query); setPage(command.before); }
-      else { setQuery(''); setSubmitted(''); setPage(undefined); }
+      else if (command.op !== 'preview') { setQuery(''); setSubmitted(''); setPage(undefined); }
       if (edit) {
         const revision = verifiedRevision(data.registry,edit);
         setDraft(revision);
@@ -90,7 +99,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
         : m.memory_team_failure());
     }
   }), [api, request, clear]);
-  const send = (command: TeamRequest) => submit(command, status?.binding ?? null);
+  const send = (command: TeamRequest) => submit(command, status, draft);
 
   useEffect(() => {
     const visibility = AppState.addEventListener('change', state => {
@@ -103,7 +112,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
     const timeout = setTimeout(() => { clear(); setNotice(m.memory_team_expired()); }, 60_000);
     return () => clearTimeout(timeout);
   }, [authorization, status?.online, clear]);
-  useEffect(() => { submit({op:'status'}, null); }, [submit]);
+  useEffect(() => { submit({op:'status'}); }, [submit]);
 
   const registry = status?.registry;
   const binding = status?.binding;
@@ -115,7 +124,8 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
       <PlainRow title={m.memory_team_title()} description={binding
         ? m.memory_team_binding({...binding, project:binding.project.slice(0,8)}) : undefined} error={error}/>
       {registry ? <PlainRow title={teamAccount(registry)} /> : null}
-      <MachineRow title={m.memory_beta_reload()} action disabled={busy} onPress={() => send({op:'status'})} />
+      <MachineRow title={m.memory_beta_reload()} action disabled={busy} onPress={() => send(draft?.id && (submitted || page != null)
+        ? {op:'search',query:submitted,before:page} : {op:'status'})} />
       <MachineRow title={m.memory_beta_back()} action disabled={busy} onPress={onBack} />
     </MachineGroup>
     {notice ? <MachineHelp>{notice}</MachineHelp> : null}
@@ -148,7 +158,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
     <MachineGroup>
       {decision.can_revise ? <>
         <MachineRow title={m.memory_team_edit()} action disabled={busy} onPress={() =>
-          submit({op:'search',query:submitted,before:page},binding ?? null,{id:decision.id,revision:decision.revision})}/>
+          submit({op:'search',query:submitted,before:page},status,undefined,{id:decision.id,revision:decision.revision})}/>
         <MachineRow title={m.memory_team_withdraw()} action danger disabled={busy} onPress={() => confirm({
           label:m.memory_team_withdraw(), description:m.memory_team_withdrawing(decision),
           command:{op:'withdraw', id:decision.id, expected_revision:decision.revision},
