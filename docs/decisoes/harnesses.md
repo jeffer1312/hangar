@@ -154,7 +154,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Imagem que ficou de fora não recusa a troca: o registro grava `images_omitted` e o divisor da conversa
   avisa no nativo e no Expo (`handoff_images_omitted`), em toda troca, inclusive a pedida pelo seletor
   de modelos. O Codex recebe `thread/inject_items` (com fallback de capacidade `128_000` em
-  `hangar-codex-transfer` quando a janela do modelo não vem informada); o Claude retoma uma conversa
+  `hangar-codex-transfer` quando a janela do modelo não vem informada). A estimativa em tokens inclui
+  o dossiê e as instruções, sem consultar os catálogos de skills e ferramentas do destino
+  ([medição da transferência](#orçamento-da-transferência-para-o-codex-12122026)). O Claude retoma uma conversa
   preparada com texto atribuído; Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
   por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
   para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
@@ -2761,6 +2763,24 @@ comando original voltou com a mesma recusa. Após a correção, texto e Enter ch
 processo `cat`, que devolveu a linha submetida. O observador continuou somente de leitura,
 e o servidor de teste foi encerrado. Os testes também cobrem retorno de erro após a única
 tentativa de recuperação, envio literal de `-c`, cliente explícito e isolamento do psmux.
+
+## Orçamento da transferência para o Codex (12/12/2026)
+
+A importação somava os bytes dos catálogos locais como se fossem tokens da conversa. Com o
+Codex 0.177.3, 435 ferramentas ocuparam 1.405.851 bytes e 351 skills mais 263.670 bytes no
+protocolo de consulta. Só as ferramentas já ultrapassavam o limite de compactação de 784.800
+tokens calculado para uma janela de 872.000. O agente monta o próprio conjunto de ferramentas.
+A transferência não precisa de `skills/list` nem de `mcpServerStatus/list`.
+
+O Hangar estima o texto localmente com `o200k_base`. A estimativa considera os itens selecionados,
+o modelo de instruções ativo, os arquivos de instruções e o aviso da troca. Preserva a reserva
+para continuar, as modalidades e o limite de compactação. O transporte continua limitado em bytes.
+A contagem pode diferir da que o provedor informa após o primeiro turno.
+
+Na prova isolada com um histórico Claude de 6.792.016 bytes, o dossiê com cabeçalho de prova
+ocupou 13.591 bytes (4.251 tokens estimados). Após reiniciar o app-server e retomar a conversa,
+o pedido capturado em um destino local simulado continha os 21 itens na ordem, com os mesmos
+textos e papéis. A prova não usou inferência externa.
 
 ## Transferência sem versão fixa do Codex (19/11/2026)
 
