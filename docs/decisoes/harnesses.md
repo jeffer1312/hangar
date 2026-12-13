@@ -851,7 +851,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sem `codexErrorInfo` não apaga essas duas causas, que vieram no `error` anterior.
 - **Aviso do Codex sem `threadId` é uma linha por conversa e texto.** MCP que não subiu e `warning`
   sem `threadId` levam o `entry_id` `codexnote:<thread>:<sha1 do texto>`, e a fila regrava a linha
-  que já existe; o que chega antes de a conversa existir espera por ela. Aviso com `threadId` da
+  que já existe; o que chega antes de a conversa existir sai na hora, sem id. Aviso com `threadId` da
   conversa é ocorrência e ganha linha nova. Ver
   [aviso repetido do Codex](#aviso-repetido-do-codex-na-conversa-13122026).
 - **Stop do Codex encerra os comandos que o turno interrompido rodava.** `turn/interrupt` fecha
@@ -1480,7 +1480,9 @@ sessões. O `notices_seen` do ator só evitava a repetição dentro da mesma vid
 (religação ao processo, reinício do servidor) gravava outra linha. O id fixo reaproveita a regravação
 por `entry_id` que a fila já fazia para a falha de hook do Claude. O aviso com `threadId` ficou de fora:
 repetido numa vida nova, ele regravaria a linha antiga, que guarda a hora em que nasceu, e sumiria do
-fim da conversa.
+fim da conversa. A nota que chega antes de a conversa existir chegou a esperar por ela, mas ficava
+perdida quando o `thread/start` falhava; sai na hora, sem id, e no pior caso a conversa ganha uma
+linha a mais.
 
 ## Pool do Codex sem terminal depois do reinício (11/12/2026)
 
