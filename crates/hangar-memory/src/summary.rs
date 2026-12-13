@@ -51,13 +51,45 @@ struct Reply {
     decisions: Vec<usize>,
 }
 
+// A transferência normaliza a origem para o UUID do histórico composto.
+// A posição dentro de uma mensagem longa continua sendo a do texto original.
+struct Cursor {
+    original: String,
+    transferred: Option<String>,
+}
+
+impl From<Evidence> for Cursor {
+    fn from(source: Evidence) -> Self {
+        let transferred = source.last.rsplit_once('#').map(|(id, offset)| {
+            let digest = fingerprint(format!("{}:{id}", source.conversation).as_bytes());
+            format!("{digest}#{offset}")
+        });
+        Self {
+            original: source.last,
+            transferred,
+        }
+    }
+}
+
+impl Cursor {
+    fn matches(&self, source: &str, part: Option<usize>) -> bool {
+        let same = |value: &str| {
+            value.rsplit_once('#').is_some_and(|(id, offset)| {
+                id == original_id(source) && part.is_none_or(|p| offset.parse::<usize>() == Ok(p))
+            })
+        };
+        same(&self.original)
+            || (source.starts_with("transfer:") && self.transferred.as_deref().is_some_and(same))
+    }
+}
+
 pub struct Capture {
     id: String,
     title: String,
     revision: u64,
     previous: String,
     pinned: bool,
-    cursor: Option<String>,
+    cursor: Option<Cursor>,
     events: Vec<Event>,
     bytes: usize,
     observed: Option<String>,
@@ -86,7 +118,7 @@ impl Capture {
             more: false,
         };
         if let Some((note, last)) = Self::read_current(store, &capture.id)? {
-            capture.cursor = Some(last);
+            capture.cursor = Some(last.into());
             capture.revision = note.revision;
             capture.previous = note.body;
             capture.pinned = note.pinned;
@@ -98,9 +130,8 @@ impl Capture {
     pub fn skip_paused(&mut self, id: &str) {
         if self
             .cursor
-            .as_deref()
-            .and_then(|s| s.rsplit_once('#'))
-            .is_some_and(|(original, _)| original == original_id(id))
+            .as_ref()
+            .is_some_and(|cursor| cursor.matches(id, None))
         {
             self.cursor = None;
         }
@@ -133,7 +164,7 @@ impl Capture {
             let event_id = format!("{id}#{start}");
             self.observed = Some(event_id.clone());
             if let Some(cursor) = &self.cursor {
-                if cursor == &event_id {
+                if cursor.matches(source, Some(start)) {
                     self.cursor = None;
                 }
                 continue;
@@ -204,7 +235,10 @@ impl Capture {
         let first = self.events.first().ok_or(Error::Invalid)?;
         let last = self.events.last().ok_or(Error::Invalid)?;
         let current = Self::read_current(store, &self.id)?;
-        if current.as_ref().is_some_and(|(_, event)| event == &last.id) {
+        if current
+            .as_ref()
+            .is_some_and(|(_, evidence)| evidence.last == last.id)
+        {
             return Ok(());
         }
         if current.map_or(0, |(note, _)| note.revision) != self.revision {
@@ -293,13 +327,13 @@ impl Capture {
     fn read_current(
         store: &Store,
         id: &str,
-    ) -> Result<Option<(crate::store::Note, String)>, Error> {
+    ) -> Result<Option<(crate::store::Note, Evidence)>, Error> {
         match store.get(id) {
             Ok(note) if note.kind == Kind::Summary && note.validity == Validity::Current => {
                 let evidence: Evidence =
                     serde_json::from_str(note.evidence.as_deref().ok_or(Error::Conflict)?)
                         .map_err(|_| Error::Conflict)?;
-                Ok(Some((note, evidence.last)))
+                Ok(Some((note, evidence)))
             }
             Err(Error::NotFound) if !store.is_deleted(id)? => Ok(None),
             Err(error) => Err(error),

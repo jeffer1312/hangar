@@ -151,3 +151,44 @@ fn memory_summary_preserves_the_transferred_source_and_skips_uncertain_decisions
             .contains("transfer:abc:claude:msg1")
     }));
 }
+
+#[test]
+fn memory_summary_continues_after_real_codex_normalization() {
+    use hangar_conversation_transfer::{SourceProvider, normalize_source};
+    use hangar_transcript::{LineParser, Provider};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let sid = "00000000-0000-4000-8000-000000000042";
+    let line = json!({"type":"response_item","timestamp":"2026-01-01T00:00:00Z",
+        "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Assunto inicial"}]}});
+    let raw = format!("{line}\n");
+    let original = LineParser::new(Provider::Codex)
+        .feed(raw.as_bytes(), 0)
+        .remove(0);
+    let mut first = Capture::begin(&store, "life", "tema").unwrap();
+    first.observe(&original.id, Role::User, original.text.as_deref().unwrap());
+    first
+        .commit(
+            &store,
+            "codex",
+            sid,
+            r#"{"summary":"Conteúdo salvo","sources":[1],"decisions":[]}"#,
+        )
+        .unwrap();
+
+    let normalized = normalize_source(SourceProvider::Codex, raw.as_bytes(), sid, "/app").unwrap();
+    let source = LineParser::new(Provider::Claude)
+        .feed(&normalized, 0)
+        .remove(0);
+    let mut next = Capture::begin(&store, "life", "tema").unwrap();
+    next.observe(
+        &format!("transfer:abc:codex:{}", source.id),
+        Role::User,
+        source.text.as_deref().unwrap(),
+    );
+    next.observe("nova", Role::User, "Continuar no Claude");
+    assert!(next.ready(true).unwrap());
+    assert!(next.input().contains("Continuar no Claude"));
+    assert!(!next.input().contains("Assunto inicial"));
+}

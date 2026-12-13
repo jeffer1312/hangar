@@ -19,3 +19,5 @@ thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+hangar-conversation-transfer.workspace = true
+hangar-transcript.workspace = true
