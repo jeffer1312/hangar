@@ -16,6 +16,7 @@ pub(super) enum Failure {
     InvalidKey,
     Quota,
     Rejected,
+    Unconfirmed,
     Unavailable,
 }
 
@@ -40,9 +41,11 @@ struct Row {
 }
 
 pub(super) fn prepare_query(query: &str) -> Option<String> {
+    if query.len() > 1024 {
+        return None;
+    }
     let query = query.trim();
     if query.is_empty()
-        || query.len() > 1024
         || query.contains('\0')
         || identifier(query)
         || hangar_dream::secrets::scrub(query) != query
@@ -103,7 +106,13 @@ pub(super) async fn embed(
         .body(request(inputs))
         .send()
         .await
-        .map_err(|_| Failure::Unavailable)?;
+        .map_err(|error| {
+            if error.is_connect() || error.is_builder() {
+                Failure::Unavailable
+            } else {
+                Failure::Unconfirmed
+            }
+        })?;
     status(response.status().as_u16())?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Rejected)? {
@@ -182,6 +191,7 @@ mod tests {
         ] {
             assert!(prepare_query(text).is_none());
         }
+        assert!(prepare_query(&format!("{}pergunta", " ".repeat(1024))).is_none());
         assert_eq!(status(401), Err(Failure::InvalidKey));
         assert_eq!(status(429), Err(Failure::Quota));
         assert_eq!(status(503), Err(Failure::Unavailable));

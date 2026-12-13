@@ -48,6 +48,7 @@ pub(super) fn active(db: &Connection, stamp: &str) -> Result<Option<Plan>, Error
             |row| {
                 let total = row.get::<_, u32>(1)? as usize;
                 Ok(Plan {
+                    project: None,
                     fingerprint: row.get(0)?,
                     total,
                     indexed: total,
@@ -126,6 +127,7 @@ pub(super) fn pending(db: &Connection, store: &Store) -> Result<Plan, Error> {
     }
     let indexed = total.checked_sub(missing.len()).ok_or(Error::Unavailable)?;
     Ok(Plan {
+        project: Some(store.project_id()?.to_owned()),
         fingerprint,
         total,
         indexed,

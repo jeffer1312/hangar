@@ -903,7 +903,10 @@ escolhida para escrever resumos continua independente.
    Em um aplicativo antigo, as pesquisas do dono continuam locais até atualizar o aplicativo.
 5. **Pausar captura** também suspende os envios de busca nesse projeto. **Desativar** revoga a
    autorização. Desligar a beta inteira revoga as autorizações de todos os projetos do servidor.
-   Pedidos que já foram enviados podem ser cobrados. As notas permanecem disponíveis quando
+   Pedidos que já foram enviados podem ser cobrados. Se a indexação ficar sem confirmação
+   de um lote, o servidor suspende novas tentativas para evitar repetir a cobrança. Depois
+   de verificar a conta, desative e autorize novamente para retomar.
+   As notas permanecem disponíveis quando
    a memória for reativada.
 
 #### Revisar com o Sonho

@@ -22,6 +22,7 @@ pub struct Unit {
 }
 
 pub struct Plan {
+    project: Option<String>,
     pub fingerprint: String,
     pub total: usize,
     pub indexed: usize,
@@ -110,14 +111,28 @@ pub fn apply(store: &Store, plan: &Plan, vectors: Vec<Vec<f32>>) -> Result<(), E
     let _lock = store.lock()?;
     let mut db = storage::open(store, false)?;
     let tx = db.transaction()?;
-    if !storage::prepared(&tx, &Source::read(store)?.stamp)? {
+    if plan.project.as_deref() != Some(store.project_id()?) {
         return Err(Error::Conflict);
     }
-    let pending = storage::pending(&tx, store)?;
-    if pending.fingerprint != plan.fingerprint || pending.batch != plan.batch {
-        return Err(Error::Conflict);
+    let source = Source::read(store)?;
+    if !storage::prepared(&tx, &source.stamp)? {
+        storage::prepare(&tx, &source.stamp, &source.manifest(store)?)?;
     }
-    for (unit, vector) in pending.batch.iter().zip(vectors) {
+    // Alterar outra nota durante o envio não justifica recomprar os textos intactos.
+    let mut retained = 0;
+    for (unit, vector) in plan.batch.iter().zip(vectors) {
+        if crate::fingerprint(unit.text.as_bytes()) != unit.hash {
+            return Err(Error::Invalid);
+        }
+        let current: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM parts WHERE active=0 AND hash=?)",
+            [&unit.hash],
+            |row| row.get(0),
+        )?;
+        if !current {
+            continue;
+        }
+        retained += 1;
         let blob: Vec<u8> = normalize(vector)?
             .into_iter()
             .flat_map(f32::to_le_bytes)
@@ -128,6 +143,9 @@ pub fn apply(store: &Store, plan: &Plan, vectors: Vec<Vec<f32>>) -> Result<(), E
         )?;
     }
     tx.commit()?;
+    if retained == 0 {
+        return Err(Error::Conflict);
+    }
     Ok(())
 }
 

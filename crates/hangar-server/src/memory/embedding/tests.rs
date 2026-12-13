@@ -272,6 +272,8 @@ async fn memory_embedding_paid_invalid_response_stops_new_attempts() {
         advance(&state, generation, &id, &grant).await,
         Err(Error::Disabled)
     ));
+    let restarted = setup(temp.path());
+    assert_eq!(blocked(&restarted, &grant), Some(Failure::Unconfirmed));
     let (_, status) = switch(&state, false).await;
     assert_eq!(status["semantic"]["state"], "off");
 }

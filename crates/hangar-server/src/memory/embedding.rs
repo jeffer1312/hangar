@@ -63,7 +63,7 @@ impl Service {
             Failure::InvalidKey => Some(3600),
             Failure::Quota => Some(600),
             Failure::Unavailable => Some(60),
-            Failure::Rejected => None,
+            Failure::Rejected | Failure::Unconfirmed => None,
         };
         let mut errors = self
             .failures
@@ -118,6 +118,32 @@ pub(super) async fn available(st: &AppState) -> bool {
     key(st).await.is_some()
 }
 
+// Um lote sem recibo pode ter sido cobrado. A suspensão acompanha a autorização até nova escolha.
+fn suspended(st: &AppState, grant: &SemanticGrant) -> std::path::PathBuf {
+    st.hangar_dir.join("memory").join(format!(
+        "unconfirmed-{}",
+        hangar_core::ids::sha256_hex(grant.nonce.as_bytes())
+    ))
+}
+
+fn hold(st: &AppState, grant: &SemanticGrant, failure: Failure) {
+    st.embeddings.remember(grant, failure);
+    if matches!(failure, Failure::Unconfirmed | Failure::Rejected)
+        && hangar_core::fs::atomic_write(&suspended(st, grant), b"1").is_err()
+    {
+        tracing::debug!("a suspensão da indexação vale apenas para esta execução do servidor");
+    }
+}
+
+fn blocked(st: &AppState, grant: &SemanticGrant) -> Option<Failure> {
+    st.embeddings.blocked(grant).or_else(|| {
+        suspended(st, grant)
+            .try_exists()
+            .unwrap_or(true)
+            .then_some(Failure::Unconfirmed)
+    })
+}
+
 fn active_consent(id: &str, grant: &SemanticGrant) -> String {
     hangar_core::ids::sha256_hex(format!("{id}\0{PROFILE}\0{}", grant.nonce).as_bytes())
 }
@@ -159,10 +185,12 @@ pub(super) fn status(
             total = plan.total;
             indexed = plan.indexed;
             bytes = plan.pending_bytes;
-            match st.embeddings.blocked(grant) {
+            match blocked(st, grant) {
                 Some(Failure::InvalidKey) => "invalid_key",
                 Some(Failure::Quota) => "quota",
-                Some(Failure::Unavailable | Failure::Rejected) => "unavailable",
+                Some(Failure::Unavailable | Failure::Rejected | Failure::Unconfirmed) => {
+                    "unavailable"
+                }
                 None if plan.ready => "ready",
                 None => "indexing",
             }
@@ -260,7 +288,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 continue;
             }
             for (id, grant) in config.semantic_projects {
-                if grant.profile != PROFILE || st.embeddings.blocked(&grant).is_some() {
+                if grant.profile != PROFILE || blocked(&st, &grant).is_some() {
                     continue;
                 }
                 if matches!(advance(&st, config.generation, &id, &grant).await, Ok(true)) {
@@ -300,6 +328,11 @@ async fn advance(
     id: &str,
     grant: &SemanticGrant,
 ) -> Result<bool, Error> {
+    if !valid(st, generation, id, grant) {
+        return Err(Error::Disabled);
+    }
+    // A consulta ao Cofre pode esperar. Só depois dela ler o conteúdo a enviar.
+    let key = key(st).await.ok_or(Error::Disabled)?;
     let state = st.clone();
     let project = id.to_owned();
     let permit = grant.clone();
@@ -312,7 +345,6 @@ async fn advance(
         return Ok(false);
     }
     let inputs: Vec<_> = plan.batch.iter().map(|u| u.text.as_str()).collect();
-    let key = key(st).await.ok_or(Error::Disabled)?;
     if !valid(st, generation, id, grant) {
         return Err(Error::Disabled);
     }
@@ -321,7 +353,7 @@ async fn advance(
         .embed(&key, &inputs, Duration::from_secs(35))
         .await
         .map_err(|e| {
-            st.embeddings.remember(grant, e);
+            hold(st, grant, e);
             Error::Unavailable
         })?;
     let state = st.clone();
@@ -336,7 +368,7 @@ async fn advance(
     .unwrap_or(Err(Error::Unavailable));
     if matches!(saved, Err(Error::Unavailable | Error::Invalid)) {
         // O lote pode ter sido cobrado. Não o recomprar automaticamente após falha local.
-        st.embeddings.remember(grant, Failure::Rejected);
+        hold(st, grant, Failure::Rejected);
     }
     saved?;
     Ok(true)
@@ -347,7 +379,7 @@ fn valid(st: &AppState, generation: u64, id: &str, grant: &SemanticGrant) -> boo
         s.generation == generation && s.enabled && s.semantic_projects.get(id) == Some(grant)
     }) && grant.profile == PROFILE
         && !settings::paused(&st.hangar_dir.join("memory"), id)
-        && st.embeddings.blocked(grant).is_none()
+        && blocked(st, grant).is_none()
 }
 
 #[cfg(test)]

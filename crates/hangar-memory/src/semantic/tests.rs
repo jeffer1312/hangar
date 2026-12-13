@@ -289,3 +289,34 @@ fn memory_embedding_markdown_groups_many_headings_without_losing_text() {
     }
     assert_eq!(text, body);
 }
+
+#[test]
+fn memory_embedding_only_discards_obsolete_items_from_an_inflight_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "preservada")).unwrap();
+    store.save(draft("b", 0, "anterior")).unwrap();
+    store.save(draft("c", 0, "esquecida")).unwrap();
+    let sent = plan(&store).unwrap();
+    assert_eq!(sent.batch.len(), 3);
+    store
+        .save(Draft {
+            pinned: true,
+            ..draft("a", 1, "preservada")
+        })
+        .unwrap();
+    store.save(draft("b", 1, "atualizada")).unwrap();
+    store.delete("c", 1).unwrap();
+    apply(
+        &store,
+        &sent,
+        vec![vector(1., 0.), vector(0., 1.), vector(0., 1.)],
+    )
+    .unwrap();
+    let next = plan(&store).unwrap();
+    assert_eq!((next.indexed, next.total, next.batch.len()), (1, 2, 1));
+    assert_eq!(next.batch[0].text, "# Nota\natualizada");
+    apply(&store, &next, vec![vector(0., 1.)]).unwrap();
+    assert!(plan(&store).unwrap().ready);
+    assert_eq!(rank(&store, &vector(1., 0.), 3).unwrap(), ["a", "b"]);
+}

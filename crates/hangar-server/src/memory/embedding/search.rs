@@ -25,11 +25,15 @@ pub(in crate::memory) async fn query(
     let input = openrouter::prepare_query(text)?;
     let grant = permission(st, &scope.project)?;
     if owner_consent.is_some_and(|seen| seen != super::active_consent(&scope.project, &grant))
-        || st.embeddings.blocked(&grant).is_some()
+        || super::blocked(st, &grant).is_some()
     {
         return None;
     }
     let _permit = st.embeddings.queries.try_acquire().ok()?;
+    let key = key(st).await?;
+    if super::super::scope(st, &scope.name).await.ok()?.ne(scope) {
+        return None;
+    }
     let state = st.clone();
     let checked = scope.clone();
     let expected = grant.clone();
@@ -50,7 +54,6 @@ pub(in crate::memory) async fn query(
     .await
     .ok()?
     .ok()?;
-    let key = key(st).await?;
     if !ready || !valid(st, scope.generation, &scope.project, &grant) {
         return None;
     }
@@ -64,7 +67,10 @@ pub(in crate::memory) async fn query(
             vector: vectors.pop()?,
         }),
         Err(e) => {
-            st.embeddings.remember(&grant, e);
+            // A consulta explícita não é reenviada pelo trabalhador.
+            if e != openrouter::Failure::Unconfirmed {
+                st.embeddings.remember(&grant, e);
+            }
             None
         }
     }

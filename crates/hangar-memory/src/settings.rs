@@ -27,12 +27,21 @@ pub struct SemanticGrant {
     pub nonce: String,
 }
 
+// A versão anterior recusa campos desconhecidos no arquivo principal.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SemanticSettings {
+    generation: u64,
+    revision: u64,
+    projects: BTreeMap<String, SemanticGrant>,
+}
+
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip)]
     pub semantic_projects: BTreeMap<String, SemanticGrant>,
-    #[serde(default)]
+    #[serde(skip)]
     pub semantic_revision: u64,
     pub enabled: bool,
     #[serde(default)]
@@ -52,11 +61,47 @@ pub fn enabled(hangar_dir: &Path) -> bool {
 /// # Errors
 /// Só a ausência do arquivo permite assumir o padrão desligado.
 pub fn read(hangar_dir: &Path) -> Result<Settings, Error> {
-    match read_replaced(&hangar_dir.join("memory/settings.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable),
+    let root = hangar_dir.join("memory");
+    match read_replaced(&root.join("settings.json")) {
+        Ok(bytes) => {
+            let mut state: Settings =
+                serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+            if state.enabled
+                && let Some(semantic) = read_semantic(&root, state.generation)
+            {
+                state.semantic_projects = semantic.projects;
+                state.semantic_revision = semantic.revision;
+            }
+            Ok(state)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
         Err(e) => Err(e.into()),
     }
+}
+
+// A falha do arquivo opcional revoga os envios e mantém a memória local disponível.
+fn read_semantic(root: &Path, generation: u64) -> Option<SemanticSettings> {
+    let path = root.join("semantic.json");
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let state: SemanticSettings = serde_json::from_slice(&read_replaced(&path).ok()?).ok()?;
+    if state.generation != generation
+        || state.revision == 0
+        || !state.projects.iter().all(|(project, grant)| {
+            valid_project(project)
+                && grant.profile == crate::semantic::PROFILE
+                && grant.nonce.len() == 32
+                && grant.nonce.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    {
+        return None;
+    }
+    Some(state)
+}
+
+fn valid_project(project: &str) -> bool {
+    project.len() == 64 && project.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Desligar e religar invalida os trabalhos iniciados na geração anterior.
@@ -143,14 +188,30 @@ pub fn update(
             .map_err(|_| Error::Unavailable)?;
         if !value {
             settings.semantic_projects.clear();
+            settings.semantic_revision = 0;
         }
         settings.enabled = value;
         settings.generation = settings
             .generation
             .checked_add(1)
             .ok_or(Error::Unavailable)?;
+        // Se o arquivo principal foi restaurado, não alcance por acaso a geração
+        // de uma autorização órfã.
+        if value
+            && settings.semantic_revision == 0
+            && read_semantic(&root, settings.generation).is_some()
+        {
+            settings.generation = settings
+                .generation
+                .checked_add(1)
+                .ok_or(Error::Unavailable)?;
+        }
         let data = serde_json::to_vec(&settings).map_err(|_| Error::Unavailable)?;
         atomic_write(&root.join("settings.json"), &data)?;
+        // Publicar a geração primeiro faz uma interrupção invalidar o aceite antigo.
+        if settings.semantic_revision != 0 {
+            write_semantic(&root, &settings)?;
+        }
     }
     Ok(settings)
 }
@@ -166,7 +227,7 @@ pub fn set_semantic(hangar_dir: &Path, project: &str, enable: bool) -> Result<()
         return Err(Error::Disabled);
     }
     let root = hangar_dir.join("memory");
-    if project.len() != 64 || !project.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !valid_project(project) {
         return Err(Error::Invalid);
     }
     if enable {
@@ -180,20 +241,29 @@ pub fn set_semantic(hangar_dir: &Path, project: &str, enable: bool) -> Result<()
                 nonce: hangar_core::ids::random_hex(16),
             },
         );
-    } else {
-        state.semantic_projects.remove(project);
+    } else if state.semantic_projects.remove(project).is_none() {
+        return Ok(());
     }
     // Une o aceite à tela atual mesmo depois de autorizar e revogar o mesmo projeto.
     state.semantic_revision = state
         .semantic_revision
         .checked_add(1)
         .ok_or(Error::Unavailable)?;
-    write(&root, &state)
+    write_semantic(&root, &state)
 }
 
-fn write(root: &Path, settings: &Settings) -> Result<(), Error> {
-    let data = serde_json::to_vec(settings).map_err(|_| Error::Invalid)?;
-    Ok(atomic_write(&root.join("settings.json"), &data)?)
+fn write_semantic(root: &Path, settings: &Settings) -> Result<(), Error> {
+    let path = root.join("semantic.json");
+    if path.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    let data = serde_json::to_vec(&SemanticSettings {
+        generation: settings.generation,
+        revision: settings.semantic_revision,
+        projects: settings.semantic_projects.clone(),
+    })
+    .map_err(|_| Error::Invalid)?;
+    Ok(atomic_write(&path, &data)?)
 }
 
 /// Mantém a escolha estável entre resolver o projeto e acessar o armazenamento.
@@ -219,7 +289,7 @@ pub fn with_enabled<T>(
 }
 
 fn pause_path(root: &Path, project: &str) -> Result<std::path::PathBuf, Error> {
-    if project.len() != 64 || !project.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if !valid_project(project) {
         return Err(Error::Invalid);
     }
     let dir = root.join("capture");
@@ -271,6 +341,65 @@ pub fn pause(root: &Path, project: &str, value: bool) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_keep_the_previous_format_and_carry_consent_to_a_new_summary() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let project = crate::fingerprint(b"repo");
+        let first = set(dir, true).unwrap();
+        let path = dir.join("memory/settings.json");
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&original).unwrap(),
+            serde_json::json!({
+                "enabled": true, "summary": "manual", "generation": first.generation,
+                "capture_since": first.capture_since
+            })
+        );
+        assert!(!dir.join("memory/semantic.json").exists());
+        with_enabled(dir, first.generation, |_| set_semantic(dir, &project, true)).unwrap();
+        let before = read(dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let next = configure(dir, true, Some(SummaryMode::Session)).unwrap();
+        assert_ne!(next.generation, first.generation);
+        assert_eq!(next.semantic_projects, before.semantic_projects);
+        assert_eq!(next.semantic_revision, before.semantic_revision);
+        assert_eq!(next, read(dir).unwrap());
+        with_enabled(dir, next.generation, |_| set_semantic(dir, &project, false)).unwrap();
+        let revoked = read(dir).unwrap();
+        assert!(revoked.semantic_revision > before.semantic_revision);
+        assert!(revoked.semantic_projects.is_empty());
+    }
+
+    #[test]
+    fn settings_ignore_invalid_consent_and_a_legacy_off_on_cycle() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let first = set(dir, true).unwrap();
+        let project = crate::fingerprint(b"repo");
+        with_enabled(dir, first.generation, |_| set_semantic(dir, &project, true)).unwrap();
+        let path = dir.join("memory/semantic.json");
+        assert!(path.is_file());
+        let valid = std::fs::read(&path).unwrap();
+        let mut invalid: serde_json::Value = serde_json::from_slice(&valid).unwrap();
+        invalid["projects"][&project]["nonce"] = serde_json::json!("");
+        for bytes in [b"{".to_vec(), serde_json::to_vec(&invalid).unwrap()] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(read(dir).unwrap(), first);
+            assert!(with_enabled(dir, first.generation, |_| Ok(())).is_ok());
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read(dir).unwrap(), first);
+        std::fs::write(&path, valid).unwrap();
+        for (enabled, generation) in [(false, first.generation + 1), (true, first.generation + 2)] {
+            let legacy = serde_json::json!({"enabled":enabled,"generation":generation});
+            std::fs::write(dir.join("memory/settings.json"), legacy.to_string()).unwrap();
+            let current = read(dir).unwrap();
+            assert_eq!(current.enabled, enabled);
+            assert!(current.semantic_projects.is_empty());
+        }
+    }
 
     #[test]
     fn memory_embedding_grants_require_consent_after_a_restart_of_the_beta() {

@@ -7322,6 +7322,10 @@ vigentes e o índice, sem uma segunda cópia do texto em uma fila. Antes de acei
 o servidor confere novamente a autorização, o lote e as revisões. Uma troca de geração
 descarta a resposta em trânsito. O banco `vectors.sqlite3` de cada projeto é descartável.
 As referências em construção coexistem com as publicadas até a troca transacional.
+Se uma nota mudar durante uma chamada paga, só os vetores cujos textos continuam vigentes
+são aproveitados. Se o envio ficar sem recibo, novas tentativas automáticas ficam suspensas
+até nova autorização. As autorizações em `memory/semantic.json` usam a geração do arquivo
+principal, cujo formato anterior continua válido. Uma divergência bloqueia o envio.
 Só há reaproveitamento quando o perfil e o hash do texto coincidem. Um perfil diferente
 exige novo aceite. Trocar o modelo que resume não altera o modelo dos vetores.
 
