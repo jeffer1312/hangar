@@ -131,6 +131,11 @@ pub fn pane(spec: &SessionSpec, conversation: Conversation, ctx: &AgentContext) 
     let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key| ctx.server_env.get(key).cloned());
     let mut env = super::claude::jev_pairs(spec.jev, ctx.runtime_config, proxy.as_ref());
     env.push(("HANGAR_CLAUDE_SETTINGS".into(), String::new()));
+    if matches!(spec.provider, AgentProvider::Pi | AgentProvider::Omp | AgentProvider::Antigravity)
+        && hangar_memory::settings::enabled(&ctx.home.join(".hangar"))
+    {
+        env.push((hangar_terminal_launch::MEMORY_BETA_ENV.into(), "1".into()));
+    }
     // Por `-e`, como o resto da sessão: o pane recebe no Windows também, e o Pi aberto
     // pelo app ganha a reserva do bilhete que só o omp tinha.
     if !matches!(spec.provider, AgentProvider::Kimi | AgentProvider::Antigravity) { env.push(("CP_PI_SESSION".into(), id.into())); }
@@ -214,5 +219,32 @@ pub fn kimi_pretrust(kimi_home: &Path, cwd: &str, now_ms: u64) {
     let body = json!({"root": cwd, "trustedAt": now_ms}).to_string();
     if let Err(error) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|()| crate::runtime::queue::atomic_write(&file, body.as_bytes())) {
         tracing::warn!(file = %file.display(), %error, "pré-confiar a pasta no Kimi falhou; o diálogo aparece na sessão");
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn memory_beta_other_harnesses_only_mark_supported_panes_when_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = AgentContext {
+            home: temp.path(), server_env: &BTreeMap::new(), runtime_config: &json!({}),
+            read_only: None, windows: false,
+        };
+        for enabled in [false, true] {
+            hangar_memory::settings::set(&ctx.home.join(".hangar"), enabled).unwrap();
+            for provider in ["pi", "omp", "antigravity", "kimi"] {
+                let spec: SessionSpec = serde_json::from_value(json!({
+                    "version":1, "key":"a".repeat(32), "name":"tema", "cwd":ctx.home,
+                    "provider":provider, "surface":"terminal", "account":{"kind":"default"},
+                    "account_source":"default", "jev":false, "read_only":false, "created_at":1.0,
+                })).unwrap();
+                let plan = pane(&spec, Conversation::New("id"), &ctx).unwrap();
+                let active = plan.env.iter().any(|(key, v)| key == "HANGAR_MEMORY_BETA" && v == "1");
+                assert_eq!(active, enabled && provider != "kimi", "{provider}");
+            }
+        }
     }
 }

@@ -13,6 +13,7 @@ mod appearance_page;
 mod themes_gallery;
 mod row_layout_box;
 mod beta_page;
+mod private_memory;
 pub(crate) mod memory_dream;
 mod guide;
 pub(super) use guide::markdown_block;
@@ -126,7 +127,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
         ("settings_tray", Some("settings_tray_desc")), ("settings_chrome_autofill", Some("settings_chrome_autofill_desc")),
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
-    (Page::Beta, &[("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Beta, &[("memory_beta_title", Some("memory_beta_intro")), ("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),
     (Page::Diary, &[("settings_diary_rules", Some("settings_diary_rule_private")), ("settings_diary_download", Some("settings_diary_rule_local")),
         ("settings_diary_recent", None)]),
@@ -426,6 +427,7 @@ pub(super) struct SettingsUi {
     /// Code Mode já ligado no settings.json do servidor (`GET /api/claude/code-mode`), por conexão; `None` antes de perguntar.
     code_mode_settings: Option<(u64, bool)>,
     /// Opções da tela Beta no servidor (`/api/session-options`), por conexão; `None` dentro = ainda lendo.
+    memory_epoch: u64,
     session_options: Option<(u64, Option<crate::api::SessionOptions>)>,
     /// Leitura ou gravação das opções que falhou, mostrada na linha do Code Mode.
     session_options_error: Option<String>,
@@ -587,7 +589,7 @@ impl SettingsUi {
         }));
         Self { sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -1025,6 +1027,7 @@ impl Hangar {
                 .map(|button| div().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
                     .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG))
                     .when(page_item == Page::LimitSwitch, |el| popup::anchor(el, crate::tour::anchors::LIMIT_SWITCH))
+                    .when(page_item == Page::Memory, |el| popup::anchor(el, crate::tour::anchors::PRIVATE_MEMORY))
                     .when(page_item == Page::Company, |el| popup::anchor(el, crate::tour::anchors::COMPANY))
                     .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS)).child(button))
         };
@@ -1071,7 +1074,7 @@ impl Hangar {
             Page::Appearance => self.render_appearance(wide, cx),
             Page::General => self.render_general(cx),
             Page::Sessions => self.render_sessions_settings(window, cx),
-            Page::Beta => self.render_beta(cx),
+            Page::Beta => self.render_beta(window, cx),
             Page::Diary => self.render_diary(cx),
             Page::About => self.render_about(cx),
             Page::Status => self.render_status(window, cx),

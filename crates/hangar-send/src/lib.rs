@@ -98,6 +98,7 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
         Some("--group") => group::group(&cx, &args[1..], out, err),
         Some("--responder") => answer::run(&cx, &args[1..], out, err),
         Some("--tasks") => tasks::run(&cx, &args[1..], out, err),
+        Some("--memory") => memory::run(&cx, &args[1..], out, err),
         Some("--descricao") => description::run(&cx, &args[1..], out, err),
         Some("--continuar-em") => continue_on::run(&cx, &args[1..], out, err),
         Some("--empresa") => orgs::list(&cx, &args[1..], out, err),
@@ -115,6 +116,7 @@ mod group;
 mod http;
 mod identity;
 mod list;
+mod memory;
 mod message;
 mod new;
 mod orgs;

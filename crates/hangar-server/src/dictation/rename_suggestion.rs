@@ -495,7 +495,7 @@ pub(crate) fn prompt_input(branch: Option<&str>, requests: &Requests, previous: 
 
 /// Limita chamadas automáticas em segundo plano (nome/descrição) a no máximo 2 vagas simultâneas
 /// para nunca esgotar as 4 vagas de `dictation_slots` reservadas à organização interativa.
-static BACKGROUND_LIGHT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+pub(crate) static BACKGROUND_LIGHT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// Executa um prompt leve na conta da sessão (Claude/Codex), na API externa (quando ativa) ou nas contas
 /// padrão locais (Claude, depois Codex) para os demais provedores (Antigravity, Kimi, Pi, omp).
@@ -543,7 +543,7 @@ pub(crate) async fn run_light_prompt(
     Err(last_err)
 }
 
-async fn run_harness_prompt(
+pub(crate) async fn run_harness_prompt(
     st: &AppState,
     config: &super::model::OrganizationConfig,
     context: &context::Context,

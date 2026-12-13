@@ -1,0 +1,128 @@
+use super::*;
+
+#[test]
+fn memory_summary_excludes_a_shared_life_across_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    assert!(!excluded(dir, "k:atual"));
+    exclude(dir, "k:atual").unwrap();
+    assert!(excluded(dir, "k:atual"));
+    assert!(!excluded(dir, "k:nova"));
+    assert!(excluded(dir, ""));
+}
+
+#[test]
+fn memory_summary_incremental_retries_without_replaying_a_transferred_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let prepare = || {
+        let mut capture = Capture::begin(&store, "key-a", "tema").unwrap();
+        capture.observe("msg1", Role::User, "Decidi usar a fila");
+        capture.observe("msg2", Role::Assistant, "token=sintetico");
+        capture.observe(
+            "msg3",
+            Role::User,
+            "Memória privada do projeto no Hangar. Exemplo injetado",
+        );
+        capture
+    };
+    let batch = prepare();
+    assert!(!batch.ready(false).unwrap());
+    assert!(batch.ready(true).unwrap());
+    assert!(!batch.input().contains("sintetico"));
+    assert!(!batch.input().contains("injetado"));
+    assert!(
+        batch
+            .commit(
+                &store,
+                "claude",
+                "conversa",
+                r#"{"summary":"x","sources":[9],"decisions":[]}"#
+            )
+            .is_err()
+    );
+    assert!(store.search("", 4).unwrap().is_empty());
+    assert_eq!(prepare().input(), batch.input());
+
+    let output = r#"{"summary":"Objetivo inicial","sources":[1],"decisions":[1]}"#;
+    batch.commit(&store, "claude", "conversa", output).unwrap();
+    batch.commit(&store, "claude", "conversa", output).unwrap();
+    let hits = store.search("", 4).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(
+        hits.iter()
+            .any(|n| n.kind == Kind::Decision && n.body == "Decidi usar a fila")
+    );
+    let note = hits.iter().find(|n| n.kind == Kind::Summary).unwrap();
+    assert_eq!(note.revision, 1);
+    assert!(!prepare().ready(true).unwrap());
+
+    let mut next = Capture::begin(&store, "key-a", "novo-nome").unwrap();
+    next.observe(
+        "transfer:uuid:claude:msg1",
+        Role::User,
+        "Decidi usar a fila",
+    );
+    next.observe(
+        "transfer:uuid:claude:msg2",
+        Role::Assistant,
+        "token=sintetico",
+    );
+    next.observe(
+        "transfer:uuid:codex:msg4",
+        Role::User,
+        "Existe outra opção?",
+    );
+    assert!(next.ready(true).unwrap());
+    let input = next.input();
+    assert!(input.contains("Objetivo inicial"));
+    assert!(input.contains("outra opção"));
+    assert!(!input.contains("Decidi usar a fila"));
+    assert!(next.commit(&store, "codex", "nova", output).is_err());
+    next.commit(
+        &store,
+        "codex",
+        "nova",
+        r#"{"summary":"Em aberto","sources":[1],"decisions":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(store.history(&note.id).unwrap().len(), 2);
+    store.delete(&note.id, 2).unwrap();
+    assert!(Capture::begin(&store, "key-a", "renomeada").is_err());
+    assert!(Capture::begin(&store, "key-b", "tema").is_ok());
+}
+
+#[test]
+fn memory_summary_excludes_every_generation_of_a_shared_session() {
+    let home = tempfile::tempdir().unwrap();
+    let key = "abcdef0123456789abcdef0123456789";
+    exclude(home.path(), &format!("k:{key}:g:1")).unwrap();
+    assert!(excluded(home.path(), &format!("k:{key}:g:2")));
+    assert!(excluded(home.path(), &format!("k:{key}")));
+    assert!(!excluded(home.path(), "k:outra"));
+}
+
+#[test]
+fn memory_summary_pause_skips_the_gap_without_erasing_the_previous_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut batch = Capture::begin(&store, "k1", "tema").unwrap();
+    batch.observe("1", Role::User, "Objetivo original");
+    batch
+        .commit(
+            &store,
+            "claude",
+            "sessão",
+            r#"{"summary":"Ponto salvo","sources":[1],"decisions":[]}"#,
+        )
+        .unwrap();
+
+    let mut fresh = Capture::begin(&store, "k1", "tema").unwrap();
+    fresh.skip_paused("1");
+    fresh.skip_paused("2");
+    assert!(!fresh.has_events());
+    fresh.observe("3", Role::User, "Ao retomar");
+    assert!(matches!(fresh.ready(true), Ok(true)));
+    assert!(fresh.input().contains("Ponto salvo"));
+    assert!(fresh.input().contains("Ao retomar"));
+}

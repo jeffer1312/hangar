@@ -589,6 +589,9 @@ processador acima de 80% sai da escolha, e vai a que tem menos sessões trabalha
 Manda UMA sessão para outra pessoa que também usa o Hangar. Ela vê a sessão na lista dela, dentro de
 um servidor "Convite · <você>", e pode tudo ali: conversar, trocar modelo e permissão, terminal.
 
+- **Memória privada.** Se a conversa já recebeu notas do projeto, o Hangar bloqueia o
+  compartilhamento, mesmo depois de desligar a beta. Para convidar alguém, use uma conversa
+  que não tenha recebido conteúdo da [memória do projeto](#memória-do-hangar-beta).
 - **Quem entra pode tudo nesta máquina, como você.** A sessão roda comandos sem pedir permissão e o
   terminal alcança suas outras sessões. Compartilhe só com quem você confia.
 - **Pré-requisitos, uma vez só:** `sudo tailscale set --operator=$USER` (só no Linux; o `install.sh`
@@ -811,6 +814,83 @@ O Electron antigo saiu do instalador. Os ajustes de **Aparência** dessa vista:
 - **Custos e uso:** a tela **Custos** (no nativo também **Ctrl+Alt+C**) mostra tokens e custo
   estimado por dia, por conta/provedor, por CLI e por projeto. É estimativa com tarifa de API,
   não a fatura do Claude ou do ChatGPT. A cota de cada conta fica em **Contas e provedores**.
+
+### Memória do Hangar (Beta)
+
+Guarde uma decisão em uma sessão e consulte a justificativa em outra, mesmo ao trocar de
+agente ou de conta. A memória começa desligada e vale para **o servidor escolhido**. Confira
+o nome da máquina antes de ligar.
+
+- **No desktop**, abra **Configurações → Beta → Memória do Hangar**, marque **Ligada** e
+  clique em **Abrir configurações de memória**.
+- **No app do celular**, abra **Configurações → Memória** e ligue **Memória do Hangar · Beta**.
+- Se o servidor for antigo, atualize-o e use **Tentar novamente**. A tela espera a confirmação
+  do servidor antes de mostrar a memória como ligada.
+
+Reabra as sessões em andamento depois de ligar ou desligar. Com a beta ligada, o Hangar
+assume a memória automática nas sessões do Claude Code que ele inicia. Os arquivos anteriores
+e as instruções do projeto continuam no lugar. **Desligar preserva as notas.**
+
+#### Escolher como resumir
+
+Em **Configurações → Memória → Resumos**, o padrão é **Manual**. Você e o agente podem
+registrar notas sem gastar cota com resumos automáticos. Para gerá-los, escolha **Conta da
+sessão** em sessões Claude ou Codex, uma conta Claude ou Codex da lista ou **API configurada**.
+A opção de API aparece quando o servidor tem um endereço, um modelo e uma chave configurados.
+
+Nos modos automáticos, o servidor envia trechos da conversa ao provedor escolhido. Isso
+consome cota da conta ou créditos da API. A captura considera as sessões gerenciadas abertas
+depois da escolha. O histórico anterior fica de fora.
+
+**Pausar captura**, em **Notas do projeto**, interrompe os resumos automáticos só desse
+projeto. As notas continuam disponíveis. Ao retomar, o período pausado fica de fora.
+
+#### Consultar, corrigir e esquecer
+
+1. No desktop, abra uma sessão privada do projeto e vá a **Configurações → Memória →
+   Notas do projeto → Consultar, corrigir e esquecer**. No celular, toque em **Notas do projeto**
+   e escolha a **Sessão privada**.
+2. Use **Nova nota** para registrar um título e um texto. Para reencontrar uma nota, busque
+   por palavras ou cole o ID na busca. A lista mostra até 30 notas vigentes. Sem termos, as
+   fixadas vêm primeiro. A busca por texto roda no próprio servidor e dispensa chave de API.
+3. Abra o resultado e confira o título, a revisão e a fonte, quando disponível. **Histórico**
+   mostra as versões anteriores. **Corrigir → Salvar** cria outra revisão. Se a nota ou o
+   projeto mudar enquanto a tela estiver aberta, recarregue e confira antes de repetir a edição.
+4. Para excluir, abra a nota e escolha **Esquecer → Esquecer a nota**. A exclusão retira a
+   nota da busca, das consultas e da exportação. O servidor conserva os arquivos de revisão
+   e a marca de exclusão para que reconstruir o índice não faça a nota reaparecer.
+
+Dentro de uma sessão identificada, o agente pode consultar a memória e criar notas. Para
+pedir que uma nota seja esquecida, `hangar-send --memory forget <id> <revisão>` confere a
+revisão e orienta o dono a buscar o ID na página de Memória. Só o dono confirma a exclusão
+no app. Confira o título e a revisão do resultado antes de confirmar.
+
+**Importar Markdown** permite colar o texto, escolher **Revisar antes de importar**, marcar
+as notas e usar **Importar seleção**. Para voltar atrás, use **Desfazer importação** enquanto
+o lote estiver na tela. Uma edição posterior impede desfazer o lote. **Copiar notas em
+Markdown** envia os títulos e textos vigentes para a área de transferência do aparelho.
+A cópia fica fora da proteção do Hangar e não inclui o histórico de revisões.
+
+#### Revisar com o Sonho
+
+Abra **Sonho** na página de Memória. Na beta, a máquina escolhida revisa as notas e os
+resumos do próprio acervo. Ative **Sonhar este projeto** nos projetos desejados e confira a
+conta ou chave e os limites de gasto. **Sonhar agora** inicia uma rodada. A síntese aponta
+para as notas de origem. Consulte **O que mudou** e use **Desfazer** para voltar atrás se a
+síntese ainda estiver na revisão criada pela rodada. Desligar a beta devolve ao Sonho o
+comportamento anterior, de revisar a memória do Claude.
+
+#### Privacidade e limites da beta
+
+O projeto acompanha as worktrees e os clones com origem Git equivalente no mesmo servidor.
+Forks e pastas de mesmo nome ficam separados. Sem Git ou com origem ambígua, vale o caminho
+local. Sessões de convidados e conversas compartilhadas ficam fora da memória. Uma conversa
+que já recebeu conteúdo privado não pode ser compartilhada. Confira as fontes antes de
+agir sobre uma nota histórica.
+
+Nesta beta ainda não há sincronização de acervos entre máquinas, publicação para colegas
+nem busca por significado com Qwen. O app nativo de desktop e o app do celular oferecem os
+controles de memória. A PWA não tem essa página.
 
 ### Tarefas agendadas
 

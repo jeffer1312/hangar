@@ -32,7 +32,7 @@ export default function MemoriaProject() {
     {!status && d.loading ? <InfoNotice text={m.comum_carregando()} /> : null}
     {status && !project ? <InfoNotice text={m.erro_projeto_nao_encontrado()} /> : null}
     {project ? <>
-      <MachineHelp>{`${dreamFactsText(project.machines.map(d.labelOf).join(', '), project.new_sessions)}\n${dreamLastText(project.last_dream_at, project.last_cost_usd)}`}</MachineHelp>
+      <MachineHelp>{`${dreamFactsText(project.machines.map(d.labelOf).join(', '), project.new_sessions, project.id)}\n${dreamLastText(project.last_dream_at, project.last_cost_usd)}`}</MachineHelp>
       {project.last_error ? <Notice text={dreamErrorText(project.last_error)} error /> : null}
       <MachineGroup>
         <SwitchRow title={m.dream_project_enabled()} value={project.enabled} disabled={busy} onChange={(enabled) => void patch({ enabled })} />

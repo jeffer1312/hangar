@@ -55,6 +55,7 @@ hangar-terminal-pty.workspace = true
 hangar-terminal-shadow.workspace = true
 hangar-scheduled-tasks.workspace = true
 hangar-dream.workspace = true
+hangar-memory.workspace = true
 hangar-placement.workspace = true
 hangar-limit-switch.workspace = true
 hangar-ext-channel.workspace = true

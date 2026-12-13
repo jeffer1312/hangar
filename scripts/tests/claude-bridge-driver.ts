@@ -4,7 +4,7 @@ import type * as ContextModule from "../pi/lib/agent-context";
 import type { FrontmatterParser } from "../pi/lib/frontmatter";
 import type { SyncResult } from "../pi/claude-bridge";
 
-type BeforeHandler = (event: { systemPrompt: string | string[] }, ctx: { cwd: string }) => Promise<{ systemPrompt: string | string[] } | undefined>;
+type BeforeHandler = (event: { systemPrompt: string | string[] }, ctx: { cwd: string; sessionManager?: { getSessionFile(): string } }) => Promise<{ systemPrompt: string | string[] } | undefined>;
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
@@ -176,6 +176,29 @@ export default async function (pi: ExtensionAPI) {
           const text = await before({ systemPrompt: "prompt-original" }, { cwd: home });
           assert.ok(text);
           assert.equal(text.systemPrompt, "prompt-original" + memoryBlock);
+          // O subprocesso de prova só aceita a operação privada e não lê a conta real.
+          const windows = process.platform === "win32";
+          const binary = path.join(home, ".local/bin", windows ? "hangar-send.cmd" : "hangar-send");
+          write(binary, windows
+            ? '@echo off\r\nif not "%~1 %~2"=="--memory brief" exit /b 1\r\necho {"context":"nota-42"}\r\n'
+            : '#!/bin/sh\n[ "$1 $2" = "--memory brief" ] || exit 1\nprintf \'%s\\n\' \'{"context":"nota-42"}\'\n');
+          fs.chmodSync(binary, 0o700);
+          const id = "00000000-0000-4000-8000-000000000080";
+          const main = { cwd: home, sessionManager: { getSessionFile: () => path.join(home, "sessions", "data_" + id + ".jsonl") } };
+          Object.assign(process.env, { CP_PROVIDER: "omp", CP_SESSION_NAME: "tema", CP_SESSION_KEY: "c".repeat(32), CP_PI_SESSION: id, HANGAR_MEMORY_BETA: "1" });
+          const hangar = await before({ systemPrompt: original }, main);
+          assert.deepEqual(hangar?.systemPrompt, ["bloco-a", "bloco-b", "\n\nnota-42"]);
+          assert.equal(await before({ systemPrompt: hangar!.systemPrompt }, main), undefined);
+          const piPrompt = await before({ systemPrompt: "original" }, main);
+          assert.equal(piPrompt?.systemPrompt, "original\n\nnota-42");
+          assert.equal(await before({ systemPrompt: original }, { cwd: home }), undefined);
+          process.env.PI_SUBAGENT_DEPTH = "1";
+          assert.equal(await before({ systemPrompt: original }, main), undefined);
+          delete process.env.PI_SUBAGENT_DEPTH;
+          fs.unlinkSync(binary);
+          assert.equal(await before({ systemPrompt: original }, main), undefined);
+          delete process.env.HANGAR_MEMORY_BETA;
+          assert.deepEqual((await before({ systemPrompt: original }, main))?.systemPrompt, first.systemPrompt);
           // Configuração ilegível não derruba o turno: o hook desiste da memória e segue.
           write(path.join(agentDir, "claude-bridge.json"), "{quebrado");
           assert.equal(await before({ systemPrompt: "prompt-original" }, { cwd: home }), undefined);

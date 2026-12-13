@@ -18,7 +18,7 @@ use hangar_dream::state::Mode;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::round::{self, Options, USER_MEMORY_PATH};
+use super::round::{self, private, Options, USER_MEMORY_PATH};
 use super::{inventory, load_config, load_state, peers, progress, this_machine, Paths, RUNNING, WAKE};
 use crate::routes::AppState;
 
@@ -76,6 +76,10 @@ async fn route_inner(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request
     }
     if let Err(response) = crate::routes::owner_gate(&st, peer, &req).await {
         return response;
+    }
+    let legacy = matches!(path.as_str(), "/api/dream/inventory" | "/api/dream/transcript" | "/api/dream/memory" | "/api/dream/user-memory");
+    if legacy && !hangar_memory::settings::read(&st.hangar_dir).is_ok_and(|s| !s.enabled) {
+        return error(409, "dream_memory_changed", "a memória privada está ativa ou indisponível");
     }
     let query: HashMap<String, String> = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
     let method = req.method().clone();
@@ -241,6 +245,16 @@ async fn status(st: &Arc<AppState>) -> Response {
         Err(e) => return failure(&e),
     };
     let me = this_machine(st);
+    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
+    if memory.enabled {
+        let dir = st.hangar_dir.clone();
+        return match tokio::task::spawn_blocking(move || {
+            private::status(&dir, memory.generation, &state, &me).map(|projects| (state,projects))
+        }).await {
+            Ok(Ok((state,projects))) => status_response(state,projects,false),
+            _ => failure("dream_io"),
+        };
+    }
     let index = st.search.path().to_owned();
     // A mesma janela da rodada; "nova" é a mexida depois do último sonho do projeto, que é o que ela lê.
     let since = Some(Utc::now() - chrono::Duration::days(hangar_dream::budget::FIRST_DREAM_DAYS));
@@ -272,7 +286,7 @@ async fn status(st: &Arc<AppState>) -> Response {
     }
     // O projeto juntado a outro some da lista: as sessões dele já contam no destino.
     let ids: std::collections::BTreeSet<&String> =
-        state.projects.keys().chain(machines.keys()).filter(|id| !state.aliases.contains_key(*id)).collect();
+        state.projects.keys().chain(machines.keys()).filter(|id| !state.aliases.contains_key(*id) && private::project_id(id).is_none()).collect();
     let projects: Vec<Value> = ids
         .into_iter()
         .map(|id| {
@@ -288,10 +302,17 @@ async fn status(st: &Arc<AppState>) -> Response {
             })
         })
         .collect();
+    status_response(state,projects,true)
+}
+
+fn status_response(mut state: hangar_dream::state::State, projects: Vec<Value>, legacy: bool) -> Response {
+    if !legacy { state.suggestions.clear(); }
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let progress = progress::PROGRESS.borrow().clone();
-    ok(json!({"projects": projects, "month": state.month, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at,
-        "key_no_credit_at": state.key_no_credit.as_ref().map(|r| r.at)}))
+    let mut response = json!({"projects": projects, "month": state.month, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at,
+        "key_no_credit_at": state.key_no_credit.as_ref().map(|r| r.at)});
+    if !legacy { response["private_memory"] = json!(true); }
+    ok(response)
 }
 
 /// Cada mudança do andamento vira um `progress`; o primeiro sai na conexão. Mudanças seguidas se
@@ -349,6 +370,9 @@ fn calls(st: &AppState, rest: &str, query: &HashMap<String, String>) -> Response
         return failure("dream_run_not_found");
     }
     let Some(project) = query.get("project") else { return error(422, "erro_corpo_invalido", "falta o projeto") };
+    if private::project_id(project).is_some() != hangar_memory::settings::enabled(&st.hangar_dir) {
+        return failure("dream_run_not_found");
+    }
     let dir = progress::calls_dir(&Paths::of(st).runs(), run_id, project);
     let live = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(run_id);
     let Some(n) = n else {
@@ -420,7 +444,13 @@ async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: R
         Ok(s) => s,
         Err(e) => return failure(&e),
     };
-    let entry = state.projects.entry(id.clone()).or_default();
+    let private = private::project_id(&id).is_some();
+    if private != hangar_memory::settings::enabled(&st.hangar_dir) || (private && patch.alias_of.is_some()) {
+        return error(409,"dream_memory_changed","projeto fora do acervo ativo");
+    }
+    let entry = state.projects.entry(id.clone()).or_insert_with(|| hangar_dream::state::ProjectState {
+        enabled: !private, ..Default::default()
+    });
     if let Some(v) = patch.enabled {
         entry.enabled = v;
     }
@@ -467,10 +497,20 @@ async fn dismiss(st: &Arc<AppState>, req: Request) -> Response {
 }
 
 fn run_detail(st: &AppState, run_id: &str) -> Response {
-    match round::load_records(&Paths::of(st), run_id) {
-        Ok(records) => ok(json!({"run_id": run_id, "projects": records})),
-        Err(e) => failure(&e),
+    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
+    let mut records = match round::load_records(&Paths::of(st), run_id) {
+        Ok(records) => records,
+        Err(e) => return failure(&e),
+    };
+    for record in &mut records {
+        if private::project_id(&record.project).is_some() != memory.enabled {
+            return failure("dream_run_not_found");
+        }
+        if memory.enabled && let Err(e) = private::show_review(&st.hangar_dir, memory.generation, record) {
+            return failure(&e);
+        }
     }
+    ok(json!({"run_id": run_id, "projects": records}))
 }
 
 /// Grava a memória de antes onde a rodada gravou, só se a pasta ainda for a que a rodada deixou.
@@ -484,8 +524,22 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
         Err(e) => return failure(&e),
     };
     let me = this_machine(st);
+    let Ok(memory) = hangar_memory::settings::read(&st.hangar_dir) else { return failure("dream_io") };
+    if records.iter().any(|record| private::project_id(&record.project).is_some() != memory.enabled) {
+        return error(409, "dream_memory_changed", "a rodada pertence a outro acervo");
+    }
+    let _guard = if memory.enabled { None } else {
+        match super::native_guard(&st.hangar_dir, Some(memory.generation)).await {
+            Ok(guard) => Some(guard), Err(e) => return failure(&e),
+        }
+    };
     let mut results = Vec::new();
     for record in records.iter().filter(|r| project.map_or(true, |p| p == r.project)) {
+        if memory.enabled {
+            let result = load_state(st).and_then(|state| private::undo(&st.hangar_dir,memory.generation,record,&state));
+            results.push(json!({"project":record.project, "machine":me, "root":record.project, "ok":result.is_ok(), "error":result.err()}));
+            continue;
+        }
         for place in record.places.iter().filter(|p| p.written) {
             let expect = memory::digest(&place.after);
             // Só o código vai na resposta: o erro do peer e o de IO podem trazer caminho ou texto de lá.
@@ -523,6 +577,7 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
             }
             for record in &restored {
                 let entry = state.projects.entry(record.project.clone()).or_default();
+                if memory.enabled { entry.last_run_id = None; }
                 entry.last_dream_at = record.last_dream_before;
                 entry.deferred = record.deferred_before.clone();
             }
@@ -533,7 +588,7 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
             return hangar_core::http::detail(StatusCode::INTERNAL_SERVER_ERROR, &super::code_of(&e), &e, json!({"results": results}));
         }
     }
-    if project.is_none() {
+    if project.is_none() && !memory.enabled {
         results.extend(undo_user_memory(st, run_id, &me).await);
     }
     if results.is_empty() {
@@ -691,6 +746,9 @@ async fn receive_memory(st: &Arc<AppState>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    let _guard = match super::native_guard(&st.hangar_dir, None).await {
+        Ok(guard) => guard, Err(e) => return failure(&e),
+    };
     if let Err(r) = from_dreamer(st, &put.from_machine) {
         return r;
     }
@@ -721,6 +779,9 @@ async fn receive_user_memory(st: &Arc<AppState>, req: Request) -> Response {
     let put: UserMemoryPut = match body(req).await {
         Ok(p) => p,
         Err(r) => return r,
+    };
+    let _guard = match super::native_guard(&st.hangar_dir, None).await {
+        Ok(guard) => guard, Err(e) => return failure(&e),
     };
     if let Err(r) = from_dreamer(st, &put.from_machine) {
         return r;

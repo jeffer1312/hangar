@@ -1471,7 +1471,8 @@ impl RuntimeRegistry {
                         .map_err(|e|refused("reopen_settings_file",&format!("as escolhas da conversa não foram gravadas ({e}); nada foi reaberto")))?),
                     None=>None,
                 };
-                let ctx=ClaudeContext { plugin_roots:&roots,bridge:bridge.as_ref(),bridge_key:&key,runtime_config:&runtime,server_env:&env.base,
+                let ctx=ClaudeContext { memory_beta:hangar_memory::settings::enabled(&env.home.join(".hangar")),
+                    plugin_roots:&roots,bridge:bridge.as_ref(),bridge_key:&key,runtime_config:&runtime,server_env:&env.base,
                     settings:current.settings.as_ref(),settings_file:settings_file.as_deref(),read_only:read_only.as_deref(),windows:terminal.windows,initial_prompt:None,engine_route:route.as_ref(),
                     resume,allow_bypass:previous_non_plan==Some(PermissionMode::BypassPermissions) };
                 Ok(Start::Terminal(Box::new(crate::session_open::claude::pane(next,sid,&ctx)),terminal))

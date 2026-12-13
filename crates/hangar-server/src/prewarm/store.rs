@@ -198,6 +198,10 @@ impl Store {
         clients.entry(client_id.to_owned()).or_default().clone()
     }
 
+    pub(crate) fn memory_beta(&self) -> bool {
+        self.dir.parent().is_some_and(hangar_memory::settings::enabled)
+    }
+
     fn receipt(&self, key: &str) -> PathBuf { self.dir.join(format!("{key}.json")) }
 
     fn cleaner(&self) -> Cleaner {
@@ -227,6 +231,11 @@ impl Store {
     /// renovado; impressão nova (ou processo morto) = a velha sai e outra sobe. A recusa é a da abertura.
     /// Um `DELETE` do mesmo `client_id` no meio solta o que este `PUT` subir.
     pub async fn reserve(&self, launcher: &dyn Launcher, request: &SessionOpenRequest, client_id: &str) -> Result<Ticket, OpenError> {
+        // O SessionStart da reserva acontece antes do sidecar, sem identidade para ler o índice.
+        if self.memory_beta() {
+            self.release_client(client_id, "memoria").await;
+            return Err(super::unsupported("memória privada"));
+        }
         if let Err(error) = super::scope(request) {
             // A tela saiu do escopo: a reserva que ela tinha não serve mais.
             self.release_client(client_id, "fora_do_escopo").await;
@@ -318,6 +327,9 @@ impl Store {
 
     async fn start(&self, launcher: &dyn Launcher, planned: Planned, request: &SessionOpenRequest, client_id: &str, claim: NameClaim)
         -> Result<Ticket, OpenError> {
+        if planned.launch.env.contains_key(hangar_terminal_launch::MEMORY_BETA_ENV) {
+            return Err(super::unsupported("memória privada"));
+        }
         let spawned = launcher.spawn(&planned, &self.sidecar_dir).await?;
         let Planned { spec, session_id, fingerprint, config_dir, account, previous_non_plan, settings, .. } = planned;
         let adoption = super::adoption_spec(&spec);

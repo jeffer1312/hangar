@@ -671,6 +671,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de registrar a conta pronta, com dependências de produção sem scripts de instalação ou links de
   binários. O passo de máquina `2026-10-29-codex-preparo-unico` repara as instalações anteriores uma
   vez, preservando hooks pessoais e comandos próprios que já funcionam.
+- **A beta de memória desliga a memória automática do Claude só nos processos gerenciados.**
+  A escolha vale na partida, sem reaproveitar reserva pré-aquecida. O índice entra no
+  `SessionStart` da conversa principal. A reconciliação de memória do Claude no Codex fica
+  suspensa enquanto a beta está ligada, preservando arquivos e preferências anteriores.
+  [Prova com marcadores](#índice-privado-na-abertura-13122026).
 - **A memória do Claude só é vista pelo Codex com uma CONVERSA ao lado dela** — e não basta o
   `.jsonl` existir: sessão que abriu e nunca conversou é descartada igual. Copiar só a `memory/`
   faz a reconciliação terminar `ok` sem trazer nada. Como o critério do detector não é documentado,
@@ -5030,6 +5035,22 @@ recupera buffering por `thread/read`/`thread/resume`; reiniciar o backend perde 
   `/provider`, `/provider/v1`, `/v1` e na raiz — e o codex-cli 0.153.1 recusa `wire_api = "chat"`
   ao carregar a config. O bloco fica lá como promessa vazia; testar Codex noutro modelo hoje só
   com provedor que fale Responses API (a OpenCode fala, mas a conta estava sem saldo).
+
+## Índice privado na abertura (13/12/2026)
+
+Com o Claude Code 2.1.346 em ambiente isolado e respostas HTTP simuladas, tanto na abertura
+quanto na retomada, a requisição continha uma ocorrência do marcador de `CLAUDE.md`. Com a
+beta desligada, havia também uma do marcador de `MEMORY.md` e zero do índice do Hangar.
+Com a beta ligada, as contagens ficaram em zero para `MEMORY.md` e uma para o Hangar.
+A injeção pelo envio do prompt podia reaparecer no histórico. Por isso só o evento
+`SessionStart` entrega o índice ao Claude. O orçamento é de oito notas vigentes e 4.096 bytes
+UTF-8, incluindo aviso de omissão e referências por ID.
+
+O lançador define `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` antes da partida e conserva a escolha
+herdada para relançamentos com a beta desligada. A reserva sem identidade confirmada não
+pode receber o índice. O Hangar não altera os arquivos do Claude nem desinstala plugins.
+Pi e omp usam a ponte da conversa principal e o Antigravity usa o hook de abertura.
+Codex e Kimi consultam sob demanda pela integração disponível na sessão.
 
 ## Memórias do Claude no Codex (11/09/2026, CLI 0.154.0)
 
