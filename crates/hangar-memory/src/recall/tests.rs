@@ -92,3 +92,31 @@ fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
     store.delete(&note.id, 2).unwrap();
     assert!(render(&store, &hits, "claude", &[]).unwrap().is_empty());
 }
+
+#[test]
+fn memory_first_prompt_preserves_late_identifiers_and_requires_whole_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            title: "Decisão LIV-4980".into(),
+            body: "Manter 498 registros de auditoria. Retenção dos comprovantes.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let late=useful("investigar retenção pagamentos comprovantes arquivos históricos decisões auditoria LIV-498").unwrap();
+    assert!(late.remote_query().is_none());
+    assert!(late.terms.len() <= 8);
+    assert!(select(&store, &late, None).unwrap().is_empty());
+    assert!(
+        select(&store, &useful("corrigir LIV-498").unwrap(), None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        select(&store, &useful("corrigir LIV-4980").unwrap(), None)
+            .unwrap()
+            .len(),
+        1
+    );
+}

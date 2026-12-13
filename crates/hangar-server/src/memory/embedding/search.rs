@@ -64,6 +64,7 @@ async fn run(
     let checked = scope.clone();
     let expected = grant.clone();
     let submitted = text.trim().to_owned();
+    let watcher = attempt.clone();
     let sending = tokio::task::spawn_blocking(move || {
         let dir = &state.hangar_dir;
         access::in_project(dir, checked.generation, &checked.cwd, |store| {
@@ -97,7 +98,11 @@ async fn run(
     .await
     .ok()?
     .ok()??;
-    match sending.response.await {
+    let answer = match watcher {
+        Some(attempt) => attempt.until_closed(sending.response).await?,
+        None => sending.response.await,
+    };
+    match answer {
         Ok(mut vectors) => Some(Query {
             grant,
             vector: vectors.pop()?,

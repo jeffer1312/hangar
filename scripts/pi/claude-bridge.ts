@@ -505,6 +505,18 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 	let active: Recall | undefined;
 	let acceptedTurn: string | undefined;
 	let stopping: Promise<void> | undefined;
+	// No omp, o filho usa a mesma ponte e grava em <nome do transcript principal>/<agente>.jsonl.
+	function isOmpChild(ctx: PromptContext) {
+		if (harness !== "omp") return false;
+		try {
+			const file = ctx.sessionManager?.getSessionFile();
+			return !!file && /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[0-9a-fA-F-]{36}$/.test(path.basename(path.dirname(file)));
+		} catch {
+			// Sem prova de que é o filho, preserve o cancelamento da sessão principal.
+			return false;
+		}
+	}
+
 	function stopRecall() {
 		const previous = active;
 		if (!previous) return stopping;
@@ -528,22 +540,26 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 		});
 	}
 
-	pi.on("agent_end", stopRecall);
-	pi.on("session_shutdown", stopRecall);
+	function finishRecall(_event: unknown, ctx: PromptContext) {
+		if (!isOmpChild(ctx)) return stopRecall();
+	}
+
+	pi.on("agent_end", finishRecall);
+	pi.on("session_shutdown", finishRecall);
 	pi.on("message_start", (event, ctx) => {
-		if (!active || event.message.role !== "user") return;
+		if (!active || event.message.role !== "user" || isOmpChild(ctx)) return;
 		// Orientação em voo pode chegar sem um segundo before_agent_start.
 		if (active.userSeen || mainConversation(ctx, harness) !== active.identity) return stopRecall();
 		active.userSeen = true;
 	});
 	pi.on("tool_result", (event, ctx) => {
-		if (!active) return;
+		if (!active || isOmpChild(ctx)) return;
 		if (mainConversation(ctx, harness) !== active.identity) return stopRecall();
 		active.tool = event.toolCallId;
 	});
 	pi.on("before_provider_request", async (event, ctx) => {
 		const recall = active;
-		if (!recall?.userSeen || !recall.tool || recall.turn !== acceptedTurn) return;
+		if (!recall?.userSeen || !recall.tool || recall.turn !== acceptedTurn || isOmpChild(ctx)) return;
 		if (mainConversation(ctx, harness) !== recall.identity) return stopRecall();
 		// Só o formato de chat já montado, depois da ferramenta desta geração. Nunca o transcript.
 		const payload = event.payload as { messages?: { role: string; content: unknown; tool_call_id?: string }[] };
@@ -565,6 +581,7 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 
 	let avisouConfig = false;
 	pi.on("before_agent_start", async (event, ctx) => {
+		if (active && isOmpChild(ctx)) return;
 		void stopRecall();
 		let config: Config;
 		try { config = loadConfig(); avisouConfig = false; }

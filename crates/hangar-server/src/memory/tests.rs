@@ -350,6 +350,7 @@ async fn memory_first_prompt_discards_cancelled_edited_and_unauthorized_results(
         let start = json!({"action":"recall_start","turn_id":"old","query":"Corrigir custo do comprovante"});
         post(&api, start.clone(), Some(SID), StatusCode::OK).await;
         st.recall.completed.notified().await;
+        assert!(super::recall::ready(&st));
         let mut expected = StatusCode::OK;
         match change {
             "stop" => {
@@ -407,6 +408,19 @@ async fn memory_first_prompt_discards_cancelled_edited_and_unauthorized_results(
             result["context"].as_str().unwrap_or_default().is_empty(),
             "{change}"
         );
+        if change == "edit" {
+            let second = post(
+                &api,
+                json!({"action":"recall_take","turn_id":"old"}),
+                Some(SID),
+                StatusCode::OK,
+            )
+            .await;
+            for value in [result, second] {
+                assert_eq!(value["pending"], false);
+                assert_eq!(value["finished_without_match"], true);
+            }
+        }
         assert!(!hangar_memory::privacy::private_conversation(
             &st.hangar_dir,
             SID

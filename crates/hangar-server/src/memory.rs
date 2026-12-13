@@ -351,7 +351,7 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
         }
         match action {
             Action::RecallStart { turn_id, query } => {
-                recall::start(st, &parts.headers, turn_id, query)
+                recall::start(st, &parts.headers, turn_id, query).await
             }
             Action::RecallTake { turn_id } => recall::take(st, &parts.headers, &turn_id).await,
             Action::RecallStop { turn_id } => recall::stop(&st, &parts.headers, &turn_id),
@@ -514,17 +514,18 @@ async fn execute(
     let generation = authorized.generation;
     let check = authorized.clone();
     let rebinding = matches!(action, Action::Bind { .. } | Action::Unbind);
-    let mut result = tokio::task::spawn_blocking(move || {
+    let (mut result,shown) = tokio::task::spawn_blocking(move || {
+        let mut shown=Vec::new();
         if matches!(action, Action::Unbind) {
             return settings::with_enabled(&dir, generation, |root| {
                 if privacy::excluded(&dir, check.identity()) || project::bound_target(root, &path)? != check.project {
                     return Err(Error::ScopeChanged);
                 }
                 project::unbind(root, &path)?;
-                Ok(json!({"bound":false}))
+                Ok((json!({"bound":false}),shown))
             });
         }
-        access::in_project(&dir, generation, &path, |store| {
+        let result=access::in_project(&dir, generation, &path, |store| {
             let root = dir.join("memory");
             if store.project_id()? != check.project {
                 return Err(Error::ScopeChanged);
@@ -560,7 +561,10 @@ async fn execute(
                 other => other,
             };
             let result = if matches!(other,Action::Brief) {
-                recall::brief(&state,&check,store)?
+                let notes=store.search("",hangar_memory::brief::MAX_NOTES+1)?;
+                let (context,refs)=hangar_memory::brief::opening(&notes);
+                shown=refs;
+                json!({"context":context})
             } else if let Action::Search {query,limit,..} = other {
                 let mut result = embedding::results(&state,store,&query,limit,vector)?;
                 if !agent {
@@ -582,7 +586,8 @@ async fn execute(
                 privacy::disclose(&dir, check.identity())?;
             }
             Ok(result)
-        })
+        })?;
+        Ok((result,shown))
     })
     .await
     .map_err(|_| Error::Unavailable)??;
@@ -595,6 +600,7 @@ async fn execute(
     if current != expected {
         return Err(Error::ScopeChanged);
     }
+    recall::record_opening(&st, &current, shown)?;
     if !agent {
         result["scope_id"] = json!(current.project);
     }

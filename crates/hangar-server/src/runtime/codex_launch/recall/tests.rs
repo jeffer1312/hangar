@@ -17,27 +17,55 @@ fn memory_recall_codex_requires_beta_and_a_session_key() {
 
 #[test]
 fn memory_recall_codex_trusts_only_its_session_commands_in_both_transports() {
-    let flags = overrides(&format!("/bin/hangar {MODE} {}", "a".repeat(32)));
-    let state = &flags["hooks.state"];
-    assert_eq!(state.as_table().unwrap().len(), EVENTS.len());
-    assert_eq!(
-        state["/<session-flags>/config.toml:post_tool_use:0:0"]["trusted_hash"].as_str(),
-        Some("sha256:b9145f7c17064eaca25bfd89f56ba07dd22bdf7969a72f77563602b5aba7f36f")
-    );
-    let other = overrides(&format!("/bin/hangar {MODE} {}", "b".repeat(32)));
-    for (event, label) in EVENTS {
-        let key = format!("/<session-flags>/config.toml:{label}:0:0");
-        assert_ne!(state[&key], other["hooks.state"][&key]);
-        let key = format!("hooks.{event}");
-        let via_thread = json!(&flags[&key]);
-        assert_eq!(via_thread[0]["hooks"][0]["timeout"], 2);
-        assert_eq!(via_thread[0]["hooks"][0]["type"], "command");
+    let key = "a".repeat(32);
+    for (windows, source) in [
+        (false, "/<session-flags>/config.toml"),
+        (true, r"C:\<session-flags>\config.toml"),
+    ] {
+        let flags = overrides("/bin/hangar", &key, windows);
+        let state = &flags["hooks.state"];
+        assert_eq!(state.as_table().unwrap().len(), EVENTS.len());
+        assert_eq!(
+            state[format!("{source}:post_tool_use:0:0")]["trusted_hash"].as_str(),
+            Some("sha256:bf2f6d6be8e8ce3780495f0663e14dd0149b128827541bccc59a629d51153cab")
+        );
+        let other = overrides("/bin/hangar", &"b".repeat(32), windows);
+        for (event, label) in EVENTS {
+            let id = format!("{source}:{label}:0:0");
+            assert_ne!(state[&id], other["hooks.state"][&id]);
+            let name = format!("hooks.{event}");
+            let via_thread = json!(&flags[&name]);
+            assert!(!via_thread.to_string().contains(&key), "{name}");
+            assert_eq!(via_thread[0]["hooks"][0]["timeout"], 2);
+            assert_eq!(via_thread[0]["hooks"][0]["type"], "command");
+        }
+        let mut argv = Vec::new();
+        append_args(&mut argv, flags);
+        assert_eq!(argv.len(), (EVENTS.len() + 1) * 2);
+        assert!(!argv.iter().any(|arg| arg.contains(&key)), "argv");
     }
-    let with_spaces = overrides(r#"'/pasta com espaço/hangar' codex-recall-hook abc"#);
+    let with_spaces = overrides("'/pasta com espaço/hangar'", &key, false);
     for (_, value) in with_spaces {
         let via_cli = value.to_string().parse::<toml::Value>().unwrap();
         assert_eq!(json!(via_cli), json!(value));
     }
+}
+
+#[test]
+fn memory_recall_codex_resolves_the_sidecar_only_for_the_same_key_and_thread() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = crate::runtime::codex_sidecar::dir(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    for (sid, key) in [("alfa", "a".repeat(32)), ("beta", "b".repeat(32))] {
+        let meta = json!({"name":sid,"key":key,"thread_id":sid});
+        std::fs::write(dir.join(format!("{sid}.json")), meta.to_string()).unwrap();
+    }
+    let key = "a".repeat(32);
+    let id = session_fingerprint(&key);
+    assert!(session_key(home.path(), "alfa", &id) == Some(key));
+    assert!(session_key(home.path(), "beta", &id).is_none());
+    assert!(session_key(home.path(), "alfa", &session_fingerprint(&"b".repeat(32))).is_none());
+    assert!(session_key(home.path(), "filha", &id).is_none());
 }
 
 #[test]

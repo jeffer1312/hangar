@@ -25,10 +25,12 @@ const write = (file: string, content: string) => {
 const agent = (name: string, extra = "") => `---\nname: ${JSON.stringify(name)}\ndescription: 'Revisão: fixture sintética'\ntools: [Read, Glob, Task, mcp__fixture__lookup]\nmodel: opus\n${extra}---\nRevise somente o fixture.\n`;
 
 async function exerciseRecall(pi: ExtensionAPI, module: typeof BridgeModule, id: string) {
-  const main = { cwd: home, sessionManager: { getSessionFile: () => path.join(home, "sessions", "data_" + id + ".jsonl") } };
+  const stem = path.join(home, "sessions", "2026-12-13T10-00-00-000Z_" + id);
+  const main = { cwd: home, sessionManager: { getSessionFile: () => stem + ".jsonl" } };
+  const child = { cwd: home, sessionManager: { getSessionFile: () => path.join(stem, "Revisor.jsonl") } };
   const payload = { messages: [{ role: "system", content: "base" }, { role: "user", content: "pedido" },
     { role: "assistant", content: "" }, { role: "tool", tool_call_id: "leitura" }] };
-  for (const scenario of ["ready", "abort", "end", "steer", "switch"]) {
+  for (const scenario of ["ready", "abort", "end", "shutdown", "steer", "switch"]) {
     const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
     const api = new Proxy(pi, {
       get(target, key) {
@@ -64,9 +66,19 @@ async function exerciseRecall(pi: ExtensionAPI, module: typeof BridgeModule, id:
     assert.deepEqual(requests[1], { action: "recall_start", turn_id, query: "pedido" });
     await tool();
     if (scenario === "end") await emit("agent_end");
+    if (scenario === "shutdown") await emit("session_shutdown", { reason: "resume" });
     if (scenario === "steer") await user();
     if (scenario === "switch") await before("outro pedido");
     if (scenario === "ready") {
+      // O omp compartilha a ponte entre o agente principal e os filhos da ferramenta.
+      const fromChild = (name: string, event = {}) => handlers.get(name)!(event, child);
+      assert.equal(await fromChild("before_agent_start", { systemPrompt: "base", prompt: "subtarefa" }), undefined);
+      await fromChild("message_start", { message: { role: "user" } });
+      await fromChild("tool_result", { toolCallId: "do-filho" });
+      assert.equal(await fromChild("before_provider_request", { payload }), undefined);
+      await fromChild("agent_end");
+      await fromChild("session_shutdown");
+      assert.equal(requests.length, 2, "o filho não pode retirar nem cancelar a referência do principal");
       assert.equal(await take(), undefined);
       pending = false;
       await tool();

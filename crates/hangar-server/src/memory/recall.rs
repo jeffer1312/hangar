@@ -30,6 +30,7 @@ pub(super) struct Attempt {
     semantic_revision: u64,
     started: Instant,
     phase: Mutex<Phase>,
+    cancelled: tokio::sync::Notify,
 }
 
 enum Phase {
@@ -56,6 +57,17 @@ impl Attempt {
             .phase
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Phase::Closed;
+        self.cancelled.notify_one();
+    }
+    pub(super) async fn until_closed<T>(
+        &self,
+        request: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        tokio::select! {
+            biased;
+            _=self.cancelled.notified()=>None,
+            result=request=>Some(result),
+        }
     }
     fn pending(&self) -> bool {
         self.live()
@@ -85,13 +97,11 @@ fn opening_key(scope: &Scope) -> String {
     )
 }
 
-pub(super) fn brief(
+pub(super) fn record_opening(
     st: &AppState,
     scope: &Scope,
-    store: &hangar_memory::store::Store,
-) -> Result<Value, Error> {
-    let notes = store.search("", hangar_memory::brief::MAX_NOTES + 1)?;
-    let (context, shown) = hangar_memory::brief::opening(&notes);
+    shown: Vec<(String, u64)>,
+) -> Result<(), Error> {
     if scope.provider == "claude" && !shown.is_empty() {
         let mut opened = st.recall.opened.lock().map_err(|_| Error::Unavailable)?;
         if opened.len() >= MAX_ACTIVE
@@ -101,7 +111,7 @@ pub(super) fn brief(
         }
         opened.insert(opening_key(scope), shown);
     }
-    Ok(json!({"context":context}))
+    Ok(())
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, Error> {
@@ -126,7 +136,7 @@ fn slot(headers: &HeaderMap, turn: &str) -> Result<String, Error> {
     Ok(sha256_hex(format!("{key}\0{sid}").as_bytes()))
 }
 
-pub(super) fn start(
+pub(super) async fn start(
     st: Arc<AppState>,
     headers: &HeaderMap,
     turn: String,
@@ -159,23 +169,24 @@ pub(super) fn start(
             semantic_revision: config.semantic_revision,
             started: Instant::now(),
             phase: Mutex::new(Phase::Pending),
+            cancelled: tokio::sync::Notify::new(),
         });
         active.insert(id, value.clone());
         value
     };
-    let mut caller = HeaderMap::new();
-    for name in [
-        "x-hangar-key",
-        "x-hangar-session",
-        "x-hangar-pane",
-        "x-hangar-conversation",
-    ] {
-        if let Some(value) = headers.get(name) {
-            caller.insert(name, value.clone());
+    // A busca é assíncrona, mas o aceite deve identificar o projeto antes de liberar o hook.
+    let current = match authorize(&st, headers).await {
+        Ok(current) => current,
+        Err(e) => {
+            attempt.close();
+            return Err(e);
         }
+    };
+    if !attempt.pending() || current.generation != attempt.generation {
+        return Ok(json!({"accepted":false}));
     }
     tokio::spawn(async move {
-        let found = search(&st, &caller, &attempt, prompt.unwrap()).await;
+        let found = search(&st, current, &attempt, prompt.unwrap()).await;
         let Ok(mut phase) = attempt.phase.lock() else {
             return;
         };
@@ -246,11 +257,10 @@ fn checked<T>(
 
 async fn search(
     st: &Arc<AppState>,
-    headers: &HeaderMap,
+    current: Scope,
     attempt: &Arc<Attempt>,
     prompt: Prompt,
 ) -> Result<Ready, Error> {
-    let current = authorize(st, headers).await?;
     if current.generation != attempt.generation || !attempt.pending() {
         return Err(Error::Disabled);
     }
@@ -346,6 +356,7 @@ pub(super) async fn take(
         };
         ready
     };
+    let _finish = Collection(attempt.clone());
     let current = match authorize(&st, headers).await {
         Ok(scope) => scope,
         Err(error) => {
@@ -388,4 +399,56 @@ pub(super) async fn take(
     })
     .await
     .map_err(|_| Error::Unavailable)?
+}
+
+// Toda saída sem entrega, inclusive o abandono do HTTP, encerra a coleta.
+struct Collection(Arc<Attempt>);
+
+impl Drop for Collection {
+    fn drop(&mut self) {
+        let mut phase = self
+            .0
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*phase, Phase::Collecting) {
+            *phase = Phase::NoMatch;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn ready(st: &AppState) -> bool {
+    st.recall
+        .active
+        .lock()
+        .unwrap()
+        .values()
+        .any(|a| matches!(*a.phase.lock().unwrap(), Phase::Ready(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn memory_first_prompt_stop_drops_a_pending_provider_request() {
+        use futures_util::FutureExt;
+        let attempt = Attempt {
+            turn: "turn".into(),
+            digest: "digest".into(),
+            generation: 1,
+            semantic_revision: 2,
+            started: Instant::now(),
+            phase: Mutex::new(Phase::Pending),
+            cancelled: tokio::sync::Notify::new(),
+        };
+        let (reply, waiting) = tokio::sync::oneshot::channel::<()>();
+        let mut in_flight = Box::pin(attempt.until_closed(waiting));
+        assert!(in_flight.as_mut().now_or_never().is_none());
+        attempt.close();
+        assert!(in_flight.await.is_none());
+        assert!(reply.send(()).is_err());
+        assert!(attempt.admit(|| ()).is_none());
+    }
 }

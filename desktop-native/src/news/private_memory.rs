@@ -111,6 +111,7 @@ pub(super) fn first_prompt(
         .child(
             div().flex().child(
                 Button::new("news-first-prompt-confirm")
+                    .tab_stop(false)
                     .small()
                     .outline()
                     .label(tr_shared("memory_semantic_confirm", &[])),

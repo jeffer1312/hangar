@@ -1,12 +1,13 @@
 //! Hooks da memória só na configuração da conversa que o Hangar abre.
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use toml::Table;
 
 pub const MODE: &str = "codex-recall-hook";
+pub(crate) const MARKERS: &str = ".hangar-recall";
 const EVENTS: [(&str, &str); 4] = [
     ("UserPromptSubmit", "user_prompt_submit"),
     ("PostToolUse", "post_tool_use"),
@@ -24,9 +25,10 @@ struct Event {
     parent_thread_id: Option<serde::de::IgnoredAny>,
 }
 
-pub fn run(key: Option<&str>) -> std::process::ExitCode {
+pub fn run(fingerprint: Option<&str>) -> std::process::ExitCode {
     let mut input = Vec::new();
-    if let Some(key) = key.filter(|key| valid_key(key))
+    if let Some(fingerprint) =
+        fingerprint.filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         && let Some(home) = std::env::home_dir()
         && std::io::stdin()
             .lock()
@@ -34,8 +36,9 @@ pub fn run(key: Option<&str>) -> std::process::ExitCode {
             .read_to_end(&mut input)
             .is_ok()
         && let Some(output) = handle(&home, &input, |sid, body| {
+            let key = session_key(&home, sid, fingerprint)?;
             hangar_agent_hooks::recall_request(
-                key,
+                &key,
                 sid,
                 None,
                 crate::connectors_cli::local_server,
@@ -69,7 +72,34 @@ pub(crate) fn flags(key: &str) -> Table {
     } else {
         hangar_terminal_launch::quote(path, false)
     };
-    overrides(&format!("{program} {MODE} {key}"))
+    overrides(&program, key, cfg!(windows))
+}
+
+pub(crate) fn marker_base(home: &Path) -> PathBuf {
+    home.join(".claude")
+}
+
+pub(crate) fn append_args(argv: &mut Vec<String>, flags: Table) {
+    for (name, value) in flags {
+        argv.extend(["-c".into(), format!("{name}={value}")]);
+    }
+}
+
+fn session_fingerprint(key: &str) -> String {
+    hangar_core::ids::sha256_hex(format!("hangar:codex-recall:v1\0{key}").as_bytes())
+}
+
+// O ambiente do pool não identifica a conversa. Só o sidecar da mesma vida fornece a chave.
+fn session_key(home: &Path, sid: &str, fingerprint: &str) -> Option<String> {
+    let dir = super::codex_sidecar::dir(home);
+    let sessions = crate::list::discover_other::sidecars(&dir, "codex", &mut Default::default());
+    sessions.iter().find_map(|(_, meta)| {
+        if meta.get("thread_id")?.as_str()? != sid {
+            return None;
+        }
+        let key = meta.get("key")?.as_str()?;
+        (valid_key(key) && session_fingerprint(key) == fingerprint).then(|| key.to_owned())
+    })
 }
 
 fn valid_key(key: &str) -> bool {
@@ -80,7 +110,14 @@ fn enabled(home: &Path, key: &str) -> bool {
     valid_key(key) && hangar_memory::settings::enabled(&home.join(".hangar"))
 }
 
-fn overrides(base: &str) -> Table {
+fn overrides(program: &str, key: &str, windows: bool) -> Table {
+    let base = format!("{program} {MODE} {}", session_fingerprint(key));
+    // Mesma origem sintética que o Codex usa em synthetic_layer_path.
+    let source = if windows {
+        r"C:\<session-flags>\config.toml"
+    } else {
+        "/<session-flags>/config.toml"
+    };
     let mut flags = Table::new();
     let mut state = Table::new();
     for (event, label) in EVENTS {
@@ -96,10 +133,7 @@ fn overrides(base: &str) -> Table {
         ]});
         let hash = hangar_core::ids::sha256_hex(declaration.to_string().as_bytes());
         let trusted = toml::toml! { trusted_hash = (format!("sha256:{hash}")) };
-        state.insert(
-            format!("/<session-flags>/config.toml:{label}:0:0"),
-            trusted.into(),
-        );
+        state.insert(format!("{source}:{label}:0:0"), trusted.into());
         let group = toml::toml! { hooks = [{type = "command", command = (command), timeout = 2}] };
         flags.insert(
             format!("hooks.{event}"),
@@ -127,7 +161,7 @@ fn handle(
     // Mesma pasta dos marcadores já podados por identidade da conversa.
     let sid = &event.session_id;
     let text = hangar_agent_hooks::recall(
-        &home.join(".claude/.hangar-recall"),
+        &marker_base(home).join(MARKERS),
         sid,
         name,
         Some(&event.turn_id),

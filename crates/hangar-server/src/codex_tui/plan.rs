@@ -198,9 +198,8 @@ pub(crate) fn server_argv(codex: &str, plan: &Plan, endpoint: &str, tier: Option
     argv.extend(crate::runtime::codex_launch::identity(env));
     if let Some(key) = env.get("CP_SESSION_KEY")
         && !plan.config.iter().any(|arg| arg.trim_start().starts_with("hooks")) {
-        for (name, value) in crate::runtime::codex_launch::recall::flags(key) {
-            argv.extend(["-c".into(), format!("{name}={value}")]);
-        }
+        use crate::runtime::codex_launch::recall;
+        recall::append_args(&mut argv, recall::flags(key));
     }
     argv.extend(plan.config.iter().flat_map(|value| ["-c".to_owned(), value.clone()]));
     argv

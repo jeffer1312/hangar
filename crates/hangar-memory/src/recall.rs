@@ -44,8 +44,7 @@ pub fn useful(text: &str) -> Option<Prompt> {
     }
     let mut terms = Vec::new();
     let mut identifier = false;
-    for word in text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
-        let word = word.trim_matches(['-', '_']);
+    for word in words(text) {
         if word.len() > 48 || word.chars().any(|c| c.is_ascii_digit()) && word.len() >= 24 {
             return None;
         }
@@ -85,11 +84,14 @@ pub fn useful(text: &str) -> Option<Prompt> {
         {
             continue;
         }
-        if terms.len() < MAX_TERMS {
-            identifier |= is_identifier(word);
-            terms.push(lower);
-        }
+        identifier |= is_identifier(word);
+        terms.push(lower);
     }
+    if terms.iter().filter(|term| is_identifier(term)).count() > MAX_TERMS {
+        return None;
+    }
+    terms.sort_by_key(|term| !is_identifier(term));
+    terms.truncate(MAX_TERMS);
     if terms.is_empty() || (terms.len() == 1 && !identifier && terms[0].chars().count() < 5) {
         return None;
     }
@@ -97,6 +99,11 @@ pub fn useful(text: &str) -> Option<Prompt> {
         query: terms.join(" "),
         terms,
     })
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .map(|s| s.trim_matches(['-', '_']))
 }
 
 fn is_identifier(word: &str) -> bool {
@@ -117,8 +124,9 @@ pub fn select(store: &Store, prompt: &Prompt, vector: Option<&[f32]>) -> Result<
             candidate.0 += 1;
             candidate.2 |= is_identifier(term)
                 && (note.id.eq_ignore_ascii_case(term)
-                    || note.title.to_lowercase().contains(term)
-                    || note.body.to_lowercase().contains(term));
+                    || words(&note.title)
+                        .chain(words(&note.body))
+                        .any(|w| w.to_lowercase() == *term));
         }
     }
     if let Some(query) = vector

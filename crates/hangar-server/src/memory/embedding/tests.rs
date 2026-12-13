@@ -445,10 +445,19 @@ async fn memory_embedding_keeps_plain_ids_local_and_does_not_suspend_query_failu
 
 #[tokio::test]
 async fn memory_first_prompt_only_uses_vectors_with_the_specific_permission() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static QUERIES: AtomicUsize = AtomicUsize::new(0);
     let sid = super::super::tests::SID;
     for enabled in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let st = Arc::new(setup(dir.path()));
+        let mut app = setup(dir.path());
+        app.embeddings.transport = Some(|inputs| {
+            if inputs[0].starts_with("Instruct:") {
+                QUERIES.fetch_add(1, Ordering::Relaxed);
+            }
+            sample(inputs)
+        });
+        let st = Arc::new(app);
         let api = super::super::router(st.clone());
         let note = create(&st, "Acervo da biblioteca");
         let consent = preview(&api).await;
@@ -469,6 +478,7 @@ async fn memory_first_prompt_only_uses_vectors_with_the_specific_permission() {
         let response = post(&api, signal, Some(sid), StatusCode::OK).await;
         assert_eq!(response["accepted"], true);
         st.recall.completed.notified().await;
+        assert_eq!(QUERIES.load(Ordering::Relaxed), usize::from(enabled));
         let result = post(
             &api,
             json!({"action":"recall_take","turn_id":"original"}),

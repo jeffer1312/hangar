@@ -2,7 +2,7 @@
 titulo: Notas do projeto desde o primeiro pedido (Beta)
 tipo: melhoria
 onde: todos
-experimente: Em Configurações › Memória, abra as notas do projeto e escolha Revisar envio para conhecer a opção Incluir o primeiro pedido.
+experimente: Em Configurações › Memória, abra as notas do projeto. Se a busca por significado já estiver ativa, escolha Desativar primeiro. Em Revisar envio, marque Incluir o primeiro pedido e escolha Autorizar e ativar.
 animacao: memory-first-prompt
 ancora: settings-memory-semantic
 ---
