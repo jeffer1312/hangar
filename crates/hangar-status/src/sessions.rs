@@ -79,7 +79,7 @@ pub trait ProcessReading {
 }
 
 /// A variável com a chave da sessão que o Codex põe no ambiente de cada comando da conversa.
-pub const SESSION_KEY_VAR: &str = "CP_SESSION_KEY";
+const SESSION_KEY_VAR: &str = "CP_SESSION_KEY";
 
 /// A CPU do `sysinfo` só vale depois de duas atualizações do mesmo `System`: quem chama garante isso.
 impl ProcessReading for sysinfo::System {
@@ -110,7 +110,7 @@ pub struct Root {
 
 /// Um `codex app-server` dividido pelas sessões sem terminal da mesma conta: `cano` é o pai dele e
 /// `sessions` dá o nome de cada sessão pela chave dela.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SharedPool {
     pub cano: u32,
     pub sessions: HashMap<String, String>,
@@ -186,21 +186,26 @@ pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server
         acc.count += 1;
         acc.add(&stat);
     }
-    let pooled = pooled_roots(pools, children, procs);
+    // Pid de cano que agora é de outro programa (o pool morreu): não é do Hangar.
+    let pools: Vec<&SharedPool> = pools.iter()
+        .filter(|pool| procs.read(pool.cano).is_some_and(|stat| ProcessGroup::from_executable(&stat.name) == Some(ProcessGroup::Cano)))
+        .collect();
+    let pooled = pooled_roots(&pools, children, procs);
     for row in rows.iter().filter(|row| !is_dead(row)) {
         let provider = providers.entry(row.provider.as_str()).or_default();
         provider.count += 1;
         let mut own = Acc::default();
-        let roots = if row.asleep { None } else { Some(pids.get(&row.name).into_iter().chain(pooled.get(&row.name)).flatten()) };
-        let stack = roots.into_iter().flatten().map(|root| (root.pid, root.group)).collect();
-        walk(stack, &mut seen, children, procs, provider, &mut groups, Some(&mut own));
+        let stack = if row.asleep { Vec::new() } else {
+            pids.get(&row.name).into_iter().chain(pooled.get(&row.name)).flatten().map(|root| (root.pid, root.group)).collect()
+        };
+        walk(stack, &mut seen, children, procs, provider, &mut groups, &mut own);
         items.push(SessionUse { name: row.name.clone(), provider: row.provider.clone(), headless: row.headless, asleep: row.asleep,
             state: row.state.clone(), rss_bytes: own.rss, cpu_pct: own.cpu, created_at: None, cpu_series: Vec::new() });
     }
     // Depois das sessões: o que sobra do pool (app-server, MCPs) é do provedor e de sessão nenhuma.
     for pool in pools {
         let provider = providers.entry(POOL_PROVIDER).or_default();
-        walk(vec![(pool.cano, Some(ProcessGroup::Cano))], &mut seen, children, procs, provider, &mut groups, None);
+        walk(vec![(pool.cano, Some(ProcessGroup::Cano))], &mut seen, children, procs, provider, &mut groups, &mut Acc::default());
     }
     let rank = |key: &str| PROVIDERS.iter().position(|p| *p == key).unwrap_or(PROVIDERS.len());
     let mut by_provider: Vec<(&str, Acc)> = providers.into_iter().collect();
@@ -218,11 +223,11 @@ const POOL_PROVIDER: &str = "codex";
 
 /// As raízes de cada sessão dentro dos pools: abaixo do cano, o primeiro processo com a chave de uma
 /// sessão do pool é dela, com os descendentes. O app-server e os MCPs dele não levam chave e ficam com o pool.
-fn pooled_roots(pools: &[SharedPool], children: &Children, procs: &dyn ProcessReading) -> HashMap<String, Vec<Root>> {
+fn pooled_roots(pools: &[&SharedPool], children: &Children, procs: &dyn ProcessReading) -> HashMap<String, Vec<Root>> {
     let mut roots: HashMap<String, Vec<Root>> = HashMap::new();
     for pool in pools {
         let mut visited = HashSet::new();
-        let mut stack = kids(children, pool.cano);
+        let mut stack: Vec<u32> = kids(children, pool.cano).collect();
         while let Some(pid) = stack.pop() {
             if !visited.insert(pid) { continue; }
             if let Some(name) = procs.session_key(pid).and_then(|key| pool.sessions.get(&key)) {
@@ -235,13 +240,14 @@ fn pooled_roots(pools: &[SharedPool], children: &Children, procs: &dyn ProcessRe
     roots
 }
 
-fn kids(children: &Children, pid: u32) -> Vec<u32> {
-    children.get(&i64::from(pid)).into_iter().flatten().filter_map(|child| u32::try_from(*child).ok()).collect()
+/// Os filhos de `pid` no mapa.
+pub fn kids(children: &Children, pid: u32) -> impl Iterator<Item = u32> + '_ {
+    children.get(&i64::from(pid)).into_iter().flatten().filter_map(|child| u32::try_from(*child).ok())
 }
 
 /// Soma a árvore das raízes no provedor e nos grupos; `own` (a sessão) fica sem o cano.
 fn walk(mut stack: Vec<(u32, Option<ProcessGroup>)>, seen: &mut HashSet<u32>, children: &Children, procs: &dyn ProcessReading,
-    provider: &mut Acc, groups: &mut BTreeMap<ProcessGroup, Acc>, mut own: Option<&mut Acc>) {
+    provider: &mut Acc, groups: &mut BTreeMap<ProcessGroup, Acc>, own: &mut Acc) {
     while let Some((pid, inherited)) = stack.pop() {
         if !seen.insert(pid) { continue; }
         // Sumiu entre o mapa e a leitura: os filhos dele foram herdados por outro processo.
@@ -249,13 +255,13 @@ fn walk(mut stack: Vec<(u32, Option<ProcessGroup>)>, seen: &mut HashSet<u32>, ch
         provider.add(&stat);
         let group = ProcessGroup::from_executable(&stat.name).or(inherited);
         // O cano é da faixa Hangar: a sessão, como a faixa Agentes, fica sem ele.
-        if group != Some(ProcessGroup::Cano) && let Some(own) = own.as_deref_mut() { own.add(&stat); }
+        if group != Some(ProcessGroup::Cano) { own.add(&stat); }
         if let Some(group) = group {
             let acc = groups.entry(group).or_default();
             acc.count += 1;
             acc.add(&stat);
         }
-        stack.extend(kids(children, pid).into_iter().map(|child| (child, group)));
+        stack.extend(kids(children, pid).map(|child| (child, group)));
     }
 }
 
@@ -473,6 +479,19 @@ mod tests {
         assert!(items.iter().all(|i| (i.rss_bytes, i.cpu_pct) == (None, None)), "o app-server não é de sessão nenhuma: {items:?}");
         let codex = find(&by_provider, "codex");
         assert_eq!((codex.count, codex.rss_bytes, codex.cpu_pct), (2, Some(210), Some(30.5)), "mas a CPU dele aparece no provedor");
+    }
+
+    #[test]
+    fn a_pool_whose_cano_pid_is_now_another_program_is_not_counted() {
+        // O pool morreu e o pid 500 do sidecar agora é de um navegador, com um filho.
+        let procs = Fake::new(&[(500, "firefox", 900, 20.0), (501, "firefox", 300, 5.0)]);
+        let children: Children = HashMap::from([(500, vec![501])]);
+        let pools = [pool(500, &[("ka", "a")])];
+        let Counted { by_provider, by_process, seen, .. } = usage(&[headless_codex("a")], &HashMap::new(), None, &children, &pools, &procs);
+        assert!(seen.is_empty(), "o navegador fica no resto do PC: {seen:?}");
+        let codex = find(&by_provider, "codex");
+        assert_eq!((codex.count, codex.rss_bytes), (1, None));
+        assert!(by_process.is_empty());
     }
 
     #[test]

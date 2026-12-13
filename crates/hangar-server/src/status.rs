@@ -1055,21 +1055,28 @@ fn refresh(system: &mut sysinfo::System) {
     system.refresh_cpu_usage();
 }
 
-/// O ambiente só dos processos abaixo dos canos dos pools: é a chave nele que leva cada comando à sessão dele.
-/// Relido a cada rodada: lido entre o `fork` e o `exec`, ele é o do app-server, sem chave. Ler o de todos
-/// custaria uma leitura por processo da máquina a cada rodada.
+/// O ambiente dos processos abaixo dos canos dos pools, no caminho que `pooled_roots` faz: é a chave nele que
+/// leva cada comando à sessão dele. Nível por nível, só de quem ainda não mostrou a chave de uma sessão do pool
+/// (lido entre o `fork` e o `exec`, ele ainda é o do app-server); quem a mostrou para a descida. Ler o de todos
+/// custaria uma leitura por processo da máquina a cada rodada. No Linux a releitura também move a base da CPU
+/// desses processos para logo depois da rodada; a perda é de milissegundos.
 fn pool_environ(system: &mut sysinfo::System, children: &Children, pools: &[SharedPool]) {
-    let mut stack: Vec<u32> = pools.iter().map(|pool| pool.cano).collect();
-    let mut pids = Vec::new();
-    let mut visited = HashSet::new();
-    while let Some(pid) = stack.pop() {
-        if !visited.insert(pid) { continue; }
-        pids.push(sysinfo::Pid::from_u32(pid));
-        stack.extend(children.get(&i64::from(pid)).into_iter().flatten().filter_map(|child| u32::try_from(*child).ok()));
-    }
-    if pids.is_empty() { return; }
+    use hangar_status::sessions::{ProcessReading, kids};
     let kind = sysinfo::ProcessRefreshKind::nothing().with_environ(sysinfo::UpdateKind::Always);
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&pids), false, kind);
+    let canos = pools.iter().filter(|pool| system.process(sysinfo::Pid::from_u32(pool.cano))
+        .is_some_and(|process| hangar_status::leftovers::is_cano(&process.name().to_string_lossy())));
+    let canos: Vec<&SharedPool> = canos.collect();
+    for pool in canos {
+        let owned = |system: &sysinfo::System, pid: u32| system.session_key(pid).is_some_and(|key| pool.sessions.contains_key(&key));
+        let mut visited = HashSet::new();
+        let mut level: Vec<u32> = kids(children, pool.cano).collect();
+        while !level.is_empty() {
+            level.retain(|pid| visited.insert(*pid) && !owned(system, *pid));
+            let pids: Vec<sysinfo::Pid> = level.iter().copied().map(sysinfo::Pid::from_u32).collect();
+            system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&pids), false, kind);
+            level = level.into_iter().filter(|pid| !owned(system, *pid)).flat_map(|pid| kids(children, pid)).collect();
+        }
+    }
 }
 
 fn children_of(system: &sysinfo::System) -> Children {
@@ -1155,9 +1162,10 @@ fn sidecar_roots(hangar: &Path, roots: &mut HashMap<String, Vec<Root>>, bound: &
             let Some(name) = meta.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) else { continue };
             let pid = |value: Option<&Value>| value.and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()).filter(|p| *p != 0);
             let list = roots.entry(name.to_owned()).or_default();
-            if let Some(cano) = pid(meta.get("cano").and_then(|cano| cano.get("pid"))) {
+            let cano_meta = meta.get("cano");
+            if let Some(cano) = pid(cano_meta.and_then(|cano| cano.get("pid"))) {
                 bound.insert(cano);
-                if meta.get("cano").and_then(crate::runtime::codex_pool::shared_pool_key).is_some() {
+                if cano_meta.is_some_and(crate::runtime::codex_pool::is_shared_cano) {
                     let pool = pools.entry(cano).or_insert_with(|| SharedPool { cano, sessions: HashMap::new() });
                     if let Some(key) = meta.get("key").and_then(Value::as_str).filter(|k| !k.is_empty()) {
                         pool.sessions.insert(key.to_owned(), name.to_owned());
