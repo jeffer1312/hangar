@@ -800,6 +800,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A `conta` da linha e o `id` de `/api/credenciais` saem de `accounts::catalog::resolved`; não crie
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
+- **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
+  o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
+  indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
+  locais. A falta de um índice completo e compatível mantém a busca por texto.
+  [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. Toda operação resolve a vida e o projeto atuais. Uma
   conversa exposta a convidado fica fora da memória. A que recebeu memória privada fica fora
@@ -7300,6 +7305,77 @@ de rede não desfaz a recuperação já comprovada pela última leitura boa pres
 regressão cobrem a decisão de abertura, a rotação, o reinício e o formato anterior, com
 arquivos temporários e relógio controlado. O reparo local removeu somente a marca antiga;
 uma sessão criada pelo Hangar abriu na conta pedida antes e depois de reiniciar o serviço.
+
+## Busca por significado na memória privada (13/12/2026)
+
+A API do dono em `/api/memory` usa `semantic_status` para a prévia e `semantic` para
+autorizar ou revogar. O aceite depende da vida e do projeto resolvidos no servidor, do
+acervo mostrado, da ativação da beta e do perfil exato. O MCP e a CLI podem consultar,
+mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
+em `query_consent`. Assim, um cliente antigo não envia sem querer um rascunho ao voltar
+da leitura. O servidor consulta a entrada `OpenRouter Memória` do Cofre local, apenas na
+política **Liberada**. A credencial não entra no ambiente dos agentes, nas preferências da
+memória, nos retornos HTTP nem no diário.
+
+A indexação usa lotes de até oito textos. A pendência vem da diferença entre as revisões
+vigentes e o índice, sem uma segunda cópia do texto em uma fila. Antes de aceitar a resposta,
+o servidor confere novamente a autorização, o lote e as revisões. Uma troca de geração
+descarta a resposta em trânsito. O banco `vectors.sqlite3` de cada projeto é descartável.
+As referências em construção coexistem com as publicadas até a troca transacional.
+Se uma nota mudar durante uma chamada paga, só os vetores cujos textos continuam vigentes
+são aproveitados. Se o envio ficar sem recibo, novas tentativas automáticas ficam suspensas
+até nova autorização. As autorizações em `memory/semantic.json` usam a geração do arquivo
+principal, cujo formato anterior continua válido. Uma divergência bloqueia o envio.
+Só há reaproveitamento quando o perfil e o hash do texto coincidem. Um perfil diferente
+exige novo aceite. Trocar o modelo que resume não altera o modelo dos vetores.
+
+O [Qwen3 Embedding 8B](https://huggingface.co/Qwen/Qwen3-Embedding-8B) recebe a instrução
+de recuperação só na consulta. A [API de embeddings](https://openrouter.ai/docs/api/api-reference/embeddings/create-embeddings)
+deve retornar o mesmo modelo, as posições dos textos e 4.096 valores finitos por item.
+A normalização L2 permite comparar os vetores por produto escalar. O pedido fixa
+`provider.zdr=true`, `data_collection=deny` e teto de US$ 0,02 por milhão de tokens de entrada
+no [roteamento do OpenRouter](https://openrouter.ai/docs/guides/routing/provider-selection).
+O cliente espera no máximo cinco segundos pelo vetor de uma busca explícita. O prazo de
+indexação é separado. A aplicação não muda de modelo para contornar falha ou falta de cota.
+
+### Comparação de recuperação
+
+O ensaio fixou antes das chamadas 32 notas fictícias de uma biblioteca e 32 perguntas
+em português, com uma nota correta por pergunta. Eram oito consultas literais, oito
+paráfrases, oito identificadores parecidos e oito perguntas sobre notas maiores com
+quatro seções cada. Essas oito notas tinham de 210 a 218 palavras. O teste avalia
+distratores, sem medir a qualidade no limite da janela do modelo.
+
+| Representação | Primeiro lugar | Entre as cinco primeiras | Vetores | Custo para indexar |
+| --- | ---: | ---: | ---: | ---: |
+| Texto (FTS5) | 16/32 | 16/32 | 0 | US$ 0 |
+| Nota inteira | 31/32 | 32/32 | 32 | US$ 0,00003825 |
+| Seções com título | 32/32 | 32/32 | 56 | US$ 0,00004050 |
+| Inteira e seções | 32/32 | 32/32 | 64 | US$ 0,00006828 |
+
+O FTS5 exige todos os termos e acertou as consultas literais e os identificadores.
+Na pergunta sobre retirada por outra pessoa, a nota inteira ficou em terceiro e o
+trecho relevante em primeiro. Foi a única diferença. O índice usa o título da nota e cada
+seção de nível 2, preserva o preâmbulo e mantém inteiro o texto sem divisões. Ignora
+subtítulos em blocos de código cercados. Agrupa títulos em excesso em até 64 grupos.
+Para não exceder o limite do lote, só então recorta uma unidade maior que 22.000 bytes
+com aproximadamente 512 bytes de sobreposição. A nota recebe a melhor pontuação de seus
+trechos. A fusão por posição recíproca, com constante 60, manteve os acertos. Os oito
+identificadores dispensaram consulta externa. Este conjunto pequeno não prevê a taxa
+de acerto de outros projetos.
+
+Com os vetores reais já coletados, a prova do servidor Rust em debug pela rota HTTP em
+memória acertou as 32 perguntas na primeira posição. O SQLite vetorial ocupou 987.136 bytes.
+Os sete lotes locais levaram 71 ms. A mediana das consultas sem rede foi 12,1 ms e o
+percentil 95 foi 12,9 ms. A prova completa usou 0,61 s de CPU. O RSS do processo de teste
+passou de 148,6 para 191,9 MiB, incluindo código e bibliotecas carregados. A parcela anônima
+cresceu 128 KiB. Essas leituras de processo não isolam o consumo de um servidor em produção.
+
+Na comparação externa, 19 respostas com 96 vetores únicos registraram 7.829 tokens e
+US$ 0,00007829. Uma tentativa excedeu o prazo sem recibo. Os custos da tabela reaproveitam
+os mesmos textos e não devem ser somados. Nas oito consultas avulsas a mediana de rede foi
+2,23 s e o máximo foi 11,32 s. Duas ultrapassaram cinco segundos. A classificação acima
+usou vetores disponíveis e o aplicativo volta ao texto quando o prazo vence.
 
 ## Memória privada do Hangar (13/12/2026)
 

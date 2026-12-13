@@ -4,12 +4,21 @@ import { useIsFocused } from 'expo-router/react-navigation';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { PlainRow } from '../dream/rows';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { useScriptStep } from './scriptStep';
 
 const steps = [1.8];
 
 export function PrivateMemoryAnimation({ width }: { width: number }) {
+  return <MemoryPreview width={width} semantic={false} />;
+}
+
+export function SemanticSearchAnimation({ width }: { width: number }) {
+  return <MemoryPreview width={width} semantic />;
+}
+
+function MemoryPreview({ width, semantic }: { width: number; semantic: boolean }) {
   const stage = useRef<View>(null);
   const { height } = useWindowDimensions();
   const paused = useContext(WorkingMarkPaused);
@@ -32,13 +41,19 @@ export function PrivateMemoryAnimation({ width }: { width: number }) {
   const enabled = useScriptStep(steps, 6, 5, still) >= steps[0];
   return (
     <View ref={stage} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width, minHeight: 175 }}>
-      <MachineGroup>
+      {semantic ? <MachineGroup>
+        <Animated.View key={String(enabled)} entering={still ? undefined : FadeIn.duration(220)}>
+          <PlainRow title={m.memory_semantic_title()} description={enabled
+            ? m.memory_semantic_ready({ indexed: 10, total: 10 }) : m.memory_semantic_indexing({ indexed: 3, total: 10 })} />
+          <MachineRow title={enabled ? m.memory_semantic_disable() : m.memory_semantic_refresh()} action />
+        </Animated.View>
+      </MachineGroup> : <MachineGroup>
         <MachineRow title={m.memory_beta_mobile()} value={enabled ? m.memory_beta_on() : m.memory_beta_off()} />
         <Animated.View key={String(enabled)} entering={still ? undefined : FadeIn.duration(220)}>
           <MachineRow title={enabled ? m.memory_beta_notes() : m.memory_beta_impact()}
             description={enabled ? m.memory_beta_review() : m.memory_beta_intro()} />
         </Animated.View>
-      </MachineGroup>
+      </MachineGroup>}
     </View>
   );
 }

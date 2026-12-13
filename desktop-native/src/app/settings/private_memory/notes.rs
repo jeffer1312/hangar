@@ -1,3 +1,4 @@
+mod semantic;
 mod transfer;
 
 use super::*;
@@ -28,9 +29,15 @@ enum Reply {
     Many {
         notes: Vec<Note>,
         paused: Option<bool>,
+        semantic: Option<semantic::Status>,
+        search_mode: Option<String>,
     },
     Paused {
         paused: bool,
+        semantic: Option<semantic::Status>,
+    },
+    Semantic {
+        semantic: semantic::Status,
     },
     Preview {
         entries: Vec<transfer::Entry>,
@@ -65,11 +72,16 @@ pub(super) struct Notebook {
     error: Option<String>,
     search: Entity<InputState>,
     list: Vec<Note>,
+    list_changed: bool,
     current: Option<Note>,
     history: Vec<Note>,
     editor: Option<Editor>,
     confirming: bool,
     paused: Option<bool>,
+    semantic: Option<semantic::Status>,
+    review: bool,
+    news: Option<NewsTarget>,
+    search_mode: Option<String>,
     transfer: transfer::Transfer,
 }
 
@@ -88,6 +100,7 @@ impl Notebook {
         api: Api,
         runtime: Arc<Runtime>,
         scope: Scope,
+        news: Option<NewsTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -101,27 +114,55 @@ impl Notebook {
             search: cx
                 .new(|cx| InputState::new(window, cx).placeholder(t("memory_beta_search_hint"))),
             list: vec![],
+            list_changed: false,
             current: None,
             history: vec![],
             editor: None,
             confirming: false,
             paused: None,
+            semantic: None,
+            review: false,
+            news,
+            search_mode: None,
             transfer: Default::default(),
         };
-        notes.search(window, cx);
+        notes.search(None, window, cx);
         notes
     }
 
-    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().to_string();
+    // Só o botão de busca envia o texto do campo e o consentimento do projeto.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.search(None, window, cx);
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_changed {
+            self.reload(window, cx);
+        } else {
+            self.current = None;
+            self.history.clear();
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn search(&mut self, submitted: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let query = submitted.unwrap_or_default();
+        let mut body = json!({"action":"search","query":query,"limit":30});
+        if !query.trim().is_empty()
+            && let Some(status) = &self.semantic
+            && status.enabled
+            && !status.consent_id.is_empty()
+        {
+            body["query_consent"] = json!(status.consent_id);
+        }
         self.current = None;
         self.editor = None;
         self.list.clear();
-        self.request(
-            json!({"action":"search","query":query,"limit":30}),
-            window,
-            cx,
-        );
+        self.search_mode = None;
+        self.request(body, window, cx);
     }
 
     fn request(&mut self, mut body: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -135,6 +176,7 @@ impl Notebook {
             cx.notify();
             return;
         }
+        self.review = false;
         self.busy = true;
         self.error = None;
         self.confirming = false;
@@ -142,6 +184,13 @@ impl Notebook {
         body["session"] = json!(self.scope.name);
         body["lifecycle_id"] = json!(self.scope.life);
         let history = body["action"] == "history";
+        let saved = body["action"] == "save";
+        let semantic_request = body["action"] == "semantic" || body["action"] == "semantic_status";
+        let review = body["action"] == "semantic_status"
+            && self.semantic.as_ref().is_some_and(|status| !status.enabled);
+        let searched = body["query"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty());
         let api = self.api.clone();
         run(
             &self.runtime,
@@ -164,11 +213,26 @@ impl Notebook {
                 });
                 match result {
                     Ok(Reply::Many { notes, .. }) if history => this.history = notes,
-                    Ok(Reply::Many { notes, paused }) => {
+                    Ok(Reply::Many {
+                        notes,
+                        paused,
+                        semantic,
+                        search_mode,
+                    }) => {
                         this.list = notes;
+                        this.list_changed = false;
                         this.paused = paused;
+                        this.semantic = semantic;
+                        this.search_mode = search_mode.filter(|_| searched);
                     }
-                    Ok(Reply::Paused { paused }) => this.paused = Some(paused),
+                    Ok(Reply::Paused { paused, semantic }) => {
+                        this.paused = Some(paused);
+                        this.semantic = semantic;
+                    }
+                    Ok(Reply::Semantic { semantic }) => {
+                        this.review = review && !semantic.enabled;
+                        this.semantic = Some(semantic);
+                    }
                     Ok(Reply::Preview { digest, entries }) => {
                         this.transfer.preview = Some((digest, entries))
                     }
@@ -181,21 +245,22 @@ impl Notebook {
                             )),
                             ..Default::default()
                         };
-                        this.search(window, cx);
+                        this.reload(window, cx);
                     }
                     Ok(Reply::Undone { undone: true }) => {
                         this.transfer = Default::default();
-                        this.search(window, cx);
+                        this.reload(window, cx);
                     }
                     Ok(Reply::Exported { markdown }) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(markdown));
                         this.transfer.status = Some(t("memory_beta_exported"));
                     }
                     Ok(Reply::One { note }) => {
+                        this.list_changed |= saved;
                         this.current = Some(note);
                         this.editor = None;
                     }
-                    Ok(Reply::Deleted { deleted: true }) => this.search(window, cx),
+                    Ok(Reply::Deleted { deleted: true }) => this.reload(window, cx),
                     Err(error)
                         if this.editor.is_some()
                             && error.code.as_deref() == Some("memory_invalid") =>
@@ -203,12 +268,19 @@ impl Notebook {
                         this.error = Some(t("memory_beta_invalid_draft"));
                     }
                     Err(error) if error.code.as_deref() == Some("memory_conflict") => {
-                        this.error = Some(t("memory_beta_conflict"))
+                        this.error = Some(t(if semantic_request {
+                            "memory_semantic_failure"
+                        } else {
+                            "memory_beta_conflict"
+                        }))
                     }
                     Err(error)
                         if error.status == Some(409) || error.detail == "memory_scope_changed" =>
                     {
                         this.fail("memory_beta_scope_changed")
+                    }
+                    _ if semantic_request => {
+                        this.error = Some(t("memory_semantic_failure"));
                     }
                     _ => this.fail("memory_beta_load_error"),
                 }
@@ -224,6 +296,8 @@ impl Notebook {
         self.history.clear();
         self.current = None;
         self.paused = None;
+        self.semantic = None;
+        self.search_mode = None;
         self.editor = None;
         self.error = Some(t(key));
     }
@@ -303,7 +377,7 @@ impl Notebook {
         }
         row.child(
             self.button("memory-back", "memory_beta_back")
-                .on_click(cx.listener(|this, _, window, cx| this.search(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
         )
         .child(
             self.button("memory-edit", "memory_beta_edit")
@@ -337,7 +411,7 @@ impl Notebook {
 }
 
 impl Render for Notebook {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div()
             .p_4()
             .flex()
@@ -442,13 +516,23 @@ impl Render for Notebook {
                 )
                 .child(
                     self.button("memory-search", "memory_beta_search")
-                        .on_click(cx.listener(|this, _, window, cx| this.search(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let text = this.search.read(cx).value().to_string();
+                            this.search(Some(text), window, cx);
+                        })),
                 )
                 .child(
                     self.button("memory-new", "memory_beta_new")
                         .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
                 ),
         );
+        if let Some(mode) = self.search_mode.as_deref() {
+            panel = panel.child(muted(t(match mode {
+                "hybrid" => "memory_semantic_hybrid",
+                "identifier" => "memory_semantic_identifier",
+                _ => "memory_beta_local",
+            })));
+        }
         if !self.busy && self.error.is_none() && self.list.is_empty() {
             panel = panel.child(muted(t("memory_beta_empty")))
         }
@@ -471,7 +555,24 @@ impl Render for Notebook {
                 button.into_any_element(),
             ));
         }
-        panel.child(self.transfer_actions(cx))
+        let panel = panel.child(self.transfer_actions(cx));
+        if !self.busy
+            && let Some(target) = self.news.take()
+            && self.semantic.is_some()
+        {
+            let NewsTarget { owner, note, .. } = target;
+            window.on_next_frame(move |_, cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    if app.settings == Some(Page::Memory)
+                        && popup::anchor_peek(&note.anchor).is_some()
+                    {
+                        app.tour.show_news(note);
+                        cx.notify();
+                    }
+                });
+            });
+        }
+        panel
     }
 }
 

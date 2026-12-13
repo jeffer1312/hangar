@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { memoryScope, memoryCorrection, memorySummaryChoices, memorySettings, projectMemory } from './privateMemory';
+import { memoryScope, memoryCorrection, memorySummaryChoices, memorySettings, memorySemanticDescription, memorySemanticCost, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
+import * as m from './paraglide/messages';
+import { intlLocale } from './i18n';
 
 it('só o dono em sessão privada desta máquina pode abrir uma nota', () => {
   const machine = {id:'a'};
@@ -87,4 +89,78 @@ it('recusa a troca de escopo com notas abertas e prende a escrita ao primeiro pr
     fetch.mockRestore();
     _resetApiEnvForTests();
   }
+});
+
+it('distingue ausência de chave de custo zero e arredonda a estimativa para cima', () => {
+  const status = {enabled:false, available:false, state:'off' as const, indexed:0, total:0,
+    estimated_usd:0, cost_per_million_usd:0.02, profile:'qwen', consent_id:'aceite'};
+  expect(memorySemanticDescription(status)).toBe(m.memory_semantic_no_key());
+  expect(memorySemanticCost(status)).toBe(m.memory_semantic_rate({ rate: (0.02).toLocaleString(intlLocale()) }));
+  expect(memorySemanticCost({...status, available:true, total:1, estimated_usd:0.00000021})).toMatch(/0[,.]000001/);
+});
+
+it('limita a autorização de busca ao projeto e consulta o progresso sem repetir a busca', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  const scope = { session:'agente', lifecycle_id:'vida' };
+  const semantic = {enabled:false, available:true, state:'off', indexed:0, total:2,
+    estimated_usd:0.0001, cost_per_million_usd:0.02, profile:'qwen', consent_id:'aceite'};
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  try {
+    const api = projectMemory(server, scope);
+    await expect(api.semantic(true, 'aceite')).rejects.toMatchObject({code:'memory_scope_changed'});
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockResolvedValueOnce(Response.json({notes:[], paused:false, scope_id:'projeto', semantic}));
+    const result = await api.search('');
+    fetch.mockResolvedValueOnce(Response.json({scope_id:'projeto', semantic:{...semantic,enabled:true,state:'indexing'}}));
+    const changed = await api.semantic(true, result.semantic!.consent_id);
+    expect(changed.semantic.state).toBe('indexing');
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
+      ...scope, action:'semantic', scope_id:'projeto', enabled:true, consent_id:'aceite',
+    });
+    fetch.mockResolvedValueOnce(Response.json({scope_id:'outro', semantic}));
+    await expect(api.semanticStatus()).rejects.toMatchObject({code:'memory_scope_changed'});
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
+      ...scope, action:'semantic_status', scope_id:'projeto',
+    });
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
+
+it('só envia o consentimento de busca explícita com texto e significado ativado', async () => {
+  const server = { id:'demo', baseUrl:'https://memory.test', label:'Teste', token:'owner' };
+  const identity = { session:'privada', lifecycle_id:'vida' };
+  const semantic = {enabled:true, available:true, state:'ready' as const, indexed:2, total:2,
+    estimated_usd:0, cost_per_million_usd:0.02, profile:'qwen', consent_id:'atual'};
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  try {
+    const api = projectMemory(server, identity);
+    const search = async (query:string, status?:typeof semantic) => {
+      fetch.mockResolvedValueOnce(Response.json({scope_id:'projeto', notes:[], paused:false, semantic}));
+      await api.search(query, status);
+      return JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+    };
+    expect(await search('')).not.toHaveProperty('query_consent');
+    expect(await search('revisão', semantic)).toEqual({
+      ...identity, scope_id:'projeto', query:'revisão', action:'search', limit:30, query_consent:'atual',
+    });
+    expect(await search('  ',semantic)).not.toHaveProperty('query_consent');
+    expect(await search('revisão',{...semantic,enabled:false})).not.toHaveProperty('query_consent');
+    expect(await search('revisão')).not.toHaveProperty('query_consent');
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
+
+it('indica texto local em falha transitória e orienta reautorização na suspensão', () => {
+  const status = {enabled:true, available:true, indexed:3, total:3,
+    estimated_usd:0, cost_per_million_usd:0.02, profile:'qwen', consent_id:'teste'};
+  expect(memorySemanticDescription({...status, state:'unavailable'})).toBe(m.memory_beta_local());
+  expect(memorySemanticDescription({...status, state:'suspended'})).toBe(m.memory_semantic_suspended());
 });

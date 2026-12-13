@@ -1,6 +1,7 @@
 import { apiFetchForServer } from './api';
 import type { CodexAccount } from './credenciais';
 import { claudeAccountFolder } from './format';
+import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
 import type { Server } from './servers';
 import type { AggSession, ConfigDirInfo } from './types';
@@ -28,6 +29,48 @@ export interface MemoryNote {
   links?: string[];
   backlinks?: string[];
 }
+export interface MemorySemantic {
+  enabled: boolean;
+  available: boolean;
+  state: 'off' | 'no_key' | 'indexing' | 'ready' | 'paused' | 'unavailable' | 'suspended' | 'quota' | 'invalid_key';
+  indexed: number;
+  total: number;
+  estimated_usd: number;
+  cost_per_million_usd: number;
+  profile: string;
+  consent_id: string;
+}
+export interface MemoryResults {
+  notes: MemoryNote[];
+  paused: boolean;
+  scope_id: string;
+  semantic?: MemorySemantic;
+  search_mode?: 'text' | 'hybrid' | 'identifier';
+}
+
+export function memorySemanticDescription(status: MemorySemantic) {
+  switch (status.state) {
+    case 'off': return status.available ? m.memory_semantic_off() : m.memory_semantic_no_key();
+    case 'no_key': return m.memory_semantic_no_key();
+    case 'indexing': return m.memory_semantic_indexing({ indexed: status.indexed, total: status.total });
+    case 'ready': return m.memory_semantic_ready({ indexed: status.indexed, total: status.total });
+    case 'paused': return m.memory_semantic_paused();
+    case 'quota': return m.memory_semantic_quota();
+    case 'invalid_key': return m.memory_semantic_invalid_key();
+    case 'suspended': return m.memory_semantic_suspended();
+    default: return m.memory_beta_local();
+  }
+}
+
+export function memorySemanticCost(status: MemorySemantic) {
+  const format = new Intl.NumberFormat(intlLocale(), { maximumFractionDigits: 6 });
+  const dollars = (value: number) => format.format(Math.ceil(value * 1e6) / 1e6);
+  const rate = dollars(status.cost_per_million_usd);
+  return status.available && status.state === 'off'
+    ? m.memory_semantic_price({estimate: dollars(status.estimated_usd), rate})
+    : m.memory_semantic_rate({rate});
+}
+
 export interface MemoryScope { session: string; lifecycle_id: string }
 export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[] }
 type Session = Pick<AggSession, 'serverId' | 'name' | 'lifecycle_id' | 'shared' | 'outside' | 'serverInvite'> &
@@ -95,12 +138,17 @@ export function projectMemory(server: Server, scope: MemoryScope) {
     return result;
   };
   return {
-    search: (query:string) => post<{notes:MemoryNote[]; paused:boolean}>('search',{query,limit:30}),
+    search: (query:string, submitted?:MemorySemantic) => post<MemoryResults>('search',{
+      query, limit:30,
+      query_consent: query.trim() && submitted?.enabled && submitted.consent_id ? submitted.consent_id : undefined,
+    }),
+    semantic: (enabled:boolean, consent_id:string) => post<{semantic:MemorySemantic}>('semantic', {enabled, consent_id}),
+    semanticStatus: () => post<{semantic:MemorySemantic}>('semantic_status'),
     read: (id:string) => post<{note:MemoryNote}>('read',{id}),
     history: (id:string) => post<{notes:MemoryNote[]}>('history',{id}),
     save: (note:ReturnType<typeof memoryCorrection>) => post<{note:MemoryNote}>('save',{note}),
     forget: (note:MemoryNote) => post<{deleted:true}>('forget',{id:note.id,expected_revision:note.revision,confirm:true}),
-    pause: (paused:boolean) => post<{paused:boolean}>('pause',{paused}),
+    pause: (paused:boolean) => post<{paused:boolean; semantic?:MemorySemantic}>('pause',{paused}),
     preview: (markdown:string) => post<MemoryPreview>('preview',{markdown}),
     import: (markdown:string,digest:string,selected:string[]) => post<{batch:string; imported:number}>('import',{markdown,digest,selected}),
     undo: (batch:string) => post<{undone:true}>('undo_import',{batch}),

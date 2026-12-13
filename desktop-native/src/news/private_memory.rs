@@ -1,7 +1,10 @@
 //! Mostra a opção da beta e o acesso às notas do projeto sem interagir com o servidor.
 use std::time::Instant;
 
-use gpui_kit::*;
+use gpui_kit::{
+    component::{Sizable, button::Button},
+    *,
+};
 
 use crate::{app, i18n::tr_shared, theme};
 
@@ -61,6 +64,62 @@ pub(super) fn render(
         .w(width)
         .overflow_hidden()
         .child(app::settings_box().min_h(px(180.)).child(rows))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .block_mouse_except_scroll(),
+        )
+        .into_any_element()
+}
+
+pub(super) fn semantic(
+    started: Instant,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let ready = if cx.reduce_motion() {
+        true
+    } else {
+        let time = started.elapsed().as_secs_f32() % 6.;
+        let ready = time >= 2.4;
+        super::repaint_in(if ready { 6. - time } else { 2.4 - time }, window, cx);
+        ready
+    };
+    let stage = if ready {
+        "memory_semantic_ready"
+    } else {
+        "memory_semantic_indexing"
+    };
+    let description = tr_shared(
+        stage,
+        &[("indexed", if ready { "10" } else { "3" }), ("total", "10")],
+    );
+    let label = if ready {
+        "memory_semantic_disable"
+    } else {
+        "memory_semantic_refresh"
+    };
+    let control = Button::new("news-memory-action")
+        .small()
+        .outline()
+        .label(tr_shared(label, &[]));
+    let row = app::setting_row_plain(
+        true,
+        tr_shared("memory_semantic_title", &[]),
+        div().whitespace_normal().child(description),
+        true,
+        control.into_any_element(),
+    );
+    div()
+        .id("news-memory-semantic")
+        .relative()
+        .w(width)
+        .overflow_hidden()
+        .child(app::settings_box().min_h(px(160.)).child(row))
         .child(
             div()
                 .absolute()
