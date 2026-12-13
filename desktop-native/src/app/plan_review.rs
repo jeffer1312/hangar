@@ -13,7 +13,7 @@ pub(super) struct ReviewState {
     pub(super) selection_error: Option<String>,
 }
 
-struct Feedback { request_id: String, input: Entity<InputState>, _change: Subscription }
+struct Feedback { request_id: String, input: Entity<TextareaState>, open: bool, _change: Subscription }
 
 #[derive(Clone)]
 struct ExpandedReview { focus: FocusHandle, origin: Option<WeakFocusHandle>, inline_offset: Point<Pixels> }
@@ -113,8 +113,19 @@ impl Hangar {
     }
 
     fn toggle_plan_feedback(&mut self, request_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.plan_review.feedback.as_ref().is_some_and(|f| f.request_id == request_id) { self.plan_review.feedback = None; cx.notify(); return; }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("plan_review_changes_placeholder")));
+        if let Some(field) = self.plan_review.feedback.as_mut().filter(|f| f.request_id == request_id) {
+            field.open = !field.open;
+            if field.open {
+                field.input.update(cx, |input, cx| input.focus(window, cx));
+            } else {
+                window.blur(cx);
+            }
+            cx.notify();
+            return;
+        }
+        // O campo de uma linha apaga as quebras da colagem antes de podermos separá-las com espaços.
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4).submit_on_enter(true)
+            .placeholder(tr("plan_review_changes_placeholder")));
         // O botão Enviar depende do texto: cada edição redesenha o cartão; Enter envia como o botão.
         let change = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
             // Shift+Enter (ou Ctrl/Cmd+Enter) não envia: só o Enter puro, como o compositor do subagente.
@@ -123,14 +134,14 @@ impl Hangar {
             _ => cx.notify(),
         });
         input.update(cx, |input, cx| input.focus(window, cx));
-        self.plan_review.feedback = Some(Feedback { request_id, input, _change: change });
+        self.plan_review.feedback = Some(Feedback { request_id, input, open: true, _change: change });
         cx.notify();
     }
 
     /// O mesmo envio do botão: opção "o que mudar" do plano exibido, com o texto do campo.
     fn send_plan_feedback(&mut self, cx: &mut Context<Self>) {
         let Some(expected) = self.plan_review.current.clone() else { return };
-        let Some(input) = self.plan_review.feedback.as_ref().filter(|f| f.request_id == expected.1.request_id()).map(|f| f.input.clone()) else { return };
+        let Some(input) = self.plan_review.feedback.as_ref().filter(|f| f.open && f.request_id == expected.1.request_id()).map(|f| f.input.clone()) else { return };
         let text = input.read(cx).value().to_string();
         let option = self.chat.state.options.clone().unwrap_or_default().iter()
             .position(|option| interaction::plan_choice_key(option) == Some("plan_review_changes"));
@@ -195,7 +206,7 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if expanded { this.close_plan_review(window, cx); } else { this.expand_plan_review(window, cx); }
                 })));
-        let feedback = self.plan_review.feedback.as_ref().filter(|f| f.request_id == plan.request_id()).map(|f| f.input.clone());
+        let feedback = self.plan_review.feedback.as_ref().filter(|f| f.open && f.request_id == plan.request_id()).map(|f| f.input.clone());
         let mut feedback_row = None;
         let mut choices = div().flex().flex_wrap().gap_2().items_center();
         for (index, option) in self.chat.state.options.clone().unwrap_or_default().iter().enumerate() {
@@ -219,7 +230,7 @@ impl Hangar {
                 let ready = !input.read(cx).value().trim().is_empty();
                 let input_for_send = input.clone();
                 feedback_row = Some(div().flex().items_center().gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(input).disabled(busy)))
+                    .child(div().flex_1().min_w_0().child(Textarea::new(input).disabled(busy)))
                     .child(Button::new(SharedString::from(format!("plan-review-send-{expanded}"))).small().primary().label(tr("send")).disabled(busy || !ready)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let text = input_for_send.read(cx).value().to_string();
