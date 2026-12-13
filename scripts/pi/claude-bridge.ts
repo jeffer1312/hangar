@@ -8,6 +8,8 @@ import * as fs from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
 export type Config = {
 	enabled?: boolean;
@@ -179,6 +181,30 @@ function latestVersionDir(pluginDir: string): string | null {
 		return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2];
 	});
 	return versions.at(-1) ?? null;
+}
+
+type PromptContext = { cwd: string; sessionManager?: { getSessionFile(): string | undefined } };
+
+// O filho do Pi herda a chave. O do omp usa outro arquivo dentro do mesmo processo.
+async function privateIndex(ctx: PromptContext): Promise<string | null> {
+	const { CP_PI_SESSION: session, CP_SESSION_KEY: key, CP_SESSION_NAME: name } = process.env;
+	const file = ctx.sessionManager?.getSessionFile();
+	if (!key || !name || !session || !file || !file.endsWith(`_${session}.jsonl`) || Number(process.env.PI_SUBAGENT_DEPTH ?? "0") !== 0) return null;
+	const windows = process.platform === "win32";
+	const program = windows ? "cmd.exe" : path.join(homedir(), ".local/bin/hangar-send");
+	const args = windows
+		? ["/d", "/s", "/c", '""%USERPROFILE%\\.local\\bin\\hangar-send.cmd" --memory brief"']
+		: ["--memory", "brief"];
+	try {
+		const { stdout } = await promisify(execFile)(program, args, {
+			encoding: "utf8", timeout: 3000, maxBuffer: 32 * 1024, windowsHide: true, windowsVerbatimArguments: windows,
+		});
+		const text = JSON.parse(stdout)?.context;
+		return typeof text === "string" && text.trim() ? `\n\n${text}` : null;
+	} catch {
+		// Uma recusa de acesso não autoriza devolver a memória de outra integração.
+		return null;
+	}
 }
 
 export async function createBridge(pi: ExtensionAPI, context: AgentContext = getAgentContext()) {
@@ -441,7 +467,7 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 	catch (error) { console.error(`[claude-bridge] Falha na sincronização: ${String(error)}`); }
 
 	let avisouConfig = false;
-	pi.on("before_agent_start", async (event: { systemPrompt: string | string[] }, ctx: { cwd: string }) => {
+	pi.on("before_agent_start", async (event: { systemPrompt: string | string[] }, ctx: PromptContext) => {
 		let config: Config;
 		try { config = loadConfig(); avisouConfig = false; }
 		catch (error) {
@@ -451,7 +477,8 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 			return;
 		}
 		if (config.enabled === false) return;
-		const addition = memoryIndex(ctx.cwd);
+		const beta = process.env.CP_PROVIDER === harness && process.env.HANGAR_MEMORY_BETA === "1";
+		const addition = beta ? await privateIndex(ctx) : memoryIndex(ctx.cwd);
 		if (!addition) return;
 		const present = Array.isArray(event.systemPrompt)
 			? event.systemPrompt.some(block => block.includes(addition))

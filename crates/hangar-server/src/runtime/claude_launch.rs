@@ -286,6 +286,8 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
     use crate::session_open::terminal::{NOT_INHERITED, SERVER_SECRETS};
     for name in DROPPED.iter().chain(&SERVER_SECRETS).chain(&NOT_INHERITED) { env.remove(*name); }
     env.extend(ctx.display.iter().cloned());
+    let memory_beta = hangar_memory::settings::enabled(&ctx.env.home.join(".hangar"));
+    env.extend(crate::session_open::claude::memory_pairs(memory_beta, |name| ctx.env.base.get(name).map(String::as_str)));
     let key = &spec.key;
     env.insert("CP_SESSION_NAME".into(), spec.name.clone());
     env.insert("CP_PROVIDER".into(), "claude".into());
@@ -493,6 +495,35 @@ mod tests {
         env.insert("CP_PROVIDER".into(), "claude".into());
         env.insert("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".into(), "1".into());
         env
+    }
+
+    #[test]
+    fn memory_beta_headless_preserves_the_user_setting_on_resume() {
+        let case = case("create_claude_headless_then_launch");
+        let mut server = case.server_env();
+        let name = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+        server.insert(name.into(), "0".into());
+        let env = AccountEnvironment::from_map(server);
+        let ctx = Context { env: &env, runtime_config: &Value::Null, plugin_roots: &[], bridge: None, engine_route: None, fast: false, display: &[] };
+        let spec = case.spec();
+        let launch = || plan(&spec, &case.meta(), &ctx).unwrap();
+        let hangar = env.home.join(".hangar");
+        assert_eq!(launch().env.get(name).map(String::as_str), Some("0"));
+        hangar_memory::settings::set(&hangar, true).unwrap();
+        let first = launch();
+        assert!(first.program.iter().any(|arg| arg == "--session-id"));
+        assert_eq!(first.env[name], "1");
+        assert_eq!(first.env["HANGAR_MEMORY_BETA"], "1");
+        let path = transcript(&env, &spec, &case.sid);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        let resumed = launch();
+        assert!(resumed.program.iter().any(|arg| arg == "--resume"));
+        assert_eq!(resumed.env[name], "1");
+        hangar_memory::settings::set(&hangar, false).unwrap();
+        let off = launch();
+        assert_eq!(off.env[name], "0");
+        assert!(!off.env.contains_key("HANGAR_MEMORY_BETA"));
     }
 
     #[test]

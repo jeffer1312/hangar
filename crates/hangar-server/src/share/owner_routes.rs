@@ -73,7 +73,12 @@ pub struct OwnerShareState {
 type St = State<Arc<OwnerShareState>>;
 
 // O Python não tratava falha de disco: virava o 500 cru do servidor.
-pub(super) fn io_failed(e: impl std::fmt::Display) -> Response {
+pub(super) fn io_failed(e: impl std::fmt::Display + 'static) -> Response {
+    if let Some(error) = (&e as &dyn std::any::Any).downcast_ref::<std::io::Error>()
+        && let Some(hangar_memory::Error::Conflict) = error.get_ref().and_then(|source| source.downcast_ref::<hangar_memory::Error>()) {
+        return detail(StatusCode::CONFLICT, "memory_private_history",
+            "Esta conversa já recebeu memória privada. Abra uma conversa nova para compartilhar.", json!({}));
+    }
     tracing::warn!(%e, "[share] gravar shares.json falhou");
     (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
 }

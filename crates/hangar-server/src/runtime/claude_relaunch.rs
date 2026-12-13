@@ -238,7 +238,7 @@ impl Recipe {
         if let Some((at,width,_))=flag(&launch.argv[start..],"--effort")? {launch.argv.drain(start+at..start+at+width);}
         Ok(())
     }
-    pub fn launch(&self,conversation:&str,mode:&str)->Result<ProcessRecipe,RuntimeError> {
+    pub fn launch(&self,conversation:&str,mode:&str,memory_beta:bool)->Result<ProcessRecipe,RuntimeError> {
         let mut recipe=self.agent.clone();
         for (at,copy) in &self.settings {
             if recipe.argv[*at].to_str().is_some_and(|s|s.starts_with("--settings=")) {
@@ -279,6 +279,15 @@ impl Recipe {
         // O processo aberto antes da variável também perde a tela de outra conta ao ser relançado.
         let dialog=format!("{}=",hangar_terminal_launch::ACCOUNT_DIALOG_ENV);
         if !recipe.environ.iter().any(|entry|entry.as_encoded_bytes().starts_with(dialog.as_bytes())) {recipe.environ.push(format!("{dialog}1").into());}
+        use hangar_terminal_launch::{AUTO_MEMORY_ENV, MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV};
+        let pairs = crate::session_open::claude::memory_pairs(memory_beta, |name| variable(&self.agent, name).and_then(OsStr::to_str));
+        recipe.environ.retain(|entry| {
+            let key = entry.as_encoded_bytes().split(|b| *b == b'=').next().unwrap_or_default();
+            ![AUTO_MEMORY_ENV, MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV].iter().any(|name| {
+                if cfg!(windows) { key.eq_ignore_ascii_case(name.as_bytes()) } else { key == name.as_bytes() }
+            })
+        });
+        recipe.environ.extend(pairs.into_iter().map(|(name, value)| OsString::from(format!("{name}={value}"))));
         Ok(recipe)
     }
 }
@@ -556,7 +565,7 @@ mod tests {
         let mut recipe=Recipe::capture(&source,10,11,1000.0,"sid",false).unwrap();
         assert_eq!(recipe.settings_path(OsStr::new("settings.json"),false).unwrap(),agent.path().join("settings.json"));
         recipe.preserve_settings(private.path()).unwrap();
-        let launch=recipe.launch("sid","bypassPermissions").unwrap();
+        let launch=recipe.launch("sid","bypassPermissions",false).unwrap();
         let at=launch.argv.iter().position(|a|a=="--settings").unwrap();
         assert_eq!(std::fs::read(Path::new(&launch.argv[at+1])).unwrap(),restrictive);
         recipe.verify(&source).unwrap();
@@ -572,15 +581,34 @@ mod tests {
         assert_eq!(Recipe::capture(&source,10,11,1000.0,"sid",false).unwrap().root_identity().unwrap(),(10,1000.0));
     }
     #[test]
+    fn memory_beta_recipe_restores_the_inherited_setting() {
+        let name = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+        for previous in [None, Some("0"), Some("1")] {
+            let mut source = processes();
+            if let Some(value) = previous {
+                source.recipes.get_mut(&11).unwrap().environ.push(format!("{name}={value}").into());
+            }
+            for enabled in [true, true, false] {
+                let recipe = Recipe::capture(&source, 10, 11, 1000.0, "sid", false).unwrap();
+                let launch = recipe.launch("sid", "bypassPermissions", enabled).unwrap();
+                let expected = if enabled { Some("1") } else { previous };
+                assert_eq!(variable(&launch, name), expected.map(OsStr::new));
+                assert_eq!(variable(&launch, "HANGAR_MEMORY_BETA").is_some(), enabled);
+                source.recipes.get_mut(&11).unwrap().environ = launch.environ;
+            }
+        }
+    }
+
+    #[test]
     fn explicit_resume_keeps_choices_and_environment() {
         let source=processes();
         let recipe=Recipe::capture(&source,10,11,1000.0,"sid",false).unwrap();
-        let launch=recipe.launch("sid","bypassPermissions").unwrap();
+        let launch=recipe.launch("sid","bypassPermissions",false).unwrap();
         assert_eq!(launch.argv,vec!["/bin/claude","--resume","sid","--model","chosen","--permission-mode","bypassPermissions","--allow-dangerously-skip-permissions"].into_iter().map(OsString::from).collect::<Vec<_>>());
         let mut expected=source.recipes[&11].environ.clone();expected.push("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1".into());
         assert_eq!(launch.environ,expected);
         let mut source=source;source.recipes.get_mut(&11).unwrap().environ=expected.clone();
-        let again=Recipe::capture(&source,10,11,1000.0,"sid",false).unwrap().launch("sid","bypassPermissions").unwrap();
+        let again=Recipe::capture(&source,10,11,1000.0,"sid",false).unwrap().launch("sid","bypassPermissions",false).unwrap();
         assert_eq!(again.environ,expected,"a variável já presente não se repete");
     }
     #[test]
@@ -599,7 +627,7 @@ mod tests {
         source.recipes.get_mut(&11).unwrap().environ.push("HANGAR_ORQ_READ_ONLY=1".into());
         source.recipes.insert(10,process(10,&["/bin/bwrap","--bind","/","/","--dev-bind","/dev","/dev","--setenv","HANGAR_ORQ_READ_ONLY","1","--ro-bind","/work","/work","--","/bin/claude","--session-id","sid"]));
         let recipe=Recipe::capture(&source,10,11,1000.0,"sid",true).unwrap();
-        let launch=recipe.launch("sid","bypassPermissions").unwrap();
+        let launch=recipe.launch("sid","bypassPermissions",false).unwrap();
         assert_eq!(launch.executable,PathBuf::from("/bin/bwrap"));
         assert!(launch.argv.windows(3).any(|w|w==["--ro-bind","/work","/work"].map(OsString::from)));
         assert!(launch.argv.windows(2).any(|w|w==["--resume","sid"].map(OsString::from)));
@@ -615,7 +643,7 @@ mod tests {
         let mut recipe=Recipe::capture(&source,10,11,1000.0,"sid",false).unwrap();
         recipe.preserve_settings(private.path()).unwrap();
         std::fs::remove_dir_all(source_dir.path()).unwrap();
-        let launch=recipe.launch("sid","bypassPermissions").unwrap();
+        let launch=recipe.launch("sid","bypassPermissions",false).unwrap();
         let path=PathBuf::from(launch.argv[launch.argv.iter().position(|a|a=="--settings").unwrap()+1].clone());
         assert_eq!(std::fs::read(path).unwrap(),b"{\"serviceTier\":\"priority\"}");
     }
@@ -625,7 +653,7 @@ mod tests {
         let path=source_dir.path().join("source.json");std::fs::write(&path,b"{}").unwrap();
         let mut processes=processes();processes.recipes.get_mut(&11).unwrap().argv.extend([OsString::from("--settings"),path.as_os_str().to_owned()]);
         let mut recipe=Recipe::capture(&processes,10,11,1000.0,"sid",false).unwrap();recipe.preserve_settings(private.path()).unwrap();
-        let launch=recipe.launch("sid","bypassPermissions").unwrap();
+        let launch=recipe.launch("sid","bypassPermissions",false).unwrap();
         let copy=PathBuf::from(launch.argv[launch.argv.iter().position(|a|a=="--settings").unwrap()+1].clone());
         assert!(copy.exists());drop(recipe);
         assert!(!copy.exists());assert_eq!(std::fs::read(path).unwrap(),b"{}");
@@ -636,7 +664,7 @@ mod tests {
         let path=source_dir.path().join("source.json");std::fs::write(&path,b"{}").unwrap();
         let mut processes=processes();processes.recipes.get_mut(&11).unwrap().argv.extend([OsString::from("--settings"),path.as_os_str().to_owned()]);
         let mut recipe=Recipe::capture(&processes,10,11,1000.0,"sid",false).unwrap();recipe.preserve_settings(private.path()).unwrap();
-        let launch=recipe.launch("sid","bypassPermissions").unwrap();
+        let launch=recipe.launch("sid","bypassPermissions",false).unwrap();
         let copy=PathBuf::from(launch.argv[launch.argv.iter().position(|a|a=="--settings").unwrap()+1].clone());
         // O dono é o próprio processo de teste, nunca uma sessão Claude.
         let pid=std::process::id();let birth=crate::terminal_facts::agent_birth(pid).unwrap();recipe.pin_settings(i64::from(pid),birth).unwrap();drop(recipe);
@@ -645,7 +673,7 @@ mod tests {
     #[test]
     fn confirmed_choices_replace_only_model_and_effort() {
         let processes=processes();let recipe=Recipe::capture(&processes,10,11,1000.0,"sid",false).unwrap();
-        let mut launch=recipe.launch("sid","bypassPermissions").unwrap();let env=launch.environ.clone();
+        let mut launch=recipe.launch("sid","bypassPermissions",false).unwrap();let env=launch.environ.clone();
         recipe.apply_choices(&mut launch,Some("new-model"),Some("high")).unwrap();
         assert!(launch.argv.windows(2).any(|w|w==["--model","new-model"].map(OsString::from)));
         assert!(launch.argv.windows(2).any(|w|w==["--effort","high"].map(OsString::from)));

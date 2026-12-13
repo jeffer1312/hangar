@@ -57,6 +57,18 @@ pub(crate) fn load_state(st: &AppState) -> Result<State, String> {
     State::load(&Paths::of(st).state()).map_err(|e| format!("dream_state_unreadable: {e}"))
 }
 
+/// A troca da beta e cada escrita antiga disputam a mesma trava.
+async fn native_guard(dir: &std::path::Path, generation: Option<u64>) -> Result<std::fs::File, String> {
+    let path = dir.to_owned();
+    let guard = tokio::task::spawn_blocking(move || hangar_memory::settings::dream_guard(&path))
+        .await.map_err(|_| "dream_io")?.map_err(|_| "dream_io")?;
+    let settings = hangar_memory::settings::read(dir).map_err(|_| "dream_io")?;
+    if settings.enabled || generation.is_some_and(|old| old != settings.generation) {
+        return Err("dream_memory_changed".into());
+    }
+    Ok(guard)
+}
+
 /// Rodada em andamento (uma por servidor): o `run_id`.
 pub(crate) static RUNNING: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
 /// A configuração mudou: o relógio refaz a conta do próximo horário.

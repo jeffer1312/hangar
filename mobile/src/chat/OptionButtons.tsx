@@ -7,7 +7,8 @@ import { superficie } from '../theme/superficie';
 import { haptic } from '../ui/haptics';
 import { Icon } from '../ui/Icon';
 import { semEmoji } from '../ui/semEmoji';
-import { InlineText } from './InlineText';
+import { QuestionText } from './QuestionText';
+import { SelectionPressable } from './SelectionPressable';
 import { useAskColor } from '../ui/AskFill';
 
 interface Props {
@@ -82,7 +83,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
           <Text style={[styles.permTxt, { color: theme.tokens.accent.base }]}>{semEmoji(m.permissao_pedido())}</Text>
         </View>
       ) : null}
-      {embedded ? null : <InlineText onLinkError={setError} codeStyle={[styles.qCode, { backgroundColor: superficie(theme, 0.8), color: theme.tokens.text.primary }]} style={[styles.question, { color: theme.tokens.text.primary }]}>{question}</InlineText>}
+      {embedded ? null : <QuestionText onLinkError={setError} codeStyle={[styles.qCode, { backgroundColor: superficie(theme, 0.8), color: theme.tokens.text.primary }]} style={[styles.question, { color: theme.tokens.text.primary }]}>{question}</QuestionText>}
       <View style={styles.list}>
         {options.map((opt, i) => {
           const kind = kinds[i];
@@ -94,7 +95,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
           const sendFeedback = () => void run(() => onSelect(i + 1, interactionId, feedback.trim()), true);
           return (
             <View key={i} style={styles.list}>
-            <Pressable
+            <SelectionPressable
               onPress={() => {
                 if (changes) return setFeedbackOpen((v) => !v);
                 if (multipla) haptic.selection();
@@ -132,7 +133,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
                   {!!boxes[i]?.checked ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
                 </View>
               ) : null}
-              <InlineText
+              <QuestionText
                 onLinkError={setError}
                 linkColor={isAllow ? theme.ink.onAccent : undefined}
                 style={[
@@ -144,8 +145,8 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
                 ]}
               >
                 {multipla ? boxes[i]?.label ?? opt : planKey ? PLAN_LABEL[planKey]() : opt}
-              </InlineText>
-            </Pressable>
+              </QuestionText>
+            </SelectionPressable>
             {changes && feedbackOpen ? (
               <View style={styles.feedback}>
                 <TextInput

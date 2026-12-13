@@ -55,6 +55,7 @@ vi.mock('./ScheduledTasksAnimation', () => ({ ScheduledTasksAnimation: () => nul
 vi.mock('./PluginsAnimation', () => ({ PluginsAnimation: () => null }));
 vi.mock('./UpdatesManualAnimation', () => ({ UpdatesManualAnimation: () => null }));
 vi.mock('./DreamAnimation', () => ({ DreamAnimation: () => null }));
+vi.mock('./PrivateMemoryAnimation', () => ({ PrivateMemoryAnimation: () => null }));
 vi.mock('./WorkReviewAnimation', () => ({ WorkReviewAnimation: () => null }));
 vi.mock('./AntigravityAnimation', () => ({ AntigravityAnimation: () => null }));
 vi.mock('./WhatsAppDraftAnimation', () => ({ WhatsAppDraftAnimation: () => null }));

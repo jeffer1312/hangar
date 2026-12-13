@@ -45,7 +45,7 @@ const DEVICE: Page[] = [
 // O diário é do servidor escolhido no seletor, não do aparelho.
 const SERVER: Page[] = [
   { route: '/config/scheduled-tasks', icon: 'Clock', title: m.scheduled_title, rows: [m.scheduled_new, m.scheduled_when] },
-  { route: '/config/memoria', icon: 'Brain', title: m.dream_title, rows: [m.dream_machine, m.dream_projects, m.dream_suggestions] },
+  { route: '/config/memoria', icon: 'Brain', title: m.dream_title, rows: [m.memory_beta_title, m.memory_beta_notes, m.dream_machine, m.dream_projects, m.dream_suggestions] },
   { route: '/config/usage-log', icon: 'FileText', title: m.native_settings_page_diary, rows: [] },
   { route: '/config/maquinas', icon: 'Server', title: m.native_settings_page_servers,
     rows: [m.sessao_adicionar_servidor, m.config_maquinas_testar] },
@@ -155,6 +155,7 @@ export default function ConfigIndex() {
               dot={p.route === STATUS ? statusDot : undefined}
               badge={p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined} onPress={() => open(p.route)} />;
             if (p.route === LIMIT_SWITCH) return <TourAnchor key={p.route} id="settings-limit-switch">{item}</TourAnchor>;
+            if (p.route === '/config/memoria') return <TourAnchor key={p.route} id="settings-private-memory">{item}</TourAnchor>;
             if (p.route === COMPANY) return <TourAnchor key={p.route} id="settings-company">{item}</TourAnchor>;
             if (p.route === WEBHOOKS) return <TourAnchor key={p.route} id="settings-webhooks">{item}</TourAnchor>;
             return item;

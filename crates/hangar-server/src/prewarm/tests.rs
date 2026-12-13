@@ -604,3 +604,30 @@ async fn take_client_wakes_immediately_when_inflight_put_is_dropped() {
     drop(held);
     assert!(taken.is_none());
 }
+
+#[tokio::test]
+async fn memory_beta_drops_a_stale_reserve_even_for_the_same_request() {
+    let w = world();
+    let ticket = w.reserve("opus", "tela").await;
+    hangar_memory::settings::set(&w.root.join(".hangar"), true).unwrap();
+    let mut request = w.request("opus");
+    let mut adopting = crate::session_open::adopt::Adopting::take(w.store.clone(), &ticket.id, &mut request).await;
+    let mut spec = adopting.reserve().unwrap().spec.clone();
+    spec.name = ticket.name.clone();
+    assert!(!adopting.confirm(&spec).await);
+    assert_eq!(adopting.finish(&ticket.name, None).await["resultado"], "descartada:memoria");
+    assert_eq!(w.killed(), vec![FAKE_PID]);
+}
+
+#[tokio::test]
+async fn memory_beta_prevents_reservation_before_identity_is_known() {
+    let w = world();
+    w.reserve("opus", "tela").await;
+    hangar_memory::settings::set(&w.root.join(".hangar"), true).unwrap();
+    let result = w.store.reserve(&w.fake, &w.request("opus"), "tela").await;
+    assert!(matches!(result, Err(error) if error.code == Some("erro_prewarm_nao_suportado")));
+    assert_eq!(w.killed(), vec![FAKE_PID]);
+    hangar_memory::settings::set(&w.root.join(".hangar"), false).unwrap();
+    w.reserve("opus", "tela").await;
+    assert_eq!(w.fake.spawned().len(), 2);
+}

@@ -368,8 +368,17 @@ async fn resolve(
             created: agent.birth.max(created as f64),
         };
         let check = target.clone();
+        let bind = spec.conversation.is_none()
+            && matches!(kind, hangar_transcript::Provider::Kimi | hangar_transcript::Provider::Antigravity)
+            && !is_onboarding(&check);
         generation =
-            tokio::task::spawn_blocking(move || super::storage::desired_generation(&check))
+            tokio::task::spawn_blocking(move || {
+                if bind {
+                    open::record::remember_privacy(&check.dirs.home, &check.key, Some(&check.binding.conversation))
+                        .map_err(|_| failed("other_terminal_spec_unwritable"))?;
+                }
+                super::storage::desired_generation(&check)
+            })
                 .await
                 .map_err(|_| failed("queue_worker"))??;
         target.generation = generation;

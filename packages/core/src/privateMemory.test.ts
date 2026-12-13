@@ -1,0 +1,90 @@
+import { expect, it, vi } from 'vitest';
+import { memoryScope, memoryCorrection, memorySummaryChoices, memorySettings, projectMemory } from './privateMemory';
+import { configureApi, _resetApiEnvForTests } from './apiEnv';
+
+it('só o dono em sessão privada desta máquina pode abrir uma nota', () => {
+  const machine = {id:'a'};
+  const row = { serverId:'a', name:'p', lifecycle_id:'1' };
+  expect(memoryScope(machine,row)).toEqual({session:'p',lifecycle_id:'1'});
+  for(const other of [{serverId:'b'}, {shared:true}, {serverInvite:true}, {lifecycle_id:null}, {lifecycle_id:''}]) {
+    expect(memoryScope(machine,{...row,...other})).toBeNull();
+  }
+  expect(memoryScope({...machine,invite:true}, row)).toBeNull();
+});
+
+it('corrigir preserva a revisão, evidência e classificação, sem copiar o índice', () => {
+  const note = {id:'a',revision:3,title:'X',body:'antiga',pinned:true,kind:'decision' as const,validity:'current' as const,evidence:'fonte',links:['b'],backlinks:[],updated_at:'2026-12-10T12:00:00Z'};
+  expect(memoryCorrection(note,'Y','nova')).toEqual({id:'a',expected_revision:3,title:'Y',body:'nova',pinned:true,kind:'decision',validity:'current',evidence:'fonte'});
+});
+
+it('só oferece API configurada e usa a conta do catálogo mesmo com apelido', () => {
+  const claude=[{label:'Teste',path:'C:\\projetos\\.claude-trabalho'}, {label:'Padrão',path:'/local/.claude'}];
+  expect(memorySummaryChoices({api_available:false},claude,[{id:'default'}]).map(c=>c.mode)).toEqual([
+    'manual','session',{account:{provider:'claude',account:'trabalho'}},{account:{provider:'codex',account:'default'}},
+  ]);
+  expect(memorySummaryChoices({api_available:true},[],[]).map(c=>c.mode)).not.toContain('api');
+  const destination = {api_available:true, api_id:'destino', api_label:'api.example · modelo'};
+  const option = memorySummaryChoices(destination,[],[]).find(c=>c.mode==='api');
+  expect(option?.label).toContain(destination.api_label);
+  expect(option?.api_id).toBe('destino');
+});
+
+it('confere a ativação, recusa o servidor antigo e envia a revisão correta ao salvar', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  const config = { enabled: true, generation: 1, capture_since: 1, summary: 'manual', api_available: false };
+  const note = { id: 'a', revision: 1, title: 'A', body: 'Texto', kind: 'note' as const, evidence: null,
+    pinned: false, validity: 'current' as const, updated_at: '2026-12-10' };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  try {
+    fetch.mockResolvedValueOnce(new Response('{}', { status: 404 }));
+    await expect(memorySettings(server)).rejects.toMatchObject({ status: 404 });
+    fetch.mockResolvedValueOnce(Response.json(config));
+    expect((await memorySettings(server, { enabled: true })).enabled).toBe(true);
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe('https://memory.test/api/memory/config');
+    expect(fetch.mock.calls.at(-1)?.[1]?.method).toBe('PUT');
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({ enabled: true });
+    const identity = { session: 'sessao', lifecycle_id: 'vida' };
+    const api = projectMemory(server, identity);
+    fetch.mockResolvedValueOnce(Response.json({ notes: [], paused: false, scope_id: 'original' }));
+    await api.search('');
+    fetch.mockResolvedValueOnce(Response.json({ note, scope_id: 'original' }));
+    const created = await api.save(memoryCorrection(null, 'A', 'Texto'));
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({ ...identity, scope_id: 'original', action: 'save', note: { title: 'A', body: 'Texto' } });
+    fetch.mockResolvedValueOnce(Response.json({ scope_id: 'original', note: { ...note, revision: 2, body: 'Correção' } }));
+    await api.save(memoryCorrection(created.note, 'A', 'Correção'));
+    const [path, init] = fetch.mock.calls.at(-1)!;
+    expect(path).toBe('https://memory.test/api/memory');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ ...identity, scope_id: 'original', action: 'save', note: {
+      title: 'A', body: 'Correção', id: 'a', expected_revision: 1, evidence: null, pinned: false, validity: 'current', kind: 'note',
+    } });
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
+
+it('recusa a troca de escopo com notas abertas e prende a escrita ao primeiro projeto', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  try {
+    const session = { session: 'agente', lifecycle_id: 'vida' };
+    const api = projectMemory(server, session);
+    fetch.mockResolvedValueOnce(Response.json({ notes: [], paused: false, scope_id: 'primeiro' }));
+    await api.search('');
+    fetch.mockResolvedValueOnce(Response.json({ paused: true, scope_id: 'primeiro' }));
+    await api.pause(true);
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
+      ...session, action: 'pause', paused: true, scope_id: 'primeiro',
+    });
+    fetch.mockResolvedValueOnce(Response.json({ notes: [], scope_id: 'outro' }));
+    await expect(api.search('')).rejects.toMatchObject({ code: 'memory_scope_changed' });
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
