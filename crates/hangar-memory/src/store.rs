@@ -319,7 +319,7 @@ impl Store {
         deleted(&self.directory(id)?)
     }
 
-    fn latest(&self, id: &str) -> Result<Note, Error> {
+    pub(crate) fn latest(&self, id: &str) -> Result<Note, Error> {
         let dir = self.directory(id)?;
         if deleted(&dir)? {
             return Err(Error::NotFound);
@@ -331,7 +331,7 @@ impl Store {
         read_revision(&dir, id, revision)
     }
 
-    fn lock(&self) -> Result<fs::File, Error> {
+    pub(crate) fn lock(&self) -> Result<fs::File, Error> {
         private_directory(&self.root)?;
         let path = self.root.join("store.lock");
         reject_symlink(&path)?;
@@ -349,14 +349,14 @@ impl Store {
     }
 }
 
-fn deleted(dir: &Path) -> Result<bool, Error> {
+pub(crate) fn deleted(dir: &Path) -> Result<bool, Error> {
     let path = dir.join("deleted");
     reject_symlink(&path)?;
     Ok(path.try_exists()?)
 }
 
 // O desfazer oculta uma revisão específica. Reimportar publica outra sem apagar o histórico.
-fn import_undone(dir: &Path, revision: u64) -> Result<bool, Error> {
+pub(crate) fn import_undone(dir: &Path, revision: u64) -> Result<bool, Error> {
     let path = dir.join(format!("{revision}.undone"));
     reject_symlink(&path)?;
     Ok(path.try_exists()?)
@@ -413,7 +413,7 @@ fn valid_id(id: &str) -> bool {
         && scrub(id) == id
 }
 
-fn revisions(dir: &Path) -> Result<Vec<u64>, Error> {
+pub(crate) fn revisions(dir: &Path) -> Result<Vec<u64>, Error> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

@@ -1,0 +1,277 @@
+use super::super::tests::{headless, post, state};
+use super::*;
+use axum::http::StatusCode;
+use hangar_memory::semantic::DIMENSIONS;
+use hangar_memory::{access, store::Draft};
+
+fn sample(inputs: &[&str]) -> Result<Vec<Vec<f32>>, Failure> {
+    assert!(
+        !inputs
+            .iter()
+            .any(|text| text.contains("evidência reservada"))
+    );
+    Ok(inputs
+        .iter()
+        .map(|s| {
+            let mut values = vec![0.0; DIMENSIONS];
+            values[usize::from(s.contains("outra"))] = 1.0;
+            values
+        })
+        .collect())
+}
+
+struct FakeKeyring;
+
+impl vault::KeyStore for FakeKeyring {
+    fn read(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<vault::Key>, vault::KeyError>> {
+        Box::pin(async { Ok(Some(Zeroizing::new([7; 32]))) })
+    }
+
+    fn write(
+        &self,
+        _: vault::Key,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), vault::KeyError>> {
+        panic!("a leitura não configura o chaveiro")
+    }
+}
+
+fn credential(st: &AppState, policy: vault::Policy) {
+    let entry = vault::Entry {
+        id: "test".into(),
+        name: CREDENTIAL.into(),
+        username: None,
+        password: Zeroizing::new("sk-or-TEST-not-a-key".into()),
+        url: None,
+        notes: None,
+        policy,
+        created_at: 1.0,
+        updated_at: 1.0,
+    };
+    vault::store::save(
+        &vault::store::path(&st.hangar_dir),
+        &[7; 32],
+        &vault::store::Doc {
+            entries: vec![entry],
+            revision: 1,
+        },
+    )
+    .unwrap();
+}
+
+fn setup(home: &std::path::Path) -> AppState {
+    headless(home, "alpha");
+    let mut st = state(home);
+    st.vault = Arc::new(vault::Vault::new(Arc::new(FakeKeyring)));
+    credential(&st, vault::Policy::Free);
+    st.embeddings.transport = Some(sample);
+    st
+}
+
+fn create(st: &AppState, title: &str) -> String {
+    let dir = &st.hangar_dir;
+    let config = settings::read(dir).unwrap();
+    access::in_project(
+        dir,
+        config.generation,
+        &st.accounts.env.home.join("alpha"),
+        |store| {
+            let note = store.save(Draft {
+                title: title.into(),
+                body: "Uma nota de projeto".into(),
+                evidence: Some("evidência reservada".into()),
+                ..Default::default()
+            })?;
+            Ok(note.id)
+        },
+    )
+    .unwrap()
+}
+
+async fn preview(api: &axum::Router) -> Value {
+    let list = post(api, json!({"action":"search"}), None, StatusCode::OK).await;
+    post(
+        api,
+        json!({"action":"semantic_status","scope_id":list["scope_id"]}),
+        None,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn switch(st: &Arc<AppState>, active: bool) -> (String, Value) {
+    let api = super::super::router(st.clone());
+    let before = preview(&api).await;
+    let id = before["scope_id"].as_str().unwrap().to_owned();
+    let status = post(
+        &api,
+        json!({"action":"semantic","enabled":active,"scope_id":id,
+        "consent_id":before["semantic"]["consent_id"]}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(status["semantic"]["enabled"], active);
+    (id, status)
+}
+
+#[tokio::test]
+async fn memory_embedding_consent_is_bound_to_snapshot_and_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(dir.path()));
+    let api = super::super::router(st.clone());
+    let initial = preview(&api).await;
+    let stale = json!({"action":"semantic","enabled":true,"scope_id":initial["scope_id"],
+        "consent_id":initial["semantic"]["consent_id"]});
+    create(&st, "alteração");
+    post(&api, stale, None, StatusCode::CONFLICT).await;
+    let latest = preview(&api).await;
+    assert!(latest["semantic"]["estimated_usd"].as_f64().unwrap() > 0.);
+    let approved = json!({"action":"semantic","enabled":true,"scope_id":latest["scope_id"],
+        "consent_id":latest["semantic"]["consent_id"]});
+    let (id, enabled) = switch(&st, true).await;
+    assert_eq!(enabled["semantic"]["state"], "indexing");
+    let grant = permission(&st, &id).unwrap();
+    let settings = settings::read(&st.hangar_dir).unwrap();
+    headless(dir.path(), "beta");
+    let other = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
+    assert_eq!(other["semantic"]["enabled"], false);
+    headless(dir.path(), "alpha");
+    let previous = enabled["semantic"]["consent_id"].clone();
+    headless(dir.path(), "beta");
+    switch(&st, true).await;
+    headless(dir.path(), "alpha");
+    post(
+        &api,
+        json!({"action":"semantic","scope_id":id,"enabled":false,"consent_id":previous}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    post(&api, approved, None, StatusCode::CONFLICT).await;
+    assert!(matches!(
+        advance(&st, settings.generation, &id, &grant).await,
+        Err(Error::Disabled)
+    ));
+    assert!(!serde_json::to_string(&enabled).unwrap().contains("sk-or-"));
+}
+
+#[tokio::test]
+async fn memory_embedding_search_uses_only_the_complete_index_and_stops_on_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(dir.path()));
+    let api = super::super::router(st.clone());
+    let wanted = create(&st, "entrega");
+    create(&st, "outra");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let search = json!({"action":"search","scope_id":id,"query":"qual prazo?", "query_consent":active_consent(&id,&grant)});
+    let before = post(&api, search.clone(), None, StatusCode::OK).await;
+    assert_eq!(before["search_mode"], "text");
+    assert!(before["notes"].as_array().unwrap().is_empty());
+    assert!(advance(&st, generation, &id, &grant).await.unwrap());
+    assert!(!advance(&st, generation, &id, &grant).await.unwrap());
+    let legacy = json!({"action":"search","scope_id":id,"query":"qual prazo?"});
+    assert_eq!(
+        post(&api, legacy, None, StatusCode::OK).await["search_mode"],
+        "text"
+    );
+    let mut stale = search.clone();
+    stale["query_consent"] = json!("old");
+    assert_eq!(
+        post(&api, stale, None, StatusCode::OK).await["search_mode"],
+        "text"
+    );
+    let after = post(&api, search.clone(), None, StatusCode::OK).await;
+    assert_eq!(after["search_mode"], "hybrid");
+    assert_eq!(after["notes"][0]["id"], wanted);
+    let direct = post(
+        &api,
+        json!({"action":"search","query":wanted,"scope_id":id,"query_consent":active_consent(&id,&grant)}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(direct["search_mode"], "identifier");
+    let paused = post(
+        &api,
+        json!({"action":"pause","scope_id":id,"paused":true}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(paused["semantic"]["state"], "paused");
+    let result = post(&api, search, None, StatusCode::OK).await;
+    assert_eq!(result["search_mode"], "text");
+    assert!(matches!(
+        advance(&st, generation, &id, &grant).await,
+        Err(Error::Disabled)
+    ));
+}
+
+#[tokio::test]
+async fn memory_embedding_preserves_fts_after_quota_and_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = setup(dir.path());
+    st.embeddings.transport = Some(|_| Err(Failure::Quota));
+    let st = Arc::new(st);
+    let wanted = create(&st, "fila");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    assert!(advance(&st, generation, &id, &grant).await.is_err());
+    let api = super::super::router(st.clone());
+    let result = post(
+        &api,
+        json!({"action":"search","scope_id":id,"query":"fila"}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(result["search_mode"], "text");
+    assert_eq!(result["semantic"]["state"], "quota");
+    assert_eq!(result["notes"][0]["id"], wanted);
+    settings::set(&st.hangar_dir, false).unwrap();
+    assert!(matches!(
+        with_project(&st, generation, &id, &grant, semantic::plan),
+        Err(Error::Disabled)
+    ));
+}
+
+#[tokio::test]
+async fn memory_embedding_never_uses_a_general_key_or_an_ask_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut state = setup(temp.path());
+    assert!(available(&state).await);
+    state
+        .accounts
+        .env
+        .base
+        .insert("OPENROUTER_API_KEY".into(), "sk-or-TEST-other-key".into());
+    credential(&state, vault::Policy::Ask);
+    assert!(!available(&state).await);
+}
+
+#[tokio::test]
+async fn memory_embedding_paid_invalid_response_stops_new_attempts() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut state = setup(temp.path());
+    state.embeddings.transport = Some(|_| Err(Failure::Rejected));
+    let state = Arc::new(state);
+    create(&state, "validar retorno");
+    let (id, _) = switch(&state, true).await;
+    let grant = permission(&state, &id).unwrap();
+    let generation = settings::read(&state.hangar_dir).unwrap().generation;
+    assert!(matches!(
+        advance(&state, generation, &id, &grant).await,
+        Err(Error::Unavailable)
+    ));
+    assert!(matches!(
+        advance(&state, generation, &id, &grant).await,
+        Err(Error::Disabled)
+    ));
+    let (_, status) = switch(&state, false).await;
+    assert_eq!(status["semantic"]["state"], "off");
+}

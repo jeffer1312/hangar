@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::mcp::identity;
 use crate::routes::AppState;
+pub(crate) mod embedding;
 pub(crate) mod summary;
 
 #[derive(Deserialize)]
@@ -114,6 +115,7 @@ pub(crate) enum Action {
     Search {
         #[serde(default)]
         query: String,
+        query_consent: Option<String>,
         limit: Option<usize>,
     },
     Read {
@@ -135,6 +137,11 @@ pub(crate) enum Action {
         target: PathBuf,
     },
     Unbind,
+    Semantic {
+        enabled: bool,
+        consent_id: String,
+    },
+    SemanticStatus,
     Pause {
         paused: bool,
     },
@@ -419,6 +426,7 @@ async fn execute(
     action: Action,
     caller: Caller,
 ) -> Result<Value, Error> {
+    let scoped = !matches!(caller, Caller::Owner(None));
     let authorized = if matches!(action, Action::Unbind) {
         resolve_scope(&st, name, project::bound_target).await?
     } else {
@@ -448,6 +456,36 @@ async fn execute(
         }
     };
     let dir = st.hangar_dir.clone();
+    let vector = match &action {
+        Action::Search {
+            query,
+            query_consent,
+            ..
+        } if scoped && (agent || query_consent.is_some()) => {
+            embedding::query(
+                &st,
+                &authorized,
+                query,
+                if agent {
+                    None
+                } else {
+                    query_consent.as_deref()
+                },
+            )
+            .await
+        }
+        _ => None,
+    };
+    let available = !agent
+        && matches!(
+            action,
+            Action::Search { .. }
+                | Action::SemanticStatus
+                | Action::Semantic { .. }
+                | Action::Pause { .. }
+        )
+        && embedding::available(&st).await;
+    let state = st.clone();
     let path = authorized.cwd.clone();
     let home = st.accounts.env.home.clone();
     let generation = authorized.generation;
@@ -476,9 +514,18 @@ async fn execute(
                     project::bind(&root, &path, &target)?;
                     return Ok(json!({"bound":true}));
                 }
+                Action::Semantic { enabled, consent_id } => {
+                    return embedding::configure(&state,store,enabled,&consent_id,available);
+                }
+                Action::SemanticStatus => {
+                    return Ok(json!({"semantic":embedding::status(&state, store, true,available)?}));
+                }
                 Action::Pause { paused } => {
                     settings::pause(&root, &check.project, paused)?;
-                    return Ok(json!({"paused":paused}));
+                    state.embeddings.changed();
+                    let mut result = json!({"paused":paused});
+                    embedding::attach_status(&state,store,&mut result,available);
+                    return Ok(result);
                 }
                 Action::Forget { id, expected_revision, .. } if agent => {
                     if store.read_hit(&id)?.note.revision != expected_revision {
@@ -489,12 +536,19 @@ async fn execute(
                 }
                 other => other,
             };
-            let search = matches!(other, Action::Search { .. });
-            let mut result = perform(store, other)?;
-            if search && !agent {
-                result["paused"] =
-                    json!(settings::paused(&root, &check.project));
-            }
+            let result = if let Action::Search {query,limit,..} = other {
+                let mut result = embedding::results(&state,store,&query,limit,vector)?;
+                if !agent {
+                    result["paused"] = json!(settings::paused(&root, &check.project));
+                    embedding::attach_status(&state,store,&mut result,available);
+                }
+                result
+            } else {
+                let changed = matches!(other,Action::Save{..}|Action::Forget{..}|Action::Import{..}|Action::UndoImport{..});
+                let result = perform(store,other)?;
+                if changed { state.embeddings.changed(); }
+                result
+            };
             if agent
                 && (result.get("note").is_some()
                     || result["notes"].as_array().is_some_and(|a| !a.is_empty())
@@ -546,9 +600,6 @@ fn perform(store: &Store, action: Action) -> Result<Value, Error> {
         Action::Read { id } => json!({"note":store.read_hit(&id)?}),
         Action::History { id } => json!({"notes":store.history(&id)?}),
         Action::Save { note } => json!({"note":store.save(note)?}),
-        Action::Search { query, limit } => {
-            json!({"notes":store.search_hits(&query,limit.unwrap_or(10).clamp(1,30))?})
-        }
         Action::Forget {
             id,
             expected_revision,

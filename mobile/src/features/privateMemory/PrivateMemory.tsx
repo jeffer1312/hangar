@@ -84,7 +84,6 @@ function Controls({server,onChanged}: {server: Server; onChanged: () => Promise<
           const option = choices[Number(id)];
           if (option) void request({enabled:config.enabled, summary:option.mode, api_id:option.api_id});
         }} />
-      <MachineRow title={m.memory_beta_search()} value={m.memory_beta_local()} />
     </MachineGroup>
     <MachineHelp>{m.memory_beta_hint()}</MachineHelp>
     {config.enabled ? <>

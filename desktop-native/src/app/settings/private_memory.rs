@@ -361,21 +361,13 @@ impl Render for Panel {
             .when(self.catalog_error, |el| {
                 el.child(t("memory_beta_catalog_error"))
             });
-        panel = panel
-            .child(setting_row_plain(
-                false,
-                t("memory_beta_summary"),
-                explanation,
-                true,
-                self.summaries(config, cx),
-            ))
-            .child(setting_row_plain(
-                false,
-                t("memory_beta_search"),
-                div(),
-                true,
-                muted(t("memory_beta_local")).into_any_element(),
-            ));
+        panel = panel.child(setting_row_plain(
+            false,
+            t("memory_beta_summary"),
+            explanation,
+            true,
+            self.summaries(config, cx),
+        ));
         if !config.enabled {
             return panel;
         }

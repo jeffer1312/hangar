@@ -2189,7 +2189,7 @@
  },
  {
   "name": "memory_search",
-  "description": "Pesquisa o projeto desta sessão privada por termos e identificadores. Consulta vazia lista as notas atuais com as fixadas primeiro. Use memory_read para conferir a fonte.",
+  "description": "Pesquisa as notas do projeto desta sessão privada. Com busca por significado autorizada, o Hangar também pode enviar sua consulta ao OpenRouter. Não inclua segredos. Para localizar um identificador, envie só o identificador. Busca vazia lista as notas atuais com as fixadas primeiro. Use memory_read para conferir a fonte.",
   "inputSchema": {
    "type": "object",
    "properties": {

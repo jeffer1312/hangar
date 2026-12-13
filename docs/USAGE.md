@@ -877,6 +877,35 @@ o lote estiver na tela. Uma edição posterior impede desfazer o lote. **Copiar 
 Markdown** envia os títulos e textos vigentes para a área de transferência do aparelho.
 A cópia fica fora da proteção do Hangar e não inclui o histórico de revisões.
 
+#### Buscar por significado com o Qwen
+
+A busca começa por texto em cada projeto e funciona sem credencial. Para encontrar notas com
+outras palavras, o dono pode autorizar o **Qwen3 Embedding 8B** pelo OpenRouter. A conta
+escolhida para escrever resumos continua independente.
+
+1. No **Cofre** local do servidor, crie uma entrada chamada `OpenRouter Memória` com
+   uma chave dedicada do OpenRouter e limite de gasto. A política **Liberada** permite o uso
+   em segundo plano e também permite que os agentes usem a chave sem pedir. Se preferir
+   **Pedir sempre**, a busca permanece local. Um cofre hospedado em outra máquina não
+   fornece credenciais a esta função.
+2. No desktop ou no celular, abra **Configurações → Memória → Notas do projeto**. Na sessão
+   privada do projeto, escolha **Revisar envio**. Confira o identificador, os dados e a estimativa
+   para preparar o índice. O valor usa um teto por milhão de tokens e uma estimativa conservadora
+   do tamanho do acervo. Consultas e alterações posteriores também podem consumir créditos.
+3. Se concordar, escolha **Autorizar e ativar**. O servidor envia os títulos e corpos das notas
+   e resumos vigentes desse projeto e, nas buscas por significado, a consulta digitada por você
+   ou pelo agente. O pedido exige [retenção zero (ZDR)](https://openrouter.ai/docs/guides/features/zdr)
+   e rejeita coleta para treino. A política do provedor descreve as exceções. Os vetores ficam
+   na máquina que executa o servidor.
+4. Use **Atualizar estado** para conferir o andamento. Enquanto o índice estiver incompleto ou
+   o serviço indisponível, a busca usa texto. Identificadores isolados como `LIV-417` usam a
+   busca local. Abrir a sessão ou listar as notas não consome créditos de consulta.
+   Em um aplicativo antigo, as pesquisas do dono continuam locais até atualizar o aplicativo.
+5. **Pausar captura** também suspende os envios de busca nesse projeto. **Desativar** revoga a
+   autorização. Desligar a beta inteira revoga as autorizações de todos os projetos do servidor.
+   Pedidos que já foram enviados podem ser cobrados. As notas permanecem disponíveis quando
+   a memória for reativada.
+
 #### Revisar com o Sonho
 
 Abra **Sonho** na página de Memória. Na beta, a máquina escolhida revisa as notas e os
@@ -895,9 +924,8 @@ que já recebeu conteúdo privado não pode ser compartilhada nem movida para ou
 enquanto a proteção ainda não acompanha a transferência. Confira as fontes antes de
 agir sobre uma nota histórica.
 
-Nesta beta ainda não há sincronização de acervos entre máquinas, publicação para colegas
-nem busca por significado com Qwen. O app nativo de desktop e o app do celular oferecem os
-controles de memória. A PWA não tem essa página.
+Nesta beta ainda não há sincronização de acervos entre máquinas nem publicação para colegas.
+O app nativo de desktop e o app do celular oferecem os controles de memória. A PWA não tem essa página.
 
 ### Tarefas agendadas
 

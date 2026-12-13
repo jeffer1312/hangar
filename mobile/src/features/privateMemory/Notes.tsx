@@ -3,11 +3,12 @@ import { View } from 'react-native';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { useUnistyles } from 'react-native-unistyles';
 import { setStringAsync } from 'expo-clipboard';
-import { memoryCorrection, memoryMetadata, projectMemory, type MemoryNote, type MemoryPreview, type MemoryScope, type Server } from '@hangar/core';
+import { memoryCorrection, memoryMetadata, projectMemory, type MemoryNote, type MemoryPreview, type MemoryResults, type MemorySemantic, type MemoryScope, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { MachineGroup, MachineField, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { PlainRow, SwitchRow } from '../dream/rows';
+import { SemanticSearch } from './SemanticSearch';
 
 type Draft = {title:string; body:string};
 type Import = {markdown:string; preview?:MemoryPreview; selected:string[]};
@@ -15,11 +16,13 @@ type Import = {markdown:string; preview?:MemoryPreview; selected:string[]};
 export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [epoch, setEpoch] = useState(0);
   const api = useMemo(() => projectMemory(server,scope), [server,scope.session,scope.lifecycle_id,epoch]);
-  const [list,setList] = useState<{notes:MemoryNote[]; paused:boolean; scope_id?:string}>();
+  const [list,setList] = useState<MemoryResults>();
+  const [listChanged,setListChanged] = useState(false);
   const [note,setNote] = useState<MemoryNote | null>(null);
   const [draft,setDraft] = useState<Draft>();
   const [history,setHistory] = useState<MemoryNote[]>([]);
   const [confirm,setConfirm] = useState(false);
+  const [reviewing,setReviewing] = useState(false);
   const [transfer,setTransfer] = useState<Import>();
   const [batch,setBatch] = useState<string>();
   const [notice,setNotice] = useState<string>();
@@ -30,17 +33,20 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const active = useRef(false);
   const pending = useRef(false);
 
-  const request = useCallback(async (act:()=>Promise<void>, savingNote = false)=>{
+  const request = useCallback(async (act:()=>Promise<void>, operation?: 'save' | 'semantic')=>{
     if (!active.current || pending.current) return;
     pending.current=true;
     setBusy(true);
+    setReviewing(false);
     setError(undefined);
     setInvalidDraft(false);
     setNotice(undefined);
     try { await act(); }
     catch (failure) {
       const {code, status} = (failure as {code?:string; status?:number}) ?? {};
-      if (code === 'memory_invalid' && savingNote) setInvalidDraft(true);
+      if (operation === 'semantic' && code !== 'memory_scope_changed' && (status !== 409 || code === 'memory_conflict')) {
+        setError(m.memory_semantic_failure());
+      } else if (code === 'memory_invalid' && operation === 'save') setInvalidDraft(true);
       else if (code === 'memory_conflict') setError(m.memory_beta_conflict());
       else {
         setList(undefined);
@@ -54,19 +60,33 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       }
     } finally { pending.current=false; setBusy(false); }
   }, []);
-  const search = async (text:string) => {
-    const result=await api.search(text);
-    setList(result);
+  const search = useCallback(async (text:string, submitted?:MemorySemantic) => {
+    const result=await api.search(text, submitted);
+    setListChanged(false);
+    setList(text.trim() ? result : {...result, search_mode:undefined});
     setNote(null);
     setHistory([]);
     setConfirm(false);
     setDraft(undefined);
+  }, [api]);
+  // Voltar às notas não deve enviar outro pedido pago nem o texto ainda em edição.
+  const reload = () => {
+    setQuery('');
+    return search('');
+  };
+  const back = () => {
+    if (listChanged) void request(reload);
+    else {
+      setNote(null);
+      setHistory([]);
+      setError(undefined);
+    }
   };
   useEffect(()=>{
     active.current=true;
-    void request(async()=>setList(await api.search('')));
+    void request(()=>search(''));
     return ()=>{active.current=false};
-  },[api,request]);
+  },[search,request]);
   const read=(id:string)=>void request(async()=>{
     setNote((await api.read(id)).note);
     setHistory([]);
@@ -104,8 +124,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
             setTransfer(undefined);
             if (result.imported>0) setBatch(result.batch);
             setNotice(m.memory_beta_import_done({count:result.imported}));
-            await search('');
-            setQuery('');
+            await reload();
           })}/>
       </> : <>
         <MachineField label={m.memory_beta_import_text()} stacked multiline editable={!busy} value={transfer.markdown}
@@ -123,9 +142,10 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
     <MachineRow title={m.memory_beta_save()} action disabled={busy||!draft.title.trim()||!draft.body.trim()}
       onPress={()=>void request(async()=>{
         setNote((await api.save(memoryCorrection(note,draft.title,draft.body))).note);
+        setListChanged(true);
         setDraft(undefined);
         setHistory([]);
-      }, true)}/>
+      }, 'save')}/>
     <MachineRow title={m.memory_beta_cancel()} action disabled={busy} onPress={()=>{setInvalidDraft(false); setDraft(undefined);}}/>
   </MachineGroup></>;
   if (note) return <>{status}
@@ -133,7 +153,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
     {confirm ? <MachineGroup>
       <PlainRow title={m.memory_beta_delete()} description={note.title}/>
       <MachineRow title={m.memory_beta_confirm()} action danger disabled={busy}
-        onPress={()=>void request(async()=>{await api.forget(note);await search(query)})}/>
+        onPress={()=>void request(async()=>{await api.forget(note);await reload()})}/>
       <MachineRow title={m.memory_beta_cancel()} action disabled={busy} onPress={()=>setConfirm(false)}/>
     </MachineGroup> : <MachineGroup>
       <MachineRow title={m.memory_beta_edit()} action disabled={busy} onPress={()=>setDraft({title:note.title,body:note.body})}/>
@@ -141,11 +161,12 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
         onPress={() => void request(async () => {
           const change = memoryCorrection({ ...note, pinned: !note.pinned }, note.title, note.body);
           setNote((await api.save(change)).note);
+          setListChanged(true);
           setHistory([]);
         })} />
       <MachineRow title={m.memory_beta_history()} action disabled={busy} onPress={()=>void request(async()=>setHistory((await api.history(note.id)).notes))}/>
       <MachineRow title={m.memory_beta_forget()} action danger disabled={busy} onPress={()=>setConfirm(true)}/>
-      <MachineRow title={m.memory_beta_back()} action disabled={busy} onPress={()=>void request(()=>search(query))}/>
+      <MachineRow title={m.memory_beta_back()} action disabled={busy} onPress={back}/>
       {note.links?.map(id=><MachineRow key={'link'+id} title={m.memory_beta_links()} value={id} disabled={busy} onPress={()=>read(id)}/>)}
       {note.backlinks?.map(id=><MachineRow key={'back'+id} title={m.memory_beta_backlinks()} value={id} disabled={busy} onPress={()=>read(id)}/>)}
     </MachineGroup>}
@@ -153,18 +174,32 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
     {history.map(item=><Detail key={item.revision} note={item}/>)}
   </>;
   if (!list) return status;
+  const semantic = list.semantic;
+  const submit = () => void request(() => search(query, semantic));
   return <>{status}
     <MachineGroup>
       <MachineField label={m.memory_beta_search()} placeholder={m.memory_beta_search_hint()} value={query} editable={!busy} onChangeText={setQuery}
-        onSubmitEditing={()=>void request(()=>search(query))}/>
-      <MachineRow title={m.memory_beta_search_hint()} action disabled={busy} onPress={()=>void request(()=>search(query))}/>
+        onSubmitEditing={submit}/>
+      <MachineRow title={m.memory_beta_search_hint()} action disabled={busy} onPress={submit}/>
+      {list.search_mode ? <MachineHelp>{list.search_mode === 'hybrid' ? m.memory_semantic_hybrid()
+        : list.search_mode === 'identifier' ? m.memory_semantic_identifier() : m.memory_beta_local()}</MachineHelp> : null}
       {list.notes.map(item=><MachineRow key={item.id} title={item.title} description={memoryMetadata(item)} disabled={busy} onPress={()=>read(item.id)}/>)}
       {!list.notes.length ? <PlainRow title={m.memory_beta_empty()}/> : null}
       <MachineRow title={m.memory_beta_new()} action disabled={busy} onPress={()=>setDraft({title:'',body:''})}/>
     </MachineGroup>
     <MachineGroup>
       {typeof list.paused === 'boolean' ? <SwitchRow title={m.memory_beta_capture()} description={m.memory_beta_capture_hint()}
-        value={list.paused} disabled={busy} onChange={paused=>void request(async()=>setList({...list,...await api.pause(paused)}))}/> : null}
+        value={list.paused} disabled={busy} onChange={paused=>void request(async()=>{
+          const result=await api.pause(paused);
+          setList({...list, paused:result.paused, semantic:result.semantic});
+        })}/> : null}
+      {semantic ? <SemanticSearch status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
+        onCancel={() => setReviewing(false)}
+        onAction={enabled => void request(async () => {
+          const result = enabled === undefined ? await api.semanticStatus() : await api.semantic(enabled, semantic.consent_id);
+          setList({...list, semantic:result.semantic});
+          setReviewing(enabled === undefined && !semantic.enabled && !result.semantic.enabled);
+        }, 'semantic')}/> : null}
       <MachineRow title={m.memory_beta_import()} action disabled={busy} onPress={()=>setTransfer({markdown:'',selected:[]})}/>
       <MachineRow title={m.memory_beta_export()} action disabled={busy} onPress={()=>void request(async()=>{
         const {markdown}=await api.export();
@@ -173,7 +208,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       {batch ? <MachineRow title={m.memory_beta_undo()} action disabled={busy} onPress={()=>void request(async()=>{
         await api.undo(batch);
         setBatch(undefined);
-        await search(query);
+        await reload();
       })}/> : null}
     </MachineGroup>
   </>;

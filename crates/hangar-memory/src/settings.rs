@@ -1,4 +1,5 @@
 //! Opção exclusiva do dono. Consultar a beta desligada não cria o diretório da memória.
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use hangar_core::fs::{atomic_write, lock_file, read_replaced};
@@ -21,7 +22,18 @@ pub enum SummaryMode {
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct SemanticGrant {
+    pub profile: String,
+    pub nonce: String,
+}
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub semantic_projects: BTreeMap<String, SemanticGrant>,
+    #[serde(default)]
+    pub semantic_revision: u64,
     pub enabled: bool,
     #[serde(default)]
     pub summary: SummaryMode,
@@ -129,6 +141,9 @@ pub fn update(
             .timestamp()
             .try_into()
             .map_err(|_| Error::Unavailable)?;
+        if !value {
+            settings.semantic_projects.clear();
+        }
         settings.enabled = value;
         settings.generation = settings
             .generation
@@ -138,6 +153,47 @@ pub fn update(
         atomic_write(&root.join("settings.json"), &data)?;
     }
     Ok(settings)
+}
+
+// A permissão acompanha o perfil exato. O nonce descarta respostas de uma ativação anterior.
+/// Chamar sob a trava de [with_enabled]. Não altera a geração dos resumos.
+///
+/// # Errors
+/// Recusa projeto inválido, beta desligada ou gravação indisponível.
+pub fn set_semantic(hangar_dir: &Path, project: &str, enable: bool) -> Result<(), Error> {
+    let mut state = read(hangar_dir)?;
+    if !state.enabled {
+        return Err(Error::Disabled);
+    }
+    let root = hangar_dir.join("memory");
+    if project.len() != 64 || !project.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Invalid);
+    }
+    if enable {
+        if paused(&root, project) {
+            return Err(Error::Disabled);
+        }
+        state.semantic_projects.insert(
+            project.to_owned(),
+            SemanticGrant {
+                profile: crate::semantic::PROFILE.to_owned(),
+                nonce: hangar_core::ids::random_hex(16),
+            },
+        );
+    } else {
+        state.semantic_projects.remove(project);
+    }
+    // Une o aceite à tela atual mesmo depois de autorizar e revogar o mesmo projeto.
+    state.semantic_revision = state
+        .semantic_revision
+        .checked_add(1)
+        .ok_or(Error::Unavailable)?;
+    write(&root, &state)
+}
+
+fn write(root: &Path, settings: &Settings) -> Result<(), Error> {
+    let data = serde_json::to_vec(settings).map_err(|_| Error::Invalid)?;
+    Ok(atomic_write(&root.join("settings.json"), &data)?)
 }
 
 /// Mantém a escolha estável entre resolver o projeto e acessar o armazenamento.
@@ -215,6 +271,32 @@ pub fn pause(root: &Path, project: &str, value: bool) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_embedding_grants_require_consent_after_a_restart_of_the_beta() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let id = crate::fingerprint(b"repo");
+        let state = set(dir, true).unwrap();
+        let enable = || {
+            with_enabled(dir, state.generation, |_| {
+                set_semantic(dir, &id, true)?;
+                read(dir)
+            })
+        };
+        let activated = enable().unwrap();
+        assert_eq!(state.generation, activated.generation);
+        assert_eq!(activated, read(dir).unwrap());
+        let first = activated.semantic_projects.get(&id).unwrap();
+        with_enabled(dir, state.generation, |_| set_semantic(dir, &id, false)).unwrap();
+        assert!(read(dir).unwrap().semantic_projects.is_empty());
+        let second = enable().unwrap();
+        assert_ne!(first, second.semantic_projects.get(&id).unwrap());
+        let updated = configure(dir, true, Some(SummaryMode::Session)).unwrap();
+        assert_eq!(updated.semantic_projects, second.semantic_projects);
+        set(dir, false).unwrap();
+        assert!(set(dir, true).unwrap().semantic_projects.is_empty());
+    }
 
     #[test]
     fn memory_toggle_does_not_authorize_a_different_api() {

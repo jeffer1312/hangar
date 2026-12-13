@@ -6,6 +6,7 @@ pub mod brief;
 pub mod privacy;
 pub mod portable;
 pub mod project;
+pub mod semantic;
 pub mod settings;
 pub mod store;
 pub mod summary;

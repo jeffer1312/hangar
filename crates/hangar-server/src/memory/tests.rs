@@ -49,7 +49,7 @@ impl ProcessView for NoProcesses {
     }
 }
 
-fn headless(home: &Path, project: &str) {
+pub(super) fn headless(home: &Path, project: &str) {
     let cwd = home.join(project);
     let dir = home.join(".hangar/claude-headless");
     fs::create_dir_all(&cwd).unwrap();
@@ -62,6 +62,10 @@ fn headless(home: &Path, project: &str) {
 }
 
 fn app(home: &Path) -> Router {
+    super::router(Arc::new(state(home)))
+}
+
+pub(super) fn state(home: &Path) -> AppState {
     let mut st = AppState::new(crate::config::Config {
         listen: "127.0.0.1:0".parse().unwrap(),
         internal_secret: "interno".into(),
@@ -123,10 +127,10 @@ fn app(home: &Path) -> Router {
         FactsClient::new(),
     ));
     hangar_memory::settings::set(&st.hangar_dir, true).unwrap();
-    super::router(Arc::new(st))
+    st
 }
 
-async fn post(
+pub(super) async fn post(
     app: &Router,
     mut payload: Value,
     agent_sid: Option<&str>,
@@ -258,4 +262,25 @@ async fn memory_http_unbind_recovers_after_a_folder_becomes_a_repository() {
         post(&app, search, None, StatusCode::OK).await["scope_id"],
         original["scope_id"]
     );
+}
+
+#[tokio::test]
+async fn memory_embedding_only_the_owner_can_consent_to_a_specific_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless(home, "alpha");
+    let app = app(home);
+    let search = json!({"action":"search"});
+    let initial = post(&app, search.clone(), None, StatusCode::OK).await;
+    assert_eq!(initial["search_mode"], "text");
+    let status = &initial["semantic"];
+    assert_eq!(status["state"], "off");
+    assert_eq!(status["available"], false);
+    assert_eq!(status["enabled"], false);
+    let mut change = json!({"action":"semantic","enabled":true,"consent_id":status["consent_id"]});
+    post(&app, change.clone(), Some(SID), StatusCode::FORBIDDEN).await;
+    change["scope_id"] = initial["scope_id"].clone();
+    post(&app, change.clone(), None, StatusCode::BAD_REQUEST).await;
+    let read = post(&app, search, None, StatusCode::OK).await;
+    assert_eq!(read["semantic"]["enabled"], false);
 }

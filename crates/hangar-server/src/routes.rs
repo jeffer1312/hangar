@@ -99,6 +99,7 @@ pub struct AppState {
     pub origins_home: std::path::PathBuf,
     /// `~/.hangar`: etapas de ferramenta e cofre de anexos; o teste troca por uma pasta temporária.
     pub hangar_dir: std::path::PathBuf,
+    pub(crate) embeddings: crate::memory::embedding::Service,
     /// Relógio e sufixo dos nomes do cofre de anexos; o teste de contrato fixa os da referência.
     pub upload_naming: crate::uploads::store::Naming,
     /// Quadros e fala dos vídeos subidos com `media=later`.
@@ -389,6 +390,7 @@ impl AppState {
             placement_reservations: Arc::default(),
             terminal_env: Arc::default(),
             hangar_dir, device_install,
+            embeddings: Default::default(),
             upload_naming: Default::default(),
             upload_media: Default::default(),
             origins: std::sync::Mutex::new(indexmap::IndexMap::new()),
@@ -544,6 +546,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     if _session_restore.is_none() {restoration.finish();}
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
+    let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.clone()));
     let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.clone()));
     let _group_sweep = crate::groups::sweep::spawn(state.clone()).map(crate::AbortOnDrop);
     let _link_return = crate::groups::link_return::spawn(state.clone()).map(crate::AbortOnDrop);
