@@ -724,6 +724,9 @@ impl Engine {
 
     pub(super) fn headless(&self) -> bool { self.headless }
 
+    /// A prova de entrega do Codex é o rollout: sem o caminho dele, nada prova nem desmente a entrada.
+    pub(super) fn rollout_known(&self) -> bool { self.rollout_path.as_deref().is_some_and(|path|!path.is_empty()) }
+
     /// O `conversation` da vista, para quem só precisa dele.
     pub(super) fn conversation(&self) -> &str { &self.thread_id }
 

@@ -557,14 +557,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `thread/start` com `invalid transport`, e num MCP stdio com `http_headers is not supported for stdio`.
   O ambiente do pool tira `CP_SESSION_KEY` e `CP_SESSION_NAME` herdados do servidor. Ver [MCP sem identidade no pool](#mcp-sem-identidade-no-pool-do-codex-13122026).
 - **Pool do Codex sem terminal: app-server mudo é encerrado, e o turno sem resposta não prende a fila.**
-  Pedido da conversa sem nenhuma resposta do processo desde que saiu, por 120 s (`UNRESPONSIVE_AFTER` em
+  Pedido da conversa sem nenhuma linha do processo (resposta ou notificação) desde que saiu, por 120 s (`UNRESPONSIVE_AFTER` em
   `runtime/codex_pool.rs`), faz o pool matar o processo (término e, 5 s depois, `SIGKILL` no grupo, que pega o
   agente mesmo com o cano já fora),
-  apagar o registro e só então mandar às sessões a saída `-9`: elas sobem outro pelo caminho da queda, nunca
-  adotam o mudo. Turno longo não conta (o `turn/start` volta na hora) nem pedido efêmero da tela. A trava do
+  apagar o registro e só então mandar às sessões a saída `-9`, segurando a abertura da chave até lá: elas sobem
+  outro pelo caminho da queda, nunca adotam o mudo. Se o kill falhar, o registro fica e o prazo tenta de novo. Turno longo não conta (o `turn/start` volta na hora) nem pedido efêmero da tela. A trava do
   `turn/start` vencido só sai quando o processo responde ou morre; na reabertura do ator, o turno pedido por
   outra vida não volta como trava. A entrega sem prova desiste como no Claude sem terminal: 60 s depois da
-  tentativa, só com a sessão pronta para entregar, vira "não chegou", sem reenvio. Ver
+  tentativa, só com a sessão pronta para entregar e o rollout conhecido, vira "não chegou", sem reenvio. Ver
   [app-server mudo](#app-server-do-codex-mudo-e-fila-presa-13122026).
 - **Codex com terminal: o Rust adota o app-server que o lançador criou, sem criar outro.** Abrir
   continua no Python (lançador `hangar-codex-tui`, app-server e TUI no pane); com o Rust de pé, um
@@ -1506,7 +1506,9 @@ Provas unitárias, com a fila do caso reduzida: `mute_app_server_is_killed_and_e
 (relógio pausado: o `turn/start` sem resposta derruba o processo nos 120 s, as duas sessões veem a saída
 depois do processo morto e do registro apagado, e a religação sobe outro);
 `mute_app_server_check_spares_a_long_turn_with_every_request_answered` (turno calado por 10 min com tudo
-respondido não derruba); `mute_app_server_turn_from_another_life_does_not_hold_the_reopened_queue` e
+respondido não derruba); `mute_app_server_check_spares_a_busy_process_that_still_talks` (pedido lento sem
+resposta com o processo ainda mandando notificação não derruba);
+`mute_app_server_turn_from_another_life_does_not_hold_the_reopened_queue` e
 `mute_app_server_entry_is_given_up_once_headless_codex_can_deliver`. O processo real travado não foi
 reproduzido, nem o `SIGKILL` num app-server de verdade.
 

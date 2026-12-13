@@ -286,7 +286,7 @@ impl RuntimeEngine {
     /// Versão leve de `give_up_now`: evita clonar `engine.view()` nos dois estados comuns do Claude
     /// (`deliverable()` → `Some(true)`, `turn_watch()` → `Some(false)`).
     fn give_up_now(&self, target: &RuntimeTarget) -> Option<bool> {
-        if let Core::Codex(core) = &self.core && target.provider == "codex" { return core.headless().then(|| core.deliverable()); }
+        if let Core::Codex(core) = &self.core && target.provider == "codex" { return core.headless().then(|| core.deliverable() && core.rollout_known()); }
         if target.provider != "claude" { return None; }
         if self.deliverable() { return Some(true); }
         if self.turn_watch() { return Some(false); }
@@ -3423,8 +3423,8 @@ fn give_up_now(target:&RuntimeTarget,view:&Value) -> Option<bool> {
     match target.provider.as_str() {
         "claude" => Some(view["alive"] == true && view["in_progress"] != true && view["iniciando"] != true
             && view["pending"].as_array().is_none_or(Vec::is_empty) && view["question"].is_null()),
-        // O mesmo que a drenagem exige: processo de pé, conversa aberta, sem turno nem pedido em aberto.
-        "codex" if view["headless"] == true => Some(view["deliverable"] == true),
+        // O mesmo que a drenagem exige, e o rollout conhecido: sem ele a prova leria outro arquivo.
+        "codex" if view["headless"] == true => Some(view["deliverable"] == true && view["rollout_path"].as_str().is_some_and(|path|!path.is_empty())),
         _ => None,
     }
 }
@@ -4579,7 +4579,8 @@ mod tests {
     }
 
     fn headless_codex(clock:ClockSample) -> RuntimeEngine {
-        RuntimeEngine::new("codex",json!({"name":"s","thread_id":"thread-1","headless":true,"initialized":true,"ready":true,"cwd":"/w"}),1,clock).unwrap()
+        RuntimeEngine::new("codex",json!({"name":"s","thread_id":"thread-1","headless":true,"initialized":true,"ready":true,"cwd":"/w",
+            "rollout_path":"/w/rollout.jsonl"}),1,clock).unwrap()
     }
 
     #[test]
@@ -4609,6 +4610,11 @@ mod tests {
         engine.command(RuntimeCommand { operation_id:"t1".into(),kind:OperationKind::Input,payload:json!({"text":"oi"}) },clock).unwrap();
         assert_eq!(engine.give_up_now(&target),Some(false));
         assert_eq!(engine.give_up_now(&target),give_up_now(&target,&engine.view()));
+
+        // Sem o caminho do rollout a prova leria outro arquivo: a incerteza fica.
+        let unknown_rollout = RuntimeEngine::new("codex",json!({"name":"s","thread_id":"thread-1","headless":true,"initialized":true,"ready":true,"cwd":"/w"}),1,clock).unwrap();
+        assert_eq!(unknown_rollout.give_up_now(&target),Some(false));
+        assert_eq!(give_up_now(&target,&unknown_rollout.view()),Some(false));
 
         // Com terminal a entrada é da TUI: nada de desistência pelo motor.
         let tui = RuntimeEngine::new("codex",json!({"name":"s","thread_id":"thread-1","headless":false,"initialized":true,"connected":true}),1,clock).unwrap();
