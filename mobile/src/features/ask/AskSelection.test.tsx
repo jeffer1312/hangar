@@ -1,0 +1,83 @@
+// @vitest-environment happy-dom
+import { act, createElement, type FormEvent } from 'react';
+import { createRoot } from 'react-dom/client';
+import { describe, expect, it, vi } from 'vitest';
+import type { PressableProps, TextProps, TextInputProps } from 'react-native';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { AskStepper } from './AskStepper';
+import { OptionButtons } from '../../chat/OptionButtons';
+import { semEmoji } from '../../ui/semEmoji';
+import { _resetAskDraftsForTests } from './askDraft';
+
+const native = vi.hoisted(() => ({ options: [] as PressableProps[], texts: [] as TextProps[] }));
+vi.mock('react-native', async (original) => {
+  const actual = await original<typeof import('react-native')>();
+  return { ...actual, Text: (props: TextProps) => {
+    native.texts.push(props);
+    return createElement(actual.Text, props);
+  }, TextInput: (props: TextInputProps) => createElement('input', {
+    value: props.value, onInput: (event: FormEvent<HTMLInputElement>) => props.onChangeText?.(event.currentTarget.value),
+  }), Pressable: (props: PressableProps) => {
+    if (props.accessibilityRole === 'radio' || props.accessibilityRole === 'button') native.options.push(props);
+    return createElement(actual.Pressable, props);
+  } };
+});
+vi.mock('../../stores/prefs', () => ({ prefs: { getString: () => undefined, set: vi.fn(), remove: vi.fn() } }));
+vi.mock('../../stores/aparencia', () => ({ useAparencia: () => 'accent' }));
+vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn(), error: vi.fn() } }));
+vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+describe('perguntas: selecionar sem responder', () => {
+  it('toque longo e arrasto não avançam; toque curto ainda responde', async () => {
+    const el = document.createElement('div'); const root = createRoot(el);
+    const onSubmit = vi.fn();
+    try {
+      await act(async () => root.render(createElement(AskStepper, {
+        scope: 'selection-test', payload: { interaction_id: 'copy', questions: [{
+          header: 'header', question: 'enunciado', multiSelect: false,
+          options: [{ label: 'copy-option', description: 'descricao' }],
+        }] }, onSubmit,
+      })));
+      const option = native.options.find((props) => props.accessibilityRole === 'radio')!;
+      for (const text of ['enunciado', 'copy-option', 'descricao']) {
+        expect(native.texts.find((props) => props.children === text)?.selectable).toBe(true);
+      }
+      const write = [...el.querySelectorAll('button')].find((b) => b.textContent === semEmoji(m.askq_digitar_resposta()));
+      expect(write).toBeDefined();
+      await act(async () => write!.click());
+      const input = el.querySelector('input')!;
+      await act(async () => { input.value = 'rascunho'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+      const event = (x: number) => ({ nativeEvent: { pageX: x, pageY: 10 } }) as Parameters<NonNullable<PressableProps['onPress']>>[0];
+      await act(async () => { option.onPressIn?.(event(10)); option.onLongPress?.(event(10)); option.onPress?.(event(10)); });
+      expect(el.textContent).toContain('enunciado');
+      expect(el.querySelector('input')?.value).toBe('rascunho');
+      expect(onSubmit).not.toHaveBeenCalled();
+      await act(async () => {
+        option.onTouchStart?.(event(10)); option.onPressIn?.(event(10));
+        option.onTouchMove?.(event(80)); option.onPress?.(event(10));
+      });
+      expect(el.textContent).toContain('enunciado');
+      await act(async () => { option.onTouchStart?.(event(10)); option.onPressIn?.(event(10)); option.onPress?.(event(10)); });
+      expect(el.textContent).not.toContain('enunciado');
+      expect(onSubmit).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); native.options = []; native.texts = []; _resetAskDraftsForTests(); }
+  });
+
+  it('o fallback não envia ao manter pressionado', async () => {
+    const el = document.createElement('div'); const root = createRoot(el);
+    const onSelect = vi.fn();
+    try {
+      await act(async () => root.render(createElement(OptionButtons, {
+        question: 'enunciado', options: ['copy-option'], onSelect, onCancel: vi.fn(),
+      })));
+      // A fronteira nativa entrega esses callbacks; o DOM não reconhece o toque longo do Pressable.
+      const props = native.options[0];
+      await act(async () => { props.onPressIn?.({} as never); props.onLongPress?.({} as never); props.onPress?.({} as never); });
+      expect(onSelect).not.toHaveBeenCalled();
+      await act(async () => { props.onPressIn?.({} as never); props.onPress?.({} as never); });
+      expect(onSelect).toHaveBeenCalledWith(1, undefined);
+    } finally { await act(async () => root.unmount()); native.options = []; native.texts = []; }
+  });
+});
