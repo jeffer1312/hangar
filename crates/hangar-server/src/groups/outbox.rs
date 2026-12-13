@@ -103,6 +103,9 @@ pub enum Verdict { Retry, Refused(String) }
 /// Entrega um item à máquina dele; o erro decide, por `verdict`, se a fila tenta de novo.
 pub trait OutboxSend: Send + Sync {
     fn send<'a>(&'a self, item: &'a OutboxItem) -> BoxFuture<'a, Result<(), PeerError>>;
+    fn send_with_notice<'a>(&'a self, item: &'a OutboxItem, _eligible: bool) -> BoxFuture<'a, Result<(), PeerError>> {
+        self.send(item)
+    }
     /// O envio falhou com `code`: `retry` = o item fica na fila (chamado no máximo uma vez por
     /// minuto por destino e código); senão a recusa definitiva já o tirou dela.
     fn failed(&self, item: &OutboxItem, code: &str, error: &PeerError, retry: bool);
@@ -151,7 +154,13 @@ pub fn restart_pushes(records: &[GroupRecord], me: &str) -> Vec<OutboxItem> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry { id: u64, item: OutboxItem }
+struct Entry {
+    id: u64,
+    item: OutboxItem,
+    // A prova da sessão vale só neste processo. Uma fila restaurada entrega sem contar.
+    #[serde(skip)]
+    notice_eligible: bool,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,7 +191,7 @@ struct Inner {
 }
 
 #[derive(Clone)]
-pub struct Outbox { inner: Arc<Inner> }
+pub struct Outbox { inner: Arc<Inner>, notice_eligible: bool }
 
 impl Outbox {
     /// Abre a fila em `dir` (a pasta `groups/`) e já põe para andar o que ficou no disco.
@@ -203,7 +212,7 @@ impl Outbox {
         // `next` torto não pode repetir id de item vivo.
         let next = file.items.iter().map(|e| e.id + 1).max().unwrap_or(0).max(file.next);
         let ladder = if ladder.is_empty() { LADDER.to_vec() } else { ladder };
-        let outbox = Outbox { inner: Arc::new(Inner {
+        let outbox = Outbox { notice_eligible: false, inner: Arc::new(Inner {
             path, sender, ladder, runtime: tokio::runtime::Handle::current(),
             state: Mutex::new(State { next, items: file.items, ..State::default() }), writer: Mutex::new(()), settled: Notify::new(),
         }) };
@@ -214,6 +223,12 @@ impl Outbox {
         Ok(outbox)
     }
 
+    /// Captura a prova antes de passar a escrita para outra thread.
+    pub(super) fn for_notices(&self) -> Self {
+        let notice_eligible = crate::session_write::message_source::MessageContext::current().wire_source() == "hangar";
+        Self { notice_eligible, ..self.clone() }
+    }
+
     /// Grava os itens com as regras de coalescência e acorda o trabalhador de cada destino, com a
     /// escada zerada. Escreve em disco: chamar de contexto que pode bloquear (sob o lock de grupo).
     /// Destino com `MAX_PER_DESTINATION` itens recusa com `QUEUE_FULL` e nada é gravado.
@@ -221,7 +236,7 @@ impl Outbox {
         let mut touched = BTreeSet::new();
         let mut dissolved = Vec::new();
         self.inner.mutate(|queue, next| {
-            Self::apply(queue, next, items, &mut touched, &mut dissolved);
+            Self::apply(queue, next, items, &mut touched, &mut dissolved, self.notice_eligible);
             let mut counts: HashMap<&str, usize> = HashMap::new();
             for e in queue.iter() { *counts.entry(e.item.destination()).or_default() += 1; }
             if let Some(full) = touched.iter().find(|d| counts.get(d.as_str()).is_some_and(|n| *n > MAX_PER_DESTINATION)) {
@@ -242,15 +257,17 @@ impl Outbox {
         Ok(())
     }
 
-    fn apply(queue: &mut Vec<Entry>, next: &mut u64, items: Vec<OutboxItem>, touched: &mut BTreeSet<String>, dissolved: &mut Vec<((String, String), u64)>) {
+    fn apply(queue: &mut Vec<Entry>, next: &mut u64, items: Vec<OutboxItem>, touched: &mut BTreeSet<String>,
+             dissolved: &mut Vec<((String, String), u64)>, notice_eligible: bool) {
         for item in items {
             touched.insert(item.destination().to_owned());
             match item {
                 OutboxItem::Push { ref server, ref gid, version, ref joining, ref origin } if joining.is_empty() => {
                     let pending = queue.iter_mut().rev().find(|e| e.item.is_push_to(server, gid));
-                    if let Some(Entry { item: OutboxItem::Push { version: v, origin: o, .. }, .. }) = pending {
+                    if let Some(Entry { item: OutboxItem::Push { version: v, origin: o, .. }, notice_eligible: eligible, .. }) = pending {
                         *v = (*v).max(version);
                         o.clone_from(origin);
+                        *eligible &= notice_eligible;
                         continue;
                     }
                 }
@@ -260,7 +277,7 @@ impl Outbox {
                 }
                 _ => {}
             }
-            queue.push(Entry { id: *next, item });
+            queue.push(Entry { id: *next, item, notice_eligible });
             *next += 1;
         }
     }
@@ -407,7 +424,7 @@ impl Inner {
     async fn work(self: Arc<Self>, dest: String, slot: Arc<Slot>) {
         let mut step = 0usize;
         while let Some(entry) = self.head(&dest, &slot) {
-            let delivery = match self.sender.send(&entry.item).await {
+            let delivery = match self.sender.send_with_notice(&entry.item, entry.notice_eligible).await {
                 Ok(()) => Some(Delivery::Confirmed),
                 Err(error) => match verdict(&error) {
                     Verdict::Refused(code) => {
@@ -482,5 +499,31 @@ impl Inner {
         drop(state);
         self.settled.notify_waiters();
         written
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_source_agent_outbox_keeps_proof_only_for_unmixed_in_memory_notices() {
+        let mut queue = Vec::new();
+        let mut next = 0;
+        let mut push = |queue: &mut Vec<Entry>, version, eligible| {
+            let items = fan_out(["b".to_owned()], "g", version, "a", Fan::Push);
+            Outbox::apply(queue, &mut next, items, &mut BTreeSet::new(), &mut Vec::new(), eligible);
+        };
+        push(&mut queue, 1, true);
+        assert!(queue[0].notice_eligible);
+        let raw = serde_json::to_value(&queue[0]).unwrap();
+        assert!(raw.get("notice_eligible").is_none());
+        assert!(!serde_json::from_value::<Entry>(raw).unwrap().notice_eligible);
+        push(&mut queue, 2, true);
+        assert!(queue[0].notice_eligible);
+        push(&mut queue, 3, false);
+        push(&mut queue, 4, true);
+        assert_eq!(queue.len(), 1);
+        assert!(!queue[0].notice_eligible);
     }
 }

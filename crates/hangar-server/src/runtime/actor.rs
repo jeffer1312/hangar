@@ -527,7 +527,7 @@ fn join_active_pending(pending:&mut Pending,command:&RuntimeCommand,response:Res
     Ok(())
 }
 enum Message {
-    Command { command:RuntimeCommand,response:Response,from_queue:bool,generation:u64 },
+    Command { command:RuntimeCommand,response:Response,from_queue:bool,generation:u64,receipt:Option<Arc<super::queue::InputReceipt>> },
     Queue { call_id:String,action:Action,response:oneshot::Sender<Result<Value,RuntimeError>>,generation:u64 },
     Snapshot(oneshot::Sender<Result<Value,RuntimeError>>),
     /// Vista do motor agora, sem esperar a gravação: o que uma troca já respondida deixou valendo.
@@ -589,7 +589,8 @@ impl RuntimeHandle {
     pub async fn command(&self,command:RuntimeCommand) -> Result<RuntimeReply,RuntimeError> {
         if self.closed.load(Ordering::Acquire) { return Err(failure("runtime_stopping")); }
         let (response,receive) = oneshot::channel();
-        self.sender.send(Message::Command { command,response,from_queue:false,generation:self.generation }).await.map_err(|_|self.gone("runtime_closed"))?;
+        let receipt=super::queue::InputReceipt::get(&command.operation_id);
+        self.sender.send(Message::Command { command,response,from_queue:false,generation:self.generation,receipt }).await.map_err(|_|self.gone("runtime_closed"))?;
         receive.await.map_err(|_|self.gone(super::protocol::REPLY_LOST))?
     }
     pub async fn queue(&self,call_id:String,action:Action) -> Result<Value,RuntimeError> {
@@ -913,6 +914,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     engine.restore(queue.initial_state());
     // Socket novo nunca herda `connected`/`subscribed` da vista salva: inicializa e assina de novo.
     let adopted = matches!(connection,Some(RuntimeConnection::WebSocket(_)));
+    let _terminal_inputs = adoption.as_ref().map(|_| crate::telemetry_hooks::terminal::Watch::attach(
+        queue.initial_state(), target.metadata["thread_id"].as_str().unwrap_or_default(), hangar_transcript::Provider::Codex, &target.transcript));
     let unconnected = connection.is_none();
     let (snapshot,io) = match connection {
         Some(RuntimeConnection::Cano(connection)) => (Some(connection.snapshot.clone()),connection.start(target.generation,128)),
@@ -1177,7 +1180,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             }
                             let command = RuntimeCommand { operation_id:format!("{id}:{entry}"),kind:OperationKind::Steer,payload };
                             let (response,receive) = oneshot::channel();
-                            sender.send(Message::Command { command,response,from_queue:false,generation:target.generation }).await.map_err(|_|failure("runtime_closed"))?;
+                            sender.send(Message::Command { command,response,from_queue:false,generation:target.generation,receipt:None }).await.map_err(|_|failure("runtime_closed"))?;
                             replies.push((entry,receive));
                         }
                         let mut accepted = Vec::new();
@@ -1820,7 +1823,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
             message = receiver.recv() => {
                 let Some(message) = message else { break };
                 match message {
-                    Message::Command { command,response,from_queue,generation } => {
+                    Message::Command { command,response,from_queue,generation,receipt } => {
                         if generation!=target.generation || sid_transition {
                             let _=response.send(if from_queue {Ok(RuntimeReply {operation_id:command.operation_id.clone(),disposition:Disposition::Deferred,payload:json!({"code":"runtime_sid_transition"})})} else {Err(failure("runtime_sid_transition"))});continue;
                         }
@@ -1859,6 +1862,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         let queue = queue.clone(); let target = target.clone(); let sample = clock(start);
                         let preparation = preparation.clone();
                         jobs.spawn(async move {
+                            let _receipt = receipt;
                             loop {
                                 let next = preparation.1.notified();
                                 if *preparation.0.lock().await == ticket { break; }
@@ -2636,7 +2640,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 let (response,receive) = oneshot::channel();
                                 let internal = internal.clone();
                                 jobs.spawn(async move {
-                                    let result = match internal.send(Message::Command { command,response,from_queue:true,generation }).await {
+                                    let result = match internal.send(Message::Command { command,response,from_queue:true,generation,receipt:None }).await {
                                         Ok(())=>receive.await.map_err(|_|failure("runtime_closed")).and_then(|result|result),
                                         Err(_)=>Err(failure("runtime_closed")),
                                     };
@@ -2783,7 +2787,10 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 effects.extend(engine.settle_async_answer(&reservation.entry_id,true));
                                 // Gravada sem erro: aceita. Com erro da fila (mesmo gravada), o incerto que manda conferir.
                                 let disposition = if result.is_ok() { Disposition::Accepted } else { Disposition::Unknown };
-                                effects.push_back(Effect::Reply { operation_id,disposition,payload:reservation.reply_payload() });
+                                let mut payload = reservation.reply_payload();
+                                // A repetição devolve a mesma reserva, mas só a gravação nova conta como envio.
+                                if result.is_err() { payload["new_reservation"] = json!(true); }
+                                effects.push_back(Effect::Reply { operation_id,disposition,payload });
                             }
                             Some(false) => {
                                 effects.extend(engine.settle_async_answer(&reservation.entry_id,false));

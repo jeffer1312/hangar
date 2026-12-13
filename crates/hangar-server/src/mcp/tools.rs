@@ -28,6 +28,7 @@ use crate::groups::model::Sidecar;
 use crate::groups::peers::PeerClient;
 use crate::interactions::InteractionKind;
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 use crate::transcript::pyjson::dumps_unicode;
 use crate::vault::{VaultError, exec, files, remote::WaitStatus, wire::{AskReq, UseKind, UseReq}};
 use hangar_api::chat::ChatEvent;
@@ -503,7 +504,8 @@ async fn remote_session(peers: &PeerClient, server: &str, mut a: NewSession) -> 
         let info = call(reqwest::Method::POST, format!("/api/archive/-/{}/resume", segment(&sid)), Some(a.clone_for_resume()?)).await?;
         return Ok(resumed(&info, Some(server)));
     }
-    let info = crate::placement::forward::open(peers, server, &a.create_body(cwd), false).await
+    let peers = peers.with_message_source(MessageContext::current().wire_source());
+    let info = crate::placement::forward::open(&peers, server, &a.create_body(cwd), false).await
         .map_err(|e| {
             let text = crate::placement::forward::failure_text(server, &e);
             fail(if crate::placement::forward::certain(&e) { e.code() } else { "placement_uncertain" });
@@ -975,21 +977,32 @@ impl Tools {
     /// O bearer também serve a agentes de convidados; só a chave da vida, a propriedade e o
     /// compartilhamento conferidos em conjunto permitem atribuir a ação ao dono.
     pub(super) async fn owner_session(&self, headers: &HeaderMap) -> Option<(String, String)> {
-        let (name, Origin::Key) = self.resolve(headers).await.ok()? else { return None };
+        Self::verified_owner(&self.st, Some(&self.api), headers, self.resolve(headers).await.ok()?).await
+    }
+
+    pub(super) async fn verified_owner(st: &AppState, api: Option<&Router>, headers: &HeaderMap,
+                                       resolved: (String, Origin)) -> Option<(String, String)> {
+        let (name, Origin::Key) = resolved else { return None };
+        if st.login_guests.opening_owner(&name).is_some() { return None; }
         let key = header(headers, "x-hangar-key").filter(|key| !key.is_empty())?;
-        let life = crate::login_guests::gate::fresh_session_life(&self.st, &name).await?;
+        let life = crate::login_guests::gate::fresh_session_life(st, &name).await?;
         let binding = if let Some(life_key) = life.strip_prefix("k:") { life_key == key }
-            else if life.starts_with("t:") { self.st.list.env().mux.session_env(&name, "CP_SESSION_KEY").await.as_deref() == Some(key.as_str()) }
+            else if life.starts_with("t:") { st.list.env().mux.session_env(&name, "CP_SESSION_KEY").await.as_deref() == Some(key.as_str()) }
             else { false };
         if !binding { return None; }
-        let base = self.st.accounts.env.claude_base.clone();
+        let base = st.accounts.env.claude_base.clone();
         let (checked_name, checked_life) = (name.clone(), life.clone());
         let owner = tokio::task::spawn_blocking(move || counts_as_owner(
             crate::session_open::server::read_guests(&base), &checked_name, Some(&checked_life)))
             .await.ok()?;
         if !owner { return None; }
-        super::shared_guard::ensure_unshared(&self.st, &self.api, &name, super::shared_guard::INTEGRATIONS).await.ok()?;
-        if crate::login_guests::gate::fresh_session_life(&self.st, &name).await.as_deref() != Some(life.as_str()) { return None; }
+        if let Some(api) = api {
+            super::shared_guard::ensure_unshared(st, api, &name, super::shared_guard::INTEGRATIONS).await.ok()?;
+        } else {
+            super::shared_guard::ensure_unshared_http(st, &name, super::shared_guard::INTEGRATIONS).await.ok()?;
+        }
+        if st.login_guests.opening_owner(&name).is_some()
+            || crate::login_guests::gate::fresh_session_life(st, &name).await.as_deref() != Some(life.as_str()) { return None; }
         Some((name, life))
     }
 
@@ -1378,7 +1391,8 @@ impl Tools {
         };
         if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra envio cross-server".into()); }
         let body = json!({"text": format!("[de: {sid}::{me}] {texto}"), "steer": true});
-        match self.st.peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
+        let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
+        match peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
             Err(e) => Err(peer_failed(&e, &resolved_server)),
         }
@@ -1707,7 +1721,8 @@ impl Tools {
                             "answers": a.answers,
                         });
                         let path = format!("/api/sessions/{}/linked-child-answer", segment(&name));
-                        return match self.st.peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
+                        let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
+                        return match peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
                             Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
                             Err((crate::groups::peers::PeerError::Refused { status, detail }, _)) => {
                                 let wrapped = json!({"detail": detail});
@@ -1762,11 +1777,11 @@ impl Tools {
         let (api, token, st, me, guest) = (self.api.clone(), self.st.cfg.auth_token.clone(), self.st.clone(), me.to_owned(), acting_guest());
         let (path, target) = (format!("/api/sessions/{}/answer", segment(alvo)), alvo.to_owned());
         // Rota e conclusão numa tarefa própria: quem corta a chamada (cliente MCP, `hangar-send`) não deixa a marca à espera.
-        let answered = tokio::spawn(async move {
+        let answered = tokio::spawn(MessageContext::current().scope(async move {
             let (status, value) = call_route(api, &token, guest.map(|guest| (&st, guest)), Some(&me), Method::POST, &path, Some(body)).await;
             link_return::parent_answer_settled(&st, &target, &attempt, link_return::answer_maybe_sent(status, &value)).await;
             (status, value)
-        });
+        }));
         let (status, value) = answered.await.map_err(|e| format!("child_answer_failed: a resposta não terminou ({e})"))?;
         // A rota rodou noutra tarefa, fora do marcador desta chamada: a causa entra aqui.
         let _ = FAILURE.try_with(|marked| marked.set(route_failure(status, None, &value)));

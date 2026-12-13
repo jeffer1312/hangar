@@ -1201,6 +1201,14 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             return Err(OpenError::new(500, "erro_criacao_sessao", format!("o prompt inicial não entrou na fila: {}", error.message)).because("first_message_unqueued"));
         }
     }
+    // O prompt passado no comando pode aparecer no transcript antes da confirmação do pane.
+    let in_command = (claude && !host.terminal().windows) || codex_home.is_some();
+    let initial = if spec.provider == AgentProvider::Antigravity && !restore && resume.is_none() && queued.is_none() {
+        Some(crate::telemetry_hooks::terminal::new_antigravity(&spec.name, &spec.key))
+    } else {
+        initial_prompt.filter(|p| in_command && !p.is_empty())
+            .map(|text| crate::telemetry_hooks::terminal::initial(&spec.name, text))
+    };
     if let Err(error) = terminal::spawn(host.mux(), host.terminal(), &pane).await {
         // O stderr é saída crua: fica no log privado, num campo que o relatório não leva.
         tracing::warn!(code = error.code, stderr = %error.stderr, "terminal da sessão não criado");
@@ -1226,6 +1234,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             _ => creation("falha ao criar sessao no tmux").because("tmux_new_session_failed"),
         });
     }
+    if let Some(initial) = initial { initial.commit(); }
     diary.step("limpar_estado_anterior");
     let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), remember_provider, codex_terminal: codex_home.map(str::to_owned), restored: restore,
         first_message: first_message.is_some() };

@@ -1,6 +1,7 @@
 //! Entrega dos avisos dos tickets à sessão pelo handler da rota de entrada do dono, dentro do processo: a
 //! mesma fila e a mesma posse da escrita do `POST /api/sessions/{name}/input`.
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::Request;
@@ -41,7 +42,8 @@ impl hangar_mission::http::Notify for SessionNotify {
         let Some(key)=key else {return hangar_mission::http::Notify::send(self,session,text);};
         let state=self.state.get().and_then(Weak::upgrade);
         Box::pin(async move {if let Some(state)=state {
-            let (status,_)=crate::session_write::input::write_bound_input(&state,&session,&key,None,&text).await;
+            let message = MessageContext::automation(&state, true);
+            let (status,_)=message.scope(crate::session_write::input::write_bound_input(&state,&session,&key,None,&text)).await;
             if !status.is_success() {tracing::info!(code="mission_notice_refused",status=status.as_u16());}
         }})
     }
@@ -122,7 +124,8 @@ impl hangar_mission::http::Notify for SessionNotify {
             let Ok(request) = Request::post(path).header("authorization", format!("Bearer {}", state.cfg.auth_token))
                 .header("content-type", "application/json").header("user-agent", "hangar-mission").body(Body::from(body)) else { return };
             let peer = SocketAddr::from(([127, 0, 0, 1], 0));
-            let response = crate::session_write::input::input(State(state), ConnectInfo(peer), request).await;
+            let message = MessageContext::automation(&state, true);
+            let response = message.scope(crate::session_write::input::input(State(state), ConnectInfo(peer), request)).await;
             if !response.status().is_success() {
                 tracing::info!(code = "mission_notice_refused", status = response.status().as_u16());
             }
@@ -221,7 +224,8 @@ impl hangar_ticket_actions::Sessions for SessionNotify {
         let state = self.app();
         Box::pin(async move {
             let state = state?;
-            let (status,body)=crate::session_write::input::write_bound_input(&state,&session.name,&session.key,session.conversation.as_deref(),&text).await;
+            let message = MessageContext::automation(&state, true);
+            let (status,body)=message.scope(crate::session_write::input::write_bound_input(&state,&session.name,&session.key,session.conversation.as_deref(),&text)).await;
             if body["uncertain"] == true {
                 return Err(hangar_ticket_actions::Failure::new(503,"ticket_action_uncertain","o envio precisa ser conferido na sessão"));
             }

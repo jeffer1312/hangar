@@ -21,6 +21,7 @@ use super::local::is_remote;
 use super::service::{GroupError, GroupService};
 use super::store::{StoreError, file_stem};
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 use crate::state::monitor::wall_now;
 use crate::transcript::history::{self, merged_history_capped};
 use crate::transcript::{HistoryRequest, Provider, TAIL_WINDOW};
@@ -529,7 +530,8 @@ impl Watcher {
                         .unwrap_or_else(|| Resolving::new(&old, link.asked_key.as_deref().unwrap_or(&old), now));
                     self.parked.insert(child.to_owned(), pending);
                 }
-                let ((status, answer), queued) = crate::session_write::input::deliver_reply_entry(st, parent, &text).await;
+                let message = MessageContext::automation(st, true);
+                let ((status, answer), queued) = message.scope(crate::session_write::input::deliver_reply_entry(st, parent, &text)).await;
                 if !status.is_success() {
                     let code = answer["detail"]["code"].as_str().unwrap_or("erro_envio_falhou_desconhecida");
                     report(st, child, code, "pergunta da filha não chegou ao pai", &status.as_u16().to_string());
@@ -1001,7 +1003,8 @@ async fn tell_parent(st: &Arc<AppState>, parent: &str, child: &str, call: &str, 
         // O pai pode ser filha ligada também: a resposta que o servidor dá na pergunta dele não é do dono.
         if let Some(attempt) = parent_answering(st, parent, &interaction_id).await {
             let body = free_text_body(&form, &interaction_id, &relay_answer_text(child, closure));
-            let (status, value) = crate::session_write::answer::answer_as_owner(st, parent, &body).await;
+            let message = MessageContext::automation(st, true);
+            let (status, value) = message.scope(crate::session_write::answer::answer_as_owner(st, parent, &body)).await;
             let sent = answer_maybe_sent(status.as_u16(), &value);
             parent_answer_settled(st, parent, &attempt, sent).await;
             if sent {
@@ -1014,7 +1017,8 @@ async fn tell_parent(st: &Arc<AppState>, parent: &str, child: &str, call: &str, 
             if !matches!(code.as_str(), "erro_interacao_desatualizada" | "erro_interacao_sem_identidade") && transient(status) { return Told::Retry; }
         }
     }
-    let (status, value) = crate::session_write::input::deliver_reply(st, parent, &answered_message(child, notice_id, closure)).await;
+    let message = MessageContext::automation(st, true);
+    let (status, value) = message.scope(crate::session_write::input::deliver_reply(st, parent, &answered_message(child, notice_id, closure))).await;
     if status.is_success() {
         st.diag.record_line(answered_line(child));
         return Told::Done;
@@ -1470,16 +1474,19 @@ enum Sent {
 /// nem abriu) é falha passageira: tenta de novo até a resposta passar de `MAX_AGE`.
 async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
     use crate::session_write::input;
+    // Só o dono pode ligar uma filha, inclusive entre as máquinas dele.
+    let message = MessageContext::automation(st, true);
     let Some((server, name)) = parent.split_once("::") else {
         let (status, answer) = if reply.in_conversation() {
-            input::deliver_conversation(st, parent, &reply.text).await
+            message.scope(input::deliver_conversation(st, parent, &reply.text)).await
         } else {
-            input::deliver_reply(st, parent, &reply.text).await
+            message.scope(input::deliver_reply(st, parent, &reply.text)).await
         };
         return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
     };
     let path = format!("/api/sessions/{}/input", super::exit::segment(name));
-    remote_sent(st.peers.call_unsent(server, reqwest::Method::POST, &path, Some(&reply.remote_input())).await)
+    let peers = st.peers.with_message_source(message.wire_source());
+    remote_sent(peers.call_unsent(server, reqwest::Method::POST, &path, Some(&reply.remote_input())).await)
 }
 
 fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::PeerError, bool)>) -> Sent {

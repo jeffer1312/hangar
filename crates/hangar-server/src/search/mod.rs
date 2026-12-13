@@ -17,7 +17,7 @@ mod tests;
 
 pub use hangar_search_hits::fold;
 pub use watch::Producer;
-pub(crate) use ingest::{FileState, absorb_line, cut, internal_prefixes};
+pub(crate) use ingest::{FileState, Line, next_line, absorb_line, cut, internal_prefixes};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

@@ -45,14 +45,16 @@ const spread = (day: string, event: string, dims: Dims, total: number, m: number
 };
 
 const daily: { day: string; machines: number }[] = [];
+const senders = ["person", "hangar", "person", "agent", "person", "unknown", "person", "hangar", "agent"];
 for (let i = DAYS - 1; i >= 0; i--) {
   const day = dayOf(i), m = active(i);
   daily.push({ day, machines: m });
   const grow = 1 + (DAYS - i) / 140;
-  for (const [p, share] of PROVIDERS) {
+  for (const [index, [p, share]] of PROVIDERS.entries()) {
     const msgs = Math.round(m * 9 * share * grow * (0.8 + rnd() * 0.4));
-    add(day, "message_sent", { provider: p, surface: "terminal" }, Math.round(msgs * 0.62), Math.ceil(m * share * 1.6));
-    add(day, "message_sent", { provider: p, surface: "headless" }, Math.round(msgs * 0.38), Math.ceil(m * share));
+    const sender = (offset: number) => senders[(i + index + offset) % senders.length];
+    add(day, "message_sent", { provider: p, surface: "terminal", sent_by: sender(0) }, Math.round(msgs * 0.62), Math.ceil(m * share * 1.6));
+    add(day, "message_sent", { provider: p, surface: "headless", sent_by: sender(3) }, Math.round(msgs * 0.38), Math.ceil(m * share));
     const turns = Math.round(msgs * 0.94);
     // Só os dias recentes têm o modelo, o desfecho e os tokens de cada resposta: como as máquinas que já atualizaram.
     if (i >= 3) add(day, "turn_finished", { provider: p }, turns, Math.ceil(m * share * 1.6));
@@ -184,9 +186,13 @@ const LOGS: [string, string, string][] = [
   ["warn", "hangar_dream", "consolidação adiada: trava .consolidate-lock de outra máquina"],
 ];
 
-export function summary(days: number): Summary {
+export function summary(days: number, sources: "normal" | "mixed" | "legacy" = "normal"): Summary {
   const from = dayOf(days - 1);
-  const inP = rows.filter(r => r.day >= from);
+  const inP = rows.filter(r => r.day >= from).map(r => {
+    if (r.event !== "message_sent" || sources === "normal" || (sources === "mixed" && r.dims.provider !== "pi")) return r;
+    const { sent_by, ...dims } = r.dims;
+    return { ...r, dims: { ...dims, origin: sent_by === "person" ? "person" : "session" } };
+  });
   const key = (...p: unknown[]) => JSON.stringify(p);
   const group = <T,>(xs: Row[], k: (r: Row) => string, make: (r: Row) => T, fold: (acc: T, r: Row) => void) => {
     const m = new Map<string, T>();
@@ -365,7 +371,7 @@ export function trail(machine: string, day: string): Trail {
 
 export function bump() {
   const day = dayOf(0);
-  add(day, "message_sent", { provider: pick(["claude", "codex", "pi"]), surface: "terminal" }, int(1, 3), 2);
+  add(day, "message_sent", { provider: pick(["claude", "codex", "pi"]), surface: "terminal", sent_by: pick(senders) }, int(1, 3), 2);
   daily[daily.length - 1].machines += rnd() > 0.7 ? 1 : 0;
 }
 

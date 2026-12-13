@@ -439,6 +439,53 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "precisa de TELEMETRY_TEST_DATABASE_URL"]
+    async fn panel_message_source_preserves_final_counts_and_legacy_batches() {
+        let pool = online().await;
+        let day = utc_day(&pool, -1).await;
+        let email = format!("origem-{}@example.test", fresh_id());
+        accounts::set_user(&pool, &email, &accounts::hash_password("senha-dos-dados")).await.unwrap();
+        let login = json!({"email": email, "password": "senha-dos-dados"});
+        let (_, headers, _) = call(app_with_panel(pool.clone()), "POST", "/panel/api/login", None, Some(login)).await;
+        let cookie = session_of(&headers);
+        let summary = || async {
+            let (status, _, text) = call(app_with_panel(pool.clone()), "GET", "/panel/data?days=7", Some(&cookie), None).await;
+            assert_eq!(status, StatusCode::OK);
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let before = summary().await;
+        let legacy = json!({"provider": "claude", "surface": "terminal", "steer": "false", "origin": "session"});
+        let mut automatic = legacy.clone();
+        automatic["sent_by"] = json!("hangar");
+        let mut agent = legacy.clone();
+        agent["sent_by"] = json!("agent");
+        let mut batch = batch_body(&fresh_id(), &day);
+        for (partial, count) in [(true, 1), (true, 2), (false, 3), (true, 2)] {
+            batch["partial"] = json!(partial);
+            batch["counters"] = json!([
+                {"event": "message_sent", "dims": automatic, "count": count},
+                {"event": "message_sent", "dims": agent, "count": 2},
+            ]);
+            assert_eq!(post_json(pool.clone(), &batch).await.0, StatusCode::OK);
+        }
+        let mut old = batch_body(&fresh_id(), &day);
+        old["env"]["version"] = json!("0.41.0");
+        old["counters"] = json!([{"event": "message_sent", "dims": legacy, "count": 1}]);
+        assert_eq!(post_json(pool.clone(), &old).await.0, StatusCode::OK);
+
+        let after = summary().await;
+        for field in ["by_dims", "trend"] {
+            for (dims, expected) in [(&automatic, 3), (&agent, 2), (&legacy, 1)] {
+                // O banco pode ter lotes de outra rodada.
+                let count = |data: &Value| data[field].as_array().unwrap().iter()
+                    .filter(|r| r["event"] == "message_sent" && r["dims"] == *dims && (field == "by_dims" || r["day"] == day))
+                    .map(|r| r["count"].as_i64().unwrap()).sum::<i64>();
+                assert_eq!(count(&after) - count(&before), expected, "{field} {dims}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "precisa de TELEMETRY_TEST_DATABASE_URL"]
     async fn panel_data_gives_the_speed_buckets_by_system() {
         let pool = online().await;
         let today = utc_day(&pool, 0).await;
