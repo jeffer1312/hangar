@@ -3273,6 +3273,19 @@ fn codex_note_keeps_its_row_across_actor_lives() {
 }
 
 #[test]
+fn failed_mcp_server_of_the_own_conversation_keeps_its_row_across_actor_lives() {
+    let ids = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::Policy { kind,payload,.. } if kind == "local_output" => payload["entry_id"].as_str().map(str::to_owned),_=>None }).collect::<Vec<_>>();
+    let failed = json!({"method":"mcpServer/startupStatus/updated","params":{"name":"rea","status":"failed","threadId":"thread-1",
+        "error":"No such file or directory (os error 2)"}});
+    let first = ids(&line(&mut engine(),failed.clone(),10.0));
+    assert_eq!(first.len(),1,"a falha de MCP da própria conversa leva id fixo");
+    assert_eq!(ids(&line(&mut engine(),failed,20.0)),first);
+    let elsewhere = json!({"method":"mcpServer/startupStatus/updated","params":{"name":"rea","status":"failed","threadId":"thread-9","error":"x"}});
+    let shown = line(&mut engine(),elsewhere,30.0).iter().filter(|e|matches!(e,Effect::Policy { kind,.. } if kind == "local_output")).count();
+    assert_eq!(shown,0,"falha de MCP de outra conversa não entra nesta");
+}
+
+#[test]
 fn shared_codex_note_without_conversation_shows_now_and_own_warning_gets_a_new_row() {
     let notes = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::Policy { kind,payload,.. } if kind == "local_output" => Some(payload.clone()),_=>None }).collect::<Vec<_>>();
     let mut fresh = Engine::new(json!({"name":"session","thread_id":"","cwd":"/work","headless":false,"initialized":true,"ready":true}),1,clock(10.0)).with_store();
