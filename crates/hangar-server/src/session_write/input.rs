@@ -3,7 +3,7 @@
 //! nunca repasse. Divergência deliberada: `/steer` recusado pelo ator sem terminal é 409
 //! `erro_sem_turno` (o Python deixava o ValueError virar 500; a rota dele foi corrigida junto).
 use std::net::SocketAddr;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
 use axum::extract::{ConnectInfo, Request, State};
@@ -19,6 +19,7 @@ use crate::mods::state::random_hex;
 use crate::routes::{AppState, cors, pass};
 use crate::runtime::gateway::WriteTarget;
 use crate::runtime::protocol::{Disposition, OperationKind, RuntimeCommand, RuntimeError, RuntimeReply};
+use crate::runtime::queue::InputReceipt;
 
 pub use hangar_interaction_policy::reply::Diary;
 pub(super) use hangar_interaction_policy::reply::{
@@ -616,12 +617,8 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
         payload["steer"] = json!(true);
         if let Some(expected) = &expected_turn { payload["expected_turn"] = expected.clone(); }
     }
-    let sent_raw = match &target.handle {
-        crate::runtime::gateway::EntryHandle::Terminal { handle, .. } if count.message.enabled() && queued(&effective_text) => {
-            handle.control_observed(operation_id.clone(), "input".into(), payload, Some(count.on_queued(st))).await
-        }
-        handle => handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await,
-    };
+    count.observe(st, &operation_id, &effective_text);
+    let sent_raw = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
     let delivery_uncertain = unproven(&sent_raw);
     let unreached = never_reached(&sent_raw);
     let uncertain = include_uncertain && delivery_uncertain;
@@ -786,7 +783,7 @@ struct InputCount<'a> {
     terminal: bool,
     steer: bool,
     request: Option<&'a str>,
-    queued: Option<Arc<Once>>,
+    queued: Option<Arc<InputReceipt>>,
 }
 
 impl<'a> InputCount<'a> {
@@ -798,18 +795,24 @@ impl<'a> InputCount<'a> {
         Self { message, provider, terminal, steer, request: Some(text), queued: None }
     }
 
-    fn on_queued(&mut self, st: &AppState) -> Box<dyn FnOnce() + Send + Sync> {
-        let once = Arc::new(Once::new());
-        self.queued = Some(once.clone());
+    fn observe(&mut self, st: &AppState, id: &str, text: &str) {
+        if !self.message.enabled() { return; }
+        if matches!(self.provider, "claude" | "antigravity" | "codex") && text.split_whitespace().next() == Some("/clear") {
+            self.message = MessageContext::default();
+            return;
+        }
+        // Fora do Codex, uma barra no terminal é executada sem linha na fila.
+        if self.terminal && self.provider != "codex" && !queued(text) { return; }
         let telemetry = st.telemetry.clone();
-        let (message, provider, terminal, steer) = (self.message, self.provider.to_owned(), self.terminal, self.steer);
+        let (provider, _) = wire_session(self.provider, self.terminal);
+        let (message, terminal, steer) = (self.message, self.terminal, self.steer);
         let origin = self.request.map(input_origin);
-        Box::new(move || once.call_once(|| message.record(telemetry.as_deref(), &provider, terminal, steer, origin)))
+        self.queued = Some(InputReceipt::register(id, move || message.record(telemetry.as_deref(), provider.as_str(), terminal, steer, origin)));
     }
 
     fn finish(&self, st: &AppState, result: &(StatusCode, Value)) {
         // Com observador só o Append novo conta. Repetir uma operação pode devolver sucesso sem inserir.
-        if self.queued.as_ref().is_some_and(|once| result.0.is_success() || once.is_completed()) { return; }
+        if self.queued.as_ref().is_some_and(|receipt| result.0.is_success() || receipt.accepted()) { return; }
         if let Some(text) = self.request {
             count_input(st.counting(), self.message, self.provider, self.terminal, text, self.steer, result);
         } else {
@@ -1318,9 +1321,9 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         // O Ctrl+S do Kimi e o Alt+M do Antigravity não levam texto: a mensagem é digitada na fila da TUI e então
         // orientada, como no Direto.
         crate::runtime::gateway::EntryHandle::OtherTerminal { .. } if text.is_some() && tui_queue(&ctx.target.provider, true) => {
-            let count = InputCount::new(MessageContext::default(), &ctx.target, true);
+            let count = InputCount::new(ctx.message, &ctx.target, true);
             let (sent, _) = send_with_entry(&ctx.st, &ctx.name, &ctx.target, text.as_deref().unwrap_or_default(), true, false, None, false, count).await;
-            steer_result(&st, ctx.message, &ctx.target.provider, ctx.target.terminal, true, sent)
+            steer_result(&st, MessageContext::default(), &ctx.target.provider, ctx.target.terminal, true, sent)
         }
         headless => {
             let (kind, payload) = match &text {
@@ -1328,11 +1331,17 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
                 Some(text) => (OperationKind::Steer, json!({"text": text, "turn_id": null, "now": true})),
                 None => (OperationKind::SteerQueue, json!({"entry_id": null, "now": true})),
             };
-            let sent = headless.command(RuntimeCommand { operation_id, kind, payload }).await;
             let codex = ctx.target.provider == "codex";
+            // No Codex o Steer com texto vai direto ao turno. Claude e Antigravity o gravam na fila.
+            let mut count = InputCount::new(ctx.message, &ctx.target, true);
+            if !codex && !ctx.target.terminal && let Some(text) = text.as_deref() {
+                count.observe(&st, &operation_id, text);
+            }
+            let sent = headless.command(RuntimeCommand { operation_id, kind, payload }).await;
             let result = steer_headless(text.is_some(), codex, &sent);
             if codex && result.0 != StatusCode::OK { super::codex::log_outcome(&ctx.name, "steer", &sent, "orientação do Codex não aceita; a rota responde 409 erro_codex_controle"); }
-            steer_result(&st, ctx.message, &ctx.target.provider, ctx.target.terminal, text.is_some(), result)
+            let message = if count.queued.is_some() { MessageContext::default() } else { count.message };
+            steer_result(&st, message, &ctx.target.provider, ctx.target.terminal, text.is_some(), result)
         }
     };
     answer(&ctx, result)
@@ -1347,7 +1356,7 @@ mod broadcast_tests {
         use hangar_telemetry::events::{Event, MessageSource};
 
         use crate::runtime::protocol::ClockSample;
-        use crate::runtime::queue::{Action, State, Status, Store};
+        use crate::runtime::queue::{Action, State, Status, open_observed_store};
 
         let home = tempfile::tempdir().unwrap();
         let mut st = crate::telemetry_hooks::test_state(home.path(), false);
@@ -1358,42 +1367,81 @@ mod broadcast_tests {
         let telemetry = st.counting().unwrap();
         let message = MessageContext::authorized(&st, MessageSource::Agent);
         let dir = home.path().join("queue");
-        let mut store = Store::open(&home.path().join("state"), &dir, State::new("key", 1, "session", vec![])).unwrap();
+        let mut store = open_observed_store(&home.path().join("state"), &dir, State::new("key", 1, "session", vec![])).unwrap();
         let clock = ClockSample { monotonic_s: 1., epoch_s: 1. };
         let error = (StatusCode::BAD_REQUEST, detail_body("erro_envio_falhou", "x", json!({})));
-        let count = || InputCount::request(message, "claude", true, false, "[de: par] segredo");
-        let append = || Action::Append {
-            text: "segredo".into(), delivered: false, ts: None, pre_transcript: false, entry_id: Some("new".into()),
+        let text = "[de: par] segredo";
+        let [invalid, fresh, other_id, batch_id] = std::array::from_fn(|_| random_hex(16));
+        let count = |id: &str, provider, terminal| {
+            let mut count = InputCount::request(message, provider, terminal, false, text);
+            count.observe(&st, id, text);
+            count
         };
-        let mut rejected = count();
-        let on_queued = rejected.on_queued(&st);
-        assert!(store.exec_held(2, "wrong-generation", clock, append(), true).is_err());
-        drop(on_queued);
+        let append = |id: &str| Action::Append {
+            text: text.into(), delivered: false, ts: None, pre_transcript: false, entry_id: Some(id.into()),
+        };
+        let rejected = count(&invalid, "claude", true);
+        assert!(store.exec_held(2, "wrong-generation", clock, append(&invalid), true).is_err());
         rejected.finish(&st, &error);
+        drop(rejected);
+        assert!(InputReceipt::get(&invalid).is_none());
         assert!(crate::telemetry_hooks::counted(telemetry, Event::MessageSent, "sent_by").is_empty());
 
-        let mut accepted = count();
+        let accepted = count(&fresh, "claude", true);
         store.exec(1, "prepare", clock, Action::Prepare {
-            id: "new".into(), payload: json!({"kind":"input"}), entry_id: Some("new".into()),
+            id: fresh.clone(), payload: json!({"kind":"input"}), entry_id: Some(fresh.clone()),
         }).unwrap();
-        let on_queued = accepted.on_queued(&st);
-        store.exec_held(1, "append", clock, append(), true).unwrap();
-        on_queued();
+        store.exec_held(1, "append", clock, append(&fresh), true).unwrap();
         let projection = dir.join("session.jsonl");
         std::fs::remove_file(&projection).unwrap();
         std::fs::create_dir(&projection).unwrap();
-        let finish = || Action::Finish { id: "new".into(), status: Status::Deferred, result: json!({}) };
+        let finish = || Action::Finish { id: fresh.clone(), status: Status::Deferred, result: json!({}) };
         assert!(store.exec(1, "finish", clock, finish()).is_err());
-        assert_eq!(store.state().rows[0]["id"], "new");
+        assert_eq!(store.state().rows[0]["id"], fresh);
         accepted.finish(&st, &error);
+        drop(accepted);
         assert_eq!(crate::telemetry_hooks::counted(telemetry, Event::MessageSent, "sent_by"), [("agent".into(), 1)]);
+
+        let other = count(&other_id, "kimi", true);
+        assert!(store.exec(1, "other-input", clock, append(&other_id)).is_err());
+        other.finish(&st, &error);
+        let batch = count(&batch_id, "codex", false);
+        let actor = InputReceipt::get(&batch_id).unwrap();
+        drop(batch);
+        let conversation = || Action::AppendConversation { text: text.into(), pre_transcript: false, entry_id: Some(batch_id.clone()) };
+        assert!(store.exec_batch(1, clock, vec![("row".into(), conversation()), (String::new(), Action::Load)]).is_err());
+        assert!(!actor.accepted());
+        assert!(store.exec_batch(1, clock, vec![("row".into(), conversation()), ("prep".into(), Action::Prepare {
+            id: batch_id.clone(), payload: json!({"kind":"input"}), entry_id: Some(batch_id.clone()),
+        })]).is_err());
+        assert!(actor.accepted());
+        drop(actor);
+        assert!(InputReceipt::get(&batch_id).is_none());
         std::fs::remove_dir(&projection).unwrap();
         store.exec(1, "finish", clock, finish()).unwrap();
-        let mut replay = count();
-        drop(replay.on_queued(&st));
+        let replay = count(&fresh, "claude", true);
+        store.exec(1, "append", clock, append(&fresh)).unwrap();
         replay.finish(&st, &(StatusCode::OK, json!({})));
-        assert_eq!(crate::telemetry_hooks::counted(telemetry, Event::MessageSent, "sent_by"), [("agent".into(), 1)]);
+        let mut accepted = crate::telemetry_hooks::counted(telemetry, Event::MessageSent, "provider");
+        accepted.sort();
+        assert_eq!(accepted, [("claude".into(), 1), ("codex".into(), 1), ("kimi".into(), 1)]);
         assert_eq!(crate::telemetry_hooks::counted(telemetry, Event::SendFailed, "code"), [("erro_envio_falhou".into(), 1)]);
+    }
+
+    #[test]
+    fn message_source_input_clear_is_not_a_message_but_paths_and_prompts_are() {
+        use hangar_telemetry::events::MessageSource;
+
+        let home = tempfile::tempdir().unwrap();
+        let st = crate::telemetry_hooks::test_state(home.path(), true);
+        let message = MessageContext::authorized(&st, MessageSource::Person);
+        for (provider, terminal) in [("claude", true), ("antigravity", true), ("claude", false)] {
+            for text in [" /clear ", "/clear motivo", "/clear/arquivo", "/clearance", "/review", "use /clear"] {
+                let mut count = InputCount::request(message, provider, terminal, false, text);
+                count.observe(&st, &random_hex(16), text);
+                assert_eq!(count.message.enabled(), !matches!(text, " /clear " | "/clear motivo"), "{provider}: {text}");
+            }
+        }
     }
 
     #[test]

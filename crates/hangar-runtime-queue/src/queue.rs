@@ -484,8 +484,16 @@ impl Drop for Store {
 #[derive(Clone, Copy)]
 pub struct DeliveryObserver {
     pub tracks: fn(&str) -> bool,
+    pub appended: fn(&str),
     pub delivered: fn(&str, &str, bool, Option<f64>),
     pub dispatch: fn(&State, &str, Option<u64>),
+}
+
+fn appended_id(action: &Action) -> Option<String> {
+    match action {
+        Action::Append { entry_id, .. } | Action::AppendConversation { entry_id, .. } => entry_id.clone(),
+        _ => None,
+    }
 }
 
 enum DispatchUpdate {
@@ -787,6 +795,7 @@ impl Store {
         let mut need_projection_readonly = false;
         let mut hints = Vec::with_capacity(actions.len());
         let mut dispatches = Vec::new();
+        let mut appended = Vec::new();
 
         for (call_id, action) in actions {
             if call_id.is_empty() {
@@ -839,6 +848,7 @@ impl Store {
                 recovered = true;
             }
             let update = self.observer.and_then(|_| DispatchUpdate::of(&action));
+            if let Some(id) = self.observer.and_then(|_| appended_id(&action)) { appended.push(id); }
             let result = apply(&mut state, action, clock, &call_id)?;
             if let Some(update) = update {
                 update.entries(&result, |id, offset| dispatches.push((id, offset)));
@@ -881,6 +891,7 @@ impl Store {
             // `exec_batch` grava no SQLite (sem fsync, `NORMAL`) antes de publicar projeção ou retornar.
             self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, crate::wal::Urgency::Immediate)?;
             if let Some(observer) = self.observer {
+                for id in appended { (observer.appended)(&id); }
                 for (id, offset) in dispatches { (observer.dispatch)(&next_state, &id, offset); }
             }
             if let Some(observer) = self.observer && (observer.tracks)(&next_state.name) {
@@ -941,6 +952,7 @@ impl Store {
             recovered = true;
         }
         let update = self.observer.and_then(|_| DispatchUpdate::of(&action));
+        let appended = self.observer.and_then(|_| appended_id(&action));
         let mut result = apply(&mut state, action, clock, call_id)?;
         // A recusa acontece antes do diário e da projeção: os membros continuam editáveis.
         if let Some(validate)=validate {
@@ -978,6 +990,7 @@ impl Store {
             let next_state = Arc::new(state);
             self.fenced = true;
             self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, urgency)?;
+            if let (Some(observer), Some(id)) = (self.observer, appended) { (observer.appended)(&id); }
             if let (Some(observer), Some(update)) = (self.observer, update) {
                 update.entries(&result, |id, offset| (observer.dispatch)(&next_state, &id, offset));
             }
@@ -2309,6 +2322,7 @@ mod headless_delivery_tests {
             }
             let mut store = store.with_delivery_observer(DeliveryObserver {
                 tracks: |_| true,
+                appended: |_| panic!("desistência não é entrada"),
                 delivered: |_, _, _, _| panic!("desistência não é entrega"),
                 dispatch: |state, id, offset| {
                     assert_eq!(offset, None);

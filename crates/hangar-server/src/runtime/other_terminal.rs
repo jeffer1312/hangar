@@ -721,6 +721,7 @@ enum Message {
         id: String,
         kind: String,
         payload: Value,
+        receipt: Option<Arc<super::queue::InputReceipt>>,
         response: Response,
     },
     Queue {
@@ -937,6 +938,7 @@ impl OtherHandle {
                         id,
                         kind,
                         payload,
+                        receipt: _receipt,
                         response,
                     } => {
                         let result = async {
@@ -1331,6 +1333,7 @@ impl OtherHandle {
         let (response, rx) = oneshot::channel();
         self.tx
             .send(Message::Control {
+                receipt: super::queue::InputReceipt::get(&id),
                 id,
                 kind,
                 payload,

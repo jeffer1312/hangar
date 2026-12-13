@@ -18,7 +18,7 @@ pub mod antigravity;
 pub mod antigravity_launch;
 pub mod antigravity_sidecar;
 pub mod queue {
-    use std::{io, path::Path};
+    use std::{collections::HashMap, io, path::Path, sync::{Arc, LazyLock, Mutex, Once, Weak}};
 
     pub use hangar_core::fs::{QueueRefusal, read_replaced, read_replaced_to_string};
     pub(crate) use hangar_core::{fs::{atomic_write, replace}, queue_row::row_waits};
@@ -36,10 +36,47 @@ pub mod queue {
     pub(crate) use hangar_runtime_queue::{CAP, legacy_rows, projection_path, queue_text_ok};
     pub(super) use hangar_runtime_queue::{BATCH_SIZE_MESSAGE, BATCH_TOO_LARGE, BatchValidator, queue_problem};
 
+    static INPUTS: LazyLock<Mutex<HashMap<String, Weak<InputReceipt>>>> = LazyLock::new(Default::default);
+
+    /// O ator segura o recibo se o cliente sair antes da gravação. Só o id aleatório liga a entrada ao pedido.
+    pub(crate) struct InputReceipt {
+        id: String,
+        once: Once,
+        notify: Box<dyn Fn() + Send + Sync>,
+    }
+
+    impl InputReceipt {
+        pub(crate) fn register(id: &str, notify: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+            let receipt = Arc::new(Self { id: id.into(), once: Once::new(), notify: Box::new(notify) });
+            INPUTS.lock().unwrap().insert(id.into(), Arc::downgrade(&receipt));
+            receipt
+        }
+
+        pub(crate) fn get(id: &str) -> Option<Arc<Self>> {
+            INPUTS.lock().unwrap().get(id).and_then(Weak::upgrade)
+        }
+
+        pub(crate) fn accepted(&self) -> bool { self.once.is_completed() }
+
+        fn appended(id: &str) {
+            if let Some(receipt) = Self::get(id) { receipt.once.call_once(&receipt.notify); }
+        }
+    }
+
+    impl Drop for InputReceipt {
+        fn drop(&mut self) {
+            let mut inputs = INPUTS.lock().unwrap();
+            if inputs.get(&self.id).is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self)) {
+                inputs.remove(&self.id);
+            }
+        }
+    }
+
     pub(crate) fn open_observed_store(path: &Path, projection: &Path, initial: State) -> io::Result<Store> {
         Ok(Store::open(path, projection, initial)?.with_delivery_observer(
             hangar_runtime_queue::DeliveryObserver {
                 tracks: crate::telemetry_hooks::speed_knows,
+                appended: InputReceipt::appended,
                 dispatch: crate::telemetry_hooks::terminal::dispatch,
                 delivered: crate::telemetry_hooks::speed_delivered,
             },

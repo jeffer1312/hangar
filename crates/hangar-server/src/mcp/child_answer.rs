@@ -19,7 +19,7 @@ use crate::session_write::{detail_body, json_response};
 pub(super) fn router(tools: Arc<Tools>) -> Router {
     Router::new().route("/api/sessions/{name}/child-answer", axum::routing::post(
         move |Path(name): Path<String>, owner: Option<Extension<super::OwnerTransport>>, headers: HeaderMap, body: Bytes|
-            answer(tools.clone(), name, owner.is_some(), headers, body)))
+            answer(tools.clone(), name, owner.map(|Extension(transport)| transport), headers, body)))
 }
 
 /// Quem responde não vem no corpo: é a sessão dos cabeçalhos de identidade, como na tool.
@@ -28,7 +28,7 @@ pub(super) fn router(tools: Arc<Tools>) -> Router {
 struct Body { interaction_id: String, replies: Vec<String> }
 
 /// Toda resposta leva `maybe_sent`: `false` só quando nada chegou à pergunta, e o `hangar-send` só aí diz que pode repetir.
-async fn answer(tools: Arc<Tools>, child: String, owner: bool, headers: HeaderMap, body: Bytes) -> Response {
+async fn answer(tools: Arc<Tools>, child: String, owner: Option<super::OwnerTransport>, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(body) = serde_json::from_slice::<Body>(&body) else {
         return refused(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "corpo esperado: {interaction_id, replies}");
     };
@@ -36,10 +36,9 @@ async fn answer(tools: Arc<Tools>, child: String, owner: bool, headers: HeaderMa
     if voice {
         return refused(StatusCode::CONFLICT, "voice_has_no_child", "recusado: a voz não tem filha ligada; só quem abriu a filha com `link` a alcança");
     }
-    let message = if owner && let Some(source) = crate::session_write::message_source::declared_source(&headers)
-        && let Some(telemetry) = tools.telemetry() {
-        let epoch = telemetry.consent_epoch();
-        let verified = tools.owner_session(&headers).await.map(|_| epoch);
+    let message = if let Some(owner) = owner && let Some(source) = crate::session_write::message_source::declared_source(&headers)
+        && let Some(telemetry) = tools.telemetry() && owner.current(telemetry) {
+        let verified = tools.owner_session(&headers).await.map(|_| owner.0);
         super::tool_message(&tools.st, "child_answer", verified).with_source(source)
     } else { Default::default() };
     let sid = tools.st.current_server_id();
