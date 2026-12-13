@@ -35,27 +35,24 @@ describe('PendingPlan: cartão único de revisão, como o nativo', () => {
     const { container, root } = await render({ options: opcoes, interactionId: 'plan-a', question: 'Proceed?', onSelect, onCancel: vi.fn() });
     const text = container.textContent!;
     expect(text).toContain('titulo');
-    expect(text).toContain('dica');
     expect(container.querySelector('pre')!.textContent).toBe('# Plano\n\n- passo');
-    expect(text).toContain('decisao');
     expect(text).toContain('/p/plano.md');
-    // A pergunta da TUI não se repete: quem fala é a dica de decisão.
     expect(text).not.toContain('Proceed?');
     const botoes = [...container.querySelectorAll('button')];
-    expect(botoes.map((b) => b.textContent)).toEqual(expect.arrayContaining(['1.auto', '2.manual', '3.mudar']));
-    await act(async () => botoes.find((b) => b.textContent === '2.manual')!.click());
+    expect(botoes.map((b) => b.textContent)).toEqual(expect.arrayContaining(['auto', 'manual', 'mudar']));
+    await act(async () => botoes.find((b) => b.textContent === 'manual')!.click());
     expect(onSelect).toHaveBeenLastCalledWith(2, 'plan-a');
 
-    const expandir = botoes.find((b) => b.textContent === 'expandir')!;
+    const expandir = botoes.find((b) => b.getAttribute('aria-label') === 'expandir')!;
     await act(async () => expandir.click());
-    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'voltar')).toBe(true);
+    expect([...container.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'voltar')).toBe(true);
     act(() => root.unmount());
   });
 
   it('sem escolhas ainda, só o plano; plano vazio diz que não está disponível', async () => {
     const { container, root } = await render({ plan: '' });
     expect(container.textContent).toContain('vazio');
-    expect(container.textContent).not.toContain('decisao');
+    expect(container.querySelector('button')).toBeNull();
     act(() => root.unmount());
   });
 });

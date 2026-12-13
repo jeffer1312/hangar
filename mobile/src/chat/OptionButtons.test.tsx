@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), comum_cancelar: () => 'cancelar', permissao_pedido: () => 'perm', comum_falha_envio_opcao: () => 'falha', opcoes_enviar_marcadas: () => 'enviar',
   native_plan_review_auto_mode: () => 'auto', native_plan_review_manual: () => 'manual', native_plan_review_changes: () => 'mudar',
+  native_plan_review_approve: () => 'aprovar', comum_voltar: () => 'voltar',
   native_plan_review_bypass: () => 'bypass', native_plan_review_auto: () => 'aceitar', native_plan_review_keep: () => 'manter',
   native_plan_review_changes_placeholder: () => 'o que mudar', native_send: () => 'mandar' }));
 vi.mock('../stores/aparencia', () => ({ useAparencia: () => 'amber' }));
@@ -71,9 +72,39 @@ describe('OptionButtons: aprovação de plano', () => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
   };
 
+  const headless = ['Aprovar plano', 'Continuar planejando', 'Tell Claude what to change'];
+  async function press(container: Element, label: string) {
+    const button = [...container.querySelectorAll('button')].find(b => b.textContent === label);
+    expect(button, label).toBeDefined();
+    await act(async () => button!.click());
+  }
+
+  it('voltar das alterações preserva o rascunho só no pedido exibido', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onSelect = vi.fn();
+    const onCancel = vi.fn();
+    const show = (interactionId: string) => act(async () => root.render(createElement(OptionButtons, {
+      question: 'plan', options: headless, planReview: true, interactionId, onSelect, onCancel,
+    })));
+    await show('a');
+    await press(container, 'mudar');
+    await act(async () => digitar(container.querySelector('textarea')!, 'ajuste'));
+    await press(container, 'voltar');
+    expect(container.querySelector('textarea')).toBeNull();
+    await press(container, 'mudar');
+    expect(container.querySelector('textarea')!.value).toBe('ajuste');
+    await show('b');
+    await press(container, 'mudar');
+    expect(container.querySelector('textarea')!.value).toBe('');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
   it.each([
-    { mode: 'terminal', options: opcoes, labels: ['1.auto', '2.manual', '3.mudar'] },
-    { mode: 'sem-terminal', options: ['Aprovar plano', 'Continuar planejando', 'Tell Claude what to change'], labels: ['1.Approve plan', '2.manter', '3.mudar'] },
+    { mode: 'terminal', options: opcoes, labels: ['auto', 'manual', 'mudar'] },
+    { mode: 'sem-terminal', options: headless, labels: ['aprovar', 'manter', 'mudar'] },
   ])('$mode: rótulos acessíveis, feedback na opção 3 e rascunho preservado em erro', async ({ options, labels }) => {
     const container = document.createElement('div');
     const root = createRoot(container);
@@ -84,16 +115,15 @@ describe('OptionButtons: aprovação de plano', () => {
     await act(async () => root.render(createElement(OptionButtons, {
       question: 'Proceed?', options, interactionId: 'plan-a', planReview: true, onSelect, onCancel: vi.fn(),
     })));
-    const botoes = [...container.querySelectorAll('button')].slice(0, 3);
-    expect(botoes.map((b) => b.textContent)).toEqual(labels);
-    expect(botoes.map((b) => b.getAttribute('aria-label'))).toEqual(options.map((o, i) => `${i + 1}. ${o}`));
+    const botoes = labels.map(label => [...container.querySelectorAll('button')].find(b => b.textContent === label)!);
+    expect(botoes.map((b) => b.getAttribute('aria-label'))).toEqual(labels);
 
     await act(async () => botoes[0].click());
     expect(onSelect).toHaveBeenLastCalledWith(1, 'plan-a');
 
     await act(async () => botoes[2].click());
     expect(onSelect).toHaveBeenCalledTimes(1);
-    const enviar = () => [...container.querySelectorAll('button')].find((b) => b.textContent === 'mandar')!;
+    const enviar = () => container.querySelector<HTMLButtonElement>('button[aria-label="mandar"]')!;
     expect(enviar().disabled).toBe(true);
     await act(async () => digitar(container.querySelector('textarea')!, '  troque o passo 2 '));
     expect(enviar().disabled).toBe(false);
@@ -101,7 +131,7 @@ describe('OptionButtons: aprovação de plano', () => {
     expect(onSelect).toHaveBeenLastCalledWith(3, 'plan-a', 'troque o passo 2');
     expect(enviar().disabled).toBe(true);
     await act(async () => rejeitar(new Error('409: erro_interacao_desatualizada')));
-    expect(container.querySelector('[role="alert"]')!.textContent).toBe('409: erro_interacao_desatualizada');
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe('erro_interacao_desatualizada');
     expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('  troque o passo 2 ');
     act(() => root.unmount());
   });
@@ -111,12 +141,11 @@ describe('OptionButtons: aprovação de plano', () => {
     const root = createRoot(container);
     const onSelect = vi.fn();
     await act(async () => root.render(createElement(OptionButtons, {
-      question: 'plan', options: ['Aprovar plano', 'Continuar planejando', 'Tell Claude what to change'],
+      question: 'plan', options: headless,
       interactionId: 'headless-plan', planReview: true, onSelect, onCancel: vi.fn(),
     })));
-    const buttons = container.querySelectorAll('button');
-    await act(async () => buttons[0].click());
-    await act(async () => buttons[1].click());
+    await press(container, 'aprovar');
+    await press(container, 'manter');
     expect(onSelect.mock.calls).toEqual([[1, 'headless-plan'], [2, 'headless-plan']]);
     expect(container.querySelector('textarea')).toBeNull();
     act(() => root.unmount());

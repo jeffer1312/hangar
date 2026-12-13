@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Linking, Pressable, Text, TextInput, View } from 'react-native';
+import { Linking, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { kindOf, isPermission, questionParts, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
+import { kindOf, isPermission, questionParts } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../theme/superficie';
 import { haptic } from '../ui/haptics';
 import { Icon } from '../ui/Icon';
 import { semEmoji } from '../ui/semEmoji';
 import { useAskColor } from '../ui/AskFill';
+import { PlanChoices } from './PlanChoices';
 
 interface Props {
   question: string;
@@ -24,13 +25,6 @@ interface Props {
   embedded?: boolean;
 }
 
-const PLAN_LABEL: Record<PlanChoiceKey, () => string> = {
-  approve: () => m.native_plan_review_approve(),
-  bypass: () => m.native_plan_review_bypass(), auto_mode: () => m.native_plan_review_auto_mode(),
-  manual: () => m.native_plan_review_manual(), auto: () => m.native_plan_review_auto(),
-  changes: () => m.native_plan_review_changes(), keep: () => m.native_plan_review_keep(),
-};
-
 // MÚLTIPLA ESCOLHA: o TUI desenha a caixinha antes do rótulo ("[ ] Alfa", "[✔] Alfa"), e só por ela
 // dá pra saber. Marcar e enviar são ações diferentes: o toque alterna, quem envia é o botão.
 const CAIXA = /^\[(.?)\]\s*/;
@@ -43,10 +37,6 @@ export function OptionButtons(props: Props) {
 function OptionButtonsContent({ question, options, interactionId, onSelect, onCancel, onSubmit, planReview = false, embedded = false }: Props) {
   const { theme } = useUnistyles();
   const permission = !planReview && isPermission(options);
-  const planKeys = options.map((o) => (planReview ? planChoiceKey(o) : null));
-  // O texto fica até o cartão sair (ele remonta por interactionId): envio recusado não o perde.
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const [feedback, setFeedback] = useState('');
   const kinds = options.map((o) => kindOf(o));
   const multipla = options.some((o) => CAIXA.test(o));
   const marcadas = options.filter(marcada).length;
@@ -74,6 +64,15 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
       locked.current = false;
       if (mounted.current) setBusy(false);
     }
+  }
+
+  if (planReview && !multipla) {
+    return (
+      <PlanChoices options={options} busy={busy} error={error}
+        onSelect={(option, text) => void run(() => text === undefined
+          ? onSelect(option, interactionId) : onSelect(option, interactionId, text), true)}
+        onCancel={() => void run(onCancel)} />
+    );
   }
 
   return (
@@ -110,20 +109,15 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
           const isAllow = permission && kind === 'allow';
           const isAlways = permission && kind === 'always';
           const isDeny = permission && kind === 'deny';
-          const planKey = planKeys[i];
-          const changes = planKey === 'changes';
-          const sendFeedback = () => void run(() => onSelect(i + 1, interactionId, feedback.trim()), true);
           return (
-            <View key={i} style={styles.list}>
             <Pressable
+              key={i}
               onPress={() => {
-                if (changes) return setFeedbackOpen((v) => !v);
                 if (multipla) haptic.selection();
                 void run(() => onSelect(i + 1, interactionId), !multipla);
               }}
               disabled={busy}
-              accessibilityLabel={planKey ? `${i + 1}. ${opt}` : undefined}
-              accessibilityState={{ disabled: busy, busy, checked: multipla ? marcada(opt) : undefined, expanded: changes ? feedbackOpen : undefined }}
+              accessibilityState={{ disabled: busy, busy, checked: multipla ? marcada(opt) : undefined }}
               style={[
                 styles.btn,
                 { backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.default },
@@ -162,34 +156,9 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
                   isDeny && { color: theme.tokens.status.error },
                 ]}
               >
-                {multipla ? opt.replace(CAIXA, '') : planKey ? PLAN_LABEL[planKey]() : opt}
+                {multipla ? opt.replace(CAIXA, '') : opt}
               </Text>
             </Pressable>
-            {changes && feedbackOpen ? (
-              <View style={styles.feedback}>
-                <TextInput
-                  value={feedback}
-                  onChangeText={setFeedback}
-                  multiline
-                  autoFocus
-                  editable={!busy}
-                  placeholder={m.native_plan_review_changes_placeholder()}
-                  placeholderTextColor={theme.tokens.text.secondary}
-                  accessibilityLabel={m.native_plan_review_changes_placeholder()}
-                  style={[styles.feedbackInput, { color: theme.tokens.text.primary, backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.default }]}
-                />
-                <Pressable
-                  onPress={sendFeedback}
-                  disabled={busy || !feedback.trim()}
-                  accessibilityRole="button"
-                  accessibilityState={{ disabled: busy || !feedback.trim(), busy }}
-                  style={[styles.btn, styles.feedbackSend, { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base }, (busy || !feedback.trim()) && styles.off]}
-                >
-                  <Text style={[styles.sendTxt, { color: theme.ink.onAccent }]}>{m.native_send()}</Text>
-                </Pressable>
-              </View>
-            ) : null}
-            </View>
           );
         })}
         {multipla && onSubmit ? (
@@ -288,24 +257,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   off: {
     opacity: 0.45,
-  },
-  feedback: {
-    gap: theme.base.space[2],
-  },
-  feedbackInput: {
-    minHeight: 72,
-    borderWidth: 1,
-    borderRadius: theme.base.radius.lg,
-    padding: theme.base.space[3],
-    fontSize: theme.base.text.base,
-    textAlignVertical: 'top',
-  },
-  feedbackSend: {
-    alignSelf: 'flex-end',
-    justifyContent: 'center',
-  },
-  sendTxt: {
-    fontSize: theme.base.text.base,
-    fontWeight: theme.base.weight.semibold,
   },
 }));
