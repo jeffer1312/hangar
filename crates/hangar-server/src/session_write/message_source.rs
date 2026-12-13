@@ -43,6 +43,11 @@ impl MessageContext {
         Self(self.0.map(|(epoch, _)| (epoch, source)))
     }
 
+    pub(crate) fn remote_notice(self) -> Self {
+        if matches!(self.0, Some((_, MessageSource::Unknown))) { return Self::default(); }
+        self.with_source(MessageSource::Hangar)
+    }
+
     pub(crate) fn wire_source(self) -> &'static str {
         self.0.map_or("excluded", |(_, source)| source.as_str())
     }
@@ -97,6 +102,14 @@ pub(crate) fn declared_source(headers: &HeaderMap) -> Option<MessageSource> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_source_remote_notice_requires_proven_origin() {
+        assert_eq!(MessageContext::default().remote_notice().wire_source(), "excluded");
+        let unknown = MessageContext(Some((1, MessageSource::Unknown)));
+        assert_eq!(unknown.remote_notice().wire_source(), "excluded");
+        assert_eq!(unknown.with_source(MessageSource::Agent).remote_notice().wire_source(), "hangar");
+    }
 
     #[test]
     fn message_source_input_header_is_closed_and_exclusion_wins() {

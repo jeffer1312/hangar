@@ -102,7 +102,7 @@ impl Asked {
         // A CLI antiga usa o token do dono mesmo em sessões de convidados.
         if matches!(req.uri().path().rsplit('/').next(), Some("pair" | "group-message"))
             && message.wire_source() == "unknown"
-            && (st.share_unavailable || !crate::telemetry_hooks::terminal::owner_in(&st, &name))
+            && !crate::telemetry_hooks::terminal::owner_in(&st, &name)
         {
             message = MessageContext::default();
         }
@@ -574,7 +574,7 @@ pub(super) async fn unpair(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
     };
     drop(held);
     if ex.is_empty() { return asked.reply(StatusCode::OK, json!({"ok": true, "warning": null})); }
-    let mut errs = super::exit::notify_exit(&asked.st, &asked.groups, &asked.name, &tell).await;
+    let mut errs = asked.automatic().scope(super::exit::notify_exit(&asked.st, &asked.groups, &asked.name, &tell)).await;
     super::link_orphans::mark(&asked.st, &asked.name, orphans).await;
     let text = format!("{PREFIX} Você saiu do grupo de trabalho ({}). Volte a operar independente; use hangar-send só quando o usuário pedir.", ex.join(", "));
     if let Err(e) = asked.automatic().scope(deliver_text(&asked.st, &asked.name, &text)).await {

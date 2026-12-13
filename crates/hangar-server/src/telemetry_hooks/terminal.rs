@@ -314,7 +314,7 @@ fn owner_epoch(name: &str) -> Option<u64> {
 }
 
 pub(crate) fn owner_in(st: &crate::routes::AppState, name: &str) -> bool {
-    if st.login_guests.opening_owner(name).is_some()
+    if st.share_unavailable || st.login_guests.opening_owner(name).is_some()
         || st.login_guests.store.seen_by_any_guest(name, None).unwrap_or(true)
         || st.share.as_ref().is_some_and(|share| share.store.unreadable() || share.pairs.unreadable()
             || share.store.session_has_active(name) || !share.pairs.by_local(name).is_empty())
@@ -336,6 +336,10 @@ mod tests {
             codex_home: home.path().join(".codex"), pi_sessions: home.path().join("pi"), omp_config: home.path().join("omp"),
             omp_agent: home.path().join("omp/agent"), kimi_home: home.path().join("kimi") };
         st.login_guests = std::sync::Arc::new(crate::login_guests::Service::uninitialized(home.path(), &dirs.claude));
+        st.share = None;
+        st.share_unavailable = true;
+        assert!(!owner_in(&st, "local"));
+        st.share_unavailable = false;
         st.share = crate::share::from_env(Some(home.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None);
         assert!(owner_in(&st, "local"));
         st.login_guests.hold_opening("local", "externo");

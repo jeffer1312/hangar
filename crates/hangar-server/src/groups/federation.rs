@@ -367,8 +367,7 @@ impl Machine {
     }
 
     fn automatic(&self) -> MessageContext {
-        if self.message.wire_source() == "unknown" { return MessageContext::default(); }
-        self.message.with_source(hangar_telemetry::events::MessageSource::Hangar)
+        self.message.remote_notice()
     }
 
     pub(super) fn body<T: DeserializeOwned>(&self) -> Result<T, Response> {
