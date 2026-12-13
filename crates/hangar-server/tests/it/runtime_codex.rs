@@ -2395,7 +2395,7 @@ fn conversation_terminal_compact_waits_for_the_subscription_and_fast_does_not() 
 }
 
 #[test]
-fn compact_after_restart_ignores_old_hook_trust_but_not_an_unconfirmed_turn() {
+fn compact_after_restart_ignores_old_hook_trust_and_a_headless_turn_of_another_life() {
     let mut engine = engine();
     for (operation, id, method) in [
         ("hook_trust:1:342", "hangar:1:343", "hooks/list"),
@@ -2407,10 +2407,16 @@ fn compact_after_restart_ignores_old_hook_trust_but_not_an_unconfirmed_turn() {
     let effects = engine.command(op("compact", OperationKind::Compact, json!({})), clock(12.0)).unwrap();
     assert_eq!(frames(&effects)[0]["method"], "thread/compact/start");
 
-    let mut busy = bare_engine();
+    // Sem terminal, o turno de outra vida não volta como trava: turno que ainda roda vem do `thread/resume`.
     let turn = json!({"jsonrpc":"2.0","id":"hangar:1:347","method":"turn/start","params":{"threadId":"thread-1"}});
-    busy.restore_rpc("input".into(), &turn, 0, 0);
-    let refused = busy.command(op("compact", OperationKind::Compact, json!({})), clock(12.0)).unwrap_err();
+    let mut headless = bare_engine();
+    headless.restore_rpc("input".into(), &turn, 0, 0);
+    let effects = headless.command(op("compact", OperationKind::Compact, json!({})), clock(12.0)).unwrap();
+    assert_eq!(frames(&effects)[0]["method"], "thread/compact/start");
+
+    let mut terminal = modeled_terminal();
+    terminal.restore_rpc("input".into(), &turn, 0, 0);
+    let refused = terminal.command(op("compact", OperationKind::Compact, json!({})), clock(12.0)).unwrap_err();
     assert_eq!(refused.code, "codex_compact_rpc_pending");
 }
 

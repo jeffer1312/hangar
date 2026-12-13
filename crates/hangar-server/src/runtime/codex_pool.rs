@@ -37,6 +37,14 @@ const RECONNECT_REQUEST_GRACE: Duration = Duration::from_secs(30);
 /// Prazo para um `thread/unsubscribe` receber confirmação RPC do `codex app-server`.
 const UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Pedido esperando sem nenhuma linha do protocolo do `codex app-server` desde que saiu, por este tempo: o
+/// processo está mudo. O `turn/start` volta na hora mesmo com turno longo, e processo ocupado que ainda fala
+/// não conta. Stderr não conta: o travado pode seguir repetindo log.
+const UNRESPONSIVE_AFTER: Duration = Duration::from_secs(120);
+
+/// Código de saída que as sessões recebem quando o pool encerra à força um `codex app-server` mudo.
+const UNRESPONSIVE_EXIT: i64 = -9;
+
 /// Desliga o pool compartilhado quando `HANGAR_CODEX_SHARED_POOL` é explicitamente falso.
 pub fn enabled() -> bool {
     match std::env::var("HANGAR_CODEX_SHARED_POOL") {
@@ -267,6 +275,10 @@ pub trait PoolBackend: Send + Sync {
     fn connect<'a>(&'a self, binding: &'a CanoBinding) -> BoxFuture<'a, Result<CanoConnection, RuntimeError>>;
     fn liveness(&self, pid: u32, key: &str) -> Liveness;
     fn kill<'a>(&'a self, cano: &'a Cano, key: &'a str, dir: &'a Path) -> BoxFuture<'a, Result<(), RuntimeError>>;
+    /// Encerra o processo mudo, que pode não atender o término comum.
+    fn kill_unresponsive<'a>(&'a self, cano: &'a Cano, key: &'a str, dir: &'a Path) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        self.kill(cano, key, dir)
+    }
 }
 
 /// Implementação real que fala com `process::spawn`/`kill` e `cano::connect`.
@@ -298,6 +310,14 @@ impl PoolBackend for RealPoolBackend {
             process::kill(cano, key, dir)
                 .await
                 .map_err(|e| RuntimeError::new(e.code(), "o processo compartilhado do Codex não encerrou"))
+        })
+    }
+
+    fn kill_unresponsive<'a>(&'a self, cano: &'a Cano, key: &'a str, dir: &'a Path) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        Box::pin(async move {
+            process::kill_hard(cano, key, dir)
+                .await
+                .map_err(|e| RuntimeError::new(e.code(), "o processo compartilhado do Codex mudo não encerrou"))
         })
     }
 }
@@ -1255,6 +1275,17 @@ struct PendingRpc {
     method: String,
     requested_thread_id: Option<String>,
     expires_at: Option<Instant>,
+    sent_at: Instant,
+}
+
+/// Quando o processo passa a contar como mudo: o pedido da conversa mais antigo que saiu depois da última
+/// linha dele, somado ao prazo. Pedido efêmero da tela fica fora: o cano descarta o vencido sem escrever.
+fn unresponsive_at(pending_rpcs: &HashMap<String, PendingRpc>, last_heard_at: Instant) -> Option<Instant> {
+    pending_rpcs
+        .values()
+        .filter(|rpc| rpc.expires_at.is_none() && rpc.sent_at >= last_heard_at)
+        .map(|rpc| rpc.sent_at + UNRESPONSIVE_AFTER)
+        .min()
 }
 
 enum InitState {
@@ -1593,6 +1624,9 @@ async fn run_mux(ctx: MuxContext) {
     let mut kill_on_exit = false;
     let mut remove_record_on_exit = false;
     let mut drain_ack: Option<oneshot::Sender<()>> = None;
+    let mut last_heard_at = Instant::now();
+    let mut unresponsive = false;
+    let mut mute_retry_at: Option<Instant> = None;
 
     loop {
         let sleep_fut = async {
@@ -1603,6 +1637,12 @@ async fn run_mux(ctx: MuxContext) {
         };
         let grace_fut = async {
             match reconnect_grace_deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let mute_fut = async {
+            match unresponsive_at(&pending_rpcs, last_heard_at).map(|at| mute_retry_at.map_or(at, |retry| retry.max(at))) {
                 Some(at) => tokio::time::sleep_until(at).await,
                 None => std::future::pending::<()>().await,
             }
@@ -1784,6 +1824,7 @@ async fn run_mux(ctx: MuxContext) {
                                     method: method_name.to_owned(),
                                     requested_thread_id,
                                     expires_at,
+                                    sent_at: now,
                                 });
                                 frame.frame["id"] = Value::String(mux_rpc_id.clone());
                                 frame.operation_id = mux_op_id.clone();
@@ -2121,6 +2162,7 @@ async fn run_mux(ctx: MuxContext) {
                         break;
                     }
                     Some(IoEvent::Line(mut line)) => {
+                        last_heard_at = Instant::now();
                         let has_method = line.get("method").and_then(Value::as_str).is_some();
                         let has_id = line.get("id").is_some_and(|v| !v.is_null());
 
@@ -2438,6 +2480,23 @@ async fn run_mux(ctx: MuxContext) {
                     ).await;
                 }
             }
+            _ = mute_fut => {
+                // A trava de abertura vai do slot fora do mapa até o registro apagado: quem abre nesse meio
+                // adotaria o processo que está morrendo. Ocupada por outro, tenta de novo logo.
+                if let Some(pool_arc) = pool.upgrade() {
+                    let Ok(open_guard) = pool_arc.opening_lock(&key).try_lock_owned() else {
+                        mute_retry_at = Some(Instant::now() + Duration::from_millis(50));
+                        continue;
+                    };
+                    idle_expiry_guard = Some(open_guard);
+                }
+                tracing::warn!(pool_key = %cano_key, sessions = sessions.len(), "codex app-server sem responder; encerrando para as sessões subirem outro");
+                remove_slot_if_current(&pool, &key, slot_id, &dead);
+                kill_on_exit = true;
+                remove_record_on_exit = true;
+                unresponsive = true;
+                break;
+            }
             _ = sleep_fut => {
                 // Serializa a limpeza ociosa com `acquire`/`reconnect`/`drain`: se alguém está abrindo esta
                 // chave agora, adia a expiração em vez de matar um processo que pode ser adotado no mesmo instante.
@@ -2474,8 +2533,19 @@ async fn run_mux(ctx: MuxContext) {
     drop(cmd_rx);
     cano_io.stop().await;
     if kill_on_exit {
-        if let Err(err) = backend.kill(&cano, &cano_key, &sidecar_dir).await {
-            tracing::warn!(pool_key = %cano_key, code = %err.code, "cano compartilhado do Codex não encerrou na limpeza do pool");
+        let killed = if unresponsive {
+            backend.kill_unresponsive(&cano, &cano_key, &sidecar_dir).await
+        } else {
+            backend.kill(&cano, &cano_key, &sidecar_dir).await
+        };
+        if let Err(err) = killed {
+            if unresponsive {
+                // O registro fica: quem religar adota o mesmo processo, e o prazo tenta matá-lo de novo.
+                remove_record_on_exit = false;
+                tracing::error!(pool_key = %cano_key, pid = cano.pid, code = %err.code, "codex app-server mudo não morreu; o registro fica para nova tentativa");
+            } else {
+                tracing::warn!(pool_key = %cano_key, code = %err.code, "cano compartilhado do Codex não encerrou na limpeza do pool");
+            }
         }
     }
     if remove_record_on_exit {
@@ -2494,6 +2564,20 @@ async fn run_mux(ctx: MuxContext) {
         let _ = tokio::task::spawn_blocking(move || remove_record_if_pid(&dir, &ck, expected_pid)).await;
     }
     drop(idle_expiry_guard);
+    if unresponsive {
+        // Só depois do kill e do registro: quem religa sobe outro em vez de adotar o mudo.
+        for waiter in pending_unsub_waiters.drain(..) {
+            let _ = waiter.done.send(Ok(()));
+        }
+        let ends = sessions.drain().map(|(session_id, slot)| async move {
+            let end = SessionMsg::Reliable(IoEvent::End { code: Some(UNRESPONSIVE_EXIT) });
+            if !tokio::time::timeout(RELIABLE_SEND_TIMEOUT, slot.deliver_tx.send(end)).await.is_ok_and(|sent| sent.is_ok()) {
+                tracing::warn!(session_id, "codex_pool: a sessão não recebeu a saída do processo mudo; ela vê o canal fechado");
+            }
+        });
+        futures_util::future::join_all(ends).await;
+        leases.store(0, Ordering::Release);
+    }
     slot_exited.notify_waiters();
     if let Some(ack) = drain_ack {
         let _ = ack.send(());
@@ -3974,5 +4058,150 @@ mod tests {
         assert_eq!(error.code, "codex_pool_unsubscribe");
         assert_eq!(backend.kills.load(Ordering::SeqCst), 0, "sessão que não se lê pode estar no pool antigo");
         server_task.abort();
+    }
+
+    /// Servidor falso que confirma toda escrita, responde `initialize` e só responde o que `answer` aceitar.
+    /// Sem prazo de leitura: com o relógio pausado, um prazo próprio venceria antes do do pool.
+    fn serve_until_silent(stream: tokio::io::DuplexStream, answer: fn(&str) -> bool) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.is_ok_and(|n| n > 0) {
+                let env: Value = serde_json::from_str(&line).unwrap();
+                line.clear();
+                let (Some(op), Some(raw)) = (env["operation_id"].as_str(), env["frame"].as_str()) else { continue };
+                write_cano_ack(&mut w, op).await;
+                let frame: Value = serde_json::from_str(raw).unwrap();
+                let method = frame["method"].as_str().unwrap_or("");
+                if method == "initialize" || (frame.get("id").is_some() && answer(method)) {
+                    write_cano_output(&mut w, json!({"id": frame["id"], "result": {"turn": {"id": "turn-1", "status": "inProgress"}}})).await;
+                }
+            }
+        })
+    }
+
+    async fn send_rpc(io: &IoTasks, op: &str, id: u64, method: &str) {
+        io.writer.send(WireFrame {
+            operation_id: op.into(),
+            frame: json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"threadId": "thr-1"}}),
+            ephemeral: false, until: None, guard: None,
+        }).await.unwrap();
+    }
+
+    /// A saída que a sessão viu num prazo bem maior que o do pool (`None`: não saiu); canal fechado conta como saída sem código.
+    async fn exit_seen(events: &mut mpsc::Receiver<IoEvent>) -> Option<Option<i64>> {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(600), events.recv()).await {
+                Ok(Some(IoEvent::End { code })) => return Some(code),
+                Ok(Some(_)) => continue,
+                Ok(None) => return Some(None),
+                Err(_) => return None,
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mute_app_server_is_killed_and_every_session_sees_it_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let key = test_key(&home);
+        let rec_path = record_path(&sidecars, &key.cano_key());
+
+        let a = pool.acquire(key.clone(), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
+        let b = pool.acquire(key.clone(), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
+        let first_pid = a.cano.pid;
+        let (_pid, stream) = connected_rx.recv().await.unwrap();
+        let server = serve_until_silent(stream, |_| false);
+        let mut io_a = a.connection.start(1, 32);
+        let mut io_b = b.connection.start(1, 32);
+        send_rpc(&io_a, "init", 1, "initialize").await;
+        let _ = next_line(&mut io_a.events).await;
+        // O app-server para de responder: o `turn/start` nunca volta.
+        send_rpc(&io_a, "turn", 2, "turn/start").await;
+
+        assert_eq!(exit_seen(&mut io_a.events).await, Some(Some(UNRESPONSIVE_EXIT)), "a sessão que esperava viu a saída");
+        assert_eq!(exit_seen(&mut io_b.events).await, Some(Some(UNRESPONSIVE_EXIT)), "a outra sessão do mesmo processo também");
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 1, "o processo mudo foi encerrado antes do aviso");
+        assert!(!rec_path.exists(), "o registro do processo mudo saiu antes do aviso");
+        io_a.stop().await;
+        io_b.stop().await;
+        server.abort();
+
+        let next = pool.acquire(key.clone(), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
+        assert_ne!(next.cano.pid, first_pid, "a sessão que religa ganha outro processo");
+        assert_eq!(backend.spawns.load(Ordering::SeqCst), 2);
+        next.connection.start(1, 32).stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mute_app_server_check_spares_a_long_turn_with_every_request_answered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let a = pool.acquire(test_key(&home), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
+        let (_pid, stream) = connected_rx.recv().await.unwrap();
+        let server = serve_until_silent(stream, |method| method == "turn/start");
+        let mut io_a = a.connection.start(1, 32);
+        send_rpc(&io_a, "init", 1, "initialize").await;
+        let _ = next_line(&mut io_a.events).await;
+        send_rpc(&io_a, "turn", 2, "turn/start").await;
+        let _ = next_line(&mut io_a.events).await;
+
+        // O turno segue calado por muito mais que o prazo, sem pedido nenhum esperando resposta.
+        assert_eq!(exit_seen(&mut io_a.events).await, None, "turno longo não derruba o processo");
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 0);
+        io_a.stop().await;
+        server.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mute_app_server_check_spares_a_busy_process_that_still_talks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let a = pool.acquire(test_key(&home), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
+        let (_pid, stream) = connected_rx.recv().await.unwrap();
+        // Processo ocupado: um pedido lento sem resposta, mas o turno de outra conversa segue mandando notificação.
+        let server = tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            let mut line = String::new();
+            let mut talking = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                tokio::select! {
+                    read = reader.read_line(&mut line) => {
+                        if !read.is_ok_and(|n| n > 0) { break; }
+                        let env: Value = serde_json::from_str(&line).unwrap();
+                        line.clear();
+                        let (Some(op), Some(raw)) = (env["operation_id"].as_str(), env["frame"].as_str()) else { continue };
+                        write_cano_ack(&mut w, op).await;
+                        let frame: Value = serde_json::from_str(raw).unwrap();
+                        if frame["method"] == "initialize" {
+                            write_cano_output(&mut w, json!({"id": frame["id"], "result": {"userAgent": "codex/test"}})).await;
+                        }
+                    }
+                    _ = talking.tick() => {
+                        write_cano_output(&mut w, json!({"method": "item/agentMessage/delta", "params": {"threadId": "thr-other", "delta": "."}})).await;
+                    }
+                }
+            }
+        });
+        let mut io_a = a.connection.start(1, 32);
+        send_rpc(&io_a, "init", 1, "initialize").await;
+        let _ = next_line(&mut io_a.events).await;
+        send_rpc(&io_a, "slow", 2, "thread/read").await;
+
+        assert_eq!(exit_seen(&mut io_a.events).await, None, "processo que ainda fala não é derrubado");
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 0);
+        io_a.stop().await;
+        server.abort();
     }
 }

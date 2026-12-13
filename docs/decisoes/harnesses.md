@@ -435,7 +435,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   A reaprovação antecipada dos hooks pode receber resposta tardia depois do prazo e a sessão
   pode ficar ociosa. Ao retomar a sessão após reinício do servidor, descarte as respostas de
   reaprovação interna da execução anterior, que perderam a continuação. A compactação e os
-  pedidos de turno sem confirmação continuam bloqueando outra operação que exige a sessão ociosa.
+  pedidos de turno sem confirmação continuam bloqueando outra operação que exige a sessão ociosa; sem
+  terminal, o pedido de turno restaurado de outra vida do ator não volta como trava (o `thread/resume` diz se
+  há turno rodando).
 
 - **Comandos do compositor do Codex atuam na conversa vinculada.** O catálogo da sessão inclui
   `/goal`, `/plan` e `/pwd` (também `/cwd`), com ou sem terminal. A meta pertence ao Codex:
@@ -556,6 +558,16 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `config.toml` da conta tem `[mcp_servers.hangar]` com `url`: override de MCP ausente derruba o
   `thread/start` com `invalid transport`, e num MCP stdio com `http_headers is not supported for stdio`.
   O ambiente do pool tira `CP_SESSION_KEY` e `CP_SESSION_NAME` herdados do servidor. Ver [MCP sem identidade no pool](#mcp-sem-identidade-no-pool-do-codex-13122026).
+- **Pool do Codex sem terminal: app-server mudo é encerrado, e o turno sem resposta não prende a fila.**
+  Pedido da conversa sem nenhuma linha do protocolo (resposta ou notificação; stderr não conta) desde que saiu, por 120 s (`UNRESPONSIVE_AFTER` em
+  `runtime/codex_pool.rs`), faz o pool matar o processo (término e, sem o grupo inteiro fora em 5 s, `SIGKILL`
+  no grupo; zumbi não conta),
+  apagar o registro e só então mandar às sessões a saída `-9`, segurando a abertura da chave até lá: elas sobem
+  outro pelo caminho da queda, nunca adotam o mudo. Se o kill falhar, o registro fica e o prazo tenta de novo. Turno longo não conta (o `turn/start` volta na hora) nem pedido efêmero da tela. A trava do
+  `turn/start` vencido só sai quando o processo responde ou morre; na reabertura do ator, o turno pedido por
+  outra vida não volta como trava. A entrega sem prova desiste como no Claude sem terminal: 60 s depois da
+  tentativa, só com a sessão pronta para entregar e o rollout conhecido, vira "não chegou", sem reenvio. Ver
+  [app-server mudo](#app-server-do-codex-mudo-e-fila-presa-13122026).
 - **Codex com terminal: o Rust adota o app-server que o lançador criou, sem criar outro.** Abrir
   continua no Python (lançador `hangar-codex-tui`, app-server e TUI no pane); com o Rust de pé, um
   ator `runtime/codex_terminal.rs` assume pelo WebSocket de loopback, conferindo identidade do
@@ -1486,6 +1498,30 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   conversa criada noutra conta para na tela "This session belongs to another account" e a troca
   automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
   [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).
+
+## App-server do Codex mudo e fila presa (13/12/2026)
+
+Caso real numa máquina Linux: o `codex app-server` compartilhado de uma conta ficou vivo e sem responder
+por cerca de 8 h (quase todo em swap, threads paradas). Toda RPC vencia em 30 s; o pool só conferia se o
+pid existia e nunca o reiniciou. Numa sessão, um `turn/start` ficou sem resposta e a entrada virou incerta.
+Depois que o processo foi morto à mão e a sessão reabriu, toda mensagem nova ia para "adiada" com a sessão
+ociosa, para sempre.
+
+Causa no código: `async_transport_ready` (`runtime/codex.rs`) segura qualquer `turn/start`, `turn/steer`
+ou `thread/compact/start` da thread no mapa de RPCs, vencido ou não. Na reabertura, `restore` repõe a fase
+incerta da mesma geração como RPC vencida, e reabrir ou reiniciar o servidor não sobe a geração; com o pool,
+a resposta dela nunca chega à conexão nova (o multiplexador troca os ids). A desistência da entrega sem
+prova (`GiveUpUnproved`) só rodava no Claude.
+
+Provas unitárias, com a fila do caso reduzida: `mute_app_server_is_killed_and_every_session_sees_it_exit`
+(relógio pausado: o `turn/start` sem resposta derruba o processo nos 120 s, as duas sessões veem a saída
+depois do processo morto e do registro apagado, e a religação sobe outro);
+`mute_app_server_check_spares_a_long_turn_with_every_request_answered` (turno calado por 10 min com tudo
+respondido não derruba); `mute_app_server_check_spares_a_busy_process_that_still_talks` (pedido lento sem
+resposta com o processo ainda mandando notificação não derruba);
+`mute_app_server_turn_from_another_life_does_not_hold_the_reopened_queue` e
+`mute_app_server_entry_is_given_up_once_headless_codex_can_deliver`. O processo real travado não foi
+reproduzido, nem o `SIGKILL` num app-server de verdade.
 
 ## MCP sem identidade no pool do Codex (13/12/2026)
 
