@@ -466,8 +466,12 @@ pub(crate) fn has_conflict(store: &Store, id: &str) -> Result<bool, Error> {
     if !path.try_exists()? {
         return Ok(false);
     }
-    let journal: Journal = serde_json::from_slice(&fs::read(path)?).map_err(|_| Error::Unavailable)?;
-    Ok(journal.notes.get(id).is_some_and(|state| state.heads.len() > 1))
+    let journal: Journal =
+        serde_json::from_slice(&fs::read(path)?).map_err(|_| Error::Unavailable)?;
+    Ok(journal
+        .notes
+        .get(id)
+        .is_some_and(|state| state.heads.len() > 1))
 }
 
 // Marcado antes de alterar o Markdown. Uma queda só exige outra reconciliação.

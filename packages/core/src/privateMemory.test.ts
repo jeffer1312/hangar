@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { reviewMemoryCard, syncProblem, type MemorySync } from './memorySync';
-import { memoryScope, memoryCorrection, memorySummaryChoices, memorySettings, memorySemanticDescription, memorySemanticCost, projectMemory } from './privateMemory';
+import { memoryMetadata, memoryScope, memoryCorrection, memorySummaryChoices, memorySettings, memorySemanticDescription, memorySemanticCost, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
@@ -236,5 +236,18 @@ it('diferencia depósito indisponível, lacuna e destino offline', () => {
   expect(syncProblem('relay')).toBe(m.memory_sync_relay_error());
   expect(syncProblem('offline')).toBe(m.memory_sync_offline());
   expect(syncProblem('gap')).toBe(m.memory_sync_gap());
+  expect(syncProblem('offline','capture')).toBe(m.memory_sync_capture());
+  expect(syncProblem(null,'peer')).toBe(m.memory_sync_peer());
   expect(syncProblem(null)).toBeUndefined();
+});
+
+it('distingue versões com conteúdo igual e fixação, origem ou instante diferentes', () => {
+  const choice = {title:'Igual', body:'Igual', kind:'decision' as const, pinned:false, validity:'current' as const,
+    hash:'abcdef12', updated_at:'2026-12-12T00:30:00Z', evidence:'anotação'};
+  const label = memoryMetadata(choice);
+  expect(label).toContain('anotação');
+  expect(label).toContain(choice.updated_at);
+  expect(label).toContain(choice.hash);
+  expect(label).not.toContain(m.memory_beta_star());
+  expect(memoryMetadata({...choice,pinned:true})).toContain(m.memory_beta_star());
 });

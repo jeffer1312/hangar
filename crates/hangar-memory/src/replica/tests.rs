@@ -37,14 +37,17 @@ fn offline_edits_converge_only_after_a_choice_and_rebuild_search() {
         assert!(store.search("", 5).unwrap().is_empty());
         let note = store.get("rota").unwrap();
         assert_eq!(note.validity, Validity::Conflicted);
-        assert!(matches!(store.save(Draft {
-            id: Some(note.id),
-            expected_revision: note.revision,
-            title: note.title,
-            body: note.body,
-            pinned: true,
-            ..Default::default()
-        }), Err(Error::Conflict)));
+        assert!(matches!(
+            store.save(Draft {
+                id: Some(note.id),
+                expected_revision: note.revision,
+                title: note.title,
+                body: note.body,
+                pinned: true,
+                ..Default::default()
+            }),
+            Err(Error::Conflict)
+        ));
         let mut options: Vec<_> = status(store)
             .unwrap()
             .conflicts
@@ -99,7 +102,8 @@ fn sequenced_delivery_is_bounded_and_old_packets_cannot_rewind_a_receipt() {
     assert_eq!(apply(&b, CHANNEL, first.clone()).unwrap(), first.end);
     let head = apply(&b, CHANNEL, next.clone()).unwrap();
     assert_eq!(head, next.end);
-    assert_eq!(apply(&b, CHANNEL, first).unwrap(), head);
+    assert_eq!(apply(&b, CHANNEL, first.clone()).unwrap(), first.end);
+    assert_eq!(received(&b, CHANNEL).unwrap(), head);
     assert_eq!(apply(&b, CHANNEL, next).unwrap(), head);
     let reopened = Store::new(&b.root);
     assert_eq!(received(&reopened, CHANNEL).unwrap(), head);
@@ -265,11 +269,46 @@ fn restored_backup_fills_a_header_only_page_without_reviving_superseded_text() {
     }
 
     let current = send(&a, &b);
-    assert_eq!(apply(&b, CHANNEL, replay.clone()).unwrap(), current);
+    assert_eq!(apply(&b, CHANNEL, replay.clone()).unwrap(), replay.end);
+    assert_eq!(received(&b, CHANNEL).unwrap(), current);
     assert_eq!(b.get("rota").unwrap().body, "B".repeat(64 * 1024));
     assert_eq!(b.history("rota").unwrap().len(), 2);
     assert!(status(&b).unwrap().conflicts.is_empty());
     b.delete("rota", 2).unwrap();
-    assert_eq!(apply(&b, CHANNEL, replay).unwrap(), current);
+    assert_eq!(apply(&b, CHANNEL, replay).unwrap(), cursor);
+    assert_eq!(received(&b, CHANNEL).unwrap(), current);
     assert!(b.is_deleted("rota").unwrap());
+}
+
+#[test]
+fn restored_pages_acknowledge_only_the_text_sent_in_each_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = Store::new(&dir.path().join("origin"));
+    let backup = Store::new(&dir.path().join("backup"));
+    let dest = Store::new(&dir.path().join("dest"));
+    let body = "A".repeat(64 * 1024);
+    for id in ["a", "b", "c", "d", "e"] {
+        edit(&origin, id, 0, &body);
+    }
+    let mut position = Cursor::default();
+    for _ in 0..3 {
+        let page = batch(&origin, &position, MAX_BYTES).unwrap();
+        position = apply(&backup, CHANNEL, page).unwrap();
+    }
+    for id in ["a", "b", "c"] {
+        edit(&origin, id, 1, &"B".repeat(64 * 1024));
+    }
+    let partial = batch(&origin, &Cursor::default(), MAX_BYTES).unwrap();
+    assert_eq!(partial.end.seq, 5);
+    let previous = apply(&dest, CHANNEL, partial).unwrap();
+    assert_eq!(dest.current_notes().unwrap().len(), 2);
+    let mut next = Cursor::default();
+    for count in [2, 4, 5] {
+        let page = batch(&backup, &next, MAX_BYTES).unwrap();
+        next = apply(&dest, CHANNEL, page).unwrap();
+        assert_eq!(next.seq, count);
+        assert_eq!(received(&dest, CHANNEL).unwrap(), previous);
+    }
+    assert_eq!(dest.current_notes().unwrap().len(), 5);
+    assert_eq!(dest.get("c").unwrap().body, body);
 }

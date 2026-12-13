@@ -142,7 +142,7 @@ pub(super) fn semantic(
         "memory_semantic_refresh"
     };
 
-    preview(
+    preview_action(
         "news-memory-semantic",
         width,
         tr_shared("memory_semantic_title", &[]),
@@ -165,7 +165,7 @@ pub(super) fn sync(
             ("pending", if delivered { "0" } else { "2" }),
         ],
     );
-    preview(
+    preview_action(
         "news-memory-sync",
         width,
         tr_shared("memory_sync_news", &[]),
@@ -185,7 +185,7 @@ fn ready(started: Instant, window: &mut Window, cx: &mut App) -> bool {
     }
 }
 
-fn preview(
+fn preview_action(
     id: &'static str,
     width: Pixels,
     title: String,
@@ -193,6 +193,7 @@ fn preview(
     label: &str,
 ) -> AnyElement {
     let control = Button::new("news-memory-action")
+        .tab_stop(false)
         .small()
         .outline()
         .label(tr_shared(label, &[]));
@@ -203,7 +204,7 @@ fn preview(
         true,
         control.into_any_element(),
     );
-    preview("news-memory-semantic", width, row)
+    preview(id, width, row)
 }
 
 fn preview(id: &'static str, width: Pixels, row: Div) -> AnyElement {

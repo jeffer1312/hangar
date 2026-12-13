@@ -19,6 +19,7 @@ struct Link {
     fingerprint: String,
     approved: bool,
     paused: bool,
+    blocked: Option<String>,
     relay: Option<String>,
     confirmed: u64,
     deposited: u64,
@@ -45,6 +46,11 @@ struct Choice {
     hash: String,
     title: String,
     body: String,
+    kind: String,
+    validity: String,
+    pinned: bool,
+    evidence: Option<String>,
+    updated_at: String,
 }
 
 #[derive(Default)]
@@ -68,6 +74,13 @@ impl Link {
     }
 
     fn problem(&self) -> Option<String> {
+        if let Some(blocked) = &self.blocked {
+            return Some(t(if blocked == "capture" {
+                "memory_sync_capture"
+            } else {
+                "memory_sync_peer"
+            }));
+        }
         Some(t(match self.problem.as_deref()? {
             "offline" => "memory_sync_offline",
             "relay" => "memory_sync_relay_error",
@@ -136,16 +149,17 @@ impl Notebook {
             return view;
         };
         if status.machine.is_empty() {
-            return view.child(muted(t("memory_sync_missing")));
+            view = view.child(muted(t("memory_sync_missing")));
+        } else {
+            view = view.child(muted(tr_shared(
+                "memory_sync_local",
+                &[
+                    ("machine", &status.machine),
+                    ("notes", &status.notes.to_string()),
+                    ("head", &status.head.to_string()),
+                ],
+            )));
         }
-        view = view.child(muted(tr_shared(
-            "memory_sync_local",
-            &[
-                ("machine", &status.machine),
-                ("notes", &status.notes.to_string()),
-                ("head", &status.head.to_string()),
-            ],
-        )));
         if let Some(review) = &panel.review {
             let confirm = self.action("confirm", t(review.label), review.command.clone(), cx);
             let confirm = if matches!(review.command["op"].as_str(), Some("revoke" | "host")) {
@@ -172,13 +186,25 @@ impl Notebook {
             view = view.child(muted(t("memory_sync_conflict")));
             for choice in &conflict.choices {
                 let id = format!("sync-choice-{}-{}", conflict.id, choice.hash);
-                let warning = tr_shared("memory_sync_resolving", &[("title", &choice.title)]);
+                let version = format!(
+                    "{} · {}",
+                    choice.updated_at,
+                    choice.hash.get(..8).unwrap_or(&choice.hash)
+                );
+                let metadata = note_label(&choice.kind, &choice.validity, choice.pinned, &version);
+                let source = note_source(choice.evidence.as_deref());
+                let warning = format!(
+                    "{}\n{metadata}\n{source}",
+                    tr_shared("memory_sync_resolving", &[("title", &choice.title)])
+                );
                 view = view
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .child(choice.title.clone()),
                     )
+                    .child(muted(metadata))
+                    .child(muted(source))
                     .child(markdown_block(id.clone(), choice.body.clone()))
                     .child(self.review_action(
                         id,
@@ -195,9 +221,15 @@ impl Notebook {
         for link in &status.links {
             view = view.child(self.link_panel(link, status, panel, cx));
         }
+        if status.machine.is_empty() && !status.hosting {
+            return view;
+        }
         let mut offers = actions();
         for peer in &status.peers {
-            if peer != &status.machine && !status.links.iter().any(|l| &l.peer == peer) {
+            if !status.machine.is_empty()
+                && peer != &status.machine
+                && !status.links.iter().any(|l| &l.peer == peer)
+            {
                 offers = offers.child(self.action(
                     format!("offer-{peer}"),
                     tr_shared("memory_sync_add", &[("peer", peer)]),
@@ -371,7 +403,8 @@ impl Notebook {
             };
             let mut buttons =
                 actions().child(self.action(format!("pause-{peer}"), t(label), pause, cx));
-            if !link.paused {
+            let can_retry = !link.paused && link.blocked.is_none();
+            if can_retry {
                 buttons = buttons.child(self.action(
                     format!("retry-{peer}"),
                     t("memory_sync_retry"),
@@ -397,7 +430,8 @@ impl Notebook {
                 .when(link.pending > 0, |el| {
                     el.child(muted(t("memory_sync_stale")))
                 })
-                .child(buttons);
+                .child(buttons)
+                .when(can_retry, |el| el.child(muted(t("memory_sync_retry_hint"))));
             let other: Vec<_> = status
                 .peers
                 .iter()

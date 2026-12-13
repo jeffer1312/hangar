@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { setStringAsync } from 'expo-clipboard';
-import { reviewMemoryCard, syncProblem, type MemoryLink, type MemorySync, type projectMemory, type SyncCommand, type SyncReview } from '@hangar/core';
+import { memoryMetadata, reviewMemoryCard, syncProblem, type MemoryChoice, type MemoryLink, type MemorySync, type projectMemory, type SyncCommand, type SyncReview } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { PickerRow, PlainRow } from '../dream/rows';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
@@ -44,7 +44,7 @@ export function SyncPanel({ api, busy, request, onBack, renderBody }: Props) {
     <MachineRow title={m.memory_beta_reload()} action disabled={busy} onPress={() => send({op:'status'})} />
     <MachineRow title={m.memory_beta_back()} action disabled={busy} onPress={onBack} />
   </MachineGroup>;
-  if (!status?.machine) return header;
+  if (!status) return header;
   if (review) return <>{header}
     <MachineGroup>
       <PlainRow title={review.label} description={review.description} />
@@ -52,15 +52,15 @@ export function SyncPanel({ api, busy, request, onBack, renderBody }: Props) {
       <MachineRow title={m.memory_beta_cancel()} action disabled={busy} onPress={() => setReview(undefined)} />
     </MachineGroup>
   </>;
-  const available = status.peers.filter(id => id !== status.machine && !status.links.some(link => link.peer === id));
+  const available = status.peers.filter(id => status.machine && id !== status.machine && !status.links.some(link => link.peer === id));
   return <>{header}
     {notice ? <MachineHelp>{notice}</MachineHelp> : null}
     {status.conflicts.map(conflict => <MachineGroup key={conflict.id}>
       <MachineHelp>{m.memory_sync_conflict()}</MachineHelp>
-      {conflict.choices.map(choice => <Version key={choice.hash} title={choice.title}
+      {conflict.choices.map(choice => <Version key={choice.hash} choice={choice}
         disabled={busy} onPress={() => setReview({
           command: {op:'resolve', id:conflict.id, hash:choice.hash},
-          description:m.memory_sync_resolving({title:choice.title}), label:m.memory_sync_choose(),
+          description:[m.memory_sync_resolving({title:choice.title}), memoryMetadata(choice)].join('\n'), label:m.memory_sync_choose(),
         })}>{renderBody(choice.body)}</Version>)}
     </MachineGroup>)}
     {!status.links.length ? <MachineHelp>{m.memory_sync_empty()}</MachineHelp> : null}
@@ -71,20 +71,20 @@ export function SyncPanel({ api, busy, request, onBack, renderBody }: Props) {
         onPress={() => send({op: 'offer', peer})} />)}
     </MachineGroup> : null}
     {!status.peers.length ? <MachineHelp>{m.memory_sync_peers()}</MachineHelp> : null}
-    <MachineGroup>
+    {status.machine || status.hosting ? <MachineGroup>
       <PlainRow title={m.memory_sync_host()} description={m.memory_sync_host_details()} />
       {status.hosting
         ? <MachineRow title={m.memory_sync_stop()} action danger disabled={busy} onPress={() => setReview({
             command:{op:'host', enabled:false}, description:m.memory_sync_stop_warning(), label:m.memory_sync_stop(), danger:true,
           })} />
         : <MachineRow title={m.memory_sync_enable()} action disabled={busy} onPress={() => send({op:'host', enabled:true})} />}
-    </MachineGroup>
+    </MachineGroup> : null}
   </>;
 }
 
-function Version({title,children,disabled,onPress}: {title:string;children:ReactNode;disabled:boolean;onPress:()=>void}) {
+function Version({choice,children,disabled,onPress}: {choice:MemoryChoice;children:ReactNode;disabled:boolean;onPress:()=>void}) {
   return <>
-    <PlainRow title={title}/>
+    <PlainRow title={choice.title} description={memoryMetadata(choice)}/>
     {children}
     <MachineRow title={m.memory_sync_choose()} action disabled={disabled} onPress={onPress}/>
   </>;
@@ -107,7 +107,7 @@ function Connection({link, peers, busy, send, review}: {
     catch { setCopied(false); }
   };
   return <MachineGroup>
-    <PlainRow title={peer} error={syncProblem(link.problem)}
+    <PlainRow title={peer} error={syncProblem(link.problem,link.blocked)}
       description={!approved ? m.memory_sync_waiting() : paused ? m.memory_sync_paused() : m.memory_sync_active()} />
     {!approved ? <MachineHelp>{m.memory_sync_instructions()}</MachineHelp> : null}
     <MachineRow title={m.memory_sync_copy()} action description={m.memory_sync_code(link)} disabled={busy} onPress={() => void copy()} />
@@ -119,7 +119,7 @@ function Connection({link, peers, busy, send, review}: {
     </> : <>
       <MachineRow title={m.memory_sync_progress(link)} description={m.memory_sync_delivery(link)} />
       {link.pending > 0 ? <MachineHelp>{m.memory_sync_stale()}</MachineHelp> : null}
-      {!paused ? <MachineRow title={m.memory_sync_retry()} action disabled={busy} onPress={() => send({op:'retry', ...local})} /> : null}
+      {!paused && !link.blocked ? <MachineRow title={m.memory_sync_retry()} description={m.memory_sync_retry_hint()} action disabled={busy} onPress={() => send({op:'retry', ...local})} /> : null}
       <MachineRow title={paused ? m.memory_sync_resume() : m.memory_sync_pause()} action disabled={busy}
         onPress={() => send({op:'pause', ...local, paused:!paused})} />
       {routes.length > 1 || relay ? <PickerRow title={m.memory_sync_relay()} description={m.memory_sync_route()}

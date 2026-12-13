@@ -611,31 +611,39 @@ fn metadata(note: &Note) -> String {
         "memory_beta_revision",
         &[("revision", &note.revision.to_string()), ("date", date)],
     );
-    let kind = t(match note.kind.as_str() {
+    note_label(&note.kind, &note.validity, note.pinned, &version)
+}
+
+fn note_label(kind: &str, validity: &str, pinned: bool, version: &str) -> String {
+    let kind = t(match kind {
         "summary" => "memory_beta_summary_kind",
         "decision" => "memory_beta_decision",
         "solution" => "memory_beta_solution",
         _ => "memory_beta_note",
     });
-    let status = t(match note.validity.as_str() {
+    let status = t(match validity {
         "superseded" => "memory_beta_superseded",
         "invalid" => "memory_beta_invalid",
         "conflicted" => "memory_beta_conflicted",
         _ => "memory_beta_current",
     });
     let line = format!("{kind} · {status} · {version}");
-    if note.pinned {
+    if pinned {
         format!("{} · {line}", t("memory_beta_star"))
     } else {
         line
     }
 }
 
-fn note_content(note: &Note, section: &str) -> Div {
-    let source = note.evidence.as_deref().map_or_else(
+fn note_source(evidence: Option<&str>) -> String {
+    evidence.map_or_else(
         || t("memory_beta_missing_source"),
         |s| tr_shared("memory_beta_source", &[("source", s)]),
-    );
+    )
+}
+
+fn note_content(note: &Note, section: &str) -> Div {
+    let source = note_source(note.evidence.as_deref());
     div()
         .flex()
         .flex_col()

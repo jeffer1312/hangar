@@ -192,7 +192,10 @@ fn process(
                     expires,
                     envelope,
                 })?;
-                if keys.len() >= MAX_FILES || bytes + data.len() as u64 > quota {
+                if keys.len() >= MAX_FILES
+                    || list().count() >= 32
+                    || bytes + data.len() as u64 > quota
+                {
                     return Err(Error::Unavailable);
                 }
                 fs::create_dir_all(&dir)?;

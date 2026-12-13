@@ -148,6 +148,7 @@ impl Link {
                     link.local == pair.local
                         && link.remote == pair.remote
                         && link.relay == pair.relay
+                        && link.epoch == pair.epoch
                         && link.active(&machine, &peers)
                 })
                 .ok_or(Error::Disabled)?;

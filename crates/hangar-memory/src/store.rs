@@ -263,6 +263,18 @@ impl Store {
             backlinks: Vec::new(),
         };
         sanitize(&mut note)?;
+        if current > 0 && !importing && note.kind == Kind::Summary && note.id.starts_with("dream-") {
+            let previous = read_revision(&dir, &note.id, current)?;
+            // Fixar a síntese não torna as mesmas fontes pendentes em outra máquina.
+            if previous.kind == note.kind
+                && previous.title == note.title
+                && previous.body == note.body
+                && previous.evidence == note.evidence
+                && previous.validity == note.validity
+            {
+                note.reviewed_versions = previous.reviewed_versions;
+            }
+        }
         private_directory(&dir)?;
         crate::replica::dirty(self)?;
         note.backlinks = hit::ids(&index::invalidate(self, &note.id)?);

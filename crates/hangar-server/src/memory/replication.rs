@@ -125,6 +125,7 @@ struct Link {
     remote: Option<Card>,
     relay: Option<String>,
     paused: bool,
+    epoch: u64,
     confirmed: Cursor,
     pending: Vec<Pending>,
     problem: Option<String>,
@@ -332,6 +333,7 @@ pub(super) fn manage(
                 remote: None,
                 relay: None,
                 paused: false,
+                epoch: 0,
                 confirmed: Cursor::default(),
                 pending: vec![],
                 problem: None,
@@ -365,11 +367,17 @@ pub(super) fn manage(
             peer,
             local_card,
             paused,
-        } => book.find(scope, &peer, &local_card)?.paused = paused,
+        } => {
+            let link = book.find(scope, &peer, &local_card)?;
+            link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
+            link.paused = paused;
+        }
         Command::Revoke { peer, local_card } => {
             let target = book.find(scope, &peer, &local_card)?.clone();
-            if target.remote.is_some() {
-                std::fs::remove_file(authorization(root, &target)?)?;
+            match std::fs::remove_file(authorization(root, &target)?) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
             }
             book.links.retain(|v| v.local != target.local);
             purge = Some(target);
@@ -381,8 +389,11 @@ pub(super) fn manage(
             }
             link.problem = None;
             // Uma máquina restaurada pode ter perdido até o último recibo confirmado.
-            link.confirmed = Cursor::default();
-            link.pending.clear();
+            // Reutilize lotes já depositados enquanto não chega o recibo.
+            if link.pending.is_empty() {
+                link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
+                link.confirmed = Cursor::default();
+            }
         }
         Command::Relay {
             peer,
@@ -393,6 +404,7 @@ pub(super) fn manage(
             let link = book.find(scope, &peer, &local_card)?;
             if link.relay != relay {
                 purge = Some(link.clone());
+                link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
                 link.relay = relay;
                 link.pending.clear();
             }

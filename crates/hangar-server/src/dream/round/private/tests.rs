@@ -379,6 +379,15 @@ fn dream_private_uses_only_bounded_review_metadata_and_drops_it_on_manual_edit()
     store
         .save(Draft {
             expected_revision: 1,
+            pinned: true,
+            ..review.clone()
+        })
+        .unwrap();
+    assert!(inputs(&store, &state, "p").unwrap().pending.is_empty());
+    store
+        .save(Draft {
+            expected_revision: 2,
+            pinned: true,
             evidence: Some(format!("Sonho 12 {version}")),
             ..review
         })

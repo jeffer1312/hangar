@@ -288,7 +288,8 @@ pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error
             if !batch.frames.is_empty() {
                 journal.accept(store, channel, cursor.seq, Vec::new(), batch.frames)?;
             }
-            return Ok(cursor);
+            // Confirme só a página reaplicada. O próximo lote pode completar mais cabeçalhos.
+            return Ok(end);
         }
     }
     journal.accept(store, channel, start, chain, batch.frames)?;

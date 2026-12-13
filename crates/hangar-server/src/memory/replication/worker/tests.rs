@@ -219,6 +219,11 @@ async fn relay_hands_over_without_simultaneous_connections_and_acknowledges_only
     assert_eq!(a.tick().await, Err("relay"));
     relay.command(json!({"op":"host","enabled":true})).await;
     a.tick().await.unwrap();
+    let pending = a.link();
+    a.command(json!({"op":"retry","peer":"notebook","local_card":pending.local.encode().unwrap()}))
+        .await;
+    a.tick().await.unwrap();
+    assert_eq!(a.link().pending[0].ticket, pending.pending[0].ticket);
     let status = a.command(json!({"op":"status"})).await;
     let link = &status["links"][0];
     assert_eq!(link["confirmed"], 0);
@@ -367,4 +372,22 @@ async fn capture_pause_disables_recovery_and_keeps_the_last_receipt() {
     )
     .await;
     assert_eq!(a.link().confirmed.seq, 1);
+}
+
+#[tokio::test]
+async fn revoking_a_restored_offer_also_invalidates_its_approved_backup() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let file = a.st.hangar_dir.join("memory/sync.json");
+    let offer = a.command(json!({"op":"offer","peer":"notebook"})).await;
+    let local = &offer["links"][0]["card"];
+    let pending = fs::read(&file).unwrap();
+    let remote = b.command(json!({"op":"offer","peer":"desktop"})).await;
+    a.command(json!({"op":"approve","peer":"notebook","local_card":local,"card":remote["links"][0]["card"]})).await;
+    let approved = fs::read(&file).unwrap();
+    fs::write(&file, pending).unwrap();
+    a.command(json!({"op":"revoke","peer":"notebook","local_card":local}))
+        .await;
+    fs::write(&file, approved).unwrap();
+    assert_eq!(a.command(json!({"op":"status"})).await["links"], json!([]));
 }

@@ -1,4 +1,5 @@
 import * as m from './paraglide/messages';
+import type { MemoryNote } from './privateMemory';
 
 type Peer = {peer: string; local_card: string};
 export type SyncCommand =
@@ -18,6 +19,7 @@ export interface MemoryLink {
   fingerprint: string;
   approved: boolean;
   paused: boolean;
+  blocked?: "capture" | "peer" | null;
   relay: string | null;
   confirmed: number;
   pending: number;
@@ -26,6 +28,8 @@ export interface MemoryLink {
   problem: string | null;
 }
 
+export type MemoryChoice = Pick<MemoryNote, 'title' | 'body' | 'pinned' | 'kind' | 'validity' | 'updated_at' | 'evidence'> & {hash:string};
+
 export interface MemorySync {
   machine: string;
   peers: string[];
@@ -33,11 +37,12 @@ export interface MemorySync {
   head: number;
   hosting: boolean;
   links: MemoryLink[];
-  conflicts: {id: string; choices: {hash: string; title: string; body: string}[]}[];
+  conflicts: {id: string; choices: MemoryChoice[]}[];
   preview?: {machine: string; fingerprint: string; scope: string} | null;
 }
 
-export function syncProblem(problem: string | null) {
+export function syncProblem(problem: string | null, blocked?: MemoryLink['blocked']) {
+  if (blocked) return blocked === 'capture' ? m.memory_sync_capture() : m.memory_sync_peer();
   switch (problem) {
     case null: return undefined;
     case 'offline': return m.memory_sync_offline();
