@@ -1504,10 +1504,8 @@ impl Element for Inline {
                     }
                 }
             });
-        }
-
-        if !is_selection {
-            // click to open link
+            // Modified for Hangar: o novo clique limpa a seleção antes de redesenhar.
+            // O MouseUp já consulta a seleção atual para ignorar arrastos.
             window.on_mouse_event({
                 let links = self.links.clone();
                 let text_layout = text_layout.clone();

@@ -5,7 +5,7 @@
  */
 
 import * as m from '../paraglide/messages';
-import { codeCitation, parseCodeReferences, svgIcone } from '@hangar/core';
+import { codeCitation, parseCodeReferences, questionParts, svgIcone } from '@hangar/core';
 
 function escapeHtml(str: string): string {
   return str
@@ -25,39 +25,49 @@ function renderInline(input: string, opts: MarkdownOptions): string {
     const icon = svgIcone(name, false);
     return keep(`<button type="button" class="file-citation" data-file-path="${escapeHtml(path)}"${line ? ` data-file-line="${line}"` : ''} title="${escapeHtml(m.arquivo_abrir({ nome: label }))}"><span class="file-citation-icon" aria-hidden="true">${icon}</span><span class="file-citation-name">${escapeHtml(name)}</span>${line ? `<span class="file-citation-line">:${line}</span>` : ''}</button>`);
   };
-  let source = input.replace(/\u0000/g, '\ufffd');
+  const emphasis = (text: string) => text
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
+  const reference = (value: string, link = false) => {
+    const path = value.startsWith('<') && value.endsWith('>') ? value.slice(1, -1) : value;
+    if (/^\.[^./:]+(?::\d+(?::\d+)?)?$/.test(path) && path !== '.env') return null;
+    if (/^[a-z][a-z\d+.-]*:/i.test(path) && !/:\d+(?::\d+)?$/.test(path)) return null;
+    if (!link && /\s/.test(path) && !path.startsWith('/') && !path.startsWith('~/')) return null;
+    const prefix = path.startsWith('/') || path.startsWith('~/') ? '' : '/';
+    const candidate = prefix + path.replace(/ /g, '%20');
+    const refs = parseCodeReferences(candidate);
+    const ref = refs[0];
+    // O destino de um link já declara um caminho, inclusive para executáveis sem extensão.
+    if (link && path && !path.startsWith('#') && !path.startsWith('?') && !path.includes('://')) {
+      const suffix = /:(\d+)(?::\d+)?$/.exec(path);
+      const line = suffix ? Number(suffix[1]) : null;
+      return { path: suffix ? path.slice(0, suffix.index) : path,
+        line: line && Number.isSafeInteger(line) ? line : null };
+    }
+    return ref && ref.start === 0 && ref.end === candidate.length
+      ? { path: path.slice(0, path.length - (ref.end - ref.path.length)), line: ref.line } : null;
+  };
+  // O destino inteiro fica protegido antes de procurar arquivos ou aplicar ênfase.
+  let source = questionParts(input.replace(/\u0000/g, '\ufffd')).map((part) => {
+    if (part.kind === 'text') return part.text;
+    if (part.kind === 'code') {
+      const ref = opts.fileLinks && reference(part.text);
+      if (ref && codeCitation(ref.path, ref.line)) return chip(ref.path, ref.line);
+      return keep(`<code>${escapeHtml(part.text)}</code>`);
+    }
+    const label = part.href
+      ? escapeHtml(part.text).split(/`([^`]+)`/g).map((chunk, i) => i % 2 ? `<code>${chunk}</code>` : emphasis(chunk)).join('')
+      : escapeHtml(part.text);
+    return keep(`<a href="${escapeHtml(part.href ?? part.text)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+  }).join('');
   if (opts.fileLinks) {
-    const reference = (value: string, link = false) => {
-      const path = value.startsWith('<') && value.endsWith('>') ? value.slice(1, -1) : value;
-      if (/^\.[^./:]+(?::\d+(?::\d+)?)?$/.test(path) && path !== '.env') return null;
-      if (/^[a-z][a-z\d+.-]*:/i.test(path) && !/:\d+(?::\d+)?$/.test(path)) return null;
-      if (!link && /\s/.test(path) && !path.startsWith('/') && !path.startsWith('~/')) return null;
-      const prefix = path.startsWith('/') || path.startsWith('~/') ? '' : '/';
-      const candidate = prefix + path.replace(/ /g, '%20');
-      const refs = parseCodeReferences(candidate);
-      const ref = refs[0];
-      // O destino de um link já declara um caminho, inclusive para executáveis sem extensão.
-      if (link && path && !path.startsWith('#') && !path.startsWith('?') && !path.includes('://')) {
-        const suffix = /:(\d+)(?::\d+)?$/.exec(path);
-        const line = suffix ? Number(suffix[1]) : null;
-        return { path: suffix ? path.slice(0, suffix.index) : path,
-          line: line && Number.isSafeInteger(line) ? line : null };
-      }
-      return ref && ref.start === 0 && ref.end === candidate.length
-        ? { path: path.slice(0, path.length - (ref.end - ref.path.length)), line: ref.line } : null;
-    };
-    // Protege links e código antes de procurar caminhos soltos, sem tocar em atributos HTML.
-    source = source.replace(/`([^`]+)`|\[([^\]]+)\]\((<[^>]+>|[^)]+)\)|(https?:\/\/[^\s<]+)/g,
-      (whole, code: string | undefined, label: string | undefined, target: string | undefined) => {
-        const ref = reference(code ?? target ?? '', target !== undefined);
-        // Mídia não vira chip (o anexo já desenha miniatura), mas também não pode cair no fallback:
-        // ali `[foto](/a/b.png)` sairia com a sintaxe markdown à mostra. Fica o rótulo, ou o código.
-        if (ref && !codeCitation(ref.path, ref.line)) {
-          return keep(code !== undefined ? `<code>${escapeHtml(code)}</code>` : escapeHtml(label ?? ref.path));
-        }
-        if (ref) return chip(ref.path, ref.line);
-        return keep(code !== undefined ? `<code>${escapeHtml(code)}</code>` : renderInline(whole, {}));
-      });
+    source = source.replace(/\[([^\]]+)\]\((<[^>]+>|[^)]+)\)/g, (whole, label: string, target: string) => {
+      if (target.includes('\u0000')) return whole;
+      const ref = reference(target, true);
+      if (!ref) return whole;
+      // A miniatura já identifica o anexo.
+      return codeCitation(ref.path, ref.line) ? chip(ref.path, ref.line) : label;
+    });
     const refs = parseCodeReferences(source);
     for (const ref of refs.reverse()) {
       // Mídia, html e pdf não viram chip: o anexo da bolha já desenha miniatura e visor pra eles.
@@ -65,26 +75,7 @@ function renderInline(input: string, opts: MarkdownOptions): string {
       source = source.slice(0, ref.start) + chip(ref.path, ref.line) + source.slice(ref.end);
     }
   }
-  let text = escapeHtml(source);
-  // inline code primeiro (pra não interpretar ** dentro de código)
-  text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
-  text = text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  text = text.replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
-  // links [texto](url) — só http(s) (evita javascript:). escapeHtml não toca em "/" -> url intacta;
-  // " já viraram &quot; -> seguro no atributo.
-  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
-    (_, label, url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
-  // URL "pelada" (sem sintaxe [..](..)) -> vira link clicavel, pra nao ter que copiar e abrir no
-  // navegador. Roda DEPOIS dos links markdown: o lookbehind (?<![">=\]]) pula URL colada em
-  // href="..." ou logo apos > (texto de ancora) -> nao re-linka o que ja virou <a>. Pontuacao final
-  // (.,;:!?) e ) ]  ficam FORA do link (senao "(https://x)." engoliria parentese/ponto). &amp; de
-  // querystring fica no href (o browser decodifica) -> link valido.
-  text = text.replace(/(?<![">=\]])(https?:\/\/[^\s<]+)/g, (_m, url: string) => {
-    const trail = url.match(/[.,;:!?)\]]+$/);
-    const u = trail ? url.slice(0, -trail[0].length) : url;
-    const t = trail ? trail[0] : '';
-    return `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>${t}`;
-  });
+  const text = emphasis(escapeHtml(source));
   return text.replace(/\u0000(\d+)\u0000/g, (_, i) => fragments[Number(i)]);
 }
 

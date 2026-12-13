@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { linkedText } from './OptionButtons.svelte';
   import { untrack } from 'svelte';
   import * as m from '../paraglide/messages';
   import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
@@ -147,8 +148,8 @@
     <span class="step-counter">{step + 1} / {questions.length}</span>
   </div>
 
-  <h2 class="sheet-title">{q.header}</h2>
-  <p class="question-text">{q.question}</p>
+  <h2 class="sheet-title">{@render linkedText(q.header)}</h2>
+  <p class="question-text">{@render linkedText(q.question)}</p>
 
   <div class="options-list">
     {#each q.options as opt, i}
@@ -161,14 +162,14 @@
           {q.multiSelect && selectedIndices.includes(i) ? '✓' : ''}
         </span>
         <span class="opt-content">
-          <span class="opt-label">{opt.label}</span>
+          <span class="opt-label">{@render linkedText(opt.label)}</span>
           {#if opt.description}
-            <span class="opt-desc">{opt.description}</span>
+            <span class="opt-desc">{@render linkedText(opt.description)}</span>
           {/if}
           {#if opt.preview}
             <!-- span com white-space:pre (nao <pre>: button so aceita phrasing content). Box
                  monospace rolavel — codigo/mockup nunca estoura a largura da opcao. -->
-            <span class="opt-preview">{opt.preview}</span>
+            <span class="opt-preview">{@render linkedText(opt.preview)}</span>
           {/if}
         </span>
       </button>
@@ -227,8 +228,8 @@
   <div class="review-list">
     {#each questions as q, qi}
       <div class="review-item">
-        <span class="review-q">{q.header}</span>
-        <span class="review-a">{pickLabel(qi)}</span>
+        <span class="review-q">{@render linkedText(q.header)}</span>
+        <span class="review-a">{@render linkedText(pickLabel(qi))}</span>
       </div>
     {/each}
   </div>
