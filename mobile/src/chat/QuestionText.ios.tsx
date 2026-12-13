@@ -12,7 +12,7 @@ export function QuestionText({ children, style, codeStyle, onLinkError, linkColo
   const { color, fontFamily, fontSize, fontWeight, lineHeight, flex } = StyleSheet.flatten(style) ?? {};
   const code = StyleSheet.flatten(codeStyle);
   const markdown = questionParts(children).map((part) => {
-    if (part.kind === 'code') return '`' + part.text + '`';
+    if (part.kind === 'code') return inlineCode(part.text);
     if (part.kind === 'link') return '[' + literal(part.text) + '](<' + literal(part.href ?? part.text) + '>)';
     return literal(part.text);
   }).join('');
@@ -26,6 +26,15 @@ export function QuestionText({ children, style, codeStyle, onLinkError, linkColo
     onLinkPress={({ url }) => openTextLink(url, onLinkError)}
   />;
   return flex ? <View style={{ flex }}>{text}</View> : text;
+}
+
+// Uma crase interna não pode encerrar o exemplo e transformar seu conteúdo em link.
+function inlineCode(text: string) {
+  let length = 1;
+  for (const run of text.matchAll(/`+/g)) length = Math.max(length, run[0].length + 1);
+  const fence = '`'.repeat(length);
+  const pad = /^`|`$/.test(text) || (text.startsWith(' ') && text.endsWith(' ') && text.trim()) ? ' ' : '';
+  return fence + pad + text + pad + fence;
 }
 
 // O conteúdo da pergunta é literal, inclusive marcação, caminhos e recuo de código.
