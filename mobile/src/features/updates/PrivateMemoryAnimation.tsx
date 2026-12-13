@@ -4,7 +4,7 @@ import { useIsFocused } from 'expo-router/react-navigation';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
-import { PlainRow } from '../dream/rows';
+import { PlainRow, SwitchRow } from '../dream/rows';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { useScriptStep } from './scriptStep';
 
@@ -18,7 +18,11 @@ export function SemanticSearchAnimation({ width }: { width: number }) {
   return <MemoryPreview width={width} semantic />;
 }
 
-function MemoryPreview({ width, semantic }: { width: number; semantic: boolean }) {
+export function FirstPromptAnimation({ width }: { width: number }) {
+  return <MemoryPreview width={width} semantic firstPrompt />;
+}
+
+function MemoryPreview({ width, semantic, firstPrompt }: { width: number; semantic: boolean; firstPrompt?: boolean }) {
   const stage = useRef<View>(null);
   const { height } = useWindowDimensions();
   const paused = useContext(WorkingMarkPaused);
@@ -41,7 +45,11 @@ function MemoryPreview({ width, semantic }: { width: number; semantic: boolean }
   const enabled = useScriptStep(steps, 6, 5, still) >= steps[0];
   return (
     <View ref={stage} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width, minHeight: 175 }}>
-      {semantic ? <MachineGroup>
+      {firstPrompt ? <MachineGroup>
+        <SwitchRow title={m.memory_first_prompt_title()} description={m.memory_first_prompt_hint()}
+          value={!still && enabled} onChange={() => {}} />
+        <MachineRow title={m.memory_semantic_confirm()} action />
+      </MachineGroup> : semantic ? <MachineGroup>
         <Animated.View key={String(enabled)} entering={still ? undefined : FadeIn.duration(220)}>
           <PlainRow title={m.memory_semantic_title()} description={enabled
             ? m.memory_semantic_ready({ indexed: 10, total: 10 }) : m.memory_semantic_indexing({ indexed: 3, total: 10 })} />

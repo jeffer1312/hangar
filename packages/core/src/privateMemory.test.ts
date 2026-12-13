@@ -109,12 +109,12 @@ it('limita a autorização de busca ao projeto e consulta o progresso sem repeti
   const fetch = vi.spyOn(globalThis, 'fetch');
   try {
     const api = projectMemory(server, scope);
-    await expect(api.semantic(true, 'aceite')).rejects.toMatchObject({code:'memory_scope_changed'});
+    await expect(api.semantic(true, semantic)).rejects.toMatchObject({code:'memory_scope_changed'});
     expect(fetch).not.toHaveBeenCalled();
     fetch.mockResolvedValueOnce(Response.json({notes:[], paused:false, scope_id:'projeto', semantic}));
     const result = await api.search('');
     fetch.mockResolvedValueOnce(Response.json({scope_id:'projeto', semantic:{...semantic,enabled:true,state:'indexing'}}));
-    const changed = await api.semantic(true, result.semantic!.consent_id);
+    const changed = await api.semantic(true, result.semantic!);
     expect(changed.semantic.state).toBe('indexing');
     expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
       ...scope, action:'semantic', scope_id:'projeto', enabled:true, consent_id:'aceite',
@@ -163,4 +163,32 @@ it('indica texto local em falha transitória e orienta reautorização na suspen
     estimated_usd:0, cost_per_million_usd:0.02, profile:'qwen', consent_id:'teste'};
   expect(memorySemanticDescription({...status, state:'unavailable'})).toBe(m.memory_beta_local());
   expect(memorySemanticDescription({...status, state:'suspended'})).toBe(m.memory_semantic_suspended());
+});
+
+it('só inclui o primeiro pedido com suporte e autorização explícita na própria ativação', async () => {
+  const server = { id:'demo', baseUrl:'https://memory.test', label:'Teste', token:'owner' };
+  const identity = { session:'privada', lifecycle_id:'vida' };
+  const legacy = { consent_id:'aceite' };
+  const status = { ...legacy, first_prompt_supported:true };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  try {
+    const api = projectMemory(server, identity);
+    fetch.mockResolvedValueOnce(Response.json({scope_id:'projeto', notes:[], paused:false}));
+    await api.search('');
+    const configure = async (enabled:boolean, consent:typeof legacy, checked?:boolean) => {
+      fetch.mockResolvedValueOnce(Response.json({scope_id:'projeto', semantic:{enabled}}));
+      await api.semantic(enabled, consent, checked);
+      return JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+    };
+    const grant = {...identity, scope_id:'projeto', action:'semantic', enabled:true, consent_id:'aceite'};
+    expect(await configure(true, status, true)).toEqual({...grant, first_prompt:true});
+    expect(await configure(true, status)).toEqual(grant);
+    expect(await configure(true, legacy, true)).toEqual(grant);
+    expect(await configure(false, status, true)).toEqual({...grant, enabled:false});
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
 });

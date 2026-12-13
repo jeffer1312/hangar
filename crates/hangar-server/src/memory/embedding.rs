@@ -18,7 +18,7 @@ use crate::vault;
 
 use super::AppState;
 use openrouter::Failure;
-pub(super) use search::{query, results};
+pub(super) use search::{automatic, query, results};
 
 type Answer = Result<Vec<Vec<f32>>, Failure>;
 type Version = (String, u64);
@@ -313,6 +313,7 @@ pub(super) fn status(
     let tokens = bytes.saturating_add(total.saturating_sub(indexed).saturating_mul(8));
     Ok(
         json!({"enabled":enabled,"available":available,"state":state,
+        "first_prompt_supported":true,"first_prompt":grant.is_some_and(|g|g.first_prompt),
         "total":total,"indexed":indexed,"profile":PROFILE,"consent_id":consent,
         "estimated_usd":tokens as f64 * openrouter::PRICE_PER_MILLION/1_000_000.0,
         "cost_per_million_usd":openrouter::PRICE_PER_MILLION}),
@@ -332,6 +333,7 @@ pub(super) fn configure(
     enabled: bool,
     consent_id: &str,
     available: bool,
+    first_prompt: bool,
 ) -> Result<Value, Error> {
     let id = store.project_id()?;
     if enabled && !available {
@@ -352,7 +354,7 @@ pub(super) fn configure(
             return Err(Error::Conflict);
         }
     }
-    settings::set_semantic(&st.hangar_dir, id, enabled)?;
+    settings::set_semantic(&st.hangar_dir, id, enabled, first_prompt)?;
     if !enabled {
         // A revogação já foi publicada. Mesmo sem o SQLite não existe pedido a retomar.
         let _ = semantic::clear_pending(store);

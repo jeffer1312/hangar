@@ -15,7 +15,7 @@ mod sessions;
 pub mod state;
 pub mod tree;
 
-pub use memory::brief as memory_brief;
+pub use memory::{brief as memory_brief, recall, recall_request};
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};

@@ -671,6 +671,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de registrar a conta pronta, com dependências de produção sem scripts de instalação ou links de
   binários. O passo de máquina `2026-10-29-codex-preparo-unico` repara as instalações anteriores uma
   vez, preservando hooks pessoais e comandos próprios que já funcionam.
+- **Na beta, o primeiro pedido útil inicia a busca da memória fora da fila.** Só uma
+  ferramenta do turno original pode recolher o resultado. Encerrar ou trocar de turno
+  cancela a entrega. Nunca usar a orientação do agente ou um novo envio como reserva.
+  [Prova dos canais](#memória-no-primeiro-pedido-útil-13122026).
 - **A beta de memória desliga a memória automática do Claude só nos processos gerenciados.**
   A escolha vale na partida, sem reaproveitar reserva pré-aquecida. O índice entra no
   `SessionStart` da conversa principal. A reconciliação de memória do Claude no Codex fica
@@ -5040,6 +5044,42 @@ recupera buffering por `thread/read`/`thread/resume`; reiniciar o backend perde 
   `/provider`, `/provider/v1`, `/v1` e na raiz — e o codex-cli 0.153.1 recusa `wire_api = "chat"`
   ao carregar a config. O bloco fica lá como promessa vazia; testar Codex noutro modelo hoje só
   com provedor que fale Responses API (a OpenCode fala, mas a conta estava sem saldo).
+
+## Memória no primeiro pedido útil (13/12/2026)
+
+O índice de abertura continua independente. A busca só começa no envio do primeiro
+pedido útil. O servidor confirma a chave e o identificador da conversa, fixa o projeto,
+a geração da beta e o turno e só guarda referências enquanto o resultado espera.
+Ao recolher, confere de novo a autorização, o conteúdo e a revisão de cada nota.
+Um pedido cancelado, encerrado, expirado ou de outra conversa não pode transferir
+o resultado para a próxima. A consulta explícita continua disponível mesmo sem
+canal de entrega automática.
+
+As provas usaram CLIs reais com respostas locais simuladas. A contagem começa no
+envio do pedido e exclui a inicialização. Os tempos são amostras únicas e não incluem
+a latência do OpenRouter.
+
+- No Claude Code 2.1.346, o `prompt_id` identifica o envio, o fim e o `PostToolUse`.
+  A primeira chamada do modelo levou 26 ms com e sem beta no modo sem terminal, e
+  41 ms sem beta e 44 ms com beta no terminal. O contexto chegou na segunda chamada
+  aos 64 ms e 91 ms respectivamente. Com a primeira coleta ainda pendente, chegou
+  aos 103 ms depois da segunda ferramenta. A CLI conserva o anexo técnico no JSONL.
+  Ele não vira mensagem do dono, resumo ou texto do diário do Hangar.
+- No Codex 0.177.3, `turn/steer` com texto vazio ainda gerou outra fala do usuário.
+  `thread/inject_items` não limita a entrega por turno. Os hooks da conversa usam
+  `turn_id`, preservam os hooks pessoais e enviam só referências geradas pelo servidor.
+  Em stdio a primeira solicitação levou 101 ms sem hooks e 82 ms com hooks, com
+  referência aos 156 ms. No WebSocket a primeira solicitação levou 268 ms e a
+  referência chegou aos 554 ms. O teste do pool isolou duas chaves e uma conversa
+  sem a beta. Resposta direta e interrupção não geraram outra mensagem.
+- Pi 1.5.0 e omp 18.1.11 aceitaram uma referência no pedido ao provedor após o
+  resultado da ferramenta, só no formato de chat comprovado. A partir do evento
+  de envio, o Pi levou 35 ms sem beta e 108 ms com beta até a primeira chamada.
+  No omp foram 67 ms e 150 ms. Esses tempos incluem a consulta local ao índice
+  já existente. As referências chegaram aos 179 e 270 ms. O bloco não apareceu
+  no histórico gravado. O Kimi 2.8.1 não entregou os formatos de contexto testados.
+  O Antigravity 1.5.30 exigiu autenticação no ambiente isolado. Sem prova de entrega
+  limitada ao turno, esses dois agentes ficam com a busca explícita.
 
 ## Índice privado na abertura (13/12/2026)
 

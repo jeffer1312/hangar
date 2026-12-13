@@ -10,6 +10,10 @@ pub(super) struct Status {
     estimated_usd: f64,
     cost_per_million_usd: f64,
     pub(super) consent_id: String,
+    #[serde(default)]
+    first_prompt_supported: bool,
+    #[serde(default)]
+    first_prompt: bool,
 }
 
 impl Status {
@@ -78,10 +82,26 @@ impl Notebook {
                     }
                 })),
         );
+        let description = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .whitespace_normal()
+            .child(status.description())
+            .when(status.first_prompt_supported, |el| {
+                el.child(t("memory_first_prompt_local"))
+                    .when(enabled, |el| {
+                        el.child(t(if status.first_prompt {
+                            "memory_first_prompt_on"
+                        } else {
+                            "memory_first_prompt_off"
+                        }))
+                    })
+            });
         let row = setting_row_plain(
             false,
             t("memory_semantic_title"),
-            div().whitespace_normal().child(status.description()),
+            description,
             true,
             actions.into_any_element(),
         );
@@ -112,6 +132,27 @@ impl Notebook {
                 .child(t("memory_semantic_data"))
                 .child(t("memory_semantic_policy"))
                 .child(status.cost())
+                .when(status.first_prompt_supported, |el| {
+                    let checkbox = Checkbox::new("memory-first-prompt")
+                        .label(t("memory_first_prompt_title"))
+                        .checked(self.include_first_prompt)
+                        .disabled(!can_enable)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.include_first_prompt = *checked;
+                            cx.notify();
+                        }));
+                    let consent = div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(checkbox)
+                        .child(muted(t("memory_first_prompt_hint")));
+                    el.child(popup::anchor(
+                        consent,
+                        crate::tour::anchors::MEMORY_FIRST_PROMPT,
+                    ))
+                })
                 .child(
                     div()
                         .flex()
@@ -136,11 +177,12 @@ impl Notebook {
 
     fn change_semantic(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(status) = &self.semantic else { return };
-        self.request(
-            json!({"action":"semantic","enabled":enabled,"consent_id":status.consent_id}),
-            window,
-            cx,
-        );
+        let mut body =
+            json!({"action":"semantic","enabled":enabled,"consent_id":status.consent_id});
+        if enabled && status.first_prompt_supported && self.include_first_prompt {
+            body["first_prompt"] = json!(true);
+        }
+        self.request(body, window, cx);
     }
 }
 

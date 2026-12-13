@@ -2,7 +2,7 @@
 use std::time::Instant;
 
 use gpui_kit::{
-    component::{Sizable, button::Button},
+    component::{Sizable, button::Button, checkbox::Checkbox},
     *,
 };
 
@@ -75,6 +75,50 @@ pub(super) fn render(
         .into_any_element()
 }
 
+pub(super) fn first_prompt(
+    started: Instant,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let checked = if cx.reduce_motion() {
+        false
+    } else {
+        let time = started.elapsed().as_secs_f32() % 6.;
+        let checked = time >= 2.4;
+        super::repaint_in(if checked { 6. - time } else { 2.4 - time }, window, cx);
+        checked
+    };
+    let row = div()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .text_color(theme::text())
+        .child(
+            Checkbox::new("news-first-prompt")
+                .tab_stop(false)
+                .checked(checked)
+                .label(tr_shared("memory_first_prompt_title", &[])),
+        )
+        .child(
+            div()
+                .whitespace_normal()
+                .text_sm()
+                .text_color(theme::muted())
+                .child(tr_shared("memory_first_prompt_hint", &[])),
+        )
+        .child(
+            div().flex().child(
+                Button::new("news-first-prompt-confirm")
+                    .small()
+                    .outline()
+                    .label(tr_shared("memory_semantic_confirm", &[])),
+            ),
+        );
+    preview("news-first-prompt-preview", width, row)
+}
+
 pub(super) fn semantic(
     started: Instant,
     width: Pixels,
@@ -114,8 +158,12 @@ pub(super) fn semantic(
         true,
         control.into_any_element(),
     );
+    preview("news-memory-semantic", width, row)
+}
+
+fn preview(id: &'static str, width: Pixels, row: Div) -> AnyElement {
     div()
-        .id("news-memory-semantic")
+        .id(id)
         .relative()
         .w(width)
         .overflow_hidden()

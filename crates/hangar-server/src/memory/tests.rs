@@ -23,7 +23,7 @@ use crate::routes::AppState;
 
 const NAME: &str = "tema";
 const KEY: &str = "0123456789abcdef0123456789abcdef";
-const SID: &str = "12345678-1234-4567-8123-123456789abc";
+pub(super) const SID: &str = "12345678-1234-4567-8123-123456789abc";
 
 struct NoProcesses;
 
@@ -216,6 +216,7 @@ async fn memory_http_owner_scope_and_agent_confirmation() {
 #[test]
 fn memory_life_accepts_only_the_claude_pane_key_and_birth() {
     let scope = super::Scope {
+        provider: "claude".to_owned(),
         key: Some(KEY.into()),
         name: NAME.into(),
         life: "t:123".into(),
@@ -283,4 +284,168 @@ async fn memory_embedding_only_the_owner_can_consent_to_a_specific_project() {
     post(&app, change.clone(), None, StatusCode::BAD_REQUEST).await;
     let read = post(&app, search, None, StatusCode::OK).await;
     assert_eq!(read["semantic"]["enabled"], false);
+}
+
+#[tokio::test]
+async fn memory_first_prompt_same_turn_once_and_after_stop_is_silent() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let st = Arc::new(state(tmp.path()));
+    let api = super::router(st.clone());
+    let before = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
+    post(&api,json!({"action":"save","scope_id":before["scope_id"],"note":{"title":"Fila de pagamento","body":"Confirmar o depósito."}}),None,StatusCode::OK).await;
+    let signal =
+        |turn: &str, query: &str| json!({"action":"recall_start","turn_id":turn,"query":query});
+    let take = |turn: &str| json!({"action":"recall_take","turn_id":turn});
+    let trivial = post(
+        &api,
+        signal("a", "Sim, obrigado"),
+        Some(SID),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(trivial["accepted"], false);
+    let start = signal("b", "Como funciona a fila de pagamento?");
+    let admitted = post(&api, start.clone(), Some(SID), StatusCode::OK).await;
+    assert_eq!(admitted["accepted"], true);
+    st.recall.completed.notified().await;
+    let wrong = post(&api, take("a"), Some(SID), StatusCode::OK).await;
+    assert_eq!(wrong["context"], "");
+    let current = post(&api, take("b"), Some(SID), StatusCode::OK).await;
+    assert!(
+        current["context"]
+            .as_str()
+            .unwrap()
+            .contains("Confirmar o depósito.")
+    );
+    post(&api, start, Some(SID), StatusCode::OK).await;
+    assert_eq!(
+        post(&api, take("b"), Some(SID), StatusCode::OK).await["context"],
+        ""
+    );
+    let late = post(
+        &api,
+        signal("c", "Fila de pagamento"),
+        Some(SID),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(late["accepted"], false);
+    assert!(hangar_memory::privacy::private_conversation(
+        &st.hangar_dir,
+        SID
+    ));
+}
+
+#[tokio::test]
+async fn memory_first_prompt_discards_cancelled_edited_and_unauthorized_results() {
+    for change in ["stop", "edit", "reopen", "share", "off", "switch"] {
+        let tmp = tempfile::tempdir().unwrap();
+        headless(tmp.path(), "alpha");
+        let st = Arc::new(state(tmp.path()));
+        let api = super::router(st.clone());
+        let before = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
+        let save = json!({"action":"save","scope_id":before["scope_id"],"note":{"title":"Custo do comprovante","body":"Privado."}});
+        let created = post(&api, save, None, StatusCode::OK).await;
+        let start = json!({"action":"recall_start","turn_id":"old","query":"Corrigir custo do comprovante"});
+        post(&api, start.clone(), Some(SID), StatusCode::OK).await;
+        st.recall.completed.notified().await;
+        let mut expected = StatusCode::OK;
+        match change {
+            "stop" => {
+                post(
+                    &api,
+                    json!({"action":"recall_stop","turn_id":"old"}),
+                    Some(SID),
+                    StatusCode::OK,
+                )
+                .await;
+            }
+            "edit" => {
+                post(&api,json!({"action":"save","scope_id":before["scope_id"],"note":{"id":created["note"]["id"],"expected_revision":1,"title":"Correção", "body":"Mudou."}}),None,StatusCode::OK).await;
+            }
+            "reopen" => {
+                let new = Arc::new(state(tmp.path()));
+                let api = super::router(new.clone());
+                post(&api, start, Some(SID), StatusCode::OK).await;
+                new.recall.completed.notified().await;
+                assert_eq!(
+                    post(
+                        &api,
+                        json!({"action":"recall_take","turn_id":"old"}),
+                        Some(SID),
+                        StatusCode::OK
+                    )
+                    .await["context"],
+                    ""
+                );
+                continue;
+            }
+            "share" => {
+                hangar_memory::privacy::share(
+                    &st.hangar_dir,
+                    hangar_memory::privacy::Identity::life(NAME, &format!("k:{KEY}")),
+                )
+                .unwrap();
+                expected = StatusCode::FORBIDDEN;
+            }
+            "off" => {
+                hangar_memory::settings::set(&st.hangar_dir, false).unwrap();
+                expected = StatusCode::FORBIDDEN;
+            }
+            "switch" => headless(tmp.path(), "beta"),
+            _ => unreachable!(),
+        }
+        let result = post(
+            &api,
+            json!({"action":"recall_take","turn_id":"old"}),
+            Some(SID),
+            expected,
+        )
+        .await;
+        assert!(
+            result["context"].as_str().unwrap_or_default().is_empty(),
+            "{change}"
+        );
+        assert!(!hangar_memory::privacy::private_conversation(
+            &st.hangar_dir,
+            SID
+        ));
+    }
+}
+
+#[tokio::test]
+async fn memory_first_prompt_does_not_repeat_an_opening_note() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let st = Arc::new(state(tmp.path()));
+    let api = super::router(st.clone());
+    let list = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
+    let saved=post(&api,json!({"action":"save","scope_id":list["scope_id"],"note":{"title":"Lista de encomendas","body":"Confirmar o pacote."}}),None,StatusCode::OK).await;
+    let start = post(&api, json!({"action":"brief"}), Some(SID), StatusCode::OK).await;
+    assert!(
+        start["context"]
+            .as_str()
+            .unwrap()
+            .contains("Confirmar o pacote.")
+    );
+    let first = post(
+        &api,
+        json!({"action":"recall_start","turn_id":"first","query":"Lista de encomendas"}),
+        Some(SID),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(first["accepted"], true);
+    st.recall.completed.notified().await;
+    let taken = post(
+        &api,
+        json!({"action":"recall_take","turn_id":"first"}),
+        Some(SID),
+        StatusCode::OK,
+    )
+    .await;
+    let text = taken["context"].as_str().unwrap();
+    assert!(!text.contains("Confirmar o pacote."));
+    assert!(text.contains(saved["note"]["id"].as_str().unwrap()));
 }

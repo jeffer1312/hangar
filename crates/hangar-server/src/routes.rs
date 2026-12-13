@@ -99,6 +99,7 @@ pub struct AppState {
     pub origins_home: std::path::PathBuf,
     /// `~/.hangar`: etapas de ferramenta e cofre de anexos; o teste troca por uma pasta temporária.
     pub hangar_dir: std::path::PathBuf,
+    pub(crate) recall: crate::memory::recall::Service,
     pub(crate) embeddings: crate::memory::embedding::Service,
     /// Relógio e sufixo dos nomes do cofre de anexos; o teste de contrato fixa os da referência.
     pub upload_naming: crate::uploads::store::Naming,
@@ -390,6 +391,7 @@ impl AppState {
             placement_reservations: Arc::default(),
             terminal_env: Arc::default(),
             hangar_dir, device_install,
+            recall: Default::default(),
             embeddings: Default::default(),
             upload_naming: Default::default(),
             upload_media: Default::default(),

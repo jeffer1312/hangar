@@ -1,0 +1,90 @@
+use super::*;
+use crate::store::{Draft, Kind};
+
+#[test]
+fn memory_first_prompt_only_uses_meaningful_owner_terms() {
+    for trivial in [
+        "",
+        "Oi!",
+        "pode prosseguir",
+        "combinado",
+        "tudo certo",
+        "perfeito",
+        "access_token: exemploabc123",
+        "client_secret: exemploabc123",
+        "api-key testeprivado",
+        "sim, por favor",
+        "continua",
+        "pode seguir",
+        "ok, faça isso",
+        "thanks",
+        "tá bom",
+        "/clear",
+        "[de: teste] faça a transferência mensal",
+        "<system-reminder>algo sensível",
+        "consulte a senha token=segredo da conta",
+        "meu e-mail é teste@example.org",
+        "abra https://host/api/private",
+    ] {
+        assert!(useful(trivial).is_none(), "{trivial}");
+    }
+    assert!(useful(&"á".repeat(513)).is_none());
+    assert!(useful("LIV-417").is_some());
+    let prompt = useful("Por que o serviço de pagamentos usa retenção de comprovantes?").unwrap();
+    assert!(prompt.query.contains("pagamentos") && !prompt.query.contains('?'));
+}
+
+#[test]
+fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let note = store
+        .save(Draft {
+            title: "Retenção de comprovantes".into(),
+            body: "Arquivar lotes dos pagamentos por ano.".into(),
+            kind: Kind::Decision,
+            ..Default::default()
+        })
+        .unwrap();
+    let query = useful("Como funciona a retenção dos comprovantes de pagamento?").unwrap();
+    let hits = select(&store, &query, None).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, note.id);
+    let body = render(&store, &hits, "claude", &[]).unwrap();
+    assert!(body.contains("Arquivar lotes") && body.contains(&note.id));
+    let repeated = render(&store, &hits, "claude", &[(note.id.clone(), note.revision)]).unwrap();
+    assert!(repeated.contains("memory_read") && !repeated.contains("Arquivar"));
+    assert!(
+        select(&store, &useful("comprovantes LIV-498").unwrap(), None)
+            .unwrap()
+            .is_empty()
+    );
+    let refs = render(&store, &hits, "codex", &[]).unwrap();
+    assert!(refs.contains("memory_read") && refs.contains(&note.id) && !refs.contains("Arquivar"));
+    assert!(
+        render(&store, &hits, "pi", &[])
+            .unwrap()
+            .contains("hangar-send --memory read")
+    );
+    assert!(
+        select(
+            &store,
+            &useful("Onde comprar material para a reforma?").unwrap(),
+            None
+        )
+        .unwrap()
+        .is_empty()
+    );
+    store
+        .save(Draft {
+            id: Some(note.id.clone()),
+            expected_revision: 1,
+            title: "Outra".into(),
+            body: "Já mudou".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(render(&store, &hits, "claude", &[]).unwrap().is_empty());
+    store.delete(&note.id, 2).unwrap();
+    assert!(render(&store, &hits, "claude", &[]).unwrap().is_empty());
+}

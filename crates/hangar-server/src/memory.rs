@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::mcp::identity;
 use crate::routes::AppState;
 pub(crate) mod embedding;
+pub(crate) mod recall;
 pub(crate) mod summary;
 
 #[derive(Deserialize)]
@@ -137,7 +138,19 @@ pub(crate) enum Action {
         target: PathBuf,
     },
     Unbind,
+    RecallStart {
+        turn_id: String,
+        query: String,
+    },
+    RecallTake {
+        turn_id: String,
+    },
+    RecallStop {
+        turn_id: String,
+    },
     Semantic {
+        #[serde(default)]
+        first_prompt: bool,
         enabled: bool,
         consent_id: String,
     },
@@ -164,6 +177,8 @@ pub(crate) enum Action {
 
 #[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub(crate) struct Scope {
+    #[serde(default)]
+    provider: String,
     name: String,
     key: Option<String>,
     sid: Option<String>,
@@ -281,6 +296,7 @@ async fn resolve_scope(
     }
     let dir = st.hangar_dir.clone();
     let mut result = Scope {
+        provider: row.provider.clone(),
         cwd,
         life,
         public_life,
@@ -333,7 +349,14 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
         if session.is_some() || life.is_some() || selected.is_some() {
             return denied();
         }
-        for_agent(st, &parts.headers, action).await
+        match action {
+            Action::RecallStart { turn_id, query } => {
+                recall::start(st, &parts.headers, turn_id, query)
+            }
+            Action::RecallTake { turn_id } => recall::take(st, &parts.headers, &turn_id).await,
+            Action::RecallStop { turn_id } => recall::stop(&st, &parts.headers, &turn_id),
+            action => for_agent(st, &parts.headers, action).await,
+        }
     } else {
         let (Some(Value::String(name)), Some(Value::String(life))) = (session, life) else {
             return denied();
@@ -514,8 +537,8 @@ async fn execute(
                     project::bind(&root, &path, &target)?;
                     return Ok(json!({"bound":true}));
                 }
-                Action::Semantic { enabled, consent_id } => {
-                    return embedding::configure(&state,store,enabled,&consent_id,available);
+                Action::Semantic { enabled, consent_id,first_prompt } => {
+                    return embedding::configure(&state,store,enabled,&consent_id,available,first_prompt);
                 }
                 Action::SemanticStatus => {
                     return Ok(json!({"semantic":embedding::status(&state, store, true,available)?}));
@@ -536,7 +559,9 @@ async fn execute(
                 }
                 other => other,
             };
-            let result = if let Action::Search {query,limit,..} = other {
+            let result = if matches!(other,Action::Brief) {
+                recall::brief(&state,&check,store)?
+            } else if let Action::Search {query,limit,..} = other {
                 let mut result = embedding::results(&state,store,&query,limit,vector)?;
                 if !agent {
                     result["paused"] = json!(settings::paused(&root, &check.project));
@@ -607,9 +632,6 @@ fn perform(store: &Store, action: Action) -> Result<Value, Error> {
         } => {
             store.delete(&id, expected_revision)?;
             json!({"deleted":true})
-        }
-        Action::Brief => {
-            json!({"context":hangar_memory::brief::render(&store.search("", hangar_memory::brief::MAX_NOTES+1)?)})
         }
         _ => return Err(Error::Invalid),
     })

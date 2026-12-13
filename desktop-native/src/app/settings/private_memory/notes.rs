@@ -80,6 +80,7 @@ pub(super) struct Notebook {
     paused: Option<bool>,
     semantic: Option<semantic::Status>,
     review: bool,
+    include_first_prompt: bool,
     news: Option<NewsTarget>,
     search_mode: Option<String>,
     transfer: transfer::Transfer,
@@ -122,6 +123,7 @@ impl Notebook {
             paused: None,
             semantic: None,
             review: false,
+            include_first_prompt: false,
             news,
             search_mode: None,
             transfer: Default::default(),
@@ -177,6 +179,7 @@ impl Notebook {
             return;
         }
         self.review = false;
+        self.include_first_prompt = false;
         self.busy = true;
         self.error = None;
         self.confirming = false;

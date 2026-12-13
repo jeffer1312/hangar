@@ -2,6 +2,8 @@
 //! port de `sem_terminal.argv`/`_ambiente` e do ramo Codex de `runtime_policy.launch_env`.
 //! O ambiente é segredo: sai daqui só para o `process::spawn`, nunca para log nem disco.
 //! Bloqueante (lê o arquivo da sessão e a configuração): chamar fora do runtime (`spawn_blocking`).
+pub mod recall;
+
 use super::{codex_sidecar,protocol::RuntimeError};
 use crate::accounts::{AccountService,Provider,environment::AccountEnvironment};
 use serde_json::{Value,json};
@@ -181,6 +183,7 @@ pub fn thread_config(meta:&Value) -> Option<serde_json::Map<String,Value>> {
     if let Some(key) = meta["key"].as_str().filter(|s|!s.is_empty()) {
         map.insert("shell_environment_policy.set.CP_SESSION_KEY".into(),json!(key));
         map.insert("shell_environment_policy.set.HANGAR_CANO_KEY".into(),json!(key));
+        map.extend(recall::flags(key).into_iter().map(|(name,value)|(name,json!(value))));
         // O `env_http_headers` lê o ambiente do app-server, e o do pool não tem a chave de nenhuma sessão.
         if meta["codex_home"].as_str().is_some_and(|home|hangar_mcp_registered(Path::new(home))) {
             map.insert("mcp_servers.hangar.http_headers.X-Hangar-Key".into(),json!(key));

@@ -442,3 +442,40 @@ async fn memory_embedding_keeps_plain_ids_local_and_does_not_suspend_query_failu
     assert_eq!(blocked(&st, &grant), Some(Failure::Unavailable));
     assert!(!suspended(&st, &grant).exists());
 }
+
+#[tokio::test]
+async fn memory_first_prompt_only_uses_vectors_with_the_specific_permission() {
+    let sid = super::super::tests::SID;
+    for enabled in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Arc::new(setup(dir.path()));
+        let api = super::super::router(st.clone());
+        let note = create(&st, "Acervo da biblioteca");
+        let consent = preview(&api).await;
+        assert_eq!(consent["semantic"]["first_prompt_supported"], true);
+        let id = consent["scope_id"].as_str().unwrap();
+        let mut change = json!({"action":"semantic","enabled":true,"scope_id":id,
+            "consent_id":consent["semantic"]["consent_id"]});
+        if enabled {
+            change["first_prompt"] = json!(true);
+        }
+        let active = post(&api, change, None, StatusCode::OK).await;
+        assert_eq!(active["semantic"]["first_prompt"], enabled);
+        let grant = permission(&st, id).unwrap();
+        let generation = settings::read(&st.hangar_dir).unwrap().generation;
+        advance(&st, generation, id, &grant).await.unwrap();
+        advance(&st, generation, id, &grant).await.unwrap();
+        let signal = json!({"action":"recall_start","turn_id":"original","query":"Como renovar empréstimos?"});
+        let response = post(&api, signal, Some(sid), StatusCode::OK).await;
+        assert_eq!(response["accepted"], true);
+        st.recall.completed.notified().await;
+        let result = post(
+            &api,
+            json!({"action":"recall_take","turn_id":"original"}),
+            Some(sid),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(result["context"].as_str().unwrap().contains(&note), enabled);
+    }
+}

@@ -23,6 +23,8 @@ pub enum SummaryMode {
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SemanticGrant {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_prompt: bool,
     pub profile: String,
     pub nonce: String,
 }
@@ -221,7 +223,12 @@ pub fn update(
 ///
 /// # Errors
 /// Recusa projeto inválido, beta desligada ou gravação indisponível.
-pub fn set_semantic(hangar_dir: &Path, project: &str, enable: bool) -> Result<(), Error> {
+pub fn set_semantic(
+    hangar_dir: &Path,
+    project: &str,
+    enable: bool,
+    first_prompt: bool,
+) -> Result<(), Error> {
     let mut state = read(hangar_dir)?;
     if !state.enabled {
         return Err(Error::Disabled);
@@ -237,6 +244,7 @@ pub fn set_semantic(hangar_dir: &Path, project: &str, enable: bool) -> Result<()
         state.semantic_projects.insert(
             project.to_owned(),
             SemanticGrant {
+                first_prompt,
                 profile: crate::semantic::PROFILE.to_owned(),
                 nonce: hangar_core::ids::random_hex(16),
             },
@@ -358,7 +366,10 @@ mod tests {
             })
         );
         assert!(!dir.join("memory/semantic.json").exists());
-        with_enabled(dir, first.generation, |_| set_semantic(dir, &project, true)).unwrap();
+        with_enabled(dir, first.generation, |_| {
+            set_semantic(dir, &project, true, false)
+        })
+        .unwrap();
         let before = read(dir).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let next = configure(dir, true, Some(SummaryMode::Session)).unwrap();
@@ -366,7 +377,10 @@ mod tests {
         assert_eq!(next.semantic_projects, before.semantic_projects);
         assert_eq!(next.semantic_revision, before.semantic_revision);
         assert_eq!(next, read(dir).unwrap());
-        with_enabled(dir, next.generation, |_| set_semantic(dir, &project, false)).unwrap();
+        with_enabled(dir, next.generation, |_| {
+            set_semantic(dir, &project, false, false)
+        })
+        .unwrap();
         let revoked = read(dir).unwrap();
         assert!(revoked.semantic_revision > before.semantic_revision);
         assert!(revoked.semantic_projects.is_empty());
@@ -378,7 +392,10 @@ mod tests {
         let dir = temp.path();
         let first = set(dir, true).unwrap();
         let project = crate::fingerprint(b"repo");
-        with_enabled(dir, first.generation, |_| set_semantic(dir, &project, true)).unwrap();
+        with_enabled(dir, first.generation, |_| {
+            set_semantic(dir, &project, true, false)
+        })
+        .unwrap();
         let path = dir.join("memory/semantic.json");
         assert!(path.is_file());
         let valid = std::fs::read(&path).unwrap();
@@ -409,7 +426,7 @@ mod tests {
         let state = set(dir, true).unwrap();
         let enable = || {
             with_enabled(dir, state.generation, |_| {
-                set_semantic(dir, &id, true)?;
+                set_semantic(dir, &id, true, false)?;
                 read(dir)
             })
         };
@@ -417,7 +434,10 @@ mod tests {
         assert_eq!(state.generation, activated.generation);
         assert_eq!(activated, read(dir).unwrap());
         let first = activated.semantic_projects.get(&id).unwrap();
-        with_enabled(dir, state.generation, |_| set_semantic(dir, &id, false)).unwrap();
+        with_enabled(dir, state.generation, |_| {
+            set_semantic(dir, &id, false, false)
+        })
+        .unwrap();
         assert!(read(dir).unwrap().semantic_projects.is_empty());
         let second = enable().unwrap();
         assert_ne!(first, second.semantic_projects.get(&id).unwrap());
