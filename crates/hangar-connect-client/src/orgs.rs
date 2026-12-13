@@ -1,4 +1,6 @@
 //! Empresas (organizações), membros com visibilidade mínima e caixa efêmera de convites de sessão.
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -204,6 +206,43 @@ impl<T: Transport> ConnectClient<T> {
         decode(value)
     }
 
+    /// O vínculo muda quando a pessoa sai da empresa e entra de novo.
+    ///
+    /// # Errors
+    /// Recusa respostas antigas, incompletas ou ambíguas, além de falhas do Connect.
+    pub async fn list_org_memberships(&self, session: &AccountSession, slug: &str) -> Result<BTreeMap<String, String>, Error> {
+        // O diretório comum continua sem estes identificadores, inclusive ao serializar para os apps.
+        #[derive(Deserialize)]
+        struct Membership {
+            account: String,
+            membership_id: String,
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            org: OrgInfo,
+            members: Vec<Membership>,
+        }
+
+        let path = format!("/v1/orgs/{}/members?membership=1", segment(slug));
+        let body = self.call(&session.service_url, &path, Method::Get, None, auth(session)).await?;
+        let response: Response = decode(body)?;
+        if response.org.slug != slug {
+            return Err(fail(Code::ConnectResponseInvalid));
+        }
+        let mut memberships = BTreeMap::new();
+        let mut ids = BTreeSet::new();
+        for member in response.members {
+            let id = member.membership_id;
+            if member.account.is_empty() || id.len() != 64
+                || !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                || !ids.insert(id.clone()) || memberships.insert(member.account, id).is_some()
+            {
+                return Err(fail(Code::ConnectResponseInvalid));
+            }
+        }
+        Ok(memberships)
+    }
+
     pub async fn update_org_member_role(&self, session: &AccountSession, slug: &str, account: &str, role: &str) -> Result<(), Error> {
         let path = format!("/v1/orgs/{}/members/{}", segment(slug), segment(account));
         self.call(&session.service_url, &path, Method::Patch, Some(json!({ "role": role })), auth(session)).await?;
@@ -329,6 +368,45 @@ mod tests {
         let link = client.get_org_session_invite_link(&s, "abc").await.unwrap();
         assert_eq!(link.link, "https://casa--guest.waldir.hangar.dev.br/par/xyz");
         client.complete_org_session_invite(&s, "abc").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn team_memberships_are_requested_separately_and_never_enter_the_public_directory() {
+        let fake = Fake::new(|req| {
+            assert_eq!(route(req), "GET connect.hangar.dev.br/v1/orgs/equipe/members");
+            fake_json(200, json!({
+                "org":{"slug":"equipe","name":"Equipe","role":"member"},
+                "members":[{"account":"ana","role":"member","online":true,"membership_id":"a".repeat(64)}]
+            }))
+        });
+        let client = ConnectClient::new(fake);
+        let ids = client.list_org_memberships(&session(), "equipe").await.unwrap();
+        assert_eq!(ids["ana"], "a".repeat(64));
+        let public = client.list_org_members(&session(), "equipe").await.unwrap();
+        let body = serde_json::to_value(public).unwrap();
+        assert_eq!(body["members"][0]["account"], "ana");
+        assert!(body["members"][0].get("membership_id").is_none());
+        let calls = client.transport.calls();
+        assert!(calls[0].url.ends_with("/members?membership=1"));
+        assert!(calls[1].url.ends_with("/members"));
+    }
+
+    #[tokio::test]
+    async fn team_memberships_reject_missing_malformed_or_ambiguous_identifiers() {
+        for members in [
+            json!([{"account":"ana"}]),
+            json!([{"account":"ana","membership_id":"A".repeat(64)}]),
+            json!([{"account":"ana","membership_id":"a".repeat(63)}]),
+            json!([{"account":"ana","membership_id":"a".repeat(64)},{"account":"ana","membership_id":"b".repeat(64)}]),
+            json!([{"account":"ana","membership_id":"a".repeat(64)},{"account":"bia","membership_id":"a".repeat(64)}]),
+        ] {
+            let fake = Fake::new(move |_| fake_json(200, json!({
+                "org":{"slug":"equipe","name":"Equipe","role":"member"},
+                "members":members
+            })));
+            let error = ConnectClient::new(fake).list_org_memberships(&session(), "equipe").await.unwrap_err();
+            assert_eq!(error.code(), Code::ConnectResponseInvalid);
+        }
     }
 
     #[tokio::test]

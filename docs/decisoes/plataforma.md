@@ -807,6 +807,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   das duas máquinas antes da troca. Só o destinatário confirma a gravação. Um terceiro
   servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
   [Contrato e provas](#sincronização-da-memória-privada-13122026).
+- **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
+  prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
+  distinta. O registro fica fora da memória privada, da captura e do Sonho.
+  [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
 - **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
   o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
@@ -7380,6 +7384,45 @@ pendentes por vínculo. A coleta descarta arquivos vencidos após sete dias na p
 rodada ou operação. Revogar tenta limpar as caixas. Se o depósito estiver indisponível,
 a expiração limita a retenção. Um intermediário que omite ou apaga lotes pode atrasar a
 entrega. A cópia local continua disponível para reenvio.
+
+## Decisões da equipe por projeto (13/12/2026)
+
+A beta é opcional. A ação `team` de `POST /api/memory` usa sessão, vida e escopo conferidos
+pelo servidor. Só o desktop local ou um app aprovado pelo Connect administra a associação.
+O dono escolhe o projeto e a organização. Criar o registro ou entrar com o cartão ativa
+explicitamente a entrada do Connect. O servidor que cria o registro é a autoridade e a
+associação do criador é a única com poderes administrativos. A lista de membros do Connect
+é necessária, mas a leitura ou a escrita depende ainda da permissão daquele projeto.
+A consulta `GET /v1/orgs/{slug}/members?membership=1` identifica cada associação.
+Uma resposta antiga, incompleta ou ambígua impede o acesso. Sair da empresa e voltar
+não restaura permissões anteriores. As contas comuns podem ler ou publicar, e a autoria
+também depende da associação vigente.
+
+O transporte usa apenas dois POSTs na entrada de convidados. `/api/team-memory/exchange`
+recebe a operação e `/api/team-memory/proof` confirma por HTTPS uma intenção em memória
+de até 30 segundos. O desafio é de uso único e vincula a operação, o projeto, as duas
+associações e os dois endereços. A prova pressupõe que o Connect encaminha cada host
+`--guest` exclusivamente à conta correspondente. Redirecionamentos ficam desligados.
+O transporte não usa a senha do servidor nem credenciais de convidado. O serviço confere
+a permissão antes de solicitar a prova e verifica novamente o diretório antes de concluir.
+
+O rascunho novo e o vínculo ficam em `memory/team-local/<escopo>.json`. A prévia envia
+só a impressão digital do texto validado. A confirmação verifica novamente o conteúdo,
+a conta, a empresa, o projeto, a revisão anterior e o público. Mudanças de acesso cancelam
+prévias pendentes. Uma prévia expira em dez minutos e a tela limpa o conteúdo em um minuto,
+sem consulta coletiva offline. O agente pode preparar uma nota privada, assim como o
+Sonho. A pessoa seleciona, revisa e confirma o texto na tela. Não há consulta coletiva
+automática pelo agente, para impedir que material restrito entre na captura privada.
+
+O registro usa `memory/projects/<projeto>/decisions.sqlite3` com índice FTS5 próprio e
+paginação de vinte decisões. A revisão substituída ou retirada sai do índice. A auditoria
+guarda autoria, revisão, sequência, horário e identificadores de integridade. Divergências
+de revisão ficam em até 1.024 registros de conflito, sem o texto recusado. Para recuperar
+um servidor preservando o registro, faça cópia consistente das pastas `projects` e
+`team-local` com o processo parado. Restaure-as com o servidor parado, confira as
+permissões e mantenha a associação original do administrador. Se o endereço mudou,
+reconecte e distribua o cartão novo. Restauração de backup pode desfazer revogações
+locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor.
 
 ## Busca por significado na memória privada (13/12/2026)
 

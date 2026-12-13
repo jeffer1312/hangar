@@ -10,6 +10,7 @@ import { MachineGroup, MachineField, MachineHelp, MachineRow } from '../machines
 import { PlainRow, SwitchRow } from '../dream/rows';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SyncPanel } from './SyncPanel';
+import { DecisionPanel } from './DecisionPanel';
 import { SemanticSearch } from './SemanticSearch';
 
 type Draft = {title:string; body:string};
@@ -26,6 +27,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [confirm,setConfirm] = useState(false);
   const [reviewing,setReviewing] = useState(false);
   const [transfer,setTransfer] = useState<Import>();
+  const [teamSeed, setTeamSeed] = useState<MemoryNote | null>();
   const [batch,setBatch] = useState<string>();
   const [syncOpen, setSyncOpen] = useState(false);
   const [notice,setNotice] = useState<string>();
@@ -53,6 +55,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       else if (code === 'memory_conflict') setError(m.memory_beta_conflict());
       else {
         setSyncOpen(false);
+        setTeamSeed(undefined);
         setList(undefined);
         setNote(null);
         setHistory([]);
@@ -120,6 +123,9 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       void request(reload);
     }} renderBody={text => <Body text={text} />} />
   </>;
+  if (teamSeed !== undefined && list?.team_supported) return <>{status}
+    <DecisionPanel api={api} busy={busy} request={request} seed={teamSeed} onBack={() => setTeamSeed(undefined)} />
+  </>;
   if (transfer) return <>{status}
     <MachineGroup>
       {transfer.preview ? <>
@@ -176,6 +182,8 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
           setHistory([]);
         })} />
       <MachineRow title={m.memory_beta_history()} action disabled={busy} onPress={()=>void request(async()=>setHistory((await api.history(note.id)).notes))}/>
+      {list?.team_supported ? <MachineRow title={m.memory_team_from_note()} action disabled={busy}
+        onPress={() => { setNotice(undefined); setTeamSeed(note); }} /> : null}
       <MachineRow title={m.memory_beta_forget()} action danger disabled={busy} onPress={()=>setConfirm(true)}/>
       <MachineRow title={m.memory_beta_back()} action disabled={busy} onPress={back}/>
       {note.links?.map(id=><MachineRow key={'link'+id} title={m.memory_beta_links()} value={id} disabled={busy} onPress={()=>read(id)}/>)}
@@ -204,6 +212,13 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
           const result=await api.pause(paused);
           setList({...list, paused:result.paused, semantic:result.semantic});
         })}/> : null}
+      {list.team_supported ? <TourAnchor id="settings-memory-team">
+        <MachineRow title={m.memory_team_title()} description={m.memory_team_intro()} disabled={busy} onPress={() => {
+          setNotice(undefined);
+          setReviewing(false);
+          setTeamSeed(null);
+        }} />
+      </TourAnchor> : null}
       {semantic ? <SemanticSearch status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
         onCancel={() => setReviewing(false)}
         onAction={(enabled, firstPrompt) => void request(async () => {

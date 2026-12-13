@@ -22,6 +22,7 @@ pub(crate) mod embedding;
 pub(crate) mod recall;
 pub(crate) mod replication;
 pub(crate) mod summary;
+pub(crate) mod team;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,6 +158,7 @@ pub(crate) enum Action {
         enabled: bool,
         consent_id: String,
     },
+    Team { command: Value },
     SemanticStatus,
     Sync { command: replication::Command },
     Pause {
@@ -351,7 +353,7 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
     };
     let can_sync = replication::owner_device(&st, &parts);
     let searching = matches!(action, Action::Search { .. });
-    if matches!(action, Action::Sync { .. }) && !can_sync {
+    if matches!(action, Action::Sync { .. } | Action::Team { .. }) && !can_sync {
         return denied();
     }
     let outcome = if identity::presented(&parts.headers) {
@@ -378,6 +380,7 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
         execute(st, &name, &life, action, Caller::Owner(project)).await.map(|mut data| {
             if searching {
                 data["sync_supported"] = json!(can_sync);
+                data["team_supported"] = json!(can_sync);
             }
             data
         })
@@ -492,6 +495,17 @@ async fn execute(
             true
         }
     };
+    if let Action::Team { command } = action {
+        if agent {
+            return Err(Error::UnknownProject);
+        }
+        let mut response = team::execute(&st, &authorized, command).await?;
+        if scope(&st, name).await? != authorized {
+            return Err(Error::ScopeChanged);
+        }
+        response["scope_id"] = json!(authorized.project);
+        return Ok(response);
+    }
     let dir = st.hangar_dir.clone();
     let sync_key = if let Action::Sync { command } = &action {
         replication::command_key(&st, command, authorized.generation).await?

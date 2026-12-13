@@ -4,6 +4,7 @@ import { claudeAccountFolder } from './format';
 import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
 import type { MemoryChoice, MemorySync, SyncCommand } from './memorySync';
+import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
 import type { Server } from './servers';
 import type { AggSession, ConfigDirInfo } from './types';
 
@@ -48,6 +49,7 @@ export interface MemoryResults {
   paused: boolean;
   scope_id: string;
   sync_supported?: boolean;
+  team_supported?: boolean;
   semantic?: MemorySemantic;
   search_mode?: 'text' | 'hybrid' | 'identifier';
 }
@@ -154,6 +156,8 @@ export function projectMemory(server: Server, scope: MemoryScope) {
         first_prompt:enabled && status.first_prompt_supported === true && firstPrompt ? true : undefined,
       }),
     semanticStatus: () => post<{semantic:MemorySemantic}>('semantic_status'),
+    team: async (request:TeamRequest, binding:TeamBinding | null) =>
+      checkedTeamStatus(await post<TeamStatus>('team', {command:teamCommand(request,binding)})),
     read: (id:string) => post<{note:MemoryNote}>('read',{id}),
     history: (id:string) => post<{notes:MemoryNote[]}>('history',{id}),
     save: (note:ReturnType<typeof memoryCorrection>) => post<{note:MemoryNote}>('save',{note}),

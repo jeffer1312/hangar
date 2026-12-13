@@ -1,5 +1,6 @@
 mod semantic;
 mod sync;
+mod team;
 mod transfer;
 
 use super::*;
@@ -35,6 +36,8 @@ enum Reply {
         search_mode: Option<String>,
         #[serde(default)]
         sync_supported: bool,
+        #[serde(default)]
+        team_supported: bool,
     },
     Paused {
         paused: bool,
@@ -87,6 +90,8 @@ pub(super) struct Notebook {
     include_first_prompt: bool,
     news: Option<NewsTarget>,
     search_mode: Option<String>,
+    team_supported: bool,
+    team: Option<Entity<team::Panel>>,
     transfer: transfer::Transfer,
     sync_supported: bool,
     sync: Option<sync::Panel>,
@@ -132,6 +137,8 @@ impl Notebook {
             include_first_prompt: false,
             news,
             search_mode: None,
+            team_supported: false,
+            team: None,
             transfer: Default::default(),
             sync_supported: false,
             sync: None,
@@ -231,8 +238,10 @@ impl Notebook {
                         semantic,
                         search_mode,
                         sync_supported,
+                        team_supported,
                     }) => {
                         this.sync_supported = sync_supported;
+                        this.team_supported = team_supported;
                         this.list = notes;
                         this.list_changed = false;
                         this.paused = paused;
@@ -317,6 +326,8 @@ impl Notebook {
         self.project = None;
         self.sync = None;
         self.sync_supported = false;
+        self.team_supported = false;
+        self.team = None;
         self.list.clear();
         self.transfer = Default::default();
         self.history.clear();
@@ -426,6 +437,12 @@ impl Notebook {
                     this.request(json!({"action":"history","id":id}), window, cx)
                 })),
         )
+        .when(self.team_supported, |row| {
+            row.child(
+                self.button("prepare-team-decision", "memory_team_from_note")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_team(true, window, cx))),
+            )
+        })
         .child(
             self.button("memory-forget", "memory_beta_forget")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -463,6 +480,9 @@ impl Render for Notebook {
         }
         if let Some(sync) = &self.sync {
             return panel.child(self.sync_view(sync, cx));
+        }
+        if let Some(team) = &self.team {
+            return panel.child(team.clone());
         }
         if let Some(input) = &self.transfer.input {
             return panel.child(self.import_form(input, cx));
@@ -587,7 +607,7 @@ impl Render for Notebook {
         let panel = panel.child(self.transfer_actions(cx));
         if !self.busy
             && let Some(target) = self.news.take()
-            && (self.semantic.is_some() || self.sync_supported)
+            && (self.semantic.is_some() || self.sync_supported || self.team_supported)
         {
             let NewsTarget { owner, note, .. } = target;
             window.on_next_frame(move |_, cx| {
