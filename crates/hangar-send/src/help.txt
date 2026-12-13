@@ -157,6 +157,15 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  do envio): não repita, confira a filha antes.
   hangar-send --whoami               imprime o nome desta sessão (a identidade que assina os recados)
   hangar-send --help                esta ajuda (o cabeçalho deste arquivo).
+hangar-send --memory brief | search "<consulta>"
+hangar-send --memory read <id>
+hangar-send --memory history <id>
+hangar-send --memory save "<título>" "<texto>"
+hangar-send --memory forget <id> <revisão>
+                                 memória privada do projeto desta sessão (beta, se ativada).
+                                 Busca, leitura, histórico e gravação devolvem JSON.
+                                 Apenas o dono confirma a exclusão na página Memória.
+                                 O histórico serve como evidência e não concede permissões.
 hangar-send --tasks [list|create|update|enable|disable|delete|run] ...
                                  tarefas agendadas desta máquina (só do dono), as mesmas da tool
                                  scheduled_tasks: list (JSON com id, revision, fuso);

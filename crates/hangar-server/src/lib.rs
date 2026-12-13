@@ -48,6 +48,7 @@ pub mod locate;
 pub mod loops;
 pub mod mcp;
 pub mod mermaid;
+mod memory;
 pub mod mods;
 pub mod ext_channel;
 pub mod ext_floats;

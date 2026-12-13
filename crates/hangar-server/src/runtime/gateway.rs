@@ -3236,7 +3236,8 @@ impl RuntimeRegistry {
         let directory=target.state_path.parent().ok_or_else(||failure("relaunch_settings_copy"))?;
         if mode=="bypassPermissions" {recipe.policy_preflight(&target.metadata.config_dir)?;}
         recipe.preserve_settings(directory)?;
-        let mut launch=recipe.launch(&target.binding.conversation,&mode)?;
+        let memory_beta=hangar_memory::settings::enabled(&self.codex_environment().home.join(".hangar"));
+        let mut launch=recipe.launch(&target.binding.conversation,&mode,memory_beta)?;
         let chosen=|choices:crate::list::choices::SessionChoices|(choices.model,choices.effort.filter(|e|super::claude_launch::EFFORTS.contains(&e.as_str())),choices.effort_default);
         let choices=chosen(super::lifecycle::terminal_choices(&target,None).await?);
         if choices.2 {recipe.clear_effort(&mut launch)?;}

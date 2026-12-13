@@ -24,7 +24,7 @@ fn main() -> std::process::ExitCode {
     }
     // Hooks de marcador do Claude e do Codex: um processo por evento, nada antes deles.
     if let Some(mode) = hook_args.first().and_then(|arg| arg.to_str()).filter(|mode| hangar_agent_hooks::is_mode(mode)) {
-        return hangar_agent_hooks::run(mode);
+        return hangar_agent_hooks::run(mode, hangar_server::connectors_cli::local_server);
     }
     // A statusline do Claude roda a cada render: nada antes dela.
     if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_claude_statusline::MODE) {

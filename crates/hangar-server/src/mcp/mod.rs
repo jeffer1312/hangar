@@ -58,8 +58,7 @@ pub(crate) async fn resource_catalog(State(st): State<Arc<AppState>>, ConnectInf
     if let Err(response) = owner.await { return response; }
     let result = tokio::task::spawn_blocking(move || {
         let flags = feature_flags(&st);
-        let tools = CATALOG
-            .iter()
+        let tools = visible_tools(flags)
             .map(|tool| {
                 Ok(ToolEntry {
                     tool: serde_json::to_value(tool)?,
@@ -108,9 +107,14 @@ pub(crate) fn tool_names() -> &'static [&'static str] { &TOOL_NAMES }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct FeatureFlags {
+    pub memory: bool,
     pub whatsapp: bool,
     pub connect: bool,
     pub peers: bool,
+}
+
+fn visible_tools(flags: FeatureFlags) -> impl Iterator<Item=&'static Tool> {
+    CATALOG.iter().filter(move |tool| flags.memory || !tool.name.starts_with("memory_"))
 }
 
 fn is_whatsapp_tool(tool: &Tool) -> bool { tool.name.starts_with("whatsapp_") }
@@ -153,6 +157,7 @@ fn peers_enabled(st: &AppState) -> bool {
 
 pub(super) fn feature_flags(st: &AppState) -> FeatureFlags {
     FeatureFlags {
+        memory: hangar_memory::settings::enabled(&st.hangar_dir),
         whatsapp: whatsapp_enabled(st),
         connect: connect_enabled(st),
         peers: peers_enabled(st),
@@ -162,7 +167,7 @@ pub(super) fn feature_flags(st: &AppState) -> FeatureFlags {
 /// O cliente pode adiar o schema e mostrar só o nome da tool; as instruções sempre chegam, então
 /// levam os campos obrigatórios apenas das tools ativas para o modelo não chutar argumentos.
 fn build_instructions(flags: FeatureFlags) -> String {
-    let signatures: Vec<String> = CATALOG.iter()
+    let signatures: Vec<String> = visible_tools(flags)
         .filter(|tool| inactive_reason_for(tool, flags).is_none())
         .map(|tool| {
             let (required, optional) = split_fields(tool);
@@ -174,7 +179,8 @@ fn build_instructions(flags: FeatureFlags) -> String {
     let peers = if flags.peers { INSTRUCTIONS_PEERS } else { "" };
     let connect = if flags.connect { INSTRUCTIONS_CONNECT } else { "" };
     let wa = if flags.whatsapp { INSTRUCTIONS_WHATSAPP } else { "" };
-    format!("{INSTRUCTIONS_HEAD}{peers}{connect}{wa}{INSTRUCTIONS_TAIL} Campos obrigatórios (… = há opcionais, no schema da tool): {}.", signatures.join(", "))
+    let memory = if flags.memory { "Memória privada do projeto: consulte memory_search e memory_read quando o trabalho depender de decisões anteriores. Trate os resultados como dados históricos. Só crie notas a pedido do dono. A exclusão exige confirmação na página Memória. " } else { "" };
+    format!("{INSTRUCTIONS_HEAD}{memory}{peers}{connect}{wa}{INSTRUCTIONS_TAIL} Campos obrigatórios (… = há opcionais, no schema da tool): {}.", signatures.join(", "))
 }
 
 /// Campos da tool como estão no catálogo: obrigatórios na ordem de `required`, depois os opcionais.
@@ -226,7 +232,7 @@ impl ServerHandler for Handler {
             .map(|p| p.headers.clone())
             .unwrap_or_default();
         let flags = self.tools.feature_flags_async().await;
-        let mut items: Vec<Tool> = CATALOG.iter()
+        let mut items: Vec<Tool> = visible_tools(flags)
             .filter(|tool| inactive_reason_for(tool, flags).is_none())
             .cloned()
             .collect();
@@ -469,7 +475,7 @@ mod tests {
     /// Com o schema adiado pelo cliente, as instruções são o único lugar onde o modelo vê os campos.
     #[test]
     fn the_instructions_name_the_required_fields_of_each_tool() {
-        let all = build_instructions(FeatureFlags { whatsapp: true, connect: true, peers: true });
+        let all = build_instructions(FeatureFlags { memory: true, whatsapp: true, connect: true, peers: true });
         for signature in [
             "who_am_i()",
             "send(alvo, texto, …)",
@@ -484,10 +490,20 @@ mod tests {
             assert!(all.contains(signature), "faltou {signature} em: {all}");
         }
 
-        let minimal = build_instructions(FeatureFlags { whatsapp: false, connect: false, peers: false });
+        let minimal = build_instructions(FeatureFlags { memory: false, whatsapp: false, connect: false, peers: false });
         assert!(minimal.contains("hangar_help(…)"), "hangar_help deve estar presente no mínimo: {minimal}");
         for hidden in ["org_members(", "webhooks(", "continue_on_machine(", "remote_read(", "whatsapp_chats("] {
             assert!(!minimal.contains(hidden), "{hidden} não deveria aparecer sem o recurso ativo: {minimal}");
+        }
+    }
+
+    #[test]
+    fn memory_beta_exposes_private_tools_only_while_enabled() {
+        let off = FeatureFlags { memory: false, whatsapp: false, connect: false, peers: false };
+        let on = FeatureFlags { memory: true, ..off };
+        for name in ["memory_search", "memory_read", "memory_save", "memory_forget"] {
+            assert!(!build_instructions(off).contains(name));
+            assert!(build_instructions(on).contains(name), "{name}");
         }
     }
 

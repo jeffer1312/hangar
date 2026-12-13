@@ -1,0 +1,525 @@
+mod transfer;
+
+use super::*;
+
+#[derive(Clone, Deserialize)]
+struct Note {
+    id: String,
+    revision: u64,
+    title: String,
+    body: String,
+    kind: String,
+    pinned: bool,
+    validity: String,
+    evidence: Option<String>,
+    updated_at: String,
+    #[serde(default)]
+    links: Vec<String>,
+    #[serde(default)]
+    backlinks: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Reply {
+    One {
+        note: Note,
+    },
+    Many {
+        notes: Vec<Note>,
+        paused: Option<bool>,
+    },
+    Paused {
+        paused: bool,
+    },
+    Preview {
+        entries: Vec<transfer::Entry>,
+        digest: String,
+    },
+    Imported {
+        batch: String,
+        imported: usize,
+    },
+    Undone {
+        undone: bool,
+    },
+    Exported {
+        markdown: String,
+    },
+    Deleted {
+        deleted: bool,
+    },
+}
+
+struct Editor {
+    title: Entity<InputState>,
+    body: Entity<TextareaState>,
+}
+
+pub(super) struct Notebook {
+    api: Api,
+    runtime: Arc<Runtime>,
+    scope: Scope,
+    project: Option<String>,
+    busy: bool,
+    error: Option<String>,
+    search: Entity<InputState>,
+    list: Vec<Note>,
+    current: Option<Note>,
+    history: Vec<Note>,
+    editor: Option<Editor>,
+    confirming: bool,
+    paused: Option<bool>,
+    transfer: transfer::Transfer,
+}
+
+impl Note {
+    fn revision_draft(&self) -> Value {
+        json!({
+            "id": self.id, "expected_revision": self.revision,
+            "title": self.title, "body": self.body, "kind": self.kind,
+            "evidence": self.evidence, "pinned": self.pinned, "validity": self.validity,
+        })
+    }
+}
+
+impl Notebook {
+    pub(super) fn new(
+        api: Api,
+        runtime: Arc<Runtime>,
+        scope: Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut notes = Self {
+            api,
+            runtime,
+            scope,
+            project: None,
+            busy: false,
+            error: None,
+            search: cx
+                .new(|cx| InputState::new(window, cx).placeholder(t("memory_beta_search_hint"))),
+            list: vec![],
+            current: None,
+            history: vec![],
+            editor: None,
+            confirming: false,
+            paused: None,
+            transfer: Default::default(),
+        };
+        notes.search(window, cx);
+        notes
+    }
+
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value().to_string();
+        self.current = None;
+        self.editor = None;
+        self.list.clear();
+        self.request(
+            json!({"action":"search","query":query,"limit":30}),
+            window,
+            cx,
+        );
+    }
+
+    fn request(&mut self, mut body: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if let Some(key) = &self.project {
+            body["scope_id"] = json!(key);
+        } else if body["action"] != "search" {
+            self.fail("memory_beta_scope_changed");
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.confirming = false;
+        self.history.clear();
+        body["session"] = json!(self.scope.name);
+        body["lifecycle_id"] = json!(self.scope.life);
+        let history = body["action"] == "history";
+        let api = self.api.clone();
+        run(
+            &self.runtime,
+            async move {
+                let result = api
+                    .server_send(reqwest::Method::POST, &["memory"], Some(body), 20)
+                    .await?;
+                Ok(result)
+            },
+            window,
+            cx,
+            move |this, result, window, cx| {
+                this.busy = false;
+                let result = result.and_then(|data| {
+                    if !super::scope::accept_project(&mut this.project, data["scope_id"].as_str()) {
+                        return Err(Failure::local("memory_scope_changed"));
+                    }
+                    serde_json::from_value::<Reply>(data)
+                        .map_err(|_| Failure::local("invalid_response"))
+                });
+                match result {
+                    Ok(Reply::Many { notes, .. }) if history => this.history = notes,
+                    Ok(Reply::Many { notes, paused }) => {
+                        this.list = notes;
+                        this.paused = paused;
+                    }
+                    Ok(Reply::Paused { paused }) => this.paused = Some(paused),
+                    Ok(Reply::Preview { digest, entries }) => {
+                        this.transfer.preview = Some((digest, entries))
+                    }
+                    Ok(Reply::Imported { batch, imported }) => {
+                        this.transfer = transfer::Transfer {
+                            batch: (imported > 0).then_some(batch),
+                            status: Some(tr_shared(
+                                "memory_beta_import_done",
+                                &[("count", &imported.to_string())],
+                            )),
+                            ..Default::default()
+                        };
+                        this.search(window, cx);
+                    }
+                    Ok(Reply::Undone { undone: true }) => {
+                        this.transfer = Default::default();
+                        this.search(window, cx);
+                    }
+                    Ok(Reply::Exported { markdown }) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+                        this.transfer.status = Some(t("memory_beta_exported"));
+                    }
+                    Ok(Reply::One { note }) => {
+                        this.current = Some(note);
+                        this.editor = None;
+                    }
+                    Ok(Reply::Deleted { deleted: true }) => this.search(window, cx),
+                    Err(error)
+                        if this.editor.is_some()
+                            && error.code.as_deref() == Some("memory_invalid") =>
+                    {
+                        this.error = Some(t("memory_beta_invalid_draft"));
+                    }
+                    Err(error) if error.code.as_deref() == Some("memory_conflict") => {
+                        this.error = Some(t("memory_beta_conflict"))
+                    }
+                    Err(error)
+                        if error.status == Some(409) || error.detail == "memory_scope_changed" =>
+                    {
+                        this.fail("memory_beta_scope_changed")
+                    }
+                    _ => this.fail("memory_beta_load_error"),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn fail(&mut self, key: &str) {
+        self.project = None;
+        self.list.clear();
+        self.transfer = Default::default();
+        self.history.clear();
+        self.current = None;
+        self.paused = None;
+        self.editor = None;
+        self.error = Some(t(key));
+    }
+
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.current.as_ref();
+        self.editor = Some(Editor {
+            title: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(note.map(|n| n.title.clone()).unwrap_or_default())
+                    .placeholder(t("memory_beta_title_field"))
+            }),
+            body: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(3, 10)
+                    .default_value(note.map(|n| n.body.clone()).unwrap_or_default())
+                    .placeholder(t("memory_beta_body_field"))
+            }),
+        });
+        self.confirming = false;
+        self.history.clear();
+        cx.notify();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        if editor.title.read(cx).value().trim().is_empty()
+            || editor.body.read(cx).value().trim().is_empty()
+        {
+            self.error = Some(t("memory_beta_fields_required"));
+            cx.notify();
+            return;
+        }
+        let mut draft = self
+            .current
+            .as_ref()
+            .map(Note::revision_draft)
+            .unwrap_or_else(|| json!({}));
+        draft["title"] = json!(editor.title.read(cx).value().to_string());
+        draft["body"] = json!(editor.body.read(cx).value().to_string());
+        self.request(json!({"action":"save","note":draft}), window, cx)
+    }
+
+    fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = &self.current else { return };
+        let mut draft = note.revision_draft();
+        draft["pinned"] = json!(!note.pinned);
+        self.request(json!({"action":"save","note":draft}), window, cx)
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.editor = None;
+        self.transfer.input = None;
+        self.transfer.preview = None;
+        self.transfer.selected.clear();
+        self.confirming = false;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn button(&self, id: &'static str, key: &str) -> Button {
+        Button::new(id)
+            .small()
+            .outline()
+            .label(t(key))
+            .disabled(self.busy)
+    }
+
+    fn detail(&self, note: &Note, cx: &mut Context<Self>) -> Div {
+        let (id, revision) = (note.id.clone(), note.revision);
+        let row = div().flex().flex_wrap().gap_2().items_center();
+        if self.confirming {
+            return row.child(t("memory_beta_delete"))
+                .child(self.button("memory-cancel","memory_beta_cancel").on_click(cx.listener(|this,_,_,cx|this.cancel(cx))))
+                .child(self.button("memory-confirm","memory_beta_confirm").danger().on_click(cx.listener(move|this,_,window,cx|
+                    this.request(json!({"action":"forget","id":id,"expected_revision":revision,"confirm":true}),window,cx))));
+        }
+        row.child(
+            self.button("memory-back", "memory_beta_back")
+                .on_click(cx.listener(|this, _, window, cx| this.search(window, cx))),
+        )
+        .child(
+            self.button("memory-edit", "memory_beta_edit")
+                .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+        )
+        .child(
+            self.button(
+                "memory-pin",
+                if note.pinned {
+                    "memory_beta_unpin"
+                } else {
+                    "memory_beta_pin"
+                },
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_pin(window, cx))),
+        )
+        .child(
+            self.button("memory-history", "memory_beta_history")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.request(json!({"action":"history","id":id}), window, cx)
+                })),
+        )
+        .child(
+            self.button("memory-forget", "memory_beta_forget")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirming = true;
+                    cx.notify()
+                })),
+        )
+    }
+}
+
+impl Render for Notebook {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = div()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .min_w_0()
+            .when_some(
+                self.project.as_deref().and_then(|key| key.get(..8)),
+                |el, id| {
+                    el.child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(tr_shared("memory_beta_project_id", &[("id", id)])),
+                    )
+                },
+            )
+            .when(self.busy, |el| el.child(muted(tr("loading"))))
+            .when_some(self.error.clone(), |el, error| {
+                el.child(div().text_color(theme::danger_text()).child(error))
+            });
+        if self.error.is_some() && self.editor.is_none() && self.paused.is_none() {
+            return panel;
+        }
+        if let Some(input) = &self.transfer.input {
+            return panel.child(self.import_form(input, cx));
+        }
+        if let Some(editor) = &self.editor {
+            return panel
+                .child(
+                    Input::new(&editor.title)
+                        .disabled(self.busy)
+                        .aria_label(t("memory_beta_title_field")),
+                )
+                .child(
+                    Textarea::new(&editor.body)
+                        .disabled(self.busy)
+                        .aria_label(t("memory_beta_body_field")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            self.button("memory-save", "memory_beta_save")
+                                .primary()
+                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        )
+                        .child(
+                            self.button("memory-cancel", "memory_beta_cancel")
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                        ),
+                );
+        }
+        if let Some(note) = &self.current {
+            let mut panel = panel
+                .child(self.detail(note, cx))
+                .child(note_content(note, "current"));
+            for (key, links) in [
+                ("memory_beta_links", &note.links),
+                ("memory_beta_backlinks", &note.backlinks),
+            ] {
+                if !links.is_empty() {
+                    let mut row = div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(muted(t(key)));
+                    for id in links {
+                        let id = id.clone();
+                        row = row.child(
+                            Button::new(SharedString::from(format!("{key}-{id}")))
+                                .small()
+                                .ghost()
+                                .label(id.clone())
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.request(json!({"action":"read","id":id}), window, cx)
+                                })),
+                        );
+                    }
+                    panel = panel.child(row);
+                }
+            }
+            return panel
+                .when(!self.history.is_empty(), |el| {
+                    el.child(t("memory_beta_history"))
+                })
+                .children(self.history.iter().map(|n| note_content(n, "history")));
+        }
+        let mut panel = panel.child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div().flex_1().child(
+                        Input::new(&self.search)
+                            .disabled(self.busy)
+                            .aria_label(t("memory_beta_search_hint")),
+                    ),
+                )
+                .child(
+                    self.button("memory-search", "memory_beta_search")
+                        .on_click(cx.listener(|this, _, window, cx| this.search(window, cx))),
+                )
+                .child(
+                    self.button("memory-new", "memory_beta_new")
+                        .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+                ),
+        );
+        if !self.busy && self.error.is_none() && self.list.is_empty() {
+            panel = panel.child(muted(t("memory_beta_empty")))
+        }
+        for note in &self.list {
+            let id = note.id.clone();
+            let button = Button::new(SharedString::from(format!("memory-read-{id}")))
+                .small()
+                .ghost()
+                .icon(IconName::ChevronRight)
+                .accessibility_label(note.title.clone())
+                .disabled(self.busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.request(json!({"action":"read","id":id}), window, cx)
+                }));
+            panel = panel.child(setting_row_plain(
+                false,
+                note.title.clone(),
+                div().child(metadata(note)),
+                true,
+                button.into_any_element(),
+            ));
+        }
+        panel.child(self.transfer_actions(cx))
+    }
+}
+
+fn metadata(note: &Note) -> String {
+    let date = note.updated_at.get(..10).unwrap_or(&note.updated_at);
+    let version = tr_shared(
+        "memory_beta_revision",
+        &[("revision", &note.revision.to_string()), ("date", date)],
+    );
+    let kind = t(match note.kind.as_str() {
+        "summary" => "memory_beta_summary_kind",
+        "decision" => "memory_beta_decision",
+        "solution" => "memory_beta_solution",
+        _ => "memory_beta_note",
+    });
+    let status = t(match note.validity.as_str() {
+        "superseded" => "memory_beta_superseded",
+        "invalid" => "memory_beta_invalid",
+        "conflicted" => "memory_beta_conflicted",
+        _ => "memory_beta_current",
+    });
+    let line = format!("{kind} · {status} · {version}");
+    if note.pinned {
+        format!("{} · {line}", t("memory_beta_star"))
+    } else {
+        line
+    }
+}
+
+fn note_content(note: &Note, section: &str) -> Div {
+    let source = note.evidence.as_deref().map_or_else(
+        || t("memory_beta_missing_source"),
+        |s| tr_shared("memory_beta_source", &[("source", s)]),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .min_w_0()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(note.title.clone()),
+        )
+        .child(muted(metadata(note)))
+        .child(muted(source))
+        .child(markdown_block(
+            format!("memory-{section}-{}-{}", note.id, note.revision),
+            note.body.clone(),
+        ))
+}

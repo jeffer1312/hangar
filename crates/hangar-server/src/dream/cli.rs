@@ -12,6 +12,8 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 static NO_CREDIT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)credit balance (?:is )?too low").unwrap());
 
 pub struct ClaudeModel {
+    pub hangar_dir: std::path::PathBuf,
+    pub generation: u64,
     pub accounts: crate::accounts::AccountService,
     pub api_key: String,
 }
@@ -44,7 +46,8 @@ enum Failure {
 impl ClaudeModel {
     async fn run(&self, call: &Call<'_>) -> Result<crate::claude_p::Output, Failure> {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-        if super::progress::stopping() {
+        if super::progress::stopping() || !hangar_memory::settings::read(&self.hangar_dir)
+            .is_ok_and(|s| s.generation == self.generation) {
             return Err(Failure::Stopped);
         }
         let Some(mut command) = self.accounts.claude_command() else { return Err(Failure::Start("claude CLI não encontrado".into())) };

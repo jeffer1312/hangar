@@ -11,9 +11,9 @@ use crate::auth::TrustedHosts;
 use crate::config::Config;
 use crate::routes::AppState;
 
-static TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn state(home: &std::path::Path) -> Arc<AppState> {
+pub(super) fn state(home: &std::path::Path) -> Arc<AppState> {
     let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut state = AppState::new(Config {
         listen: address,
@@ -29,7 +29,7 @@ fn state(home: &std::path::Path) -> Arc<AppState> {
     Arc::new(state)
 }
 
-async fn call(st: &Arc<AppState>, method: &str, uri: &str, body: Value) -> (u16, Value) {
+pub(super) async fn call(st: &Arc<AppState>, method: &str, uri: &str, body: Value) -> (u16, Value) {
     let req = Request::builder()
         .method(method)
         .uri(uri)

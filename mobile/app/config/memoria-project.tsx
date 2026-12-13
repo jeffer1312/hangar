@@ -32,7 +32,7 @@ export default function MemoriaProject() {
     {!status && d.loading ? <InfoNotice text={m.comum_carregando()} /> : null}
     {status && !project ? <InfoNotice text={m.erro_projeto_nao_encontrado()} /> : null}
     {project ? <>
-      <MachineHelp>{`${dreamFactsText(project.machines.map(d.labelOf).join(', '), project.new_sessions)}\n${dreamLastText(project.last_dream_at, project.last_cost_usd)}`}</MachineHelp>
+      <MachineHelp>{`${dreamFactsText(project.machines.map(d.labelOf).join(', '), project.new_sessions, project.id)}\n${dreamLastText(project.last_dream_at, project.last_cost_usd)}`}</MachineHelp>
       {project.last_error ? <Notice text={dreamErrorText(project.last_error)} error /> : null}
       <MachineGroup>
         <SwitchRow title={m.dream_project_enabled()} value={project.enabled} disabled={busy} onChange={(enabled) => void patch({ enabled })} />
@@ -43,8 +43,8 @@ export default function MemoriaProject() {
           onPick={pair} /> : null}
       </MachineGroup>
       <MachineGroup>
-        <MachineRow title={status?.running ? m.dream_running() : m.dream_run_now()} action disabled={busy || !!status?.running || !dreamer}
-          onPress={() => { if (dreamer) void d.act(() => startDream(dreamer, project.id)); }} />
+        <MachineRow title={status?.running ? m.dream_running() : m.dream_run_now()} action disabled={busy || !project.enabled || !!status?.running || !dreamer}
+          onPress={() => { if (dreamer && project.enabled) void d.act(() => startDream(dreamer, project.id)); }} />
         {project.last_run_id ? <TapRow title={m.dream_changes()}
           onPress={() => router.push({ pathname: '/config/memoria-run', params: { run: project.last_run_id, project: project.id } } as never)} /> : null}
         {callsRun ? <TapRow title={m.dream_calls_open()}

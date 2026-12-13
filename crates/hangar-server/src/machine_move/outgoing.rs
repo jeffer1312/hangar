@@ -108,11 +108,26 @@ fn summary(spec: &SessionSpec, transcript: &Path, sid: &str) -> Result<String, S
     Ok(hangar_conversation_transfer::dossier_text(&context))
 }
 
+pub(super) fn check_privacy(hangar: &Path, spec: &SessionSpec, sid: Option<&str>) -> Result<(), OpenError> {
+    let identity = hangar_memory::privacy::Identity {
+        name: &spec.name, life: "", key: Some(&spec.key), sid: sid.or(spec.conversation.as_deref()),
+    };
+    hangar_memory::privacy::check_transfer(hangar, identity).map_err(|error| match error {
+        hangar_memory::Error::Conflict => OpenError::new(409, "memory_private_history",
+            "Esta conversa já recebeu memória privada. Abra uma conversa nova para continuar em outra máquina."),
+        _ => OpenError::new(409, "machine_move_session_unreadable", "não foi possível conferir a privacidade da conversa"),
+    })
+}
+
 /// O `tar` em disco: manifesto, bundle do git, conversa (ou resumo) e a fila que espera.
-fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str, rec: &Outgoing, dir: &Path) -> Result<Package, StepFailed> {
+fn pack_package(env: &crate::accounts::environment::AccountEnvironment, hangar: &Path, me: &str, rec: &Outgoing, dir: &Path) -> Result<Package, StepFailed> {
     use hangar_machine_move::{archive, git, manifest::*, mode};
     let parked = rec.parked.as_ref().ok_or_else(|| step_failed("machine_move_not_parked", "a sessão não foi parada"))?;
     let spec = &parked.spec;
+    // A prévia pode ter acontecido um turno antes. Em Parked a origem já barra novas entregas.
+    let verify = || check_privacy(hangar, spec, parked.conversation.as_deref())
+        .map_err(|error| step_failed(error.code.unwrap_or("machine_move_session_unreadable"), error.msg));
+    verify()?;
     let transcript = PathBuf::from(parked.transcript.clone().unwrap_or_default());
     let sid = parked.conversation.clone().unwrap_or_default();
     let io = |what: &str| step_failed("machine_move_package_io", format!("{what} não foi gravado"));
@@ -158,6 +173,7 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
     if packed.bytes > git::MAX_PACKAGE_BYTES {
         return Err(step_failed("machine_move_package_too_big", "o pacote passa de 100 MiB"));
     }
+    verify()?;
     Ok(Package { tar, sha256: packed.sha256, bytes: packed.bytes, queue: ids, mode: kind.into() })
 }
 
@@ -279,7 +295,8 @@ impl Source for ServerSource {
     fn pack<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<Package, StepFailed>> {
         Box::pin(async move {
             let (env, me, rec, dir) = (self.st.accounts.env.clone(), self.st.current_server_id(), rec.clone(), dir.to_owned());
-            tokio::task::spawn_blocking(move || pack_package(&env, &me, &rec, &dir)).await
+            let hangar = self.st.hangar_dir.clone();
+            tokio::task::spawn_blocking(move || pack_package(&env, &hangar, &me, &rec, &dir)).await
                 .unwrap_or_else(|_| Err(step_failed("machine_move_task_failed", "o pacote não terminou")))
         })
     }
@@ -468,4 +485,35 @@ pub async fn recover_at_start(st: &Arc<AppState>) {
     tokio::spawn(async move {
         for id in recover_there(&home, &src, &PeerTarget(st.clone()), later).await { spawn_drive(&st, &runtime, id, false); }
     });
+}
+
+#[cfg(test)]
+#[test]
+fn machine_move_private_history_is_rechecked_for_native_and_summary_after_preview() {
+    use crate::accounts::environment::AccountEnvironment;
+    use crate::session_open::{AgentProvider, record};
+    use hangar_memory::{privacy, settings};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let hangar = home.join(".hangar");
+    let env = AccountEnvironment::from_pairs([("HOME", home.display().to_string())]);
+    let sid = "10000000-0000-4000-a000-000000000001";
+    let key = "a".repeat(32);
+    let identity = privacy::Identity { name: "chat", life: "t:1", key: Some(&key), sid: Some(sid) };
+    let enabled = settings::set(&hangar, true).unwrap();
+    assert!(!privacy::disclosed(&hangar, identity));
+    settings::with_enabled(&hangar, enabled.generation, |_| privacy::disclose(&hangar, identity)).unwrap();
+    settings::set(&hangar, false).unwrap();
+    for provider in [AgentProvider::Claude, AgentProvider::Antigravity] {
+        let mut spec = record::claude_from_meta(&json!({"key":"b".repeat(32),"cwd":home,"session_id":sid}), "again", 1.0).unwrap();
+        spec.provider = provider;
+        let origin = Origin { provider, surface: spec.surface, key: spec.key.clone(), cwd: spec.cwd.clone(), git_cwd: spec.cwd.clone(), repo: None, managed_worktree: false };
+        let mut rec = Outgoing::new("move", "again", "target", origin, "/other", 1.0);
+        rec.parked = Some(Parked { spec, conversation: Some(sid.into()), transcript: Some(home.join(format!("{sid}.jsonl")).display().to_string()) });
+        let package = home.join("package");
+        let error = pack_package(&env, &hangar, "local", &rec, &package).unwrap_err();
+        assert_eq!(error.code, "memory_private_history");
+        assert!(!package.exists());
+    }
 }
