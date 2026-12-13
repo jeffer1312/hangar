@@ -3263,14 +3263,13 @@ fn codex_warnings_and_failed_mcp_server_show_once_in_the_conversation() {
 }
 
 #[test]
-fn failed_mcp_server_note_keeps_its_row_across_actor_lives() {
+fn codex_note_keeps_its_row_across_actor_lives() {
     let ids = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::Policy { kind,payload,.. } if kind == "local_output" => payload["entry_id"].as_str().map(str::to_owned),_=>None }).collect::<Vec<_>>();
     let failed = |name:&str| json!({"method":"mcpServer/startupStatus/updated","params":{"name":name,"status":"failed","error":"No such file or directory (os error 2)"}});
     let first = ids(&line(&mut engine(),failed("rea"),10.0));
-    let next_life = ids(&line(&mut engine(),failed("rea"),20.0));
-    assert_eq!(first,["mcpfail:thread-1:rea"]);
-    assert_eq!(next_life,first);
-    assert_eq!(ids(&line(&mut engine(),failed("tardis"),20.0)),["mcpfail:thread-1:tardis"]);
+    assert_eq!(first.len(),1);
+    assert_eq!(ids(&line(&mut engine(),failed("rea"),20.0)),first,"a vida nova do ator regrava a mesma linha");
+    assert_ne!(ids(&line(&mut engine(),failed("tardis"),20.0)),first);
 }
 
 #[test]
