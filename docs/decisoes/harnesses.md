@@ -149,7 +149,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
   `hangar-conversation-transfer`, com o mesmo leitor do chat; a seleção segue o T3 Code: itens inteiros,
   pedido original e mensagens recentes primeiro, ordem e papéis preservados, com referência à fonte
-  completa. O dossiê (`portable_dossier`) mantém somente texto atribuído de usuário e assistente:
+  completa. A seleção comum estima quatro bytes por token para os 16.000 tokens de referência e
+  limita o JSON a 64.000 bytes, incluindo o cabeçalho. Um orçamento explícito menor em bytes
+  continua valendo ([medição](#seleção-do-histórico-entre-agentes-12122026)).
+  O dossiê (`portable_dossier`) mantém somente texto atribuído de usuário e assistente:
   pensamentos, anexos e chamadas/resultados executáveis de ferramenta ficam fora do contexto enviado.
   Imagem que ficou de fora não recusa a troca: o registro grava `images_omitted` e o divisor da conversa
   avisa no nativo e no Expo (`handoff_images_omitted`), em toda troca, inclusive a pedida pelo seletor
@@ -2764,6 +2767,21 @@ processo `cat`, que devolveu a linha submetida. O observador continuou somente d
 e o servidor de teste foi encerrado. Os testes também cobrem retorno de erro após a única
 tentativa de recuperação, envio literal de `-c`, cliente explícito e isolamento do psmux.
 
+## Seleção do histórico entre agentes (12/12/2026)
+
+A adaptação inicial do [T3 Code](https://github.com/pingdotgg/t3code/blob/2933415fd/packages/provider-core/src/server/handoffBudget.ts)
+usou o número de tokens diretamente como bytes. A seleção compartilhada agora faz a mesma conversão
+de `handoffByteCap` do T3. O orçamento de 16.000 tokens é aproximado. A verificação da capacidade
+do Codex continua separada e usa o texto escolhido. A mesma seleção também serve ao resumo na
+mudança de máquina.
+
+Com a mesma fonte de 6.792.016 bytes da prova abaixo, o limite anterior levou 20 de 23 mensagens
+e o novo levou todas as 23. O dossiê com cabeçalho passou de 13.591 para 60.860 bytes, cerca de
+17.138 tokens com `o200k_base`. Após reiniciar o app-server do Codex, o pedido ao provedor simulado
+preservou os 24 itens, incluindo o cabeçalho. Na normalização e serialização dos 12 pares entre
+Claude, Codex, Antigravity e Kimi, um pedido de 32.999 bytes chegou inteiro ao formato de destino.
+Esta última prova não abriu sessões nos agentes.
+
 ## Orçamento da transferência para o Codex (12/12/2026)
 
 A importação somava os bytes dos catálogos locais como se fossem tokens da conversa. Com o
@@ -2777,7 +2795,7 @@ o modelo de instruções ativo, os arquivos de instruções e o aviso da troca. 
 para continuar, as modalidades e o limite de compactação. O transporte continua limitado em bytes.
 A contagem pode diferir da que o provedor informa após o primeiro turno.
 
-Na prova isolada com um histórico Claude de 6.792.016 bytes, o dossiê com cabeçalho de prova
+Na prova isolada antes de ampliar a seleção, com um histórico Claude de 6.792.016 bytes, o dossiê
 ocupou 13.591 bytes (4.251 tokens estimados). Após reiniciar o app-server e retomar a conversa,
 o pedido capturado em um destino local simulado continha os 21 itens na ordem, com os mesmos
 textos e papéis. A prova não usou inferência externa.
@@ -6665,8 +6683,8 @@ entre contas Claude.
 A referência é `packages/provider-core/src/server/handoffBudget.ts` e
 `apps/server/src/orchestration-v2/ContextHandoffDelivery.ts` do T3 Code. O algoritmo de seleção
 foi adaptado para Rust, com a licença em `hangar-conversation-transfer/LICENSE-T3`.
-O limite inicial é de 16.000 bytes, limitado a 64.000, cobrando conservadoramente o JSON e a
-atribuição; a importação Codex ainda confere a capacidade efetiva e reserva espaço para continuar.
+A seleção começou com 16.000 bytes, incluindo o JSON e a atribuição. A [correção da unidade](#seleção-do-histórico-entre-agentes-12122026)
+ampliou o limite para 64.000 bytes. A importação Codex ainda confere a capacidade efetiva e reserva espaço para continuar.
 A fonte completa fica em disco e é citada no contexto, permitindo recuperar o que ficou fora.
 Não há resumo gerado por outro modelo.
 

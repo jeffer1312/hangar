@@ -8,7 +8,11 @@ use hangar_core::handoff::{envelope, strip_inline_dossier};
 
 use crate::{ImportedContext, TransferError, digest, reconstruct_chain};
 
-pub const DEFAULT_HISTORY_BUDGET: usize = 16_000;
+const DEFAULT_HISTORY_TOKENS: usize = 16_000;
+const ESTIMATED_BYTES_PER_TOKEN: usize = 4;
+
+/// Orçamento em bytes para a seleção, estimado como no T3 Code antes de aplicar o teto.
+pub const DEFAULT_HISTORY_BUDGET: usize = DEFAULT_HISTORY_TOKENS * ESTIMATED_BYTES_PER_TOKEN;
 pub const MAX_HISTORY_BYTES: usize = 64_000;
 
 const MAX_MODIFIED_FILES: usize = 30;
@@ -671,6 +675,35 @@ mod tests {
             ids,
             vec!["history_coverage", "history_first", "history_img-user", "history_last"]
         );
+    }
+
+    #[test]
+    fn portable_dossier_default_keeps_large_messages_within_the_byte_cap() {
+        let request = "Ação recente. ".repeat(3_800);
+        let records = [
+            json!({"uuid":"a","parentUuid":null,"type":"user","message":{"content":"Pedido inicial"}}),
+            json!({"uuid":"b","parentUuid":"a","type":"assistant","message":{"content":"Histórico anterior. ".repeat(500)}}),
+            json!({"uuid":"c","parentUuid":"b","type":"user","message":{"content":request}}),
+            json!({"uuid":"d","parentUuid":"c","type":"assistant","message":{"content":"Resposta recente"}}),
+        ];
+        let raw = records
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        let context = portable_dossier(
+            raw.as_bytes(),
+            &DossierHeader::default(),
+            DEFAULT_HISTORY_BUDGET,
+        )
+        .unwrap();
+        let text = dossier_text(&context);
+        assert!(
+            text.contains(&request),
+            "o pedido recente precisa chegar inteiro"
+        );
+        assert!(text.contains("Pedido inicial") && text.contains("Resposta recente"));
+        assert!(!text.contains("Histórico anterior"));
+        assert!(serde_json::to_vec(&context.items).unwrap().len() <= 64_000);
     }
 
     #[test]
