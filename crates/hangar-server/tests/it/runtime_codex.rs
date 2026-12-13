@@ -3275,10 +3275,10 @@ fn codex_note_keeps_its_row_across_actor_lives() {
 #[test]
 fn shared_codex_note_waits_for_the_conversation_and_own_warning_gets_a_new_row() {
     let notes = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::Policy { kind,payload,.. } if kind == "local_output" => Some(payload.clone()),_=>None }).collect::<Vec<_>>();
-    let mut engine = Engine::new(json!({"name":"session","thread_id":"","cwd":"/work","headless":false,"initialized":true,"ready":true}),1,clock(10.0)).with_store();
+    let mut fresh = Engine::new(json!({"name":"session","thread_id":"","cwd":"/work","headless":false,"initialized":true,"ready":true}),1,clock(10.0)).with_store();
     let failed = json!({"method":"mcpServer/startupStatus/updated","params":{"name":"rea","status":"failed","error":"No such file or directory (os error 2)"}});
-    assert!(notes(&line(&mut engine,failed,10.0)).is_empty(),"sem conversa a nota espera");
-    let started = notes(&line(&mut engine,json!({"method":"thread/started","params":{"thread":{"id":"thread-2","path":"/r/two.jsonl","cwd":"/work","source":"cli"}}}),11.0));
+    assert!(notes(&line(&mut fresh,failed,10.0)).is_empty(),"sem conversa a nota espera");
+    let started = notes(&line(&mut fresh,json!({"method":"thread/started","params":{"thread":{"id":"thread-2","path":"/r/two.jsonl","cwd":"/work","source":"cli"}}}),11.0));
     assert_eq!(started.len(),1);
     assert!(started[0]["entry_id"].as_str().is_some_and(|id|id.starts_with("codexnote:thread-2:")));
     let own = json!({"method":"warning","params":{"message":"Modelo sem suporte a imagem","threadId":"thread-1"}});
