@@ -32,7 +32,7 @@ use hangar_api::status::{
 use hangar_status::history::{BAND_POINTS, Ring, SESSION_POINTS, Series};
 use hangar_status::leftovers::MuxSession;
 use hangar_status::process::ProcessSampler;
-use hangar_status::sessions::{Children, ProcessGroup, QueueWait, Root};
+use hangar_status::sessions::{Children, ProcessGroup, QueueWait, Root, SharedPool};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -735,7 +735,9 @@ impl Live {
                 all.extend(crate::session_open::fallen::rows(home, &live));
             }
             let (mut bound, mut headless) = (HashSet::new(), HashMap::new());
-            sidecar_roots(&hangar, &mut headless, &mut bound);
+            let mut pools = HashMap::new();
+            sidecar_roots(&hangar, &mut headless, &mut bound, &mut pools);
+            let pools: Vec<SharedPool> = pools.into_values().collect();
             prewarm_canos(&hangar.join("prewarm"), &mut bound);
             bound.extend(crate::runtime::codex_pool::pool_record_pids(&hangar.join("codex-sessions")));
             let waits = queue_files.into_values().filter_map(|(name, path, created)| Some((name, queue_wait(&path, created)?))).collect();
@@ -751,11 +753,12 @@ impl Live {
             refresh(system);
             let machine_cpu = (!system.cpus().is_empty()).then(|| f64::from(system.global_cpu_usage()));
             let children = children_of(system);
+            pool_environ(system, &children, &pools);
             let counted = roots.map(|mut roots| {
                 // Depois dos panes: as raízes das sessões sem terminal e o app-server do Codex com terminal.
                 for (name, list) in headless { roots.entry(name).or_default().extend(list); }
                 let facts = hangar_status::sessions::Facts { rows: &all, created: &created, pids: &roots,
-                    tmux_server: tmux_server(system, &pane_pids), children: &children, queues: &queues,
+                    tmux_server: tmux_server(system, &pane_pids), children: &children, pools: &pools, queues: &queues,
                     now: now.timestamp_millis() as f64 / 1000.0 };
                 hangar_status::sessions::sessions_block(&facts, &*system)
             });
@@ -1052,6 +1055,23 @@ fn refresh(system: &mut sysinfo::System) {
     system.refresh_cpu_usage();
 }
 
+/// O ambiente só dos processos abaixo dos canos dos pools: é a chave nele que leva cada comando à sessão dele.
+/// Relido a cada rodada: lido entre o `fork` e o `exec`, ele é o do app-server, sem chave. Ler o de todos
+/// custaria uma leitura por processo da máquina a cada rodada.
+fn pool_environ(system: &mut sysinfo::System, children: &Children, pools: &[SharedPool]) {
+    let mut stack: Vec<u32> = pools.iter().map(|pool| pool.cano).collect();
+    let mut pids = Vec::new();
+    let mut visited = HashSet::new();
+    while let Some(pid) = stack.pop() {
+        if !visited.insert(pid) { continue; }
+        pids.push(sysinfo::Pid::from_u32(pid));
+        stack.extend(children.get(&i64::from(pid)).into_iter().flatten().filter_map(|child| u32::try_from(*child).ok()));
+    }
+    if pids.is_empty() { return; }
+    let kind = sysinfo::ProcessRefreshKind::nothing().with_environ(sysinfo::UpdateKind::Always);
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&pids), false, kind);
+}
+
 fn children_of(system: &sysinfo::System) -> Children {
     let mut children: Children = HashMap::new();
     for (pid, process) in system.processes() {
@@ -1125,8 +1145,9 @@ fn diary_readable(dir: Option<&Path>, log_base: Option<&Path>) -> Result<(), &'s
     }
 }
 
-/// Raízes das sessões sem terminal e os canos ligados, pelos sidecars do Claude e do Codex.
-fn sidecar_roots(hangar: &Path, roots: &mut HashMap<String, Vec<Root>>, bound: &mut HashSet<u32>) {
+/// Raízes das sessões sem terminal e os canos ligados, pelos sidecars do Claude e do Codex. O cano de um pool
+/// compartilhado não é raiz de sessão nenhuma: vai a `pools`, com a chave de cada sessão dele.
+fn sidecar_roots(hangar: &Path, roots: &mut HashMap<String, Vec<Root>>, bound: &mut HashSet<u32>, pools: &mut HashMap<u32, SharedPool>) {
     let mut problems = crate::list::discover::Problems::default();
     for (dir, provider) in [("claude-headless", "claude"), ("codex-sessions", "codex"), ("antigravity-sessions", "antigravity")] {
         let found = crate::list::discover_other::sidecars(&hangar.join(dir), "sidecar lido pela tela Status", &mut problems);
@@ -1136,7 +1157,14 @@ fn sidecar_roots(hangar: &Path, roots: &mut HashMap<String, Vec<Root>>, bound: &
             let list = roots.entry(name.to_owned()).or_default();
             if let Some(cano) = pid(meta.get("cano").and_then(|cano| cano.get("pid"))) {
                 bound.insert(cano);
-                list.push(Root { pid: cano, group: Some(ProcessGroup::Cano) });
+                if meta.get("cano").and_then(crate::runtime::codex_pool::shared_pool_key).is_some() {
+                    let pool = pools.entry(cano).or_insert_with(|| SharedPool { cano, sessions: HashMap::new() });
+                    if let Some(key) = meta.get("key").and_then(Value::as_str).filter(|k| !k.is_empty()) {
+                        pool.sessions.insert(key.to_owned(), name.to_owned());
+                    }
+                } else {
+                    list.push(Root { pid: cano, group: Some(ProcessGroup::Cano) });
+                }
             }
             // Depois do cano: visitados antes dele, levam o próprio grupo.
             if let Some(agent) = pid(meta.get("agent_pid")) { list.push(Root { pid: agent, group: ProcessGroup::of_provider(provider) }); }
