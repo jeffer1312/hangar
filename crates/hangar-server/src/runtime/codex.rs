@@ -209,6 +209,8 @@ pub struct Engine {
     hook_streaks:BTreeMap<String,HookStreak>,
     /// Avisos do Codex já postos na conversa desta thread: o mesmo texto não se repete.
     notices_seen:BTreeSet<String>,
+    /// Avisos sem `threadId` chegados antes de a conversa existir: saem quando ela começa, já com o id dela.
+    held_notes:Vec<String>,
     /// A rodada de reaprovação deste turno já terminou (aprovou, falhou ou não tinha o que aprovar).
     hook_trust_settled:bool,
     /// A antecipada ficou sem resposta nesta conexão: outra mudança de plugin não pergunta de novo até
@@ -539,7 +541,7 @@ impl Engine {
             // já foi recusado no `new_checked`; em nenhum dos dois vira Full Access.
             permission_mode:headless.then(||super::codex_launch::stored_mode(&metadata).ok()).flatten().map(Into::into),token_usage:Value::Null,rate_limits:Value::Null,usage_limited:false,
             preview:LiveBuffer::default(),response_started:false,first_response_start:None,compacting:false,
-            running_commands:BTreeMap::new(),hook_streaks:BTreeMap::new(),notices_seen:BTreeSet::new(),hook_trust_settled:false,early_trust_unanswered:false,permission_resync:false,permission_resync_at:0.0,permission_resync_failures:0,permission_restarting:false,output_due:None,thinking:LiveBuffer::default(),was_working:metadata["in_progress"] == true,
+            running_commands:BTreeMap::new(),hook_streaks:BTreeMap::new(),notices_seen:BTreeSet::new(),held_notes:Vec::new(),hook_trust_settled:false,early_trust_unanswered:false,permission_resync:false,permission_resync_at:0.0,permission_resync_failures:0,permission_restarting:false,output_due:None,thinking:LiveBuffer::default(),was_working:metadata["in_progress"] == true,
             rpc:BTreeMap::new(),server_requests:Vec::new(),
             request_epochs:BTreeMap::new(),answering:BTreeSet::new(),lost_requests:BTreeSet::new(),wires:BTreeMap::new(),policies:BTreeMap::new(),last_format_request:None,format_gate:FormatGate::default(),reported_formats:BTreeSet::new(),async_questions,subagents:saved_agents,subagent_revision,subagent_epoch:Arc::new(subagents::FamilyEpoch::default()),reservations:Vec::new(),skill_preparations:BTreeMap::new(),skips:BTreeMap::new(),last_event:clock.monotonic_s,mode_write:None,metadata }
     }
@@ -1459,6 +1461,7 @@ impl Engine {
         self.in_progress = false; self.turn_id = None; self.compacting = false; self.state_revision += 1;
         self.first_response_start = None; self.response_started = false; self.state.codex_buffering = false;
         self.running_commands.clear(); self.hook_streaks.clear(); self.notices_seen.clear(); self.publish_output(effects);
+        self.release_held_notes(effects);
         // Pedido de subagente não é da conversa anterior: continua pendente.
         let stale:Vec<RequestId> = self.server_requests.iter().filter(|(_,request)|request["params"]["threadId"] == previous.as_str())
             .map(|(id,_)|id.clone()).collect();
@@ -1533,12 +1536,21 @@ impl Engine {
         }
     }
 
-    /// O app-server repete a nota a cada conversa que abre e o processo compartilhado a repassa a todas as sessões:
-    /// o id fixo por conversa e texto faz a nota de uma vida nova do ator regravar a mesma linha em vez de empilhar.
-    fn codex_notice(&mut self,text:String,effects:&mut Vec<Effect>) {
+    /// Aviso sem `threadId` (`shared`) o app-server repete a cada conversa que abre, e o processo compartilhado o
+    /// repassa a todas as sessões: o id fixo por conversa e texto faz a vida nova do ator regravar a mesma linha.
+    fn codex_notice(&mut self,text:String,shared:bool,effects:&mut Vec<Effect>) {
+        if shared && self.thread_id.is_empty() {
+            if !self.held_notes.contains(&text) { self.held_notes.push(text); }
+            return;
+        }
         if !self.notices_seen.insert(text.clone()) { return; }
-        let id = format!("codexnote:{}:{}",self.thread_id,&sha1_smol::Sha1::from(&text).digest().to_string()[..12]);
-        self.policy("local_output",json!({"text":text,"entry_id":id}),effects);
+        let mut payload = json!({"text":text});
+        if shared { payload["entry_id"] = json!(format!("codexnote:{}:{}",self.thread_id,&sha1_smol::Sha1::from(&text).digest().to_string()[..12])); }
+        self.policy("local_output",payload,effects);
+    }
+
+    fn release_held_notes(&mut self,effects:&mut Vec<Effect>) {
+        for text in std::mem::take(&mut self.held_notes) { self.codex_notice(text,true,effects); }
     }
 
     fn hook_notice(&mut self,notice:&str,detail:&str,effects:&mut Vec<Effect>) {
@@ -2470,6 +2482,7 @@ impl Engine {
                     self.subagents.clear();
                     // O `item/completed` do comando da conversa anterior não chega mais a esta (filtro de thread).
                     self.running_commands.clear(); self.hook_streaks.clear(); self.notices_seen.clear(); self.publish_output(effects);
+                    self.release_held_notes(effects);
                     self.bind_interactions()?;
                 }
                 // A vista leva o rollout: o Python recusa como velho o patch que difere dela.
@@ -3010,7 +3023,7 @@ impl Engine {
                 return Ok(());
             }
             N::Warning(n) | N::GuardianWarning(n) if n.thread_id.as_deref().is_none_or(|thread|thread == self.thread_id) => {
-                self.codex_notice(format!("Aviso do Codex: {}",n.message),effects);
+                self.codex_notice(format!("Aviso do Codex: {}",n.message),n.thread_id.is_none(),effects);
                 return Ok(());
             }
             // Não são falha e o app-server os repete a cada subida: vão ao diário, não à conversa.
@@ -3020,7 +3033,7 @@ impl Engine {
             }
             N::McpServerStatusUpdated(n) if n.status == "failed" && n.thread_id.as_deref().is_none_or(|thread|thread == self.thread_id) => {
                 let why = n.error.map(|error|format!(": {error}")).unwrap_or_default();
-                self.codex_notice(format!("O servidor MCP `{}` não subiu{why}",n.name),effects);
+                self.codex_notice(format!("O servidor MCP `{}` não subiu{why}",n.name),n.thread_id.is_none(),effects);
                 return Ok(());
             }
             _ => return Ok(()),
