@@ -25,6 +25,7 @@ pub(crate) struct Service {
     transport: Option<fn(&[&str]) -> Result<Vec<Vec<f32>>, Failure>>,
     wake: Notify,
     queries: Semaphore,
+    active_batch: Arc<Mutex<Option<String>>>,
     failures: Mutex<HashMap<String, (Failure, Option<Instant>)>>,
 }
 
@@ -35,6 +36,7 @@ impl Default for Service {
             transport: Some(|_| panic!("envio externo inesperado")),
             wake: Notify::new(),
             queries: Semaphore::new(2),
+            active_batch: Arc::default(),
             failures: Mutex::default(),
         }
     }
@@ -126,20 +128,53 @@ fn suspended(st: &AppState, grant: &SemanticGrant) -> std::path::PathBuf {
     ))
 }
 
-fn hold(st: &AppState, grant: &SemanticGrant, failure: Failure) {
-    st.embeddings.remember(grant, failure);
-    if matches!(failure, Failure::Unconfirmed | Failure::Rejected)
-        && hangar_core::fs::atomic_write(&suspended(st, grant), b"1").is_err()
-    {
-        tracing::debug!("a suspensão da indexação vale apenas para esta execução do servidor");
+struct Receipt {
+    active: Arc<Mutex<Option<String>>>,
+    path: std::path::PathBuf,
+}
+
+impl Receipt {
+    fn reserve(st: &AppState, grant: &SemanticGrant) -> Result<Self, Error> {
+        let mut active = st
+            .embeddings
+            .active_batch
+            .lock()
+            .map_err(|_| Error::Unavailable)?;
+        if active.is_some() {
+            return Err(Error::Conflict);
+        }
+        let path = suspended(st, grant);
+        std::fs::File::create_new(&path)?.sync_all()?;
+        *active = Some(grant.nonce.clone());
+        Ok(Self {
+            active: st.embeddings.active_batch.clone(),
+            path,
+        })
+    }
+
+    fn finish(self) -> Result<(), Error> {
+        Ok(std::fs::remove_file(&self.path)?)
+    }
+}
+
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        // Cancelamento ou desligamento deixa a marca no disco para impedir nova cobrança.
+        self.active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 }
 
 fn blocked(st: &AppState, grant: &SemanticGrant) -> Option<Failure> {
     st.embeddings.blocked(grant).or_else(|| {
-        suspended(st, grant)
-            .try_exists()
-            .unwrap_or(true)
+        let active = st
+            .embeddings
+            .active_batch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (active.as_ref() != Some(&grant.nonce) && suspended(st, grant).try_exists().unwrap_or(true))
             .then_some(Failure::Unconfirmed)
     })
 }
@@ -336,26 +371,39 @@ async fn advance(
     let state = st.clone();
     let project = id.to_owned();
     let permit = grant.clone();
-    let plan = tokio::task::spawn_blocking(move || {
-        with_project(&state, generation, &project, &permit, semantic::plan)
+    let prepared = tokio::task::spawn_blocking(move || {
+        with_project(&state, generation, &project, &permit, |store| {
+            let plan = semantic::plan(store)?;
+            if plan.ready || plan.batch.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some((plan, Receipt::reserve(&state, &permit)?)))
+        })
     })
     .await
     .map_err(|_| Error::Unavailable)??;
-    if plan.ready || plan.batch.is_empty() {
+    let Some((plan, receipt)) = prepared else {
         return Ok(false);
-    }
+    };
     let inputs: Vec<_> = plan.batch.iter().map(|u| u.text.as_str()).collect();
     if !valid(st, generation, id, grant) {
+        receipt.finish()?;
         return Err(Error::Disabled);
     }
-    let vectors = st
+    let vectors = match st
         .embeddings
         .embed(&key, &inputs, Duration::from_secs(35))
         .await
-        .map_err(|e| {
-            hold(st, grant, e);
-            Error::Unavailable
-        })?;
+    {
+        Ok(values) => values,
+        Err(failure) => {
+            st.embeddings.remember(grant, failure);
+            if !matches!(failure, Failure::Unconfirmed | Failure::Rejected) {
+                receipt.finish()?;
+            }
+            return Err(Error::Unavailable);
+        }
+    };
     let state = st.clone();
     let project = id.to_owned();
     let permit = grant.clone();
@@ -366,9 +414,8 @@ async fn advance(
     })
     .await
     .unwrap_or(Err(Error::Unavailable));
-    if matches!(saved, Err(Error::Unavailable | Error::Invalid)) {
-        // O lote pode ter sido cobrado. Não o recomprar automaticamente após falha local.
-        hold(st, grant, Failure::Rejected);
+    if matches!(saved, Ok(()) | Err(Error::Conflict)) {
+        receipt.finish()?;
     }
     saved?;
     Ok(true)

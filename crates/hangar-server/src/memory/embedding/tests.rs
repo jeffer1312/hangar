@@ -277,3 +277,26 @@ async fn memory_embedding_paid_invalid_response_stops_new_attempts() {
     let (_, status) = switch(&state, false).await;
     assert_eq!(status["semantic"]["state"], "off");
 }
+
+#[tokio::test]
+async fn memory_embedding_interrupted_send_requires_another_authorization() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(dir.path()));
+    create(&st, "Decisão");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let receipt = Receipt::reserve(&st, &grant).unwrap();
+    assert!(blocked(&st, &grant).is_none());
+    drop(receipt);
+    let restarted = Arc::new(setup(dir.path()));
+    let generation = settings::read(&restarted.hangar_dir).unwrap().generation;
+    assert!(matches!(
+        advance(&restarted, generation, &id, &grant).await,
+        Err(Error::Disabled)
+    ));
+    switch(&restarted, false).await;
+    switch(&restarted, true).await;
+    let fresh = permission(&restarted, &id).unwrap();
+    assert!(advance(&restarted, generation, &id, &fresh).await.unwrap());
+    assert!(blocked(&restarted, &fresh).is_none());
+}
