@@ -22,6 +22,7 @@ use crate::list::mux::Mux;
 use crate::login_guests::store::Guest;
 use crate::routes::AppState;
 use crate::session_open::{OpenCaller, SessionOpenRequest};
+use crate::session_write::message_source::MessageContext;
 
 /// Chave do spec → tarefa que abriu a sessão: lido dos specs na primeira lista e acrescido a cada abertura.
 #[derive(Default)]
@@ -330,6 +331,7 @@ impl Host for SessionHost {
                     Err(error) => return failed(&error.message, false, None),
                 }
             }
+            let message = MessageContext::automation(&state, guest.is_none());
             match &attempt.task.input.target {
                 Target::Session {
                     name,
@@ -342,13 +344,13 @@ impl Host for SessionHost {
                     };
                     let name = &name;
                     // A vida achada agora é a conferida: a conversa dela é a que recebe, também depois do `/clear`.
-                    let (status, body) = crate::session_write::input::write_bound_input(
+                    let (status, body) = message.scope(crate::session_write::input::write_bound_input(
                         &state,
                         name,
                         &current_key,
                         None,
                         &attempt.task.input.prompt,
-                    )
+                    ))
                     .await;
                     if status.is_success() {
                         let current = current_conversation(&state, name).await.ok().flatten();
@@ -433,7 +435,7 @@ impl Host for SessionHost {
                             (decision, _) => decision,
                         }
                     };
-                    match crate::session_open::open::SCHEDULED_OPEN.scope((), decided).await {
+                    match message.scope(crate::session_open::open::SCHEDULED_OPEN.scope((), decided)).await {
                         crate::session_open::server::Decision::Opened(opened) => {
                             state.scheduled_tasks.remember_opened(&opened.key, &attempt.task.id);
                             let name = opened.body["name"]

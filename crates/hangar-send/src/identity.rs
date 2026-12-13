@@ -7,17 +7,41 @@ use regex::Regex;
 
 use crate::Ctx;
 
+pub(crate) const MESSAGE_SOURCE: &str = "x-hangar-message-source";
+
 const WARNING_HEAD: &str = "aviso: sessão sem CP_SESSION_NAME válido (wrapper antigo ou sessão renomeada) — \
 identidade caiu no 'cliente anexado' e pode sair errada";
 const WARNING_TAIL: &str = "Reabra a sessão pelo wrapper atualizado pra corrigir.";
 
 /// `quiet` = o `2>/dev/null` do script: o aviso do cliente anexado não sai.
 pub(crate) fn me(cx: &Ctx, quiet: bool, err: &mut dyn Write) -> String {
+    sender(cx, quiet, err).0
+}
+
+pub(crate) fn sender(cx: &Ctx, quiet: bool, err: &mut dyn Write) -> (String, bool) {
     let (name, attached) = resolve(cx);
     if attached && !quiet {
         warn_attached(&name, err);
     }
-    name
+    (name, attached)
+}
+
+pub(crate) fn message_source(cx: &Ctx, name: &str, attached: bool) -> &'static str {
+    let panel = cx.var("HANGAR_SEND_PAINEL") == Some("1");
+    let Some(key) = cx.var("CP_SESSION_KEY").or_else(|| cx.var("HANGAR_CANO_KEY")) else {
+        if attached || name != "cli" || ["TMUX", "TMUX_PANE", "CP_SESSION_NAME"].iter().any(|key| cx.var(key).is_some()) {
+            return "excluded";
+        }
+        return if panel { "hangar" } else { "unknown" };
+    };
+    if attached || name == "cli" || name.is_empty() { return "excluded"; }
+    // O bearer também está nas sessões dos convidados. Só o servidor daqui pode conferir a vida.
+    let mut headers = vec![("x-hangar-message-proof", "1".into()), ("x-hangar-key", key.into()), ("x-hangar-session", name.into())];
+    if let Some(pane) = cx.var("TMUX_PANE") { headers.push(("x-hangar-pane", pane.into())); }
+    let local = cx.local().with_total(cx.total().min(1.0));
+    let Ok((200, raw)) = cx.fetch_with(&local, "GET", "/api/whoami", None, &headers) else { return "excluded" };
+    if !crate::parse(&raw).is_some_and(|body| body["eligible"] == true) { return "excluded"; }
+    if panel { "hangar" } else { "agent" }
 }
 
 /// O nome e se ele saiu do cliente anexado, o caso que pede aviso.

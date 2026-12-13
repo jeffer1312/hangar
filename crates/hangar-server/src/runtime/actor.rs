@@ -912,6 +912,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     engine.restore(queue.initial_state());
     // Socket novo nunca herda `connected`/`subscribed` da vista salva: inicializa e assina de novo.
     let adopted = matches!(connection,Some(RuntimeConnection::WebSocket(_)));
+    let _terminal_inputs = adoption.as_ref().map(|_| crate::telemetry_hooks::terminal::Watch::attach(
+        queue.initial_state(), target.metadata["thread_id"].as_str().unwrap_or_default(), hangar_transcript::Provider::Codex, &target.transcript));
     let unconnected = connection.is_none();
     let (snapshot,io) = match connection {
         Some(RuntimeConnection::Cano(connection)) => (Some(connection.snapshot.clone()),connection.start(target.generation,128)),
@@ -2782,7 +2784,10 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 effects.extend(engine.settle_async_answer(&reservation.entry_id,true));
                                 // Gravada sem erro: aceita. Com erro da fila (mesmo gravada), o incerto que manda conferir.
                                 let disposition = if result.is_ok() { Disposition::Accepted } else { Disposition::Unknown };
-                                effects.push_back(Effect::Reply { operation_id,disposition,payload:reservation.reply_payload() });
+                                let mut payload = reservation.reply_payload();
+                                // A repetição devolve a mesma reserva, mas só a gravação nova conta como envio.
+                                if result.is_err() { payload["new_reservation"] = json!(true); }
+                                effects.push_back(Effect::Reply { operation_id,disposition,payload });
                             }
                             Some(false) => {
                                 effects.extend(engine.settle_async_answer(&reservation.entry_id,false));

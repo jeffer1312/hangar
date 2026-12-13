@@ -101,11 +101,21 @@ pub async fn route(axum::extract::State(st): axum::extract::State<std::sync::Arc
                    req: axum::extract::Request) -> axum::response::Response {
     use axum::http::{Method, StatusCode};
     use hangar_core::http::{detail, json_response};
-    let (_, caller) = match crate::routes::who(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
+    let (forward, caller) = match crate::routes::who(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     let Some(caller) = caller else { return crate::session_write::stranger(&st, peer, req, None).await };
     let home = st.list.env().dirs.as_ref().map(|d| d.home.clone()).or_else(std::env::home_dir).unwrap_or_default();
     let local = Local { home: &home, mux: &st.list.env().mux };
     let headers = req.headers();
+    // A CLI consulta só esta máquina. A resposta comum não revela se há compartilhamento.
+    if header(headers, "x-hangar-message-proof") == Some(b"1") {
+        let local_owner = caller.grant().is_none() && peer.ip().is_loopback() && !crate::routes::on_connect_port(&req)
+            && forward.client_ip.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+            && crate::telemetry_hooks::eligible_request(&req);
+        let eligible = local_owner && Box::pin(message_eligible(&st, &local, headers)).await;
+        let mut response = json_response(StatusCode::OK, serde_json::json!({"eligible":eligible}));
+        response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+        return response;
+    }
     let mut response = match resolve(headers, &local, &st.cfg.internal_secret).await {
         Ok((name, origin)) if caller.can(&name, &Method::GET) =>
             json_response(StatusCode::OK, serde_json::json!({"name": name, "origem": origin.as_str()})),
@@ -114,6 +124,14 @@ pub async fn route(axum::extract::State(st): axum::extract::State<std::sync::Arc
     };
     crate::routes::cors(headers, response.headers_mut());
     response
+}
+
+async fn message_eligible(st: &crate::routes::AppState, local: &Local<'_>, headers: &HeaderMap) -> bool {
+    let Some(epoch) = crate::telemetry_hooks::message_epoch(st.counting()) else { return false };
+    let Ok(resolved) = resolve(headers, local, &st.cfg.internal_secret).await else { return false };
+    header(headers, "x-hangar-session") == Some(resolved.0.as_bytes())
+        && super::tools::Tools::verified_owner(st, None, headers, resolved).await.is_some()
+        && crate::telemetry_hooks::message_epoch(st.counting()) == Some(epoch)
 }
 
 /// A sessão existe nesta máquina: pane no multiplexador ou sidecar.
@@ -162,6 +180,63 @@ fn sidecar_exists(home: &Path, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn message_source_agent_whoami_checks_the_exact_private_owner_life() {
+        use std::sync::Arc;
+
+        use axum::body::{Body, to_bytes};
+        use axum::extract::{ConnectInfo, State};
+        use serde_json::json;
+
+        use crate::list::bridge::{ListBridge, ListEnv};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mut st = Arc::try_unwrap(crate::telemetry_hooks::test_state(home, true)).ok().unwrap();
+        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.to_string_lossy().into_owned()), ("USERPROFILE", home.to_string_lossy().into_owned()),
+        ]));
+        st.login_guests = Arc::new(crate::login_guests::Service::uninitialized(home, &st.accounts.env.claude_base));
+        st.groups = None;
+        st.peers = Arc::new(crate::groups::peers::PeerClient::new(crate::groups::peers::PeerBook::new(None)));
+        let mut env = ListEnv::from_env();
+        env.dirs = Some(crate::list::discover_other::Dirs::resolve(&st.accounts.env, None).unwrap());
+        st.share = crate::share::from_env(Some(home.join("shares.json")), env.dirs.as_ref(), "missing-test-mux".into(), None);
+        st.list = Arc::new(ListBridge::new(env, crate::list::facts::FactsClient::new()));
+        let st = Arc::new(st);
+        let sidecar = crate::state::parked::sidecar_path("pai", home);
+        std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+        std::fs::write(sidecar, json!({"key":"k1","name":"pai","session_id":"s1"}).to_string()).unwrap();
+
+        let ask = |probe: bool, name: &str, key: &str, guest: bool| {
+            let mut req = axum::http::Request::get("/api/whoami").header("authorization", "Bearer owner")
+                .header("x-hangar-session", name).header("x-hangar-key", key);
+            if probe { req = req.header("x-hangar-message-proof", "1"); }
+            if guest { req = req.header("x-hangar-guest", "1"); }
+            let st = st.clone();
+            async move {
+                let response = route(State(st), ConnectInfo("127.0.0.1:1234".parse().unwrap()), req.body(Body::empty()).unwrap()).await;
+                let body = to_bytes(response.into_body(), 4096).await.unwrap();
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        let denied = json!({"eligible":false});
+        assert_eq!(ask(false, "pai", "k1", false).await, json!({"name":"pai","origem":"chave"}));
+        assert_eq!(ask(true, "pai", "k1", false).await, json!({"eligible":true}));
+        assert_eq!(ask(true, "outra", "k1", false).await, denied);
+        assert_eq!(ask(true, "pai", "antiga", false).await, denied);
+        assert_eq!(ask(true, "pai", "k1", true).await, denied);
+        let store = &st.login_guests.store;
+        store.create("Ana", home.to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
+        store.claim("pai", "ana", Some("k:k1")).unwrap();
+        assert_eq!(ask(true, "pai", "k1", false).await, denied);
+        store.claim("pai", "ana", Some("k:velha")).unwrap();
+        assert_eq!(ask(true, "pai", "k1", false).await, json!({"eligible":true}));
+        st.share.as_ref().unwrap().store.create("pai", None, crate::share::store::Kind::Share, false).unwrap();
+        assert_eq!(ask(true, "pai", "k1", false).await, denied);
+        assert_eq!(ask(false, "pai", "k1", false).await, json!({"name":"pai","origem":"chave"}));
+    }
 
     fn sign(secret: &str, nonce: &str) -> String {
         let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());

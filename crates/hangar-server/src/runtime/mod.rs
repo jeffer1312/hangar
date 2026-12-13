@@ -40,6 +40,7 @@ pub mod queue {
         Ok(Store::open(path, projection, initial)?.with_delivery_observer(
             hangar_runtime_queue::DeliveryObserver {
                 tracks: crate::telemetry_hooks::speed_knows,
+                dispatch: crate::telemetry_hooks::terminal::dispatch,
                 delivered: crate::telemetry_hooks::speed_delivered,
             },
         ))

@@ -368,6 +368,8 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
     if let Route::Conductor(_) = route {
         return crate::orq_conductor::serve(st, req).await;
     }
+    let kickoff = crate::session_write::message_source::MessageContext::request(st, &req, matches!(route, Route::Start(_)))
+        .with_source(hangar_telemetry::events::MessageSource::Hangar);
     let bulk_roles = matches!(&route, Route::Roles(_));
     let method = req.method().clone();
     let content_type = req
@@ -885,7 +887,7 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
             let (ready, path) = ready;
             let message = plan::kickoff(&ready, &path.to_string_lossy());
             let (status, reply) =
-                crate::session_write::input::deliver_reply(st, &name, &message).await;
+                kickoff.scope(crate::session_write::input::deliver_reply(st, &name, &message)).await;
             if !status.is_success() {
                 return super::codec::response(
                     StatusCode::CONFLICT,

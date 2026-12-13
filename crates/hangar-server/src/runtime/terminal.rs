@@ -574,6 +574,7 @@ impl Executor {
     async fn run(mut self,mut receiver:mpsc::Receiver<Message>,closed:Arc<AtomicBool>)->Result<(),RuntimeError> {
         self.action(Action::Recover).await?; self.action(Action::EnsureProjection).await?;
         let recovered=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
+        let mut inputs=crate::telemetry_hooks::terminal::Watch::attach(&recovered,&self.target.binding.conversation,hangar_transcript::Provider::Claude,&self.target.transcript);
         let binding=json!({"key":self.target.key,"conversation":self.target.binding.conversation,"generation":self.target.generation});
         for operation in recovered.operations.values() {
             if operation.result["payload"]["interaction_binding"]==binding {
@@ -610,6 +611,7 @@ impl Executor {
                     _=timer.tick(),if !closed.load(Ordering::Acquire) && (!self.starting.is_empty() || self.last_error.is_none() || self.last_error.as_deref()==Some("terminal_facts") || self.reconciling() || self.clear_watch.is_some() || self.clear_notice.is_some() || self.options.lifecycle.is_some())=>{
                         if self.clear_notice.is_some_and(|until|tokio::time::Instant::now()>=until) {self.clear_notice=None; self.publish().await?;}
                         self.watch_plugin();
+                        inputs.tick();
                         // Clique de mod em curso, ou o que ele guardou ainda por sair: a fila não entrega nem
                         // reconcilia no pane antes disso (C6).
                         if self.held() || !self.parked.is_empty() {continue;}
@@ -719,7 +721,15 @@ impl Executor {
                 Some(Message::Confirm(response))=>{let result=self.confirm_rows().await;
                     if let Err(failure)=&result {self.enter_error(failure.clone()).await?;}else{self.clear_maintenance_error("receipt_scan").await?;}
                     let _=response.send(result);},
-                Some(Message::Transcript(path,response))=>{self.target.transcript=path; let _=response.send(());},
+                Some(Message::Transcript(path,response))=>{
+                    if self.target.transcript!=path {
+                        self.target.transcript=path;
+                        if let Ok(state)=self.queue.snapshot().await {
+                            inputs=crate::telemetry_hooks::terminal::Watch::attach(&state,&self.target.binding.conversation,hangar_transcript::Provider::Claude,&self.target.transcript);
+                        }
+                    }
+                    let _=response.send(());
+                },
                 Some(Message::Stop(response))=>{
                     closed.store(true,Ordering::Release);
                     self.refuse_parked();

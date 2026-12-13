@@ -258,7 +258,7 @@ impl Hangar {
             let (list, skipped, prompt) = parse_checks(&value);
             let fix = match target {
                 Some((api, name)) if !prompt.is_empty() =>
-                    Some(api.send(&name, &prompt).await.map(|_| name).map_err(|e| Hangar::fetch_failure(&e))),
+                    Some(api.send_automatic(&name, &prompt).await.map(|_| name).map_err(|e| Hangar::fetch_failure(&e))),
                 _ => None,
             };
             done(ShortcutsReply::Verified(Ok(Checks { list, skipped, prompt, fix }))).await

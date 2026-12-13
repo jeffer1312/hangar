@@ -15,7 +15,7 @@ export const SECTIONS: { id: string; name: string; hue: string; icon: LucideIcon
   { id: "overview", name: "Visão geral", hue: "#8b93f0", icon: LayoutGrid, explain: "Quantas máquinas e pessoas usam o Hangar, o que mais falhou e quem aceitou mandar dados.", tab: "overview" },
   { id: "problems", name: "Problemas", hue: "#f2766b", icon: TriangleAlert, explain: "O que deu errado para quem usa: ação que falhou, sessão que caiu, app que fechou.", tab: "problems" },
   { id: "log", name: "Log de erros", hue: "#f2a36b", icon: ScrollText, explain: "Linhas de aviso e erro do servidor, limpas na máquina antes de sair.", tab: "problems" },
-  { id: "agents", name: "Uso por agente", hue: "#45c2a8", icon: MessagesSquare, explain: "Mensagens enviadas a cada agente, dia a dia.", tab: "usage" },
+  { id: "agents", name: "Uso por agente", hue: "#45c2a8", icon: MessagesSquare, explain: "Quem enviou as mensagens, quais agentes as receberam e quantas respostas deram.", tab: "usage" },
   { id: "top", name: "O que mais usam", hue: "#66c7e8", icon: Zap, explain: "Os recursos do app e as ferramentas do Hangar que os agentes mais chamam.", tab: "usage" },
   { id: "effort", name: "Modelo e esforço", hue: "#a8aff3", icon: Cpu, explain: "Com que modelo e esforço as sessões abrem.", tab: "usage" },
   { id: "places", name: "De onde usam", hue: "#e8b45a", icon: Smartphone, explain: "Em que app as pessoas ficam e se as sessões têm terminal.", tab: "usage" },

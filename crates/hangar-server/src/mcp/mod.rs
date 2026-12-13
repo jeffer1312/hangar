@@ -30,6 +30,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use subtle::ConstantTimeEq;
 
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 
 const INSTRUCTIONS_HEAD: &str = "Hangar: sessões vizinhas, frota e navegador embutido desta sessão. \
 Visual montado ao usuário (desenho, mock interativo, gráfico, tabela, diagrama): `html_render` sem esperar pedido (imagem por caminho só para print real). \
@@ -84,6 +85,18 @@ static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| CATALOG.iter()
 
 #[derive(Clone, Copy)]
 struct OwnerTransport;
+
+fn tool_message(st: &AppState, name: &str, verified_epoch: Option<u64>) -> MessageContext {
+    use hangar_telemetry::events::MessageSource;
+    let Some(epoch) = verified_epoch else { return MessageContext::default() };
+    let source = match name {
+        "send" | "group" | "new_session" | "child_answer" => MessageSource::Agent,
+        "pair" | "unpair" => MessageSource::Hangar,
+        _ => return MessageContext::default(),
+    };
+    let message = MessageContext::authorized(st, source);
+    if st.counting().is_some_and(|t| t.consent_epoch() == epoch) { message } else { MessageContext::default() }
+}
 
 pub(crate) fn tool_names() -> &'static [&'static str] { &TOOL_NAMES }
 
@@ -247,7 +260,8 @@ impl ServerHandler for Handler {
         let start = std::time::Instant::now();
         // Em debug o futuro de todas as tools junto estoura a pilha de 2 MiB do worker do tokio.
         let call = Box::pin(self.tools.call(name, args, &headers, draft.clone(), external_started.clone()));
-        let call = tools::observed(crate::telemetry_hooks::NO_TELEMETRY.scope((), call));
+        let message = tool_message(&self.tools.st, name, capture.as_ref().map(|(_, epoch, _)| *epoch));
+        let call = tools::observed(message.scope(crate::telemetry_hooks::NO_TELEMETRY.scope((), call)));
         // O rmcp só cancela o token no `notifications/cancelled`: largar o futuro é o que cancela o pedido na dona do cofre
         // e o que recusa o rascunho do WhatsApp, que mora no binário. O `select!` larga o futuro antes do braço rodar.
         let ((result, invalid_arguments, failure, browser_verb), cancelled) = if name == "request_secret" || name.starts_with("vault_") || draft.is_some() {
@@ -355,6 +369,32 @@ mod tests {
         const STACK: usize = 256 << 20;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         std::thread::Builder::new().stack_size(STACK).spawn(move || rt.block_on(bearer_without_session_body())).unwrap().join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn message_source_agent_only_for_verified_message_tools() {
+        use crate::telemetry_hooks::{NO_TELEMETRY, NoTelemetry, counted, test_state};
+        use hangar_telemetry::events::Event;
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), true);
+        let telemetry = st.counting().unwrap();
+        let epoch = telemetry.consent_epoch();
+        let mut req = Request::new(Body::empty());
+        req.extensions_mut().insert(NoTelemetry);
+        for (tool, proof) in [("send", None), ("send", Some(epoch.wrapping_add(1))), ("sessions", Some(epoch)), ("group", Some(epoch))] {
+            let context = tool_message(&st, tool, proof);
+            context.scope(NO_TELEMETRY.scope((), async {
+                assert!(st.counting().is_none());
+                MessageContext::request(&st, &req, true).accepted(&st, "codex", false, true);
+            })).await;
+        }
+        assert_eq!(counted(telemetry, Event::MessageSent, "sent_by"), [("agent".to_owned(), 1)]);
+        for tool in ["send", "new_session", "child_answer"] {
+            assert_eq!(tool_message(&st, tool, Some(epoch)).wire_source(), "agent");
+        }
+        for tool in ["pair", "unpair"] {
+            assert_eq!(tool_message(&st, tool, Some(epoch)).wire_source(), "hangar");
+        }
     }
 
     async fn bearer_without_session_body() {

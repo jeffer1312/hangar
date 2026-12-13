@@ -26,7 +26,7 @@ async fn notify(asked: &Asked, peer: &str, task: &str, harness: &BTreeMap<String
     let args = TextArgs { me: name.clone(), others: vec![peer.to_owned()], task: task.to_owned(),
         harness: harness.iter().filter(|(n, _)| *n == name).map(|(n, p)| (n.clone(), p.clone())).collect(), ..Default::default() };
     let text = protocol_text(Kind::Group, &args)?;
-    deliver_text(&asked.st, name, &text).await
+    asked.automatic().scope(deliver_text(&asked.st, name, &text)).await
 }
 
 fn joined(asked: &Asked, result: Result<JoinOutcome, GroupError>, mix: StatusCode) -> Result<JoinOutcome, Response> {
@@ -94,7 +94,7 @@ pub(super) async fn unpair_remote(State(st): State<Arc<AppState>>, ConnectInfo(p
     // Grupo que já é entre máquinas: quem sai é só `peer`, pela dona.
     if link.fed.is_some() {
         drop(held);
-        return match super::fed_exit::peer_left(&asked.st, &asked.groups, &link, &body.peer).await {
+        return match asked.automatic().scope(super::fed_exit::peer_left(&asked.st, &asked.groups, &link, &body.peer)).await {
             Ok(()) => asked.reply(StatusCode::OK, json!({"ok": true, "warning": null})),
             Err(super::federation::Refusal(status, detail)) => asked.reply(status, detail),
         };
@@ -104,7 +104,7 @@ pub(super) async fn unpair_remote(State(st): State<Arc<AppState>>, ConnectInfo(p
     let mut warning = Value::Null;
     if !ex.is_empty() {
         let text = format!("{PREFIX} '{}' saiu do pareamento. Volte a operar independente; use hangar-send só quando o usuário pedir.", body.peer);
-        if let Err(e) = deliver_text(&asked.st, &name, &text).await {
+        if let Err(e) = asked.automatic().scope(deliver_text(&asked.st, &name, &text)).await {
             warning = envelope("erro_pareamento_aviso_unpair", format!("{name}: {}", error_text(&e)), json!({"sessao": name, "erro": e}));
         }
     }

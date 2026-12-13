@@ -1715,6 +1715,7 @@ impl TerminalDriver {
             };
             if !self.verify().await.is_ok_and(|facts| facts.ready && !facts.open_question) { continue; }
             if let Err(error) = self.check_source(expected, true) { return Self::interaction_failure(error, true); }
+            crate::telemetry_hooks::terminal::answer(&self.binding.name, &self.binding.conversation, operation_id, text);
             let mut result = self.deliver(text, operation_id, before, None, Some(expected), true).await;
             if result.disposition != Disposition::Accepted {
                 result.disposition = Disposition::Unknown;

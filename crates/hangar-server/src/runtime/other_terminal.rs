@@ -823,6 +823,7 @@ impl OtherHandle {
         let (frames, frame) = tokio::sync::watch::channel(None);
         let task = tokio::spawn(async move {
             let mut observer = Observer::new(&target, &options)?;
+            let mut inputs = crate::telemetry_hooks::terminal::Watch::attach(queue.initial_state(), &target.binding.conversation, target.provider, &target.transcript);
             let mut deferred_episode = deferred_episode::DeferredEpisode::default();
             let receipt = Arc::new(std::sync::Mutex::new(super::receipt::ReceiptIndex::new(
                 target.provider.as_str(),
@@ -877,6 +878,7 @@ impl OtherHandle {
                         let round_ok = match observer.publish(&target,&options,&live,&snapshots,&frames,interested,observed).await {
                             Ok(()) => {
                                 observed_at = Some(tokio::time::Instant::now());
+                                inputs.tick();
                                 if screen_rx.as_ref().is_none_or(|rx| rx.has_changed().is_err()) {
                                     screen_rx = io.screen_changes().await;
                                 }

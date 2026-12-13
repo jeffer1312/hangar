@@ -339,6 +339,7 @@ pub(super) fn wakes(event: &notify::Result<notify::Event>) -> Option<Wake> {
     if matches!(e.kind, EventKind::Modify(ModifyKind::Name(_)) | EventKind::Remove(_)) {
         return Some(Wake::Changed);
     }
+    crate::telemetry_hooks::terminal::changed(&jsonl_paths);
     Some(Wake::Paths(jsonl_paths))
 }
 
