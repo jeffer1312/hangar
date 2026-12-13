@@ -11,6 +11,12 @@ pub type Children = HashMap<i64, Vec<i64>>;
 
 const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "omp", "kimi", "antigravity"];
 
+/// A variável com a chave da sessão que o Codex põe no ambiente de cada comando da conversa.
+const SESSION_KEY_VAR: &str = "CP_SESSION_KEY";
+
+/// Só o Codex divide um app-server entre sessões: o que sobra do pool conta nele.
+const POOL_PROVIDER: &str = "codex";
+
 /// Grupo de processo de `SessionsBlock.by_process`, na ordem em que sai.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ProcessGroup {
@@ -77,9 +83,6 @@ pub trait ProcessReading {
     /// o processo de um pool fica com o pool, não com uma sessão.
     fn session_key(&self, _pid: u32) -> Option<String> { None }
 }
-
-/// A variável com a chave da sessão que o Codex põe no ambiente de cada comando da conversa.
-const SESSION_KEY_VAR: &str = "CP_SESSION_KEY";
 
 /// A CPU do `sysinfo` só vale depois de duas atualizações do mesmo `System`: quem chama garante isso.
 impl ProcessReading for sysinfo::System {
@@ -218,8 +221,27 @@ pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server
     }
 }
 
-/// O provedor dos pools compartilhados.
-const POOL_PROVIDER: &str = "codex";
+/// O bloco inteiro. `open` não conta as caídas; as adormecidas contam como abertas e também em `asleep`.
+/// Caída sem código na linha sai com a causa `unknown`. Devolve também os pids visitados.
+pub fn sessions_block(facts: &Facts, procs: &dyn ProcessReading) -> (SessionsBlock, HashSet<u32>) {
+    let Counted { by_provider, by_process, mut items, seen } = usage(facts.rows, facts.pids, facts.tmux_server, facts.children, facts.pools, procs);
+    for item in &mut items { item.created_at = facts.created.get(&item.name).cloned(); }
+    let dead: Vec<DeadSession> = facts.rows.iter().filter(|row| is_dead(row))
+        .map(|row| DeadSession { name: row.name.clone(), cause: row.problema.clone().unwrap_or_else(|| "unknown".into()) })
+        .collect();
+    let live = facts.rows.iter().filter(|row| !is_dead(row));
+    let open = u32::try_from(live.clone().count()).unwrap_or(u32::MAX);
+    let asleep = u32::try_from(live.filter(|row| row.asleep).count()).unwrap_or(u32::MAX);
+    let queued = facts.queues.iter().map(|q| q.waiting).fold(0u32, u32::saturating_add);
+    let oldest = facts.queues.iter().filter(|q| q.waiting > 0).filter_map(|q| q.oldest_ts).reduce(f64::min);
+    // Relógio da fila à frente do nosso (outra máquina gravou) vale zero, nunca negativo.
+    let oldest_queued_secs = oldest.map(|ts| (facts.now - ts).max(0.0) as u64);
+    (SessionsBlock { open, by_provider, by_process, dead, asleep, queued, oldest_queued_secs, items: Some(items) }, seen)
+}
+
+pub fn kids(children: &Children, pid: u32) -> impl Iterator<Item = u32> + '_ {
+    children.get(&i64::from(pid)).into_iter().flatten().filter_map(|child| u32::try_from(*child).ok())
+}
 
 /// As raízes de cada sessão dentro dos pools: abaixo do cano, o primeiro processo com a chave de uma
 /// sessão do pool é dela, com os descendentes. O app-server e os MCPs dele não levam chave e ficam com o pool.
@@ -240,11 +262,6 @@ fn pooled_roots(pools: &[&SharedPool], children: &Children, procs: &dyn ProcessR
     roots
 }
 
-/// Os filhos de `pid` no mapa.
-pub fn kids(children: &Children, pid: u32) -> impl Iterator<Item = u32> + '_ {
-    children.get(&i64::from(pid)).into_iter().flatten().filter_map(|child| u32::try_from(*child).ok())
-}
-
 /// Soma a árvore das raízes no provedor e nos grupos; `own` (a sessão) fica sem o cano.
 fn walk(mut stack: Vec<(u32, Option<ProcessGroup>)>, seen: &mut HashSet<u32>, children: &Children, procs: &dyn ProcessReading,
     provider: &mut Acc, groups: &mut BTreeMap<ProcessGroup, Acc>, own: &mut Acc) {
@@ -263,24 +280,6 @@ fn walk(mut stack: Vec<(u32, Option<ProcessGroup>)>, seen: &mut HashSet<u32>, ch
         }
         stack.extend(kids(children, pid).map(|child| (child, group)));
     }
-}
-
-/// O bloco inteiro. `open` não conta as caídas; as adormecidas contam como abertas e também em `asleep`.
-/// Caída sem código na linha sai com a causa `unknown`. Devolve também os pids visitados.
-pub fn sessions_block(facts: &Facts, procs: &dyn ProcessReading) -> (SessionsBlock, HashSet<u32>) {
-    let Counted { by_provider, by_process, mut items, seen } = usage(facts.rows, facts.pids, facts.tmux_server, facts.children, facts.pools, procs);
-    for item in &mut items { item.created_at = facts.created.get(&item.name).cloned(); }
-    let dead: Vec<DeadSession> = facts.rows.iter().filter(|row| is_dead(row))
-        .map(|row| DeadSession { name: row.name.clone(), cause: row.problema.clone().unwrap_or_else(|| "unknown".into()) })
-        .collect();
-    let live = facts.rows.iter().filter(|row| !is_dead(row));
-    let open = u32::try_from(live.clone().count()).unwrap_or(u32::MAX);
-    let asleep = u32::try_from(live.filter(|row| row.asleep).count()).unwrap_or(u32::MAX);
-    let queued = facts.queues.iter().map(|q| q.waiting).fold(0u32, u32::saturating_add);
-    let oldest = facts.queues.iter().filter(|q| q.waiting > 0).filter_map(|q| q.oldest_ts).reduce(f64::min);
-    // Relógio da fila à frente do nosso (outra máquina gravou) vale zero, nunca negativo.
-    let oldest_queued_secs = oldest.map(|ts| (facts.now - ts).max(0.0) as u64);
-    (SessionsBlock { open, by_provider, by_process, dead, asleep, queued, oldest_queued_secs, items: Some(items) }, seen)
 }
 
 #[cfg(test)]

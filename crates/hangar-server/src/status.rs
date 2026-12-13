@@ -1059,7 +1059,7 @@ fn refresh(system: &mut sysinfo::System) {
 /// leva cada comando à sessão dele. Nível por nível, só de quem ainda não mostrou a chave de uma sessão do pool
 /// (lido entre o `fork` e o `exec`, ele ainda é o do app-server); quem a mostrou para a descida. Ler o de todos
 /// custaria uma leitura por processo da máquina a cada rodada. No Linux a releitura também move a base da CPU
-/// desses processos para logo depois da rodada; a perda é de milissegundos.
+/// desses processos para logo depois da rodada, um atraso desprezível perto do intervalo entre elas.
 fn pool_environ(system: &mut sysinfo::System, children: &Children, pools: &[SharedPool]) {
     use hangar_status::sessions::{ProcessReading, kids};
     let kind = sysinfo::ProcessRefreshKind::nothing().with_environ(sysinfo::UpdateKind::Always);
