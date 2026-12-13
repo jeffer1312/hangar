@@ -549,6 +549,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ao fim da janela de religação (30 s); o pool antigo que recusa soltar é encerrado só se nenhuma outra
   sessão o usa nem tem arquivo de sessão apontando para ele, senão o erro aparece. Ver
   [pool depois do reinício](#pool-do-codex-sem-terminal-depois-do-reinício-11122026).
+- **Pool do Codex sem terminal: a identidade da sessão no MCP `hangar` vai por thread, nunca pelo ambiente.**
+  O app-server do pool não tem `CP_SESSION_KEY`, então o `env_http_headers` do bloco registrado sai sem
+  `X-Hangar-Key`. O `thread_config` (`runtime/codex_launch.rs`) manda
+  `mcp_servers.hangar.http_headers.X-Hangar-Key` no `thread/start` e no `thread/resume`, só quando o
+  `config.toml` da conta tem `[mcp_servers.hangar]` com `url`: override de MCP ausente derruba o
+  `thread/start` com `invalid transport`, e num MCP stdio com `http_headers is not supported for stdio`.
+  O ambiente do pool tira `CP_SESSION_KEY` e `CP_SESSION_NAME` herdados do servidor. Ver [MCP sem identidade no pool](#mcp-sem-identidade-no-pool-do-codex-13122026).
 - **Codex com terminal: o Rust adota o app-server que o lançador criou, sem criar outro.** Abrir
   continua no Python (lançador `hangar-codex-tui`, app-server e TUI no pane); com o Rust de pé, um
   ator `runtime/codex_terminal.rs` assume pelo WebSocket de loopback, conferindo identidade do
@@ -1465,6 +1472,25 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   conversa criada noutra conta para na tela "This session belongs to another account" e a troca
   automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
   [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).
+
+## MCP sem identidade no pool do Codex (13/12/2026)
+
+Relato de uma máquina Windows (Codex 0.173): numa conversa Codex sem terminal ligada ao pool, `who_am_i` e
+`whatsapp_chats` falhavam com `sessao_desconhecida`, enquanto `hangar-send --whoami` no shell da mesma
+conversa acertava. O ambiente do `codex app-server` e do `hangar-cano` do pool não tinha `CP_SESSION_KEY`
+nem `CP_SESSION_NAME`; a recarga da sessão voltava ao mesmo pool e não mudava nada. A identidade por thread
+ia só para `shell_environment_policy.set.*`.
+
+Medido com o `codex app-server` 0.177.3 contra um servidor MCP que registra os cabeçalhos: o override
+`mcp_servers.hangar.http_headers.X-Hangar-Key` no `config` do `thread/start` chega à conexão MCP daquela
+thread (duas threads no mesmo processo mandaram cada uma a sua chave), mantendo o `Authorization` do bloco;
+sem o override o cabeçalho sai vazio; override para um servidor que o `config.toml` não tem recusa o
+`thread/start` com `invalid transport`, e para um MCP stdio (`command`, sem `url`) com
+`http_headers is not supported for stdio`. O `config.toml` é relido a cada `thread/start`: o bloco gravado com
+o app-server já aberto valeu na thread seguinte, então a conferência do arquivo bate com o que o Codex carrega. A retomada de uma conversa já existente não foi medida (a thread de
+teste, sem login, não tinha rollout), nem o Windows.
+
+Prova unitária: `thread_config_sends_the_session_key_to_the_hangar_mcp_only_when_registered`.
 
 ## Pool do Codex sem terminal depois do reinício (11/12/2026)
 
