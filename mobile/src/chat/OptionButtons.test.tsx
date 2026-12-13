@@ -153,6 +153,50 @@ describe('OptionButtons: aprovação de plano', () => {
 });
 
 describe('OptionButtons: links na pergunta', () => {
+  it('link de uma escolha do plano abre sem responder ao pedido', async () => {
+    const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    const onSelect = vi.fn();
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(OptionButtons, {
+        question: 'plan', options: ['[guia](https://example.test/plan)'], interactionId: 'plan-link',
+        planReview: true, onSelect, onCancel: vi.fn(),
+      })));
+      await act(async () => container.querySelector<HTMLElement>('[role="link"]')!.click());
+      expect(open).toHaveBeenLastCalledWith('https://example.test/plan');
+      expect(onSelect).not.toHaveBeenCalled();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('link de permissão mantém o contraste do texto sobre o destaque', async () => {
+    const container = document.createElement('div'); const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(OptionButtons, {
+        question: 'q', options: ['Permitir https://example.test', 'Negar'], onSelect: vi.fn(), onCancel: vi.fn(),
+      })));
+      const link = container.querySelector<HTMLElement>('[role="link"]')!;
+      expect(link.style.color).toBe(link.parentElement!.style.color);
+      expect(link.style.color).not.toBe(link.closest('button')!.style.backgroundColor);
+    } finally { act(() => root.unmount()); }
+  });
+  it('link dentro da opção abre destino completo sem marcar nem enviar', async () => {
+    const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    const onSelect = vi.fn(); const onSubmit = vi.fn();
+    const container = document.createElement('div'); const root = createRoot(container);
+    const url = 'https://example.test/a_(b)?x=1&y=2#parte';
+    await act(async () => root.render(createElement(OptionButtons, {
+      question: 'q', options: [`[ ] [guia](${url})`], onSelect, onSubmit, onCancel: vi.fn(),
+    })));
+    try {
+      const link = container.querySelector<HTMLElement>('[role="link"]');
+      expect(link?.textContent).toBe('guia');
+      await act(async () => link!.click());
+      expect(open).toHaveBeenLastCalledWith(url);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(onSubmit).not.toHaveBeenCalled();
+    } finally { act(() => root.unmount()); }
+  });
   it('URL na pergunta abre fora do app com Linking.openURL', async () => {
     const open = vi.spyOn(Linking, 'openURL');
     const { container, root } = await render('srv pede para abrir https://a.com/x: confirme');

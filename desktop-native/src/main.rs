@@ -16,6 +16,7 @@ mod conversation;
 mod delivery;
 mod editdiff;
 mod fileicons;
+mod http_links;
 mod i18n;
 mod interaction;
 mod media;

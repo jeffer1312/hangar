@@ -1533,8 +1533,16 @@ impl Engine {
         }
     }
 
-    fn codex_notice(&mut self,text:String,effects:&mut Vec<Effect>) {
-        if self.notices_seen.insert(text.clone()) { self.policy("local_output",json!({"text":text}),effects); }
+    /// Aviso sem `threadId` (`shared`) o app-server repete a cada conversa que abre, e o processo compartilhado o
+    /// repassa a todas as sessões: o id fixo por conversa e texto faz a vida nova do ator regravar a mesma linha.
+    /// Sem conversa ainda, sai sem id: segurá-lo o perderia se a conversa não abrir.
+    fn codex_notice(&mut self,text:String,shared:bool,effects:&mut Vec<Effect>) {
+        if !self.notices_seen.insert(text.clone()) { return; }
+        let mut payload = json!({"text":text});
+        if shared && !self.thread_id.is_empty() {
+            payload["entry_id"] = json!(format!("codexnote:{}:{}",self.thread_id,&sha1_smol::Sha1::from(&text).digest().to_string()[..12]));
+        }
+        self.policy("local_output",payload,effects);
     }
 
     fn hook_notice(&mut self,notice:&str,detail:&str,effects:&mut Vec<Effect>) {
@@ -3006,7 +3014,7 @@ impl Engine {
                 return Ok(());
             }
             N::Warning(n) | N::GuardianWarning(n) if n.thread_id.as_deref().is_none_or(|thread|thread == self.thread_id) => {
-                self.codex_notice(format!("Aviso do Codex: {}",n.message),effects);
+                self.codex_notice(format!("Aviso do Codex: {}",n.message),n.thread_id.is_none(),effects);
                 return Ok(());
             }
             // Não são falha e o app-server os repete a cada subida: vão ao diário, não à conversa.
@@ -3016,7 +3024,7 @@ impl Engine {
             }
             N::McpServerStatusUpdated(n) if n.status == "failed" && n.thread_id.as_deref().is_none_or(|thread|thread == self.thread_id) => {
                 let why = n.error.map(|error|format!(": {error}")).unwrap_or_default();
-                self.codex_notice(format!("O servidor MCP `{}` não subiu{why}",n.name),effects);
+                self.codex_notice(format!("O servidor MCP `{}` não subiu{why}",n.name),n.thread_id.is_none(),effects);
                 return Ok(());
             }
             _ => return Ok(()),

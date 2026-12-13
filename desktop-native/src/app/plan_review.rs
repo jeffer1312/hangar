@@ -159,7 +159,7 @@ impl Hangar {
                 Some((cached, view)) if *cached == source => view.clone(),
                 _ => { let view = cx.new(|cx| TextViewState::markdown(&source, cx)); self.plan_view = Some((source, view.clone())); view }
             };
-            let document = div().p(px(22.)).child(TextView::new(&view).selectable(true).scrollable(false).code_block_actions(copy_code));
+            let document = div().p(px(22.)).child(TextView::new(&view).selectable(true).scrollable(false).code_block_actions(copy_code).on_link_click(open_web_link));
             let handle = &self.plan_scroll.1;
             // Fora da tela cheia o texto cede altura ao cabeçalho e às opções, que nunca saem da área da pergunta.
             div().relative().min_h_0().flex().flex_col().when(expanded, |el| el.flex_1().h_full()).when(!expanded, |el| el.flex_shrink(1.))

@@ -149,12 +149,17 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
   `hangar-conversation-transfer`, com o mesmo leitor do chat; a seleção segue o T3 Code: itens inteiros,
   pedido original e mensagens recentes primeiro, ordem e papéis preservados, com referência à fonte
-  completa. O dossiê (`portable_dossier`) mantém somente texto atribuído de usuário e assistente:
+  completa. A seleção comum estima quatro bytes por token para os 16.000 tokens de referência e
+  limita o JSON a 64.000 bytes, incluindo o cabeçalho. Um orçamento explícito menor em bytes
+  continua valendo ([medição](#seleção-do-histórico-entre-agentes-12122026)).
+  O dossiê (`portable_dossier`) mantém somente texto atribuído de usuário e assistente:
   pensamentos, anexos e chamadas/resultados executáveis de ferramenta ficam fora do contexto enviado.
   Imagem que ficou de fora não recusa a troca: o registro grava `images_omitted` e o divisor da conversa
   avisa no nativo e no Expo (`handoff_images_omitted`), em toda troca, inclusive a pedida pelo seletor
   de modelos. O Codex recebe `thread/inject_items` (com fallback de capacidade `128_000` em
-  `hangar-codex-transfer` quando a janela do modelo não vem informada); o Claude retoma uma conversa
+  `hangar-codex-transfer` quando a janela do modelo não vem informada). A estimativa em tokens inclui
+  o dossiê e as instruções, sem consultar os catálogos de skills e ferramentas do destino
+  ([medição da transferência](#orçamento-da-transferência-para-o-codex-12122026)). O Claude retoma uma conversa
   preparada com texto atribuído; Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
   por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
   para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
@@ -544,6 +549,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ao fim da janela de religação (30 s); o pool antigo que recusa soltar é encerrado só se nenhuma outra
   sessão o usa nem tem arquivo de sessão apontando para ele, senão o erro aparece. Ver
   [pool depois do reinício](#pool-do-codex-sem-terminal-depois-do-reinício-11122026).
+- **Pool do Codex sem terminal: a identidade da sessão no MCP `hangar` vai por thread, nunca pelo ambiente.**
+  O app-server do pool não tem `CP_SESSION_KEY`, então o `env_http_headers` do bloco registrado sai sem
+  `X-Hangar-Key`. O `thread_config` (`runtime/codex_launch.rs`) manda
+  `mcp_servers.hangar.http_headers.X-Hangar-Key` no `thread/start` e no `thread/resume`, só quando o
+  `config.toml` da conta tem `[mcp_servers.hangar]` com `url`: override de MCP ausente derruba o
+  `thread/start` com `invalid transport`, e num MCP stdio com `http_headers is not supported for stdio`.
+  O ambiente do pool tira `CP_SESSION_KEY` e `CP_SESSION_NAME` herdados do servidor. Ver [MCP sem identidade no pool](#mcp-sem-identidade-no-pool-do-codex-13122026).
 - **Codex com terminal: o Rust adota o app-server que o lançador criou, sem criar outro.** Abrir
   continua no Python (lançador `hangar-codex-tui`, app-server e TUI no pane); com o Rust de pé, um
   ator `runtime/codex_terminal.rs` assume pelo WebSocket de loopback, conferindo identidade do
@@ -844,6 +856,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O `codexErrorInfo` decide antes do `willRetry`: `usageLimitExceeded`/`rateLimitExceeded` é
   `codex_limite_uso` e `unauthorized` é `codex_sem_login`, no Python e no Rust. Turno `failed`
   sem `codexErrorInfo` não apaga essas duas causas, que vieram no `error` anterior.
+- **Aviso do Codex sem `threadId` é uma linha por conversa e texto.** MCP que não subiu e `warning`
+  sem `threadId` levam o `entry_id` `codexnote:<thread>:<sha1 do texto>`, e a fila regrava a linha
+  que já existe; o que chega antes de a conversa existir sai na hora, sem id. Aviso com `threadId` da
+  conversa é ocorrência e ganha linha nova. Ver
+  [aviso repetido do Codex](#aviso-repetido-do-codex-na-conversa-13122026).
 - **Stop do Codex encerra os comandos que o turno interrompido rodava.** `turn/interrupt` fecha
   o turno e deixa o processo vivo; depois dele vai um `thread/backgroundTerminals/terminate` por
   `processId` de item `commandExecution` ainda aberto DAQUELE turno. Comando de turno anterior
@@ -1460,6 +1477,38 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   conversa criada noutra conta para na tela "This session belongs to another account" e a troca
   automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
   [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).
+
+## MCP sem identidade no pool do Codex (13/12/2026)
+
+Relato de uma máquina Windows (Codex 0.173): numa conversa Codex sem terminal ligada ao pool, `who_am_i` e
+`whatsapp_chats` falhavam com `sessao_desconhecida`, enquanto `hangar-send --whoami` no shell da mesma
+conversa acertava. O ambiente do `codex app-server` e do `hangar-cano` do pool não tinha `CP_SESSION_KEY`
+nem `CP_SESSION_NAME`; a recarga da sessão voltava ao mesmo pool e não mudava nada. A identidade por thread
+ia só para `shell_environment_policy.set.*`.
+
+Medido com o `codex app-server` 0.177.3 contra um servidor MCP que registra os cabeçalhos: o override
+`mcp_servers.hangar.http_headers.X-Hangar-Key` no `config` do `thread/start` chega à conexão MCP daquela
+thread (duas threads no mesmo processo mandaram cada uma a sua chave), mantendo o `Authorization` do bloco;
+sem o override o cabeçalho sai vazio; override para um servidor que o `config.toml` não tem recusa o
+`thread/start` com `invalid transport`, e para um MCP stdio (`command`, sem `url`) com
+`http_headers is not supported for stdio`. O `config.toml` é relido a cada `thread/start`: o bloco gravado com
+o app-server já aberto valeu na thread seguinte, então a conferência do arquivo bate com o que o Codex carrega. A retomada de uma conversa já existente não foi medida (a thread de
+teste, sem login, não tinha rollout), nem o Windows.
+
+Prova unitária: `thread_config_sends_the_session_key_to_the_hangar_mcp_only_when_registered`.
+
+## Aviso repetido do Codex na conversa (13/12/2026)
+
+Numa sessão Codex, o mesmo "O servidor MCP `rea` não subiu" apareceu várias vezes seguidas na
+conversa. O app-server manda `mcpServer/startupStatus/updated` sem `threadId` a cada conversa que abre,
+e o processo compartilhado da conta (`codex_pool.rs`) repassa o que vem sem `threadId` a todas as
+sessões. O `notices_seen` do ator só evitava a repetição dentro da mesma vida: cada vida nova
+(religação ao processo, reinício do servidor) gravava outra linha. O id fixo reaproveita a regravação
+por `entry_id` que a fila já fazia para a falha de hook do Claude. O aviso com `threadId` ficou de fora:
+repetido numa vida nova, ele regravaria a linha antiga, que guarda a hora em que nasceu, e sumiria do
+fim da conversa. A nota que chega antes de a conversa existir chegou a esperar por ela, mas ficava
+perdida quando o `thread/start` falhava; sai na hora, sem id, e no pior caso a conversa ganha uma
+linha a mais.
 
 ## Pool do Codex sem terminal depois do reinício (11/12/2026)
 
@@ -2761,6 +2810,39 @@ comando original voltou com a mesma recusa. Após a correção, texto e Enter ch
 processo `cat`, que devolveu a linha submetida. O observador continuou somente de leitura,
 e o servidor de teste foi encerrado. Os testes também cobrem retorno de erro após a única
 tentativa de recuperação, envio literal de `-c`, cliente explícito e isolamento do psmux.
+
+## Seleção do histórico entre agentes (12/12/2026)
+
+A adaptação inicial do [T3 Code](https://github.com/pingdotgg/t3code/blob/2933415fd/packages/provider-core/src/server/handoffBudget.ts)
+usou o número de tokens diretamente como bytes. A seleção compartilhada agora faz a mesma conversão
+de `handoffByteCap` do T3. O orçamento de 16.000 tokens é aproximado. A verificação da capacidade
+do Codex continua separada e usa o texto escolhido. A mesma seleção também serve ao resumo na
+mudança de máquina.
+
+Com a mesma fonte de 6.792.016 bytes da prova abaixo, o limite anterior levou 20 de 23 mensagens
+e o novo levou todas as 23. O dossiê com cabeçalho passou de 13.591 para 60.860 bytes, cerca de
+17.138 tokens com `o200k_base`. Após reiniciar o app-server do Codex, o pedido ao provedor simulado
+preservou os 24 itens, incluindo o cabeçalho. Na normalização e serialização dos 12 pares entre
+Claude, Codex, Antigravity e Kimi, um pedido de 32.999 bytes chegou inteiro ao formato de destino.
+Esta última prova não abriu sessões nos agentes.
+
+## Orçamento da transferência para o Codex (12/12/2026)
+
+A importação somava os bytes dos catálogos locais como se fossem tokens da conversa. Com o
+Codex 0.177.3, 435 ferramentas ocuparam 1.405.851 bytes e 351 skills mais 263.670 bytes no
+protocolo de consulta. Só as ferramentas já ultrapassavam o limite de compactação de 784.800
+tokens calculado para uma janela de 872.000. O agente monta o próprio conjunto de ferramentas.
+A transferência não precisa de `skills/list` nem de `mcpServerStatus/list`.
+
+O Hangar estima o texto localmente com `o200k_base`. A estimativa considera os itens selecionados,
+o modelo de instruções ativo, os arquivos de instruções e o aviso da troca. Preserva a reserva
+para continuar, as modalidades e o limite de compactação. O transporte continua limitado em bytes.
+A contagem pode diferir da que o provedor informa após o primeiro turno.
+
+Na prova isolada antes de ampliar a seleção, com um histórico Claude de 6.792.016 bytes, o dossiê
+ocupou 13.591 bytes (4.251 tokens estimados). Após reiniciar o app-server e retomar a conversa,
+o pedido capturado em um destino local simulado continha os 21 itens na ordem, com os mesmos
+textos e papéis. A prova não usou inferência externa.
 
 ## Transferência sem versão fixa do Codex (19/11/2026)
 
@@ -6645,8 +6727,8 @@ entre contas Claude.
 A referência é `packages/provider-core/src/server/handoffBudget.ts` e
 `apps/server/src/orchestration-v2/ContextHandoffDelivery.ts` do T3 Code. O algoritmo de seleção
 foi adaptado para Rust, com a licença em `hangar-conversation-transfer/LICENSE-T3`.
-O limite inicial é de 16.000 bytes, limitado a 64.000, cobrando conservadoramente o JSON e a
-atribuição; a importação Codex ainda confere a capacidade efetiva e reserva espaço para continuar.
+A seleção começou com 16.000 bytes, incluindo o JSON e a atribuição. A [correção da unidade](#seleção-do-histórico-entre-agentes-12122026)
+ampliou o limite para 64.000 bytes. A importação Codex ainda confere a capacidade efetiva e reserva espaço para continuar.
 A fonte completa fica em disco e é citada no contexto, permitindo recuperar o que ficou fora.
 Não há resumo gerado por outro modelo.
 

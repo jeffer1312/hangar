@@ -361,14 +361,9 @@ pub(crate) fn terms_panel(stage: &TermsStage, error: Option<String>, server: &st
     panel = match stage {
         TermsStage::Starting => panel.child(waiting("accounts-agy-terms-starting", terms_tr("starting"))),
         TermsStage::Terms(text) => {
-            // Os links dos Termos abrem fora do app, pelo mesmo leitor do cartão de opções.
-            let links = crate::interaction::question_links(text).into_iter().enumerate().map(|(i, url)|
-                Button::new(SharedString::from(format!("accounts-agy-terms-link-{i}"))).small().ghost().icon(IconName::ExternalLink)
-                    .label(url.clone()).on_click(move |_, _, cx| cx.open_url(&url)));
             panel.child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(terms_tr("intro")))
                 .child(div().p(px(12.)).rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::inset())
-                    .text_size(px(12.5)).whitespace_normal().child(text.clone()))
-                .child(div().flex().flex_col().items_start().gap(px(4.)).children(links))
+                    .text_size(px(12.5)).whitespace_normal().child(crate::app::linked_text(text, "agy-terms")))
         }
         TermsStage::Answering => panel.child(waiting("accounts-agy-terms-answering", terms_tr("answering"))),
         TermsStage::Login => panel.child(line(terms_tr("login"))),

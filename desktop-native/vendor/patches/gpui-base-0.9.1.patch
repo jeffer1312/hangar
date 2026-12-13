@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/MODIFICADO.md gpui-base-0.9.1/MODIFICADO.md
 --- gpui-base-0.9.1/MODIFICADO.md
 +++ gpui-base-0.9.1/MODIFICADO.md
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,67 @@
 +# Cópia modificada do gpui-base 0.9.1
 +
 +Origem: crate `gpui-base` 0.9.1 do crates.io (repositório `longbridge/gpui-kit`), checksum `f3e9ae5237737cfd110d0ff513fcd9c20f97d98ebabd0a73164068177f0aca4f`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -68,6 +68,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +- `src/text/inline_flow.rs` e `src/text/inline_object.rs`: o tamanho e a entrelinha medidos (que já trazem o deslocamento global do texto do `gpui-pre`, `text_offset`) voltam ao estilo sem ele, por `gpui::without_text_offset`. Sem isso o deslocamento entrava duas vezes: o trecho era pintado maior que a medida, e o código na linha ficava por cima do texto vizinho.
 +- `src/text/inline.rs`: o tamanho fixo do código na linha (`with_inline_code_style` com `text_size`) recebe o deslocamento, para crescer junto com a prosa. `src/text/node.rs`: a tabela tira o deslocamento do tamanho do corpo antes de reduzi-lo e reaplicá-lo, senão ele entrava duas vezes e a tabela ficava maior que o corpo.
 +- `src/text/streaming.rs`, `src/text/state.rs`, `src/text/node.rs`, `src/text/markdown_ext.rs`, `src/text/text_view.rs` e `src/text/mod.rs`: parsing incremental por bloco estável (`TextViewState::set_streaming_text`, `find_stable_prefix` e `BlockScannerState`) com fallback conservador para parse completo quando há definições de referência/footnote ou fronteiras ambíguas, além de cache LRU global limitado em memória para syntax highlighting de `CodeBlock`. Motivo: durante o streaming de respostas extensas, fechamentos provisórios (`close_hanging`) e citações na cauda alteravam o final do texto e forçavam re-parse completo `O(N^2)` e re-highlight de todos os blocos anteriores.
++- `src/text/inline.rs`: o link continua ouvindo a soltura do mouse mesmo quando havia texto selecionado no desenho anterior. O próprio evento consulta a seleção atual. Assim, o primeiro clique no link depois de copiar um trecho não aciona o botão que contém o texto.
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/button.rs gpui-base-0.9.1/src/button.rs
 --- gpui-base-0.9.1/src/button.rs
 +++ gpui-base-0.9.1/src/button.rs
@@ -1005,6 +1006,19 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              .unwrap_or(body * self.font_size_scale.unwrap_or(1.))
      }
  
+@@ -1502,10 +1504,8 @@
+                     }
+                 }
+             });
+-        }
+-
+-        if !is_selection {
+-            // click to open link
++            // Modified for Hangar: o novo clique limpa a seleção antes de redesenhar.
++            // O MouseUp já consulta a seleção atual para ignorar arrastos.
+             window.on_mouse_event({
+                 let links = self.links.clone();
+                 let text_layout = text_layout.clone();
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/markdown_ext.rs gpui-base-0.9.1/src/text/markdown_ext.rs
 --- gpui-base-0.9.1/src/text/markdown_ext.rs
 +++ gpui-base-0.9.1/src/text/markdown_ext.rs

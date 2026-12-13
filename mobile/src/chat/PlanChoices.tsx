@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { planChoiceKey, type PlanChoiceKey } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../ui/Icon';
+import { InlineText } from './InlineText';
 
 const labels: Record<PlanChoiceKey, () => string> = {
   approve: () => m.native_plan_review_approve(),
@@ -19,11 +20,12 @@ interface Props {
   options: string[];
   busy: boolean;
   error: string;
+  onLinkError: (message: string) => void;
   onSelect: (option: number, text?: string) => void;
   onCancel: () => void;
 }
 
-export function PlanChoices({ options, busy, error, onSelect, onCancel }: Props) {
+export function PlanChoices({ options, busy, error, onLinkError, onSelect, onCancel }: Props) {
   const { theme } = useUnistyles();
   // O pai remonta pelo ID do pedido. Voltar à decisão não descarta o que já foi escrito.
   const [editing, setEditing] = useState<number | null>(null);
@@ -82,7 +84,9 @@ export function PlanChoices({ options, busy, error, onSelect, onCancel }: Props)
               >
                 {primary ? <Icon name="Check" size={17} color={theme.tokens.text.inverse} /> : null}
                 {key === 'changes' ? <Icon name="Pencil" size={16} color={theme.tokens.text.primary} /> : null}
-                <Text style={[styles.label, primary && styles.primaryLabel]}>{label}</Text>
+                {key ? <Text style={[styles.label, primary && styles.primaryLabel]}>{label}</Text> : (
+                  <InlineText style={styles.label} onLinkError={onLinkError}>{raw}</InlineText>
+                )}
               </Pressable>
             );
           })}

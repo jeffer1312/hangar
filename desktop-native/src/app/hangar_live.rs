@@ -261,7 +261,7 @@ impl Hangar {
                         .text_color(if t.term.alive { theme::text() } else { theme::muted() }).child(t.term.label.clone()))
                     .child(div().min_w_0().truncate().text_xs()
                         .text_color(if !t.term.alive { theme::danger() } else if asking { theme::warning_text() } else { theme::faint() }).child(meta)))
-                .when_some(t.question.as_ref().filter(|_| asking), |el, q| el.child(div().pl(px(18.)).text_xs().text_color(theme::muted()).whitespace_normal().child(q.text.clone())))
+                .when_some(t.question.as_ref().filter(|_| asking), |el, q| el.child(div().pl(px(18.)).text_xs().text_color(theme::muted()).whitespace_normal().child(questions::linked_text(&q.text, "shortcut-summary"))))
                 .child(div().pl(px(18.)).flex().flex_wrap().gap(px(6.))
                     .children(acts.iter().enumerate().map(|(n, act)| self.hangar_button(&server, &t.term.id, *act, row == 0 && n == 0, cx)))));
         }
@@ -558,7 +558,7 @@ impl Render for QuestionCard {
         match question {
             Some(question) => {
                 card = card.child(div().flex().flex_col().gap(px(8.))
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).whitespace_normal().child(question.text.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).whitespace_normal().child(questions::linked_text(&question.text, "shortcut-question")))
                     .child(Input::new(&self.input))
                     .when(!question.default.is_empty(), |el| el.child(div().text_size(px(12.)).text_color(theme::faint()).child(tr_shared("pergunta_padrao", &[])))));
             }
