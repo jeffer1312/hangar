@@ -19,6 +19,7 @@ static RESTRICTED: LazyLock<RegexSet> = LazyLock::new(|| {
         r"(?i)@|\[\[|\]\s*\(|\]\s*\[|<[^>]*>|\.(?:jsonl|sqlite3?|env|pem)\b",
         r"(?i)\b(?:memory|note|session|conversation|transcript|hangar-ref|memória|sessão)[-_ ]?(?:id)?\s*[:=]|(?:\.hangar|\.claude|\.codex|\.ssh)\b",
         r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+        r#"(?i)\b(?:accessToken|refreshToken|idToken|apiKey|clientSecret|dbPassword|authToken|privateKey|accessKey)["']?\s*[:=]"#,
         // Também recusa credenciais que já tenham passado por uma máscara parcial.
         r#"(?i)\b(?:[a-z0-9]+_)*(?:password|passwd|senha|segredo|chave|key|secret|token|authorization|credencial|credential)["']?\s*[:=]|\b(?:bearer|basic)\s+\S+"#,
         r"(?i)\b(?:password|passwd|senha|segredo|token|credencial|credential|secret|chave(?:\s+(?:de\s+)?api)?|api[-_ ]?key)\b\s*(?:é|eh|is|vale|igual a|->|=>)\s*\S",

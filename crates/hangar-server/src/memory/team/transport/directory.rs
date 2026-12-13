@@ -113,7 +113,15 @@ pub(in crate::memory::team) async fn directory(
         return Err(Error::Invalid);
     }
     #[cfg(test)]
-    let result = st.team_transport.simulation()?.directory;
+    let result = {
+        let directory = st.team_transport.simulation()?.directory;
+        let pause = st.team_transport.pause_directory.lock().unwrap().take();
+        if let Some((started, resume)) = pause {
+            started.send(()).unwrap();
+            resume.await.unwrap();
+        }
+        directory
+    };
     #[cfg(not(test))]
     let result = {
         let connection = connected(st).await?;

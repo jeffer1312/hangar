@@ -621,6 +621,10 @@ fn credential_labels_do_not_match_the_suffix_of_an_unrelated_word() {
         "key: exemplo",
         "API_KEY=valor",
         "SERVICE_TOKEN=valor",
+        "accessToken: exemplo",
+        "apiKey: exemplo",
+        "clientSecret = exemplo",
+        "dbPassword=exemplo",
     ] {
         assert!(matches!(validate_query(private), Err(Error::Invalid)));
         assert!(matches!(

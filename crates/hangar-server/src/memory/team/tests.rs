@@ -407,18 +407,46 @@ async fn offline_status_never_returns_a_binding_removed_during_the_request() {
 }
 
 #[tokio::test]
-async fn registry_observations_are_ordered_by_project() {
-    let locks = RegistryLocks::default();
-    let first = locks.acquire("portal").await.unwrap();
-    let next = locks.acquire("portal");
-    tokio::pin!(next);
-    assert!(futures_util::poll!(&mut next).is_pending());
-    let separate = locks.acquire("sala");
-    tokio::pin!(separate);
-    assert!(futures_util::poll!(&mut separate).is_ready());
-    drop(first);
-    assert!(matches!(
-        futures_util::poll!(&mut next),
-        std::task::Poll::Ready(Ok(_))
-    ));
+async fn grant_rechecks_the_membership_after_a_slower_status_request() {
+    let admin = Machine::new("ana", "portal");
+    let user = Machine::new("bia", "local");
+    start(&admin, &user).await;
+    let status = admin.ok(json!({"op":"status"})).await;
+    let previous = status["membership_tags"]["bia"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let project = status["binding"]["project"].clone();
+    let (began, started) = tokio::sync::oneshot::channel();
+    let (resume, release) = tokio::sync::oneshot::channel();
+    *admin.st.team_transport.pause_directory.lock().unwrap() = Some((began, release));
+    let status = admin.ok(json!({"op":"status"}));
+    let change = async {
+        started.await.unwrap();
+        let mut replacement = admin.directory.clone();
+        replacement.memberships.insert("bia".into(), "c".repeat(64));
+        admin.st.team_transport.mock(replacement, |_, _, _| {
+            Box::pin(async { Err(Error::Unavailable) })
+        });
+        let grant = admin.send(
+            json!({"op":"grant","project":project,"membership_tag":previous,"account":"bia","role":"reader"}),
+            StatusCode::CONFLICT,
+        );
+        tokio::pin!(grant);
+        let response = futures_util::poll!(&mut grant);
+        resume.send(()).unwrap();
+        if let std::task::Poll::Ready(done) = response {
+            return done;
+        }
+        grant.await
+    };
+    let (seen, changed) = tokio::join!(status, change);
+    assert_eq!(seen["registry"]["role"], "admin");
+    assert_eq!(changed["code"], "memory_conflict");
+    let actual = admin.ok(json!({"op":"status"})).await;
+    assert_ne!(actual["membership_tags"]["bia"], previous);
+    assert_eq!(
+        actual["registry"]["audience"],
+        json!([{"account":"ana","role":"admin"}])
+    );
 }

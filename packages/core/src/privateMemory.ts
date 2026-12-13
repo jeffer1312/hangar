@@ -135,11 +135,11 @@ export function projectMemory(server: Server, scope: MemoryScope) {
   // O vínculo pode mudar sem trocar a vida da sessão. Só uma recarga adota outro projeto.
   let scopeId: string | undefined;
   const changed = () => Object.assign(new Error('memory_scope_changed'), { code: 'memory_scope_changed' });
-  const post = async <T>(action: string, params: object = {}): Promise<T> => {
+  const post = async <T>(action: string, params: object = {}, timeoutMs?: number): Promise<T> => {
     if (!scopeId && action !== 'search') throw changed();
     const result = await apiFetchForServer<T & {scope_id: string}>(server, '/api/memory', {
       method: 'POST', body: JSON.stringify({action, session: scope.session, lifecycle_id: scope.lifecycle_id, scope_id: scopeId, ...params}),
-    });
+    }, timeoutMs);
     if (typeof result?.scope_id !== 'string' || !result.scope_id || (scopeId && result.scope_id !== scopeId)) throw changed();
     scopeId = result.scope_id;
     return result;
@@ -157,7 +157,7 @@ export function projectMemory(server: Server, scope: MemoryScope) {
       }),
     semanticStatus: () => post<{semantic:MemorySemantic}>('semantic_status'),
     team: async (request:TeamRequest, binding:TeamBinding | null) =>
-      checkedTeamStatus(await post<TeamStatus>('team', {command:teamCommand(request,binding)})),
+      checkedTeamStatus(await post<TeamStatus>('team', {command:teamCommand(request,binding)}, 90_000)),
     read: (id:string) => post<{note:MemoryNote}>('read',{id}),
     history: (id:string) => post<{notes:MemoryNote[]}>('history',{id}),
     save: (note:ReturnType<typeof memoryCorrection>) => post<{note:MemoryNote}>('save',{note}),

@@ -189,6 +189,7 @@ impl Notebook {
             }
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.epoch += 1;
                     eprintln!("[memória] Consulta da equipe encerrada ao sair da janela");
                     this.clear_access(cx)
                 }
@@ -244,7 +245,7 @@ impl Panel {
             &self.runtime,
             async move {
                 let data = api
-                    .server_send(reqwest::Method::POST, &["memory"], Some(body), 20)
+                    .server_send(reqwest::Method::POST, &["memory"], Some(body), 90)
                     .await?;
                 serde_json::from_value::<Status>(data)
                     .map_err(|_| Failure::local("invalid_response"))
@@ -317,6 +318,7 @@ impl Panel {
                         });
                     }
                     Err(e) if e.code.as_deref() != Some("memory_scope_changed") => {
+                        this.epoch += 1;
                         this.clear_access(cx);
                         this.recoverable = matches!(op.as_str(), "status" | "recover");
                         let denied = e.code.as_deref() == Some("memory_unknown_project")
@@ -404,8 +406,8 @@ impl Panel {
         self.status = Some(data);
     }
 
+    // Expirar a exibição não invalida a resposta de uma operação ainda em andamento.
     fn clear_access(&mut self, cx: &mut Context<Self>) {
-        self.epoch += 1;
         self.selected = None;
         self.access = false;
         self.confirm = None;

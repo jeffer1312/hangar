@@ -33,6 +33,13 @@ pub(crate) struct Service {
     pending: Mutex<HashMap<String, Intent>>,
     #[cfg(test)]
     simulation: Mutex<Option<Simulation>>,
+    #[cfg(test)]
+    pub(super) pause_directory: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
 }
 
 #[cfg(test)]

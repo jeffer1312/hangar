@@ -329,6 +329,16 @@ async fn attach(
     if address != directory.address || !transport::valid_address(&address, &directory.account) {
         return Err(Error::ScopeChanged);
     }
+    // O supervisor pode ter esperado pela publicação enquanto a associação mudava.
+    let refreshed = transport::directory(st, &org).await?;
+    if refreshed.address != address
+        || refreshed.account != directory.account
+        || refreshed.memberships.get(&directory.account)
+            != directory.memberships.get(&directory.account)
+    {
+        return Err(Error::ScopeChanged);
+    }
+    let directory = refreshed;
     let account = directory.account.clone();
     let (binding, registry, members) = if let Some(name) = name {
         let card = Card {

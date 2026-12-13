@@ -35,7 +35,6 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
   const [authorization, renew] = useState(0);
 
   const clear = useCallback(() => {
-    ++epoch.current;
     setStatus(previous => previous && expireTeam(previous));
     setDraft(previous => previous?.id ? undefined : previous);
     confirm(undefined);
@@ -112,6 +111,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
   useEffect(() => {
     const visibility = AppState.addEventListener('change', state => {
       if (state !== 'active') {
+        ++epoch.current;
         console.info('[memória] Consulta da equipe encerrada ao sair da tela');
         clear();
       }
@@ -120,6 +120,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
   }, [clear]);
   useEffect(() => {
     if (!status?.online) return;
+    // A autorização para exibir o conteúdo vence antes do prazo de uma nova consulta.
     const timeout = setTimeout(() => {
       console.info('[memória] Validade da consulta da equipe encerrada');
       clear();

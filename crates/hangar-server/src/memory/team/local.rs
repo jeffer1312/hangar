@@ -165,11 +165,7 @@ pub(super) async fn locked<T: Send + 'static>(
             let old = local.clone();
             let value = work(root, &mut local)?;
             if old != local {
-                std::fs::create_dir_all(root.join("team-local"))?;
-                atomic_write(
-                    &file,
-                    &serde_json::to_vec(&local).map_err(|_| Error::Unavailable)?,
-                )?;
+                persist(root, &file, &old, &local)?;
             }
             Ok(value)
         })
@@ -198,4 +194,31 @@ pub(super) async fn update(
         Ok(current.clone())
     })
     .await
+}
+
+fn persist(root: &Path, file: &Path, old: &Local, next: &Local) -> Result<(), Error> {
+    let bytes = serde_json::to_vec(next).map_err(|_| Error::Unavailable)?;
+    let result =
+        std::fs::create_dir_all(root.join("team-local")).and_then(|_| atomic_write(file, &bytes));
+    if let Err(error) = result {
+        // Um erro de sincronização após a troca do arquivo pode deixar o vínculo já publicado.
+        let unchanged = match read_replaced(file) {
+            Ok(data) => serde_json::from_slice::<Local>(&data).is_ok_and(|saved| saved == *old),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        if unchanged
+            && old.binding.is_none()
+            && let Some(link) = &next.binding
+            && link.hosted
+            && valid_id(&link.card.project)
+        {
+            let dir = root.join("projects").join(&link.card.project);
+            if !dir.is_symlink() && !root.join("projects").is_symlink() {
+                std::fs::remove_file(dir.join("decisions.sqlite3"))?;
+                std::fs::remove_dir(dir)?;
+            }
+        }
+        return Err(error.into());
+    }
+    Ok(())
 }
