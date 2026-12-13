@@ -422,6 +422,15 @@ pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     crate::http_route_response::suppress_head(&method,&mut response);
     response
 }
+// A CLI antiga também usa o token do dono em sessões de convidados.
+fn loop_owner(source: Option<hangar_telemetry::events::MessageSource>, private: impl FnOnce() -> bool) -> bool {
+    match source {
+        None => false,
+        Some(hangar_telemetry::events::MessageSource::Unknown) => private(),
+        Some(_) => true,
+    }
+}
+
 async fn admit(st:&Arc<AppState>,peer:SocketAddr,mut req:Request)->Response {
     if let Some(response)=crate::http_body_limit::precheck(req.headers()){return response;}
     let decoded=percent_decode_str(req.uri().path()).decode_utf8_lossy();
@@ -429,6 +438,7 @@ async fn admit(st:&Arc<AppState>,peer:SocketAddr,mut req:Request)->Response {
     let (_,https)=st.cfg.trusted.resolve(peer.ip(),req.headers());
     if let Some(response)=crate::http_route_response::response(&decision,req.method(),req.uri(),req.headers(),https,&st.cfg.listen.to_string()){return response;}
     let Some((name,operation))=op(req.method(),req.uri().path()) else{return http_response(StatusCode::NOT_FOUND,json!({"detail":"Not Found"}));};
+    let epoch = crate::telemetry_hooks::message_epoch(st.counting());
     // FastAPI lê a sintaxe JSON antes das dependências; o schema vem depois delas.
     if schema_name(operation).is_some() && crate::http_body_input::is_json(req.headers()) {
         let (parts,body)=req.into_parts();
@@ -440,14 +450,16 @@ async fn admit(st:&Arc<AppState>,peer:SocketAddr,mut req:Request)->Response {
         req=Request::from_parts(parts,axum::body::Body::from(bytes));
     }
     let (_,caller)=match crate::routes::who(st,peer,&req).await {Ok(value)=>value,Err(error)=>return crate::auth::unavailable(error)};
-    let owner = matches!(&caller, Some(crate::share::caller::Caller::Owner))
-        && crate::telemetry_hooks::eligible_request(&req) && declared_source(req.headers()).is_some();
+    let owner = matches!(operation, Op::Create | Op::Resolve)
+        && matches!(&caller, Some(crate::share::caller::Caller::Owner))
+        && crate::telemetry_hooks::eligible_request(&req)
+        && loop_owner(declared_source(req.headers()), || crate::telemetry_hooks::terminal::owner_in(st, &name));
     match caller {
         Some(caller) if caller.can(&name,req.method())=>{},
         Some(_)=>return StatusCode::FORBIDDEN.into_response(),
         None=>if let Err(response)=crate::routes::owner_gate(st,peer,&req).await{return response;},
     }
-    MessageContext::request(st, &req, owner).scope(serve(st, req, owner)).await
+    MessageContext::request(st, &req, owner).since(epoch).scope(serve(st, req, owner)).await
 }
 async fn serve(st: &Arc<AppState>, req: Request, owner: bool) -> Response {
     let Some((name, operation)) = op(req.method(), req.uri().path()) else {

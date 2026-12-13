@@ -42,6 +42,15 @@ impl Backend for Fake {
 
 fn row(v: Value) -> SessionRow { serde_json::from_value(v).unwrap() }
 
+#[test]
+fn message_source_loop_owner_requires_proof_for_legacy_clients() {
+    use hangar_telemetry::events::MessageSource;
+    assert!(!loop_owner(Some(MessageSource::Unknown), || false));
+    assert!(loop_owner(Some(MessageSource::Unknown), || true));
+    assert!(!loop_owner(None, || true));
+    assert!(loop_owner(Some(MessageSource::Person), || false));
+}
+
 #[tokio::test]
 async fn message_source_automation_loop_counts_goal_and_retry_without_exposing_owner() {
     use hangar_telemetry::events::{Event, MessageSource};

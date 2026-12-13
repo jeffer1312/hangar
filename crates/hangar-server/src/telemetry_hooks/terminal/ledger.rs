@@ -49,6 +49,11 @@ impl Ledger {
         if !self.exhausted { self.pending.push_back(Reservation { key, offset, text, abandoned: false }); }
     }
 
+    // Resposta não tem linha na fila para expirar a reserva.
+    pub(super) fn finish_answer(&mut self, key: u64, may_have_written: bool) {
+        if may_have_written { self.abandon(key); } else { self.cancel(key); }
+    }
+
     // A prova atrasada ainda vale para a entrega que a fila desistiu de esperar.
     pub(super) fn abandon(&mut self, key: u64) {
         self.uncertain.retain(|&id| id != key);
@@ -186,6 +191,24 @@ mod tests {
         assert!(ledger.direct("other", 5, &[fingerprint("nova")]));
         assert!(!ledger.direct("late", 10, &[fingerprint("eco")]));
         assert!(ledger.direct("typed", 15, &[fingerprint("eco")]));
+    }
+
+    #[test]
+    fn message_source_terminal_answer_releases_direct_input_and_only_skips_possible_echo() {
+        let reply = [fingerprint("resposta")];
+        for may_have_written in [false, true] {
+            let mut ledger = Ledger::default();
+            ledger.reserve(7, 0, reply[0]);
+            ledger.finish_answer(7, may_have_written);
+            assert!(ledger.direct("other", 1, &[fingerprint("outra")]));
+            assert_eq!(ledger.direct("same", 2, &reply), !may_have_written);
+            assert!(ledger.direct("again", 3, &reply));
+        }
+        let mut ledger = Ledger::default();
+        ledger.reserve(7, 0, reply[0]);
+        assert!(!ledger.direct("early", 1, &reply));
+        ledger.finish_answer(7, true);
+        assert!(ledger.direct("typed", 2, &reply));
     }
 
     #[test]

@@ -70,8 +70,15 @@ fn delivery(id:&str,result:DeliveryResult)->RuntimeReply {
     reply(id,disposition,serde_json::to_value(result).unwrap())
 }
 
+type OnQueued = Box<dyn FnOnce() + Send + Sync>;
+
+enum InputRow {
+    New(Option<OnQueued>),
+    Existing(String),
+}
+
 enum Message {
-    Command {id:String,kind:String,payload:Value,response:oneshot::Sender<Result<RuntimeReply,RuntimeError>>},
+    Command {id:String,kind:String,payload:Value,on_queued:Option<OnQueued>,response:oneshot::Sender<Result<RuntimeReply,RuntimeError>>},
     Queue {id:String,action:Action,response:oneshot::Sender<Result<Value,RuntimeError>>},
     Lifecycle {id:String,action:Action,response:oneshot::Sender<Result<Value,RuntimeError>>},
     /// Operação de mod; `start_by`: depois disso ela não age (C1).
@@ -91,8 +98,11 @@ impl TerminalHandle {
         self.control(command.operation_id,kind,command.payload).await
     }
     pub async fn control(&self,id:String,kind:String,payload:Value)->Result<RuntimeReply,RuntimeError> {
+        self.control_observed(id,kind,payload,None).await
+    }
+    pub(crate) async fn control_observed(&self,id:String,kind:String,payload:Value,on_queued:Option<OnQueued>)->Result<RuntimeReply,RuntimeError> {
         if self.closed.load(Ordering::Acquire) {return Err(error("runtime_stopping"));}
-        let (response,receive)=oneshot::channel(); self.sender.send(Message::Command {id,kind,payload,response}).await.map_err(|_|error("runtime_closed"))?;
+        let (response,receive)=oneshot::channel(); self.sender.send(Message::Command {id,kind,payload,on_queued,response}).await.map_err(|_|error("runtime_closed"))?;
         receive.await.map_err(|_|error(super::protocol::REPLY_LOST))?
     }
     pub async fn queue(&self,id:String,action:Action)->Result<Value,RuntimeError> {
@@ -619,8 +629,8 @@ impl Executor {
                         // passado o prazo o `execute` as recusa como antes.
                         if !self.starting.is_empty() {
                             if self.conversation_pending().await {continue;}
-                            while let Some(Message::Command {id,kind,payload,response})=self.starting.pop_front() {
-                                let result=self.execute(&id,&kind,payload,None,false,false).await;
+                            while let Some(Message::Command {id,kind,payload,on_queued,response})=self.starting.pop_front() {
+                                let result=self.execute(&id,&kind,payload,InputRow::New(on_queued),false,false).await;
                                 let _=response.send(result);
                             }
                         }
@@ -675,12 +685,12 @@ impl Executor {
             };
             if starting {if let Some(message)=message {self.starting.push_back(message);} continue;}
             match message {
-                Some(Message::Command {id,kind,payload,response})=>{
+                Some(Message::Command {id,kind,payload,on_queued,response})=>{
                     let result=if matches!(kind.as_str(),"keyboard_loan"|"keyboard_return") {self.loan_control(&id,&kind,&payload)}
                         // Fora do `execute`: o Orientar entrega pela drenagem, que já chama o `execute`.
                         else if kind=="steer_entry" {self.steer_entry(&id,&payload).await}
                         else if kind=="steer_first" {self.steer_first(&id).await}
-                        else {self.execute(&id,&kind,payload,None,false,false).await};
+                        else {self.execute(&id,&kind,payload,InputRow::New(on_queued),false,false).await};
                     let _=response.send(result);},
                 Some(Message::Queue {id,action,response})=>{
                     let retry_batch=matches!(&action,Action::Append {delivered:false,..}|Action::Edit {..}|Action::Cancel {..}|Action::Remove {..});
@@ -723,10 +733,8 @@ impl Executor {
                     let _=response.send(result);},
                 Some(Message::Transcript(path,response))=>{
                     if self.target.transcript!=path {
+                        inputs.follow_transcript(&path);
                         self.target.transcript=path;
-                        if let Ok(state)=self.queue.snapshot().await {
-                            inputs=crate::telemetry_hooks::terminal::Watch::attach(&state,&self.target.binding.conversation,hangar_transcript::Provider::Claude,&self.target.transcript);
-                        }
                     }
                     let _=response.send(());
                 },
@@ -1143,7 +1151,7 @@ impl Executor {
     }
 
     /// `steer`: o "Orientar" de uma entrada, que passa pelo turno em curso em vez de esperar o Claude parar.
-    async fn execute(&mut self,id:&str,kind:&str,mut payload:Value,entry:Option<String>,steer:bool,native_only:bool)->Result<RuntimeReply,RuntimeError> {
+    async fn execute(&mut self,id:&str,kind:&str,mut payload:Value,entry:InputRow,steer:bool,native_only:bool)->Result<RuntimeReply,RuntimeError> {
         if !valid_operation_id(id) {return Err(error("operation_id"));}
         // Texto colado no Windows chega com `\r\n`; o `\r` é controle e o Claude Code só entende `\n`. Outro controle
         // colado (um NUL invisível) sai do texto: recusar travava o envio sem a pessoa ver o que apagar.
@@ -1221,7 +1229,11 @@ impl Executor {
         let prompt=kind=="input"; let slash=prompt && text.trim_start().starts_with('/');
         // "Na conversa": digitada com o turno em curso, o Claude Code a guarda e a lê na pausa seguinte, sem cortar.
         let conversation=prompt && !slash && payload["conversation"]==true;
-        let row_id=if prompt && !slash {Some(entry.unwrap_or_else(||id.into()))}else{None};
+        let (row_id,on_queued)=match entry {
+            _ if !prompt || slash=>(None,None),
+            InputRow::New(observer)=>(Some(id.into()),observer),
+            InputRow::Existing(row)=>(Some(row),None),
+        };
         let prepared=self.action(Action::Prepare {id:id.into(),payload:original,entry_id:row_id.clone()}).await?;
         if let Some(disposition)=match prepared["status"].as_str() {
             Some("accepted"|"confirmed")=>Some(Disposition::Accepted),Some("rejected")=>Some(Disposition::Rejected),_=>None,
@@ -1236,6 +1248,8 @@ impl Executor {
                 let append=if conversation {Action::AppendConversation {text:text.into(),pre_transcript,entry_id:Some(row.clone())}}
                     else {Action::Append {text:text.into(),delivered:false,ts:None,pre_transcript,entry_id:Some(row.clone())}};
                 self.services("maintenance","maintenance","").action_held("queue",append,true).await?;
+                // A linha já está no SQLite, mesmo se a projeção no Finish falhar.
+                if let Some(accepted)=on_queued {accepted();}
                 self.batch_blocked=false;
                 fresh=true;
             }
@@ -1741,7 +1755,7 @@ impl Executor {
         let mut payload=json!({"text":row["text"],"pre_transcript":row["pre_transcript"]==true});
         // Só a escolhida a dedo leva a marca; o lote é fila comum.
         if directed && row["conversation"]==true {payload["conversation"]=json!(true);}
-        let outcome=self.execute(&attempt,"input",payload,Some(row_id),steer,native_only).await?;
+        let outcome=self.execute(&attempt,"input",payload,InputRow::Existing(row_id),steer,native_only).await?;
         if directed && self.batch_blocked {self.batch_blocked=false;self.publish().await?;}
         Ok(json!({"drained":1,"reply":outcome}))
     }
@@ -1917,7 +1931,7 @@ impl Executor {
         }
         let state=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
         let Some(first)=super::queue::waiting_ids(&state,self.target.created).into_iter().next() else {
-            return self.execute(id,"steer",json!({}),None,false,false).await;
+            return self.execute(id,"steer",json!({}),InputRow::New(None),false,false).await;
         };
         let mut answer=self.steer_entry(id,&json!({"entry_id":first})).await?;
         answer.payload["entry_id"]=json!(first);

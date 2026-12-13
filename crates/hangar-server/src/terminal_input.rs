@@ -1401,8 +1401,14 @@ impl TerminalDriver {
         }
         if self.services.writing().await.is_err() { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Write, "write_journal"); }
         let guard = expected.map(|expected| GuardedText { expected,closed:true,pane:None,input:Some((text,&before)),allow_owned:false });
+        let answer = expected.and_then(|_| {
+            crate::telemetry_hooks::terminal::answer(&self.binding.name, &self.binding.conversation, id, text)
+        });
         let write = if use_clipboard { self.clipboard_guarded(text, guard).await }
             else if pasted { self.paste_guarded(text, id, guard).await } else { self.literal_guarded(text, guard, direct).await };
+        if let Some(answer) = answer {
+            answer.finish(write.is_ok() || write.as_ref().is_err_and(|e| e.may_have_written));
+        }
         if let Err(e) = write {
             if !e.may_have_written { return Self::failed(e, DeliveryStage::Write); }
             if expected.is_some() { return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Write, "erro_sem_confirmacao_resposta"); }
@@ -1715,7 +1721,6 @@ impl TerminalDriver {
             };
             if !self.verify().await.is_ok_and(|facts| facts.ready && !facts.open_question) { continue; }
             if let Err(error) = self.check_source(expected, true) { return Self::interaction_failure(error, true); }
-            crate::telemetry_hooks::terminal::answer(&self.binding.name, &self.binding.conversation, operation_id, text);
             let mut result = self.deliver(text, operation_id, before, None, Some(expected), true).await;
             if result.disposition != Disposition::Accepted {
                 result.disposition = Disposition::Unknown;

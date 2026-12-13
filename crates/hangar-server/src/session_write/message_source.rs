@@ -64,6 +64,10 @@ impl MessageContext {
 
     pub(super) fn epoch(self) -> Option<u64> { self.0.map(|(epoch, _)| epoch) }
 
+    pub(crate) fn since(self, epoch: Option<u64>) -> Self {
+        if self.epoch() == epoch { self } else { Self::default() }
+    }
+
     pub(super) fn record(self, telemetry: Option<&Telemetry>, provider: &str, terminal: bool, steer: bool, origin: Option<SenderOrigin>) {
         let Some((epoch, source)) = self.0 else { return };
         let (provider, surface) = super::input::wire_session(provider, terminal);
@@ -102,6 +106,15 @@ pub(crate) fn declared_source(headers: &HeaderMap) -> Option<MessageSource> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_source_loop_consent_must_cover_the_body_read() {
+        let current = MessageContext(Some((2, MessageSource::Person)));
+        assert_eq!(current.since(Some(1)).wire_source(), "excluded");
+        assert_eq!(current.since(None).wire_source(), "excluded");
+        assert_eq!(current.since(Some(2)).wire_source(), "person");
+        assert_eq!(MessageContext::default().since(Some(2)).wire_source(), "excluded");
+    }
 
     #[test]
     fn message_source_remote_notice_requires_proven_origin() {

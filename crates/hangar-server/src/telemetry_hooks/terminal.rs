@@ -35,7 +35,7 @@ struct Life {
     generation: u64,
     conversation: Mutex<String>,
     provider: Provider,
-    path: PathBuf,
+    path: Mutex<PathBuf>,
     dirty: AtomicBool,
     guest_input: AtomicBool,
     reader: Mutex<reader::Reader>,
@@ -88,11 +88,17 @@ impl Watch {
         }
         let life = Arc::new(Life {
             name: state.name.clone(), key: state.owner_key.clone(), generation: state.generation,
-            conversation: Mutex::new(conversation.into()), provider, path: path.into(),
+            conversation: Mutex::new(conversation.into()), provider, path: Mutex::new(path.into()),
             dirty: AtomicBool::new(fresh), guest_input: AtomicBool::new(guest_input), reader: Mutex::new(reader), book: Mutex::new((epoch, ledger)),
         });
         ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).insert(state.name.clone(), Arc::downgrade(&life));
         Self { life, last: Instant::now() }
+    }
+
+    // Mudar de pasta mantém a conversa e as reservas, inclusive as que não têm linha na fila.
+    pub(crate) fn follow_transcript(&mut self, path: &Path) {
+        *self.life.path.lock().unwrap_or_else(|e| e.into_inner()) = path.into();
+        self.life.dirty.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn tick(&mut self) {
@@ -104,8 +110,10 @@ impl Watch {
             let epoch = life.sync();
             let Some(epoch) = epoch else { *reader = reader::Reader::default(); return };
             let conversation = life.conversation.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            match reader.read(life.provider, &conversation, &life.path, epoch) {
+            let path = life.path.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            match reader.read(life.provider, &conversation, &path, epoch) {
                 Ok(inputs) => {
+                    if *life.path.lock().unwrap_or_else(|e| e.into_inner()) != path { return; }
                     for (offset, input) in inputs {
                         life.consume(epoch, offset, input);
                     }
@@ -167,7 +175,9 @@ pub(crate) fn guest_input(name: &str) {
 pub(crate) fn changed(paths: &[PathBuf]) {
     let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     for entry in active.values().filter_map(Weak::upgrade) {
-        if paths.contains(&entry.path) { entry.dirty.store(true, Ordering::Relaxed); }
+        if paths.contains(&entry.path.lock().unwrap_or_else(|e| e.into_inner())) {
+            entry.dirty.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -200,12 +210,35 @@ pub(crate) fn dispatch(state: &State, id: &str, receipt: Option<u64>) {
     }
 }
 
-pub(crate) fn answer(name: &str, conversation: &str, id: &str, text: &str) {
-    if let Some(life) = active(name) && *life.conversation.lock().unwrap_or_else(|e| e.into_inner()) == conversation {
-        let enabled = life.sync().is_some();
-        let mut book = life.book.lock().unwrap_or_else(|e| e.into_inner());
-        if enabled { book.1.reserve(fingerprint(id), 0, fingerprint(text)); } else { book.1.untracked(fingerprint(id)); }
+pub(crate) struct AnswerReservation {
+    life: Arc<Life>,
+    key: u64,
+    may_have_written: bool,
+}
+
+impl AnswerReservation {
+    pub(crate) fn finish(mut self, may_have_written: bool) {
+        self.may_have_written = may_have_written;
     }
+}
+
+impl Drop for AnswerReservation {
+    fn drop(&mut self) {
+        self.life.book.lock().unwrap_or_else(|e| e.into_inner()).1.finish_answer(self.key, self.may_have_written);
+    }
+}
+
+pub(crate) fn answer(name: &str, conversation: &str, id: &str, text: &str) -> Option<AnswerReservation> {
+    let life = active(name)?;
+    if *life.conversation.lock().unwrap_or_else(|e| e.into_inner()) != conversation { return None; }
+    let key = fingerprint(id);
+    let enabled = life.sync().is_some();
+    {
+        let mut book = life.book.lock().unwrap_or_else(|e| e.into_inner());
+        if enabled { book.1.reserve(key, 0, fingerprint(text)); } else { book.1.untracked(key); }
+    }
+    // Cancelar a tarefa enquanto o terminal escreve não descarta a possibilidade de eco.
+    Some(AnswerReservation { life, key, may_have_written: true })
 }
 
 pub(crate) fn codex_thread(name: &str, thread: &str) {
@@ -347,6 +380,37 @@ mod tests {
         st.login_guests.release_opening("local");
         st.share.as_ref().unwrap().store.create("local", None, crate::share::store::Kind::Pair, false).unwrap();
         assert!(!owner_in(&st, "local"));
+    }
+
+    #[test]
+    fn message_source_terminal_cancelled_answer_allows_other_input_and_skips_late_echo() {
+        let state = State::new("k", 1, "cancelled-answer-pty", vec![]);
+        let watch = Watch::attach(&state, "s", Provider::Claude, Path::new(""));
+        let text = [fingerprint("resposta")];
+        let reservation = answer(&state.name, "s", "answer", "resposta").unwrap();
+        watch.life.book.lock().unwrap().1.reserve(fingerprint("answer"), 0, text[0]);
+        drop(reservation);
+        let mut book = watch.life.book.lock().unwrap();
+        assert!(book.1.direct("other", 1, &[fingerprint("outra")]));
+        assert!(!book.1.direct("late", 2, &text));
+        assert!(book.1.direct("typed", 3, &text));
+    }
+
+    #[test]
+    fn message_source_terminal_follows_transcript_without_rebuilding_the_ledger() {
+        let state = State::new("k", 1, "moved-pty", vec![]);
+        let mut watch = Watch::attach(&state, "s", Provider::Claude, Path::new("old"));
+        let text = fingerprint("resposta");
+        watch.life.book.lock().unwrap().1.reserve(7, 0, text);
+        watch.follow_transcript(Path::new("new"));
+        assert!(watch.life.dirty.swap(false, Ordering::Relaxed));
+        changed(&[PathBuf::from("old")]);
+        assert!(!watch.life.dirty.load(Ordering::Relaxed));
+        changed(&[PathBuf::from("new")]);
+        assert!(watch.life.dirty.load(Ordering::Relaxed));
+        let mut book = watch.life.book.lock().unwrap();
+        assert!(!book.1.direct("echo", 1, &[text]));
+        assert!(book.1.direct("again", 2, &[text]));
     }
 
     #[test]
