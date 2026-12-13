@@ -247,3 +247,32 @@ fn memory_summary_rejection_survives_restart_until_new_events() {
     next.observe("b", Role::User, "Novo pedido");
     assert!(!next.rejected(dir.path()).unwrap());
 }
+
+#[test]
+fn memory_summary_distinguishes_reused_ids_across_antigravity_conversations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let prepare = |sid: &str, text: &str| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.follow_conversation("antigravity", sid);
+        batch.observe("agy:0", Role::User, text);
+        batch
+    };
+    let output = r#"{"summary":"Decisão","sources":[1],"decisions":[1]}"#;
+    prepare("a", "Decidi manter a fila")
+        .commit(&store, "antigravity", "a", output)
+        .unwrap();
+    prepare("b", "Decidi revisar o prazo")
+        .reject(dir.path())
+        .unwrap();
+    let batch = prepare("c", "Decidi ajustar a busca");
+    assert!(!batch.rejected(dir.path()).unwrap());
+    batch.commit(&store, "antigravity", "c", output).unwrap();
+    let decisions = store
+        .current_notes()
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == Kind::Decision)
+        .count();
+    assert_eq!(decisions, 2);
+}

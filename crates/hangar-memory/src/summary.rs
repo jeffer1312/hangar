@@ -89,6 +89,7 @@ impl Cursor {
 
 pub struct Capture {
     id: String,
+    conversation: Option<String>,
     title: String,
     revision: u64,
     previous: String,
@@ -111,6 +112,7 @@ impl Capture {
         let id = fingerprint(format!("summary:{key}").as_bytes());
         let mut capture = Self {
             id,
+            conversation: None,
             title: format!("Resumo de {name}"),
             revision: 0,
             previous: String::new(),
@@ -133,6 +135,7 @@ impl Capture {
     /// Após um /clear confirmado, o agente usa um arquivo novo na mesma vida.
     /// Uma transferência ainda precisa encontrar o cursor no histórico composto.
     pub fn follow_conversation(&mut self, provider: &str, sid: &str) {
+        self.conversation = Some(format!("{provider}:{sid}"));
         if !sid.is_empty()
             && self
                 .cursor
@@ -210,6 +213,7 @@ impl Capture {
             return Err(Error::Unavailable);
         }
         let data = json!([
+            self.conversation,
             self.revision,
             self.observed,
             self.events.first().map(|event| &event.id)
@@ -336,7 +340,14 @@ impl Capture {
             {
                 continue;
             }
-            let decision_id = fingerprint(format!("decision:{}:{}", self.id, event.id).as_bytes());
+            // O Antigravity volta a numerar os eventos desde zero em cada conversa.
+            let decision_id = fingerprint(
+                format!(
+                    "decision:{}:{provider}:{conversation}:{}",
+                    self.id, event.source
+                )
+                .as_bytes(),
+            );
             decisions.push((decision_id, event));
         }
         let mut body = reply.summary;
