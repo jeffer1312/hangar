@@ -23,6 +23,13 @@ const MAX_TICKS: usize = 12;
 const PREVIEW_PROMPT_CHARS: usize = 160;
 const PREVIEW_REPLY_CHARS: usize = 200;
 
+fn rail_fits(list: &ListState, rows: usize) -> bool {
+    let width = f32::from(list.viewport_bounds().size.width);
+    // Antes do primeiro layout a lista mede zero: aí desenha, e a medida certa decide no quadro seguinte.
+    // Uma pergunta só não é navegação.
+    !(width > 0. && width < MIN_WIDTH) && rows >= 2
+}
+
 /// Trechos `[início, fim)` das perguntas que cada risca representa: uma por risca enquanto couberem.
 fn buckets(count: usize, capacity: usize) -> Vec<(usize, usize)> {
     if count == 0 { return Vec::new(); }
@@ -92,11 +99,13 @@ impl Hangar {
         }
     }
 
-    pub(super) fn rail_shown(&self) -> bool {
-        let width = f32::from(self.list_state.viewport_bounds().size.width);
-        // Antes do primeiro layout a lista mede zero: aí desenha, e a medida certa decide no quadro seguinte.
-        // Uma pergunta só não é navegação.
-        !(width > 0. && width < MIN_WIDTH) && self.rail_rows.len() >= 2
+    pub(super) fn rail_shown(&self) -> bool { rail_fits(&self.list_state, self.rail_rows.len()) }
+
+    /// A lista grava a largura nova no prepaint dela, depois deste desenho: se ela muda a decisão do marcador, a conversa
+    /// desenha de novo, senão as setas ou a pílula ficam com a largura anterior até outro evento.
+    pub(super) fn rail_watch(&self) -> impl IntoElement {
+        let (list, rows, shown, pane) = (self.list_state.clone(), self.rail_rows.len(), self.rail_shown(), self.panes.conversation.entity_id());
+        canvas(move |_, _, cx| if rail_fits(&list, rows) != shown { App::notify(cx, pane); }, |_, _, _, _| {}).absolute().size_0()
     }
 
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

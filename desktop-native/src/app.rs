@@ -2091,6 +2091,12 @@ impl Hangar {
 
     pub(super) fn session_server(&self) -> Option<String> { self.open_api.as_ref().map(Api::identity).or_else(|| self.server.clone()) }
 
+    /// Conexão de quem guarda `key`. Os anexos da tela sem sessão e da Central ficam numa chave sem máquina: usam a
+    /// conexão ativa.
+    pub(super) fn attachment_api(&self, key: &SessionKey) -> Option<Api> {
+        if *key == create::new_chat_key() { self.api.clone() } else { self.api_for(&key.server) }
+    }
+
     /// Conexão de `server` se ela ainda está aberta; `None` quando a sessão trocou de máquina no meio.
     pub(super) fn api_for(&self, server: &str) -> Option<Api> {
         if self.server.as_deref() == Some(server) { return self.api.clone(); }
@@ -5780,7 +5786,7 @@ impl Hangar {
     /// O mesmo para a sessão `key`: o visor guarda a dele, que pode já não ser a aberta.
     pub(super) fn keep_file_for(&mut self, key: SessionKey, source: Source, name: String, open: bool, cx: &mut Context<Self>) {
         let selected = self.selected_key().as_ref() == Some(&key);
-        let api = if selected { self.session_api() } else { self.api_for(&key.server) };
+        let api = if selected { self.session_api() } else { self.attachment_api(&key) };
         let Some(api) = api else { return; };
         let safe = composer::safe_name(&name);
         // Único ponto por onde os botões passam: não abre o que o sistema executaria.
@@ -11274,6 +11280,7 @@ impl Hangar {
                         .child(self.wheel_layer(cx))
                         .children(self.render_rail(cx))
                         .children(self.render_jump_pill(cx))
+                        .child(self.rail_watch())
                         .children(self.render_find(cx)));
                     self.schedule_scroll(window, cx);
                     self.sync_question_dock(window, cx);

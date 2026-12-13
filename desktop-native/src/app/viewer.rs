@@ -1153,9 +1153,7 @@ impl Hangar {
 
     /// Abre o visor em `items[index]`; `in_conversation`: a lista é a mídia da conversa inteira.
     pub(super) fn open_viewer(&mut self, key: SessionKey, items: Vec<Item>, index: usize, in_conversation: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Os anexos da tela sem sessão e da Central ficam numa chave sem máquina: o visor usa a conexão ativa.
-        let api = if key == super::create::new_chat_key() { self.api.clone() } else { self.api_for(&key.server) };
-        let Some(api) = api else { return };
+        let Some(api) = self.attachment_api(&key) else { return };
         if index >= items.len() { return; }
         let (hangar, runtime, uploads, full) = (cx.entity().downgrade(), self.runtime.clone(), self.uploads_for(&key), self.full_images.clone());
         let viewer = cx.new(|cx| {
