@@ -82,9 +82,7 @@ impl Link {
             }));
         }
         Some(t(match self.problem.as_deref()? {
-            "offline" => "memory_sync_offline",
-            "relay" => "memory_sync_relay_error",
-            "gap" => "memory_sync_gap",
+            "offline" | "relay" | "gap" => return None,
             "key" => "memory_sync_key",
             "storage" => "memory_sync_storage",
             _ => "memory_sync_failure",
@@ -427,8 +425,8 @@ impl Notebook {
                         ("received", &link.received.to_string()),
                     ],
                 )))
-                .when(link.pending > 0, |el| {
-                    el.child(muted(t("memory_sync_stale")))
+                .when(link.relay.is_some(), |el| {
+                    el.child(muted(t("memory_sync_receipt")))
                 })
                 .child(buttons)
                 .when(can_retry, |el| el.child(muted(t("memory_sync_retry_hint"))));

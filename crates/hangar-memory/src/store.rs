@@ -288,7 +288,7 @@ impl Store {
     /// Retorna [Error::Invalid] para ID inválido, [Error::NotFound] para
     /// nota ausente e [Error::Unavailable] para falhas de leitura.
     pub fn history(&self, id: &str) -> Result<Vec<Note>, Error> {
-        let _lock = self.lock()?;
+        let _lock = self.lock_for(Some(id))?;
         let dir = self.directory(id)?;
         if deleted(&dir)? {
             return Err(Error::NotFound);
@@ -374,11 +374,15 @@ impl Store {
     }
 
     pub(crate) fn lock(&self) -> Result<fs::File, Error> {
+        self.lock_for(None)
+    }
+
+    fn lock_for(&self, history: Option<&str>) -> Result<fs::File, Error> {
         private_directory(&self.root)?;
         let path = self.root.join("store.lock");
         reject_symlink(&path)?;
         let lock = lock_file(&path)?;
-        crate::replica::recover(self)?;
+        crate::replica::recover(self, history)?;
         Ok(lock)
     }
 
@@ -407,7 +411,12 @@ impl Store {
         }
         // O prefixo também evita nomes de dispositivo reservados no Windows.
         let dir = self.root.join(format!("note-{id}"));
-        reject_symlink(&dir)?;
+        match fs::symlink_metadata(&dir) {
+            Ok(metadata) if !metadata.is_dir() => return Err(Error::Unavailable),
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
         Ok(dir)
     }
 }

@@ -118,7 +118,7 @@ function Connection({link, peers, busy, send, review}: {
         onPress={() => send({op:'inspect', peer, card:input.trim()})} />
     </> : <>
       <MachineRow title={m.memory_sync_progress(link)} description={m.memory_sync_delivery(link)} />
-      {link.pending > 0 ? <MachineHelp>{m.memory_sync_stale()}</MachineHelp> : null}
+      {relay ? <MachineHelp>{m.memory_sync_receipt()}</MachineHelp> : null}
       {!paused && !link.blocked ? <MachineRow title={m.memory_sync_retry()} description={m.memory_sync_retry_hint()} action disabled={busy} onPress={() => send({op:'retry', ...local})} /> : null}
       <MachineRow title={paused ? m.memory_sync_resume() : m.memory_sync_pause()} action disabled={busy}
         onPress={() => send({op:'pause', ...local, paused:!paused})} />

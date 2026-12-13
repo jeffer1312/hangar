@@ -2,6 +2,7 @@
 titulo: Suas notas no computador e no notebook (Beta)
 tipo: novo
 onde: todos
+sistema: linux, windows
 experimente: Ligue a memória em Beta. Em Memória, abra as notas do projeto e escolha Sincronização entre máquinas.
 animacao: memory-sync
 ancora: settings-memory-sync

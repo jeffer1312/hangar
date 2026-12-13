@@ -307,7 +307,7 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
         .unwrap();
     assert!(
         pair_before
-            .receipt(a.key(), &ticket(&next).unwrap(), ack)
+            .receipt(a.key(), &ticket(&next).unwrap(), ack.clone())
             .is_err()
     );
     for node in [&a, &b] {
@@ -319,6 +319,11 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
     }
     pair(&a, &b, None).await;
     assert_ne!(pair_before.channel().unwrap(), a.link().channel().unwrap());
+    assert!(
+        a.link()
+            .receipt(a.key(), &ticket(&data).unwrap(), ack)
+            .is_err()
+    );
     assert!(protocol::receive(&b.st, data, None).await.is_err());
     assert_eq!(a.link().confirmed.seq, 0);
 }
@@ -425,4 +430,89 @@ async fn retry_replaces_pre_restore_receipts_and_cleans_up_after_an_outage() {
     a.tick().await.unwrap();
     assert!(a.link().cleanup.is_empty());
     assert!(a.link().pending.is_empty());
+}
+
+#[tokio::test]
+async fn uncertain_put_reuses_the_saved_envelope_after_a_restart() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    a.save();
+    assert_eq!(a.tick().await, Err("relay"));
+    let waiting = a.link();
+    let first = &waiting.pending[0];
+    let envelope = first.attempt.as_ref().unwrap().envelope.clone();
+    let status = a.command(json!({"op":"status"})).await;
+    assert_eq!(status["links"][0]["deposited"], 0);
+    assert_eq!(status["links"][0]["confirmed"], 0);
+    a.connect(&relay);
+    relay.command(json!({"op":"host","enabled":true})).await;
+    // O depósito gravou. A origem caiu antes de saber o resultado.
+    mailbox(
+        &a.st,
+        a.generation(),
+        &waiting,
+        a.key(),
+        true,
+        Operation::Put { envelope },
+    )
+    .await
+    .unwrap();
+    a.tick().await.unwrap();
+    let sent = a.link();
+    assert_eq!(sent.pending.len(), 1);
+    assert_eq!(sent.pending[0].ticket, first.ticket);
+    assert!(sent.pending[0].attempt.is_none());
+    assert_eq!(
+        fs::read_dir(relay.st.hangar_dir.join("memory/depot"))
+            .unwrap()
+            .count(),
+        1
+    );
+    b.connect(&relay);
+    b.tick().await.unwrap();
+    a.tick().await.unwrap();
+    assert_eq!(a.link().confirmed.seq, 1);
+}
+
+#[tokio::test]
+async fn failed_cleanup_leaves_the_depot_off_and_can_be_retried() {
+    let relay = Machine::new("relay").await;
+    relay.command(json!({"op":"host","enabled":true})).await;
+    let root = relay.st.hangar_dir.join("memory");
+    let obstacle = root.join("depot");
+    fs::write(&obstacle, "não é uma pasta").unwrap();
+    relay
+        .send(
+            json!({"op":"host","enabled":false}),
+            "127.0.0.1:5252",
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
+    assert!(!Book::read(&root, relay.generation()).unwrap().hosting);
+    fs::rename(&obstacle, root.join("obstacle")).unwrap();
+    fs::create_dir(&obstacle).unwrap();
+    fs::write(obstacle.join("old"), "pendente").unwrap();
+    relay.command(json!({"op":"host","enabled":false})).await;
+    assert!(!obstacle.exists());
+}
+
+#[tokio::test]
+async fn missing_ticket_rebuilds_the_batch_without_forgotten_content() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    let id = a.save();
+    assert_eq!(a.tick().await, Err("relay"));
+    assert!(a.link().pending[0].attempt.is_some());
+    a.store().delete(&id, 1).unwrap();
+    a.connect(&relay);
+    b.connect(&relay);
+    relay.command(json!({"op":"host","enabled":true})).await;
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    assert!(b.store().is_deleted(&id).unwrap());
+    assert!(b.store().search("lacre", 1).unwrap().is_empty());
 }

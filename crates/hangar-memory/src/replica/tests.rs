@@ -194,6 +194,28 @@ fn only_current_note_fields_travel_and_the_recipient_rebuilds_relations() {
 }
 
 #[test]
+fn invalid_publication_destination_keeps_local_history_and_writes_no_pending_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "a", 0, "Primeira");
+    edit(&a, "b", 0, "Segunda");
+    edit(&b, "c", 0, "Local");
+    let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    status(&b).unwrap();
+    b.rebuild().unwrap();
+    let obstacle = b.root.join("note-b");
+    std::fs::write(&obstacle, "sem espaço para o diretório").unwrap();
+    assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
+    assert!(!b.root.join("note-a/1.md").exists());
+    assert!(!b.root.join("replica.pending").exists());
+    assert_eq!(received(&b, CHANNEL).unwrap(), Cursor::default());
+    assert_eq!(b.history("c").unwrap()[0].body, "Local");
+    std::fs::rename(obstacle, dir.path().join("obstacle")).unwrap();
+    assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
+}
+
+#[test]
 fn interrupted_publication_recovers_before_acknowledging_or_accepting_a_new_edit() {
     let dir = tempfile::tempdir().unwrap();
     let a = Store::new(&dir.path().join("a"));
@@ -202,19 +224,57 @@ fn interrupted_publication_recovers_before_acknowledging_or_accepting_a_new_edit
     edit(&a, "b", 0, "Segunda");
     let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
     status(&b).unwrap();
-    b.rebuild().unwrap();
-    let obstacle = b.root.join("note-b");
-    std::fs::write(&obstacle, "sem espaço para o diretório").unwrap();
+    let obstacle = b.root.join("index.sqlite3");
+    std::fs::create_dir(&obstacle).unwrap();
     assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
-    assert!(b.root.join("note-a/1.md").is_file());
+    assert!(b.root.join("replica.pending").is_file());
     assert!(received(&b, CHANNEL).is_err());
-    std::fs::rename(obstacle, dir.path().join("obstacle")).unwrap();
+    std::fs::remove_dir(obstacle).unwrap();
     let reopened = Store::new(&b.root);
     edit(&reopened, "b", 1, "Depois da queda");
     assert_eq!(received(&reopened, CHANNEL).unwrap(), transfer.end);
     apply(&reopened, CHANNEL, transfer).unwrap();
     assert_eq!(reopened.search("queda", 1).unwrap()[0].revision, 2);
     assert_eq!(reopened.history("a").unwrap().len(), 1);
+}
+
+#[test]
+fn interrupted_publication_retries_directory_sync_before_confirming_the_batch() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "a", 0, "Primeira");
+    edit(&a, "b", 0, "Segunda");
+    edit(&b, "c", 0, "Local");
+    let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    status(&b).unwrap();
+    let obstacle = b.root.join("index.sqlite3");
+    if obstacle.exists() {
+        fs::remove_file(&obstacle).unwrap();
+    }
+    fs::create_dir(&obstacle).unwrap();
+    assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
+    assert_eq!(b.history("c").unwrap()[0].body, "Local");
+    assert!(b.history("a").is_err());
+    fs::remove_dir(&obstacle).unwrap();
+    // Estado de uma queda entre a troca de nome da revisão e o fsync do diretório.
+    let target = b.root.join("note-a");
+    fs::create_dir_all(&target).unwrap();
+    fs::copy(a.root.join("note-a/1.md"), target.join("1.md")).unwrap();
+    let reached = std::cell::Cell::new(false);
+    let recovery = journal::recover_with(&b, None, |dir| {
+        assert_eq!(dir, target);
+        reached.set(true);
+        Err(Error::Unavailable)
+    });
+    assert!(reached.get());
+    assert!(matches!(recovery, Err(Error::Unavailable)));
+    assert!(b.root.join("replica.pending").is_file());
+    assert_eq!(received(&b, CHANNEL).unwrap(), transfer.end);
+    assert_eq!(b.history("b").unwrap().len(), 1);
+    assert!(!b.root.join("replica.pending").exists());
 }
 
 #[test]
@@ -311,4 +371,80 @@ fn restored_pages_acknowledge_only_the_text_sent_in_each_batch() {
     }
     assert_eq!(dest.current_notes().unwrap().len(), 5);
     assert_eq!(dest.get("c").unwrap().body, body);
+}
+
+#[test]
+fn portable_paths_at_field_limits_still_fit_after_redaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let field = |limit: usize| format!("{} ~/", "a".repeat(limit - 3));
+    let note = a
+        .save(Draft {
+            title: field(512),
+            body: field(64 * 1024),
+            evidence: Some(field(4096)),
+            ..Draft::default()
+        })
+        .unwrap();
+    send(&a, &b);
+    let copy = b.get(&note.id).unwrap();
+    assert_eq!(copy.title, note.title.replace("~/", "*"));
+    assert_eq!(copy.body, note.body.replace("~/", "*"));
+    assert_eq!(copy.evidence, note.evidence.map(|s| s.replace("~/", "*")));
+}
+
+fn import_source(store: &Store) -> String {
+    let preview = crate::portable::preview("# Origem\nTexto").unwrap();
+    let digest = preview.digest.clone();
+    let id = preview.entries[0].id.clone();
+    crate::portable::import(store, preview, &digest, vec![id])
+        .unwrap()
+        .0
+}
+
+#[test]
+fn undo_of_an_independent_import_preserves_the_other_machines_reimport() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let first = import_source(&a);
+    let second = import_source(&b);
+    status(&a).unwrap();
+    let old = batch(&b, &Cursor::default(), MAX_BYTES).unwrap();
+    crate::portable::undo(&a, &first).unwrap();
+    crate::portable::undo(&b, &second).unwrap();
+    status(&a).unwrap();
+    status(&b).unwrap();
+    let last = import_source(&a);
+    send(&a, &b);
+    send(&b, &a);
+    send(&a, &b);
+    for store in [&a, &b] {
+        apply(store, &fingerprint(b"backup"), old.clone()).unwrap();
+        assert!(status(store).unwrap().conflicts.is_empty());
+        let notes = store.current_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].evidence, Some(format!("Importação {last}")));
+    }
+}
+
+#[test]
+fn undo_of_one_conflicting_import_restores_the_remaining_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let first = import_source(&a);
+    let other = import_source(&b);
+    send(&a, &b);
+    assert_eq!(status(&b).unwrap().conflicts.len(), 1);
+    crate::portable::undo(&a, &first).unwrap();
+    send(&a, &b);
+    send(&b, &a);
+    for store in [&a, &b] {
+        assert!(status(store).unwrap().conflicts.is_empty());
+        let notes = store.current_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].evidence, Some(format!("Importação {other}")));
+    }
 }

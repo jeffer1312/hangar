@@ -143,6 +143,13 @@ impl Link {
 struct Pending {
     ticket: String,
     end: Cursor,
+    attempt: Option<Attempt>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Attempt {
+    envelope: seal::Envelope,
+    more: bool,
 }
 
 // Restaurar o diretório de notas não restaura autorizações revogadas.
@@ -302,6 +309,7 @@ pub(super) fn manage(
     let mut preview = Value::Null;
     let mut purge = None;
     let changed = !matches!(command, Command::Status | Command::Inspect { .. });
+    let stop_hosting = matches!(command, Command::Host { enabled: false });
     let remote_card = |peer: &str, card: &str| {
         let remote = Card::decode(card.trim())?;
         if remote.machine() != peer
@@ -315,10 +323,11 @@ pub(super) fn manage(
     match command {
         Command::Status => (),
         Command::Host { enabled } => {
-            book.hosting = enabled;
-            if !enabled {
-                depot::clear(root)?
+            if enabled && !book.hosting {
+                // Uma limpeza interrompida não pode reabrir a fila anterior.
+                depot::clear(root)?;
             }
+            book.hosting = enabled;
         }
         Command::Offer { peer } => {
             if machine.is_empty() || !peers.contains(&peer) {
@@ -424,6 +433,9 @@ pub(super) fn manage(
     }
     if changed {
         book.save(root)?;
+        if stop_hosting {
+            depot::clear(root)?;
+        }
         if let Some(old) = purge
             && old.remote.is_some()
             && old.relay.is_some()
@@ -444,7 +456,12 @@ pub(super) fn manage(
         } else {
             0
         };
-        let deposited = link.pending.last().map_or(0, |item| item.end.seq);
+        let deposited = link
+            .pending
+            .iter()
+            .rev()
+            .find(|item| item.attempt.is_none())
+            .map_or(0, |item| item.end.seq);
         links.push(json!({
             "peer":link.local.peer(),"card":link.local.encode()?,"fingerprint":display_code(&link.local),
             "approved":link.remote.is_some(),"paused":link.paused,"blocked":blocked(link),"relay":link.relay,

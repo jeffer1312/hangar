@@ -44,10 +44,10 @@ export interface MemorySync {
 export function syncProblem(problem: string | null, blocked?: MemoryLink['blocked']) {
   if (blocked) return blocked === 'capture' ? m.memory_sync_capture() : m.memory_sync_peer();
   switch (problem) {
-    case null: return undefined;
-    case 'offline': return m.memory_sync_offline();
-    case 'relay': return m.memory_sync_relay_error();
-    case 'gap': return m.memory_sync_gap();
+    case null:
+    case 'offline':
+    case 'relay':
+    case 'gap': return undefined;
     case 'key': return m.memory_sync_key();
     case 'storage': return m.memory_sync_storage();
     default: return m.memory_sync_failure();

@@ -92,7 +92,7 @@ enum Operation {
 #[serde(deny_unknown_fields)]
 struct Content {
     title: String,
-    // Mesmo 64 KiB de caracteres de controle precisam caber após o escape do JSON.
+    // O escape de caracteres de controle no JSON pode estourar o limite do lote.
     body_base64: String,
     kind: Kind,
     evidence: Option<String>,
@@ -311,7 +311,15 @@ fn portable(text: &str) -> String {
         Regex::new(r#"(?i)(?:[a-z]:[\\/]users|/(?:users|home|root|tmp|private|var/folders)|~)[\\/][^\s"'<>()]*"#)
             .expect("expressão de caminho pessoal")
     });
-    PRIVATE.replace_all(text, "…").into_owned()
+    PRIVATE
+        .replace_all(text, |found: &regex::Captures<'_>| {
+            if found[0].len() < "…".len() {
+                "*"
+            } else {
+                "…"
+            }
+        })
+        .into_owned()
 }
 
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {

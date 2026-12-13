@@ -53,6 +53,34 @@ enum Publish {
     Undo(String, u64),
 }
 
+impl Publish {
+    fn id(&self) -> &str {
+        match self {
+            Self::Write(note) => &note.id,
+            Self::Delete(id, _) | Self::Undo(id, _) => id,
+        }
+    }
+
+    fn validate(&self, store: &Store) -> Result<(), Error> {
+        let dir = store.directory(self.id())?;
+        let path = match self {
+            Self::Write(note) => {
+                if store::deleted(&dir)? || store::import_undone(&dir, note.revision)? {
+                    return Err(Error::Conflict);
+                }
+                dir.join(format!("{}.md", note.revision))
+            }
+            Self::Delete(..) => dir.join("deleted"),
+            Self::Undo(_, revision) => dir.join(format!("{revision}.undone")),
+        };
+        store::reject_symlink(&path)?;
+        if path.try_exists()? && (matches!(self, Self::Write(_)) || !path.is_file()) {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+}
+
 impl Journal {
     pub(super) fn open(store: &Store) -> Result<Self, Error> {
         let path = file(store, JOURNAL)?;
@@ -183,6 +211,15 @@ impl Journal {
             return Ok(true);
         }
         let mut ancestors: Vec<_> = state.heads.keys().collect();
+        // Uma importação independente pode ter substituído o marcador local de desfazer.
+        ancestors.extend(
+            self.entries
+                .iter()
+                .filter(|entry| {
+                    entry.header.id == id && matches!(entry.header.operation, Operation::Undo)
+                })
+                .map(|entry| &entry.hash),
+        );
         let mut visited = HashSet::new();
         while let Some(candidate) = ancestors.pop() {
             if candidate == hash {
@@ -244,6 +281,7 @@ impl Journal {
                 )
             {
                 // Um lote pode pular o texto de várias revisões antigas entre duas pontas.
+                let previous = state.heads.len();
                 let mut to_visit: Vec<_> = header.parents.iter().collect();
                 let mut visited = HashSet::new();
                 while let Some(parent) = to_visit.pop() {
@@ -252,7 +290,16 @@ impl Journal {
                         to_visit.extend(&self.entries[*index].header.parents);
                     }
                 }
-                state.merge(&header, &hash, frame.content, &mut pending)?;
+                if matches!((&header.operation, &frame.content), (Operation::Undo, None))
+                    && !state.undone
+                    && !state.heads.is_empty()
+                {
+                    if previous != state.heads.len() {
+                        state.restore_survivor(store, id, &mut pending)?;
+                    }
+                } else {
+                    state.merge(&header, &hash, frame.content, &mut pending)?;
+                }
             }
             // Uma terceira máquina pode já ter confirmado o cabeçalho sem o texto.
             known.insert(hash.clone(), self.entries.len());
@@ -307,6 +354,11 @@ impl Journal {
         } else if revision > 0 {
             let undone = store::import_undone(&dir, revision)?;
             if state.is_none_or(|s| s.revision != revision || s.undone != undone) {
+                // Mesmo antes da primeira sincronização, o desfazer tem uma origem específica.
+                if undone && state.is_none_or(|s| s.revision != revision) {
+                    let original = store::read_revision(&dir, id, revision)?;
+                    self.record(id, revision, Some(&original), false)?;
+                }
                 let note = (!undone).then(|| store.latest(id)).transpose()?;
                 self.record(id, revision, note.as_ref(), false)?;
             }
@@ -361,13 +413,21 @@ impl Journal {
         if pending.is_empty() {
             atomic_write(&file(store, JOURNAL)?, &encode(self)?)?;
         } else {
+            for action in &pending {
+                action.validate(store)?;
+            }
             atomic_write(&file(store, STAGING)?, &encode(&(self, &pending))?)?;
-            self.finish(store, &pending)?;
+            self.finish(store, &pending, sync_directory)?;
         }
         Ok(())
     }
 
-    fn finish(&self, store: &Store, pending: &[Publish]) -> Result<(), Error> {
+    fn finish(
+        &self,
+        store: &Store,
+        pending: &[Publish],
+        sync: impl Fn(&std::path::Path) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         for action in pending {
             match action {
                 Publish::Write(note) => {
@@ -380,6 +440,8 @@ impl Journal {
                         if encode(&existing)? != encode(note)? {
                             return Err(Error::Conflict);
                         }
+                        // O rename pode ter ocorrido antes de falhar a sincronização do diretório.
+                        sync(&dir)?;
                     } else {
                         store.publish_replica(note)?;
                     }
@@ -399,6 +461,41 @@ impl State {
         digest(&(hash, &self.heads))
     }
 
+    // A versão removida pode estar no Markdown mais recente ou ter causado um conflito.
+    fn restore_survivor(
+        &mut self,
+        store: &Store,
+        id: &str,
+        pending: &mut Vec<Publish>,
+    ) -> Result<(), Error> {
+        let conflicted = self.heads.len() > 1;
+        let source = self
+            .heads
+            .values_mut()
+            .max_by_key(|source| source.revision)
+            .ok_or(Error::Unavailable)?;
+        if conflicted && source.revision == self.revision {
+            return Ok(());
+        }
+        let mut note = match pending.iter().find_map(|action| match action {
+            Publish::Write(note) if note.id == id && note.revision == source.revision => Some(note),
+            _ => None,
+        }) {
+            Some(note) => note.clone(),
+            None => source.read(store, id)?,
+        };
+        self.revision = self.revision.checked_add(1).ok_or(Error::Unavailable)?;
+        source.revision = self.revision;
+        note.revision = self.revision;
+        note.validity = if conflicted {
+            Validity::Conflicted
+        } else {
+            source.validity
+        };
+        pending.push(Publish::Write(note));
+        Ok(())
+    }
+
     fn merge(
         &mut self,
         header: &Header,
@@ -414,16 +511,16 @@ impl State {
                 pending.push(Publish::Delete(header.id.clone(), self.revision));
             }
             (Operation::Undo, None) => {
-                self.undone = true;
-                self.heads.clear();
-                if self.revision > 0 {
+                if !self.undone && self.revision > 0 {
                     pending.push(Publish::Undo(header.id.clone(), self.revision));
                 }
+                self.undone = true;
+                self.heads.clear();
             }
             (Operation::Write(expected), Some(data)) => {
-                // Uma reimportação explícita descende do desfazer. Uma cópia velha não.
-                if self.undone && !self.heads.is_empty() {
-                    return Ok(());
+                // O desfazer já cobriu seus ancestrais. Outras linhagens continuam válidas.
+                if self.undone {
+                    self.heads.clear();
                 }
                 self.undone = false;
                 self.revision = self.revision.checked_add(1).ok_or(Error::Unavailable)?;
@@ -486,12 +583,30 @@ pub(crate) fn dirty(store: &Store) -> Result<(), Error> {
 }
 
 // Chamada sob a trava, inclusive antes de uma edição local ou leitura do índice.
-pub(crate) fn recover(store: &Store) -> Result<(), Error> {
+pub(crate) fn recover(store: &Store, history: Option<&str>) -> Result<(), Error> {
+    recover_with(store, history, sync_directory)
+}
+
+fn sync_directory(_dir: &std::path::Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    fs::File::open(_dir)?.sync_all()?;
+    Ok(())
+}
+
+pub(super) fn recover_with(
+    store: &Store,
+    history: Option<&str>,
+    sync: impl Fn(&std::path::Path) -> Result<(), Error>,
+) -> Result<(), Error> {
     let path = file(store, STAGING)?;
     if path.try_exists()? {
         let (journal, pending): (Journal, Vec<Publish>) =
             serde_json::from_slice(&fs::read(path)?).map_err(|_| Error::Unavailable)?;
-        journal.finish(store, &pending)?;
+        // O histórico lê apenas o Markdown da nota, sem passar pelo índice compartilhado.
+        if history.is_some_and(|id| pending.iter().all(|action| action.id() != id)) {
+            return Ok(());
+        }
+        journal.finish(store, &pending, sync)?;
     }
     Ok(())
 }

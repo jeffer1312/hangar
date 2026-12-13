@@ -232,10 +232,12 @@ it('vincula a aprovação ao cartão conferido e ao projeto aberto pela busca', 
   }
 });
 
-it('diferencia depósito indisponível, lacuna e destino offline', () => {
-  expect(syncProblem('relay')).toBe(m.memory_sync_relay_error());
-  expect(syncProblem('offline')).toBe(m.memory_sync_offline());
-  expect(syncProblem('gap')).toBe(m.memory_sync_gap());
+it('mostra bloqueios reais durante a reconexão automática', () => {
+  expect(syncProblem('relay')).toBeUndefined();
+  expect(syncProblem('offline')).toBeUndefined();
+  expect(syncProblem('gap')).toBeUndefined();
+  expect(syncProblem('key')).toBe(m.memory_sync_key());
+  expect(syncProblem('storage')).toBe(m.memory_sync_storage());
   expect(syncProblem('offline','capture')).toBe(m.memory_sync_capture());
   expect(syncProblem(null,'peer')).toBe(m.memory_sync_peer());
   expect(syncProblem(null)).toBeUndefined();

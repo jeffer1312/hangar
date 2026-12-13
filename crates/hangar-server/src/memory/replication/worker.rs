@@ -10,7 +10,7 @@ use hangar_memory::{
 };
 
 use super::{
-    AppState, DEPOSIT, EXCHANGE, Link, Pending,
+    AppState, Attempt, DEPOSIT, EXCHANGE, Link, Pending,
     depot::{self, Operation, Reply, RequestBox},
     locked,
     protocol::{self, ticket},
@@ -62,6 +62,18 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                         }
                     }
                     _ => Some("key"),
+                };
+                let problem = match problem {
+                    Some(reason @ ("offline" | "relay" | "gap")) => {
+                        let code = if reason == "offline" {
+                            "memory_sync_unavailable"
+                        } else {
+                            "memory_depot_unavailable"
+                        };
+                        crate::problem_gate::report_hidden(&st.diag, "", code, Some(reason), None);
+                        None
+                    }
+                    other => other,
                 };
                 let outcome = link
                     .access(&st, generation, move |_, live| {
@@ -271,7 +283,7 @@ async fn flush(st: &AppState, generation: u64, link: &Link, key: &Identity) -> R
 
 async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, Error> {
     flush(st, generation, link, key).await?;
-    if let Some(first) = link.pending.first() {
+    if let Some(first) = link.pending.first().filter(|item| item.attempt.is_none()) {
         let reply = mailbox(
             st,
             generation,
@@ -302,26 +314,99 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
             return Ok(true);
         }
     }
-    if link.pending.len() >= 32 {
+    let mut queue = link.pending.as_slice();
+    if let Some((last, previous)) = queue.split_last()
+        && let Some(attempt) = &last.attempt
+    {
+        let id = ticket(&attempt.envelope)?;
+        if id != last.ticket {
+            return Err(Error::Invalid);
+        }
+        let reply = mailbox(
+            st,
+            generation,
+            link,
+            key,
+            true,
+            Operation::Check { ticket: id.clone() },
+        )
+        .await?;
+        let found = reply.ticket.as_ref() == Some(&id);
+        // Uma resposta perdida pode esconder um depósito ou um recibo já persistido.
+        link.access(st, generation, move |_, live| {
+            let item = live
+                .pending
+                .last_mut()
+                .filter(|item| item.ticket == id)
+                .ok_or(Error::Conflict)?;
+            if found {
+                item.attempt = None;
+            } else {
+                live.pending.pop();
+            }
+            Ok(())
+        })
+        .await?;
+        if found {
+            return Ok(true);
+        }
+        // Se nunca chegou, refaça a página sem o que foi esquecido durante a queda.
+        queue = previous;
+    }
+    if queue.len() >= 32 {
         return Ok(false);
     }
     let (envelope, end, more) = link.prepare(st, generation, key, true).await?;
-    let start = link.pending.last().map_or(&link.confirmed, |v| &v.end);
+    let start = queue.last().map_or(&link.confirmed, |v| &v.end);
     if &end == start {
         return Ok(false);
     }
-    let id = ticket(&envelope)?;
-    let reply = mailbox(st, generation, link, key, true, Operation::Put { envelope }).await?;
+    let attempt = Attempt { envelope, more };
+    let pending = Pending {
+        ticket: ticket(&attempt.envelope)?,
+        end,
+        attempt: Some(attempt.clone()),
+    };
+    // A consulta de recuperação precisa do ticket mesmo se a resposta nunca voltar.
+    link.access(st, generation, move |_, live| {
+        live.pending.push(pending);
+        Ok(())
+    })
+    .await?;
+    send_pending(st, generation, link, key, attempt).await
+}
+
+async fn send_pending(
+    st: &AppState,
+    generation: u64,
+    link: &Link,
+    key: &Identity,
+    attempt: Attempt,
+) -> Result<bool, Error> {
+    let id = ticket(&attempt.envelope)?;
+    let reply = mailbox(
+        st,
+        generation,
+        link,
+        key,
+        true,
+        Operation::Put {
+            envelope: attempt.envelope,
+        },
+    )
+    .await?;
     if reply.ticket.as_ref() != Some(&id) {
         return Err(Error::Invalid);
     }
-    let pending = Pending {
-        ticket: id.clone(),
-        end,
-    };
+    let expected = id.clone();
     let saved = link
         .access(st, generation, move |_, live| {
-            live.pending.push(pending);
+            let last = live
+                .pending
+                .last_mut()
+                .filter(|item| item.ticket == expected)
+                .ok_or(Error::Conflict)?;
+            last.attempt = None;
             Ok(())
         })
         .await;
@@ -343,7 +428,7 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
         }
         return Err(error);
     }
-    Ok(more)
+    Ok(attempt.more)
 }
 
 #[cfg(test)]

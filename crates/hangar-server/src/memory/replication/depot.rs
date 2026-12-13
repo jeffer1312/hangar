@@ -56,6 +56,11 @@ struct Item {
     envelope: Envelope,
 }
 
+struct Slot {
+    position: u64,
+    name: String,
+}
+
 pub(in crate::memory) async fn deposit(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let input = match protocol::parse::<RequestBox>(req).await {
         Ok(value) => value,
@@ -107,7 +112,7 @@ pub(super) fn clear(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn collect(root: &Path, generation: u64, now: i64) -> Result<(Vec<String>, u64), Error> {
+fn collect(root: &Path, generation: u64, now: i64) -> Result<(Vec<Slot>, u64), Error> {
     let dir = directory(root)?;
     let mut keys = Vec::new();
     let mut bytes = 0;
@@ -127,9 +132,7 @@ fn collect(root: &Path, generation: u64, now: i64) -> Result<(Vec<String>, u64),
             let Some((position, key)) = key.split_once('-') else {
                 continue;
             };
-            if position.parse::<u64>().is_err() {
-                return Err(Error::Unavailable);
-            }
+            let position = position.parse::<u64>().map_err(|_| Error::Unavailable)?;
             let Some((mail, id)) = key.split_once('-') else {
                 continue;
             };
@@ -142,11 +145,12 @@ fn collect(root: &Path, generation: u64, now: i64) -> Result<(Vec<String>, u64),
                 fs::remove_file(entry.path())?;
             } else {
                 bytes += entry.metadata()?.len();
-                keys.push(name);
+                keys.push(Slot { position, name });
             }
         }
     }
-    keys.sort();
+    // O prazo no nome do arquivo pode recuar quando o relógio é corrigido.
+    keys.sort_unstable_by_key(|slot| slot.position);
     Ok((keys, bytes))
 }
 
@@ -169,9 +173,10 @@ fn process(
     let (keys, bytes) = collect(root, generation, now)?;
     let bucket = format!("-{mailbox}-");
     let list = || {
-        keys.iter().filter_map(|name| {
-            name.split_once(bucket.as_str())
-                .map(|(_, id)| (dir.join(name), id))
+        keys.iter().filter_map(|slot| {
+            slot.name
+                .split_once(bucket.as_str())
+                .map(|(_, id)| (dir.join(&slot.name), id))
         })
     };
     let find = |id: &str| list().find(|(_, key)| *key == id).map(|(path, _)| path);
@@ -201,10 +206,8 @@ fn process(
                 fs::create_dir_all(&dir)?;
                 // Vários lotes podem entrar no mesmo segundo.
                 let position = keys
-                    .iter()
-                    .filter_map(|name| name.split('-').nth(1)?.parse::<u64>().ok())
-                    .max()
-                    .unwrap_or(0)
+                    .last()
+                    .map_or(0, |slot| slot.position)
                     .checked_add(1)
                     .ok_or(Error::Unavailable)?;
                 atomic_write(
@@ -312,5 +315,15 @@ mod tests {
                 .is_none()
         );
         assert_eq!(collect(root.path(), 1, 1 + RETENTION).unwrap().1, 0);
+
+        let earlier = run(put(), RETENTION + 30, QUOTA).unwrap().ticket.unwrap();
+        let later = run(put(), RETENTION + 20, QUOTA).unwrap().ticket.unwrap();
+        let next = run(Operation::Next, RETENTION + 21, QUOTA).unwrap();
+        assert_eq!(next.ticket.as_ref(), Some(&earlier));
+        run(Operation::Drop { ticket: earlier }, RETENTION + 21, QUOTA).unwrap();
+        assert_eq!(
+            run(Operation::Next, RETENTION + 21, QUOTA).unwrap().ticket,
+            Some(later)
+        );
     }
 }
