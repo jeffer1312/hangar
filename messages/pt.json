@@ -14747,5 +14747,13 @@
   "native_tour_tip_ext_float_mark_title": "O alerta ficou guardado aqui",
   "native_tour_tip_ext_float_mark_body": "O aviso do plugin que você deixou para depois fica nesta marca; um clique o traz de volta.",
   "native_tour_tip_tree_actions_title": "Ações da pasta e ignorados",
-  "native_tour_tip_tree_actions_body": "Oculte arquivos ignorados pelo Git ou, em pastas locais, abra no gerenciador e nos editores instalados (VS Code ou Zed)."
+  "native_tour_tip_tree_actions_body": "Oculte arquivos ignorados pelo Git ou, em pastas locais, abra no gerenciador e nos editores instalados (VS Code ou Zed).",
+  "native_my_messages": "Minhas mensagens",
+  "native_my_messages_hint": "Volte à sua última mensagem. Cada toque vai para a anterior.",
+  "native_tour_tip_my_messages_title": "Encontre o que você mandou",
+  "native_tour_tip_my_messages_body": "Toque em Minhas mensagens para voltar à sua última mensagem; cada novo toque sobe para a anterior.",
+  "news_my_messages_first": "Mostre as opções de organização.",
+  "news_my_messages_second": "Pode detalhar a segunda opção?",
+  "news_my_messages_third": "Como ficam as tarefas concluídas?",
+  "news_my_messages_reply": "As tarefas ficam agrupadas por assunto, com os detalhes e o resultado de cada uma."
 }

@@ -14747,5 +14747,13 @@
   "native_tour_tip_ext_float_mark_title": "The alert is kept here",
   "native_tour_tip_ext_float_mark_body": "The plugin warning you left for later stays in this mark; one click brings it back.",
   "native_tour_tip_tree_actions_title": "Folder actions and ignored files",
-  "native_tour_tip_tree_actions_body": "Hide Git-ignored files or, for local folders, open in your file manager and installed editors (VS Code or Zed)."
+  "native_tour_tip_tree_actions_body": "Hide Git-ignored files or, for local folders, open in your file manager and installed editors (VS Code or Zed).",
+  "native_my_messages": "My messages",
+  "native_my_messages_hint": "Go to your latest message. Each tap goes to the previous one.",
+  "native_tour_tip_my_messages_title": "Find what you sent",
+  "native_tour_tip_my_messages_body": "Tap My messages to return to your latest message; each new tap goes to the previous one.",
+  "news_my_messages_first": "Show the organization options.",
+  "news_my_messages_second": "Can you explain the second option?",
+  "news_my_messages_third": "What happens to completed tasks?",
+  "news_my_messages_reply": "Tasks are grouped by topic, with the details and outcome of each one."
 }

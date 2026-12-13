@@ -35,7 +35,32 @@ fn reply_after(events: &[ChatEvent], event: usize) -> Option<String> {
         .filter(|e| e.kind == "assistant_msg").map(display_body).find(|text| !text.trim().is_empty())
 }
 
+fn previous_own_row(events: &[ChatEvent], rows: &[(usize, usize)], before: Option<&str>) -> Option<(usize, usize)> {
+    let end = before.and_then(|id| rows.iter().rposition(|&(_, i)| events.get(i).is_some_and(|ev| ev.id == id)))
+        .unwrap_or(rows.len());
+    rows[..end].iter().rev().copied().find(|&(_, i)| events.get(i).is_some_and(|ev| {
+        let text = ev.text.as_deref().unwrap_or_default().trim();
+        (!text.is_empty() || ev.image_count.unwrap_or_default() > 0) && !ev.queued() && !ev.id.starts_with("held:")
+            && !text.starts_with("<task-notification>") && !text.starts_with(cards::BATON_PREFIX)
+            && !text.starts_with("<subagent_notification>")
+    }))
+}
+
 impl Hangar {
+    pub(super) fn previous_own_message(&self) -> Option<(usize, usize)> {
+        previous_own_row(&self.chat.events, &self.rail_rows, self.follow.own_message.as_deref())
+    }
+
+    pub(super) fn jump_to_previous_message(&mut self, cx: &mut Context<Self>) {
+        if let Some((row, i)) = self.previous_own_message() {
+            self.jump_to_row(row, cx);
+            self.follow.own_message = Some(self.chat.events[i].id.clone());
+        } else if self.has_older && !self.loading && !self.replace_on_history && self.history_limit != 0 {
+            self.load_older(cx);
+            self.follow.waiting_for_message = self.loading;
+        }
+    }
+
     /// Atualiza o cache de linhas do marcador apenas a partir de `from` (O(cauda)) quando não há fila oculta.
     pub(super) fn sync_rail_rows(&mut self, from: usize) {
         let events = &self.chat.events;
@@ -120,6 +145,23 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn own_messages_walk_back_by_id_and_keep_the_cursor_after_prepend() {
+        let event = |id: &str| ChatEvent { id: id.into(), text: Some(id.into()), kind: "user_msg".into(), ..Default::default() };
+        let events = vec![event("first"), event("middle"), event("last")];
+        let rows = [(1, 0), (4, 1), (8, 2)];
+        assert_eq!(previous_own_row(&events, &rows, None), Some((8, 2)));
+        assert_eq!(previous_own_row(&events, &rows, Some("last")), Some((4, 1)));
+        assert_eq!(previous_own_row(&events, &rows, Some("first")), None);
+        let notices = [event("original"), event("queued-job"), event("<subagent_notification>{}</subagent_notification>")];
+        assert_eq!(previous_own_row(&notices, &rows, None), Some((1, 0)));
+        let expanded = vec![event("older"), event("first"), event("middle"), event("last")];
+        assert_eq!(previous_own_row(&expanded, &[(0, 0), (3, 1), (6, 2), (10, 3)], Some("first")), Some((0, 0)));
+    }
+
     #[test]
     fn buckets_cover_every_question_once() {
         assert_eq!(super::buckets(3, 12), vec![(0, 1), (1, 2), (2, 3)]);

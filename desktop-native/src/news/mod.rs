@@ -43,6 +43,7 @@ mod login_browser;
 mod memory_dream;
 mod private_memory;
 mod model_handoff;
+mod my_messages;
 mod claude_providers;
 mod new_chat_mode;
 mod new_conversation;
@@ -128,6 +129,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "my-messages" => Some(my_messages::render),
         "comparacao-em-pagina" => Some(visual_page::render),
         "navegador-da-sessao" => Some(browser_use::render),
         "codex-atividade" => Some(codex_activity::render),

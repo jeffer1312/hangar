@@ -1269,6 +1269,7 @@ test('loadOlder pede a página antes do primeiro evento e para no começo da con
   expect(pages[0].searchParams.get('limit')).toBe('400');
   expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:3', 't:4', 't:5', 't:6']);
   expect(chat.use.getState().olderLoading).toBe(false);
+  expect(chat.use.getState().olderDone).toBe(true);
 
   // Página menor que a pedida é o começo da conversa: o topo não pede mais nada.
   chat.loadOlder();
@@ -1355,14 +1356,18 @@ test('página vazia depois de uma falha tira o "tocar pra tentar"', async () => 
     return pageResponse([]);
   }));
 
+  const before = chat.use.getState().olderRevision;
   chat.loadOlder();
   await tick();
   await tick();
   expect(chat.use.getState().olderFailed).toBe('failed');
+  const failed = chat.use.getState().olderRevision;
+  expect(failed).not.toBe(before);
   chat.loadOlder();
   await tick();
   await tick();
   expect(chat.use.getState().olderFailed).toBe('');
+  expect(chat.use.getState().olderRevision).not.toBe(failed);
 });
 
 test('página que chega com a cauda em voo não fica depois dela quando a cauda troca a lista', async () => {
