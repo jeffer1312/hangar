@@ -183,6 +183,7 @@ mod tests {
         let meta = fs::metadata(&transcript).unwrap();
         let job = Job {
             scope: Scope {
+                provider: "claude".to_owned(),
                 key: Some(key.into()),
                 name: "nome".into(),
                 life: "k:a".into(),

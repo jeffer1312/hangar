@@ -800,6 +800,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A `conta` da linha e o `id` de `/api/credenciais` saem de `accounts::catalog::resolved`; não crie
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
+- **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
+  depende de autorização específica dentro da busca por significado do projeto.
+  [Critérios e proteção](#consulta-automática-da-memória-13122026).
 - **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
   o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
@@ -7305,6 +7308,25 @@ de rede não desfaz a recuperação já comprovada pela última leitura boa pres
 regressão cobrem a decisão de abertura, a rotação, o reinício e o formato anterior, com
 arquivos temporários e relógio controlado. O reparo local removeu somente a marca antiga;
 uma sessão criada pelo Hangar abriu na conta pedida antes e depois de reiniciar o serviço.
+
+## Consulta automática da memória (13/12/2026)
+
+Na primeira solicitação elegível, o servidor consulta o índice local por até oito termos
+e só usa o provedor se as palavras não trouxerem evidência suficiente. A autorização
+anterior para consultas explícitas não cobre esse uso. Clientes antigos e projetos sem
+o aceite específico mantêm somente o texto local. A busca não envia o texto de arquivos,
+comandos, URLs, anexos ou mensagens detectadas como internas. A retirada de termos e os
+filtros de segredos são precauções e não tornam o pedido anônimo.
+
+A busca local exige dois termos, uma consulta de termo único ou a presença do
+identificador pesquisado. Se a busca não trouxer evidência e houver autorização, o
+Qwen pode sugerir a primeira nota com cosseno de ao menos 0,65 e distância de ao
+menos 0,04 para a segunda, quando houver. Os limites são experimentais.
+
+O objetivo é recuperar uma decisão sem inserir outra fala na conversa. Há no máximo uma
+tentativa por conversa e nenhuma fila para um turno posterior. Uma marca opaca local
+impede repetir a busca após reinício. O conteúdo da resposta é relido na entrega.
+[Provas dos canais por agente](harnesses.md#memória-no-primeiro-pedido-útil-13122026).
 
 ## Busca por significado na memória privada (13/12/2026)
 

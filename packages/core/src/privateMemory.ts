@@ -39,6 +39,8 @@ export interface MemorySemantic {
   cost_per_million_usd: number;
   profile: string;
   consent_id: string;
+  first_prompt_supported?: boolean;
+  first_prompt?: boolean;
 }
 export interface MemoryResults {
   notes: MemoryNote[];
@@ -142,7 +144,11 @@ export function projectMemory(server: Server, scope: MemoryScope) {
       query, limit:30,
       query_consent: query.trim() && submitted?.enabled && submitted.consent_id ? submitted.consent_id : undefined,
     }),
-    semantic: (enabled:boolean, consent_id:string) => post<{semantic:MemorySemantic}>('semantic', {enabled, consent_id}),
+    semantic: (enabled:boolean, status:Pick<MemorySemantic, 'consent_id' | 'first_prompt_supported'>, firstPrompt = false) =>
+      post<{semantic:MemorySemantic}>('semantic', {
+        enabled, consent_id:status.consent_id,
+        first_prompt:enabled && status.first_prompt_supported === true && firstPrompt ? true : undefined,
+      }),
     semanticStatus: () => post<{semantic:MemorySemantic}>('semantic_status'),
     read: (id:string) => post<{note:MemoryNote}>('read',{id}),
     history: (id:string) => post<{notes:MemoryNote[]}>('history',{id}),

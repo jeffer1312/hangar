@@ -831,6 +831,24 @@ Reabra as sessões em andamento depois de ligar ou desligar. Com a beta ligada, 
 assume a memória automática nas sessões do Claude Code que ele inicia. Os arquivos anteriores
 e as instruções do projeto continuam no lugar. **Desligar preserva as notas.**
 
+#### Encontrar uma decisão no primeiro pedido
+
+Com a beta ligada, abra uma conversa privada e envie seu pedido normalmente. O Hangar
+busca até duas notas locais em segundo plano no primeiro pedido útil. Saudações,
+confirmações curtas, comandos e rascunhos ficam de fora. A consulta explícita continua
+disponível durante a conversa.
+
+Depois de usar uma ferramenta, o Claude pode receber trechos do histórico. O Codex,
+o Pi e o omp recebem referências para consultar a fonte. Se a resposta terminar antes
+da busca ou o agente não usar uma ferramenta compatível, o resultado é descartado.
+Kimi e Antigravity mantêm a consulta sob demanda. Reabra as sessões ao mudar a beta.
+
+Para permitir uma busca externa quando o texto local não bastar, escolha **Incluir o
+primeiro pedido** ao autorizar a busca por significado no projeto. A opção começa
+desligada. O Hangar pode enviar até oito termos ao OpenRouter, com cobrança de uma
+consulta. A escolha anterior de usar o Qwen em consultas explícitas não autoriza esse
+envio. Para mudar a escolha, desative a busca por significado e autorize novamente.
+
 #### Escolher como resumir
 
 Em **Configurações → Memória → Resumos**, o padrão é **Manual**. Você e o agente podem

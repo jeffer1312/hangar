@@ -195,8 +195,8 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
         })}/> : null}
       {semantic ? <SemanticSearch status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
         onCancel={() => setReviewing(false)}
-        onAction={enabled => void request(async () => {
-          const result = enabled === undefined ? await api.semanticStatus() : await api.semantic(enabled, semantic.consent_id);
+        onAction={(enabled, firstPrompt) => void request(async () => {
+          const result = enabled === undefined ? await api.semanticStatus() : await api.semantic(enabled, semantic, firstPrompt);
           setList({...list, semantic:result.semantic});
           setReviewing(enabled === undefined && !semantic.enabled && !result.semantic.enabled);
         }, 'semantic')}/> : null}

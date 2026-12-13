@@ -154,6 +154,18 @@ pub fn apply(store: &Store, plan: &Plan, vectors: Vec<Vec<f32>>) -> Result<(), E
 /// # Errors
 /// Recusa uma consulta inválida ou um índice incompatível, obsoleto ou incompleto.
 pub fn rank(store: &Store, query: &[f32], limit: usize) -> Result<Vec<String>, Error> {
+    Ok(scores(store, query, limit)?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect())
+}
+
+// Uma posição sem o cosseno não basta para decidir se há evidência para uma entrega automática.
+pub(crate) fn scores(
+    store: &Store,
+    query: &[f32],
+    limit: usize,
+) -> Result<Vec<(String, f64)>, Error> {
     let query = normalize(query.to_vec())?;
     let _lock = store.lock()?;
     let db = storage::open(store, false)?;
@@ -188,7 +200,8 @@ pub fn rank(store: &Store, query: &[f32], limit: usize) -> Result<Vec<String>, E
     }
     let mut ranked: Vec<_> = scores.into_iter().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    Ok(ranked.into_iter().take(limit).map(|(id, _)| id).collect())
+    ranked.truncate(limit);
+    Ok(ranked)
 }
 
 /// Cancela a construção preservando apenas os vetores da última publicação.

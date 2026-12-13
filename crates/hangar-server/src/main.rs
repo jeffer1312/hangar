@@ -14,6 +14,9 @@ fn main() -> std::process::ExitCode {
         }
     }
     let hook_args: Vec<_> = std::env::args_os().skip(1).collect();
+    if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_server::runtime::codex_launch::recall::MODE) {
+        return hangar_server::runtime::codex_launch::recall::run(hook_args.get(1).and_then(|arg| arg.to_str()));
+    }
     if let Some(mode) = hook_args.first().and_then(|arg| arg.to_str())
         && matches!(mode, "codex-hook-allow" | "codex-hook-json")
     {

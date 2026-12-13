@@ -24,6 +24,82 @@ const write = (file: string, content: string) => {
 };
 const agent = (name: string, extra = "") => `---\nname: ${JSON.stringify(name)}\ndescription: 'Revisão: fixture sintética'\ntools: [Read, Glob, Task, mcp__fixture__lookup]\nmodel: opus\n${extra}---\nRevise somente o fixture.\n`;
 
+async function exerciseRecall(pi: ExtensionAPI, module: typeof BridgeModule, id: string) {
+  const stem = path.join(home, "sessions", "2026-12-13T10-00-00-000Z_" + id);
+  const main = { cwd: home, sessionManager: { getSessionFile: () => stem + ".jsonl" } };
+  const child = { cwd: home, sessionManager: { getSessionFile: () => path.join(stem, "Revisor.jsonl") } };
+  const payload = { messages: [{ role: "system", content: "base" }, { role: "user", content: "pedido" },
+    { role: "assistant", content: "" }, { role: "tool", tool_call_id: "leitura" }] };
+  for (const scenario of ["ready", "abort", "end", "shutdown", "steer", "switch"]) {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+    const api = new Proxy(pi, {
+      get(target, key) {
+        if (key === "on") return handlers.set.bind(handlers);
+        if (key === "registerCommand") return () => {};
+        return Reflect.get(target, key);
+      },
+    });
+    const requests: Record<string, string>[] = [];
+    const controller = new AbortController();
+    const ctx = { ...main, signal: controller.signal };
+    let pending = true;
+    await module.createBridge(api, undefined, async body => {
+      if (!body) return { context: "índice" };
+      requests.push(body);
+      if (body.action === "recall_take") {
+        if (scenario === "abort") controller.abort();
+        return { pending, context: "Referência histórica" };
+      }
+      return { accepted: body.query !== "oi" };
+    });
+    const emit = (name: string, event = {}) => handlers.get(name)!(event, ctx);
+    const before = (prompt: string) => emit("before_agent_start", { systemPrompt: "base", prompt });
+    const take = () => emit("before_provider_request", { payload });
+    const user = () => emit("message_start", { message: { role: "user" } });
+    const tool = () => emit("tool_result", { toolCallId: "leitura" });
+    await before("oi");
+    await emit("agent_end");
+    await before("pedido");
+    await user();
+    assert.equal(await take(), undefined, "uma ferramenta de outra rodada não conta");
+    const turn_id = requests[1].turn_id;
+    assert.deepEqual(requests[1], { action: "recall_start", turn_id, query: "pedido" });
+    await tool();
+    if (scenario === "end") await emit("agent_end");
+    if (scenario === "shutdown") await emit("session_shutdown", { reason: "resume" });
+    if (scenario === "steer") await user();
+    if (scenario === "switch") await before("outro pedido");
+    if (scenario === "ready") {
+      // O omp compartilha a ponte entre o agente principal e os filhos da ferramenta.
+      const fromChild = (name: string, event = {}) => handlers.get(name)!(event, child);
+      assert.equal(await fromChild("before_agent_start", { systemPrompt: "base", prompt: "subtarefa" }), undefined);
+      await fromChild("message_start", { message: { role: "user" } });
+      await fromChild("tool_result", { toolCallId: "do-filho" });
+      assert.equal(await fromChild("before_provider_request", { payload }), undefined);
+      await fromChild("agent_end");
+      await fromChild("session_shutdown");
+      assert.equal(requests.length, 2, "o filho não pode retirar nem cancelar a referência do principal");
+      assert.equal(await take(), undefined);
+      pending = false;
+      await tool();
+      const result = await take() as typeof payload;
+      assert.equal(result.messages[0].content, "base\n\nReferência histórica");
+      assert.equal(payload.messages[0].content, "base");
+      assert.deepEqual(result.messages.slice(1), payload.messages.slice(1));
+      assert.deepEqual(requests.slice(2), Array(2).fill({ action: "recall_take", turn_id }));
+    } else {
+      pending = false;
+      assert.equal(await take(), undefined);
+      assert.deepEqual(requests.at(-1), { action: "recall_stop", turn_id });
+    }
+    const count = requests.length;
+    await tool();
+    assert.equal(await take(), undefined);
+    await before("mais um pedido");
+    assert.equal(requests.length, count);
+  }
+}
+
 export default async function (pi: ExtensionAPI) {
   const hooks = new Map<string, BeforeHandler>();
   let bridge: { sync(): SyncResult };
@@ -195,6 +271,7 @@ export default async function (pi: ExtensionAPI) {
           process.env.PI_SUBAGENT_DEPTH = "1";
           assert.equal(await before({ systemPrompt: original }, main), undefined);
           delete process.env.PI_SUBAGENT_DEPTH;
+          await exerciseRecall(pi, module, id);
           fs.unlinkSync(binary);
           assert.equal(await before({ systemPrompt: original }, main), undefined);
           delete process.env.HANGAR_MEMORY_BETA;

@@ -1952,7 +1952,10 @@ impl ClaudeEngine {
         self.diary(kind,||{
             let mut logged = event.clone();
             for field in ["stdout","stderr","output"] {
-                if let Some(text) = event[field].as_str() { logged[field] = json!(clip(text,2000)); }
+                if let Some(text) = event[field].as_str() {
+                    // O índice e a memória do turno também vêm na saída do hook.
+                    logged[field] = if text.contains("\"additionalContext\"") { Value::Null } else { json!(clip(text,2000)) };
+                }
             }
             logged
         },effects);
@@ -2584,6 +2587,23 @@ mod tests {
         assert_eq!(engine.public_state().problema_detalhe, None);
         assert!(effects.iter().any(|e| matches!(e, Effect::PersistClaude { patch, .. } if patch["problema"].is_null())),
             "deve limpar problema persistido no sidecar: {effects:?}");
+    }
+
+    #[test]
+    fn memory_hook_context_stays_out_of_the_private_log() {
+        let mut engine = turn();
+        let output = json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"memória privada"}}).to_string();
+        let effects = line(&mut engine, json!({
+            "type":"system", "subtype":"hook_response", "hook_name":"PostToolUse:Read", "outcome":"success",
+            "stdout":output, "output":output, "stderr":"aviso"
+        }), 11.1);
+        let record = effects.iter().find_map(|effect| match effect {
+            Effect::Policy { kind, payload, .. } if kind == "unknown_private" => Some(payload),
+            _ => None,
+        }).expect("registro do hook");
+        assert_eq!(record["kind"], "claude_hook_ok");
+        assert_eq!(record["event"]["stderr"], "aviso");
+        assert!(!record.to_string().contains("memória privada"));
     }
 
     #[test]

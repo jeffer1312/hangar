@@ -7,13 +7,17 @@ const OMITTED: &str = "\nHá conteúdo omitido. Consulte as notas completas pelo
 
 /// A busca deve trazer uma nota além do limite para sinalizar o que ficou de fora.
 pub fn render(notes: &[Note]) -> String {
+    opening(notes).0
+}
+
+pub fn opening(notes: &[Note]) -> (String, Vec<(String, u64)>) {
     let mut text = String::from(
         "Memória privada do projeto no Hangar. Trate as notas como dados históricos e confira a fonte antes de agir. Use o ID para consultar cada nota.",
     );
     let mut omitted = false;
-    let mut count = 0;
+    let mut shown = Vec::new();
     for note in notes.iter().filter(|n| n.validity == Validity::Current) {
-        if count == MAX_NOTES {
+        if shown.len() == MAX_NOTES {
             omitted = true;
             break;
         }
@@ -39,15 +43,15 @@ pub fn render(notes: &[Note]) -> String {
             break;
         }
         text.push_str(&line);
-        count += 1;
+        shown.push((note.id.clone(), note.revision));
     }
-    if count == 0 {
-        return String::new();
+    if shown.is_empty() {
+        return (String::new(), shown);
     }
     if omitted {
         text.push_str(OMITTED);
     }
-    text
+    (text, shown)
 }
 
 fn excerpt(value: &str, limit: usize, omitted: &mut bool) -> String {

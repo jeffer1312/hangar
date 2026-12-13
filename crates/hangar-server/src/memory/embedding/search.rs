@@ -7,7 +7,7 @@ use hangar_memory::store::{SearchHit, Store};
 use hangar_memory::{Error, access, privacy, semantic};
 use serde_json::{Value, json};
 
-use super::super::{AppState, Scope};
+use super::super::{AppState, Scope, recall::Attempt};
 use super::{key, openrouter, permission, valid};
 
 pub(in crate::memory) struct Query {
@@ -21,6 +21,32 @@ pub(in crate::memory) async fn query(
     scope: &Scope,
     text: &str,
     owner_consent: Option<&str>,
+) -> Option<Query> {
+    run(st, scope, text, owner_consent, None).await
+}
+
+pub(in crate::memory) async fn automatic(
+    st: &Arc<AppState>,
+    scope: &Scope,
+    text: &str,
+    grant: &SemanticGrant,
+    attempt: Arc<Attempt>,
+) -> Option<Vec<f32>> {
+    if !grant.first_prompt {
+        return None;
+    }
+    let consent = super::active_consent(&scope.project, grant);
+    run(st, scope, text, Some(&consent), Some(attempt))
+        .await
+        .map(|q| q.vector)
+}
+
+async fn run(
+    st: &Arc<AppState>,
+    scope: &Scope,
+    text: &str,
+    owner_consent: Option<&str>,
+    attempt: Option<Arc<Attempt>>,
 ) -> Option<Query> {
     let input = openrouter::prepare_query(text)?;
     let grant = permission(st, &scope.project)?;
@@ -38,6 +64,7 @@ pub(in crate::memory) async fn query(
     let checked = scope.clone();
     let expected = grant.clone();
     let submitted = text.trim().to_owned();
+    let watcher = attempt.clone();
     let sending = tokio::task::spawn_blocking(move || {
         let dir = &state.hangar_dir;
         access::in_project(dir, checked.generation, &checked.cwd, |store| {
@@ -57,17 +84,25 @@ pub(in crate::memory) async fn query(
             if !plan.ready || plan.total == 0 {
                 return Ok(None);
             }
-            Ok(Some(state.embeddings.start(
-                credential,
-                vec![input],
-                Duration::from_secs(5),
-            )))
+            let start = || {
+                state
+                    .embeddings
+                    .start(credential, vec![input], Duration::from_secs(5))
+            };
+            Ok(match attempt {
+                Some(attempt) => attempt.admit(start),
+                None => Some(start()),
+            })
         })
     })
     .await
     .ok()?
     .ok()??;
-    match sending.response.await {
+    let answer = match watcher {
+        Some(attempt) => attempt.until_closed(sending.response).await?,
+        None => sending.response.await,
+    };
+    match answer {
         Ok(mut vectors) => Some(Query {
             grant,
             vector: vectors.pop()?,

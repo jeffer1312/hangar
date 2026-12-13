@@ -419,7 +419,7 @@ fn original_id(mut id: &str) -> &str {
     id
 }
 
-fn injected(text: &str) -> bool {
+pub(crate) fn injected(text: &str) -> bool {
     [
         "Memória privada do projeto no Hangar.",
         "<hangar-memory",
