@@ -95,33 +95,29 @@ async fn run(
     if let Ok(ack) = direct {
         let cursor = link.receipt(key, &id, ack).map_err(|_| "key")?;
         let gap = cursor != end;
-        let delivered = link
-            .access(st, generation, move |store, live| {
-                let mut covered = Vec::new();
-                if hangar_memory::replica::is_current(store, &cursor)? {
-                    while let Some(first) = live.pending.first() {
-                        if first.end.seq > cursor.seq
-                            || !hangar_memory::replica::is_current(store, &first.end)?
-                        {
-                            break;
-                        }
-                        covered.push(live.pending.remove(0).ticket);
+        link.access(st, generation, move |store, live| {
+            if hangar_memory::replica::is_current(store, &cursor)? {
+                while let Some(first) = live.pending.first() {
+                    if first.end.seq > cursor.seq
+                        || !hangar_memory::replica::is_current(store, &first.end)?
+                    {
+                        break;
                     }
+                    live.cleanup.push(live.pending.remove(0).ticket);
                 }
-                live.confirmed = cursor;
-                Ok(covered)
-            })
-            .await
-            .map_err(|_| "storage")?;
+            }
+            live.confirmed = cursor;
+            Ok(())
+        })
+        .await
+        .map_err(|_| "storage")?;
         let mut incoming = false;
         if link.relay.is_some() {
             // O caminho de volta pode estar indisponível mesmo quando o envio direto funcionou.
             incoming = pull(st, generation, link, key).await.map_err(|_| "relay")?;
-            for ticket in delivered {
-                mailbox(st, generation, link, key, true, Operation::Drop { ticket })
-                    .await
-                    .map_err(|_| "relay")?;
-            }
+            flush(st, generation, link, key)
+                .await
+                .map_err(|_| "relay")?;
         }
         return Ok(more || gap || incoming);
     }
@@ -151,9 +147,9 @@ async fn confirm(
             return Err(Error::Conflict);
         }
         if first.end == cursor {
-            live.pending.remove(0);
+            live.cleanup.push(live.pending.remove(0).ticket);
         } else {
-            live.pending.clear();
+            live.retire_pending();
         }
         live.confirmed = cursor;
         Ok(())
@@ -244,7 +240,37 @@ async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
     Ok(true)
 }
 
+// Um contato direto pode confirmar páginas enquanto o depósito está indisponível.
+// Só esqueça os tickets depois que o intermediário aceitar a remoção.
+async fn flush(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<(), Error> {
+    let ids = link
+        .access(st, generation, |_, live| Ok(live.cleanup.clone()))
+        .await?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    for ticket in &ids {
+        mailbox(
+            st,
+            generation,
+            link,
+            key,
+            true,
+            Operation::Drop {
+                ticket: ticket.clone(),
+            },
+        )
+        .await?;
+    }
+    link.access(st, generation, move |_, live| {
+        live.cleanup.retain(|ticket| !ids.contains(ticket));
+        Ok(())
+    })
+    .await
+}
+
 async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, Error> {
+    flush(st, generation, link, key).await?;
     if let Some(first) = link.pending.first() {
         let reply = mailbox(
             st,
@@ -259,7 +285,7 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
         .await?;
         if reply.ticket.as_ref() != Some(&first.ticket) {
             link.access(st, generation, |_, live| {
-                live.pending.clear();
+                live.retire_pending();
                 Ok(())
             })
             .await?;
@@ -269,14 +295,7 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
             let cursor = link.receipt(key, &first.ticket, ack)?;
             let gap = cursor != first.end;
             confirm(st, generation, link, cursor, first.ticket.clone()).await?;
-            let cleanup = if gap {
-                Operation::Clear
-            } else {
-                Operation::Drop {
-                    ticket: first.ticket.clone(),
-                }
-            };
-            mailbox(st, generation, link, key, true, cleanup).await?;
+            flush(st, generation, link, key).await?;
             if gap {
                 return Err(Error::Conflict);
             }

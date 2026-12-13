@@ -128,7 +128,15 @@ struct Link {
     epoch: u64,
     confirmed: Cursor,
     pending: Vec<Pending>,
+    cleanup: Vec<String>,
     problem: Option<String>,
+}
+
+impl Link {
+    fn retire_pending(&mut self) {
+        self.cleanup
+            .extend(self.pending.drain(..).map(|item| item.ticket));
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -336,6 +344,7 @@ pub(super) fn manage(
                 epoch: 0,
                 confirmed: Cursor::default(),
                 pending: vec![],
+                cleanup: vec![],
                 problem: None,
             });
         }
@@ -389,11 +398,9 @@ pub(super) fn manage(
             }
             link.problem = None;
             // Uma máquina restaurada pode ter perdido até o último recibo confirmado.
-            // Reutilize lotes já depositados enquanto não chega o recibo.
-            if link.pending.is_empty() {
-                link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
-                link.confirmed = Cursor::default();
-            }
+            link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
+            link.confirmed = Cursor::default();
+            link.retire_pending();
         }
         Command::Relay {
             peer,
@@ -407,6 +414,7 @@ pub(super) fn manage(
                 link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
                 link.relay = relay;
                 link.pending.clear();
+                link.cleanup.clear();
             }
         }
         Command::Resolve { id, hash } => {

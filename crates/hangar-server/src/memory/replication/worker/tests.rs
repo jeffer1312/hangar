@@ -223,7 +223,13 @@ async fn relay_hands_over_without_simultaneous_connections_and_acknowledges_only
     a.command(json!({"op":"retry","peer":"notebook","local_card":pending.local.encode().unwrap()}))
         .await;
     a.tick().await.unwrap();
-    assert_eq!(a.link().pending[0].ticket, pending.pending[0].ticket);
+    assert_eq!(a.link().pending.len(), 1);
+    assert_eq!(
+        fs::read_dir(relay.st.hangar_dir.join("memory/depot"))
+            .unwrap()
+            .count(),
+        1
+    );
     let status = a.command(json!({"op":"status"})).await;
     let link = &status["links"][0];
     assert_eq!(link["confirmed"], 0);
@@ -390,4 +396,33 @@ async fn revoking_a_restored_offer_also_invalidates_its_approved_backup() {
         .await;
     fs::write(&file, approved).unwrap();
     assert_eq!(a.command(json!({"op":"status"})).await["links"], json!([]));
+}
+
+#[tokio::test]
+async fn retry_replaces_pre_restore_receipts_and_cleans_up_after_an_outage() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    relay.command(json!({"op":"host","enabled":true})).await;
+    a.connect(&relay);
+    b.connect(&relay);
+    a.save();
+    a.tick().await.unwrap();
+    let old = a.link();
+    b.tick().await.unwrap();
+    a.command(json!({"op":"retry","peer":"notebook","local_card":old.local.encode().unwrap()}))
+        .await;
+    a.tick().await.unwrap();
+    assert_eq!(a.link().confirmed.seq, 0);
+    assert_ne!(a.link().pending[0].ticket, old.pending[0].ticket);
+    a.connect(&b);
+    a.set_route(&relay, "http://127.0.0.1:0".to_owned());
+    assert_eq!(a.tick().await, Err("relay"));
+    assert_eq!(a.link().confirmed.seq, 1);
+    assert_eq!(a.link().cleanup.len(), 1);
+    a.connect(&relay);
+    a.tick().await.unwrap();
+    assert!(a.link().cleanup.is_empty());
+    assert!(a.link().pending.is_empty());
 }
