@@ -12769,6 +12769,8 @@
   "memory_beta_decision": "Decisão",
   "memory_beta_solution": "Solução",
   "memory_beta_summary_kind": "Resumo",
+  "memory_beta_pin": "Fixar",
+  "memory_beta_unpin": "Desafixar",
   "memory_beta_star": "Fixada",
   "memory_beta_dream": "Sonho",
   "memory_beta_dream_hint": "Revise decisões e desfaça alterações. Ative o Sonho em cada projeto que quiser revisar.",

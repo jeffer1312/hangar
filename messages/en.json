@@ -12769,6 +12769,8 @@
   "memory_beta_decision": "Decision",
   "memory_beta_solution": "Solution",
   "memory_beta_summary_kind": "Summary",
+  "memory_beta_pin": "Pin",
+  "memory_beta_unpin": "Unpin",
   "memory_beta_star": "Pinned",
   "memory_beta_dream": "Dream",
   "memory_beta_dream_hint": "Review decisions and undo changes. Enable Dream for each project you want to review.",

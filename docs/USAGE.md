@@ -856,7 +856,9 @@ projeto. As notas continuam disponíveis. Ao retomar, o período pausado fica de
    e escolha a **Sessão privada**.
 2. Use **Nova nota** para registrar um título e um texto. Para reencontrar uma nota, busque
    por palavras ou cole o ID na busca. A lista mostra até 30 notas vigentes. Sem termos, as
-   fixadas vêm primeiro. A busca por texto roda no próprio servidor e dispensa chave de API.
+   fixadas vêm primeiro. Abra a nota e escolha **Fixar** para priorizá-la no índice de abertura
+   ou **Desafixar** para tirar essa prioridade. A busca por texto roda no próprio servidor e
+   dispensa chave de API.
 3. Abra o resultado e confira o título, a revisão e a fonte, quando disponível. **Histórico**
    mostra as versões anteriores. **Corrigir → Salvar** cria outra revisão. Se a nota ou o
    projeto mudar enquanto a tela estiver aberta, recarregue e confira antes de repetir a edição.

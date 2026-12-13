@@ -292,6 +292,12 @@ async fn process(
         let (project, mut batch) = in_scope(&directory, &authorized, None, |store| {
             Capture::begin(store, &key, &initial.name)
         })?;
+        if initial.provider == "claude"
+            && authorized.transfer.is_none()
+            && let Some(sid) = authorized.sid.as_deref()
+        {
+            batch.follow_claude(sid);
+        }
         let boundary = read_events(
             &mut batch,
             &initial,
@@ -306,15 +312,16 @@ async fn process(
     .map_err(|_| Error::Unavailable)??;
     revalidate(st, row, &authorized, pending).await?;
     let directory = st.hangar_dir.clone();
-    let (authorized, project, batch) = tokio::task::spawn_blocking(move || {
-        in_scope(&directory, &authorized, Some(&project), |_| {
-            batch.checkpoint(&directory)
+    let (authorized, project, batch, rejected) = tokio::task::spawn_blocking(move || {
+        let (_, rejected) = in_scope(&directory, &authorized, Some(&project), |_| {
+            batch.checkpoint(&directory)?;
+            batch.rejected(&directory)
         })?;
-        Ok::<_, Error>((authorized, project, batch))
+        Ok::<_, Error>((authorized, project, batch, rejected))
     })
     .await
     .map_err(|_| Error::Unavailable)??;
-    if !batch.ready(flush)? {
+    if rejected || !batch.ready(flush)? {
         return Ok(true);
     }
     let output = generate(
@@ -333,10 +340,17 @@ async fn process(
     let conversation =
         crate::locate::session_key(row.jsonl.as_deref().ok_or(Error::UnknownProject)?);
     tokio::task::spawn_blocking(move || {
-        in_scope(&directory, &authorized, Some(&project), |store| {
-            batch.commit(store, &provider, &conversation, &output)
+        let (_, finished) = in_scope(&directory, &authorized, Some(&project), |store| match batch
+            .commit(store, &provider, &conversation, &output)
+        {
+            Ok(()) => Ok(false),
+            Err(Error::Invalid) => {
+                batch.reject(&directory)?;
+                Ok(true)
+            }
+            Err(error) => Err(error),
         })?;
-        Ok::<_, Error>(false)
+        Ok::<_, Error>(finished)
     })
     .await
     .map_err(|_| Error::Unavailable)?
@@ -482,11 +496,15 @@ async fn generate(
                 .map_err(|_| Error::Unavailable)?
         }
     };
+    // O catálogo pode aguardar uma vaga. A autorização precisa valer na hora do envio.
+    let model = rename_suggestion::harness_model(st, &config, &context)
+        .await
+        .map_err(|_| Error::Unavailable)?;
     revalidate(st, row, authorized, pending).await?;
     if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
         return Err(Error::Disabled);
     }
-    rename_suggestion::run_harness_prompt(st, &config, &context, summary::PROMPT, input, TIMEOUT)
+    dictation::harness::run_prompt(st, &context, &model, summary::PROMPT, input, TIMEOUT)
         .await
         .map_err(|_| Error::Unavailable)
 }
@@ -562,6 +580,25 @@ mod tests {
     use super::*;
     use hangar_memory::store::Store;
     use serde_json::json;
+
+    #[test]
+    fn memory_summary_destination_hides_secrets_and_pins_the_endpoint_and_model() {
+        let mut config = dictation::model::OrganizationConfig {
+            llm_base_url: "https://api.example/v1/private-path".into(),
+            llm_api_key: "secret".into(),
+            llm_model: "modelo".into(),
+            ..Default::default()
+        };
+        let (first, label) = destination(&config).unwrap();
+        assert_eq!(label, "api.example · modelo");
+        config.llm_api_key = "rotated".into();
+        assert_eq!(destination(&config).unwrap().0, first);
+        config.llm_model = "novo".into();
+        assert_ne!(destination(&config).unwrap().0, first);
+        config.llm_model = "modelo".into();
+        config.llm_base_url = "https://api.example/v2".into();
+        assert_ne!(destination(&config).unwrap().0, first);
+    }
 
     #[test]
     fn memory_summary_rejects_rebinding_the_same_life() {

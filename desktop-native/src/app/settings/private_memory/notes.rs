@@ -73,6 +73,16 @@ pub(super) struct Notebook {
     transfer: transfer::Transfer,
 }
 
+impl Note {
+    fn revision_draft(&self) -> Value {
+        json!({
+            "id": self.id, "expected_revision": self.revision,
+            "title": self.title, "body": self.body, "kind": self.kind,
+            "evidence": self.evidence, "pinned": self.pinned, "validity": self.validity,
+        })
+    }
+}
+
 impl Notebook {
     pub(super) fn new(
         api: Api,
@@ -247,15 +257,20 @@ impl Notebook {
             cx.notify();
             return;
         }
-        let mut draft = json!({"title":editor.title.read(cx).value().to_string(),"body":editor.body.read(cx).value().to_string()});
-        if let Some(note) = &self.current {
-            draft["id"] = json!(note.id);
-            draft["expected_revision"] = json!(note.revision);
-            draft["kind"] = json!(note.kind);
-            draft["evidence"] = json!(note.evidence);
-            draft["pinned"] = json!(note.pinned);
-            draft["validity"] = json!(note.validity);
-        }
+        let mut draft = self
+            .current
+            .as_ref()
+            .map(Note::revision_draft)
+            .unwrap_or_else(|| json!({}));
+        draft["title"] = json!(editor.title.read(cx).value().to_string());
+        draft["body"] = json!(editor.body.read(cx).value().to_string());
+        self.request(json!({"action":"save","note":draft}), window, cx)
+    }
+
+    fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = &self.current else { return };
+        let mut draft = note.revision_draft();
+        draft["pinned"] = json!(!note.pinned);
         self.request(json!({"action":"save","note":draft}), window, cx)
     }
 
@@ -293,6 +308,17 @@ impl Notebook {
         .child(
             self.button("memory-edit", "memory_beta_edit")
                 .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+        )
+        .child(
+            self.button(
+                "memory-pin",
+                if note.pinned {
+                    "memory_beta_unpin"
+                } else {
+                    "memory_beta_pin"
+                },
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_pin(window, cx))),
         )
         .child(
             self.button("memory-history", "memory_beta_history")

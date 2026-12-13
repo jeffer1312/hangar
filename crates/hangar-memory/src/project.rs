@@ -65,6 +65,17 @@ pub fn bind(memory_root: &Path, cwd: &Path, target: &Path) -> Result<(), Error> 
     write_bindings(memory_root, &bindings)
 }
 
+/// Identifica o vínculo explícito mesmo depois que a pasta ganha um repositório Git.
+///
+/// # Errors
+/// Recusa a ausência do vínculo ou uma configuração ilegível.
+pub fn bound_target(memory_root: &Path, cwd: &Path) -> Result<String, Error> {
+    let source = local_key(&directory(cwd)?)?;
+    read_bindings(memory_root)?
+        .remove(&source)
+        .ok_or(Error::ScopeChanged)
+}
+
 /// Remove apenas o vínculo da pasta, sem mover ou excluir o acervo do alvo.
 ///
 /// # Errors

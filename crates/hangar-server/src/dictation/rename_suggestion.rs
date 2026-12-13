@@ -543,13 +543,22 @@ pub(crate) async fn run_light_prompt(
     Err(last_err)
 }
 
-pub(crate) async fn run_harness_prompt(
+async fn run_harness_prompt(
     st: &AppState,
     config: &super::model::OrganizationConfig,
     context: &context::Context,
     system_prompt: &str,
     input: &str,
     timeout: Duration,
+) -> Result<String, &'static str> {
+    let model = harness_model(st, config, context).await?;
+    harness::run_prompt(st, context, &model, system_prompt, input, timeout).await
+}
+
+pub(crate) async fn harness_model(
+    st: &AppState,
+    config: &super::model::OrganizationConfig,
+    context: &context::Context,
 ) -> Result<String, &'static str> {
     let configured = if context.provider == "claude" { &config.dictation_claude_model } else { &config.dictation_codex_model };
     let account = if context.provider != "claude" && configured.is_empty() {
@@ -561,8 +570,7 @@ pub(crate) async fn run_harness_prompt(
         None
     };
     let (models, _) = st.dictation_models.get_context(&st.accounts, &st.dictation_slots, context, false).await?;
-    let model = suggestion_model(configured, account.as_deref(), &models)?;
-    harness::run_prompt(st, context, &model, system_prompt, input, timeout).await
+    suggestion_model(configured, account.as_deref(), &models)
 }
 
 /// `Ok(None)` = sem sugestão e sem falha (resposta vazia ou igual ao nome). O modo da organização do

@@ -137,6 +137,12 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       <MachineRow title={m.memory_beta_cancel()} action disabled={busy} onPress={()=>setConfirm(false)}/>
     </MachineGroup> : <MachineGroup>
       <MachineRow title={m.memory_beta_edit()} action disabled={busy} onPress={()=>setDraft({title:note.title,body:note.body})}/>
+      <MachineRow title={note.pinned ? m.memory_beta_unpin() : m.memory_beta_pin()} action disabled={busy}
+        onPress={() => void request(async () => {
+          const change = memoryCorrection({ ...note, pinned: !note.pinned }, note.title, note.body);
+          setNote((await api.save(change)).note);
+          setHistory([]);
+        })} />
       <MachineRow title={m.memory_beta_history()} action disabled={busy} onPress={()=>void request(async()=>setHistory((await api.history(note.id)).notes))}/>
       <MachineRow title={m.memory_beta_forget()} action danger disabled={busy} onPress={()=>setConfirm(true)}/>
       <MachineRow title={m.memory_beta_back()} action disabled={busy} onPress={()=>void request(()=>search(query))}/>

@@ -54,6 +54,8 @@ struct Reply {
 // A transferência normaliza a origem para o UUID do histórico composto.
 // A posição dentro de uma mensagem longa continua sendo a do texto original.
 struct Cursor {
+    provider: String,
+    conversation: String,
     original: String,
     transferred: Option<String>,
 }
@@ -65,6 +67,8 @@ impl From<Evidence> for Cursor {
             format!("{digest}#{offset}")
         });
         Self {
+            provider: source.provider,
+            conversation: source.conversation,
             original: source.last,
             transferred,
         }
@@ -126,6 +130,20 @@ impl Capture {
         Ok(capture)
     }
 
+    /// Após um /clear confirmado, o Claude usa um arquivo novo na mesma vida.
+    /// Uma transferência ainda precisa encontrar o cursor no histórico composto.
+    pub fn follow_claude(&mut self, sid: &str) {
+        if !sid.is_empty()
+            && self
+                .cursor
+                .as_ref()
+                .is_some_and(|cursor| cursor.provider == "claude" && cursor.conversation != sid)
+        {
+            self.cursor = None;
+            self.previous.clear();
+        }
+    }
+
     /// Procura a posição antiga sem copiar texto do período em que a captura ficou suspensa.
     pub fn skip_paused(&mut self, id: &str) {
         if self
@@ -184,6 +202,41 @@ impl Capture {
         }
     }
 
+    // Uma resposta inválida não deve consumir cota de novo pelo mesmo lote após reinício.
+    fn rejection(&self, dir: &Path) -> Result<(std::path::PathBuf, String), Error> {
+        let folder = dir.join("memory/rejected");
+        let path = folder.join(&self.id);
+        if folder.is_symlink() || path.is_symlink() {
+            return Err(Error::Unavailable);
+        }
+        let data = json!([
+            self.revision,
+            self.observed,
+            self.events.first().map(|event| &event.id)
+        ]);
+        Ok((path, fingerprint(data.to_string().as_bytes())))
+    }
+
+    /// # Errors
+    /// Recusa marca ilegível para não repetir uma chamada paga sem confirmação.
+    pub fn rejected(&self, dir: &Path) -> Result<bool, Error> {
+        let (path, stamp) = self.rejection(dir)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(bytes == stamp.as_bytes()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// # Errors
+    /// Propaga falhas de persistência da marca de resposta inválida.
+    pub fn reject(&self, dir: &Path) -> Result<(), Error> {
+        let (path, stamp) = self.rejection(dir)?;
+        std::fs::create_dir_all(dir.join("memory/rejected"))?;
+        atomic_write(&path, stamp.as_bytes())?;
+        Ok(())
+    }
+
     /// Registra apenas o ID observado. A última posição resumida acompanha a revisão em Markdown.
     ///
     /// # Errors
@@ -235,10 +288,11 @@ impl Capture {
         let first = self.events.first().ok_or(Error::Invalid)?;
         let last = self.events.last().ok_or(Error::Invalid)?;
         let current = Self::read_current(store, &self.id)?;
-        if current
-            .as_ref()
-            .is_some_and(|(_, evidence)| evidence.last == last.id)
-        {
+        if current.as_ref().is_some_and(|(_, evidence)| {
+            evidence.last == last.id
+                && evidence.conversation == conversation
+                && evidence.provider == provider
+        }) {
             return Ok(());
         }
         if current.map_or(0, |(note, _)| note.revision) != self.revision {

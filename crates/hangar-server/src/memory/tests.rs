@@ -229,3 +229,33 @@ fn memory_life_accepts_only_the_claude_pane_key_and_birth() {
     assert!(!scope.owner_life("k:outra"));
     assert!(!scope.owner_life("t:456"));
 }
+
+#[tokio::test]
+async fn memory_http_unbind_recovers_after_a_folder_becomes_a_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    headless(home, "source");
+    let target = home.join("target");
+    fs::create_dir(&target).unwrap();
+    let app = app(home);
+    let search = json!({"action":"search"});
+    let original = post(&app, search.clone(), None, StatusCode::OK).await;
+    let link = json!({"action":"bind","scope_id":original["scope_id"],"target":target});
+    let bound = post(&app, link, None, StatusCode::OK).await;
+    assert_ne!(bound["scope_id"], original["scope_id"]);
+
+    let git = home.join("source/.git");
+    fs::create_dir_all(git.join("refs/heads")).unwrap();
+    fs::create_dir(git.join("objects")).unwrap();
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    post(&app, search.clone(), None, StatusCode::CONFLICT).await;
+    let stale = json!({"action":"unbind","scope_id":original["scope_id"]});
+    post(&app, stale, None, StatusCode::CONFLICT).await;
+    let correct = json!({"action":"unbind","scope_id":bound["scope_id"]});
+    let unbound = post(&app, correct, None, StatusCode::OK).await;
+    assert_eq!(unbound["bound"], false);
+    assert_eq!(
+        post(&app, search, None, StatusCode::OK).await["scope_id"],
+        original["scope_id"]
+    );
+}

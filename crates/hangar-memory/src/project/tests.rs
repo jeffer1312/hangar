@@ -189,6 +189,7 @@ fn binding_fixes_the_target_until_explicit_removal() {
 
     git(&source, &["init", "--template="]);
     assert!(matches!(resolve(root, &source), Err(Error::Conflict)));
+    assert_eq!(super::bound_target(root, &source).unwrap(), fixed);
     unbind(root, &source).unwrap();
     assert_ne!(resolve(root, &source).unwrap(), fixed);
 }

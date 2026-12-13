@@ -192,3 +192,56 @@ fn memory_summary_continues_after_real_codex_normalization() {
     assert!(next.input().contains("Continuar no Claude"));
     assert!(!next.input().contains("Assunto inicial"));
 }
+
+#[test]
+fn memory_summary_after_clear_starts_new_context_but_a_gap_still_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut first = Capture::begin(&store, "life", "tema").unwrap();
+    first.observe("old-turn", Role::User, "Primeiro pedido");
+    first
+        .commit(
+            &store,
+            "claude",
+            "before",
+            r#"{"summary":"Anterior","sources":[1],"decisions":[]}"#,
+        )
+        .unwrap();
+    let read = |sid: &str| {
+        let mut capture = Capture::begin(&store, "life", "tema").unwrap();
+        capture.follow_claude(sid);
+        capture.observe("new-turn", Role::User, "Novo pedido");
+        capture
+    };
+    assert!(matches!(read("before").ready(true), Err(Error::Conflict)));
+    let cleared = read("after");
+    assert!(cleared.ready(true).unwrap());
+    assert!(!cleared.input().contains("Anterior"));
+    cleared
+        .commit(
+            &store,
+            "claude",
+            "after",
+            r#"{"summary":"Novo","sources":[1],"decisions":[]}"#,
+        )
+        .unwrap();
+    assert_eq!(store.current_notes().unwrap()[0].revision, 2);
+}
+
+#[test]
+fn memory_summary_rejection_survives_restart_until_new_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let prepare = || {
+        let mut capture = Capture::begin(&store, "life", "tema").unwrap();
+        capture.observe("a", Role::User, "Primeiro pedido");
+        capture
+    };
+    let batch = prepare();
+    assert!(!batch.rejected(dir.path()).unwrap());
+    batch.reject(dir.path()).unwrap();
+    let mut next = prepare();
+    assert!(next.rejected(dir.path()).unwrap());
+    next.observe("b", Role::User, "Novo pedido");
+    assert!(!next.rejected(dir.path()).unwrap());
+}

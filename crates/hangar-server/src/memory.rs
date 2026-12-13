@@ -1,5 +1,5 @@
 //! Memória privada do dono. A porta de convidados não registra estas rotas.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
@@ -190,6 +190,14 @@ impl Scope {
 }
 
 pub(crate) async fn scope(st: &AppState, name: &str) -> Result<Scope, Error> {
+    resolve_scope(st, name, project::resolve).await
+}
+
+async fn resolve_scope(
+    st: &AppState,
+    name: &str,
+    resolve: fn(&Path, &Path) -> Result<String, Error>,
+) -> Result<Scope, Error> {
     if !hangar_core::ids::valid_session_name(name) {
         return Err(Error::UnknownProject);
     }
@@ -292,7 +300,7 @@ pub(crate) async fn scope(st: &AppState, name: &str) -> Result<Scope, Error> {
             if privacy::excluded(&dir, result.identity()) {
                 return Err(Error::UnknownProject);
             }
-            result.project = project::resolve(root, &result.cwd)?;
+            result.project = resolve(root, &result.cwd)?;
             Ok(result)
         })
     })
@@ -411,7 +419,11 @@ async fn execute(
     action: Action,
     caller: Caller,
 ) -> Result<Value, Error> {
-    let authorized = scope(&st, name).await?;
+    let authorized = if matches!(action, Action::Unbind) {
+        resolve_scope(&st, name, project::bound_target).await?
+    } else {
+        scope(&st, name).await?
+    };
     let agent = match caller {
         Caller::Owner(selected) => {
             if !authorized.owner_life(expected) {
@@ -442,6 +454,15 @@ async fn execute(
     let check = authorized.clone();
     let rebinding = matches!(action, Action::Bind { .. } | Action::Unbind);
     let mut result = tokio::task::spawn_blocking(move || {
+        if matches!(action, Action::Unbind) {
+            return settings::with_enabled(&dir, generation, |root| {
+                if privacy::excluded(&dir, check.identity()) || project::bound_target(root, &path)? != check.project {
+                    return Err(Error::ScopeChanged);
+                }
+                project::unbind(root, &path)?;
+                Ok(json!({"bound":false}))
+            });
+        }
         access::in_project(&dir, generation, &path, |store| {
             let root = dir.join("memory");
             if store.project_id()? != check.project {
@@ -454,10 +475,6 @@ async fn execute(
                 Action::Bind { target } => {
                     project::bind(&root, &path, &target)?;
                     return Ok(json!({"bound":true}));
-                }
-                Action::Unbind => {
-                    project::unbind(&root, &path)?;
-                    return Ok(json!({"bound":false}));
                 }
                 Action::Pause { paused } => {
                     settings::pause(&root, &check.project, paused)?;

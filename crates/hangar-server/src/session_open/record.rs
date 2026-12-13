@@ -36,7 +36,7 @@ pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
         crate::memory::summary::remember_project(&home.join(".hangar"), &spec.key, Path::new(&spec.cwd));
     }
     // O Arquivo reabre a mesma conversa com outra chave, inclusive depois de desligar a beta.
-    remember_privacy(home, spec, spec.conversation.as_deref())?;
+    remember_privacy(home, &spec.key, spec.conversation.as_deref())?;
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let recorded = read(home, &spec.key).unwrap_or_else(|error| {
         // Sem a releitura, o que só o disco guarda (descrição, continuar sozinho) sai com o spec recebido.
@@ -199,10 +199,11 @@ fn binding_history_path(home: &Path, conversation: &str) -> Option<PathBuf> {
     super::archive::UUID.is_match(conversation).then(|| dir(home).join("conversations").join(format!("{conversation}.json")))
 }
 
-fn remember_privacy(home: &Path, spec: &SessionSpec, sid: Option<&str>) -> io::Result<()> {
+/// Kimi e Antigravity podem informar a conversa só depois da publicação do spec.
+pub(crate) fn remember_privacy(home: &Path, key: &str, sid: Option<&str>) -> io::Result<()> {
     let Some(sid) = sid else { return Ok(()) };
     hangar_memory::privacy::bind(&home.join(".hangar"), hangar_memory::privacy::Identity {
-        name: &spec.name, life: "", key: Some(&spec.key), sid: Some(sid),
+        name: "", life: "", key: Some(key), sid: Some(sid),
     }).map_err(io::Error::other)
 }
 
@@ -211,7 +212,7 @@ pub(crate) fn remember_claude_binding(home: &Path, key: &str, conversation: &str
         Err(error) if error.kind() == io::ErrorKind::InvalidInput => None,
         other => other?,
     }) else { return Ok(()) };
-    remember_privacy(home, &spec, Some(conversation))?;
+    remember_privacy(home, &spec.key, Some(conversation))?;
     if let Some(previous) = &spec.conversation { save_binding_history(home, &spec, previous)?; }
     save_binding_history(home, &spec, conversation)
 }
