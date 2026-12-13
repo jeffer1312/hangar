@@ -1625,6 +1625,7 @@ async fn run_mux(ctx: MuxContext) {
     let mut drain_ack: Option<oneshot::Sender<()>> = None;
     let mut last_heard_at = Instant::now();
     let mut unresponsive = false;
+    let mut mute_retry_at: Option<Instant> = None;
 
     loop {
         let sleep_fut = async {
@@ -1640,7 +1641,7 @@ async fn run_mux(ctx: MuxContext) {
             }
         };
         let mute_fut = async {
-            match unresponsive_at(&pending_rpcs, last_heard_at) {
+            match unresponsive_at(&pending_rpcs, last_heard_at).map(|at| mute_retry_at.map_or(at, |retry| retry.max(at))) {
                 Some(at) => tokio::time::sleep_until(at).await,
                 None => std::future::pending::<()>().await,
             }
@@ -2105,6 +2106,7 @@ async fn run_mux(ctx: MuxContext) {
                         }
                     }
                     Some(IoEvent::Stderr(text)) => {
+                        last_heard_at = Instant::now();
                         for slot in sessions.values() {
                             let _ = slot.deliver_tx.try_send(SessionMsg::Droppable(IoEvent::Stderr(text.clone())));
                         }
@@ -2479,6 +2481,15 @@ async fn run_mux(ctx: MuxContext) {
                 }
             }
             _ = mute_fut => {
+                // A trava de abertura vai do slot fora do mapa até o registro apagado: quem abre nesse meio
+                // adotaria o processo que está morrendo. Ocupada por outro, tenta de novo logo.
+                if let Some(pool_arc) = pool.upgrade() {
+                    let Ok(open_guard) = pool_arc.opening_lock(&key).try_lock_owned() else {
+                        mute_retry_at = Some(Instant::now() + Duration::from_millis(50));
+                        continue;
+                    };
+                    idle_expiry_guard = Some(open_guard);
+                }
                 tracing::warn!(pool_key = %cano_key, sessions = sessions.len(), "codex app-server sem responder; encerrando para as sessões subirem outro");
                 remove_slot_if_current(&pool, &key, slot_id, &dead);
                 kill_on_exit = true;
@@ -2521,10 +2532,6 @@ async fn run_mux(ctx: MuxContext) {
     // `Attach`/`DrainNow`/`UnsubscribeThreads` enfileirado enquanto o chamador segura a trava.
     drop(cmd_rx);
     cano_io.stop().await;
-    // Até o mudo morrer e o registro sair, quem abre a chave espera: senão adotaria o processo que está morrendo.
-    if unresponsive && let Some(pool_arc) = pool.upgrade() {
-        idle_expiry_guard = Some(pool_arc.opening_lock(&key).lock_owned().await);
-    }
     if kill_on_exit {
         let killed = if unresponsive {
             backend.kill_unresponsive(&cano, &cano_key, &sidecar_dir).await
@@ -2562,8 +2569,11 @@ async fn run_mux(ctx: MuxContext) {
         for waiter in pending_unsub_waiters.drain(..) {
             let _ = waiter.done.send(Ok(()));
         }
-        for (_, slot) in sessions.drain() {
-            let _ = slot.deliver_tx.try_send(SessionMsg::Reliable(IoEvent::End { code: Some(UNRESPONSIVE_EXIT) }));
+        for (session_id, slot) in sessions.drain() {
+            let end = SessionMsg::Reliable(IoEvent::End { code: Some(UNRESPONSIVE_EXIT) });
+            if !tokio::time::timeout(RELIABLE_SEND_TIMEOUT, slot.deliver_tx.send(end)).await.is_ok_and(|sent| sent.is_ok()) {
+                tracing::warn!(session_id, "codex_pool: a sessão não recebeu a saída do processo mudo; ela vê o canal fechado");
+            }
         }
         leases.store(0, Ordering::Release);
     }

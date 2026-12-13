@@ -474,8 +474,8 @@ pub async fn kill(cano: &Cano, key: &str, sidecar_dir: &Path) -> Result<(), Proc
     stop_cano(cano, key, sidecar_dir, false).await
 }
 
-/// Como [`kill`], mas o grupo leva `SIGKILL` depois do prazo do término: processo travado (em swap,
-/// threads paradas) pode nunca atender o `SIGTERM`.
+/// Como [`kill`], mas espera o grupo inteiro sair e, passado o prazo do término, manda `SIGKILL` nele:
+/// processo travado (em swap, threads paradas) pode nunca atender o `SIGTERM`.
 pub async fn kill_hard(cano: &Cano, key: &str, sidecar_dir: &Path) -> Result<(), ProcessError> {
     stop_cano(cano, key, sidecar_dir, true).await
 }
@@ -492,16 +492,8 @@ async fn stop_cano(cano: &Cano, key: &str, sidecar_dir: &Path, hard: bool) -> Re
         Liveness::Foreign => tracing::warn!(pid, "pid do cano não é mais o cano da sessão; não matei"),
         Liveness::Ours => {
             signal_group(pid)?;
-            let exited = exited_within(pid, Duration::from_secs(5)).await;
-            if hard {
-                // O cano repassa o término ao agente e sai sem esperar: o agente mudo seguiria vivo no grupo, que
-                // é o pid do cano (`setsid`).
-                #[cfg(unix)]
-                kill_group(pid);
-                if !exited && !exited_within(pid, Duration::from_secs(5)).await { return Err(ProcessError::StillAlive); }
-            } else if !exited {
-                return Err(ProcessError::StillAlive);
-            }
+            let gone = if hard { group_forced_out(pid).await } else { exited_within(pid, Duration::from_secs(5)).await };
+            if !gone { return Err(ProcessError::StillAlive); }
         }
     }
     remove_traces(sidecar_dir, key, &cano.escuta, cano.pid);
@@ -515,6 +507,50 @@ async fn exited_within(pid: u32, limit: Duration) -> bool {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     true
+}
+
+/// O cano repassa o término ao agente e sai sem esperar: só o grupo inteiro (pid do cano, `setsid`) fora
+/// prova que o agente mudo morreu.
+#[cfg(unix)]
+async fn group_forced_out(group: u32) -> bool {
+    if group_gone_within(group, Duration::from_secs(5)).await { return true; }
+    kill_group(group);
+    group_gone_within(group, Duration::from_secs(5)).await
+}
+
+/// No Windows o término já derruba a árvore à força.
+#[cfg(not(unix))]
+async fn group_forced_out(pid: u32) -> bool { exited_within(pid, Duration::from_secs(5)).await }
+
+#[cfg(unix)]
+async fn group_gone_within(group: u32, limit: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if !tokio::task::spawn_blocking(move || group_has_live_member(group)).await.unwrap_or(true) { return true; }
+        if tokio::time::Instant::now() >= deadline { return false; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Zumbi não conta: o cano que saiu fica no grupo até ser colhido.
+#[cfg(target_os = "linux")]
+fn group_has_live_member(group: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return true };
+    entries.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()).any(|pid| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|stat| {
+            let mut fields = stat.get(stat.rfind(')')? + 2..)?.split_whitespace();
+            let state = fields.next()?;
+            let group_of: u32 = fields.nth(1)?.parse().ok()?;
+            Some(group_of == group && state != "Z")
+        }).unwrap_or(false)
+    })
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn group_has_live_member(group: u32) -> bool {
+    // SAFETY: o sinal 0 só confere se o grupo ainda tem processo.
+    let signalled = unsafe { libc::killpg(group as i32, 0) } == 0;
+    signalled || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 /// Vivo e ainda não zumbi: zumbi já saiu, só falta ser colhido.
