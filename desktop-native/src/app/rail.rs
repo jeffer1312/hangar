@@ -11,6 +11,11 @@ const SLOT: f32 = 10.;
 const GAP: f32 = 3.;
 /// Folga acima e abaixo da pilha de riscas.
 const MARGIN: f32 = 24.;
+/// Vão entre a pilha de riscas e os botões de Minhas mensagens (acima) e Ir para o fim (abaixo).
+const BUTTON_GAP: f32 = 8.;
+const BUTTON: f32 = RAIL_BUTTON;
+/// Centro do botão sobre o centro da risca de 12 px.
+const BUTTON_LEFT: f32 = 6. - BUTTON / 2.;
 /// Pilha compacta em qualquer altura de janela: passando disso, cada risca vale um trecho da conversa.
 const MAX_TICKS: usize = 12;
 const PREVIEW_PROMPT_CHARS: usize = 160;
@@ -85,19 +90,22 @@ impl Hangar {
         }
     }
 
-    pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let viewport = self.list_state.viewport_bounds().size;
-        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+    pub(super) fn rail_shown(&self) -> bool {
+        let width = f32::from(self.list_state.viewport_bounds().size.width);
         // Antes do primeiro layout a lista mede zero: aí desenha, e a medida certa decide no quadro seguinte.
-        if width > 0. && width < MIN_WIDTH { return None; }
+        // Uma pergunta só não é navegação.
+        !(width > 0. && width < MIN_WIDTH) && self.rail_rows.len() >= 2
+    }
+
+    pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.rail_shown() { return None; }
+        let height = f32::from(self.list_state.viewport_bounds().size.height);
         let events = &self.chat.events;
         let rows = &self.rail_rows;
-        // Uma pergunta só não é navegação.
-        if rows.len() < 2 { return None; }
         // Colada no fim, o topo lógico passa do último item e acende a última pergunta.
         let top = self.list_state.logical_scroll_top().item_ix;
         let active = rows.partition_point(|&(row, _)| row <= top).saturating_sub(1);
-        let usable = (if height > 0. { height } else { 600. } - 2. * MARGIN).max(SLOT);
+        let usable = (if height > 0. { height } else { 600. } - 2. * (MARGIN + BUTTON + BUTTON_GAP)).max(SLOT);
         let capacity = (((usable + GAP) / (SLOT + GAP)).floor() as usize).min(MAX_TICKS);
         let hover = self.rail_hover;
         // Com três perguntas o marcador vira atalho de verdade: a primeira risca leva a âncora da dica.
@@ -132,15 +140,32 @@ impl Hangar {
                     if next != this.rail_hover { this.rail_hover = next; this.redraw(Area::Conversation, cx); }
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| this.jump_to_row(row, cx)))
-                .child(div().h(px(2.)).w(px(if hovered { 20. } else { 12. })).rounded(px(1.))
-                    .bg(if lit || hovered { theme::text().opacity(0.8) } else { theme::faint().opacity(0.5) }))
+                .child(rail_tick(lit, hovered))
                 .children(card)
                 .when(ix == 0 && anchored_tip, |el| super::popup::anchor(el, crate::tour::anchors::RAIL))
                 .into_any_element()
         });
+        let (show_own, own_disabled, latest) = self.jump_buttons();
+        let own = show_own.then(|| {
+            let button = rail_material(rail_button("my-messages", IconName::ArrowUp, tr("my_messages"), cx).disabled(own_disabled)
+                .on_click(cx.listener(|this, _, _, cx| this.jump_to_previous_message(cx))));
+            let slot = div().absolute().left(px(BUTTON_LEFT)).bottom(relative(1.)).mb(px(BUTTON_GAP));
+            fade_in(super::popup::anchor(slot, crate::tour::anchors::MY_MESSAGES).child(button), "rail-my-messages-in", cx)
+        });
+        let end = latest.then(|| {
+            let button = rail_material(rail_button("jump-latest", IconName::ArrowDown, tr("latest"), cx)
+                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))));
+            fade_in(div().absolute().left(px(BUTTON_LEFT)).top(relative(1.)).mt(px(BUTTON_GAP)).child(button), "rail-latest-in", cx)
+        });
         Some(div().absolute().left(px(16.)).top_0().bottom_0().w(px(26.)).flex().flex_col().items_start().justify_center()
-            .gap(px(GAP)).children(ticks).into_any_element())
+            .child(div().relative().w_full().flex().flex_col().gap(px(GAP)).children(ticks).children(own).children(end))
+            .into_any_element())
     }
+}
+
+fn fade_in(slot: Div, id: &'static str, cx: &App) -> AnyElement {
+    if cx.reduce_motion() { return slot.into_any_element(); }
+    slot.with_animation(id, Animation::new(WORKING_FADE).with_easing(motion::ease_out), |el, t| el.opacity(t)).into_any_element()
 }
 
 #[cfg(test)]

@@ -484,6 +484,27 @@ pub(crate) fn floating_pill(id: &'static str, border: Hsla, cx: &App) -> Button 
         .bg(fill).h(px(30.)).pr(px(13.)).rounded(px(15.)).border_1().border_color(border).shadow(theme::popover_shadow()).text_size(px(13.))
 }
 
+/// Lado dos botões redondos do marcador de mensagens.
+pub(crate) const RAIL_BUTTON: f32 = 26.;
+
+/// Botão redondo só com o ícone, no material das pílulas sobre a conversa; o nome fica na dica.
+pub(crate) fn rail_button(id: &'static str, icon: IconName, label: String, cx: &App) -> Button {
+    floating_pill(id, theme::border_strong(), cx).size(px(RAIL_BUTTON)).pr(px(0.)).rounded_full()
+        .icon(Icon::new(icon).size(px(13.)).text_color(theme::faint())).accessibility_label(label.clone()).tooltip(label)
+}
+
+pub(crate) fn rail_material(button: Button) -> AnyElement {
+    if appearance::get().surface_material == appearance::SurfaceMaterial::Glass {
+        chrome::Glass::new(button, px(RAIL_BUTTON / 2.)).into_any_element()
+    } else { button.into_any_element() }
+}
+
+/// A risca de uma pergunta no marcador; acesa é a pergunta no topo da tela.
+pub(crate) fn rail_tick(lit: bool, hovered: bool) -> Div {
+    div().h(px(2.)).w(px(if hovered { 20. } else { 12. })).rounded(px(1.))
+        .bg(if lit || hovered { theme::text().opacity(0.8) } else { theme::faint().opacity(0.5) })
+}
+
 pub(crate) fn own_messages_pill(cx: &App) -> Button {
     floating_pill("my-messages", theme::border_strong(), cx).pl(px(11.))
         .icon(Icon::new(IconName::ArrowUp).size(px(13.)).text_color(theme::faint()))
@@ -7047,18 +7068,25 @@ impl Hangar {
             |el, t| el.opacity(t).top(px(6. * (1. - t)))).into_any_element()
     }
 
-    fn render_jump_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Quais botões de navegação aparecem: (Minhas mensagens, ela desabilitada, Ir para o fim).
+    pub(super) fn jump_buttons(&self) -> (bool, bool, bool) {
         let active = self.follow.own_message.is_some() || self.follow.waiting_for_message;
-        let latest = active || self.follow_detached();
         let target = self.previous_own_message().is_some();
-        let show_own = active || target || self.has_older;
+        let own_disabled = self.follow.waiting_for_message || !target && (!self.has_older || self.loading || self.replace_on_history);
+        (active || target || self.has_older, own_disabled, active || self.follow_detached())
+    }
+
+    fn render_jump_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Com o marcador de mensagens na tela, os dois botões ficam nele.
+        if self.rail_shown() { return None; }
+        let (show_own, own_disabled, latest) = self.jump_buttons();
         if !latest && !show_own { return None; }
         let glass = appearance::get().surface_material == appearance::SurfaceMaterial::Glass;
         let material = |pill: Button| if glass { chrome::Glass::new(pill, px(15.)).into_any_element() } else { pill.into_any_element() };
         let wrap = div().flex_shrink_0().w_full().py_2().flex().flex_wrap().gap_2().justify_center()
             .when(show_own, |el| {
                 let pill = own_messages_pill(cx)
-                    .disabled(self.follow.waiting_for_message || !target && (!self.has_older || self.loading || self.replace_on_history))
+                    .disabled(own_disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.jump_to_previous_message(cx)));
                 el.child(popup::anchor(div().relative().child(material(pill)), crate::tour::anchors::MY_MESSAGES))
             })
