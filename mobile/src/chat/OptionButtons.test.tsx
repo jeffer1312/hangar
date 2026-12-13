@@ -115,21 +115,21 @@ describe('OptionButtons: aprovação de plano', () => {
     await act(async () => root.render(createElement(OptionButtons, {
       question: 'Proceed?', options, interactionId: 'plan-a', planReview: true, onSelect, onCancel: vi.fn(),
     })));
-    const botoes = labels.map(label => [...container.querySelectorAll('button')].find(b => b.textContent === label)!);
-    expect(botoes.map((b) => b.getAttribute('aria-label'))).toEqual(labels);
+    const buttons = labels.map(label => [...container.querySelectorAll('button')].find(b => b.textContent === label)!);
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(labels);
 
-    await act(async () => botoes[0].click());
+    await act(async () => buttons[0].click());
     expect(onSelect).toHaveBeenLastCalledWith(1, 'plan-a');
 
-    await act(async () => botoes[2].click());
+    await act(async () => buttons[2].click());
     expect(onSelect).toHaveBeenCalledTimes(1);
-    const enviar = () => container.querySelector<HTMLButtonElement>('button[aria-label="mandar"]')!;
-    expect(enviar().disabled).toBe(true);
+    const send = () => container.querySelector<HTMLButtonElement>('button[aria-label="mandar"]')!;
+    expect(send().disabled).toBe(true);
     await act(async () => digitar(container.querySelector('textarea')!, '  troque o passo 2 '));
-    expect(enviar().disabled).toBe(false);
-    await act(async () => enviar().click());
+    expect(send().disabled).toBe(false);
+    await act(async () => send().click());
     expect(onSelect).toHaveBeenLastCalledWith(3, 'plan-a', 'troque o passo 2');
-    expect(enviar().disabled).toBe(true);
+    expect(send().disabled).toBe(true);
     await act(async () => rejeitar(new Error('409: erro_interacao_desatualizada')));
     expect(container.querySelector('[role="alert"]')!.textContent).toBe('erro_interacao_desatualizada');
     expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('  troque o passo 2 ');

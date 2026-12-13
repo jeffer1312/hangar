@@ -43,8 +43,8 @@ describe('PendingPlan: cartão único de revisão, como o nativo', () => {
     await act(async () => botoes.find((b) => b.textContent === 'manual')!.click());
     expect(onSelect).toHaveBeenLastCalledWith(2, 'plan-a');
 
-    const expandir = botoes.find((b) => b.getAttribute('aria-label') === 'expandir')!;
-    await act(async () => expandir.click());
+    const expand = botoes.find((b) => b.getAttribute('aria-label') === 'expandir')!;
+    await act(async () => expand.click());
     expect([...container.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'voltar')).toBe(true);
     act(() => root.unmount());
   });

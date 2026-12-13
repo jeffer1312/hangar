@@ -81,7 +81,7 @@ export function PlanChoices({ options, busy, error, onLinkError, onSelect, onCan
                 accessibilityHint={key && !compact && key !== 'changes' ? raw : undefined}
                 disabled={busy} accessibilityState={{ disabled: busy, busy }}
                 onPress={() => key === 'changes' ? setEditing(option) : onSelect(option)}
-                style={({ pressed }) => [styles.choice, compact && styles.paired, primary && styles.primary, (pressed || busy) && styles.disabled]}
+                style={[styles.choice, compact && styles.paired, primary && styles.primary, busy && styles.disabled]}
               >
                 {primary ? <Icon name="Check" size={17} color={theme.tokens.text.inverse} /> : null}
                 {key === 'changes' ? <Icon name="Pencil" size={16} color={theme.tokens.text.primary} /> : null}
