@@ -371,8 +371,20 @@ fn strip_images(value: &mut Value) -> usize {
             map.remove("image_url");
             1
         }
-        Value::Object(map) => map.values_mut().map(strip_images).sum(),
-        Value::Array(values) => values.iter_mut().map(strip_images).sum(),
+        Value::Object(map) => {
+            let mut images = 0;
+            for child in map.values_mut() {
+                images += strip_images(child);
+            }
+            images
+        }
+        Value::Array(values) => {
+            let mut images = 0;
+            for child in values {
+                images += strip_images(child);
+            }
+            images
+        }
         _ => 0,
     }
 }
