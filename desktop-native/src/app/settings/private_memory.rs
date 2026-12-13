@@ -15,6 +15,8 @@ struct Config {
     summary: Value,
     #[serde(default)]
     api_available: bool,
+    api_id: Option<String>,
+    api_label: Option<String>,
 }
 
 struct Panel {
@@ -215,8 +217,15 @@ impl Panel {
             (t("memory_beta_manual"), json!("manual")),
             (t("memory_beta_session"), json!("session")),
         ];
-        if config.api_available {
-            options.push((t("memory_beta_api"), json!("api")));
+        let api_id = config.api_id.clone();
+        if config.api_available
+            && api_id.as_ref().is_some_and(|id| !id.is_empty())
+            && let Some(label) = config
+                .api_label
+                .as_deref()
+                .filter(|label| !label.trim().is_empty())
+        {
+            options.push((format!("{} · {label}", t("memory_beta_api")), json!("api")));
         }
         options.extend(self.accounts.iter().cloned());
         let current = config.summary.clone();
@@ -231,20 +240,22 @@ impl Panel {
             .small()
             .outline()
             .disabled(self.saving)
-            .label(label)
+            .max_w(px(340.))
+            .accessibility_label(label.clone())
+            .child(div().min_w_0().truncate().child(label))
             .icon(IconName::ChevronDown)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let mut menu = sidebar::menu_style(menu);
                 for (label, mode) in options.clone() {
                     let weak = weak.clone();
+                    let mut change = json!({"enabled":enabled,"summary":mode});
+                    if mode == "api" {
+                        change["api_id"] = json!(api_id);
+                    }
                     menu = menu.item(PopupMenuItem::new(label).checked(mode == current).on_click(
                         move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.configure(
-                                    Some(json!({"enabled":enabled,"summary":mode})),
-                                    window,
-                                    cx,
-                                )
+                                this.configure(Some(change.clone()), window, cx)
                             });
                         },
                     ));

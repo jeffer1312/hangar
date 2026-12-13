@@ -791,6 +791,17 @@ fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -
 
 /// Parseia apenas as linhas com início em `[offset, end_at)` (ou até EOF quando `end_at` é `None`).
 fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: bool) -> io::Result<Chunk> {
+    parse_range_with(req, offset, end_at, notices, None)
+}
+
+/// Percorre o arquivo em ordem de gravação, sem montar a lista de turnos ou juntar a fila.
+/// O relógio da linha cobre mensagens que não têm data própria.
+pub fn each_dated_event(req: &HistoryRequest, mut visit: impl FnMut(f64, ChatEvent)) -> io::Result<()> {
+    parse_range_with(req, 0, None, false, Some(&mut visit)).map(|_| ())
+}
+
+fn parse_range_with(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: bool,
+                    mut visit: Option<&mut dyn FnMut(f64, ChatEvent)>) -> io::Result<Chunk> {
     let mut chunk = Chunk {
         items: Vec::new(),
         first_ts: 0.0,
@@ -931,7 +942,11 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
         let ts = if line_ts != 0.0 { line_ts } else { prev_ts };
         prev_ts = ts;
         for ev in evs {
-            chunk.items.push(ChunkItem { ts, needs_carry_ts, order: line_at, ev });
+            if let Some(visit) = visit.as_mut() {
+                visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(ts), ev);
+            } else {
+                chunk.items.push(ChunkItem { ts, needs_carry_ts, order: line_at, ev });
+            }
         }
     }
     chunk.last_ts = prev_ts;
@@ -941,7 +956,11 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
     if end_at.is_none() {
         let needs_carry_ts = prev_ts == 0.0;
         for ev in pi.flush() {
-            chunk.items.push(ChunkItem { ts: prev_ts, needs_carry_ts, order: next_at, ev });
+            if let Some(visit) = visit.as_mut() {
+                visit(ev.ts.filter(|t| *t != 0.0).unwrap_or(prev_ts), ev);
+            } else {
+                chunk.items.push(ChunkItem { ts: prev_ts, needs_carry_ts, order: next_at, ev });
+            }
         }
         chunk.final_notices = notices_fold;
     } else if pi.has_pending() {

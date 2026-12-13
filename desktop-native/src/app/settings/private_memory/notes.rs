@@ -186,6 +186,12 @@ impl Notebook {
                         this.editor = None;
                     }
                     Ok(Reply::Deleted { deleted: true }) => this.search(window, cx),
+                    Err(error)
+                        if this.editor.is_some()
+                            && error.code.as_deref() == Some("memory_invalid") =>
+                    {
+                        this.error = Some(t("memory_beta_invalid_draft"));
+                    }
                     Err(error) if error.code.as_deref() == Some("memory_conflict") => {
                         this.error = Some(t("memory_beta_conflict"))
                     }
@@ -202,6 +208,7 @@ impl Notebook {
     }
 
     fn fail(&mut self, key: &str) {
+        self.project = None;
         self.list.clear();
         self.transfer = Default::default();
         self.history.clear();
@@ -311,6 +318,16 @@ impl Render for Notebook {
             .flex_col()
             .gap_3()
             .min_w_0()
+            .when_some(
+                self.project.as_deref().and_then(|key| key.get(..8)),
+                |el, id| {
+                    el.child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(tr_shared("memory_beta_project_id", &[("id", id)])),
+                    )
+                },
+            )
             .when(self.busy, |el| el.child(muted(tr("loading"))))
             .when_some(self.error.clone(), |el, error| {
                 el.child(div().text_color(theme::danger_text()).child(error))

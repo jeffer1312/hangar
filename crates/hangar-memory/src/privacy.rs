@@ -191,6 +191,20 @@ pub fn excluded(home: &Path, identity: Identity<'_>) -> bool {
         .unwrap_or(true)
 }
 
+/// A origem já está parada. A trava espera uma entrega de contexto iniciada antes da parada.
+///
+/// # Errors
+/// Recusa a transferência se houver memória privada ou não for possível conferir a identidade.
+pub fn check_transfer(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
+    locked(home, || {
+        let ids = targets(home, identity, false)?;
+        if marked(home, "disclosed", &ids)? {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    })
+}
+
 /// Chamar sob a trava de acesso, antes de devolver uma nota ao agente.
 ///
 /// # Errors

@@ -208,3 +208,24 @@ async fn memory_http_owner_scope_and_agent_confirmation() {
     assert_ne!(new_scope["scope_id"], scope_id);
     assert_eq!(new_scope["notes"], json!([]));
 }
+
+#[test]
+fn memory_life_accepts_only_the_claude_pane_key_and_birth() {
+    let scope = super::Scope {
+        key: Some(KEY.into()),
+        name: NAME.into(),
+        life: "t:123".into(),
+        public_life: "t:123".into(),
+        sid: Some(SID.into()),
+        project: "test".into(),
+        cwd: PathBuf::new(),
+        generation: 1,
+        claude_terminal: true,
+        transfer: None,
+        transcript: None,
+    };
+    assert!(scope.owner_life("t:123"));
+    assert!(scope.owner_life(&format!("k:{KEY}")));
+    assert!(!scope.owner_life("k:outra"));
+    assert!(!scope.owner_life("t:456"));
+}

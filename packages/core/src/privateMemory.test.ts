@@ -22,7 +22,11 @@ it('só oferece API configurada e usa a conta do catálogo mesmo com apelido', (
   expect(memorySummaryChoices({api_available:false},claude,[{id:'default'}]).map(c=>c.mode)).toEqual([
     'manual','session',{account:{provider:'claude',account:'trabalho'}},{account:{provider:'codex',account:'default'}},
   ]);
-  expect(memorySummaryChoices({api_available:true},[],[]).map(c=>c.mode)).toContain('api');
+  expect(memorySummaryChoices({api_available:true},[],[]).map(c=>c.mode)).not.toContain('api');
+  const destination = {api_available:true, api_id:'destino', api_label:'api.example · modelo'};
+  const option = memorySummaryChoices(destination,[],[]).find(c=>c.mode==='api');
+  expect(option?.label).toContain(destination.api_label);
+  expect(option?.api_id).toBe('destino');
 });
 
 it('confere a ativação, recusa o servidor antigo e envia a revisão correta ao salvar', async () => {

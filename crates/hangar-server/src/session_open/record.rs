@@ -32,6 +32,9 @@ static WRITING: Mutex<()> = Mutex::new(());
 
 pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     let path = path(home, &spec.key)?;
+    if !path.try_exists()? {
+        crate::memory::summary::remember_project(&home.join(".hangar"), &spec.key, Path::new(&spec.cwd));
+    }
     // O Arquivo reabre a mesma conversa com outra chave, inclusive depois de desligar a beta.
     remember_privacy(home, spec, spec.conversation.as_deref())?;
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);

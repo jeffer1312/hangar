@@ -1,4 +1,6 @@
 //! Captura agendada fora do envio e somente para a vida autorizada.
+mod pending;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use crate::dictation::{self, rename_suggestion};
 use crate::routes::AppState;
 use crate::transcript::history;
 
-fn destination(config: &dictation::model::OrganizationConfig) -> Option<String> {
+fn destination(config: &dictation::model::OrganizationConfig) -> Option<(String, String)> {
     let endpoint = config.llm_base_url.trim().trim_end_matches('/');
     let model = config.llm_model.trim();
     if !endpoint.starts_with("https://") && !endpoint.starts_with("http://")
@@ -27,12 +29,16 @@ fn destination(config: &dictation::model::OrganizationConfig) -> Option<String> 
     {
         return None;
     }
-    Some(hangar_core::ids::sha256_hex(
-        format!("{endpoint}\0{model}").as_bytes(),
+    let url = reqwest::Url::parse(endpoint).ok()?;
+    let host = url.host_str()?;
+    let id = hangar_core::ids::sha256_hex(format!("{endpoint}\0{model}").as_bytes());
+    Some((
+        id,
+        format!("{host} · {}", hangar_dream::secrets::scrub(model)),
     ))
 }
 
-pub(super) async fn api_destination(st: &AppState) -> Option<String> {
+pub(super) async fn api_destination(st: &AppState) -> Option<(String, String)> {
     destination(&dictation::routes::configuration(st).await.ok()?)
 }
 
@@ -76,6 +82,53 @@ fn active(settings: &Settings) -> bool {
     settings.enabled && settings.summary != SummaryMode::Manual && settings.capture_since > 0
 }
 
+// A vida só pode alimentar o projeto em que nasceu, mesmo que a origem Git mude depois.
+fn origin_path(root: &Path, key: &str) -> Result<std::path::PathBuf, Error> {
+    let directory = root.join("origins");
+    let path = directory.join(hangar_core::ids::sha256_hex(key.as_bytes()));
+    if directory.is_symlink() || path.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    Ok(path)
+}
+
+pub(crate) fn remember_project(dir: &Path, key: &str, cwd: &Path) {
+    let Ok(state) = settings::read(dir) else {
+        return;
+    };
+    if !active(&state) {
+        return;
+    }
+    let recorded = settings::with_enabled(dir, state.generation, |root| {
+        let path = origin_path(root, key)?;
+        if !path.try_exists()? {
+            let id = project::resolve(root, cwd)?;
+            std::fs::create_dir_all(root.join("origins"))?;
+            hangar_core::fs::atomic_write(&path, id.as_bytes())?;
+        }
+        Ok(())
+    });
+    // A sessão continua utilizável sem captura.
+    if recorded.is_err() {
+        tracing::warn!(
+            code = "memory_capture_origin_missing",
+            "captura indisponível para a nova conversa"
+        );
+    }
+}
+
+fn require_origin(root: &Path, key: &str, project: &str) -> Result<(), Error> {
+    if std::fs::read(origin_path(root, key)?).as_deref().ok() != Some(project.as_bytes()) {
+        return Err(Error::UnknownProject);
+    }
+    Ok(())
+}
+
+fn idle(modified: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(modified)
+        .is_ok_and(|elapsed| elapsed >= Duration::from_secs(120))
+}
+
 /// Melhor esforço enquanto o servidor ainda consegue provar a identidade da sessão.
 pub(crate) async fn before_close(st: &Arc<AppState>, name: &str) {
     let Ok(current) = settings::read(&st.hangar_dir) else {
@@ -98,7 +151,14 @@ pub(crate) async fn before_close(st: &Arc<AppState>, name: &str) {
             .as_ref()
             .is_some_and(|path| !internal.contains(path))
         {
-            let _ = process(st, &row, &current, true).await;
+            if let Err(err) = pending::enqueue(st, &row, &current).await
+                && !matches!(err, Error::Disabled | Error::UnknownProject)
+            {
+                tracing::warn!(
+                    code = "memory_pending_unavailable",
+                    "não foi possível reservar o resumo final"
+                );
+            }
         }
     };
     let _ = tokio::time::timeout(Duration::from_secs(2), Box::pin(attempt)).await;
@@ -132,7 +192,8 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             else {
                 continue;
             };
-            let now = crate::state::monitor::wall_now();
+            pending::drain(&st, &settings, &mut retry).await;
+            let now = SystemTime::now();
             seen.retain(|life, _| rows.iter().any(|r| r.lifecycle_id.as_ref() == Some(life)));
             retry.retain(|_, until| *until > Instant::now());
             for row in rows.iter() {
@@ -148,11 +209,10 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 let Ok(modified) = metadata.modified() else {
                     continue;
                 };
+                // A descoberta crua ainda não tem os fatos de atividade da lista.
                 let flush = row.asleep
-                    || (row.transfer_id.is_some()
-                        && seen.get(life).is_none_or(|old| old.path != *path))
-                    || (row.state != "working"
-                        && row.last_activity.is_some_and(|last| now - last >= 120.0));
+                    || idle(modified, now)
+                    || seen.get(life).is_some_and(|old| old.path != *path);
                 let stamp = Stamp {
                     path: path.clone(),
                     size: metadata.len(),
@@ -163,7 +223,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 if seen.get(life) == Some(&stamp) {
                     continue;
                 }
-                match process(&st, row, &settings, flush).await {
+                match process(&st, row, &settings, flush, None).await {
                     Ok(true) => {
                         seen.insert(life.clone(), stamp);
                     }
@@ -186,6 +246,7 @@ async fn process(
     row: &SessionRow,
     settings: &Settings,
     flush: bool,
+    pending: Option<&pending::Job>,
 ) -> Result<bool, Error> {
     if row.shared
         || row.owner.is_some()
@@ -195,34 +256,36 @@ async fn process(
     {
         return Err(Error::UnknownProject);
     }
-    let authorized = scope(st, &row.name).await?;
+    let authorized = match pending {
+        Some(job) => job.scope.clone(),
+        None => scope(st, &row.name).await?,
+    };
     if authorized.generation != settings.generation
+        || row.jsonl.is_none()
+        || row.jsonl != authorized.transcript
         || Some(&authorized.life) != row.lifecycle_id.as_ref()
         || row.cwd.as_deref().map(Path::new) != Some(authorized.cwd.as_path())
     {
         return Err(Error::UnknownProject);
     }
-    let key = crate::session_description::row_key(&st.list.env().mux, row)
-        .await
-        .ok_or(Error::UnknownProject)?;
+    let key = authorized.key.clone().ok_or(Error::UnknownProject)?;
+    if let Some(job) = pending {
+        job.check(st).await?;
+    }
     let _in_flight = Running::acquire(&key)?;
     let dirs = st.list.env().dirs.as_ref().ok_or(Error::UnknownProject)?;
     let home = dirs.home.clone();
     let claude = dirs.claude.clone();
     let directory = st.hangar_dir.clone();
     let since = settings.capture_since;
-    let initial = row.clone();
+    let closed_start = pending.map(|job| job.created);
+    let mut initial = row.clone();
+    initial.transfer_id.clone_from(&authorized.transfer);
     let (authorized, project, batch, flush) = tokio::task::spawn_blocking(move || {
-        let spec = crate::session_open::record::read(&home, &key)?.ok_or(Error::UnknownProject)?;
-        if spec.key != key
-            || spec.name != initial.name
-            || spec.provider.name() != initial.provider
-            || spec.read_only
-            || !spec.created_at.is_finite()
-            || spec.created_at.floor() <= since as f64
-        {
-            return Err(Error::UnknownProject);
-        }
+        let created = match closed_start {
+            Some(created) => created,
+            None => creation(&home, &key, &initial.provider, since)?,
+        };
         if summary::excluded(&directory, &format!("k:{key}")) {
             return Err(Error::UnknownProject);
         }
@@ -234,14 +297,14 @@ async fn process(
             &initial,
             &home,
             &claude,
-            spec.created_at.floor(),
+            created,
             project.resumed,
         )?;
         Ok::<_, Error>((authorized, project, batch, flush || boundary))
     })
     .await
     .map_err(|_| Error::Unavailable)??;
-    revalidate(st, row, &authorized).await?;
+    revalidate(st, row, &authorized, pending).await?;
     let directory = st.hangar_dir.clone();
     let (authorized, project, batch) = tokio::task::spawn_blocking(move || {
         in_scope(&directory, &authorized, Some(&project), |_| {
@@ -254,8 +317,17 @@ async fn process(
     if !batch.ready(flush)? {
         return Ok(true);
     }
-    let output = generate(st, row, settings, &authorized, &project, &batch.input()).await?;
-    revalidate(st, row, &authorized).await?;
+    let output = generate(
+        st,
+        row,
+        settings,
+        &authorized,
+        &project,
+        &batch.input(),
+        pending,
+    )
+    .await?;
+    revalidate(st, row, &authorized, pending).await?;
     let directory = st.hangar_dir.clone();
     let provider = row.provider.clone();
     let conversation =
@@ -282,6 +354,11 @@ fn in_scope<T>(
             id: id.clone(),
             resumed: settings::resume_since(root, &id),
         };
+        require_origin(
+            root,
+            scope.key.as_deref().ok_or(Error::UnknownProject)?,
+            &id,
+        )?;
         let private = root.join("private");
         if private.is_symlink()
             || project.resumed == u64::MAX
@@ -296,7 +373,28 @@ fn in_scope<T>(
     })
 }
 
-async fn revalidate(st: &AppState, row: &SessionRow, authorized: &Scope) -> Result<(), Error> {
+fn creation(home: &Path, key: &str, provider: &str, since: u64) -> Result<f64, Error> {
+    let spec = crate::session_open::record::read(home, key)?.ok_or(Error::UnknownProject)?;
+    if spec.key != key
+        || spec.provider.name() != provider
+        || spec.read_only
+        || !spec.created_at.is_finite()
+        || spec.created_at.floor() <= since as f64
+    {
+        return Err(Error::UnknownProject);
+    }
+    Ok(spec.created_at.floor())
+}
+
+async fn revalidate(
+    st: &AppState,
+    row: &SessionRow,
+    authorized: &Scope,
+    pending: Option<&pending::Job>,
+) -> Result<(), Error> {
+    if let Some(job) = pending {
+        return job.check(st).await;
+    }
     if scope(st, &row.name).await? != *authorized {
         return Err(Error::UnknownProject);
     }
@@ -324,6 +422,7 @@ async fn generate(
     authorized: &Scope,
     project: &Project,
     input: &str,
+    pending: Option<&pending::Job>,
 ) -> Result<String, Error> {
     use crate::accounts::Provider;
     let _slot = rename_suggestion::BACKGROUND_LIGHT_SLOTS
@@ -336,11 +435,11 @@ async fn generate(
         SummaryMode::Manual => return Err(Error::Disabled),
         SummaryMode::Api => {
             if settings.api_destination.is_none()
-                || settings.api_destination != destination(&config)
+                || settings.api_destination != destination(&config).map(|(id, _)| id)
             {
                 return Err(Error::Disabled);
             }
-            revalidate(st, row, authorized).await?;
+            revalidate(st, row, authorized, pending).await?;
             if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
             {
                 return Err(Error::Disabled);
@@ -383,7 +482,7 @@ async fn generate(
                 .map_err(|_| Error::Unavailable)?
         }
     };
-    revalidate(st, row, authorized).await?;
+    revalidate(st, row, authorized, pending).await?;
     if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
         return Err(Error::Disabled);
     }
@@ -406,7 +505,38 @@ fn read_events(
     info.history = serde_json::Value::Null;
     let prefixes = crate::search::internal_prefixes();
     let mut boundary = false;
-    let events = if row.transfer_id.is_some() {
+    let mut internal = false;
+    let mut observe = |ts: f64, event: hangar_api::chat::ChatEvent| {
+        if !ts.is_finite() || ts < since || event.queued_ts.is_some() {
+            return;
+        }
+        if resumed > 0 && ts.floor() <= resumed as f64 {
+            batch.skip_paused(&event.id);
+            return;
+        }
+        let Some(text) = event.text.as_deref() else {
+            return;
+        };
+        let role = match event.kind {
+            ChatKind::Notice if text == "compacted" => {
+                boundary = batch.has_events();
+                return;
+            }
+            ChatKind::UserMsg => Role::User,
+            ChatKind::AssistantMsg => Role::Assistant,
+            _ => return,
+        };
+        if role == Role::User
+            && prefixes
+                .iter()
+                .any(|prefix| text.trim_start().starts_with(prefix))
+        {
+            internal = true;
+            return;
+        }
+        batch.observe(&event.id, role, text);
+    };
+    if row.transfer_id.is_some() {
         let events = crate::speech::history::transfer_history::published_history(
             home,
             &row.name,
@@ -414,42 +544,15 @@ fn read_events(
             usize::MAX,
         )?
         .ok_or(Error::UnknownProject)?;
-        events
-            .into_iter()
-            .map(|event| (event.ts.unwrap_or(since), event))
-            .collect()
+        for event in events {
+            observe(event.ts.unwrap_or(since), event);
+        }
     } else {
         let request = info.history_request(None).ok_or(Error::UnknownProject)?;
-        history::dated_history_capped(&request, u64::MAX)?
-    };
-    for (ts, event) in events {
-        if !ts.is_finite() || ts < since || event.queued_ts.is_some() {
-            continue;
-        }
-        if resumed > 0 && ts.floor() <= resumed as f64 {
-            batch.skip_paused(&event.id);
-            continue;
-        }
-        let Some(text) = event.text.as_deref() else {
-            continue;
-        };
-        let role = match event.kind {
-            ChatKind::Notice if text == "compacted" => {
-                boundary = batch.has_events();
-                continue;
-            }
-            ChatKind::UserMsg => Role::User,
-            ChatKind::AssistantMsg => Role::Assistant,
-            _ => continue,
-        };
-        if role == Role::User
-            && prefixes
-                .iter()
-                .any(|prefix| text.trim_start().starts_with(prefix))
-        {
-            return Err(Error::UnknownProject);
-        }
-        batch.observe(&event.id, role, text);
+        history::each_dated_event(&request, observe)?;
+    }
+    if internal {
+        return Err(Error::UnknownProject);
     }
     Ok(boundary)
 }
@@ -459,6 +562,31 @@ mod tests {
     use super::*;
     use hangar_memory::store::Store;
     use serde_json::json;
+
+    #[test]
+    fn memory_summary_rejects_rebinding_the_same_life() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let cwd = dir.join("src");
+        let other = dir.join("other");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        settings::set(dir, true).unwrap();
+        settings::configure(dir, true, Some(SummaryMode::Session)).unwrap();
+        let root = dir.join("memory");
+        remember_project(dir, "life", &cwd);
+        require_origin(&root, "life", &project::resolve(&root, &cwd).unwrap()).unwrap();
+        project::bind(&root, &cwd, &other).unwrap();
+        remember_project(dir, "life", &cwd);
+        assert!(require_origin(&root, "life", &project::resolve(&root, &cwd).unwrap()).is_err());
+    }
+
+    #[test]
+    fn memory_summary_flushes_short_conversations_after_two_minutes() {
+        let written = SystemTime::UNIX_EPOCH;
+        assert!(!idle(written, written + Duration::from_secs(119)));
+        assert!(idle(written, written + Duration::from_secs(120)));
+    }
 
     #[test]
     fn memory_summary_incremental_reads_the_six_native_transcripts() {

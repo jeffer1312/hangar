@@ -108,6 +108,10 @@ pub fn update(
     builder.recursive(true).create(&root)?;
     let _guard = lock_file(&root.join("access.lock"))?;
     let mut settings = read(hangar_dir)?;
+    // O seletor de resumos reflete o estado que a tela leu antes da edição.
+    if summary.is_some() && settings.enabled != value {
+        return Err(Error::Conflict);
+    }
     // Ligar a beta não consente com uma API trocada durante a pausa.
     let (mode, destination) = match summary {
         Some(SummaryMode::Api) => (SummaryMode::Api, Some(destination.ok_or(Error::Invalid)?)),
@@ -223,6 +227,7 @@ mod tests {
         let home = dir.path();
         let api = Some("primeira".to_owned());
         let changed = Some("outra".to_owned());
+        set(home, true).unwrap();
         update(home, true, Some(SummaryMode::Api), api.clone()).unwrap();
         assert_eq!(
             update(home, false, None, changed.clone())
@@ -240,6 +245,18 @@ mod tests {
                 .api_destination,
             changed
         );
+    }
+
+    #[test]
+    fn memory_generator_change_cannot_resume_another_clients_capture() {
+        let temp = tempfile::tempdir().unwrap();
+        set(temp.path(), true).unwrap();
+        let stopped = set(temp.path(), false).unwrap();
+        assert!(matches!(
+            configure(temp.path(), true, Some(SummaryMode::Session)),
+            Err(Error::Conflict)
+        ));
+        assert_eq!(read(temp.path()).unwrap(), stopped);
     }
 
     #[test]

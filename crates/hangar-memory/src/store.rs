@@ -203,6 +203,14 @@ impl Store {
     /// Retorna [Error::Conflict] para revisão divergente, [Error::Invalid] para
     /// entrada inválida e [Error::Unavailable] para falhas de persistência.
     pub fn save(&self, draft: Draft) -> Result<Note, Error> {
+        self.write(draft, false)
+    }
+
+    pub(crate) fn import_note(&self, draft: Draft) -> Result<Note, Error> {
+        self.write(draft, true)
+    }
+
+    fn write(&self, draft: Draft, importing: bool) -> Result<Note, Error> {
         let id = draft.id.unwrap_or_else(|| hangar_core::ids::random_hex(16));
         let _lock = self.lock()?;
         let dir = self.directory(&id)?;
@@ -210,7 +218,13 @@ impl Store {
             return Err(Error::Conflict);
         }
         let current = revisions(&dir)?.first().copied().unwrap_or_default();
-        if draft.expected_revision != current {
+        let undone = current > 0 && import_undone(&dir, current)?;
+        let allowed = if importing {
+            current == 0 || undone
+        } else {
+            !undone && draft.expected_revision == current
+        };
+        if !allowed {
             return Err(Error::Conflict);
         }
         let mut note = Note {
@@ -245,7 +259,7 @@ impl Store {
             return Err(Error::NotFound);
         }
         let versions = revisions(&dir)?;
-        if versions.is_empty() {
+        if versions.is_empty() || import_undone(&dir, versions[0])? {
             return Err(Error::NotFound);
         }
         versions
@@ -260,6 +274,14 @@ impl Store {
     /// # Errors
     /// Retorna os erros de [Self::delete] e recusa IDs repetidos com [Error::Invalid].
     pub fn delete_batch(&self, versions: &[(String, u64)]) -> Result<(), Error> {
+        self.remove_batch(versions, None)
+    }
+
+    pub(crate) fn undo_import(&self, batch: &str, versions: &[(String, u64)]) -> Result<(), Error> {
+        self.remove_batch(versions, Some(batch))
+    }
+
+    fn remove_batch(&self, versions: &[(String, u64)], batch: Option<&str>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let mut seen = std::collections::HashSet::new();
         let mut pending = Vec::new();
@@ -272,6 +294,17 @@ impl Store {
                 if fs::read_to_string(dir.join("deleted"))? != revision.to_string() {
                     return Err(Error::Conflict);
                 }
+            } else if let Some(batch) = batch {
+                if revisions(&dir)?.first() != Some(revision) {
+                    return Err(Error::Conflict);
+                }
+                if !import_undone(&dir, *revision)? {
+                    let note = read_revision(&dir, id, *revision)?;
+                    if note.evidence != Some(format!("Importação {batch}")) {
+                        return Err(Error::Conflict);
+                    }
+                    pending.push((id, *revision));
+                }
             } else if self.latest(id)?.revision != *revision {
                 return Err(Error::Conflict);
             } else {
@@ -279,12 +312,20 @@ impl Store {
             }
         }
         for (id, revision) in pending {
-            self.mark_deleted(id, revision)?;
+            if batch.is_some() {
+                index::invalidate(self, id)?;
+                atomic_write(
+                    &self.directory(id)?.join(format!("{revision}.undone")),
+                    b"1",
+                )?;
+            } else {
+                self.mark_deleted(id, revision)?;
+            }
         }
         Ok(())
     }
 
-    /// Consulta o marcador mesmo quando a leitura da nota já está vedada.
+    /// Consulta apenas a exclusão permanente, inclusive quando a leitura já está vedada.
     ///
     /// # Errors
     /// Retorna [Error::Invalid] para ID inválido ou [Error::Unavailable] se não puder consultar.
@@ -299,6 +340,9 @@ impl Store {
             return Err(Error::NotFound);
         }
         let revision = revisions(&dir)?.first().copied().ok_or(Error::NotFound)?;
+        if import_undone(&dir, revision)? {
+            return Err(Error::NotFound);
+        }
         read_revision(&dir, id, revision)
     }
 
@@ -322,6 +366,13 @@ impl Store {
 
 fn deleted(dir: &Path) -> Result<bool, Error> {
     let path = dir.join("deleted");
+    reject_symlink(&path)?;
+    Ok(path.try_exists()?)
+}
+
+// O desfazer oculta uma revisão específica. Reimportar publica outra sem apagar o histórico.
+fn import_undone(dir: &Path, revision: u64) -> Result<bool, Error> {
+    let path = dir.join(format!("{revision}.undone"));
     reject_symlink(&path)?;
     Ok(path.try_exists()?)
 }

@@ -26,7 +26,7 @@ function Controls({server,onChanged}: {server: Server; onChanged: () => Promise<
   const seq = useRef(0);
   const config = state?.server === server ? state.config : undefined;
 
-  const request = useCallback(async (patch?: {enabled: boolean; summary?: SummaryMode}) => {
+  const request = useCallback(async (patch?: {enabled: boolean; summary?: SummaryMode; api_id?: string}) => {
     const id = ++seq.current;
     setError(undefined);
     setBusy(true);
@@ -74,13 +74,15 @@ function Controls({server,onChanged}: {server: Server; onChanged: () => Promise<
     <MachineGroup>
       <SwitchRow title={m.memory_beta_mobile()} value={config.enabled} description={m.memory_beta_server({server:server.label})}
         onChange={enabled => void request({enabled})} disabled={busy} />
-      <PickerRow title={m.memory_beta_summary()} description={m.memory_beta_cost()} disabled={busy || !catalog}
-        value={choices[chosen]?.label ?? (catalog ? m.native_claude_provider_unavailable() : m.comum_carregando())}
+      <PickerRow title={m.memory_beta_summary()} description={config.summary === 'api' && config.api_label
+        ? `${config.api_label}\n${m.memory_beta_cost()}` : m.memory_beta_cost()} disabled={busy || !catalog}
+        value={config.summary === 'api' && chosen >= 0 ? m.memory_beta_api()
+          : choices[chosen]?.label ?? (catalog ? m.native_claude_provider_unavailable() : m.comum_carregando())}
         options={choices.map(({label}, i) => ({id:String(i),title:label,selected:i===chosen}))}
         error={catalog?.failed ? m.memory_beta_catalog_error() : undefined}
         onPick={id => {
-          const summary = choices[Number(id)]?.mode;
-          if (summary) void request({enabled:config.enabled,summary});
+          const option = choices[Number(id)];
+          if (option) void request({enabled:config.enabled, summary:option.mode, api_id:option.api_id});
         }} />
       <MachineRow title={m.memory_beta_search()} value={m.memory_beta_local()} />
     </MachineGroup>

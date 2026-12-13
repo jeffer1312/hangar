@@ -330,7 +330,11 @@ pub(crate) fn same_life(a: Option<&SessionRow>, b: Option<&SessionRow>) -> bool 
 }
 
 pub(crate) fn session_transfer_id(home: &Path, row: &SessionRow) -> Result<Option<String>, String> {
-    Ok(for_session(&mut Reader::new(home), home, row, false)?.map(|record| record.id))
+    Ok(session_record(home, row)?.map(|record| record.id))
+}
+
+pub(crate) fn session_record(home: &Path, row: &SessionRow) -> Result<Option<Record>, String> {
+    for_session(&mut Reader::new(home), home, row, false)
 }
 
 /// `transfer_for_thread`.

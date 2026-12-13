@@ -141,7 +141,7 @@ pub fn import(
     let batch = hangar_core::ids::random_hex(16);
     let mut versions = Vec::new();
     for entry in add {
-        let saved = store.save(Draft {
+        let saved = store.import_note(Draft {
             id: Some(entry.id),
             title: entry.title,
             body: entry.body,
@@ -151,7 +151,7 @@ pub fn import(
         match saved {
             Ok(note) => versions.push((note.id, note.revision)),
             Err(e) => {
-                store.delete_batch(&versions)?;
+                store.undo_import(&batch, &versions)?;
                 return Err(e);
             }
         }
@@ -159,7 +159,7 @@ pub fn import(
     let file = store.root.join(format!("import-{batch}.json"));
     let data = serde_json::to_vec(&versions).map_err(|_| Error::Unavailable)?;
     if let Err(e) = atomic_write(&file, &data) {
-        store.delete_batch(&versions)?;
+        store.undo_import(&batch, &versions)?;
         return Err(e.into());
     }
     Ok((batch, versions.len()))
@@ -179,7 +179,7 @@ pub fn undo(store: &Store, batch: &str) -> Result<(), Error> {
     }
     let versions: Vec<(String, u64)> =
         serde_json::from_slice(&fs::read(file)?).map_err(|_| Error::Unavailable)?;
-    store.delete_batch(&versions)
+    store.undo_import(batch, &versions)
 }
 
 /// Exporta o texto das notas vigentes em um arquivo legível.
@@ -199,6 +199,73 @@ pub fn export(store: &Store) -> Result<String, Error> {
 mod tests {
     use super::*;
     use crate::store::Draft;
+
+    fn apply(store: &Store, data: Preview) -> Result<(String, usize), Error> {
+        let digest = data.digest.clone();
+        let selected = data.entries.iter().map(|entry| entry.id.clone()).collect();
+        import(store, data, &digest, selected)
+    }
+
+    #[test]
+    fn reimport_preserves_history_without_replaying_an_old_undo_or_reviving_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let md = "# Projeto\n\nConservar o histórico.";
+        let data = preview(md).unwrap();
+        let id = data.entries[0].id.clone();
+        let (first, _) = apply(&store, data).unwrap();
+        undo(&store, &first).unwrap();
+        undo(&store, &first).unwrap();
+        store.rebuild().unwrap();
+        assert!(matches!(store.get(&id), Err(Error::NotFound)));
+        assert!(store.current_notes().unwrap().is_empty());
+        let stale = Draft {
+            id: Some(id.clone()),
+            expected_revision: 1,
+            title: "Tentativa atrasada".into(),
+            body: "Não publicar".into(),
+            ..Draft::default()
+        };
+        assert!(matches!(store.save(stale), Err(Error::Conflict)));
+
+        let store = Store::new(dir.path());
+        let (second, count) = apply(&store, preview(md).unwrap()).unwrap();
+        assert_eq!(count, 1);
+        assert_ne!(first, second);
+        assert!(matches!(undo(&store, &first), Err(Error::Conflict)));
+        store.rebuild().unwrap();
+        let note = store.get(&id).unwrap();
+        assert_eq!(note.revision, 2);
+        assert_eq!(note.body, "Conservar o histórico.");
+        assert_eq!(store.history(&id).unwrap()[1].revision, 1);
+        assert_eq!(apply(&store, preview(md).unwrap()).unwrap().1, 0);
+
+        store.delete(&id, 2).unwrap();
+        undo(&store, &second).unwrap();
+        assert_eq!(apply(&store, preview(md).unwrap()).unwrap().1, 0);
+        assert!(store.is_deleted(&id).unwrap());
+        assert!(matches!(store.get(&id), Err(Error::NotFound)));
+    }
+
+    #[test]
+    fn reimport_restores_documents_rolled_back_after_a_later_write_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let md = format!("# Alfa\n\nPrimeira.{BREAK}# Beta\n\nSegunda.");
+        let mut invalid = preview(&md).unwrap().entries;
+        let first = invalid[0].id.clone();
+        invalid[1].title.clear();
+        assert!(matches!(
+            apply(&store, finish(invalid).unwrap()),
+            Err(Error::Invalid)
+        ));
+        assert!(store.current_notes().unwrap().is_empty());
+        let (batch, count) = apply(&store, preview(&md).unwrap()).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(store.get(&first).unwrap().revision, 2);
+        undo(&store, &batch).unwrap();
+        assert!(store.current_notes().unwrap().is_empty());
+    }
 
     #[test]
     fn preview_import_undo_never_replaces_a_later_edit() {

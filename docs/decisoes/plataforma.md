@@ -7315,7 +7315,9 @@ A fonte de verdade fica em `~/.hangar/memory/private/<projeto>/note-<id>/<revis�
 Cada revisão contém os metadados da nota e o corpo Markdown. A gravação compara
 `expected_revision` sob trava. Em conflito, o cliente recarrega a nota antes de editar.
 A marca `deleted` impede leitura e reindexação mesmo quando as revisões ainda estão no disco.
-O arquivo `index.sqlite3` contém a busca FTS5 e os vínculos. Com o servidor parado, remover
+O desfazer de uma importação usa
+`<revisão>.undone` para permitir uma reimportação explícita. O arquivo `index.sqlite3` contém
+a busca FTS5 e os vínculos. Com o servidor parado, remover
 apenas esse índice faz a próxima busca reconstruí-lo. Uma interrupção entre a invalidação e
 a publicação do Markdown deixa a releitura pendente. As relações `[[id]]`, `[[derived_from:id]]`,
 `[[solves:id]]` e `[[supersedes:id]]` preservam o destino ao trocar o título. Evidência declarada
@@ -7325,7 +7327,9 @@ Resumos são opcionais. O modo manual dispensa modelo. A captura automática con
 gerenciadas abertas após a escolha do destino. O lote leva o resumo atual e até 96 eventos
 novos em até 16.000 bytes de texto. A verificação a cada 30 segundos tenta concluir após dois
 minutos de inatividade, na compactação ou ao encher o lote. O encerramento dispõe de até dois
-segundos para uma última tentativa. Esses limites são experimentais. O cursor observado e o
+segundos para registrar a pendência com a identidade e os metadados da conversa.
+O servidor confere a geração, a pausa, o projeto inicial, o tamanho e a data do arquivo
+antes de retomar o lote sem a sessão aberta. Esses limites são experimentais. O cursor observado e o
 resumido são distintos para permitir repetição após falha. A troca de configuração invalida o
 trabalho anterior. Se a API mudar durante a pausa da beta, religar volta ao modo manual.
 O Sonho compara as fontes lidas antes de publicar uma síntese separada. Desfazer só alcança a
@@ -7335,6 +7339,8 @@ Na prova com diretórios temporários, excluir o índice preservou as notas e ex
 A revisão encontrou exposição pelo Arquivo e pela Busca após mudança de vida. A proteção
 passou a acompanhar a chave e o identificador da conversa, inclusive o UUID nos nomes
 datados de Pi e omp. A entrega de conteúdo e a concessão de acesso usam a mesma trava.
+Enquanto a mudança de máquina não propaga essa restrição, a saída de uma conversa
+que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo.
 A proteção vale nas rotas do Hangar. Quem executa comandos com a conta do dono ainda tem
 as permissões dessa conta no sistema de arquivos.
 

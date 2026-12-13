@@ -15,7 +15,7 @@ type Import = {markdown:string; preview?:MemoryPreview; selected:string[]};
 export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [epoch, setEpoch] = useState(0);
   const api = useMemo(() => projectMemory(server,scope), [server,scope.session,scope.lifecycle_id,epoch]);
-  const [list,setList] = useState<{notes:MemoryNote[];paused:boolean}>();
+  const [list,setList] = useState<{notes:MemoryNote[]; paused:boolean; scope_id?:string}>();
   const [note,setNote] = useState<MemoryNote | null>(null);
   const [draft,setDraft] = useState<Draft>();
   const [history,setHistory] = useState<MemoryNote[]>([]);
@@ -26,19 +26,22 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [query,setQuery] = useState('');
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState<string>();
+  const [invalidDraft, setInvalidDraft] = useState(false);
   const active = useRef(false);
   const pending = useRef(false);
 
-  const request = useCallback(async (act:()=>Promise<void>)=>{
+  const request = useCallback(async (act:()=>Promise<void>, savingNote = false)=>{
     if (!active.current || pending.current) return;
     pending.current=true;
     setBusy(true);
     setError(undefined);
+    setInvalidDraft(false);
     setNotice(undefined);
     try { await act(); }
     catch (failure) {
       const {code, status} = (failure as {code?:string; status?:number}) ?? {};
-      if (code === 'memory_conflict') setError(m.memory_beta_conflict());
+      if (code === 'memory_invalid' && savingNote) setInvalidDraft(true);
+      else if (code === 'memory_conflict') setError(m.memory_beta_conflict());
       else {
         setList(undefined);
         setNote(null);
@@ -70,6 +73,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
     setConfirm(false);
   });
   const status = <>
+    {list?.scope_id ? <MachineHelp>{m.memory_beta_project_id({id: list.scope_id.slice(0, 8)})}</MachineHelp> : null}
     {busy ? <MachineHelp>{m.comum_carregando()}</MachineHelp> : null}
     {error ? <MachineGroup><PlainRow title={m.memory_beta_notes()} error={error}/>
       <MachineRow title={m.memory_beta_reload()} action disabled={busy} onPress={()=>{
@@ -113,6 +117,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
     </MachineGroup>
   </>;
   if (draft) return <>{status}<MachineGroup>
+    {invalidDraft ? <PlainRow title={m.memory_beta_notes()} error={m.memory_beta_invalid_draft()} /> : null}
     <MachineField label={m.memory_beta_title_field()} value={draft.title} editable={!busy} onChangeText={title=>setDraft({...draft,title})}/>
     <MachineField label={m.memory_beta_body_field()} value={draft.body} editable={!busy} stacked multiline onChangeText={body=>setDraft({...draft,body})}/>
     <MachineRow title={m.memory_beta_save()} action disabled={busy||!draft.title.trim()||!draft.body.trim()}
@@ -120,8 +125,8 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
         setNote((await api.save(memoryCorrection(note,draft.title,draft.body))).note);
         setDraft(undefined);
         setHistory([]);
-      })}/>
-    <MachineRow title={m.memory_beta_cancel()} action disabled={busy} onPress={()=>setDraft(undefined)}/>
+      }, true)}/>
+    <MachineRow title={m.memory_beta_cancel()} action disabled={busy} onPress={()=>{setInvalidDraft(false); setDraft(undefined);}}/>
   </MachineGroup></>;
   if (note) return <>{status}
     <Detail note={note}/>

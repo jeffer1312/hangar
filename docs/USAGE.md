@@ -836,11 +836,15 @@ e as instruções do projeto continuam no lugar. **Desligar preserva as notas.**
 Em **Configurações → Memória → Resumos**, o padrão é **Manual**. Você e o agente podem
 registrar notas sem gastar cota com resumos automáticos. Para gerá-los, escolha **Conta da
 sessão** em sessões Claude ou Codex, uma conta Claude ou Codex da lista ou **API configurada**.
-A opção de API aparece quando o servidor tem um endereço, um modelo e uma chave configurados.
+A opção de API mostra o servidor e o modelo configurados. Se o destino mudar, selecione
+a API novamente para autorizar novos envios.
 
 Nos modos automáticos, o servidor envia trechos da conversa ao provedor escolhido. Isso
 consome cota da conta ou créditos da API. A captura considera as sessões gerenciadas abertas
 depois da escolha. O histórico anterior fica de fora.
+
+A sessão só pode gerar resumos no projeto em que foi aberta. Depois de trocar a origem
+Git ou o vínculo de uma pasta, abra uma sessão nova para resumir no outro projeto.
 
 **Pausar captura**, em **Notas do projeto**, interrompe os resumos automáticos só desse
 projeto. As notas continuam disponíveis. Ao retomar, o período pausado fica de fora.
@@ -885,7 +889,8 @@ comportamento anterior, de revisar a memória do Claude.
 O projeto acompanha as worktrees e os clones com origem Git equivalente no mesmo servidor.
 Forks e pastas de mesmo nome ficam separados. Sem Git ou com origem ambígua, vale o caminho
 local. Sessões de convidados e conversas compartilhadas ficam fora da memória. Uma conversa
-que já recebeu conteúdo privado não pode ser compartilhada. Confira as fontes antes de
+que já recebeu conteúdo privado não pode ser compartilhada nem movida para outra máquina
+enquanto a proteção ainda não acompanha a transferência. Confira as fontes antes de
 agir sobre uma nota histórica.
 
 Nesta beta ainda não há sincronização de acervos entre máquinas, publicação para colegas

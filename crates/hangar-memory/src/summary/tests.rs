@@ -126,3 +126,28 @@ fn memory_summary_pause_skips_the_gap_without_erasing_the_previous_summary() {
     assert!(fresh.input().contains("Ponto salvo"));
     assert!(fresh.input().contains("Ao retomar"));
 }
+
+#[test]
+fn memory_summary_preserves_the_transferred_source_and_skips_uncertain_decisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut batch = Capture::begin(&store, "key", "tema").unwrap();
+    batch.observe("transfer:abc:claude:msg1", Role::User, "Decidi usar a fila");
+    batch.observe("msg2", Role::User, "Vamos usar SQLite");
+    batch
+        .commit(
+            &store,
+            "codex",
+            "atual",
+            r#"{"summary":"Fila","sources":[1],"decisions":[1,2]}"#,
+        )
+        .unwrap();
+    let notes = store.current_notes().unwrap();
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().all(|n| {
+        n.evidence
+            .as_deref()
+            .unwrap()
+            .contains("transfer:abc:claude:msg1")
+    }));
+}

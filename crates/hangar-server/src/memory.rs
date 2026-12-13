@@ -25,6 +25,7 @@ pub(crate) mod summary;
 struct Change {
     enabled: bool,
     summary: Option<settings::SummaryMode>,
+    api_id: Option<String>,
 }
 
 pub(crate) fn router(st: Arc<AppState>) -> Router {
@@ -49,18 +50,36 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
     } else {
         None
     };
-    let destination = summary::api_destination(&st).await;
-    let api_available = destination.is_some();
+    let (api_id, api_label) = summary::api_destination(&st).await.unzip();
+    if let Some(change) = &change
+        && change.summary == Some(settings::SummaryMode::Api)
+        && (api_id.is_none() || api_id != change.api_id)
+    {
+        return failure(Error::Conflict);
+    }
+    let destination = api_id.clone();
     match tokio::task::spawn_blocking(move || match change {
         Some(value) => settings::update(&st.hangar_dir, value.enabled, value.summary, destination),
         None => settings::read(&st.hangar_dir),
     })
     .await
     {
-        Ok(Ok(value)) => json_response(
-            StatusCode::OK,
-            json!({"enabled":value.enabled,"generation":value.generation,"summary":value.summary,"capture_since":value.capture_since,"api_available":api_available}),
-        ),
+        Ok(Ok(value)) => {
+            let mode =
+                if value.summary == settings::SummaryMode::Api && value.api_destination != api_id {
+                    settings::SummaryMode::Manual
+                } else {
+                    value.summary
+                };
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "enabled":value.enabled,"generation":value.generation,"summary":mode,
+                    "capture_since":value.capture_since,"api_available":api_id.is_some(),
+                    "api_id":api_id, "api_label":api_label
+                }),
+            )
+        }
         Ok(Err(e)) => failure(e),
         Err(_) => failure(Error::Unavailable),
     }
@@ -136,12 +155,15 @@ pub(crate) enum Action {
     Brief,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub(crate) struct Scope {
     name: String,
     key: Option<String>,
     sid: Option<String>,
     project: String,
+    transcript: Option<String>,
+    transfer: Option<String>,
+    claude_terminal: bool,
     public_life: String,
     pub(crate) cwd: PathBuf,
     pub(crate) life: String,
@@ -149,6 +171,14 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
+    fn owner_life(&self, expected: &str) -> bool {
+        // A lista de um Claude com plugin publica a chave do pane, a guarda usa o nascimento.
+        self.public_life == expected
+            || (self.claude_terminal
+                && hangar_core::ids::session_life(self.key.as_deref(), None).as_deref()
+                    == Some(expected))
+    }
+
     fn identity(&self) -> privacy::Identity<'_> {
         privacy::Identity {
             name: &self.name,
@@ -173,17 +203,27 @@ pub(crate) async fn scope(st: &AppState, name: &str) -> Result<Scope, Error> {
         .await
         .map_err(|_| Error::Unavailable)?
         .ok_or(Error::UnknownProject)?;
+    let claude_terminal = row.provider == "claude" && !row.headless;
     if row.shared
         || row.owner.is_some()
         || row.guest_kind.is_some()
-        || (row.transfer_id.is_some() && row.transfer_phase.as_deref() != Some("complete"))
+        || (claude_terminal && !row.tracked)
     {
         return Err(Error::UnknownProject);
     }
     let key = crate::session_description::row_key(&st.list.env().mux, &row).await;
-    let mut sid = row.jsonl.as_deref().map(crate::locate::session_key);
+    let home = st
+        .list
+        .env()
+        .dirs
+        .as_ref()
+        .ok_or(Error::UnknownProject)?
+        .home
+        .clone();
+    let mut transcript = row.jsonl.clone();
     let life = row
         .lifecycle_id
+        .clone()
         .filter(|v| !v.is_empty())
         .ok_or(Error::UnknownProject)?;
     let public_life = if crate::list::facts::is_other(&row.provider, row.headless) {
@@ -202,15 +242,15 @@ pub(crate) async fn scope(st: &AppState, name: &str) -> Result<Scope, Error> {
         {
             return Err(Error::UnknownProject);
         }
-        if let Some(path) = actor.jsonl {
-            sid = Some(crate::locate::session_key(&path.to_string_lossy()))
-        }
+        transcript = actor.jsonl.map(|p| p.to_string_lossy().into_owned());
         current
     } else {
         life.clone()
     };
+    let sid = transcript.as_deref().map(crate::locate::session_key);
     let cwd = row
         .cwd
+        .clone()
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or(Error::UnknownProject)?;
@@ -229,6 +269,9 @@ pub(crate) async fn scope(st: &AppState, name: &str) -> Result<Scope, Error> {
         cwd,
         life,
         public_life,
+        transcript,
+        transfer: None,
+        claude_terminal,
         sid,
         key,
         name: name.to_owned(),
@@ -236,6 +279,15 @@ pub(crate) async fn scope(st: &AppState, name: &str) -> Result<Scope, Error> {
         project: String::new(),
     };
     tokio::task::spawn_blocking(move || {
+        if let Some(record) = crate::list::local_transfers::session_record(&home, &row)
+            .map_err(|_| Error::UnknownProject)?
+        {
+            match record.phase.as_str() {
+                "complete" => result.transfer = Some(record.id),
+                "rejected" | "rolled_back" => {}
+                _ => return Err(Error::UnknownProject),
+            }
+        }
         settings::with_enabled(&dir, result.generation, |root| {
             if privacy::excluded(&dir, result.identity()) {
                 return Err(Error::UnknownProject);
@@ -362,7 +414,7 @@ async fn execute(
     let authorized = scope(&st, name).await?;
     let agent = match caller {
         Caller::Owner(selected) => {
-            if expected != authorized.public_life {
+            if !authorized.owner_life(expected) {
                 return Err(Error::UnknownProject);
             }
             if selected.is_some_and(|id| id != authorized.project) {
@@ -385,6 +437,7 @@ async fn execute(
     };
     let dir = st.hangar_dir.clone();
     let path = authorized.cwd.clone();
+    let home = st.accounts.env.home.clone();
     let generation = authorized.generation;
     let check = authorized.clone();
     let rebinding = matches!(action, Action::Bind { .. } | Action::Unbind);
@@ -394,7 +447,7 @@ async fn execute(
             if store.project_id()? != check.project {
                 return Err(Error::ScopeChanged);
             }
-            if privacy::excluded(&dir, check.identity()) {
+            if privacy::excluded(&dir, check.identity()) || crate::machine_move::guard::blocks(&home, &check.name) {
                 return Err(Error::UnknownProject);
             }
             let other = match action {

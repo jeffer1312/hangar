@@ -12,6 +12,8 @@ export interface MemoryConfig {
   capture_since: number;
   summary: SummaryMode;
   api_available?: boolean;
+  api_id?: string | null;
+  api_label?: string | null;
 }
 export interface MemoryNote {
   id: string;
@@ -44,13 +46,15 @@ export function memoryCorrection(note: MemoryNote | null, title: string, body: s
   return {title, body, id, expected_revision, pinned, kind, validity, evidence};
 }
 
-export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available'>,
+export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' | 'api_id' | 'api_label'>,
   claude: Pick<ConfigDirInfo, 'label' | 'path'>[], codex: Pick<CodexAccount, 'id'>[]) {
-  const result: {label: string; mode: SummaryMode}[] = [
+  const result: {label: string; mode: SummaryMode; api_id?: string}[] = [
     { label: m.memory_beta_manual(), mode: 'manual' },
     { label: m.memory_beta_session(), mode: 'session' },
   ];
-  if (config.api_available) result.push({ label: m.memory_beta_api(), mode: 'api' });
+  if (config.api_available && config.api_id && config.api_label?.trim()) {
+    result.push({ label: `${m.memory_beta_api()} · ${config.api_label}`, mode: 'api', api_id: config.api_id });
+  }
   for (const {path, label} of claude) {
     const account = claudeAccountFolder(path);
     if (account) result.push({ label: `Claude · ${label}`, mode: {account: {provider: 'claude', account}} });
@@ -70,7 +74,7 @@ export function memoryMetadata(note: MemoryNote) {
 
 const configPath = '/api/memory/config';
 
-export async function memorySettings(server: Server, patch?: {enabled:boolean; summary?:SummaryMode}): Promise<MemoryConfig> {
+export async function memorySettings(server: Server, patch?: {enabled:boolean; summary?:SummaryMode; api_id?:string}): Promise<MemoryConfig> {
   const config = await apiFetchForServer<MemoryConfig>(server, configPath, patch && {method:'PUT', body: JSON.stringify(patch)});
   if (typeof config?.enabled !== 'boolean' || !Number.isSafeInteger(config.generation) || !config.summary) throw new Error('memory_invalid');
   return config;

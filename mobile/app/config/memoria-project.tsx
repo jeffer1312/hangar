@@ -43,8 +43,8 @@ export default function MemoriaProject() {
           onPick={pair} /> : null}
       </MachineGroup>
       <MachineGroup>
-        <MachineRow title={status?.running ? m.dream_running() : m.dream_run_now()} action disabled={busy || !!status?.running || !dreamer}
-          onPress={() => { if (dreamer) void d.act(() => startDream(dreamer, project.id)); }} />
+        <MachineRow title={status?.running ? m.dream_running() : m.dream_run_now()} action disabled={busy || !project.enabled || !!status?.running || !dreamer}
+          onPress={() => { if (dreamer && project.enabled) void d.act(() => startDream(dreamer, project.id)); }} />
         {project.last_run_id ? <TapRow title={m.dream_changes()}
           onPress={() => router.push({ pathname: '/config/memoria-run', params: { run: project.last_run_id, project: project.id } } as never)} /> : null}
         {callsRun ? <TapRow title={m.dream_calls_open()}
