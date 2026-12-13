@@ -6,6 +6,9 @@ fn memory_first_prompt_only_uses_meaningful_owner_terms() {
     for trivial in [
         "",
         "Oi!",
+        "dbPassword: exemploabc123",
+        "dbPasswd exemploabc123",
+        "minhaSenha exemploabc123",
         "pode prosseguir",
         "combinado",
         "tudo certo",
@@ -30,6 +33,7 @@ fn memory_first_prompt_only_uses_meaningful_owner_terms() {
     }
     assert!(useful(&"á".repeat(513)).is_none());
     assert!(useful("LIV-417").is_some());
+    assert!(useful("corrigir LIV-498").unwrap().remote_query().is_none());
     let prompt = useful("Por que o serviço de pagamentos usa retenção de comprovantes?").unwrap();
     assert!(prompt.query.contains("pagamentos") && !prompt.query.contains('?'));
 }

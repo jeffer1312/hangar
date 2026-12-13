@@ -162,6 +162,9 @@ fn request(
             request = request.header("x-hangar-pane", pane);
         }
         let mut response = request.body(body.to_string()).send().await.ok()?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN && body["action"] == "recall_take" {
+            return Some(json!({"finished_without_match":true}));
+        }
         if response.status() != reqwest::StatusCode::OK {
             return None;
         }

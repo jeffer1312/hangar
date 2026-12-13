@@ -290,9 +290,10 @@ async fn search(
     };
     if result.hits.is_empty()
         && let Some(grant) = grant
+        && let Some(query) = prompt.remote_query()
         && attempt.pending()
         && let Some(vector) =
-            embedding::automatic(st, &result.scope, &prompt.query, &grant, attempt.clone()).await
+            embedding::automatic(st, &result.scope, query, &grant, attempt.clone()).await
     {
         let state = st.clone();
         let source = result.scope.clone();
@@ -317,7 +318,7 @@ pub(super) async fn take(
     turn: &str,
 ) -> Result<Value, Error> {
     let id = slot(headers, turn)?;
-    let empty = || json!({"context":"","pending":false});
+    let empty = || json!({"context":"","pending":false,"finished_without_match":true});
     let attempt = st
         .recall
         .active
@@ -330,8 +331,9 @@ pub(super) async fn take(
     };
     let ready = {
         let mut phase = attempt.phase.lock().map_err(|_| Error::Unavailable)?;
-        if matches!(*phase, Phase::NoMatch) {
-            return Ok(json!({"context":"","pending":false,"finished_without_match":true}));
+        if matches!(*phase, Phase::Closed) {
+            // Outra ferramenta pode estar entregando a resposta e ainda precisar do marcador.
+            return Ok(json!({"context":"","pending":false}));
         }
         if matches!(*phase, Phase::Pending | Phase::Collecting) {
             return Ok(json!({"context":"","pending":true}));
@@ -344,7 +346,13 @@ pub(super) async fn take(
         };
         ready
     };
-    let current = authorize(&st, headers).await?;
+    let current = match authorize(&st, headers).await {
+        Ok(scope) => scope,
+        Err(error) => {
+            *attempt.phase.lock().map_err(|_| Error::Unavailable)? = Phase::NoMatch;
+            return Err(error);
+        }
+    };
     if current != ready.scope {
         attempt.close();
         return Ok(empty());

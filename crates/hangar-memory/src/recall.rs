@@ -11,8 +11,14 @@ const MAX_HITS: usize = 2;
 const IGNORED: &str = "sim não nao oi olá ola ok boa bom dia noite tarde tudo bem continua continue continuar segue siga seguir faça faca fazer pode podes vamos isso aquilo assim valeu obrigado obrigada por favor simplesmente agora para você voce quero preciso aqui sobre qual onde com como porquê que dos das uma uns nas nos esse essa este esta aquela aquele meu minha the and with how this that what where why please thanks okay yes go certo prosseguir prossiga combinado perfeito beleza correto vale segue prossiga adiante aprovado aprovo pode vale blz feito vai manda bora ótimo otimo tranquilo tranquilo concordo finalize";
 
 pub struct Prompt {
-    pub query: String,
+    query: String,
     terms: Vec<String>,
+}
+
+impl Prompt {
+    pub fn remote_query(&self) -> Option<&str> {
+        (!self.terms.iter().any(|term| is_identifier(term))).then_some(&self.query)
+    }
 }
 
 pub struct Hit {
@@ -30,7 +36,7 @@ pub fn useful(text: &str) -> Option<Prompt> {
         || summary::injected(text)
         || text.starts_with(['/', '!', '#', '['])
         || text.contains([
-            '\0', '\n', '\r', '@', '/', '\\', '<', '>', '\x60', '=', '{', '}',
+            '\0', '\n', '\r', ':', '@', '/', '\\', '<', '>', '\x60', '=', '{', '}',
         ])
         || scrub(text) != text
     {
@@ -67,6 +73,9 @@ pub fn useful(text: &str) -> Option<Prompt> {
         }) || lower.ends_with("token")
             || lower.ends_with("secret")
             || lower.ends_with("apikey")
+            || lower.ends_with("password")
+            || lower.ends_with("passwd")
+            || lower.ends_with("senha")
         {
             return None;
         }
@@ -124,10 +133,10 @@ pub fn select(store: &Store, prompt: &Prompt, vector: Option<&[f32]>) -> Result<
             candidates.entry(id.clone()).or_default().1 = *score;
         }
     }
+    let has_identifier = prompt.remote_query().is_none();
     let mut ranked = candidates
         .into_iter()
         .filter_map(|(id, (matches, cosine, identifier))| {
-            let has_identifier = prompt.terms.iter().any(|t| is_identifier(t));
             let enough = matches >= 2 || (matches == 1 && (identifier || prompt.terms.len() == 1));
             if (has_identifier && !identifier) || (!enough && cosine == 0.) {
                 return None;
