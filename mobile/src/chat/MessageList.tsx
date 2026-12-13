@@ -21,8 +21,7 @@ import { placeVisualRows, projectConversation, type ConversationProjection, type
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
-import { isOwnMessage, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
-import { OwnMessagesPill } from './OwnMessagesPill';
+import { locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -83,9 +82,6 @@ interface Props {
   session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers'> | null;
   olderFailed: '' | 'failed' | 'unjoinable';
   olderLoading?: boolean;
-  olderRevision?: number;
-  // Só o chat principal navega pelas mensagens próprias. A lista de um subagente omite esta opção.
-  hasOlder?: boolean;
   onLoadOlder: () => void;
   pending?: PendingMsg[];
   optionsSlot?: ReactNode;
@@ -135,8 +131,6 @@ export function MessageList({
   session,
   olderFailed,
   olderLoading,
-  olderRevision = 0,
-  hasOlder,
   onLoadOlder,
   pending = [],
   optionsSlot,
@@ -240,25 +234,6 @@ export function MessageList({
   // então não há nó para procurar). Origem fora do histórico carregado: nada acontece.
   const lista = useRef<LegendListRef>(null);
   const reading = useRef({ y: 0, atEnd: true });
-  const [ownCursor, setOwnCursor] = useState<string | null>(null);
-  const [waitingSince, setWaitingSince] = useState<number | null>(null);
-  const ownWaiting = waitingSince !== null;
-  const ownJump = useRef(false);
-  const ownTarget = useMemo(() => {
-    if (hasOlder === undefined) return -1;
-    const current = ownCursor === null ? -1 : data.findLastIndex(row => row.id === ownCursor);
-    for (let i = (current < 0 ? data.length : current) - 1; i >= 0; i--) {
-      const row = data[i];
-      if (row.type === 'event' && isOwnMessage(row.ev)) return i;
-    }
-    return -1;
-  }, [data, ownCursor, hasOlder]);
-  const showOwn = ownTarget >= 0 || !!hasOlder || ownCursor !== null;
-  const resetOwnJump = useCallback(() => {
-    ownJump.current = false;
-    setOwnCursor(null);
-    setWaitingSince(null);
-  }, []);
   const [toolGroupPaused, setToolGroupPaused] = useState(false);
   const toolGroupPausedRef = useRef(false);
   const toolGroupMeasurement = useRef<{ before?: number; height?: number }>({});
@@ -291,10 +266,8 @@ export function MessageList({
   useEffect(() => { dataRef.current = data; }, [data]);
   // Medidas lidas na hora do toque, por referência: como dependência, cada mudança de altura do
   // campo de mensagem recriava o `goToQuote` e, com ele, o `renderItem` de todas as linhas.
-  // A faixa fixa já desconta o campo da altura da lista. A lista sem faixa passa por baixo dele.
-  const covered = showOwn ? 0 : bottomInset;
-  const layoutRef = useRef({ quoteGap: theme.base.space[3], bottomInset: covered, animated: look !== 'terminal' });
-  useEffect(() => { layoutRef.current = { quoteGap: theme.base.space[3], bottomInset: covered, animated: look !== 'terminal' }; }, [theme.base.space, covered, look]);
+  const layoutRef = useRef({ quoteGap: theme.base.space[3], bottomInset, animated: look !== 'terminal' });
+  useEffect(() => { layoutRef.current = { quoteGap: theme.base.space[3], bottomInset, animated: look !== 'terminal' }; }, [theme.base.space, bottomInset, look]);
   const goToQuote = useCallback((ref: QuoteRef) => {
     const rows = dataRef.current;
     const { quoteGap } = layoutRef.current;
@@ -431,34 +404,6 @@ export function MessageList({
     if (!longeDoFim) vistoAte.current = events.length;
   }, [longeDoFim, events.length]);
   const temNovas = longeDoFim && events.length > vistoAte.current;
-  useLayoutEffect(() => {
-    resetOwnJump();
-    reading.current = { y: 0, atEnd: true };
-    setLongeDoFim(false);
-  }, [serverId, sessionName, session?.provider, resetOwnJump]);
-  const previousOwnMessage = useCallback(() => {
-    if (ownTarget < 0) {
-      if (hasOlder) {
-        ownJump.current = true;
-        setWaitingSince(olderRevision);
-        if (!olderLoading) onLoadOlder();
-      }
-      return;
-    }
-    ownJump.current = true;
-    setOwnCursor(data[ownTarget].id);
-    setWaitingSince(null);
-    reading.current.atEnd = false;
-    stopGesture();
-    void lista.current?.scrollToIndex({ index: ownTarget, animated: false, viewPosition: 0, viewOffset: layoutRef.current.quoteGap });
-  }, [ownTarget, hasOlder, stopGesture, data, olderRevision, olderLoading, onLoadOlder]);
-  useEffect(() => {
-    if (waitingSince === null || !ownJump.current || olderLoading || waitingSince === olderRevision) return;
-    if (olderFailed || (ownTarget < 0 && !hasOlder)) {
-      setWaitingSince(null);
-      ownJump.current = ownCursor !== null;
-    } else previousOwnMessage();
-  }, [waitingSince, olderRevision, ownTarget, ownCursor, olderLoading, hasOlder, olderFailed, previousOwnMessage]);
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     let y = contentOffset.y;
@@ -478,12 +423,10 @@ export function MessageList({
     }
     if (!Number.isFinite(y) || !Number.isFinite(height) || !(viewport > 0)) return;
     const falta = height - y - viewport;
-    // A citação precisa da posição do salto, mas só um gesto pode voltar a acompanhar o fim.
-    reading.current = { y, atEnd: falta < 64 && (!ownJump.current || dragging.current) };
-    if (reading.current.atEnd && ownJump.current) resetOwnJump();
+    reading.current = { y, atEnd: falta < 64 };
     if (reading.current.atEnd && toolGroupPausedRef.current) resumeFollowing();
     setLongeDoFim(falta > viewport);
-  }, [resumeFollowing, resetOwnJump]);
+  }, [resumeFollowing]);
   const settle = useCallback(() => {
     clearTimeout(releaseTimer.current);
     dragging.current = false;
@@ -544,21 +487,15 @@ export function MessageList({
   const waitingPageCount = waitingPages.length;
   useEffect(() => {
     if (dragging.current) { skippedWhileDragging.current = true; return; }
-    if (!reading.current.atEnd || toolGroupPausedRef.current || ownJump.current) return;
+    if (!reading.current.atEnd || toolGroupPausedRef.current) return;
     const keepAtEnd = () => {
       if (dragging.current) { skippedWhileDragging.current = true; return; }
-      if (reading.current.atEnd && !toolGroupPausedRef.current && !ownJump.current) void lista.current?.scrollToEnd({ animated: false });
+      if (reading.current.atEnd && !toolGroupPausedRef.current) void lista.current?.scrollToEnd({ animated: false });
     };
     const frame = requestAnimationFrame(keepAtEnd);
     const later = setTimeout(keepAtEnd, 250);
     return () => { cancelAnimationFrame(frame); clearTimeout(later); };
   }, [bottomInset, pendingCount, rowCount, hasPreview, waitingPageCount]);
-  const followLatest = useCallback(() => {
-    stopGesture();
-    resetOwnJump();
-    resumeFollowing();
-    setLongeDoFim(false);
-  }, [stopGesture, resumeFollowing, resetOwnJump]);
   // Modal "Responder ao trecho" desta conversa: guarda o ponto ao abrir (o teclado e a bandeja mudam
   // a altura da lista enquanto ele está aberto) e volta a ele ao fechar; "Finalizar" vai ao fim.
   useEffect(() => {
@@ -570,7 +507,6 @@ export function MessageList({
       if (s.request || prev.request?.draftKey !== ownKey || !saved) return;
       const point = saved;
       saved = null;
-      if (s.finished) followLatest();
       // Sem animação também no "Finalizar": o campo ganha foco logo depois e o teclado encolhe a
       // lista; com a rolagem ainda andando, a lista não estava no fim e a última mensagem ficava
       // atrás do campo de mensagem.
@@ -582,11 +518,13 @@ export function MessageList({
       // De novo depois que o teclado baixa e o campo de mensagem é medido com a bandeja nova.
       setTimeout(restore, 350);
     });
-  }, [serverId, sessionName, followLatest]);
+  }, [serverId, sessionName]);
   const irProFim = useCallback(() => {
-    followLatest();
+    stopGesture();
+    if (toolGroupPausedRef.current) resumeFollowing();
+    setLongeDoFim(false);
     void lista.current?.scrollToEnd({ animated: look !== 'terminal' });
-  }, [followLatest, look]);
+  }, [stopGesture, resumeFollowing, look]);
 
   const elevado = hexParaRgb(theme.tokens.bg.elevated);
 
@@ -618,7 +556,7 @@ export function MessageList({
       estimatedItemSize={72}
       alignItemsAtEnd={alignItemsAtEnd}
       initialScrollAtEnd
-      maintainScrollAtEnd={!toolGroupPaused && ownCursor === null && !ownWaiting}
+      maintainScrollAtEnd={!toolGroupPaused}
       maintainVisibleContentPosition
       keyboardShouldPersistTaps="handled"
       // Android: o toque longo que seleciona texto foca o TextView, e o ScrollView do RN rolava até
@@ -669,18 +607,15 @@ export function MessageList({
             <PendingEcho key={p.id} echo={p} route={route} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />
           ))}
           {optionsSlot ?? null}
-          {covered > 0 ? <View style={{ height: covered }} /> : null}
+          {bottomInset > 0 ? <View style={{ height: bottomInset }} /> : null}
         </View>
       }
       accessibilityLabel={m.msg_aria_mensagens()}
     />
-    {showOwn || longeDoFim || floating ? (
-      <View style={[styles.controls, showOwn ? [styles.navigation, { marginBottom: bottomInset }]
-        : [styles.corner, { bottom: bottomInset + theme.base.space[3] }]]} pointerEvents="box-none">
-      {showOwn ? <OwnMessagesPill onPress={previousOwnMessage}
-        disabled={ownTarget < 0 && !hasOlder} loading={ownWaiting} tour /> : null}
+    {longeDoFim || floating ? (
+      <View style={[styles.corner, { bottom: bottomInset + theme.base.space[3] }]} pointerEvents="box-none">
       {floating}
-      {longeDoFim || ownCursor !== null || ownWaiting ? (
+      {longeDoFim ? (
       <Pressable
         onPress={irProFim}
         style={[styles.toBottom, temNovas && { borderColor: theme.tokens.accent.base }]}
@@ -829,21 +764,16 @@ const styles = StyleSheet.create((theme) => ({
   pendingSolid: {
     opacity: 1,
   },
-  controls: {
+  corner: {
+    position: 'absolute',
+    right: theme.base.space[4],
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.base.space[2],
   },
-  navigation: {
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    paddingHorizontal: theme.base.space[4],
-    paddingVertical: theme.base.space[2],
-  },
-  corner: { position: 'absolute', right: theme.base.space[4] },
   toBottom: {
-    width: 44,
-    height: 44,
+    width: 40,
+    height: 40,
     borderRadius: theme.base.radius.full,
     borderWidth: 1,
     borderColor: theme.tokens.border.default,
