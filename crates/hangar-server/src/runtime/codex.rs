@@ -1533,8 +1533,14 @@ impl Engine {
         }
     }
 
-    fn codex_notice(&mut self,text:String,effects:&mut Vec<Effect>) {
-        if self.notices_seen.insert(text.clone()) { self.policy("local_output",json!({"text":text}),effects); }
+    fn codex_notice(&mut self,text:String,effects:&mut Vec<Effect>) { self.codex_notice_as(text,None,effects) }
+
+    /// Com `entry_id`, a nota que volta numa vida nova do ator regrava a mesma linha da conversa em vez de empilhar.
+    fn codex_notice_as(&mut self,text:String,entry_id:Option<String>,effects:&mut Vec<Effect>) {
+        if !self.notices_seen.insert(text.clone()) { return; }
+        let mut payload = json!({"text":text});
+        if let Some(id) = entry_id { payload["entry_id"] = json!(id); }
+        self.policy("local_output",payload,effects);
     }
 
     fn hook_notice(&mut self,notice:&str,detail:&str,effects:&mut Vec<Effect>) {
@@ -3016,7 +3022,9 @@ impl Engine {
             }
             N::McpServerStatusUpdated(n) if n.status == "failed" && n.thread_id.as_deref().is_none_or(|thread|thread == self.thread_id) => {
                 let why = n.error.map(|error|format!(": {error}")).unwrap_or_default();
-                self.codex_notice(format!("O servidor MCP `{}` não subiu{why}",n.name),effects);
+                // O app-server repete a falha a cada conversa que abre, e o processo compartilhado a repassa a todas.
+                let id = format!("mcpfail:{}:{}",self.thread_id,n.name);
+                self.codex_notice_as(format!("O servidor MCP `{}` não subiu{why}",n.name),Some(id),effects);
                 return Ok(());
             }
             _ => return Ok(()),

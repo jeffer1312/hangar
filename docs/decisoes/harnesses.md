@@ -849,6 +849,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O `codexErrorInfo` decide antes do `willRetry`: `usageLimitExceeded`/`rateLimitExceeded` é
   `codex_limite_uso` e `unauthorized` é `codex_sem_login`, no Python e no Rust. Turno `failed`
   sem `codexErrorInfo` não apaga essas duas causas, que vieram no `error` anterior.
+- **Nota de MCP do Codex que não subiu é uma linha por conversa e servidor.** O app-server manda
+  `mcpServer/startupStatus/updated` sem `threadId` a cada conversa que abre, e o processo
+  compartilhado da conta repassa a todas as sessões. Cada vida nova do ator a mostrava de novo. A nota
+  leva o `entry_id` `mcpfail:<thread>:<servidor>`, e a fila regrava a linha que já existe.
 - **Stop do Codex encerra os comandos que o turno interrompido rodava.** `turn/interrupt` fecha
   o turno e deixa o processo vivo; depois dele vai um `thread/backgroundTerminals/terminate` por
   `processId` de item `commandExecution` ainda aberto DAQUELE turno. Comando de turno anterior
