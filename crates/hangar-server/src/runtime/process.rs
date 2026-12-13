@@ -471,6 +471,16 @@ async fn spawn_once(spec:&PreparedRecipe)->Result<(Cano, super::cano::CanoConnec
 /// apaga os rastros dele na pasta da sessão (`sidecar_dir`): o socket desta vida e, se nenhuma outra
 /// vida da chave tem socket ali nem processo vivo, os demais `cano-<key16>*`. Pid de outro programa: não mata.
 pub async fn kill(cano: &Cano, key: &str, sidecar_dir: &Path) -> Result<(), ProcessError> {
+    stop_cano(cano, key, sidecar_dir, false).await
+}
+
+/// Como [`kill`], mas o grupo leva `SIGKILL` depois do prazo do término: processo travado (em swap,
+/// threads paradas) pode nunca atender o `SIGTERM`.
+pub async fn kill_hard(cano: &Cano, key: &str, sidecar_dir: &Path) -> Result<(), ProcessError> {
+    stop_cano(cano, key, sidecar_dir, true).await
+}
+
+async fn stop_cano(cano: &Cano, key: &str, sidecar_dir: &Path, hard: bool) -> Result<(), ProcessError> {
     let (pid, key_owned) = (cano.pid, key.to_owned());
     let state = tokio::task::spawn_blocking(move || identify(pid, &key_owned)).await
         .map_err(|_| ProcessError::StillAlive)?;
@@ -482,15 +492,29 @@ pub async fn kill(cano: &Cano, key: &str, sidecar_dir: &Path) -> Result<(), Proc
         Liveness::Foreign => tracing::warn!(pid, "pid do cano não é mais o cano da sessão; não matei"),
         Liveness::Ours => {
             signal_group(pid)?;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            while probe_alive(pid) {
-                if tokio::time::Instant::now() >= deadline { return Err(ProcessError::StillAlive); }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            let exited = exited_within(pid, Duration::from_secs(5)).await;
+            if hard {
+                // O cano repassa o término ao agente e sai sem esperar: o agente mudo seguiria vivo no grupo, que
+                // é o pid do cano (`setsid`).
+                #[cfg(unix)]
+                kill_group(pid);
+                if !exited && !exited_within(pid, Duration::from_secs(5)).await { return Err(ProcessError::StillAlive); }
+            } else if !exited {
+                return Err(ProcessError::StillAlive);
             }
         }
     }
     remove_traces(sidecar_dir, key, &cano.escuta, cano.pid);
     Ok(())
+}
+
+async fn exited_within(pid: u32, limit: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    while probe_alive(pid) {
+        if tokio::time::Instant::now() >= deadline { return false; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    true
 }
 
 /// Vivo e ainda não zumbi: zumbi já saiu, só falta ser colhido.

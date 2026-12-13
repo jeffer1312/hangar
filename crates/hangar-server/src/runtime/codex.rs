@@ -722,6 +722,8 @@ impl Engine {
     /// Pergunta assíncrona não segura mensagem comum: ela vira turno novo, como no Python.
     pub(super) fn deliverable(&self) -> bool { self.async_dispatch_ready() }
 
+    pub(super) fn headless(&self) -> bool { self.headless }
+
     /// O `conversation` da vista, para quem só precisa dele.
     pub(super) fn conversation(&self) -> &str { &self.thread_id }
 
@@ -1180,6 +1182,12 @@ impl Engine {
         }
         // Thread efêmera da voz antiga, pendente desde antes da atualização: a resposta trocaria a conversa da sessão.
         if method == "thread/start" && frame["params"]["ephemeral"] == true { return; }
+        // Sem terminal, o turno pedido por outra vida do ator foi a um processo que morreu ou que não devolve
+        // mais a resposta a esta conexão: segurá-lo prenderia a fila para sempre. A incerteza fica na fila.
+        if self.headless && matches!(method,"turn/start" | "turn/steer" | "thread/compact/start") {
+            self.wires.insert(operation_id,Wire {interaction:None,request_id:Some(request_id),server_request:None,server_epoch:None,final_result:true});
+            return;
+        }
         // Assinatura do terminal volta como assinatura: nunca cai no `thread/resume` do sem-terminal (que grava `patch_meta`).
         let reserved = self.reservations.iter().find(|r|r.reservation.operation_id == operation_id).map(|r|r.reservation.clone());
         let continuation = if !self.headless && method == "thread/resume" && subscribe_operation(&operation_id) {

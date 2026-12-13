@@ -286,6 +286,7 @@ impl RuntimeEngine {
     /// Versão leve de `give_up_now`: evita clonar `engine.view()` nos dois estados comuns do Claude
     /// (`deliverable()` → `Some(true)`, `turn_watch()` → `Some(false)`).
     fn give_up_now(&self, target: &RuntimeTarget) -> Option<bool> {
+        if let Core::Codex(core) = &self.core && target.provider == "codex" { return core.headless().then(|| core.deliverable()); }
         if target.provider != "claude" { return None; }
         if self.deliverable() { return Some(true); }
         if self.turn_watch() { return Some(false); }
@@ -3417,10 +3418,15 @@ pub async fn abandon_queued(handle:&RuntimeHandle) -> Result<usize,RuntimeError>
     Ok(count)
 }
 
-/// Desistência só no Claude sem terminal (`None` nos outros), e só com o processo vivo e parado (`Some(true)`).
+/// Desistência só no Claude e no Codex sem terminal (`None` nos outros), e só com o processo vivo e parado (`Some(true)`).
 fn give_up_now(target:&RuntimeTarget,view:&Value) -> Option<bool> {
-    (target.provider == "claude").then(|| view["alive"] == true && view["in_progress"] != true && view["iniciando"] != true
-        && view["pending"].as_array().is_none_or(Vec::is_empty) && view["question"].is_null())
+    match target.provider.as_str() {
+        "claude" => Some(view["alive"] == true && view["in_progress"] != true && view["iniciando"] != true
+            && view["pending"].as_array().is_none_or(Vec::is_empty) && view["question"].is_null()),
+        // O mesmo que a drenagem exige: processo de pé, conversa aberta, sem turno nem pedido em aberto.
+        "codex" if view["headless"] == true => Some(view["deliverable"] == true),
+        _ => None,
+    }
 }
 
 /// Prazo do Claude sem terminal para a linha da entrada aparecer no transcript (hooks lentos incluídos).
@@ -4552,6 +4558,62 @@ mod tests {
         let mut codex_target = target.clone();
         codex_target.provider = "codex".into();
         assert_eq!(engine.give_up_now(&codex_target), None);
+    }
+
+    /// Caso real reduzido: o `turn/start` ficou sem resposta (app-server mudo), virou incerto e a sessão
+    /// reabriu na mesma geração com outra mensagem esperando.
+    fn queue_with_a_turn_left_unknown() -> super::super::queue::State {
+        let op = |value:Value| serde_json::from_value::<super::super::queue::Operation>(value).unwrap();
+        let mut state = super::super::queue::State::new("key",1,"s",vec![
+            json!({"id":"sent","text":"oi","ts":10.0,"delivered":true,"dispatched_ts":10.0,"attempt_ts":10.0}),
+            json!({"id":"next","text":"de novo","ts":20.0,"delivered":false})]);
+        state.operations.insert("sent".into(),op(json!({"id":"sent","payload":{"operation_id":"sent","kind":"input","payload":{"text":"oi","steer":true}},
+            "entry_id":"sent","status":"unknown","result":{"operation_id":"sent","disposition":"unknown","payload":{"error":"RPC sem resposta"}},
+            "dispatch_cursor":null,"wire_attempts":{"wire:sent:1":{"status":"unknown","result":null}},"seq":1})));
+        state.operations.insert("wire:sent:1".into(),op(json!({"id":"wire:sent:1","payload":{"logical_id":"sent",
+            "frame":{"jsonrpc":"2.0","id":"hangar:1:443","method":"turn/start","params":{"threadId":"thread-1","input":[{"type":"text","text":"oi"}]}},
+            "request_id":"hangar:1:443","generation":1,"conversation":"thread-1","state_revision":36,"settings_revision":1},
+            "entry_id":"sent","status":"accepted","result":{"write_outcome":"written"},"dispatch_cursor":null,
+            "wire_attempts":{"wire:sent:1":{"status":"unknown","result":null}},"seq":2})));
+        state
+    }
+
+    fn headless_codex(clock:ClockSample) -> RuntimeEngine {
+        RuntimeEngine::new("codex",json!({"name":"s","thread_id":"thread-1","headless":true,"initialized":true,"ready":true,"cwd":"/w"}),1,clock).unwrap()
+    }
+
+    #[test]
+    fn mute_app_server_turn_from_another_life_does_not_hold_the_reopened_queue() {
+        let mut engine = headless_codex(ClockSample { monotonic_s:0.0,epoch_s:100.0 });
+        engine.restore(&queue_with_a_turn_left_unknown());
+        assert!(engine.deliverable(),"o turn/start de outra vida segurou a fila da sessão reaberta");
+    }
+
+    #[test]
+    fn mute_app_server_entry_is_given_up_once_headless_codex_can_deliver() {
+        let clock = ClockSample { monotonic_s:0.0,epoch_s:100.0 };
+        let mut target = commit_target();
+        target.provider = "codex".into();
+        let mut engine = headless_codex(clock);
+        engine.restore(&queue_with_a_turn_left_unknown());
+        assert_eq!(engine.give_up_now(&target),Some(true),"Codex sem terminal pronto desiste da entrega sem prova");
+        assert_eq!(engine.give_up_now(&target),give_up_now(&target,&engine.view()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = super::super::queue::Store::open(&dir.path().join("state"),dir.path(),queue_with_a_turn_left_unknown()).unwrap();
+        store.exec(1,"give-up",clock,Action::GiveUpUnproved { now:clock.epoch_s,grace:HEADLESS_PROOF_GRACE_S }).unwrap();
+        let sent = store.state().rows.iter().find(|row|row["id"] == "sent").unwrap();
+        assert_eq!(sent["desistiu"],true,"a entrada sem resposta aparece como não chegou");
+
+        // Turno em andamento: a CLI ainda pode consumir a mensagem.
+        engine.command(RuntimeCommand { operation_id:"t1".into(),kind:OperationKind::Input,payload:json!({"text":"oi"}) },clock).unwrap();
+        assert_eq!(engine.give_up_now(&target),Some(false));
+        assert_eq!(engine.give_up_now(&target),give_up_now(&target,&engine.view()));
+
+        // Com terminal a entrada é da TUI: nada de desistência pelo motor.
+        let tui = RuntimeEngine::new("codex",json!({"name":"s","thread_id":"thread-1","headless":false,"initialized":true,"connected":true}),1,clock).unwrap();
+        assert_eq!(tui.give_up_now(&target),None);
+        assert_eq!(give_up_now(&target,&tui.view()),None);
     }
 
     #[test]
