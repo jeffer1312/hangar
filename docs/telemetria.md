@@ -397,6 +397,9 @@ gravadas pela versão anterior.
 
 Além delas, o contador `server_warn` (`module`, `code`, `cause`) soma cada aviso e erro do log do servidor que traz um
 código fixo da lista `WARN_CODES` (os `code = "…"` do próprio código, como `open_quota_no_room` ou `update_queue_unreadable`).
+Na memória privada, `memory_depot_unavailable` indica que a limpeza do depósito ficou para a expiração
+e `memory_sync_unavailable` indica falha ao gravar o estado da sincronização. Esses avisos não incluem
+nomes de servidores, projetos, cartões ou conteúdo das notas.
 `module` é o módulo de topo do servidor (`plugin`, `update`…) ou o crate. `cause` é o motivo, da lista fechada
 `WARN_CAUSES`, tirado só do tipo do erro que o aviso carrega: o tipo do erro de arquivo ou de rede (`permission_denied`,
 `not_found`, `already_exists`, `timed_out`, `io_error`…), a trava do `.claude.json` ocupada (`lock_busy`) ou largada por um

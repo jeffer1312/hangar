@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
+const PENDING_RESET: &str = "sync-reset.pending";
+
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SummaryMode {
@@ -192,6 +194,7 @@ pub fn update(
             settings.semantic_projects.clear();
             settings.semantic_revision = 0;
         }
+        let toggled = settings.enabled != value;
         settings.enabled = value;
         settings.generation = settings
             .generation
@@ -209,13 +212,53 @@ pub fn update(
                 .ok_or(Error::Unavailable)?;
         }
         let data = serde_json::to_vec(&settings).map_err(|_| Error::Unavailable)?;
+        if toggled {
+            if value {
+                reset_sync(&root)?;
+            } else {
+                // O desligamento pode chegar ao disco antes de a limpeza terminar.
+                atomic_write(&root.join(PENDING_RESET), b"")?;
+            }
+        }
         atomic_write(&root.join("settings.json"), &data)?;
         // Publicar a geração primeiro faz uma interrupção invalidar o aceite antigo.
         if settings.semantic_revision != 0 {
             write_semantic(&root, &settings)?;
         }
     }
+    if !value && root.join(PENDING_RESET).try_exists()? {
+        reset_sync(&root)?;
+    }
     Ok(settings)
+}
+
+// Trocar o resumidor interrompe a rodada, mas só desligar a beta desfaz os vínculos.
+fn reset_sync(root: &Path) -> Result<(), Error> {
+    remove_if_present(&root.join("sync.json"))?;
+    let approvals = root
+        .parent()
+        .ok_or(Error::Unavailable)?
+        .join("memory-approvals");
+    for dir in [root.join("depot"), approvals] {
+        if dir.is_symlink() {
+            return Err(Error::Unavailable);
+        }
+        if dir.try_exists()? {
+            if !dir.is_dir() {
+                return Err(Error::Unavailable);
+            }
+            std::fs::remove_dir_all(dir)?;
+        }
+    }
+    remove_if_present(&root.join(PENDING_RESET))
+}
+
+fn remove_if_present(file: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 // A permissão acompanha o perfil exato. O nonce descarta respostas de uma ativação anterior.
@@ -349,6 +392,43 @@ pub fn pause(root: &Path, project: &str, value: bool) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabling_again_resumes_a_partial_sync_reset_without_enabling_memory() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join("memory");
+        let depot = root.join("depot");
+        let approvals = home.join("memory-approvals");
+        let note = root.join("private/nota.md");
+        set(home, true).unwrap();
+        std::fs::create_dir(&approvals).unwrap();
+        std::fs::create_dir(root.join("private")).unwrap();
+        std::fs::write(&note, "Manter a nota local.").unwrap();
+        std::fs::write(root.join("sync.json"), b"{}").unwrap();
+        std::fs::write(&depot, "obstáculo").unwrap();
+        configure(home, true, Some(SummaryMode::Session)).unwrap();
+        assert!(root.join("sync.json").is_file());
+        assert!(set(home, false).is_err());
+        let stopped = read(home).unwrap();
+        assert!(!stopped.enabled);
+        assert!(!root.join("sync.json").exists());
+        assert!(approvals.is_dir());
+
+        std::fs::remove_file(&depot).unwrap();
+        std::fs::create_dir(&depot).unwrap();
+        std::fs::write(depot.join("lote"), b"lote").unwrap();
+        assert_eq!(set(home, false).unwrap(), stopped);
+        assert!(!depot.exists());
+        assert!(!approvals.exists());
+        assert_eq!(
+            std::fs::read_to_string(&note).unwrap(),
+            "Manter a nota local."
+        );
+        std::fs::create_dir(&approvals).unwrap();
+        assert_eq!(set(home, false).unwrap(), stopped);
+        assert!(approvals.is_dir());
+    }
 
     #[test]
     fn settings_keep_the_previous_format_and_carry_consent_to_a_new_summary() {

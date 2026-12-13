@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { memoryScope, memoryCorrection, memorySummaryChoices, memorySettings, memorySemanticDescription, memorySemanticCost, projectMemory } from './privateMemory';
+import { reviewMemoryCard, syncProblem, type MemorySync } from './memorySync';
+import { memoryMetadata, memoryScope, memoryCorrection, memorySummaryChoices, memorySettings, memorySemanticDescription, memorySemanticCost, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
@@ -191,4 +192,64 @@ it('só inclui o primeiro pedido com suporte e autorização explícita na próp
     fetch.mockRestore();
     _resetApiEnvForTests();
   }
+});
+
+it('vincula a aprovação ao cartão conferido e ao projeto aberto pela busca', async () => {
+  const server = {id:'maquina', baseUrl:'https://memory.test', label:'Teste', token:'owner'};
+  const scope = {session:'teste', lifecycle_id:'vida'};
+  const api = projectMemory(server,scope);
+  const offer = {op:'inspect', peer:'destino', card:'cartão de lá'} as const;
+  const status: MemorySync = {
+    machine:'origem', peers:['destino'], notes:5, head:8, hosting:false, conflicts:[],
+    links:[{peer:'destino', card:'cartão daqui', fingerprint:'ab', approved:false, paused:false, relay:null,
+      confirmed:0, pending:8, deposited:0, received:0, problem:null}],
+    preview:{ machine:'destino', scope:'projeto-remoto', fingerprint:'cd' },
+  };
+  _resetApiEnvForTests();
+  configureApi({getBaseUrl:() => '', getToken:() => null, onUnauthorized() {}, origin:null, createEventSource:vi.fn()});
+  const fetch = vi.spyOn(globalThis,'fetch');
+  try {
+    await expect(api.sync(offer)).rejects.toMatchObject({code:'memory_scope_changed'});
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockResolvedValueOnce(Response.json({scope_id:'local', notes:[], paused:false, sync_supported:true}));
+    await api.search('');
+    fetch.mockResolvedValueOnce(Response.json({...status, scope_id:'local'}));
+    const review = reviewMemoryCard(await api.sync(offer),offer);
+    expect(review.description).toContain('cd');
+    expect(review.description).not.toContain(offer.card);
+    fetch.mockResolvedValueOnce(Response.json({...status, scope_id:'outro'}));
+    await expect(api.sync(review.command)).rejects.toMatchObject({code:'memory_scope_changed'});
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
+      ...scope, scope_id:'local', action:'sync',
+      command:{op:'approve', peer:'destino', card:'cartão de lá', local_card:'cartão daqui'},
+    });
+    expect(() => reviewMemoryCard({...status,preview:null},offer)).toThrow('memory_invalid');
+    expect(() => reviewMemoryCard({...status,preview:{...status.preview!,machine:'terceira'}},offer)).toThrow('memory_invalid');
+    expect(() => reviewMemoryCard({...status,links:[]},offer)).toThrow('memory_invalid');
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
+
+it('mostra bloqueios reais durante a reconexão automática', () => {
+  expect(syncProblem('relay')).toBeUndefined();
+  expect(syncProblem('offline')).toBeUndefined();
+  expect(syncProblem('gap')).toBeUndefined();
+  expect(syncProblem('key')).toBe(m.memory_sync_key());
+  expect(syncProblem('storage')).toBe(m.memory_sync_storage());
+  expect(syncProblem('offline','capture')).toBe(m.memory_sync_capture());
+  expect(syncProblem(null,'peer')).toBe(m.memory_sync_peer());
+  expect(syncProblem(null)).toBeUndefined();
+});
+
+it('distingue versões com conteúdo igual e fixação, origem ou instante diferentes', () => {
+  const choice = {title:'Igual', body:'Igual', kind:'decision' as const, pinned:false, validity:'current' as const,
+    hash:'abcdef12', updated_at:'2026-12-12T00:30:00Z', evidence:'anotação'};
+  const label = memoryMetadata(choice);
+  expect(label).toContain('anotação');
+  expect(label).toContain(choice.updated_at);
+  expect(label).toContain(choice.hash);
+  expect(label).not.toContain(m.memory_beta_star());
+  expect(memoryMetadata({...choice,pinned:true})).toContain(m.memory_beta_star());
 });

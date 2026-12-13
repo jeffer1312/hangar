@@ -8,6 +8,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { MachineGroup, MachineField, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { PlainRow, SwitchRow } from '../dream/rows';
+import { TourAnchor } from '../tour/TourAnchor';
+import { SyncPanel } from './SyncPanel';
 import { SemanticSearch } from './SemanticSearch';
 
 type Draft = {title:string; body:string};
@@ -25,6 +27,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [reviewing,setReviewing] = useState(false);
   const [transfer,setTransfer] = useState<Import>();
   const [batch,setBatch] = useState<string>();
+  const [syncOpen, setSyncOpen] = useState(false);
   const [notice,setNotice] = useState<string>();
   const [query,setQuery] = useState('');
   const [busy,setBusy] = useState(false);
@@ -49,6 +52,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       } else if (code === 'memory_invalid' && operation === 'save') setInvalidDraft(true);
       else if (code === 'memory_conflict') setError(m.memory_beta_conflict());
       else {
+        setSyncOpen(false);
         setList(undefined);
         setNote(null);
         setHistory([]);
@@ -56,7 +60,8 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
         setTransfer(undefined);
         setBatch(undefined);
         setConfirm(false);
-        setError(status === 409 || code === 'memory_scope_changed' ? m.memory_beta_scope_changed() : m.memory_beta_load_error());
+        setError(code === 'memory_private' ? m.memory_sync_private()
+          : status === 409 || code === 'memory_scope_changed' ? m.memory_beta_scope_changed() : m.memory_beta_load_error());
       }
     } finally { pending.current=false; setBusy(false); }
   }, []);
@@ -108,6 +113,12 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
         setEpoch(value => value + 1);
       }}/></MachineGroup> : null}
     {notice ? <MachineHelp>{notice}</MachineHelp> : null}
+  </>;
+  if (syncOpen && list?.sync_supported) return <>{status}
+    <SyncPanel api={api} busy={busy} request={request} onBack={() => {
+      setSyncOpen(false);
+      void request(reload);
+    }} renderBody={text => <Body text={text} />} />
   </>;
   if (transfer) return <>{status}
     <MachineGroup>
@@ -200,6 +211,13 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
           setList({...list, semantic:result.semantic});
           setReviewing(enabled === undefined && !semantic.enabled && !result.semantic.enabled);
         }, 'semantic')}/> : null}
+      {list.sync_supported ? <TourAnchor id="settings-memory-sync">
+        <MachineRow title={m.memory_sync_title()} description={m.memory_sync_intro()} disabled={busy} onPress={() => {
+          setNotice(undefined);
+          setReviewing(false);
+          setSyncOpen(true);
+        }} />
+      </TourAnchor> : null}
       <MachineRow title={m.memory_beta_import()} action disabled={busy} onPress={()=>setTransfer({markdown:'',selected:[]})}/>
       <MachineRow title={m.memory_beta_export()} action disabled={busy} onPress={()=>void request(async()=>{
         const {markdown}=await api.export();

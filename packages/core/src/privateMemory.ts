@@ -3,6 +3,7 @@ import type { CodexAccount } from './credenciais';
 import { claudeAccountFolder } from './format';
 import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
+import type { MemoryChoice, MemorySync, SyncCommand } from './memorySync';
 import type { Server } from './servers';
 import type { AggSession, ConfigDirInfo } from './types';
 
@@ -46,6 +47,7 @@ export interface MemoryResults {
   notes: MemoryNote[];
   paused: boolean;
   scope_id: string;
+  sync_supported?: boolean;
   semantic?: MemorySemantic;
   search_mode?: 'text' | 'hybrid' | 'identifier';
 }
@@ -110,11 +112,12 @@ export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' 
   return result;
 }
 
-export function memoryMetadata(note: MemoryNote) {
+export function memoryMetadata(note: MemoryNote | MemoryChoice) {
   const kind = {note: m.memory_beta_note, decision: m.memory_beta_decision, solution: m.memory_beta_solution, summary: m.memory_beta_summary_kind};
   const validity = {current: m.memory_beta_current, superseded: m.memory_beta_superseded, invalid: m.memory_beta_invalid, conflicted: m.memory_beta_conflicted};
   return [note.pinned && m.memory_beta_star(), kind[note.kind](), validity[note.validity](),
-    m.memory_beta_revision({revision: note.revision, date: note.updated_at.slice(0, 10)})].filter(Boolean).join(' · ');
+    'revision' in note ? m.memory_beta_revision({revision: note.revision, date: note.updated_at.slice(0, 10)})
+      : [note.updated_at, note.hash.slice(0, 8), note.evidence ? m.memory_beta_source({source:note.evidence}) : m.memory_beta_missing_source()].join(' · ')].filter(Boolean).join(' · ');
 }
 
 const configPath = '/api/memory/config';
@@ -144,6 +147,7 @@ export function projectMemory(server: Server, scope: MemoryScope) {
       query, limit:30,
       query_consent: query.trim() && submitted?.enabled && submitted.consent_id ? submitted.consent_id : undefined,
     }),
+    sync: (command:SyncCommand) => post<MemorySync>('sync', {command}),
     semantic: (enabled:boolean, status:Pick<MemorySemantic, 'consent_id' | 'first_prompt_supported'>, firstPrompt = false) =>
       post<{semantic:MemorySemantic}>('semantic', {
         enabled, consent_id:status.consent_id,

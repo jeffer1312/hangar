@@ -105,9 +105,12 @@ impl Notebook {
             true,
             actions.into_any_element(),
         );
-        let row = row.relative().when_some(self.news.as_ref(), |el, target| {
-            el.child(reveal_here(target.scroll.clone(), Rc::new(Cell::new(true))))
-        });
+        let row = row.relative().when_some(
+            self.news
+                .as_ref()
+                .filter(|target| target.note.anchor == crate::tour::anchors::MEMORY_SEMANTIC),
+            |el, target| el.child(reveal_here(target.scroll.clone(), Rc::new(Cell::new(true)))),
+        );
         let panel = div()
             .flex()
             .flex_col()

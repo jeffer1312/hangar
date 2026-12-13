@@ -16,6 +16,8 @@ use crate::Error;
 
 pub use hit::{EvidenceStatus, Origin, Relation, SearchHit};
 
+pub const REVIEW_SOURCES: usize = 128;
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -69,6 +71,15 @@ pub struct Note {
     pub links: Vec<String>,
     #[serde(default)]
     pub backlinks: Vec<String>,
+    // A entrada comum (Draft) nunca declara quais fontes o Sonho revisou.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reviewed_versions: Vec<String>,
+}
+
+impl Note {
+    pub fn reviewed_versions(&self) -> &[String] {
+        &self.reviewed_versions
+    }
 }
 
 pub struct Store {
@@ -117,11 +128,13 @@ impl Store {
         if current.revision != expected_revision {
             return Err(Error::Conflict);
         }
+        crate::replica::dirty(self)?;
         self.mark_deleted(id, expected_revision)
     }
 
-    fn mark_deleted(&self, id: &str, expected_revision: u64) -> Result<(), Error> {
+    pub(crate) fn mark_deleted(&self, id: &str, expected_revision: u64) -> Result<(), Error> {
         let dir = self.directory(id)?;
+        private_directory(&dir)?;
         index::invalidate(self, id)?;
         Ok(atomic_write(
             &dir.join("deleted"),
@@ -193,14 +206,32 @@ impl Store {
 
     /// A criação exige revisão zero. Uma revisão obsoleta retorna [Error::Conflict].
     pub fn save(&self, draft: Draft) -> Result<Note, Error> {
-        self.write(draft, false)
+        self.write(draft, false, Vec::new())
+    }
+
+    /// Vincula a revisão às versões lidas sem copiar referências de arquivo ou tarefas.
+    ///
+    /// # Errors
+    /// [Error::Invalid] para fontes inválidas ou tentativa de editar uma revisão.
+    /// Demais erros como em [Self::save].
+    pub fn save_review(&self, draft: Draft, mut versions: Vec<String>) -> Result<Note, Error> {
+        if versions.is_empty() || draft.expected_revision != 0 {
+            return Err(Error::Invalid);
+        }
+        versions.sort_unstable();
+        self.write(draft, false, versions)
     }
 
     pub(crate) fn import_note(&self, draft: Draft) -> Result<Note, Error> {
-        self.write(draft, true)
+        self.write(draft, true, Vec::new())
     }
 
-    fn write(&self, draft: Draft, importing: bool) -> Result<Note, Error> {
+    fn write(
+        &self,
+        draft: Draft,
+        importing: bool,
+        reviewed_versions: Vec<String>,
+    ) -> Result<Note, Error> {
         let id = draft.id.unwrap_or_else(|| hangar_core::ids::random_hex(16));
         let _lock = self.lock()?;
         let dir = self.directory(&id)?;
@@ -214,7 +245,7 @@ impl Store {
         } else {
             !undone && draft.expected_revision == current
         };
-        if !allowed {
+        if !allowed || (current > 0 && crate::replica::has_conflict(self, &id)?) {
             return Err(Error::Conflict);
         }
         let mut note = Note {
@@ -224,6 +255,7 @@ impl Store {
             body: draft.body,
             kind: draft.kind,
             evidence: draft.evidence,
+            reviewed_versions,
             pinned: draft.pinned,
             validity: draft.validity,
             updated_at: Utc::now(),
@@ -231,7 +263,20 @@ impl Store {
             backlinks: Vec::new(),
         };
         sanitize(&mut note)?;
+        if current > 0 && !importing && note.kind == Kind::Summary && note.id.starts_with("dream-") {
+            let previous = read_revision(&dir, &note.id, current)?;
+            // Fixar a síntese não torna as mesmas fontes pendentes em outra máquina.
+            if previous.kind == note.kind
+                && previous.title == note.title
+                && previous.body == note.body
+                && previous.evidence == note.evidence
+                && previous.validity == note.validity
+            {
+                note.reviewed_versions = previous.reviewed_versions;
+            }
+        }
         private_directory(&dir)?;
+        crate::replica::dirty(self)?;
         note.backlinks = hit::ids(&index::invalidate(self, &note.id)?);
         write_revision(&dir, &note)?;
         Ok(note)
@@ -243,7 +288,7 @@ impl Store {
     /// Retorna [Error::Invalid] para ID inválido, [Error::NotFound] para
     /// nota ausente e [Error::Unavailable] para falhas de leitura.
     pub fn history(&self, id: &str) -> Result<Vec<Note>, Error> {
-        let _lock = self.lock()?;
+        let _lock = self.lock_for(Some(id))?;
         let dir = self.directory(id)?;
         if deleted(&dir)? {
             return Err(Error::NotFound);
@@ -298,13 +343,10 @@ impl Store {
                 pending.push((id, *revision));
             }
         }
+        crate::replica::dirty(self)?;
         for (id, revision) in pending {
             if batch.is_some() {
-                index::invalidate(self, id)?;
-                atomic_write(
-                    &self.directory(id)?.join(format!("{revision}.undone")),
-                    b"1",
-                )?;
+                self.undo_revision(id, revision)?;
             } else {
                 self.mark_deleted(id, revision)?;
             }
@@ -332,19 +374,49 @@ impl Store {
     }
 
     pub(crate) fn lock(&self) -> Result<fs::File, Error> {
+        self.lock_for(None)
+    }
+
+    fn lock_for(&self, history: Option<&str>) -> Result<fs::File, Error> {
         private_directory(&self.root)?;
         let path = self.root.join("store.lock");
         reject_symlink(&path)?;
-        Ok(lock_file(&path)?)
+        let lock = lock_file(&path)?;
+        crate::replica::recover(self, history)?;
+        Ok(lock)
     }
 
-    fn directory(&self, id: &str) -> Result<PathBuf, Error> {
+    // A réplica já conferiu a causalidade e mantém a trava até confirmar o cursor.
+    pub(crate) fn publish_replica(&self, note: &Note) -> Result<(), Error> {
+        let dir = self.directory(&note.id)?;
+        private_directory(&dir)?;
+        if deleted(&dir)? {
+            return Err(Error::Conflict);
+        }
+        index::invalidate(self, &note.id)?;
+        write_revision(&dir, note)
+    }
+
+    pub(crate) fn undo_revision(&self, id: &str, revision: u64) -> Result<(), Error> {
+        index::invalidate(self, id)?;
+        Ok(atomic_write(
+            &self.directory(id)?.join(format!("{revision}.undone")),
+            b"1",
+        )?)
+    }
+
+    pub(crate) fn directory(&self, id: &str) -> Result<PathBuf, Error> {
         if !valid_id(id) {
             return Err(Error::Invalid);
         }
         // O prefixo também evita nomes de dispositivo reservados no Windows.
         let dir = self.root.join(format!("note-{id}"));
-        reject_symlink(&dir)?;
+        match fs::symlink_metadata(&dir) {
+            Ok(metadata) if !metadata.is_dir() => return Err(Error::Unavailable),
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
         Ok(dir)
     }
 }
@@ -373,7 +445,7 @@ fn private_directory(path: &Path) -> Result<(), Error> {
     Ok(options.recursive(true).create(path)?)
 }
 
-fn reject_symlink(path: &Path) -> Result<(), Error> {
+pub(crate) fn reject_symlink(path: &Path) -> Result<(), Error> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_symlink() => Err(Error::Unavailable),
         Ok(_) => Ok(()),
@@ -382,7 +454,7 @@ fn reject_symlink(path: &Path) -> Result<(), Error> {
     }
 }
 
-fn sanitize(note: &mut Note) -> Result<(), Error> {
+pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
     fn clean(value: &mut String, max: usize) -> Result<(), Error> {
         if value.len() > max || value.trim().is_empty() || value.contains('\0') {
             return Err(Error::Invalid);
@@ -394,6 +466,22 @@ fn sanitize(note: &mut Note) -> Result<(), Error> {
             *value = cleaned;
         }
         Ok(())
+    }
+    let versions = &note.reviewed_versions;
+    if !versions.is_empty()
+        && (note.kind != Kind::Summary
+            || !note.id.starts_with("dream-")
+            || !note
+                .evidence
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Sonho "))
+            || versions.len() > REVIEW_SOURCES
+            || versions.windows(2).any(|pair| pair[0] >= pair[1])
+            || versions
+                .iter()
+                .any(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        return Err(Error::Invalid);
     }
     clean(&mut note.title, 512)?;
     clean(&mut note.body, 64 * 1024)?;
@@ -456,7 +544,7 @@ fn write_revision(dir: &Path, note: &Note) -> Result<(), Error> {
     )?)
 }
 
-fn read_revision(dir: &Path, id: &str, revision: u64) -> Result<Note, Error> {
+pub(crate) fn read_revision(dir: &Path, id: &str, revision: u64) -> Result<Note, Error> {
     let path = dir.join(format!("{revision}.md"));
     if fs::symlink_metadata(&path)?.len() > 128 * 1024 {
         return Err(Error::Unavailable);

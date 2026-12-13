@@ -1841,6 +1841,19 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
   máquina tem ~37 KB, então o `AGENTS.md` ligado a ele chega cortado (o fim, com o bloco das sessões-irmãs,
   fica de fora). O aviso de `SessionStart` cobre o que o `agy` precisa do Hangar.
 
+## Antigravity conserva o contexto injetado na retomada (13/12/2026)
+
+No Linux, com conta real, o `agy` 1.5.30 reproduziu três códigos de teste enviados por
+`injectSteps` durante uma leitura. O `PostInvocation` de índice 0 inseriu um `systemMessage`.
+O `PreInvocation` de índice 1 inseriu outro `systemMessage` e um `ephemeralMessage`.
+
+Em outra conversa, com três códigos novos, a primeira resposta foi apenas `PRONTO`.
+Depois de remover os hooks do projeto e retomar com `--conversation`, o agy reproduziu
+os três códigos sem recebê-los no pedido nem chamar ferramentas. Até o conteúdo de
+`ephemeralMessage` continuava disponível no segundo turno. Por isso a memória beta no
+Antigravity mantém o índice de abertura e a busca explícita. Para habilitar a busca
+automática, a prova precisa demonstrar também que o resultado fica restrito ao turno.
+
 ## Antigravity reaberto mostra a conversa antes do primeiro pedido (29/11/2026)
 
 - **Caso real (agy 1.5.20, sessão `hangar`, conversa `766d6ca7-2496-4abf-9033-ed6799cc5f51`):** às 07:56:45 a troca para
@@ -5114,8 +5127,9 @@ a latência do OpenRouter.
   No omp foram 67 ms e 150 ms. Esses tempos incluem a consulta local ao índice
   já existente. As referências chegaram aos 179 e 270 ms. O bloco não apareceu
   no histórico gravado. O Kimi 2.8.1 não entregou os formatos de contexto testados.
-  O Antigravity 1.5.30 exigiu autenticação no ambiente isolado. Sem prova de entrega
-  limitada ao turno, esses dois agentes ficam com a busca explícita.
+  Na [prova com conta real](#antigravity-conserva-o-contexto-injetado-na-retomada-13122026),
+  o Antigravity 1.5.30 reproduziu os três códigos mesmo no turno seguinte, com os hooks
+  já removidos. Os dois agentes mantêm a busca explícita.
 
 ## Índice privado na abertura (13/12/2026)
 

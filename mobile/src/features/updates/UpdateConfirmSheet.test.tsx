@@ -56,7 +56,8 @@ vi.mock('./ScheduledTasksAnimation', () => ({ ScheduledTasksAnimation: () => nul
 vi.mock('./PluginsAnimation', () => ({ PluginsAnimation: () => null }));
 vi.mock('./UpdatesManualAnimation', () => ({ UpdatesManualAnimation: () => null }));
 vi.mock('./DreamAnimation', () => ({ DreamAnimation: () => null }));
-vi.mock('./PrivateMemoryAnimation', () => ({ FirstPromptAnimation: () => null, PrivateMemoryAnimation: () => null, SemanticSearchAnimation: () => null }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
+vi.mock('@react-native-menu/menu', () => ({ MenuView: React.Fragment }));
 vi.mock('./WorkReviewAnimation', () => ({ WorkReviewAnimation: () => null }));
 vi.mock('./AntigravityAnimation', () => ({ AntigravityAnimation: () => null }));
 vi.mock('./WhatsAppDraftAnimation', () => ({ WhatsAppDraftAnimation: () => null }));
@@ -125,6 +126,12 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); el.remove(); vi.unstubAllGlobals(); });
 
 describe('folha "Atualizar?"', () => {
+  it('a novidade da memória mostra as confirmações do destino com movimento reduzido', async () => {
+    await open(() => json({ ...notes, news: [{ ...notes.news[0], animation: 'memory-sync' }] }));
+    expect(el.textContent).toContain(m.memory_sync_progress({confirmed: 10, pending: 0}));
+    expect(el.textContent).toContain(m.memory_sync_retry());
+  });
+
   it('aviso trava o Atualizar até "Entendi"; confirma e guarda cartões e correções do celular', async () => {
     const { request, onClose } = await open(() => json(notes));
     expect(el.textContent).toContain('v1.0 → v1.1');

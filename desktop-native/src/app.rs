@@ -11930,7 +11930,7 @@ impl Hangar {
         }
         // Fecha o modal antes de navegar: `open_central` e focos recusam rodar com diálogo ativo.
         window.close_dialog(cx);
-        if note.anchor == crate::tour::anchors::MEMORY_SEMANTIC {
+        if [crate::tour::anchors::MEMORY_SEMANTIC, crate::tour::anchors::MEMORY_SYNC].contains(&note.anchor.as_str()) {
             self.open_settings(settings::Page::Memory, window, cx);
             // A resposta do projeto decide se há um controle para apontar.
             self.settings_ui.memory_news = Some(note);
@@ -12147,7 +12147,7 @@ impl Hangar {
                     surface.anchor = anchor;
                     break (surface, bounds);
                 }
-                None if surface.kind == crate::tour::Kind::News && surface.anchor == crate::tour::anchors::MEMORY_SEMANTIC => {
+                None if surface.kind == crate::tour::Kind::News && [crate::tour::anchors::MEMORY_SEMANTIC, crate::tour::anchors::MEMORY_SYNC].contains(&surface.anchor.as_str()) => {
                     self.tour.choose(&surface.id, crate::tour::Choice::Close);
                     return None;
                 }

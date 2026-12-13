@@ -247,3 +247,162 @@ async fn dream_private_rejects_a_changed_source_without_advancing_the_cursor() {
     assert_eq!(model.0.current_notes().unwrap().len(), 1);
     assert_eq!(model.0.get("origin").unwrap().body, "Três dias.");
 }
+
+#[tokio::test]
+async fn memory_replication_preserves_the_review_without_feeding_it_back_into_dream() {
+    let _guard = TESTS.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let app = state(root.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let origin = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let destination = Store::new(&root.path().join("notebook"));
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "private-sync",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let draft = Draft {
+        id: Some("origin".into()),
+        title: "Prazo".into(),
+        body: "Um dia".into(),
+        kind: Kind::Decision,
+        ..Draft::default()
+    };
+    origin.save(draft.clone()).unwrap();
+    origin
+        .save(Draft {
+            expected_revision: 1,
+            body: "Dois dias em /home/exemplo/src".into(),
+            ..draft.clone()
+        })
+        .unwrap();
+    let counts = review(&ctx, &mut saved, &project, generation, 0, &Review)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(counts.new, 1);
+    saved.save(&paths.state()).unwrap();
+    let copy = replica::batch(&origin, &replica::Cursor::default(), 180 * 1024).unwrap();
+    let channel = "f".repeat(64);
+    let end = replica::apply(&destination, &channel, copy.clone()).unwrap();
+    replica::apply(&destination, &channel, copy.clone()).unwrap();
+    let foreign = State::default();
+    let notebook = "memory:outro";
+    assert_eq!(destination.get("origin").unwrap().revision, 1);
+    assert_eq!(destination.current_notes().unwrap().len(), 2);
+    let candidates = inputs(&destination, &foreign, notebook).unwrap();
+    assert_eq!(candidates.notes.len(), 1);
+    assert_eq!(candidates.notes[0].id, "origin");
+    assert!(candidates.pending.is_empty());
+    assert!(select(candidates).0.is_empty());
+
+    let edited = Store::new(&root.path().join("outro"));
+    replica::apply(&edited, &channel, copy).unwrap();
+    edited
+        .save(Draft {
+            expected_revision: 1,
+            body: "Prazo alterado".into(),
+            ..draft
+        })
+        .unwrap();
+    let (sources, _) = select(inputs(&edited, &foreign, notebook).unwrap());
+    assert_eq!(sources["origin"].body, "Prazo alterado");
+
+    let (status, result) = call(
+        &app,
+        "POST",
+        "/api/dream/runs/private-sync/undo",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(result["results"][0]["ok"], true);
+    let undo = replica::batch(&origin, &end, 180 * 1024).unwrap();
+    replica::apply(&destination, &channel, undo).unwrap();
+    let (sources, pending) = select(inputs(&destination, &foreign, notebook).unwrap());
+    assert_eq!(sources.len(), 1);
+    assert!(pending.contains("origin"));
+}
+
+#[test]
+fn dream_private_uses_only_bounded_review_metadata_and_drops_it_on_manual_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let source = store
+        .save(Draft {
+            title: "Nota".into(),
+            body: "Fonte".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    let version = replica::version_hash(&source).unwrap();
+    let review = Draft {
+        id: Some("dream-resumo".into()),
+        title: "Revisão".into(),
+        body: "Conservar o prazo.".into(),
+        kind: Kind::Summary,
+        evidence: Some("Sonho 12".into()),
+        ..Draft::default()
+    };
+    let mut versions: Vec<_> = (0..REVIEW_SOURCES).map(|n| format!("{n:064x}")).collect();
+    versions.push(version.clone());
+    assert!(matches!(
+        store.save_review(review.clone(), versions),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        store.save_review(review.clone(), vec!["inválido".into()]),
+        Err(Error::Invalid)
+    ));
+    store
+        .save_review(review.clone(), vec![version.clone()])
+        .unwrap();
+    let state = State::default();
+    assert!(inputs(&store, &state, "p").unwrap().pending.is_empty());
+    store
+        .save(Draft {
+            expected_revision: 1,
+            pinned: true,
+            ..review.clone()
+        })
+        .unwrap();
+    assert!(inputs(&store, &state, "p").unwrap().pending.is_empty());
+    store
+        .save(Draft {
+            expected_revision: 2,
+            pinned: true,
+            evidence: Some(format!("Sonho 12 {version}")),
+            ..review
+        })
+        .unwrap();
+    assert!(
+        store
+            .get("dream-resumo")
+            .unwrap()
+            .reviewed_versions()
+            .is_empty()
+    );
+    assert!(
+        inputs(&store, &state, "p")
+            .unwrap()
+            .pending
+            .contains(&source.id)
+    );
+}
