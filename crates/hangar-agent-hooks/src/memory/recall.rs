@@ -31,8 +31,12 @@ pub fn recall(
             if query.len() > 1024 || query.trim().is_empty() || query.contains('\0') {
                 return None;
             }
-            let reply = request(json!({"action":"recall_start", "turn_id":turn, "query":query}))?;
-            if reply["accepted"] == true {
+            let reply = request(json!({"action":"recall_start", "turn_id":turn, "query":query}));
+            // Sem recibo, o servidor ainda pode ter iniciado a busca. Stop precisa conseguir cancelá-la.
+            if reply
+                .as_ref()
+                .is_none_or(|value| value["accepted"] != false)
+            {
                 fs::create_dir_all(dir).ok()?;
                 marker::write(dir, sid, &serde_json::to_vec(turn).ok()?).ok()?;
             }
@@ -230,5 +234,23 @@ mod tests {
         }
         let event = json!({"prompt_id":"turn-1","prompt":"pedido"});
         assert!(handle(ctx, "../sid", "UserPromptSubmit", &event, reject).is_none());
+    }
+    #[test]
+    fn memory_hook_retains_the_cancel_handle_when_the_start_reply_is_lost() {
+        let temp = tempfile::tempdir().unwrap();
+        recall(
+            temp.path(),
+            "sid",
+            "UserPromptSubmit",
+            Some("id"),
+            Some("conferir agendamento"),
+            |_| None,
+        );
+        let mut stop = None;
+        recall(temp.path(), "sid", "Stop", Some("id"), None, |call| {
+            stop = Some(call);
+            None
+        });
+        assert_eq!(stop, Some(json!({"action":"recall_stop","turn_id":"id"})));
     }
 }
