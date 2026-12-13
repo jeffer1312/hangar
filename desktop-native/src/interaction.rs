@@ -5,9 +5,17 @@ use crate::{api::dto::{AskItem, AskOption, AskPayload, ChatEvent}, delivery::Ses
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanReview {
     pub tool_id: String,
+    pub(crate) interaction_id: Option<String>,
     pub plan: String,
     pub path: Option<String>,
     pub file_candidates: Vec<String>,
+}
+
+impl PlanReview {
+    /// O histórico pode identificar a ferramenta depois que o cartão já abriu.
+    pub(crate) fn request_id(&self) -> &str {
+        self.interaction_id.as_deref().unwrap_or(&self.tool_id)
+    }
 }
 
 /// A aprovação é da chamada atual, nunca de uma resposta antiga que também mencione um plano.
@@ -22,7 +30,7 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
         let matching = events.iter().rposition(|e| e.kind == "tool_use" && e.tool_name.as_deref() == Some("ExitPlanMode") && e.tool_use_id.as_deref() == Some(id));
         if matching.is_some_and(|at| events[at + 1..].iter().any(|e| e.kind == "user_msg" && !e.id.starts_with("queued-"))) { return None; }
         let matching = matching.map(|at| &events[at]);
-        return Some(PlanReview { tool_id: id.to_owned(), file_candidates: confirmed_plan_paths(events, id),
+        return Some(PlanReview { tool_id: id.to_owned(), interaction_id: state.interaction_id.clone(), file_candidates: confirmed_plan_paths(events, id),
             plan: text(pending.and_then(|p| p.get("plan"))).or_else(|| text(matching.and_then(|e| e.tool_input.as_ref()?.get("plan")))).unwrap_or_default(),
             path: text(pending.and_then(|p| p.get("path"))).or_else(|| text(matching.and_then(|e| e.tool_input.as_ref()?.get("planFilePath")))) });
     }
@@ -37,7 +45,7 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
         if event.kind == "tool_result" { if let Some(id) = event.tool_use_id.as_deref() { answered.insert(id); } }
         if event.kind == "tool_use" && event.tool_name.as_deref() == Some("ExitPlanMode") {
             let id = event.tool_use_id.as_deref().filter(|id| !id.is_empty() && !answered.contains(id))?;
-            return Some(PlanReview { tool_id: id.to_owned(), file_candidates: confirmed_plan_paths(events, id),
+            return Some(PlanReview { tool_id: id.to_owned(), interaction_id: state.interaction_id.clone(), file_candidates: confirmed_plan_paths(events, id),
                 plan: text(pending.and_then(|p| p.get("plan"))).or_else(|| text(event.tool_input.as_ref().and_then(|i| i.get("plan")))).unwrap_or_default(),
                 path: text(pending.and_then(|p| p.get("path"))).or_else(|| text(event.tool_input.as_ref().and_then(|i| i.get("planFilePath")))) });
         }
@@ -48,7 +56,8 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_string(pending).unwrap_or_default().hash(&mut hash);
-    Some(PlanReview { tool_id: format!("pending:{:x}", hash.finish()), plan: text(pending.get("plan")).unwrap_or_default(),
+    Some(PlanReview { tool_id: format!("pending:{:x}", hash.finish()), interaction_id: state.interaction_id.clone(),
+        plan: text(pending.get("plan")).unwrap_or_default(),
         path: text(pending.get("path")), file_candidates: Vec::new() })
 }
 
@@ -72,15 +81,16 @@ fn confirmed_plan_paths(events: &[ChatEvent], exit_id: &str) -> Vec<String> {
     paths
 }
 
-/// Abrevia só as escolhas conhecidas da TUI; o texto completo continua disponível no botão.
+/// Traduz as escolhas conhecidas do plano com ou sem terminal.
 pub fn plan_choice_key(option: &str) -> Option<&'static str> {
     match option {
+        "Aprovar plano" => Some("plan_review_approve"),
         "Yes, and bypass permissions" | "Yes, and switch to BYPASS PERMISSIONS (no further prompts) for this session" => Some("plan_review_bypass"),
         "Yes, and use auto mode" => Some("plan_review_auto_mode"),
         "Yes, manually approve edits" => Some("plan_review_manual"),
         "Yes, and auto-accept edits" => Some("plan_review_auto"),
         "Tell Claude what to change" => Some("plan_review_changes"),
-        "No, keep planning" => Some("plan_review_keep"),
+        "No, keep planning" | "Continuar planejando" => Some("plan_review_keep"),
         _ => None,
     }
 }
@@ -483,6 +493,34 @@ mod tests {
         let keys: Vec<_> = state.options.unwrap().iter().map(|o| plan_choice_key(o)).collect();
         assert_eq!(keys, vec![Some("plan_review_auto_mode"), Some("plan_review_manual"), Some("plan_review_changes")]);
         assert_eq!(plan_choice_key("Yes, and auto-accept edits"), Some("plan_review_auto"));
+    }
+
+    #[test]
+    fn claude_plan_review_headless_choices_keep_approval_and_feedback_separate() {
+        let state = crate::api::dto::SessionState {
+            question: Some("Aprovar o plano?".into()),
+            options: Some(vec!["Aprovar plano".into(), "Continuar planejando".into(), "Tell Claude what to change".into()]),
+            interaction_id: Some("headless-plan".into()),
+            claude_plan_pending: json!({"plan":"# Plano", "tool_use_id":"p1"}).as_object().cloned(),
+            ..plan_state()
+        };
+        assert_eq!(plan_review(&[], &state, "claude").unwrap().tool_id, "p1");
+        let keys: Vec<_> = state.options.unwrap().iter().map(|option| plan_choice_key(option)).collect();
+        assert_eq!(keys, vec![Some("plan_review_approve"), Some("plan_review_keep"), Some("plan_review_changes")]);
+    }
+
+    #[test]
+    fn claude_plan_review_distinguishes_reissued_requests_for_the_same_plan() {
+        let mut state = crate::api::dto::SessionState {
+            interaction_id: Some("first".into()),
+            claude_plan_pending: json!({"plan":"# Plano"}).as_object().cloned(),
+            ..plan_state()
+        };
+        let first = plan_review(&[], &state, "claude").unwrap();
+        let history = [tool("tool_use", "p1", "ExitPlanMode", json!({"plan":"# Plano"}))];
+        assert_eq!(first.request_id(), plan_review(&history, &state, "claude").unwrap().request_id());
+        state.interaction_id = Some("second".into());
+        assert_ne!(first.request_id(), plan_review(&[], &state, "claude").unwrap().request_id());
     }
 
     #[test]

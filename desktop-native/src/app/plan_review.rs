@@ -8,11 +8,12 @@ pub(super) struct ReviewState {
     reading: bool,
     file: Option<Result<String, String>>,
     expanded: Option<ExpandedReview>,
-    /// Campo do "o que mudar", aberto pela opção correspondente; pertence à chamada `tool_id`.
+    /// O rascunho pertence ao pedido exibido, mesmo se outro repetir o plano.
     feedback: Option<Feedback>,
+    pub(super) selection_error: Option<String>,
 }
 
-struct Feedback { tool_id: String, input: Entity<InputState>, _change: Subscription }
+struct Feedback { request_id: String, input: Entity<TextareaState>, open: bool, _change: Subscription }
 
 #[derive(Clone)]
 struct ExpandedReview { focus: FocusHandle, origin: Option<WeakFocusHandle>, inline_offset: Point<Pixels> }
@@ -40,8 +41,14 @@ impl Hangar {
     pub(super) fn sync_plan_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.current_plan_review();
         if self.plan_review.current == current { return; }
-        let same_call = self.plan_review.current.as_ref().zip(current.as_ref()).is_some_and(|((old_key, old), (key, next))| old_key == key && old.tool_id == next.tool_id);
-        if !same_call { self.close_plan_review(window, cx); self.plan_review.feedback = None; }
+        let same_call = self.plan_review.current.as_ref().zip(current.as_ref()).is_some_and(|((old_key, old), (key, next))| {
+            old_key == key && old.request_id() == next.request_id()
+        });
+        if !same_call {
+            self.close_plan_review(window, cx);
+            self.plan_review.feedback = None;
+            self.plan_review.selection_error = None;
+        }
         self.plan_review.current = current;
         self.plan_review.generation += 1;
         self.plan_review.file = None;
@@ -101,12 +108,24 @@ impl Hangar {
             cx.notify();
             return;
         }
+        self.plan_review.selection_error = None;
         self.act(action, snapshot, cx);
     }
 
-    fn toggle_plan_feedback(&mut self, tool_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.plan_review.feedback.as_ref().is_some_and(|f| f.tool_id == tool_id) { self.plan_review.feedback = None; cx.notify(); return; }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("plan_review_changes_placeholder")));
+    fn toggle_plan_feedback(&mut self, request_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.plan_review.feedback.as_mut().filter(|f| f.request_id == request_id) {
+            field.open = !field.open;
+            if field.open {
+                field.input.update(cx, |input, cx| input.focus(window, cx));
+            } else {
+                window.blur(cx);
+            }
+            cx.notify();
+            return;
+        }
+        // O campo de uma linha apaga as quebras da colagem antes de podermos separá-las com espaços.
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4).submit_on_enter(true)
+            .placeholder(tr("plan_review_changes_placeholder")));
         // O botão Enviar depende do texto: cada edição redesenha o cartão; Enter envia como o botão.
         let change = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
             // Shift+Enter (ou Ctrl/Cmd+Enter) não envia: só o Enter puro, como o compositor do subagente.
@@ -115,14 +134,14 @@ impl Hangar {
             _ => cx.notify(),
         });
         input.update(cx, |input, cx| input.focus(window, cx));
-        self.plan_review.feedback = Some(Feedback { tool_id, input, _change: change });
+        self.plan_review.feedback = Some(Feedback { request_id, input, open: true, _change: change });
         cx.notify();
     }
 
     /// O mesmo envio do botão: opção "o que mudar" do plano exibido, com o texto do campo.
     fn send_plan_feedback(&mut self, cx: &mut Context<Self>) {
         let Some(expected) = self.plan_review.current.clone() else { return };
-        let Some(input) = self.plan_review.feedback.as_ref().filter(|f| f.tool_id == expected.1.tool_id).map(|f| f.input.clone()) else { return };
+        let Some(input) = self.plan_review.feedback.as_ref().filter(|f| f.open && f.request_id == expected.1.request_id()).map(|f| f.input.clone()) else { return };
         let text = input.read(cx).value().to_string();
         let option = self.chat.state.options.clone().unwrap_or_default().iter()
             .position(|option| interaction::plan_choice_key(option) == Some("plan_review_changes"));
@@ -187,7 +206,7 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if expanded { this.close_plan_review(window, cx); } else { this.expand_plan_review(window, cx); }
                 })));
-        let feedback = self.plan_review.feedback.as_ref().filter(|f| f.tool_id == plan.tool_id).map(|f| f.input.clone());
+        let feedback = self.plan_review.feedback.as_ref().filter(|f| f.open && f.request_id == plan.request_id()).map(|f| f.input.clone());
         let mut feedback_row = None;
         let mut choices = div().flex().flex_wrap().gap_2().items_center();
         for (index, option) in self.chat.state.options.clone().unwrap_or_default().iter().enumerate() {
@@ -202,8 +221,8 @@ impl Hangar {
                 .accessibility_label(format!("{}. {option}", index + 1)).tooltip(option.clone())
                 .child(div().whitespace_normal().py_1().child(format!("{}. {label}", index + 1)));
             choices = choices.child(if asks_text {
-                let tool_id = plan.tool_id.clone();
-                button.toggled(feedback.is_some()).on_click(cx.listener(move |this, _, window, cx| this.toggle_plan_feedback(tool_id.clone(), window, cx)))
+                let request_id = plan.request_id().to_owned();
+                button.toggled(feedback.is_some()).on_click(cx.listener(move |this, _, window, cx| this.toggle_plan_feedback(request_id.clone(), window, cx)))
             } else {
                 button.on_click(cx.listener(move |this, _, _, cx| this.review_action(&request, Action::Select(index + 1), snapshot.clone(), cx)))
             });
@@ -211,7 +230,7 @@ impl Hangar {
                 let ready = !input.read(cx).value().trim().is_empty();
                 let input_for_send = input.clone();
                 feedback_row = Some(div().flex().items_center().gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(input).disabled(busy)))
+                    .child(div().flex_1().min_w_0().child(Textarea::new(input).disabled(busy)))
                     .child(Button::new(SharedString::from(format!("plan-review-send-{expanded}"))).small().primary().label(tr("send")).disabled(busy || !ready)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let text = input_for_send.read(cx).value().to_string();
@@ -228,6 +247,7 @@ impl Hangar {
                 .child(div().flex_1().text_xs().text_color(theme::muted()).child(tr("plan_review_decision")))
                 .when_some(plan.path.as_ref(), |el, path| el.child(div().max_w_full().text_xs().text_color(theme::muted()).truncate().child(composer::safe_name(path)))))
             .child(choices)
+            .when_some(self.plan_review.selection_error.as_ref(), |el, note| el.child(div().text_sm().text_color(theme::warning()).child(note.clone())))
             .children(feedback_row);
         let space = self.question_space_height(true, window);
         Some(div().flex().flex_col().min_h_0().when(expanded, |el| el.size_full()).when(!expanded, |el| el.max_h(px(space)))
@@ -266,7 +286,7 @@ mod tests {
 
     #[test]
     fn file_content_requires_the_path_proven_by_the_current_call() {
-        let plan = interaction::PlanReview { tool_id: "p".into(), plan: String::new(), path: Some("/plans/p.md".into()), file_candidates: Vec::new() };
+        let plan = interaction::PlanReview { tool_id: "p".into(), interaction_id: None, plan: String::new(), path: Some("/plans/p.md".into()), file_candidates: Vec::new() };
         assert_eq!(file_content(&plan, &json!({"path":"/plans/p.md","markdown":"# Atual"})), Some("# Atual".into()));
         assert!(file_content(&plan, &json!({"path":"/plans/old.md","markdown":"# Antigo"})).is_none());
         assert!(file_content(&plan, &json!({"path":"/plans/p.md","markdown":"  "})).is_none());
@@ -275,7 +295,7 @@ mod tests {
 
     #[test]
     fn file_content_accepts_a_confirmed_plan_even_after_another_markdown_edit() {
-        let plan = interaction::PlanReview { tool_id: "p".into(), plan: String::new(), path: None,
+        let plan = interaction::PlanReview { tool_id: "p".into(), interaction_id: None, plan: String::new(), path: None,
             file_candidates: vec!["/repo/README.md".into(), "/plans/p.md".into()] };
         assert!(file_content(&plan, &json!({"path":"/plans/p.md","markdown":"# Atual"})).is_some());
     }

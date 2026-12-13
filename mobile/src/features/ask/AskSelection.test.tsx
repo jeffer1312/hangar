@@ -80,4 +80,22 @@ describe('perguntas: selecionar sem responder', () => {
       expect(onSelect).toHaveBeenCalledWith(1, undefined);
     } finally { await act(async () => root.unmount()); native.options = []; native.texts = []; }
   });
+
+  it('selecionar o texto de uma decisão não aprova nem recusa o plano', async () => {
+    const root = createRoot(document.createElement('div'));
+    const onSelect = vi.fn();
+    try {
+      await act(async () => root.render(createElement(OptionButtons, {
+        question: 'plan', planReview: true, interactionId: 'plan-a',
+        options: ['Aprovar plano', 'Continuar planejando', 'Tell Claude what to change'],
+        onSelect, onCancel: vi.fn(),
+      })));
+      for (const label of [m.native_plan_review_approve(), m.native_plan_review_keep()]) {
+        const button = native.options.find(props => props.accessibilityLabel === label)!;
+        await act(async () => { button.onPressIn?.({} as never); button.onLongPress?.({} as never); button.onPress?.({} as never); });
+        expect(onSelect).not.toHaveBeenCalled();
+        expect(native.texts.find(props => props.children === label)?.selectable).toBe(true);
+      }
+    } finally { await act(async () => root.unmount()); native.options = []; native.texts = []; }
+  });
 });

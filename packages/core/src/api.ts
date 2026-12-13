@@ -3725,13 +3725,12 @@ export async function relimparDitado(
   });
 }
 
-// `text` só acompanha a escolha que pede texto (o "o que mudar" do plano); o servidor recusa com 422
-// nas demais, então ele nunca é mandado vazio.
+// O seletor só aceita uma linha. Preserve o rascunho original no cartão se o envio falhar.
 function selectBody(option: number, interactionId: string | null | undefined, text?: string): string {
   return JSON.stringify({
     option,
     ...(interactionId == null ? {} : { interaction_id: interactionId }),
-    ...(text == null ? {} : { text }),
+    ...(text == null ? {} : { text: text.replace(/[\r\n\t]+/g, ' ') }),
   });
 }
 

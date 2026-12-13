@@ -378,7 +378,7 @@ impl ClaudeEngine {
             if let Some((_,request)) = self.pending.first() {
                 if request["tool_name"] == "ExitPlanMode" {
                     state.question = Some("Aprovar o plano?".into());
-                    state.options = Some(vec!["Aprovar plano".into(),"Continuar planejando".into()]);
+                    state.options = Some(vec!["Aprovar plano".into(),"Continuar planejando".into(),"Tell Claude what to change".into()]);
                     state.claude_plan_pending = json!({"plan":request["input"]["plan"].as_str().unwrap_or(""),
                         "path":request["input"]["planFilePath"].as_str(),"tool_use_id":request["tool_use_id"].as_str()}).as_object().cloned();
                 } else {
@@ -2903,6 +2903,13 @@ mod tests {
 
     #[test]
     fn exit_plan_mode_deny_forwards_user_feedback_text_and_keeps_default_when_empty() {
+        fn control_response(effects: &[Effect]) -> &Value {
+            effects.iter().find_map(|effect| match effect {
+                Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(&frame["response"]["response"]),
+                _ => None,
+            }).expect("control_response")
+        }
+
         let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
         engine.set_interactions("key".into(), Arc::new(InteractionStore::default())).unwrap();
         let ask_plan = |req_id: &str| json!({
@@ -2919,17 +2926,18 @@ mod tests {
 
         // Recusa com texto (opção 3, mesmo com permission_suggestions presentes): nega levando o feedback.
         line(&mut engine, ask_plan("p1"), 11.0);
+        assert_eq!(engine.public_state().options, Some(vec![
+            "Aprovar plano".into(), "Continuar planejando".into(), "Tell Claude what to change".into(),
+        ]));
         let id1 = engine.public_state().interaction_id.expect("interaction_id");
         let effects1 = engine.command(RuntimeCommand {
             operation_id: "sel-1".into(),
             kind: OperationKind::Select,
             payload: json!({"option": 3, "interaction_id": id1, "text": "  troque o passo 2  "}),
         }, clock(11.5)).unwrap();
-        let resp1 = effects1.iter().find_map(|e| match e {
-            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
-            _ => None,
-        }).expect("control_response");
+        let resp1 = control_response(&effects1);
         assert_eq!(resp1["behavior"], "deny");
+        assert!(resp1.get("updatedPermissions").is_none());
         assert!(resp1["message"].as_str().unwrap().contains("troque o passo 2"), "feedback perdido: {resp1}");
         engine.apply(EngineInput::WriteAck { operation_id: "sel-1".into(), outcome: WriteOutcome::Written }, clock(11.6)).unwrap();
 
@@ -2941,12 +2949,20 @@ mod tests {
             kind: OperationKind::Select,
             payload: json!({"option": 2, "interaction_id": id2, "text": "   "}),
         }, clock(12.5)).unwrap();
-        let resp2 = effects2.iter().find_map(|e| match e {
-            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
-            _ => None,
-        }).expect("control_response");
+        let resp2 = control_response(&effects2);
         assert_eq!(resp2["behavior"], "deny");
         assert_eq!(resp2["message"], "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele.");
+        engine.apply(EngineInput::WriteAck { operation_id: "sel-2".into(), outcome: WriteOutcome::Written }, clock(12.6)).unwrap();
+
+        line(&mut engine, ask_plan("p3"), 13.0);
+        let id3 = engine.public_state().interaction_id.expect("interaction_id");
+        let effects3 = engine.command(RuntimeCommand {
+            operation_id: "sel-3".into(), kind: OperationKind::Select,
+            payload: json!({"option": 1, "interaction_id": id3}),
+        }, clock(13.5)).unwrap();
+        let resp3 = control_response(&effects3);
+        assert_eq!(resp3["behavior"], "allow");
+        assert_eq!(resp3["updatedInput"], json!({"plan":"# Plano"}));
     }
 
     #[test]
