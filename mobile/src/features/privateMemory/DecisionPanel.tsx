@@ -66,7 +66,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
       }
       setStatus(data);
       setRecoverable(command.op === 'status' && !data.registry);
-      if (command.op === 'status' && !data.online) console.info('[memória] Consulta do registro da equipe indisponível');
+      if (command.op === 'status' && !data.online) console.info('memory_team_unavailable');
       if (data.online) renew(n => n + 1);
       setDetail(undefined);
       setAccess((command.op === 'grant' || command.op === 'recover') && !!data.registry);
@@ -100,7 +100,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
       if (code === 'memory_unknown_project' || httpStatus === 401 || httpStatus === 403) {
         setError(m.memory_team_denied());
       } else if (command.op === 'status') {
-        console.info('[memória] Consulta do registro da equipe indisponível', httpStatus);
+        console.info('memory_team_unavailable', httpStatus);
       } else {
         setError(code === 'memory_conflict' ? m.memory_team_conflict() : m.memory_team_failure());
       }
@@ -112,7 +112,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
     const visibility = AppState.addEventListener('change', state => {
       if (state !== 'active') {
         ++epoch.current;
-        console.info('[memória] Consulta da equipe encerrada ao sair da tela');
+        console.info('memory_team_hidden');
         clear();
       }
     });
@@ -122,7 +122,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
     if (!status?.online) return;
     // A autorização para exibir o conteúdo vence antes do prazo de uma nova consulta.
     const timeout = setTimeout(() => {
-      console.info('[memória] Validade da consulta da equipe encerrada');
+      console.info('memory_team_expired');
       clear();
     }, 60_000);
     return () => clearTimeout(timeout);
