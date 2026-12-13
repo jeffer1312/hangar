@@ -163,7 +163,11 @@ describe('OptionButtons: links na pergunta', () => {
         question: 'plan', options: ['[guia](https://example.test/plan)'], interactionId: 'plan-link',
         planReview: true, onSelect, onCancel: vi.fn(),
       })));
-      await act(async () => container.querySelector<HTMLElement>('[role="link"]')!.click());
+      const link = container.querySelector<HTMLElement>('[role="link"]')!;
+      expect(link.textContent).toBe('guia');
+      const button = link.closest('button')!;
+      expect(button.getAttribute('aria-label') ?? button.textContent).toBe('guia');
+      await act(async () => link.click());
       expect(open).toHaveBeenLastCalledWith('https://example.test/plan');
       expect(onSelect).not.toHaveBeenCalled();
     } finally { act(() => root.unmount()); }

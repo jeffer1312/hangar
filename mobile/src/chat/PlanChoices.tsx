@@ -76,7 +76,7 @@ export function PlanChoices({ options, busy, error, onLinkError, onSelect, onCan
             if (key === 'keep') return null;
             const primary = key === 'approve';
             return (
-              <Pressable key={option} accessibilityRole="button" accessibilityLabel={label}
+              <Pressable key={option} accessibilityRole="button" accessibilityLabel={key ? label : undefined}
                 accessibilityHint={key && !compact && key !== 'changes' ? raw : undefined}
                 disabled={busy} accessibilityState={{ disabled: busy, busy }}
                 onPress={() => key === 'changes' ? setEditing(option) : onSelect(option)}
