@@ -1486,7 +1486,8 @@ Medido com o `codex app-server` 0.177.3 contra um servidor MCP que registra os c
 thread (duas threads no mesmo processo mandaram cada uma a sua chave), mantendo o `Authorization` do bloco;
 sem o override o cabeçalho sai vazio; override para um servidor que o `config.toml` não tem recusa o
 `thread/start` com `invalid transport`, e para um MCP stdio (`command`, sem `url`) com
-`http_headers is not supported for stdio`. A retomada de uma conversa já existente não foi medida (a thread de
+`http_headers is not supported for stdio`. O `config.toml` é relido a cada `thread/start`: o bloco gravado com
+o app-server já aberto valeu na thread seguinte, então a conferência do arquivo bate com o que o Codex carrega. A retomada de uma conversa já existente não foi medida (a thread de
 teste, sem login, não tinha rollout), nem o Windows.
 
 Prova unitária: `thread_config_sends_the_session_key_to_the_hangar_mcp_only_when_registered`.
