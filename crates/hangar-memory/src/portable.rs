@@ -29,18 +29,14 @@ pub struct Preview {
     pub digest: String,
 }
 
-/// Prepara o Markdown sem escrever nada no projeto.
-///
 /// # Errors
-/// Recusa documentos vazios ou maiores que o limite das notas.
+/// A prévia recusa notas vazias ou grandes demais antes de qualquer gravação.
 pub fn preview(markdown: &str) -> Result<Preview, Error> {
     finish(decode(markdown, None)?)
 }
 
-/// Lê um pacote OKF 0.2 sem extrair os arquivos no sistema.
-///
 /// # Errors
-/// Recusa arquivos de outra versão, caminhos inseguros ou conteúdo grande.
+/// O pacote deve ser OKF 0.2, sem caminhos inseguros e dentro do limite descompactado.
 pub fn okf(bytes: &[u8]) -> Result<Preview, Error> {
     archive::parse(bytes)
 }
@@ -182,10 +178,8 @@ pub fn undo(store: &Store, batch: &str) -> Result<(), Error> {
     store.undo_import(batch, &versions)
 }
 
-/// Exporta o texto das notas vigentes em um arquivo legível.
-///
 /// # Errors
-/// Propaga falhas na leitura do projeto.
+/// Falhas de leitura impedem a exportação para evitar uma cópia incompleta.
 pub fn export(store: &Store) -> Result<String, Error> {
     Ok(store
         .current_notes()?

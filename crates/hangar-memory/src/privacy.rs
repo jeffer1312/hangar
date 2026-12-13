@@ -229,10 +229,8 @@ pub fn exclude_locked(home: &Path, identity: Identity<'_>) -> Result<(), Error> 
     mark(home, "excluded", &ids)
 }
 
-/// Serializa a concessão com as entregas de contexto, inclusive entre processos.
-///
 /// # Errors
-/// Recusa acesso quando o histórico já recebeu dados privados ou a gravação falha.
+/// A entrega de dados privados impede conceder acesso à mesma conversa.
 pub fn share(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
     locked(home, || exclude_locked(home, identity))
 }

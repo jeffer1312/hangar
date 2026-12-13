@@ -76,10 +76,8 @@ pub struct Store {
 }
 
 impl Store {
-    /// Nome opaco do diretório do projeto usado para as preferências locais.
-    ///
     /// # Errors
-    /// Recusa um diretório sem componente final em UTF-8.
+    /// Sem nome de diretório em UTF-8, a captura não pode verificar a pausa do projeto.
     pub fn project_id(&self) -> Result<&str, Error> {
         self.root
             .file_name()
@@ -93,11 +91,8 @@ impl Store {
         }
     }
 
-    /// Lê a revisão mais recente, inclusive quando exige reconferência.
-    ///
     /// # Errors
-    /// Retorna [Error::Invalid] para ID inválido, [Error::NotFound] para nota
-    /// ausente ou excluída e [Error::Unavailable] para falhas de leitura.
+    /// Nota excluída também retorna [Error::NotFound]. ID inválido e falha de leitura são distintos.
     pub fn get(&self, id: &str) -> Result<Note, Error> {
         Ok(self.read_hit(id)?.note)
     }
@@ -197,11 +192,8 @@ impl Store {
         Ok(())
     }
 
-    /// Cria com revisão esperada zero ou substitui a versão lida.
-    ///
     /// # Errors
-    /// Retorna [Error::Conflict] para revisão divergente, [Error::Invalid] para
-    /// entrada inválida e [Error::Unavailable] para falhas de persistência.
+    /// Revisão divergente retorna [Error::Conflict]. A criação exige revisão zero.
     pub fn save(&self, draft: Draft) -> Result<Note, Error> {
         self.write(draft, false)
     }
@@ -325,10 +317,8 @@ impl Store {
         Ok(())
     }
 
-    /// Consulta apenas a exclusão permanente, inclusive quando a leitura já está vedada.
-    ///
     /// # Errors
-    /// Retorna [Error::Invalid] para ID inválido ou [Error::Unavailable] se não puder consultar.
+    /// ID inválido ou falha de leitura impedem confirmar a exclusão permanente.
     pub fn is_deleted(&self, id: &str) -> Result<bool, Error> {
         let _lock = self.lock()?;
         deleted(&self.directory(id)?)

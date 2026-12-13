@@ -37,10 +37,8 @@ pub fn enabled(hangar_dir: &Path) -> bool {
     read(hangar_dir).is_ok_and(|s| s.enabled)
 }
 
-/// Lê a configuração da instalação.
-///
 /// # Errors
-/// Recusa um arquivo ilegível em vez de substituí-lo silenciosamente.
+/// Só a ausência do arquivo permite assumir o padrão desligado.
 pub fn read(hangar_dir: &Path) -> Result<Settings, Error> {
     match read_replaced(&hangar_dir.join("memory/settings.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable),

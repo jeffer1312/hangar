@@ -3,10 +3,8 @@ use std::path::Path;
 
 use crate::{Error, project, settings, store::Store};
 
-/// Mantém a resolução de vínculo e o acesso à nota sob a mesma trava do dono.
-///
 /// # Errors
-/// Recusa geração inválida, projeto incerto ou falha do armazenamento.
+/// O acesso exige geração ativa e vínculo verificável sob a mesma trava.
 pub fn in_project<T>(
     hangar_dir: &Path,
     generation: u64,
