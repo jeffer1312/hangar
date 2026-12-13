@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Linking, Pressable, Text, TextInput, View } from 'react-native';
+import { Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { kindOf, isPermission, questionParts, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
+import { kindOf, optionCheckbox, isPermission, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../theme/superficie';
 import { haptic } from '../ui/haptics';
 import { Icon } from '../ui/Icon';
 import { semEmoji } from '../ui/semEmoji';
+import { InlineText } from './InlineText';
 import { useAskColor } from '../ui/AskFill';
 
 interface Props {
@@ -32,9 +33,6 @@ const PLAN_LABEL: Record<PlanChoiceKey, () => string> = {
 
 // MÚLTIPLA ESCOLHA: o TUI desenha a caixinha antes do rótulo ("[ ] Alfa", "[✔] Alfa"), e só por ela
 // dá pra saber. Marcar e enviar são ações diferentes: o toque alterna, quem envia é o botão.
-const CAIXA = /^\[(.?)\]\s*/;
-const marcada = (o: string) => /^\[[^\s\]]\]/.test(o);
-
 export function OptionButtons(props: Props) {
   return <OptionButtonsContent key={props.interactionId} {...props} />;
 }
@@ -47,8 +45,9 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
   const kinds = options.map((o) => kindOf(o));
-  const multipla = options.some((o) => CAIXA.test(o));
-  const marcadas = options.filter(marcada).length;
+  const boxes = options.map(optionCheckbox);
+  const multipla = boxes.some(Boolean);
+  const marcadas = boxes.filter(box => box?.checked).length;
   const locked = useRef(false);
   const mounted = useRef(true);
   const [busy, setBusy] = useState(false);
@@ -83,26 +82,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
           <Text style={[styles.permTxt, { color: theme.tokens.accent.base }]}>{semEmoji(m.permissao_pedido())}</Text>
         </View>
       ) : null}
-      {embedded ? null : <Text style={[styles.question, { color: theme.tokens.text.primary }]}>
-        {questionParts(question).map((part, i) =>
-          part.kind === 'code' ? (
-            <Text key={i} style={[styles.qCode, { backgroundColor: superficie(theme, 0.8), color: theme.tokens.text.primary }]}>
-              {part.text}
-            </Text>
-          ) : part.kind === 'link' ? (
-            <Text
-              key={i}
-              accessibilityRole="link"
-              style={{ color: theme.tokens.accent.base, textDecorationLine: 'underline' }}
-              onPress={() => void Linking.openURL(part.text).catch((e: unknown) => setError(e instanceof Error ? e.message : m.comum_falha_envio_opcao()))}
-            >
-              {part.text}
-            </Text>
-          ) : (
-            part.text
-          ),
-        )}
-      </Text>}
+      {embedded ? null : <InlineText onLinkError={setError} codeStyle={[styles.qCode, { backgroundColor: superficie(theme, 0.8), color: theme.tokens.text.primary }]} style={[styles.question, { color: theme.tokens.text.primary }]}>{question}</InlineText>}
       <View style={styles.list}>
         {options.map((opt, i) => {
           const kind = kinds[i];
@@ -122,7 +102,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
               }}
               disabled={busy}
               accessibilityLabel={planKey ? `${i + 1}. ${opt}` : undefined}
-              accessibilityState={{ disabled: busy, busy, checked: multipla ? marcada(opt) : undefined, expanded: changes ? feedbackOpen : undefined }}
+              accessibilityState={{ disabled: busy, busy, checked: multipla ? !!boxes[i]?.checked : undefined, expanded: changes ? feedbackOpen : undefined }}
               style={[
                 styles.btn,
                 { backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.default },
@@ -145,14 +125,16 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
               </Text>
               {multipla ? (
                 <View
-                  style={[styles.caixa, { borderColor: theme.tokens.border.default }, marcada(opt) && { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base }]}
+                  style={[styles.caixa, { borderColor: theme.tokens.border.default }, !!boxes[i]?.checked && { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.accent.base }]}
                   accessibilityElementsHidden
                   importantForAccessibility="no-hide-descendants"
                 >
-                  {marcada(opt) ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
+                  {!!boxes[i]?.checked ? <Icon name="Check" size={12} color={theme.ink.onAccent} /> : null}
                 </View>
               ) : null}
-              <Text
+              <InlineText
+                onLinkError={setError}
+                linkColor={isAllow ? theme.ink.onAccent : undefined}
                 style={[
                   styles.optTxt,
                   { color: theme.tokens.text.primary },
@@ -161,8 +143,8 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
                   isDeny && { color: theme.tokens.status.error },
                 ]}
               >
-                {multipla ? opt.replace(CAIXA, '') : planKey ? PLAN_LABEL[planKey]() : opt}
-              </Text>
+                {multipla ? boxes[i]?.label ?? opt : planKey ? PLAN_LABEL[planKey]() : opt}
+              </InlineText>
             </Pressable>
             {changes && feedbackOpen ? (
               <View style={styles.feedback}>

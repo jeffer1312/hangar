@@ -12,3 +12,9 @@ export function isPermission(options: string[]): boolean {
   const kinds = options.map(kindOf);
   return options.length >= 2 && options.length <= 5 && kinds.includes('allow') && kinds.includes('deny');
 }
+
+/** O rótulo de uma letra de um link Markdown não é uma caixa marcada do terminal. */
+export function optionCheckbox(option: string) {
+  const match = /^\[(.?)\](?!\(<?https?:\/\/)\s*/i.exec(option);
+  return match ? { checked: !!match[1].trim(), label: option.slice(match[0].length) } : null;
+}

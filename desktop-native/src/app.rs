@@ -229,7 +229,7 @@ mod topbar;
 mod voice_ui;
 mod quotes;
 mod questions;
-pub(crate) use questions::{AskParts, arrive as ask_arrive, card_toggle as ask_card_toggle, card_with_toggle as ask_card_with_toggle,
+pub(crate) use questions::{AskParts, linked_text, arrive as ask_arrive, card_toggle as ask_card_toggle, card_with_toggle as ask_card_with_toggle,
     docked_back_button as question_docked_back, panel as ask_panel, reopen_pill as ask_reopen_pill};
 mod mermaid;
 pub(crate) mod setup;
@@ -7446,7 +7446,10 @@ impl Hangar {
             let tabs = ask.payload.questions.iter().enumerate().map(|(qi, item)| {
                 let done = picks.get(qi).is_some_and(|pick| interaction::answer(ask, item, pick).is_some());
                 let label = if item.header.is_empty() { tr("ask_tab").replace("{n}", &(qi + 1).to_string()) } else { item.header.clone() };
-                Tab::new().label(label).when(done, |tab| tab.prefix(chrome::small_icon(IconName::Check, 12., theme::success())))
+                let tab = if label.contains("://") {
+                    Tab::new().aria_label(label.clone()).child(questions::linked_text(&label, &format!("tab-{qi}")))
+                } else { Tab::new().label(label) };
+                tab.when(done, |tab| tab.prefix(chrome::small_icon(IconName::Check, 12., theme::success())))
             }).collect::<Vec<_>>();
             let (fp, form) = (fingerprint.clone(), form.clone());
             TabBar::new("ask-tabs").underline().small().selected_index(tab).children(tabs)
@@ -7498,7 +7501,7 @@ impl Hangar {
             let dictation = *form == FormRef::Selected;
             body = body.child(div().flex().flex_col().gap_2()
                 .when(total == 1 && !item.header.is_empty(), |el| el.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::muted())
-                    .child(item.header.clone())))
+                    .child(questions::linked_text(&item.header, &format!("header-{qi}")))))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(questions::color_text(&item.question, &format!("q-{qi}"))))
                 .when(item.multi_select, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("ask_multi"))))
                 .when(!item.options.is_empty(), |el| el.child(scrolled("ask-scroll", &options_scroll, options_max, options)))
@@ -7598,16 +7601,10 @@ impl Hangar {
             let source = self.plan_view.as_ref().map(|(source, _)| source.clone()).unwrap_or_default();
             if self.plan_scroll.0 != source { self.plan_scroll = (source, ScrollHandle::new()); }
             body = body.child(div().rounded_md().bg(theme::raised())
-                .child(scrolled("plan-scroll", &self.plan_scroll.1, 320., div().p_3().child(TextView::new(&view).selectable(true).scrollable(false).code_block_actions(copy_code)))))
+                .child(scrolled("plan-scroll", &self.plan_scroll.1, 320., div().p_3().child(TextView::new(&view).selectable(true).scrollable(false).code_block_actions(copy_code).on_link_click(open_web_link)))))
                 .when_some(plan.path, |el, path| el.child(div().text_xs().text_color(theme::muted()).child(path)));
         }
-        // URL do texto abre fora do app; o texto da pergunta segue puro.
-        let links = interaction::question_links(&question);
-        body = body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(question));
-        for (i, url) in links.into_iter().enumerate() {
-            body = body.child(Button::new(SharedString::from(format!("question-link-{i}"))).small().ghost().label(url.clone())
-                .on_click(move |_, _, cx| cx.open_url(&url)));
-        }
+        body = body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(questions::linked_text(&question, "menu-question")));
         for (i, option) in options.iter().enumerate() {
             let label = match interaction::checkbox(option) { Some((_, rest)) if multi => rest.to_owned(), _ => option.clone() };
             let on = multi && interaction::checkbox(option).is_some_and(|(on, _)| on);
@@ -7616,10 +7613,10 @@ impl Hangar {
             let label = format!("{}. {label}", i + 1);
             // Marcar no terminal é um /select por toque; o envio das marcadas é outro botão.
             body = body.child(if multi {
-                Checkbox::new(id).label(label).checked(on).disabled(busy)
+                Checkbox::new(id).accessibility_label(label.clone()).child(questions::linked_text(&label, &format!("menu-option-{i}"))).checked(on).disabled(busy)
                     .on_click(cx.listener(move |this, _: &bool, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx))).into_any_element()
             } else {
-                Button::new(id).w_full().disabled(busy).label(label)
+                Button::new(id).w_full().disabled(busy).accessibility_label(label.clone()).child(questions::linked_text(&label, &format!("menu-option-{i}")))
                     .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx))).into_any_element()
             });
         }
@@ -8655,7 +8652,7 @@ impl Hangar {
                 // A resposta assentada desenha o Mermaid; a prévia e as outras linhas deixam o bloco como código.
                 let extensions = if runner.is_some() { self.answer_extensions(&id, cx) } else { citation_extensions(&id, cx.weak_entity()) };
                 let view = self.text_view_with_extensions(&id, &id, markdown, extensions.clone(), cx);
-                let text = chat_text_runnable(&view, cx, runner.clone(), &id).motion(stream_motion(id == PREVIEW)).on_link_click(open_web_link)
+                let text = chat_text_runnable(&view, cx, runner.clone(), &id).motion(stream_motion(id == PREVIEW))
                     .markdown_extensions(extensions);
                 vec![collapse(text, long, open).into_any_element()]
             }
@@ -8732,7 +8729,7 @@ fn with_copy_menu(row: Stateful<Div>, id: String, view: WeakEntity<Hangar>) -> A
     }).into_any_element()
 }
 
-fn open_web_link(url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_web_link(url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
     let modifiers = event.modifiers();
     links::open_link(url, modifiers.control || modifiers.platform, window, cx);
 }
@@ -8778,7 +8775,7 @@ fn shell_code_language(lang: Option<&str>) -> bool {
 /// conversa liga (marcador em coluna, faixa de linguagem).
 fn chat_text(view: &Entity<TextViewState>, cx: &App) -> gpui_kit::base::TextView {
     gpui_kit::base::TextView::new(view).selectable(true).scrollable(false).style(theme::conversation_markdown(cx))
-        .code_block_actions(copy_code)
+        .code_block_actions(copy_code).on_link_click(open_web_link)
 }
 
 fn chat_text_runnable(view: &Entity<TextViewState>, cx: &App, runner: Option<WeakEntity<Hangar>>, row: &str) -> gpui_kit::base::TextView {
@@ -8967,7 +8964,7 @@ pub(crate) fn ask_option<E: Styled + InteractiveElement + ParentElement + IntoEl
         .child(div().text_size(rems(0.8125)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(questions::color_text(&option.label, "opt")))
         .when(!option.description.is_empty(), |el| el.child(div().text_xs().text_color(theme::text().opacity(0.78)).child(questions::color_text(&option.description, "desc"))))
         .when_some(option.preview.clone().filter(|p| !p.is_empty()), |el, preview| el.child(div().mt_1().p_2().rounded_md().bg(theme::raised())
-            .font_family(crate::theme::MONO).text_xs().whitespace_nowrap().overflow_x_hidden().child(preview)))
+            .font_family(crate::theme::MONO).text_xs().whitespace_nowrap().overflow_x_hidden().child(questions::linked_text(&preview, "preview"))))
 }
 
 /// Quadros seguidos que a fileira de abas dos mods espera pela geometria antes de desistir.
@@ -11645,7 +11642,7 @@ impl Hangar {
         let pending = card.is_none() && !docked && !pane_shown && !answered && !ask_pane && !prethread_open && (self.chat.state.state == "awaiting_input" || self.chat.state.login);
         let interaction = card.or_else(|| pending.then(|| in_column(div().py_2().text_sm().text_color(theme::warning())
             .child(tr("pending_question"))
-            .when_some(self.chat.state.question.clone(), |el, question| el.child(div().text_color(theme::text()).child(question))))
+            .when_some(self.chat.state.question.clone(), |el, question| el.child(div().text_color(theme::text()).child(questions::linked_text(&question, "pending-question")))))
             .into_any_element()));
         let plugin_space = self.render_plugin_space(interaction, readable, docked, window, cx);
         // Faixas e avisos entre a conversa e o compositor ficam na mesma coluna das mensagens. Sem espaço, encolhem e

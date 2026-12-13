@@ -48,6 +48,8 @@ pub(crate) fn parse_color_spans(text: &str) -> Vec<ColorSpan<'_>> {
     let mut i = 0usize;
     let bytes = text.as_bytes();
     while i < bytes.len() {
+        let url_len = crate::http_links::url_len(&text[i..]);
+        if url_len > 0 { i += url_len; continue; }
         let prev_ok = i == 0 || !text[..i].chars().next_back().is_some_and(is_word_char);
         let matched = if prev_ok && bytes[i] == b'#' {
             parse_hex_at(&text[i..])
@@ -82,18 +84,31 @@ fn swatch_seed(text: &str) -> u64 {
     h
 }
 
+pub(crate) fn linked_text(text: &str, scope: &str) -> AnyElement {
+    if !text.contains("://") { return text.to_owned().into_any_element(); }
+    let html = crate::http_links::text_html(text);
+    if !html.contains("<a href=") { return text.to_owned().into_any_element(); }
+    let id = SharedString::from(format!("ask-text-{scope}-{:x}", swatch_seed(text)));
+    TextView::html(id, format!("<pre>{html}</pre>"))
+        .selectable(true).scrollable(false).on_link_click(open_web_link).into_any_element()
+}
+
 /// Renderiza texto de pergunta ou opção substituindo códigos de cor inline (`#RRGGBB`, `#RRGGBBAA`, `rgb(...)`)
 /// por quadradinhos preenchidos com a cor real e borda sutil, mantendo o código original no tooltip.
 pub(crate) fn color_text(text: &str, scope: &str) -> AnyElement {
     let spans = parse_color_spans(text);
     if theme::before_themes() || !spans.iter().any(|s| matches!(s, ColorSpan::Swatch { .. })) {
-        return div().child(text.to_owned()).into_any_element();
+        return linked_text(text, scope);
     }
     let seed = swatch_seed(text);
     let mut row = div().flex().flex_wrap().items_center().gap_y(px(2.));
     let mut swatch_idx = 0usize;
     for span in spans {
         match span {
+            // Um rótulo Markdown pode ter espaços. O TextView faz a quebra sem partir o link.
+            ColorSpan::Text(chunk) if chunk.contains("://") => {
+                row = row.child(div().min_w_0().child(linked_text(chunk, &format!("{scope}-{swatch_idx}"))));
+            }
             ColorSpan::Text(chunk) => for (n, line) in chunk.split('\n').enumerate() {
                 // Quebra explícita: um item de largura toda leva o resto para a linha de baixo do `flex_wrap`.
                 if n > 0 { row = row.child(div().w_full()); }
@@ -234,7 +249,7 @@ fn member_context(events: &[ChatEvent]) -> Option<String> {
 }
 
 fn context_block(view: Entity<TextViewState>) -> Div {
-    div().rounded_md().bg(theme::raised()).px_3().py_2().text_sm().child(TextView::new(&view).selectable(true).scrollable(false))
+    div().rounded_md().bg(theme::raised()).px_3().py_2().text_sm().child(TextView::new(&view).selectable(true).scrollable(false).on_link_click(open_web_link))
 }
 
 fn waiting(session: &SessionInfo) -> bool { session.state == "awaiting_input" || session.pending_questions > 0 }
@@ -455,10 +470,11 @@ impl Hangar {
                 Some(self.ask_form_view(&ask, FormRef::Member(key.clone()), target, column, window, cx))
             }
             (None, Some(id), Some((question, options))) => Some(div().flex().flex_col().gap_2()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(question))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(linked_text(&question, "member-question")))
                 .children(options.iter().enumerate().map(|(i, option)| {
                     let (key, server, name, id) = (key.clone(), target.server.clone(), target.name.clone(), id.clone());
-                    Button::new(SharedString::from(format!("member-question-option-{i}"))).w_full().disabled(busy).label(format!("{}. {option}", i + 1))
+                    Button::new(SharedString::from(format!("member-question-option-{i}"))).w_full().disabled(busy).accessibility_label(format!("{}. {option}", i + 1))
+                        .child(linked_text(&format!("{}. {option}", i + 1), &format!("member-option-{i}")))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             // `/select` conta as opções a partir de 1, como o menu do terminal.
                             let body = json!({"option": i + 1, "interaction_id": id});
@@ -754,6 +770,70 @@ mod tests {
     fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, cx| { let _ = window.draw(cx); });
+    }
+
+    #[gpui::test]
+    fn http_links_still_open_on_the_first_click_after_selecting_text(cx: &mut TestAppContext) {
+        const URL: &str = "http://127.0.0.1:8765/guia?item=2#menu";
+        struct Menu;
+        impl Render for Menu {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(600.)).child(gpui_kit::base::TextSelectionLayer)
+                    .child(div().debug_selector(|| "menu-text".into())
+                        .child(super::linked_text(&format!("Texto para copiar {URL}"), "menu")))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Menu);
+        draw(cx);
+        let bounds = cx.debug_bounds("menu-text").unwrap();
+        let at = |x| point(bounds.left() + px(x), bounds.center().y);
+        cx.simulate_mouse_down(at(2.), gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at(80.), gpui::MouseButton::Left, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_up(at(80.), gpui::MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(cx.update(|window, cx| gpui_kit::base::TextSelection::has_selection(window, cx)));
+        assert!(cx.opened_url().is_none());
+        // Os dois eventos podem chegar no mesmo quadro, antes de a seleção sumir da tela.
+        cx.update(|window, cx| {
+            let position = at(175.);
+            let modifiers = Modifiers::default();
+            let button = gpui::MouseButton::Left;
+            window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position, modifiers, button, click_count: 1, first_mouse: false,
+            }), cx);
+            window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position, modifiers, button, click_count: 1,
+            }), cx);
+        });
+        assert_eq!(cx.opened_url().as_deref(), Some(URL));
+    }
+
+    #[gpui::test]
+    fn http_links_in_options_open_without_picking(cx: &mut TestAppContext) {
+        const URL: &str = "http://127.0.0.1:8765/a_(b)?x=1&y=2#abcdef";
+        struct Choice(bool);
+        impl Render for Choice {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                gpui_kit::component::radio::Radio::new("choice").checked(self.0)
+                    .child(div().debug_selector(|| "target".into())
+                        .child(super::color_text(&format!("[Ver guia]({URL}) com a cor #3478E6."), "option")))
+                    .child(div().debug_selector(|| "action".into()).child("Selecionar"))
+                    .on_click(cx.listener(|this, _, _, _| this.0 = true))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| Choice(false));
+        cx.simulate_resize(size(px(640.), px(300.)));
+        draw(cx);
+        let target = cx.debug_bounds("target").unwrap();
+        cx.simulate_click(point(target.left() + px(22.), target.center().y), Modifiers::default());
+        assert_eq!(cx.opened_url().as_deref(), Some(URL));
+        assert!(!view.read_with(cx, |choice, _| choice.0));
+        let action = cx.debug_bounds("action").unwrap();
+        cx.simulate_click(action.center(), Modifiers::default());
+        assert!(view.read_with(cx, |choice, _| choice.0));
     }
 
     #[gpui::test]
