@@ -13,6 +13,7 @@ pub mod semantic;
 pub mod settings;
 pub mod store;
 pub mod summary;
+pub mod team;
 
 use hangar_core::ids::sha256_hex as fingerprint;
 use thiserror::Error;

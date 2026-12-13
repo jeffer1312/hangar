@@ -973,6 +973,44 @@ para as notas de origem. Consulte **O que mudou** e use **Desfazer** para voltar
 síntese ainda estiver na revisão criada pela rodada. Desligar a beta devolve ao Sonho o
 comportamento anterior, de revisar a memória do Claude.
 
+#### Publicar e consultar decisões da equipe
+
+Em uma sessão privada, abra **Configurações → Memória → Notas do projeto → Decisões da
+equipe** no desktop local ou em um aparelho aprovado por bilhete do Connect. O servidor
+precisa de uma versão do Connect que identifique cada entrada na empresa. A configuração
+da equipe é independente da sincronização das notas pessoais.
+
+1. **Quem administra o projeto** escolhe a organização e cria o registro no servidor que
+   vai guardar as decisões. Ative a entrada de convidados do Connect na confirmação. Ela
+   permite que os servidores confiram suas identidades. Uma pessoa com convite para uma
+   conversa não ganha acesso ao registro.
+2. Em **Gerenciar acesso**, autorize individualmente cada conta para consultar ou publicar.
+   Envie o cartão público do registro pelo canal habitual da equipe. Só quem criou o
+   registro administra o acesso. O cartão sozinho não concede permissão.
+3. **Quem participa** abre o projeto na própria máquina, escolhe **Entrar com cartão** e
+   confirma a abertura da entrada do Connect. Confira o projeto, a organização e as
+   pessoas autorizadas antes de publicar. Os dois servidores precisam estar online.
+4. Escolha **Escrever decisão** ou abra uma nota e escolha **Preparar decisão da equipe**.
+   Confira título, decisão, justificativa e aplicação. Remova informações privadas. O
+   filtro reconhece alguns formatos de segredos, caminhos e conversas, mas não identifica
+   toda informação confidencial. Use **Conferir publicação** e leia a prévia, inclusive o
+   público, antes de **Confirmar publicação**.
+5. Para atualizar ou retirar uma decisão, abra a versão vigente. O autor e a administração
+   têm essas ações. Se outra revisão chegar primeiro, atualize a consulta e revise as
+   mudanças antes de tentar de novo. Alterar a nota pessoal não altera a publicação.
+   Retirar a decisão da consulta não apaga cópias que outras pessoas já tenham lido.
+
+**Sem conexão**, salve um rascunho privado de uma decisão nova. O rascunho fica no
+servidor escolhido e não entra no Sonho. Uma publicação exige nova conferência de acesso.
+A tela descarta o registro ao perder acesso ou ao vencer o prazo de exibição de um minuto.
+As decisões coletivas ficam fora do histórico do agente, dos resumos e da pesquisa privada.
+
+**Para revogar**, retire o acesso da conta em **Gerenciar acesso**. Se a pessoa sair da
+empresa e voltar, será preciso autorizá-la novamente. Para recuperar o registro no mesmo
+servidor após mudar o endereço do Connect, a conta administradora original usa
+**Reconectar registro** e distribui o novo cartão. Os demais participantes desvinculam o
+cartão antigo e entram com o novo. Guarde o rascunho antes de desvincular, pois essa ação o apaga.
+
 #### Privacidade e limites da beta
 
 O projeto acompanha as worktrees e os clones com origem Git equivalente no mesmo servidor.
@@ -982,7 +1020,8 @@ que já recebeu conteúdo privado não pode ser compartilhada nem movida para ou
 enquanto a proteção ainda não acompanha a transferência. Confira as fontes antes de
 agir sobre uma nota histórica.
 
-A sincronização privada é para máquinas do mesmo dono. A publicação para colegas é uma etapa separada.
+A sincronização privada é para máquinas do mesmo dono.
+O registro da equipe compartilha apenas decisões publicadas de forma explícita.
 O app nativo de desktop e o app do celular oferecem os controles de memória. A PWA não tem essa página.
 
 ### Tarefas agendadas

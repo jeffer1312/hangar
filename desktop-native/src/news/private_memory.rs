@@ -75,6 +75,40 @@ pub(super) fn render(
         .into_any_element()
 }
 
+pub(super) fn team(
+    started: Instant,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let reviewed = if cx.reduce_motion() {
+        true
+    } else {
+        let time = started.elapsed().as_secs_f32() % 6.;
+        let reviewed = time >= 2.4;
+        super::repaint_in(if reviewed { 6. - time } else { 2.4 - time }, window, cx);
+        reviewed
+    };
+    let (title, label) = if reviewed {
+        ("memory_team_review", "memory_team_publish")
+    } else {
+        ("memory_team_draft", "memory_team_preview")
+    };
+    let button = Button::new("news-team-action")
+        .tab_stop(false)
+        .small()
+        .outline()
+        .label(tr_shared(label, &[]));
+    let row = app::setting_row_plain(
+        true,
+        tr_shared(title, &[]),
+        div().child(tr_shared("memory_team_example", &[])),
+        true,
+        button.into_any_element(),
+    );
+    preview("news-memory-team", width, row)
+}
+
 pub(super) fn first_prompt(
     started: Instant,
     width: Pixels,

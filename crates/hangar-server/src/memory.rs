@@ -22,6 +22,7 @@ pub(crate) mod embedding;
 pub(crate) mod recall;
 pub(crate) mod replication;
 pub(crate) mod summary;
+pub(crate) mod team;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,6 +158,7 @@ pub(crate) enum Action {
         enabled: bool,
         consent_id: String,
     },
+    Team { command: Value },
     SemanticStatus,
     Sync { command: replication::Command },
     Pause {
@@ -349,9 +351,9 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let Ok(action) = serde_json::from_value::<Action>(Value::Object(input)) else {
         return failure(Error::Invalid);
     };
-    let can_sync = replication::owner_device(&st, &parts);
+    let owner_device = replication::owner_device(&st, &parts);
     let searching = matches!(action, Action::Search { .. });
-    if matches!(action, Action::Sync { .. }) && !can_sync {
+    if matches!(action, Action::Sync { .. } | Action::Team { .. }) && !owner_device {
         return denied();
     }
     let outcome = if identity::presented(&parts.headers) {
@@ -377,7 +379,8 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
         };
         execute(st, &name, &life, action, Caller::Owner(project)).await.map(|mut data| {
             if searching {
-                data["sync_supported"] = json!(can_sync);
+                data["sync_supported"] = json!(owner_device);
+                data["team_supported"] = json!(owner_device);
             }
             data
         })
@@ -492,6 +495,17 @@ async fn execute(
             true
         }
     };
+    if let Action::Team { command } = action {
+        if agent {
+            return Err(Error::UnknownProject);
+        }
+        let mut response = team::execute(&st, &authorized, command).await?;
+        if scope(&st, name).await? != authorized {
+            return Err(Error::ScopeChanged);
+        }
+        response["scope_id"] = json!(authorized.project);
+        return Ok(response);
+    }
     let dir = st.hangar_dir.clone();
     let sync_key = if let Action::Sync { command } = &action {
         replication::command_key(&st, command, authorized.generation).await?

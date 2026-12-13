@@ -69,6 +69,7 @@ impl Notebook {
                         .into_any_element(),
                 ))
             })
+            .when(self.team_supported, |el| el.child(self.team_row(cx)))
             .when_some(self.semantic.as_ref(), |el, status| {
                 el.child(self.semantic_row(status, cx))
             })

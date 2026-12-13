@@ -162,6 +162,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
+        "memory-team" => Some(private_memory::team),
         "memory-first-prompt" => Some(private_memory::first_prompt),
         "memory-sync" => Some(private_memory::sync),
         "memory-semantic" => Some(private_memory::semantic),

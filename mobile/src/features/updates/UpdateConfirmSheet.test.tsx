@@ -132,6 +132,12 @@ describe('folha "Atualizar?"', () => {
     expect(el.textContent).toContain(m.memory_sync_retry());
   });
 
+  it('a novidade das decisões da equipe mostra a confirmação antes de publicar', async () => {
+    await open(() => json({ ...notes, news: [{ ...notes.news[0], animation: 'memory-team' }] }));
+    expect(el.textContent).toContain(m.memory_team_review());
+    expect(el.textContent).toContain(m.memory_team_publish());
+  });
+
   it('aviso trava o Atualizar até "Entendi"; confirma e guarda cartões e correções do celular', async () => {
     const { request, onClose } = await open(() => json(notes));
     expect(el.textContent).toContain('v1.0 → v1.1');

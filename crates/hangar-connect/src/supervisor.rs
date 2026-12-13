@@ -766,14 +766,25 @@ impl Supervisor {
     /// Primeiro uso de um site: o proxy entra na sessão viva do túnel e o Caddy, que só lê a configuração ao subir,
     /// volta uma vez. Gravado antes da troca, nada repete isso. Cancelada no meio deixaria o Connect parado: quem chama
     /// usa tarefa própria. Devolve a ligação e se esta foi a primeira publicação do site.
-    async fn publish(&self, port: &watch::Sender<bool>, closed: ConnectError, published: fn(&mut Linked) -> &mut bool) -> Result<(Linked, bool), ConnectError> {
-        let _linking = self.linking.lock().await;
+    async fn publish(&self, port: &watch::Sender<bool>, closed: ConnectError, published: fn(&mut Linked) -> &mut bool,
+                     limit: Option<(tokio::time::Instant, &str)>) -> Result<(Linked, bool), ConnectError> {
+        let expired = || ConnectError::new(StatusCode::GATEWAY_TIMEOUT, "connect_guest_timeout", "o prazo para iniciar a publicação do convite venceu");
+        let _linking = match limit {
+            Some((deadline, _)) => tokio::time::timeout_at(deadline, self.linking.lock()).await.map_err(|_| expired())?,
+            None => self.linking.lock().await,
+        };
         if !*port.borrow() {
             return Err(closed);
         }
         let Some(mut linked) = self.read_linked().await? else {
             return Err(ConnectError::new(StatusCode::CONFLICT, "connect_not_linked", "esta máquina não está ligada ao Connect"));
         };
+        if let Some((deadline, expected)) = limit {
+            if tokio::time::Instant::now() >= deadline { return Err(expired()); }
+            if linked.guest_host != expected {
+                return Err(ConnectError::new(StatusCode::CONFLICT, "connect_guest_changed", "o endereço do convite mudou"));
+            }
+        }
         if *published(&mut linked) {
             // Troca anterior que falhou depois de gravar: parado, o pedido do dono religa; de pé, repete a troca.
             self.serve_published(&linked).await?;
@@ -781,7 +792,12 @@ impl Supervisor {
         }
         *published(&mut linked) = true;
         let (dir, saved) = (self.dir.clone(), linked.clone());
-        off_thread(move || state::write(&dir, &saved)).await?;
+        let deadline = limit.map(|(deadline, _)| deadline);
+        off_thread(move || {
+            // A fila de escrita também pode consumir o prazo. Após gravar, a troca precisa terminar.
+            if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) { return Err(expired()); }
+            state::write(&dir, &saved)
+        }).await?;
         self.serve_published(&linked).await?;
         Ok((linked, true))
     }
@@ -802,8 +818,20 @@ impl Supervisor {
     }
 
     pub async fn publish_guest(&self) -> Result<Linked, ConnectError> {
+        self.publish_guest_with(None).await
+    }
+
+    /// A solicitação vale apenas para o host conferido antes de entrar na fila.
+    ///
+    /// # Errors
+    /// Recusa uma solicitação vencida, uma troca de host ou uma falha de publicação.
+    pub async fn publish_guest_until(&self, deadline: tokio::time::Instant, expected: &str) -> Result<Linked, ConnectError> {
+        self.publish_guest_with(Some((deadline, expected))).await
+    }
+
+    async fn publish_guest_with(&self, limit: Option<(tokio::time::Instant, &str)>) -> Result<Linked, ConnectError> {
         let closed = ConnectError::new(StatusCode::CONFLICT, "connect_guest_port_closed", format!("a porta do convite ({GUEST_PORT}) não abriu neste servidor"));
-        let (linked, _) = self.publish(&self.guest_port, closed, |linked| &mut linked.guest_published).await?;
+        let (linked, _) = self.publish(&self.guest_port, closed, |linked| &mut linked.guest_published, limit).await?;
         if let Some(refused) = self.site_refused(&linked.guest_host) {
             return Err(refused);
         }
@@ -815,7 +843,7 @@ impl Supervisor {
     pub async fn publish_preview(&self) -> Result<(String, bool), ConnectError> {
         let cause = lock(&self.live).preview_port_error.clone().map(|error| format!(": {error}")).unwrap_or_default();
         let closed = ConnectError::new(StatusCode::CONFLICT, "connect_preview_port_closed", format!("a porta da prévia ({PREVIEW_PORT}) não abriu neste servidor{cause}"));
-        let (linked, first) = self.publish(&self.preview_port, closed, |linked| &mut linked.preview_published).await?;
+        let (linked, first) = self.publish(&self.preview_port, closed, |linked| &mut linked.preview_published, None).await?;
         // Sem o túnel e o Caddy de pé o link sairia sem abrir para ninguém. Na primeira publicação quem espera é a conferência de fora.
         if !first && !self.until_enabled().await {
             let cause = self.status().error.map(|error| format!(": {error}")).unwrap_or_default();
@@ -898,7 +926,7 @@ impl Supervisor {
     pub async fn publish_hook(&self) -> Result<(String, bool), ConnectError> {
         let cause = lock(&self.live).hook_port_error.clone().map(|error| format!(": {error}")).unwrap_or_default();
         let closed = ConnectError::new(StatusCode::CONFLICT, "connect_hook_port_closed", format!("a porta de webhooks ({WEBHOOK_PORT}) não abriu neste servidor{cause}"));
-        let (linked, first) = self.publish(&self.hook_port, closed, |linked| &mut linked.hook_published).await?;
+        let (linked, first) = self.publish(&self.hook_port, closed, |linked| &mut linked.hook_published, None).await?;
         let host = linked.resolved_hook_host().ok_or_else(Linked::invalid)?;
         if !first && !self.until_enabled().await {
             let cause = self.status().error.map(|error| format!(": {error}")).unwrap_or_default();
@@ -2171,11 +2199,34 @@ mod tests {
         state::write(dir.path(), &Linked { preview_published: true, ..linked.clone() }).unwrap();
         supervisor.preview_port_opened();
         let closed = ConnectError::new(StatusCode::CONFLICT, "connect_preview_port_closed", "porta fechada");
-        let (_, first) = supervisor.publish(&supervisor.preview_port, closed, |linked| &mut linked.preview_published).await.unwrap();
+        let (_, first) = supervisor.publish(&supervisor.preview_port, closed, |linked| &mut linked.preview_published, None).await.unwrap();
         assert!(!first, "já estava gravado como publicado");
         let served = supervisor.run.lock().await.as_ref().expect("a supervisão parou").linked.borrow().preview_published;
         assert!(served, "o site gravado não chegou à supervisão de pé");
         supervisor.stop().await;    }
+
+    #[tokio::test(start_paused = true)]
+    async fn team_guest_publication_never_starts_after_expiry_or_a_change_of_host() {
+        let (supervisor, linked, dir) = linked_supervisor("publicar-prazo", None, "http://127.0.0.1:9");
+        supervisor.guest_port_opened();
+        let starts = supervisor.publish_starts();
+        let held = supervisor.linking.lock().await;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let error = supervisor.publish_guest_until(deadline, &linked.guest_host).await.err().expect("prazo vencido na fila");
+        assert_eq!(error.status, StatusCode::GATEWAY_TIMEOUT);
+        drop(held);
+        let error = supervisor.publish_guest_until(deadline, &linked.guest_host).await.err().expect("prazo vencido com a trava livre");
+        assert_eq!(error.status, StatusCode::GATEWAY_TIMEOUT);
+        let error = supervisor.publish_guest_until(Instant::now() + Duration::from_secs(30), "outro--guest.acme.hangar.dev.br")
+            .await.err().expect("o host mudou");
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert!(!state::read(dir.path()).unwrap().unwrap().guest_published);
+        assert!(!starts.has_changed().unwrap());
+        let result = supervisor.publish_guest_until(Instant::now() + Duration::from_secs(30), &linked.guest_host).await.unwrap();
+        assert!(result.guest_published);
+        assert!(starts.has_changed().unwrap());
+        supervisor.stop().await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_publish_that_starts_the_stopped_connect_is_announced_and_one_on_the_running_connect_is_not() {

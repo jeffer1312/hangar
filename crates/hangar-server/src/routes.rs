@@ -101,6 +101,8 @@ pub struct AppState {
     pub hangar_dir: std::path::PathBuf,
     pub(crate) recall: crate::memory::recall::Service,
     pub(crate) memory_sync: crate::memory::replication::Service,
+    pub(crate) team_locks: crate::memory::team::RegistryLocks,
+    pub(crate) team_transport: crate::memory::team::transport::Service,
     pub(crate) embeddings: crate::memory::embedding::Service,
     /// Relógio e sufixo dos nomes do cofre de anexos; o teste de contrato fixa os da referência.
     pub upload_naming: crate::uploads::store::Naming,
@@ -394,6 +396,8 @@ impl AppState {
             hangar_dir, device_install,
             recall: Default::default(),
             memory_sync: Default::default(),
+            team_locks: Default::default(),
+            team_transport: Default::default(),
             embeddings: Default::default(),
             upload_naming: Default::default(),
             upload_media: Default::default(),
@@ -810,6 +814,7 @@ fn guest_router_with(state: Arc<AppState>, pair: Option<Arc<PairState>>) -> Rout
     session_routes(pass_registered).fallback(pass_any).with_state(state.clone())
         .merge(crate::share::guest_routes::guest_router(share.clone(), crate::share::guest_routes::owner_name()))
         .merge(crate::share::pair_routes::guest_pair_router(pair))
+        .merge(crate::memory::team::guest_router(state.clone()))
         .layer(axum::middleware::from_fn_with_state(Arc::new(crate::share::gate::Gate::new(share)), crate::share::gate::guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::startup::guard))
         .layer(axum::middleware::from_fn_with_state(state, guest_edge_rules))
