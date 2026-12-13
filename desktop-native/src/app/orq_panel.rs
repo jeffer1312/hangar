@@ -375,7 +375,7 @@ impl Hangar {
                     .child(div().flex().items_center().gap_2().text_xs().text_color(theme::muted())
                         .children(decision.task.map(|task| chip(format!("T{task}"), theme::warning())))
                         .child(tr_shared("orq_decision_unanswered", &[("time", &time)])))
-                    .child(div().text_sm().text_color(theme::text()).whitespace_normal().child(decision.question.clone()))
+                    .child(div().text_sm().text_color(theme::text()).whitespace_normal().child(questions::linked_text(&decision.question, &format!("orq-question-{index}"))))
                     .child(div().flex().flex_wrap().gap_1()
                         .children(parecer.filter(|_| !history).map(|path| Button::new(SharedString::from(format!("orq-parecer-{index}"))).ghost().xsmall()
                             .label(tr_shared("orq_open_parecer", &[]))

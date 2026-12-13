@@ -389,7 +389,9 @@ impl Receiver for ServerReceiver {
 
     fn deliver_text<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            crate::session_write::input::deliver_text(&self.0, name, text).await.map(drop)
+            // A fila do pacote já contou na máquina de origem.
+            crate::session_write::message_source::MessageContext::default()
+                .scope(crate::session_write::input::deliver_text(&self.0, name, text)).await.map(drop)
                 .map_err(|detail| detail["code"].as_str().unwrap_or("-").to_owned())
         })
     }

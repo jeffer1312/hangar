@@ -322,7 +322,9 @@ impl Host for Live {
     fn automations(&self) -> Result<bool, &'static str> { super::automations(&self.st) }
     fn deliver<'a>(&'a self, target: &'a str, text: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            crate::session_write::input::deliver_text(&self.st, target, text).await
+            // A rota de encadeamento só aceita o dono.
+            let message = crate::session_write::message_source::MessageContext::automation(&self.st, true);
+            message.scope(crate::session_write::input::deliver_text(&self.st, target, text)).await
                 .map_err(|d| d["code"].as_str().unwrap_or("erro_envio_falhou_desconhecida").to_owned())
         })
     }

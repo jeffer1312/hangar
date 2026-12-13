@@ -195,7 +195,8 @@ impl RuntimeRegistry {
                         .join(conv)
                         .join(".system_generated/logs/transcript_full.jsonl");
                     next.conversation = Some(conv.to_owned());
-                    let _ = crate::session_open::record::write(&env.home, &next);
+                    crate::session_open::record::write(&env.home, &next)
+                        .map_err(|_| error("session_transfer_publish_failed"))?;
                     if context.is_some() {
                         record.boundary = Some(ImportBoundary {
                             thread_id: conv.to_owned(),
@@ -267,6 +268,8 @@ impl RuntimeRegistry {
                                 && !info.session_key.is_empty()
                                 && let Some(jsonl) = info.jsonl.as_deref()
                             {
+                                crate::session_open::record::remember_privacy(&env.home, &next.key, Some(&info.session_key))
+                                    .map_err(|_| error("session_transfer_publish_failed"))?;
                                 record.boundary = Some(ImportBoundary {
                                     thread_id: info.session_key,
                                     rollout_path: jsonl.to_string_lossy().into_owned(),
@@ -514,6 +517,8 @@ impl RuntimeRegistry {
                             && !info.session_key.is_empty()
                             && let Some(jsonl) = info.jsonl.as_deref()
                         {
+                            crate::session_open::record::remember_privacy(&env.home, &next.key, Some(&info.session_key))
+                                .map_err(|_| error("session_transfer_publish_failed"))?;
                             record.boundary = Some(ImportBoundary {
                                 thread_id: info.session_key,
                                 rollout_path: jsonl.to_string_lossy().into_owned(),

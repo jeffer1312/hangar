@@ -1,6 +1,8 @@
 //! Uma rodada de sonho: analisadores em paralelo, um organizador, e a conferência antes de qualquer
 //! máquina ser tocada. Quem grava a memória é quem chama, com o resultado conferido daqui.
 
+pub mod review;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;

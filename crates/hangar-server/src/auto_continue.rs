@@ -341,7 +341,8 @@ impl Host for Native {
 
 /// O texto automático pelo `/input`. `Ok(true)`: entregue; `Ok(false)`: na fila da sessão.
 pub(crate) async fn send_text(st: &AppState, name: &str, text: &str) -> Result<bool, String> {
-    let (status, reply) = crate::session_write::input::write_input(st, name, text, false).await;
+    let message = crate::session_write::message_source::MessageContext::session_automation(st, name);
+    let (status, reply) = message.scope(crate::session_write::input::write_input(st, name, text, false)).await;
     if status.is_success() { return Ok(reply["delivered"] == true); }
     Err(reply["detail"]["code"].as_str().unwrap_or("auto_continue_send_refused").to_owned())
 }

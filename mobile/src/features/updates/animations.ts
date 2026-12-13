@@ -1,3 +1,4 @@
+import { PrivateMemoryAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
@@ -119,6 +120,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'pedido-na-sessao': SessionVaultAnimation,
   'sem-projeto': NoProjectAnimation,
   'sonho-da-memoria': DreamAnimation,
+  'private-memory': PrivateMemoryAnimation,
   'sugestao-de-nome': RenameSuggestionAnimation,
   'tela-de-status': StatusAnimation,
   'saude-do-hangar': HealthIconAnimation,

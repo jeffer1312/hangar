@@ -10,6 +10,9 @@ pub fn command(home: &Path, mode: &str) -> Result<String, String> {
 struct ServerHost;
 
 impl hangar_provider_hooks::Host for ServerHost {
+    fn memory_brief(&self, context: &hangar_agent_hooks::Context, conversation: &str) -> Option<String> {
+        hangar_agent_hooks::memory_brief(context, conversation, crate::connectors_cli::local_server)
+    }
     fn log_base(&self) -> Option<PathBuf> {
         crate::runtime::local_policy::log_base()
     }

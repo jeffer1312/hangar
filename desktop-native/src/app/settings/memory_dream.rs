@@ -64,6 +64,8 @@ struct Suggestion {
 
 #[derive(Clone, Deserialize)]
 struct Status {
+    #[serde(default)]
+    private_memory: bool,
     projects: Vec<Project>,
     #[serde(default)]
     month: Month,
@@ -281,7 +283,7 @@ impl Hangar {
         let (label, runtime) = (self.server_label(cx), self.runtime.clone());
         let this = &*self;
         // Vive enquanto a página é desenhada: reabrir a página relê tudo.
-        let page = window.use_keyed_state(SharedString::from(format!("memory-dream-{}", api.identity())), cx, |window, cx| {
+        let page = window.use_keyed_state(SharedString::from(format!("memory-dream-{}-{}", api.identity(), self.settings_ui.memory_epoch)), cx, |window, cx| {
             DreamPage::new(api.clone(), runtime, this.dream_targets(label), window, cx)
         });
         // O cabeçalho sai da própria página: Sonhar agora e Parar mudam o estado dela.
@@ -293,7 +295,13 @@ impl Hangar {
             }
             page.header(cx)
         });
-        SettingsPage::new(header, div().child(page))
+        let lead = match page.read(cx).status.as_ref() {
+            Some(status) if status.private_memory => "memory_beta_dream_lead",
+            Some(_) => "dream_lead",
+            None => "memory_beta_dream_hint",
+        };
+        SettingsPage::new(header, div().flex().flex_col().gap_3().child(self.private_memory(false, window, cx))
+            .child(section_head(IconName::Moon, t("memory_beta_dream"), Some(t(lead)), None, px(0.))).child(page))
     }
 
     /// As máquinas da pessoa (sem convite, desligada nem par externo); num servidor só sem lista, a ativa.
@@ -818,7 +826,7 @@ impl DreamPage {
 
     /// O cabeçalho fixo: a ação principal da rodada, Sonhar agora ou, com o sonho no ar, Parar.
     fn header(&self, cx: &mut Context<Self>) -> PageHeader {
-        let header = PageHeader::new(t("dream_title")).lead(t("dream_lead"));
+        let header = PageHeader::new(t("dream_title"));
         let (Some(_), Some(status)) = (self.config.as_ref(), self.status.as_ref()) else { return header };
         let action = match &self.progress {
             Some(p) => Button::new("dream-stop")
@@ -968,7 +976,8 @@ impl DreamPage {
         let running = self.progress.is_some() || status.running.is_some() || self.busy.iter().any(|b| b.starts_with("run:"));
         let machines = project.machines.iter().map(|m| self.machine_label(m)).collect::<Vec<_>>().join(", ");
         let live = self.row_state(&project.id).cloned();
-        let sessions = project.new_sessions.map(|n| tr_shared("dream_new_sessions", &[("n", &n.to_string())])).unwrap_or_default();
+        let count_key = if project.id.starts_with("memory:") { "memory_beta_new_items" } else { "dream_new_sessions" };
+        let sessions = project.new_sessions.map(|n| tr_shared(count_key, &[("n", &n.to_string())])).unwrap_or_default();
         let joined = |parts: &[&str]| parts.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
         let facts: AnyElement = match live.as_ref() {
             Some(p) if p.status == "queued" => joined(&[machines.as_str(), sessions.as_str(), t("dream_row_queued").as_str()]).into_any_element(),
@@ -985,7 +994,7 @@ impl DreamPage {
                 let done = tr_shared("dream_row_done", &[("notes", &notes_summary(p.notes)), ("cost", &usd(p.cost_usd))]);
                 joined(&[machines.as_str(), done.as_str()]).into_any_element()
             }
-            _ => facts(machines, project.new_sessions, project.last_dream_at.as_deref().map(|at| (local_time(at), project.last_cost_usd)))
+            _ => facts(joined(&[&machines, &sessions]), None::<u64>, project.last_dream_at.as_deref().map(|at| (local_time(at), project.last_cost_usd)))
                 .into_any_element(),
         };
         // Durante a rodada vale o erro dela; o `last_error` de antes seria velho.
@@ -1271,7 +1280,7 @@ impl Render for DreamPage {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(t("dream_machine_hint"))
+            .child(t(if status.private_memory { "memory_beta_dream_machine" } else { "dream_machine_hint" }))
             .children(unconfirmed.iter().map(|label| div().text_color(theme::danger_text()).child(tr_shared("dream_machine_unconfirmed", &[("server", label)]))))
             .children(self.targets.iter().filter_map(|t| {
                 t.error.as_ref().map(|e| div().text_color(theme::danger_text()).whitespace_normal().child(format!("{}: {e}", t.label)))
@@ -1282,14 +1291,14 @@ impl Render for DreamPage {
         };
         let spent = tr_shared("dream_month_value", &[("key", &key_spent), ("account", &usd(status.month.account_usd))]);
         let settings = settings_box()
-            .child(setting_row(false, IconName::Moon, t("dream_enabled"), div().child(t("dream_enabled_hint")), true, enabled.into_any_element()))
-            .child(setting_row(false, IconName::User, t("dream_user_memory"), div().child(t("dream_user_memory_hint")), true, user_memory.into_any_element()))
+            .child(setting_row(false, IconName::Moon, t("dream_enabled"), div().child(t(if status.private_memory { "memory_beta_dream_enabled" } else { "dream_enabled_hint" })), true, enabled.into_any_element()))
+            .when(!status.private_memory, |el| el.child(setting_row(false, IconName::User, t("dream_user_memory"), div().child(t("dream_user_memory_hint")), true, user_memory.into_any_element())))
             .child(setting_row(false, IconName::Server, t("dream_machine"), machine_desc, true, self.machine_picker(&config, cx)))
             .child(setting_row(false, IconName::Key, t("dream_key"), self.described(Some("dream_key_hint"), Field::Key), true,
                 self.field_control(Field::Key, 220., "dream_key")))
             .child(setting_row(false, IconName::Clock, t("dream_hour"), self.described(None, Field::Hour), true,
                 self.field_control(Field::Hour, 88., "dream_hour")))
-            .child(setting_row(false, IconName::Coins, t("dream_project_cap"), self.described(Some("dream_project_cap_hint"), Field::ProjectCap),
+            .child(setting_row(false, IconName::Coins, t("dream_project_cap"), self.described(Some(if status.private_memory { "memory_beta_dream_cap" } else { "dream_project_cap_hint" }), Field::ProjectCap),
                 true, self.field_control(Field::ProjectCap, 96., "dream_project_cap")))
             .child(setting_row(false, IconName::Wallet, t("dream_month_cap"), self.described(Some("dream_month_cap_hint"), Field::MonthCap),
                 true, self.field_control(Field::MonthCap, 96., "dream_month_cap")))
@@ -1305,7 +1314,7 @@ impl Render for DreamPage {
                 .items_center()
                 .gap_2()
                 .child(chrome::small_icon(IconName::Folder, 28., theme::faint()))
-                .child(muted(t("dream_projects_empty")))
+                .child(muted(t(if status.private_memory { "memory_beta_dream_empty" } else { "dream_projects_empty" })))
         } else {
             settings_box().children(status.projects.iter().map(|p| self.project_row(p, &status, cx)))
         };

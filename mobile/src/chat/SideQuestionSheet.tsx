@@ -5,6 +5,8 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { fmtWhen, formataErro, historicoLateral, perguntaLateral } from '@hangar/core';
 import type { PerguntaLateral } from '@hangar/core';
 import { Sheet } from '../ui/Sheet';
+import { InlineText } from './InlineText';
+import { onMarkdownLinkPress } from './openTextLink';
 import { mkMarkdownStyle } from './AssistantBubble';
 import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
@@ -99,17 +101,17 @@ export function SideQuestionSheet({ open, serverId, name, question, onClose }: {
           {(items ?? []).map((it) => (
             <View key={it.ts} style={[styles.item, { backgroundColor: superficie(theme, 0.6) }]}>
               <View style={styles.questionRow}>
-                <Text style={[styles.question, { color: theme.tokens.text.primary }]}>{it.question}</Text>
+                <InlineText plain style={[styles.question, { color: theme.tokens.text.primary }]}>{it.question}</InlineText>
                 <Text style={[styles.time, { color: theme.tokens.text.muted }]}>{fmtWhen(it.ts)}</Text>
               </View>
-              <EnrichedMarkdownText markdown={it.answer} markdownStyle={markdownStyle} flavor="github" />
+              <EnrichedMarkdownText markdown={it.answer} markdownStyle={markdownStyle} flavor="github" onLinkPress={onMarkdownLinkPress} />
               {it.fonte === 'pane' ? <Text style={[styles.warn, { color: theme.tokens.text.muted }]}>{m.btw_talvez_cortada()}</Text> : null}
               {it.salvo === false ? <Text style={[styles.warn, { color: theme.tokens.text.muted }]}>{m.btw_nao_guardada()}</Text> : null}
             </View>
           ))}
           {inFlight ? (
             <View style={[styles.item, { backgroundColor: superficie(theme, 0.6) }]} accessibilityLiveRegion="polite">
-              <Text style={[styles.question, { color: theme.tokens.text.primary }]}>{inFlight}</Text>
+              <InlineText plain style={[styles.question, { color: theme.tokens.text.primary }]}>{inFlight}</InlineText>
               <View style={styles.questionRow}>
                 <ActivityIndicator size="small" color={theme.tokens.text.secondary} />
                 <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.btw_respondendo()}</Text>

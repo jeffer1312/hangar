@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { linkedText } from './OptionButtons.svelte';
   import { untrack } from 'svelte';
   import { renderMarkdown } from '../lib/markdown';
   import { intlLocale } from '../lib/locale';
@@ -202,8 +203,8 @@
         <!-- O caret vive na linha do resumo quando o painel é TUDO que veio no preview: o bloco de
              prosa abaixo (que normalmente o carrega) não é renderizado nesse caso, e sem ele a
              bolha ficava sem nenhum sinal de "ainda escrevendo" enquanto o turno durasse. -->
-        <summary>{todo.head}{#if !todo.rest}<span class="caret" aria-hidden="true"></span>{/if}</summary>
-        <pre class="todo-body">{todo.body}</pre>
+        <summary>{@render linkedText(todo.head, true)}{#if !todo.rest}<span class="caret" aria-hidden="true"></span>{/if}</summary>
+        <pre class="todo-body">{@render linkedText(todo.body, true)}</pre>
       </details>
     {/if}
     {#if md}
@@ -223,13 +224,13 @@
            Com painel Todo na tela ele sai DAQUI (vai pro <details> acima): quando o painel é tudo,
            este ramo nem renderiza e o caret fica no <summary> — sem esse corte o painel do Kimi
            aparecia cru na prévia, o motivo deste branch existir. -->
-      <div class="prose plain full" bind:this={plainEl}><span class="live">{todo ? todo.rest : textoPrevia}<span class="caret" aria-hidden="true"></span></span></div>
+      <div class="prose plain full" bind:this={plainEl}><span class="live">{@render linkedText(todo ? todo.rest : textoPrevia, true)}<span class="caret" aria-hidden="true"></span></span></div>
     {:else if !full && (!todo || todo.rest)}
       <!-- O <span> em volta do texto+caret NÃO é decorativo: o .prose.plain é flex (pro corte por
            cima, ver o CSS), e num flex container um nó de texto SOLTO vira item anônimo próprio —
            o caret virava um segundo item, numa linha só dele, em vez de piscar colado na última
            palavra. Com um item único, o conteúdo volta a fluir inline lá dentro. -->
-      <div class="prose plain" class:masked={plainOverflows} bind:this={plainEl}><span class="live">{todo ? todo.rest : textoPrevia}<span class="caret" aria-hidden="true"></span></span></div>
+      <div class="prose plain" class:masked={plainOverflows} bind:this={plainEl}><span class="live">{@render linkedText(todo ? todo.rest : textoPrevia, true)}<span class="caret" aria-hidden="true"></span></span></div>
     {/if}
   {:else}
     <!-- Os botões gerados no Markdown têm foco e Enter próprios; este clique só delega a ação deles. -->

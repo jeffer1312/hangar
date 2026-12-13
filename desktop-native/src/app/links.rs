@@ -23,7 +23,7 @@ impl Global for Owner {}
 
 /// Link do chat ou da página. O que não vai ao painel (`to_panel`) vai ao navegador do sistema. Só http(s).
 pub fn open_link(url: &str, external: bool, window: &mut Window, cx: &mut App) {
-    if !(url.starts_with("https://") || url.starts_with("http://")) { return; }
+    if crate::http_links::url_len(url) == 0 { return; }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if to_panel(url, external) && let Some(owner) = cx.try_global::<Owner>().and_then(|o| o.0.upgrade()) {
         owner.update(cx, |this, cx| this.open_in_browser_panel(url.to_owned(), window, cx));

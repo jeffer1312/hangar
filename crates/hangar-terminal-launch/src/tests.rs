@@ -83,6 +83,7 @@ fn the_pane_does_not_inherit_what_belongs_to_another_session() {
     let unset: Vec<&str> = command.split(" -u ").skip(1).map(|rest| rest.split(' ').next().unwrap()).collect();
     for var in ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS", "HANGAR_PLUGIN_URL", "HANGAR_PLUGIN_TOKEN",
         "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_API_KEY", "JEV_TEXTO_CMD", "CP_ENGINE", "CP_ENGINE_SERVICE_TIER",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "HANGAR_MEMORY_BETA", "HANGAR_PREVIOUS_AUTO_MEMORY",
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "HANGAR_CANO_KEY", "CP_PI_SESSION", "CP_AUTH_TOKEN", "HANGAR_INTERNAL_SECRET"] {
         assert!(unset.contains(&var), "{var} não sai: {command}");
     }
@@ -94,7 +95,8 @@ fn the_pane_does_not_inherit_what_belongs_to_another_session() {
     let client = client_command("tmux");
     let removed: Vec<String> = client.as_std().get_envs().filter(|(_, v)| v.is_none())
         .map(|(k, _)| k.to_string_lossy().into_owned()).collect();
-    for var in ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SUBAGENT_MODEL", "HANGAR_PLUGIN_TOKEN", "TYPESAFE_API_KEY", "CP_AUTH_TOKEN"] {
+    for var in ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "HANGAR_MEMORY_BETA", "HANGAR_PREVIOUS_AUTO_MEMORY",
+        "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SUBAGENT_MODEL", "HANGAR_PLUGIN_TOKEN", "TYPESAFE_API_KEY", "CP_AUTH_TOKEN"] {
         assert!(removed.iter().any(|r| r == var), "{var} fica no cliente: {removed:?}");
     }
     #[cfg(unix)]

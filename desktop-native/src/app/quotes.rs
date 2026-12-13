@@ -576,7 +576,7 @@ impl Hangar {
                 let key = format!("{id}#u{n}");
                 let extensions = citation_extensions(&key, cx.weak_entity());
                 let view = self.text_view_with_extensions(&key, id, markdown.clone(), extensions.clone(), cx);
-                collapse(chat_text(&view, cx).on_link_click(open_web_link)
+                collapse(chat_text(&view, cx)
                     .markdown_extensions(extensions), clamp, false).into_any_element()
             }
             Piece::Quote(quote, markdown) => self.render_quote(id, *n, quote, markdown, clamp, cx),
@@ -598,10 +598,10 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, _, cx| this.go_to_quote(go.clone(), cx)))));
         let body = div().id(SharedString::from(format!("{key}-body"))).pl(px(10.)).border_l_2().border_color(theme::accent())
             .when(has_source, |el| el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.go_to_quote(back.clone(), cx))))
-            .child(collapse(chat_text(&view, cx).on_link_click(open_web_link)
+            .child(collapse(chat_text(&view, cx)
                 .markdown_extensions(extensions), clamp, false).text_color(theme::muted()));
         div().flex().flex_col().gap(px(4.)).child(head).child(body)
-            .when(!comment.is_empty(), |el| el.child(div().pt(px(2.)).whitespace_normal().child(comment)))
+            .when(!comment.is_empty(), |el| el.child(div().pt(px(2.)).whitespace_normal().child(questions::linked_text(&comment, &format!("{key}-comment")))))
             .into_any_element()
     }
 
@@ -622,7 +622,7 @@ impl Hangar {
         div().flex().flex_col().gap(px(4.)).child(head)
             .when(full_path, |el| el.child(div().truncate().font_family(theme::MONO).text_xs().text_color(theme::faint()).child(code.path.clone())))
             .child(body)
-            .when(!comment.is_empty(), |el| el.child(div().pt(px(2.)).whitespace_normal().child(comment)))
+            .when(!comment.is_empty(), |el| el.child(div().pt(px(2.)).whitespace_normal().child(questions::linked_text(&comment, &format!("{key}-comment")))))
             .into_any_element()
     }
 
@@ -643,11 +643,11 @@ impl Hangar {
                     .child(div().text_xs().text_color(theme::muted()).flex_shrink_0().child(tr_shared("cite_element", &[])))
                     .child(div().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(label)))
                 .when(!element.title.is_empty(), |el| el.child(div().truncate().text_xs().text_color(theme::muted()).child(element.title.clone())))
-                .child(div().truncate().font_family(theme::MONO).text_xs().text_color(theme::faint()).child(element.url.clone()))
+                .child(div().truncate().font_family(theme::MONO).text_xs().text_color(theme::faint()).child(questions::linked_text(&element.url, &format!("{key}-url"))))
                 .when_some(html, |el, button| el.child(div().flex().child(button)))
                 .when(open, |el| el.child(div().p(px(8.)).rounded(px(6.)).bg(theme::raised()).font_family(theme::MONO).text_xs()
                     .text_color(theme::muted()).whitespace_normal().child(element.html.clone()))))
-            .when(!comment.is_empty(), |el| el.child(div().pt(px(2.)).whitespace_normal().child(comment)))
+            .when(!comment.is_empty(), |el| el.child(div().pt(px(2.)).whitespace_normal().child(questions::linked_text(&comment, &format!("{key}-comment")))))
             .into_any_element()
     }
 

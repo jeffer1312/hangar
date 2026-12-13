@@ -176,11 +176,16 @@ fn latest_inline_for_session(
             }
             return Ok(Some(record));
         }
-        if !conversation.is_empty()
-            && let Some(jsonl) = path
-            && let Some(updated) = bind_inline_boundary(home, &id, conversation, jsonl)
-        {
-            record = updated;
+        if !conversation.is_empty() && let Some(jsonl) = path {
+            // O histórico composto só pode aparecer depois da proteção da conversa de destino.
+            if let Some(key) = record["destination_meta"]["key"].as_str().filter(|key| !key.is_empty())
+                .or_else(|| hangar_api::session::runtime_key(lifecycle_id))
+            {
+                crate::session_open::record::remember_privacy(home, key, Some(conversation))?;
+            }
+            if let Some(updated) = bind_inline_boundary(home, &id, conversation, jsonl) {
+                record = updated;
+            }
         }
         return Ok(Some(record));
     }

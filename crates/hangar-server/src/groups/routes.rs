@@ -30,6 +30,7 @@ use super::service::{GroupError, GroupService, JoinOutcome, JoinOwned, PromoteEr
 use crate::routes::{AppState, cors, gate, pass_any};
 use crate::runtime::ingress::IngressPass;
 use crate::session_write::input::{deliver_text, json_content_type};
+use crate::session_write::message_source::MessageContext;
 use crate::session_write::{BODY_LIMIT, busy_body, detail_body, invalid_body, json_response, session_name, too_large};
 use crate::transcript::py::{py_repr, py_str};
 
@@ -63,7 +64,14 @@ pub fn router() -> Router<Arc<AppState>> {
 }
 
 /// Pedido do dono que o Rust atende, com o corpo já lido.
-pub(super) struct Asked { pub(super) st: Arc<AppState>, pub(super) groups: Arc<GroupService>, pub(super) name: String, parts: Parts, bytes: Bytes }
+pub(super) struct Asked {
+    pub(super) st: Arc<AppState>,
+    pub(super) groups: Arc<GroupService>,
+    pub(super) name: String,
+    pub(super) message: MessageContext,
+    parts: Parts,
+    bytes: Bytes,
+}
 
 /// Pedido que chegou pela ponte privada: o Python já autorizou quem pediu. O que a rota repassaria
 /// ao Python volta como erro, porque lá ele pediria à ponte de novo.
@@ -90,9 +98,21 @@ impl Asked {
             cors(req.headers(), response.headers_mut());
             return Err(response);
         };
+        let mut message = MessageContext::request(&st, &req, owner);
+        // A CLI antiga usa o token do dono mesmo em sessões de convidados.
+        if matches!(req.uri().path().rsplit('/').next(), Some("pair" | "group-message"))
+            && message.wire_source() == "unknown"
+            && !crate::telemetry_hooks::terminal::owner_in(&st, &name)
+        {
+            message = MessageContext::default();
+        }
         let (parts, body) = req.into_parts();
         let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else { return Err(too_large(&parts.headers)) };
-        Ok(Asked { st, groups, name, parts, bytes })
+        Ok(Asked { st, groups, name, message, parts, bytes })
+    }
+
+    pub(super) fn automatic(&self) -> MessageContext {
+        self.message.with_source(hangar_telemetry::events::MessageSource::Hangar)
     }
 
     /// Corpo estrito como o `_StrictBody`; o que não casa (campo a mais, tipo errado, surrogate
@@ -302,7 +322,7 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         let args = TextArgs { me: m.clone(), others: members.iter().filter(|x| *x != m).cloned().collect(), task: task.clone(),
             contract: ContractLine { path: Some(contract.clone()), remote_owner: None }, harness: inside.clone(), ..Default::default() };
         let sent = match protocol_text(Kind::Group, &args) {
-            Ok(text) => deliver_text(&asked.st, m, &text).await,
+            Ok(text) => asked.automatic().scope(deliver_text(&asked.st, m, &text)).await,
             Err(failed) => Err(failed),
         };
         if let Err(e) = sent { errs.push(json!({"sessao": m, "erro": e})); }
@@ -487,7 +507,7 @@ pub(super) async fn linked_child_answer(State(st): State<Arc<AppState>>, Connect
     let st_task = asked.st.clone();
     let target = asked.name.clone();
     let headers_in = asked.parts.headers.clone();
-    let answered = tokio::spawn(async move {
+    let answered = tokio::spawn(asked.message.scope(async move {
         let mut forward = Request::builder()
             .method(axum::http::Method::POST)
             .uri(format!("/api/sessions/{}/answer", super::exit::segment(&target)))
@@ -509,7 +529,7 @@ pub(super) async fn linked_child_answer(State(st): State<Arc<AppState>>, Connect
         let sent = super::link_return::answer_maybe_sent(status, &value);
         super::link_return::parent_answer_settled(&st_task, &target, &attempt, sent).await;
         (status, value, sent)
-    });
+    }));
     let (status, mut value, sent) = match answered.await {
         Ok(res) => res,
         Err(e) => {
@@ -545,7 +565,7 @@ pub(super) async fn unpair(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
     if let Some(refused) = asked.orchestrator(std::slice::from_ref(&asked.name)).await { return refused; }
     // Antes da saída, que apaga o `linked_by` das filhas ligadas de quem sai.
     let orphans = super::link_orphans::leaving(&asked.groups, &asked.name, false).await;
-    let (ex, tell) = match super::exit::leave(&asked.st, &asked.groups, &asked.name, None, "route_unpair").await {
+    let (ex, tell) = match asked.automatic().scope(super::exit::leave(&asked.st, &asked.groups, &asked.name, None, "route_unpair")).await {
         Ok(left) => left,
         Err(error) => {
             super::link_orphans::mark_after_failed_leave(&asked.st, &asked.groups, &asked.name, orphans).await;
@@ -554,10 +574,10 @@ pub(super) async fn unpair(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
     };
     drop(held);
     if ex.is_empty() { return asked.reply(StatusCode::OK, json!({"ok": true, "warning": null})); }
-    let mut errs = super::exit::notify_exit(&asked.st, &asked.groups, &asked.name, &tell).await;
+    let mut errs = asked.automatic().scope(super::exit::notify_exit(&asked.st, &asked.groups, &asked.name, &tell)).await;
     super::link_orphans::mark(&asked.st, &asked.name, orphans).await;
     let text = format!("{PREFIX} Você saiu do grupo de trabalho ({}). Volte a operar independente; use hangar-send só quando o usuário pedir.", ex.join(", "));
-    if let Err(e) = deliver_text(&asked.st, &asked.name, &text).await {
+    if let Err(e) = asked.automatic().scope(deliver_text(&asked.st, &asked.name, &text)).await {
         errs.push(json!({"sessao": asked.name, "erro": e}));
     }
     let warning = if errs.is_empty() { Value::Null } else {
@@ -627,7 +647,7 @@ pub(super) async fn group_message(State(st): State<Arc<AppState>>, ConnectInfo(p
         let outside = asked.st.share.as_ref().and_then(|s| s.pairs.by_address(p).map(|rec| (s, rec)));
         let sent = if let Some((share, rec)) = outside {
             crate::share::pair_routes::notify_outside(&asked.st, share, &crate::share::pair_routes::Direct, &rec, &asked.name, &body.text, &notice).await
-        } else if live.contains_key(p) { deliver_text(&asked.st, p, &text).await }
+        } else if live.contains_key(p) { asked.message.scope(deliver_text(&asked.st, p, &text)).await }
             else { Err(envelope("erro_sessao_inexistente", "sessão não encontrada".into(), json!({}))) };
         if let Err(e) = sent { failed.push(json!({"sessao": p, "erro": e})); }
     }

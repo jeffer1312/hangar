@@ -1424,12 +1424,14 @@ impl Engine {
         if rpc.params["excludeTurns"] != true {
             let turns = &response.thread.turns;
             self.restore_thread(&response.thread,(!turns.is_empty()).then_some(&turns[..]),rpc);
+            if !self.headless { crate::telemetry_hooks::terminal::codex_history(&self.state.session, &self.thread_id, &result["thread"]["turns"]); }
             self.async_questions.hydrate(&self.thread_id,&result["thread"]);
             self.hydrate_agents(&result["thread"],rpc.subagent_revision);
             return;
         }
         // Sem página (só a conferência do Fast) turno, perguntas e filhas ficam como estavam.
         let Some(page) = &response.initial_turns_page else { return self.restore_thread(&response.thread,None,rpc) };
+        if !self.headless { crate::telemetry_hooks::terminal::codex_history(&self.state.session, &self.thread_id, &result["initialTurnsPage"]["data"]); }
         let mut turns = page.data.clone();
         turns.reverse();
         let mut raw = result["initialTurnsPage"]["data"].as_array().cloned().unwrap_or_default();
@@ -1449,6 +1451,7 @@ impl Engine {
         if !primary_thread(thread,self.metadata["cwd"].as_str()) { return; }
         self.cancel_subagent_calls(effects);
         let previous = std::mem::replace(&mut self.thread_id,id.to_owned());
+        crate::telemetry_hooks::terminal::codex_thread(&self.state.session, id);
         self.subagents.clear();
         // O vínculo das identidades segue a conversa principal: as da anterior deixam de valer.
         if let Err(failure) = self.bind_interactions() {
@@ -1533,8 +1536,16 @@ impl Engine {
         }
     }
 
-    fn codex_notice(&mut self,text:String,effects:&mut Vec<Effect>) {
-        if self.notices_seen.insert(text.clone()) { self.policy("local_output",json!({"text":text}),effects); }
+    /// Aviso sem `threadId` (`shared`) o app-server repete a cada conversa que abre, e o processo compartilhado o
+    /// repassa a todas as sessões: o id fixo por conversa e texto faz a vida nova do ator regravar a mesma linha.
+    /// Sem conversa ainda, sai sem id: segurá-lo o perderia se a conversa não abrir.
+    fn codex_notice(&mut self,text:String,shared:bool,effects:&mut Vec<Effect>) {
+        if !self.notices_seen.insert(text.clone()) { return; }
+        let mut payload = json!({"text":text});
+        if shared && !self.thread_id.is_empty() {
+            payload["entry_id"] = json!(format!("codexnote:{}:{}",self.thread_id,&sha1_smol::Sha1::from(&text).digest().to_string()[..12]));
+        }
+        self.policy("local_output",payload,effects);
     }
 
     fn hook_notice(&mut self,notice:&str,detail:&str,effects:&mut Vec<Effect>) {
@@ -2463,6 +2474,7 @@ impl Engine {
                     self.cancel_subagent_calls(effects);
                     self.finish_service_tier(Disposition::Unknown,json!({"error":"A conversa mudou antes de confirmar Fast"}),effects);
                     self.clear_preview(effects); self.thread_id = response.thread.id.clone();
+                    if !self.headless { crate::telemetry_hooks::terminal::codex_thread(&self.state.session, &self.thread_id); }
                     self.subagents.clear();
                     // O `item/completed` do comando da conversa anterior não chega mais a esta (filtro de thread).
                     self.running_commands.clear(); self.hook_streaks.clear(); self.notices_seen.clear(); self.publish_output(effects);
@@ -2508,6 +2520,7 @@ impl Engine {
                 let response:wire::ThreadReadResponse = self.decode_reply(&rpc.method,&result,effects);
                 let turns = rpc.params["includeTurns"] == true;
                 self.restore_thread(&response.thread,turns.then_some(&response.thread.turns[..]),&rpc);
+                if turns && !self.headless { crate::telemetry_hooks::terminal::codex_history(&self.state.session, &self.thread_id, &result["thread"]["turns"]); }
                 if turns { self.async_questions.hydrate(&self.thread_id,&result["thread"]); }
                 if turns { self.hydrate_agents(&result["thread"],rpc.subagent_revision); }
             }
@@ -2930,6 +2943,9 @@ impl Engine {
                 // Mensagem completa com texto é resposta, como o delta não vazio.
                 let answered = !started && current && matches!(&n.item,wire::ThreadItem::AgentMessage { text,.. } if !text.is_empty());
                 if answered { self.response_started = true; self.state.codex_buffering = false; }
+                if !self.headless && !started && current && matches!(n.item, wire::ThreadItem::UserMessage { .. }) {
+                    crate::telemetry_hooks::terminal::codex(&self.state.session, &self.thread_id, &line);
+                }
                 self.async_questions.observe(&self.thread_id,&n.item,&params["item"]);
                 match &n.item {
                     wire::ThreadItem::ContextCompaction { .. } => self.compacting = started,
@@ -3006,7 +3022,7 @@ impl Engine {
                 return Ok(());
             }
             N::Warning(n) | N::GuardianWarning(n) if n.thread_id.as_deref().is_none_or(|thread|thread == self.thread_id) => {
-                self.codex_notice(format!("Aviso do Codex: {}",n.message),effects);
+                self.codex_notice(format!("Aviso do Codex: {}",n.message),n.thread_id.is_none(),effects);
                 return Ok(());
             }
             // Não são falha e o app-server os repete a cada subida: vão ao diário, não à conversa.
@@ -3016,7 +3032,7 @@ impl Engine {
             }
             N::McpServerStatusUpdated(n) if n.status == "failed" && n.thread_id.as_deref().is_none_or(|thread|thread == self.thread_id) => {
                 let why = n.error.map(|error|format!(": {error}")).unwrap_or_default();
-                self.codex_notice(format!("O servidor MCP `{}` não subiu{why}",n.name),effects);
+                self.codex_notice(format!("O servidor MCP `{}` não subiu{why}",n.name),n.thread_id.is_none(),effects);
                 return Ok(());
             }
             _ => return Ok(()),

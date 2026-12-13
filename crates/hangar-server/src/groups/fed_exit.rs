@@ -74,7 +74,7 @@ pub async fn leave(st: &AppState, groups: &GroupService, name: &str, why: &'stat
             Err(r) => Err(refused(r)),
         });
     }
-    let outbox = match of(st, groups).await { Ok(f) => f.outbox().clone(), Err(r) => return Some(Err(refused(r))) };
+    let outbox = match of(st, groups).await { Ok(f) => f.outbox().for_notices(), Err(r) => return Some(Err(refused(r))) };
     let (dir, name) = (groups.dir(), name.to_owned());
     let left = groups.locked(blocking(move || -> Result<Option<Vec<String>>, GroupError> {
         let read = |n: &str| read(&dir, n);
@@ -381,7 +381,7 @@ pub async fn remove_and_dissolve(st: &AppState, groups: &GroupService, gid: &str
 /// Dona sem membro próprio continua dona enquanto houver membros em duas máquinas.
 async fn dissolve(st: &AppState, groups: &GroupService, gid: &str, gone_servers: BTreeSet<String>, why: &'static str) -> Result<Vec<String>, Refusal> {
     let me = groups.server_id().to_owned();
-    let outbox = of(st, groups).await?.outbox().clone();
+    let outbox = of(st, groups).await?.outbox().for_notices();
     let outside: HashSet<String> = outside_addresses(st);
     let (dir, gid) = (groups.dir(), gid.to_owned());
     let (dropped, orphan) = groups.locked(blocking(move || dissolve_here(&dir, &outbox, &me, &gid, &outside, gone_servers, why)))

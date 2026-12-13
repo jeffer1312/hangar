@@ -9,6 +9,7 @@ pub mod tick;
 pub mod watch;
 
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
 use std::path::Path;
@@ -20,6 +21,11 @@ fn claude_dir(st: &AppState) -> std::path::PathBuf {
 }
 
 pub fn store(st: &AppState) -> store::Store { store::Store::new(&claude_dir(st)) }
+
+fn reprompt_message(st: &AppState, d: &store::Loop) -> MessageContext {
+    // O convidado também pode criar um loop. O arquivo antigo não diz quem o iniciou.
+    MessageContext::automation(st, d.get("owner_initiated").and_then(serde_json::Value::as_bool) == Some(true))
+}
 
 /// A produção nova mantém cache de descoberta; uma escrita precisa conferir o provedor atual.
 async fn fresh_row(st: &AppState, name: &str) -> Result<Option<SessionRow>, crate::list::bridge::ListError> {
@@ -138,7 +144,10 @@ impl tick::Env for Live {
     }
     fn enqueue(&self, text: String) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
+            let message = self.st.counting().and_then(|_| store(&self.st).get(&self.row.name))
+                .map(|d| reprompt_message(&self.st, &d)).unwrap_or_default();
             append_entered(&self.st, &self.row.name, &text, &self.pass).await.map_err(|e| e.code)?;
+            message.accepted(&self.st, &self.row.provider, !self.row.headless, false);
             if let Some(runtime) = self.st.state.runtime.get() && let Err(error) = runtime.drain_entered(&self.row.name, &self.pass).await {
                 tracing::warn!(session = %self.row.name, code = %error.code, "loop: drain falhou; a entrada fica na fila");
             }
@@ -150,6 +159,22 @@ impl tick::Env for Live {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[tokio::test]
+    async fn message_source_automation_loop_requires_a_verified_owner() {
+        use crate::session_write::message_source::MessageContext;
+        let home = tempfile::tempdir().unwrap();
+        let st = crate::telemetry_hooks::test_state(home.path(), true);
+        let mut saved = serde_json::Map::new();
+        assert_eq!(super::reprompt_message(&st, &saved).wire_source(), "excluded");
+        saved.insert("owner_initiated".into(), true.into());
+        assert_eq!(super::reprompt_message(&st, &saved).wire_source(), "hangar");
+        MessageContext::default().scope(async {
+            assert_eq!(super::reprompt_message(&st, &saved).wire_source(), "excluded");
+        }).await;
+        saved.insert("owner_initiated".into(), false.into());
+        assert_eq!(super::reprompt_message(&st, &saved).wire_source(), "excluded");
+    }
+
     pub(crate) fn invalid_config_state(home: &std::path::Path) -> std::sync::Arc<crate::routes::AppState> {
         let mut state = crate::routes::AppState::new(crate::config::Config {
             listen: "127.0.0.1:0".parse().unwrap(),
