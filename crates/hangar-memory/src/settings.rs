@@ -192,6 +192,7 @@ pub fn update(
             settings.semantic_projects.clear();
             settings.semantic_revision = 0;
         }
+        let toggled = settings.enabled != value;
         settings.enabled = value;
         settings.generation = settings
             .generation
@@ -209,13 +210,37 @@ pub fn update(
                 .ok_or(Error::Unavailable)?;
         }
         let data = serde_json::to_vec(&settings).map_err(|_| Error::Unavailable)?;
+        if toggled && value {
+            reset_sync(&root)?;
+        }
         atomic_write(&root.join("settings.json"), &data)?;
+        if toggled && !value {
+            reset_sync(&root)?;
+        }
         // Publicar a geração primeiro faz uma interrupção invalidar o aceite antigo.
         if settings.semantic_revision != 0 {
             write_semantic(&root, &settings)?;
         }
     }
     Ok(settings)
+}
+
+// Trocar o resumidor interrompe a rodada, mas só desligar a beta desfaz os vínculos.
+fn reset_sync(root: &Path) -> Result<(), Error> {
+    let file = root.join("sync.json");
+    match std::fs::remove_file(file) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    let depot = root.join("depot");
+    if depot.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    if depot.try_exists()? {
+        std::fs::remove_dir_all(depot)?;
+    }
+    Ok(())
 }
 
 // A permissão acompanha o perfil exato. O nonce descarta respostas de uma ativação anterior.

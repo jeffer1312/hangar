@@ -117,11 +117,13 @@ impl Store {
         if current.revision != expected_revision {
             return Err(Error::Conflict);
         }
+        crate::replica::dirty(self)?;
         self.mark_deleted(id, expected_revision)
     }
 
-    fn mark_deleted(&self, id: &str, expected_revision: u64) -> Result<(), Error> {
+    pub(crate) fn mark_deleted(&self, id: &str, expected_revision: u64) -> Result<(), Error> {
         let dir = self.directory(id)?;
+        private_directory(&dir)?;
         index::invalidate(self, id)?;
         Ok(atomic_write(
             &dir.join("deleted"),
@@ -232,6 +234,7 @@ impl Store {
         };
         sanitize(&mut note)?;
         private_directory(&dir)?;
+        crate::replica::dirty(self)?;
         note.backlinks = hit::ids(&index::invalidate(self, &note.id)?);
         write_revision(&dir, &note)?;
         Ok(note)
@@ -298,13 +301,10 @@ impl Store {
                 pending.push((id, *revision));
             }
         }
+        crate::replica::dirty(self)?;
         for (id, revision) in pending {
             if batch.is_some() {
-                index::invalidate(self, id)?;
-                atomic_write(
-                    &self.directory(id)?.join(format!("{revision}.undone")),
-                    b"1",
-                )?;
+                self.undo_revision(id, revision)?;
             } else {
                 self.mark_deleted(id, revision)?;
             }
@@ -335,10 +335,31 @@ impl Store {
         private_directory(&self.root)?;
         let path = self.root.join("store.lock");
         reject_symlink(&path)?;
-        Ok(lock_file(&path)?)
+        let lock = lock_file(&path)?;
+        crate::replica::recover(self)?;
+        Ok(lock)
     }
 
-    fn directory(&self, id: &str) -> Result<PathBuf, Error> {
+    // A réplica já conferiu a causalidade e mantém a trava até confirmar o cursor.
+    pub(crate) fn publish_replica(&self, note: &Note) -> Result<(), Error> {
+        let dir = self.directory(&note.id)?;
+        private_directory(&dir)?;
+        if deleted(&dir)? {
+            return Err(Error::Conflict);
+        }
+        index::invalidate(self, &note.id)?;
+        write_revision(&dir, note)
+    }
+
+    pub(crate) fn undo_revision(&self, id: &str, revision: u64) -> Result<(), Error> {
+        index::invalidate(self, id)?;
+        Ok(atomic_write(
+            &self.directory(id)?.join(format!("{revision}.undone")),
+            b"1",
+        )?)
+    }
+
+    pub(crate) fn directory(&self, id: &str) -> Result<PathBuf, Error> {
         if !valid_id(id) {
             return Err(Error::Invalid);
         }
@@ -373,7 +394,7 @@ fn private_directory(path: &Path) -> Result<(), Error> {
     Ok(options.recursive(true).create(path)?)
 }
 
-fn reject_symlink(path: &Path) -> Result<(), Error> {
+pub(crate) fn reject_symlink(path: &Path) -> Result<(), Error> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_symlink() => Err(Error::Unavailable),
         Ok(_) => Ok(()),
@@ -382,7 +403,7 @@ fn reject_symlink(path: &Path) -> Result<(), Error> {
     }
 }
 
-fn sanitize(note: &mut Note) -> Result<(), Error> {
+pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
     fn clean(value: &mut String, max: usize) -> Result<(), Error> {
         if value.len() > max || value.trim().is_empty() || value.contains('\0') {
             return Err(Error::Invalid);
@@ -456,7 +477,7 @@ fn write_revision(dir: &Path, note: &Note) -> Result<(), Error> {
     )?)
 }
 
-fn read_revision(dir: &Path, id: &str, revision: u64) -> Result<Note, Error> {
+pub(crate) fn read_revision(dir: &Path, id: &str, revision: u64) -> Result<Note, Error> {
     let path = dir.join(format!("{revision}.md"));
     if fs::symlink_metadata(&path)?.len() > 128 * 1024 {
         return Err(Error::Unavailable);

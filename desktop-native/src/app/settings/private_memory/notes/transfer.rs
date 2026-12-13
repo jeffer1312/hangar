@@ -69,7 +69,10 @@ impl Notebook {
                         .into_any_element(),
                 ))
             })
-            .when_some(self.semantic.as_ref(), |el, status| el.child(self.semantic_row(status, cx)))
+            .when_some(self.semantic.as_ref(), |el, status| {
+                el.child(self.semantic_row(status, cx))
+            })
+            .when(self.sync_supported, |el| el.child(self.sync_row(cx)))
             .child(row)
             .when_some(self.transfer.status.clone(), |el, value| {
                 el.child(muted(value))

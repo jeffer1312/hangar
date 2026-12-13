@@ -104,6 +104,7 @@ export * from './plugins';
 
 export * from './scheduledTasks';
 export * from './dream';
+export * from './memorySync';
 export * from './privateMemory';
 export * from './status';
 export * from './workReview';

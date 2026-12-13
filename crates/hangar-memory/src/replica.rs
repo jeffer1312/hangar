@@ -1,0 +1,303 @@
+//! Sincronização de um projeto já autorizado nas duas pontas.
+//! A posição pertence ao diário de uma máquina. A identidade de uma mudança
+//! depende do conteúdo e das versões que ela substitui, em qualquer máquina.
+
+mod journal;
+
+use std::sync::LazyLock;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, Utc};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::store::{self, Kind, Note, Store, Validity};
+use crate::{Error, fingerprint};
+use journal::Journal;
+
+pub(crate) use journal::{dirty, recover};
+
+const VERSION: u8 = 1;
+const MAX_BYTES: usize = 180 * 1024;
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cursor {
+    pub seq: u64,
+    pub hash: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Batch {
+    version: u8,
+    pub after: Cursor,
+    pub end: Cursor,
+    replaces: Option<Cursor>,
+    pub more: bool,
+    frames: Vec<Frame>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Stats {
+    pub head: Cursor,
+    pub notes: usize,
+    pub conflicts: Vec<Conflict>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Conflict {
+    pub id: String,
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Choice {
+    pub hash: String,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    header: Header,
+    // Revisões superadas levam só a ligação causal, sem o texto antigo.
+    content: Option<Content>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    id: String,
+    parents: Vec<String>,
+    operation: Operation,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    Write(String),
+    Delete,
+    Undo,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Content {
+    title: String,
+    // Mesmo 64 KiB de caracteres de controle precisam caber após o escape do JSON.
+    body_base64: String,
+    kind: Kind,
+    evidence: Option<String>,
+    pinned: bool,
+    validity: Validity,
+    updated_at: DateTime<Utc>,
+}
+
+impl Cursor {
+    fn advance(&self, hash: &str) -> Result<Self, Error> {
+        Ok(Self {
+            seq: self.seq.checked_add(1).ok_or(Error::Invalid)?,
+            hash: digest(&(VERSION, &self.hash, hash))?,
+        })
+    }
+}
+
+impl Content {
+    fn from_note(note: &Note) -> Self {
+        Self {
+            title: portable(&note.title),
+            body_base64: STANDARD.encode(portable(&note.body)),
+            kind: note.kind,
+            evidence: note.evidence.as_deref().map(portable),
+            pinned: note.pinned,
+            validity: note.validity,
+            updated_at: note.updated_at,
+        }
+    }
+
+    fn note(&self, id: &str, revision: u64) -> Result<Note, Error> {
+        let bytes = STANDARD
+            .decode(&self.body_base64)
+            .map_err(|_| Error::Invalid)?;
+        let mut note = Note {
+            id: id.to_owned(),
+            revision,
+            title: self.title.clone(),
+            body: String::from_utf8(bytes).map_err(|_| Error::Invalid)?,
+            kind: self.kind,
+            evidence: self.evidence.clone(),
+            pinned: self.pinned,
+            validity: self.validity,
+            updated_at: self.updated_at,
+            links: Vec::new(),
+            backlinks: Vec::new(),
+        };
+        store::sanitize(&mut note)?;
+        Ok(note)
+    }
+}
+
+/// Conta as notas e expõe as alternativas ainda sem resolução.
+///
+/// # Errors
+/// [Error::Unavailable] se o diário ou uma revisão estiver ilegível.
+pub fn status(store: &Store) -> Result<Stats, Error> {
+    let _guard = store.lock()?;
+    Journal::open(store)?.status(store)
+}
+
+/// Confere o prefixo exato, inclusive depois de restaurar um backup.
+///
+/// # Errors
+/// [Error::Unavailable] se o diário não puder ser lido.
+pub fn is_current(store: &Store, cursor: &Cursor) -> Result<bool, Error> {
+    let _guard = store.lock()?;
+    Ok(Journal::open(store)?.contains(cursor))
+}
+
+/// Retorna a última posição gravada do remetente neste canal.
+///
+/// # Errors
+/// [Error::Invalid] para canal inválido e [Error::Unavailable] para falha de leitura.
+pub fn received(store: &Store, channel: &str) -> Result<Cursor, Error> {
+    let _guard = store.lock()?;
+    Journal::open(store)?.received(channel)
+}
+
+/// Monta um lote que cabe no limite já descontado o envelope de rede.
+/// Um cursor de outro histórico reinicia a cópia sem apagar mudanças locais.
+///
+/// # Errors
+/// [Error::Invalid] se o teto não comportar a próxima mudança.
+/// [Error::Unavailable] se uma revisão estiver ilegível.
+pub fn batch(store: &Store, after: &Cursor, max_bytes: usize) -> Result<Batch, Error> {
+    let _guard = store.lock()?;
+    let journal = Journal::open(store)?;
+    let replaces = (!journal.contains(after)).then(|| after.clone());
+    let after = if replaces.is_some() {
+        Cursor::default()
+    } else {
+        after.clone()
+    };
+    let mut result = Batch {
+        version: VERSION,
+        replaces,
+        after: after.clone(),
+        end: after,
+        more: true,
+        frames: Vec::new(),
+    };
+    let limit = max_bytes.min(MAX_BYTES);
+    let mut used = 0;
+    for entry in journal.entries.iter().skip(result.after.seq as usize) {
+        let frame = journal.frame(store, entry)?;
+        let size = encode(&frame)?.len() + usize::from(!result.frames.is_empty());
+        let end = result.end.advance(&entry.hash)?;
+        let more = end.seq < journal.entries.len() as u64;
+        let overhead = encode(&Batch {
+            version: VERSION,
+            replaces: result.replaces.clone(),
+            after: result.after.clone(),
+            end: end.clone(),
+            more,
+            frames: Vec::new(),
+        })?
+        .len();
+        if overhead + used + size > limit {
+            if result.frames.is_empty() {
+                return Err(Error::Invalid);
+            }
+            break;
+        }
+        result.frames.push(frame);
+        used += size;
+        result.end = end;
+        result.more = more;
+    }
+    if result.frames.is_empty() {
+        result.more = false;
+        if encode(&result)?.len() > limit {
+            return Err(Error::Invalid);
+        }
+    }
+    Ok(result)
+}
+
+/// Aplica um lote já autenticado. Uma lacuna devolve a posição para reenvio.
+/// O cursor só é confirmado após publicar os arquivos e invalidar os índices.
+///
+/// # Errors
+/// [Error::Invalid] se a versão, sequência ou conteúdo não conferir.
+/// [Error::Unavailable] em falha de persistência.
+pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error> {
+    if batch.version != VERSION
+        || encode(&batch)?.len() > MAX_BYTES
+        || (batch.frames.is_empty() && batch.more)
+    {
+        return Err(Error::Invalid);
+    }
+    let _guard = store.lock()?;
+    let mut journal = Journal::open(store)?;
+    let cursor = journal.received(channel)?;
+    if batch
+        .replaces
+        .as_ref()
+        .is_some_and(|old| *old != cursor || batch.after != Cursor::default())
+        || (batch.after != cursor && batch.after != Cursor::default())
+    {
+        return Ok(cursor);
+    }
+    let start = batch.after.seq;
+    let mut end = batch.after;
+    let mut chain = Vec::with_capacity(batch.frames.len());
+    for frame in &batch.frames {
+        end = end.advance(&digest(&frame.header)?)?;
+        chain.push(end.hash.clone());
+    }
+    if end != batch.end {
+        return Err(Error::Invalid);
+    }
+    if end != cursor {
+        if start == 0 && batch.replaces.is_none() && journal.requires_reset(channel, &chain) {
+            return Ok(cursor);
+        }
+        journal.accept(store, channel, start, chain, batch.frames)?;
+    }
+    Ok(end)
+}
+
+/// A escolha vale só para o conjunto de versões apresentado ao dono.
+///
+/// # Errors
+/// [Error::Conflict] se outra edição chegou desde a consulta.
+/// [Error::Unavailable] se faltar a revisão ou a escrita falhar.
+pub fn resolve(store: &Store, id: &str, hash: &str) -> Result<(), Error> {
+    let _guard = store.lock()?;
+    Journal::open(store)?.resolve(store, id, hash)
+}
+
+fn portable(text: &str) -> String {
+    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:[a-z]:[\\/]users|/(?:users|home|root|tmp|private|var/folders)|~)[\\/][^\s"'<>()]*"#)
+            .expect("expressão de caminho pessoal")
+    });
+    PRIVATE.replace_all(text, "…").into_owned()
+}
+
+fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, Error> {
+    serde_json::to_vec(value).map_err(|_| Error::Invalid)
+}
+
+fn digest<T: Serialize>(value: &T) -> Result<String, Error> {
+    Ok(fingerprint(&encode(value)?))
+}
+
+fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests;

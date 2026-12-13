@@ -3,6 +3,7 @@ import type { CodexAccount } from './credenciais';
 import { claudeAccountFolder } from './format';
 import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
+import type { MemorySync, SyncCommand } from './memorySync';
 import type { Server } from './servers';
 import type { AggSession, ConfigDirInfo } from './types';
 
@@ -46,6 +47,7 @@ export interface MemoryResults {
   notes: MemoryNote[];
   paused: boolean;
   scope_id: string;
+  sync_supported?: boolean;
   semantic?: MemorySemantic;
   search_mode?: 'text' | 'hybrid' | 'identifier';
 }
@@ -144,6 +146,7 @@ export function projectMemory(server: Server, scope: MemoryScope) {
       query, limit:30,
       query_consent: query.trim() && submitted?.enabled && submitted.consent_id ? submitted.consent_id : undefined,
     }),
+    sync: (command:SyncCommand) => post<MemorySync>('sync', {command}),
     semantic: (enabled:boolean, status:Pick<MemorySemantic, 'consent_id' | 'first_prompt_supported'>, firstPrompt = false) =>
       post<{semantic:MemorySemantic}>('semantic', {
         enabled, consent_id:status.consent_id,

@@ -247,3 +247,33 @@ async fn dream_private_rejects_a_changed_source_without_advancing_the_cursor() {
     assert_eq!(model.0.current_notes().unwrap().len(), 1);
     assert_eq!(model.0.get("origin").unwrap().body, "Três dias.");
 }
+
+#[test]
+fn memory_replication_preserves_the_review_without_feeding_it_back_into_dream() {
+    use hangar_memory::replica::{self, Cursor};
+
+    let root = tempfile::tempdir().unwrap();
+    let origin = Store::new(&root.path().join("desktop"));
+    let destination = Store::new(&root.path().join("notebook"));
+    for (id, kind, evidence) in [
+        ("fonte", Kind::Decision, None),
+        ("dream-resumo", Kind::Summary, Some("Sonho 12".to_owned())),
+    ] {
+        origin.save(Draft {
+            id: Some(id.into()),
+            title: "Prazo".into(),
+            body: "Conservar o prazo.".into(),
+            kind,
+            evidence,
+            ..Draft::default()
+        }).unwrap();
+    }
+    let copy = replica::batch(&origin, &Cursor::default(), 180 * 1024).unwrap();
+    let channel = "f".repeat(64);
+    replica::apply(&destination, &channel, copy.clone()).unwrap();
+    replica::apply(&destination, &channel, copy).unwrap();
+    assert_eq!(destination.current_notes().unwrap().len(), 2);
+    let sources = inputs(&destination).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].id, "fonte");
+}

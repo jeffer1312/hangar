@@ -179,6 +179,7 @@ base64 = "=0.23.1"
 proptest = "=1.12.0"
 num-bigint = "=0.5.1"
 ring = "=0.17.14"
+x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
 tokio-tungstenite = "=0.29.0"
 # Túnel do Connect (`hangar-connect/src/tunnel/transport.rs`): yamux da libp2p, que segue lendo a conexão com
 # stream parado (sem leitura o ping do `frps` fica sem resposta e ele derruba a sessão), e TLS sobre o TCP com a

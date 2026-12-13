@@ -100,6 +100,7 @@ pub struct AppState {
     /// `~/.hangar`: etapas de ferramenta e cofre de anexos; o teste troca por uma pasta temporária.
     pub hangar_dir: std::path::PathBuf,
     pub(crate) recall: crate::memory::recall::Service,
+    pub(crate) memory_sync: crate::memory::replication::Service,
     pub(crate) embeddings: crate::memory::embedding::Service,
     /// Relógio e sufixo dos nomes do cofre de anexos; o teste de contrato fixa os da referência.
     pub upload_naming: crate::uploads::store::Naming,
@@ -392,6 +393,7 @@ impl AppState {
             terminal_env: Arc::default(),
             hangar_dir, device_install,
             recall: Default::default(),
+            memory_sync: Default::default(),
             embeddings: Default::default(),
             upload_naming: Default::default(),
             upload_media: Default::default(),
@@ -548,6 +550,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     if _session_restore.is_none() {restoration.finish();}
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
+    let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.clone()));
     let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.clone()));
     let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.clone()));
     let _group_sweep = crate::groups::sweep::spawn(state.clone()).map(crate::AbortOnDrop);
@@ -836,7 +839,7 @@ fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> R
     combined.merge(crate::memory::router(state.clone())).layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
 
-async fn owner_only(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request,
+pub(crate) async fn owner_only(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request,
                     next: axum::middleware::Next) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     // Quem não é o dono recebe a recusa do `pass`; o preflight o porteiro do login já respondeu.
