@@ -32,7 +32,7 @@ export interface MemoryNote {
 export interface MemorySemantic {
   enabled: boolean;
   available: boolean;
-  state: 'off' | 'no_key' | 'indexing' | 'ready' | 'paused' | 'unavailable' | 'quota' | 'invalid_key';
+  state: 'off' | 'no_key' | 'indexing' | 'ready' | 'paused' | 'unavailable' | 'suspended' | 'quota' | 'invalid_key';
   indexed: number;
   total: number;
   estimated_usd: number;
@@ -57,7 +57,8 @@ export function memorySemanticDescription(status: MemorySemantic) {
     case 'paused': return m.memory_semantic_paused();
     case 'quota': return m.memory_semantic_quota();
     case 'invalid_key': return m.memory_semantic_invalid_key();
-    default: return m.memory_semantic_unavailable();
+    case 'suspended': return m.memory_semantic_suspended();
+    default: return m.memory_beta_local();
   }
 }
 

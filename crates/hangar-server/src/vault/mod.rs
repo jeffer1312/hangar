@@ -185,6 +185,12 @@ pub struct Vault {
     pub(crate) config_lock: tokio::sync::Mutex<()>,
 }
 
+// A política e a credencial ficam estáveis até a admissão de um pedido local.
+pub(crate) struct LockedEntry {
+    pub(crate) entry: Entry,
+    _slot: tokio::sync::OwnedMutexGuard<Option<Key>>,
+}
+
 impl Vault {
     pub fn system() -> Self { Self::new(key::system()) }
 
@@ -307,8 +313,19 @@ impl Vault {
 
     /// A entrada pelo nome, com a senha: é como o agente a pede (`requests::start_use`).
     pub async fn by_name(&self, hangar_dir: &Path, name: &str) -> Result<Entry, VaultError> {
+        Ok(self.locked_entry(hangar_dir, name).await?.entry)
+    }
+
+    pub(crate) async fn locked_entry(&self, hangar_dir: &Path, name: &str) -> Result<LockedEntry, VaultError> {
+        let path = store::path(hangar_dir);
+        let mut slot = self.key.clone().lock_owned().await;
+        let key = self.key_for(&mut slot, &path).await?;
         let name = name.to_owned();
-        self.read(hangar_dir, move |doc| doc.entries.into_iter().find(|e| same_name(&e.name, &name)).ok_or(VaultError::UnknownEntry)).await
+        tokio::task::spawn_blocking(move || {
+            let entry = store::load(&path, &key)?.entries.into_iter()
+                .find(|entry| same_name(&entry.name, &name)).ok_or(VaultError::UnknownEntry)?;
+            Ok(LockedEntry { entry, _slot: slot })
+        }).await.map_err(join_cause("vault_read_interrupted", VaultError::Io))?
     }
 
     pub async fn password(&self, hangar_dir: &Path, id: &str) -> Result<Zeroizing<String>, VaultError> {

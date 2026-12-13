@@ -3,6 +3,7 @@ use super::*;
 use axum::http::StatusCode;
 use hangar_memory::semantic::DIMENSIONS;
 use hangar_memory::{access, store::Draft};
+use zeroize::Zeroizing;
 
 fn sample(inputs: &[&str]) -> Result<Vec<Vec<f32>>, Failure> {
     assert!(
@@ -299,4 +300,145 @@ async fn memory_embedding_interrupted_send_requires_another_authorization() {
     let fresh = permission(&restarted, &id).unwrap();
     assert!(advance(&restarted, generation, &id, &fresh).await.unwrap());
     assert!(blocked(&restarted, &fresh).is_none());
+}
+
+#[tokio::test]
+async fn memory_embedding_locks_policy_at_admission_and_recovers_rotated_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(dir.path()));
+    create(&st, "origem");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let lease = key(&st).await.unwrap();
+    st.embeddings
+        .remember(&grant, Failure::InvalidKey, version(&lease));
+    let mut patch = Box::pin(st.vault.update(
+        &st.hangar_dir,
+        "test",
+        vault::EntryChange {
+            policy: Some(vault::Policy::Ask),
+            ..Default::default()
+        },
+    ));
+    assert!(patch.as_mut().now_or_never().is_none());
+    drop(lease);
+    patch.await.unwrap();
+    assert!(!available(&st).await);
+    assert!(matches!(
+        advance(&st, generation, &id, &grant).await,
+        Err(Error::Disabled)
+    ));
+    st.vault
+        .update(
+            &st.hangar_dir,
+            "test",
+            vault::EntryChange {
+                password: Some(Zeroizing::new("sk-or-TEST-replacement".into())),
+                policy: Some(vault::Policy::Free),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(advance(&st, generation, &id, &grant).await.unwrap());
+}
+
+#[tokio::test]
+async fn memory_embedding_discards_an_erased_batch_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = setup(dir.path());
+    app.embeddings.transport = Some(|_| panic!("texto esquecido enviado"));
+    let st = Arc::new(app);
+    let note = create(&st, "original");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let plan = with_project(&st, generation, &id, &grant, semantic::plan).unwrap();
+    with_project(&st, generation, &id, &grant, |store| store.delete(&note, 1)).unwrap();
+    let credential = key(&st).await.unwrap();
+    let ret = with_project(&st, generation, &id, &grant, |store| {
+        admit(&st, store, generation, &grant, plan, credential)
+    });
+    assert!(matches!(ret, Err(Error::Conflict)));
+    assert!(!suspended(&st, &grant).exists());
+}
+
+#[tokio::test]
+async fn memory_embedding_pause_allows_an_already_paid_result_without_resending() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(dir.path()));
+    create(&st, "válida");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let plan = with_project(&st, generation, &id, &grant, semantic::plan).unwrap();
+    let credential = key(&st).await.unwrap();
+    let (plan, receipt, sending) = with_project(&st, generation, &id, &grant, |store| {
+        admit(&st, store, generation, &grant, plan, credential)
+    })
+    .unwrap();
+    settings::with_enabled(&st.hangar_dir, generation, |root| {
+        settings::pause(root, &id, true)
+    })
+    .unwrap();
+    let answer = sending.response.await.unwrap();
+    with_project(&st, generation, &id, &grant, |store| {
+        semantic::apply(store, &plan, answer)
+    })
+    .unwrap();
+    receipt.finish().unwrap();
+    assert!(!valid(&st, generation, &id, &grant));
+    settings::with_enabled(&st.hangar_dir, generation, |root| {
+        settings::pause(root, &id, false)
+    })
+    .unwrap();
+    assert!(!advance(&st, generation, &id, &grant).await.unwrap());
+    assert!(
+        with_project(&st, generation, &id, &grant, semantic::plan)
+            .unwrap()
+            .ready
+    );
+}
+
+#[tokio::test]
+async fn memory_embedding_keeps_plain_ids_local_and_does_not_suspend_query_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = setup(dir.path());
+    app.embeddings.transport = Some(|inputs| {
+        if inputs[0].starts_with("Instruct:") {
+            assert!(!inputs[0].ends_with("Query: cache"));
+            Err(Failure::Rejected)
+        } else {
+            sample(inputs)
+        }
+    });
+    let st = Arc::new(app);
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    access::in_project(
+        &st.hangar_dir,
+        generation,
+        &dir.path().join("alpha"),
+        |store| {
+            store.save(Draft {
+                id: Some("cache".into()),
+                title: "Conferência".into(),
+                body: "Verificar a publicação".into(),
+                ..Default::default()
+            })
+        },
+    )
+    .unwrap();
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    assert!(advance(&st, generation, &id, &grant).await.unwrap());
+    let api = super::super::router(st.clone());
+    let search = |q: &str| json!({"action":"search","scope_id":id,"query":q,"query_consent":active_consent(&id,&grant)});
+    let exact = post(&api, search("cache"), None, StatusCode::OK).await;
+    assert_eq!(exact["search_mode"], "identifier");
+    let fallback = post(&api, search("publicação"), None, StatusCode::OK).await;
+    assert_eq!(fallback["notes"][0]["id"], "cache");
+    assert_eq!(fallback["semantic"]["state"], "unavailable");
+    assert_eq!(blocked(&st, &grant), Some(Failure::Unavailable));
+    assert!(!suspended(&st, &grant).exists());
 }

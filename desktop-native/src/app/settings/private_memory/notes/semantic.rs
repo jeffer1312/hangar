@@ -23,7 +23,8 @@ impl Status {
             "ready" => "memory_semantic_ready",
             "quota" => "memory_semantic_quota",
             "invalid_key" => "memory_semantic_invalid_key",
-            _ => "memory_semantic_unavailable",
+            "suspended" => "memory_semantic_suspended",
+            _ => "memory_beta_local",
         };
         tr_shared(
             key,
@@ -53,7 +54,7 @@ impl Notebook {
     pub(super) fn semantic_row(&self, status: &Status, cx: &mut Context<Self>) -> Div {
         let enabled = status.enabled;
         let mut actions = div().flex().items_center().gap_2();
-        if enabled && !matches!(status.state.as_str(), "ready" | "paused") {
+        if enabled && !matches!(status.state.as_str(), "ready" | "paused" | "suspended") {
             actions = actions.child(
                 self.button("memory-progress", "memory_semantic_refresh")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -84,6 +85,9 @@ impl Notebook {
             true,
             actions.into_any_element(),
         );
+        let row = row.relative().when_some(self.news.as_ref(), |el, target| {
+            el.child(reveal_here(target.scroll.clone(), Rc::new(Cell::new(true))))
+        });
         let panel = div()
             .flex()
             .flex_col()

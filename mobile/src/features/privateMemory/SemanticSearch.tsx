@@ -20,7 +20,7 @@ export function SemanticSearch({ status, paused, busy, reviewing, onAction, onCa
       <PlainRow title={m.memory_semantic_title()} description={memorySemanticDescription(status)} />
     </TourAnchor>
     {status.enabled ? <>
-      {status.state !== 'ready' && status.state !== 'paused' ?
+      {status.state !== 'ready' && status.state !== 'paused' && status.state !== 'suspended' ?
         <MachineRow title={m.memory_semantic_refresh()} action disabled={busy} onPress={() => onAction()} /> : null}
       <MachineRow title={m.memory_semantic_disable()} action disabled={busy} onPress={() => onAction(false)} />
     </> : reviewing ? <>

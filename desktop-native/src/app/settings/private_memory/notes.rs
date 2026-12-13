@@ -80,6 +80,7 @@ pub(super) struct Notebook {
     paused: Option<bool>,
     semantic: Option<semantic::Status>,
     review: bool,
+    news: Option<NewsTarget>,
     search_mode: Option<String>,
     transfer: transfer::Transfer,
 }
@@ -99,6 +100,7 @@ impl Notebook {
         api: Api,
         runtime: Arc<Runtime>,
         scope: Scope,
+        news: Option<NewsTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -120,6 +122,7 @@ impl Notebook {
             paused: None,
             semantic: None,
             review: false,
+            news,
             search_mode: None,
             transfer: Default::default(),
         };
@@ -408,7 +411,7 @@ impl Notebook {
 }
 
 impl Render for Notebook {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div()
             .p_4()
             .flex()
@@ -552,7 +555,24 @@ impl Render for Notebook {
                 button.into_any_element(),
             ));
         }
-        panel.child(self.transfer_actions(cx))
+        let panel = panel.child(self.transfer_actions(cx));
+        if !self.busy
+            && let Some(target) = self.news.take()
+            && self.semantic.is_some()
+        {
+            let NewsTarget { owner, note, .. } = target;
+            window.on_next_frame(move |_, cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    if app.settings == Some(Page::Memory)
+                        && popup::anchor_peek(&note.anchor).is_some()
+                    {
+                        app.tour.show_news(note);
+                        cx.notify();
+                    }
+                });
+            });
+        }
+        panel
     }
 }
 

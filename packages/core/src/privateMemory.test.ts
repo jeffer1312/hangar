@@ -157,3 +157,10 @@ it('só envia o consentimento de busca explícita com texto e significado ativad
     _resetApiEnvForTests();
   }
 });
+
+it('indica texto local em falha transitória e orienta reautorização na suspensão', () => {
+  const status = {enabled:true, available:true, indexed:3, total:3,
+    estimated_usd:0, cost_per_million_usd:0.02, profile:'qwen', consent_id:'teste'};
+  expect(memorySemanticDescription({...status, state:'unavailable'})).toBe(m.memory_beta_local());
+  expect(memorySemanticDescription({...status, state:'suspended'})).toBe(m.memory_semantic_suspended());
+});

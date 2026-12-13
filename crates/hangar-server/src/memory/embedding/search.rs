@@ -25,19 +25,20 @@ pub(in crate::memory) async fn query(
     let input = openrouter::prepare_query(text)?;
     let grant = permission(st, &scope.project)?;
     if owner_consent.is_some_and(|seen| seen != super::active_consent(&scope.project, &grant))
-        || super::blocked(st, &grant).is_some()
+        || matches!(super::blocked(st,&grant),Some(failure) if failure!=openrouter::Failure::InvalidKey)
     {
         return None;
     }
     let _permit = st.embeddings.queries.try_acquire().ok()?;
-    let key = key(st).await?;
     if super::super::scope(st, &scope.name).await.ok()?.ne(scope) {
         return None;
     }
+    let credential = key(st).await?;
     let state = st.clone();
     let checked = scope.clone();
     let expected = grant.clone();
-    let ready = tokio::task::spawn_blocking(move || {
+    let submitted = text.trim().to_owned();
+    let sending = tokio::task::spawn_blocking(move || {
         let dir = &state.hangar_dir;
         access::in_project(dir, checked.generation, &checked.cwd, |store| {
             if store.project_id()? != checked.project
@@ -45,32 +46,44 @@ pub(in crate::memory) async fn query(
                 || privacy::excluded(dir, checked.identity())
                 || crate::machine_move::guard::blocks(&state.accounts.env.home, &checked.name)
             {
-                return Ok(false);
+                return Ok(None);
+            }
+            if !submitted.contains(char::is_whitespace)
+                && !matches!(store.get(&submitted), Err(Error::Invalid | Error::NotFound))
+            {
+                return Ok(None);
             }
             let plan = semantic::plan(store)?;
-            Ok(plan.ready && plan.total > 0)
+            if !plan.ready || plan.total == 0 {
+                return Ok(None);
+            }
+            Ok(Some(state.embeddings.start(
+                credential,
+                vec![input],
+                Duration::from_secs(5),
+            )))
         })
     })
     .await
     .ok()?
-    .ok()?;
-    if !ready || !valid(st, scope.generation, &scope.project, &grant) {
-        return None;
-    }
-    match st
-        .embeddings
-        .embed(&key, &[&input], Duration::from_secs(5))
-        .await
-    {
+    .ok()??;
+    match sending.response.await {
         Ok(mut vectors) => Some(Query {
             grant,
             vector: vectors.pop()?,
         }),
         Err(e) => {
             // A consulta explícita não é reenviada pelo trabalhador.
-            if e != openrouter::Failure::Unconfirmed {
-                st.embeddings.remember(&grant, e);
+            let failure = match e {
+                openrouter::Failure::Rejected | openrouter::Failure::Unconfirmed => {
+                    openrouter::Failure::Unavailable
+                }
+                other => other,
+            };
+            if failure == openrouter::Failure::Unavailable {
+                super::diagnostic(st);
             }
+            st.embeddings.remember(&grant, failure, sending.version);
             None
         }
     }
@@ -99,7 +112,9 @@ pub(in crate::memory) fn results(
     {
         notes = merged;
         mode = "hybrid";
-    } else if openrouter::identifier(text.trim()) && !notes.is_empty() {
+    } else if !notes.is_empty()
+        && (openrouter::identifier(text.trim()) || notes[0].note.id == text.trim())
+    {
         mode = "identifier";
     }
     notes.truncate(limit);

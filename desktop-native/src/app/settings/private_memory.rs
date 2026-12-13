@@ -19,6 +19,12 @@ struct Config {
     api_label: Option<String>,
 }
 
+struct NewsTarget {
+    owner: WeakEntity<Hangar>,
+    note: crate::tour::Note,
+    scroll: ScrollHandle,
+}
+
 struct Panel {
     owner: WeakEntity<Hangar>,
     api: Api,
@@ -33,15 +39,17 @@ struct Panel {
     accounts_loading: bool,
     catalog_error: bool,
     notes: Option<Entity<Notebook>>,
+    news: Option<NewsTarget>,
 }
 
 impl Hangar {
     pub(super) fn private_memory(
-        &self,
+        &mut self,
         beta: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let news = self.settings_ui.memory_news.take();
         let Some(api) = self.api.clone() else {
             return muted(tr("settings_offline")).into_any_element();
         };
@@ -77,6 +85,11 @@ impl Hangar {
         let owner = cx.entity().downgrade();
         let panel = window.use_keyed_state(key, cx, |window, cx| {
             let mut panel = Panel {
+                news: news.map(|note| NewsTarget {
+                    owner: owner.clone(),
+                    note,
+                    scroll: self.settings_ui.scroll.clone(),
+                }),
                 owner,
                 api: api.clone(),
                 runtime: self.runtime.clone(),
@@ -102,6 +115,28 @@ impl Hangar {
 }
 
 impl Panel {
+    fn open_notes(
+        &mut self,
+        news: Option<NewsTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scope) = self.scope.clone() else {
+            return;
+        };
+        self.notes = Some(cx.new(|cx| {
+            Notebook::new(
+                self.api.clone(),
+                self.runtime.clone(),
+                scope,
+                news,
+                window,
+                cx,
+            )
+        }));
+        cx.notify();
+    }
+
     fn configure(&mut self, body: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving {
             return;
@@ -110,6 +145,7 @@ impl Panel {
         self.error = None;
         let api = self.api.clone();
         let load_accounts = !self.beta && body.is_none();
+        let news = self.news.take();
         run(
             &self.runtime,
             async move {
@@ -132,6 +168,8 @@ impl Panel {
                     Ok(config) => {
                         if !config.enabled {
                             this.notes = None;
+                        } else if news.is_some() && !this.beta {
+                            this.open_notes(news, window, cx);
                         }
                         if !this.beta
                             && this
@@ -390,12 +428,7 @@ impl Render for Panel {
             }))
             .disabled(self.saving)
             .on_click(cx.listener(|this, _, window, cx| {
-                if let Some(scope) = this.scope.clone() {
-                    this.notes = Some(cx.new(|cx| {
-                        Notebook::new(this.api.clone(), this.runtime.clone(), scope, window, cx)
-                    }));
-                    cx.notify();
-                }
+                this.open_notes(None, window, cx);
             }));
         panel
             .child(setting_row_plain(

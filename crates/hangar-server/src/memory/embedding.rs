@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::{FutureExt, future::BoxFuture};
 use hangar_memory::Error;
 use hangar_memory::semantic::{self, PROFILE};
 use hangar_memory::settings::{self, SemanticGrant};
 use hangar_memory::store::Store;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
-use zeroize::Zeroizing;
 
 use crate::vault;
 
@@ -20,13 +20,27 @@ use super::AppState;
 use openrouter::Failure;
 pub(super) use search::{query, results};
 
+type Answer = Result<Vec<Vec<f32>>, Failure>;
+type Version = (String, u64);
+
+struct Sending {
+    response: BoxFuture<'static, Answer>,
+    version: Version,
+}
+
+struct Block {
+    error: Failure,
+    until: Option<Instant>,
+    version: Version,
+}
+
 pub(crate) struct Service {
     #[cfg(test)]
     transport: Option<fn(&[&str]) -> Result<Vec<Vec<f32>>, Failure>>,
     wake: Notify,
     queries: Semaphore,
     active_batch: Arc<Mutex<Option<String>>>,
-    failures: Mutex<HashMap<String, (Failure, Option<Instant>)>>,
+    failures: Mutex<HashMap<String, Block>>,
 }
 
 impl Default for Service {
@@ -47,20 +61,40 @@ impl Service {
         self.wake.notify_one();
     }
 
-    async fn embed(
+    fn start(
         &self,
-        key: &str,
-        inputs: &[&str],
+        credential: vault::LockedEntry,
+        inputs: Vec<String>,
         timeout: Duration,
-    ) -> Result<Vec<Vec<f32>>, Failure> {
+    ) -> Sending {
+        let version = version(&credential);
+        let token = credential.entry.password;
         #[cfg(test)]
-        if let Some(transport) = self.transport {
-            return transport(inputs);
+        let mock = self.transport;
+        let mut response = async move {
+            let inputs = inputs.iter().map(String::as_str).collect::<Vec<_>>();
+            #[cfg(test)]
+            if let Some(transport) = mock {
+                return transport(&inputs);
+            }
+            openrouter::embed(&token, &inputs, timeout).await
         }
-        openrouter::embed(key, inputs, timeout).await
+        .boxed();
+        // Inicia o POST sob as travas do Cofre e da memória. A espera de rede fica fora delas.
+        if let Some(answer) = response.as_mut().now_or_never() {
+            response = futures_util::future::ready(answer).boxed();
+        }
+        Sending { response, version }
     }
 
-    fn remember(&self, grant: &SemanticGrant, failure: Failure) {
+    fn observed(&self, current: &Version) {
+        self.failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, block| block.error != Failure::InvalidKey || &block.version == current);
+    }
+
+    fn remember(&self, grant: &SemanticGrant, failure: Failure, version: Version) {
         let delay = match failure {
             Failure::InvalidKey => Some(3600),
             Failure::Quota => Some(600),
@@ -71,13 +105,14 @@ impl Service {
             .failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        errors.retain(|_, (_, until)| until.is_none_or(|deadline| deadline > Instant::now()));
+        errors.retain(|_, block| block.until.is_none_or(|until| until > Instant::now()));
         errors.insert(
             grant.nonce.clone(),
-            (
-                failure,
-                delay.map(|seconds| Instant::now() + Duration::from_secs(seconds)),
-            ),
+            Block {
+                error: failure,
+                version,
+                until: delay.map(|seconds| Instant::now() + Duration::from_secs(seconds)),
+            },
         );
     }
 
@@ -86,15 +121,15 @@ impl Service {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&grant.nonce)
-            .filter(|(_, until)| until.is_none_or(|deadline| deadline > Instant::now()))
-            .map(|(e, _)| *e)
+            .filter(|block| block.until.is_none_or(|deadline| deadline > Instant::now()))
+            .map(|block| block.error)
     }
 }
 
 const CREDENTIAL: &str = "OpenRouter Memória";
 
 // O ambiente geral é herdado por sessões. A chave dedicada fica no cofre deste servidor.
-async fn key(st: &AppState) -> Option<Zeroizing<String>> {
+async fn key(st: &AppState) -> Option<vault::LockedEntry> {
     if !matches!(
         vault::config::placement(&st.hangar_dir),
         Ok(vault::config::Placement::Owner)
@@ -103,17 +138,32 @@ async fn key(st: &AppState) -> Option<Zeroizing<String>> {
     }
     let entry = tokio::time::timeout(
         Duration::from_secs(1),
-        st.vault.by_name(&st.hangar_dir, CREDENTIAL),
+        st.vault.locked_entry(&st.hangar_dir, CREDENTIAL),
     )
     .await
     .ok()?
     .ok()?;
-    let token = entry.password;
-    (matches!(entry.policy, vault::Policy::Free)
+    let token = &entry.entry.password;
+    st.embeddings.observed(&version(&entry));
+    (matches!(entry.entry.policy, vault::Policy::Free)
         && token.starts_with("sk-or-")
         && token.len() > 10
         && token.bytes().all(|b| b.is_ascii_graphic()))
-    .then_some(token)
+    .then_some(entry)
+}
+
+fn version(lease: &vault::LockedEntry) -> Version {
+    (lease.entry.id.clone(), lease.entry.updated_at.to_bits())
+}
+
+fn diagnostic(st: &AppState) {
+    st.diag.report(
+        "rust.memory_embedding_unavailable",
+        "",
+        "memory_embedding_unavailable",
+        "busca por texto mantida",
+    );
+    tracing::debug!("busca por significado temporariamente indisponível");
 }
 
 pub(super) async fn available(st: &AppState) -> bool {
@@ -144,7 +194,12 @@ impl Receipt {
             return Err(Error::Conflict);
         }
         let path = suspended(st, grant);
-        std::fs::File::create_new(&path)?.sync_all()?;
+        let file = std::fs::File::create_new(&path)?;
+        if let Err(error) = file.sync_all() {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(error.into());
+        }
         *active = Some(grant.nonce.clone());
         Ok(Self {
             active: st.embeddings.active_batch.clone(),
@@ -223,9 +278,8 @@ pub(super) fn status(
             match blocked(st, grant) {
                 Some(Failure::InvalidKey) => "invalid_key",
                 Some(Failure::Quota) => "quota",
-                Some(Failure::Unavailable | Failure::Rejected | Failure::Unconfirmed) => {
-                    "unavailable"
-                }
+                Some(Failure::Unavailable) => "unavailable",
+                Some(Failure::Rejected | Failure::Unconfirmed) => "suspended",
                 None if plan.ready => "ready",
                 None => "indexing",
             }
@@ -323,7 +377,9 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 continue;
             }
             for (id, grant) in config.semantic_projects {
-                if grant.profile != PROFILE || blocked(&st, &grant).is_some() {
+                if grant.profile != PROFILE
+                    || matches!(blocked(&st, &grant), Some(failure) if failure!=Failure::InvalidKey)
+                {
                     continue;
                 }
                 if matches!(advance(&st, config.generation, &id, &grant).await, Ok(true)) {
@@ -344,7 +400,8 @@ fn with_project<T>(
     settings::with_enabled(&st.hangar_dir, generation, |root| {
         if id.len() != 64
             || !id.bytes().all(|v| v.is_ascii_hexdigit())
-            || permission(st, id).as_ref() != Some(grant)
+            || grant.profile != PROFILE
+            || settings::read(&st.hangar_dir)?.semantic_projects.get(id) != Some(grant)
         {
             return Err(Error::Disabled);
         }
@@ -363,43 +420,48 @@ async fn advance(
     id: &str,
     grant: &SemanticGrant,
 ) -> Result<bool, Error> {
+    if matches!(blocked(st, grant), Some(Failure::InvalidKey)) && !available(st).await {
+        return Err(Error::Disabled);
+    }
     if !valid(st, generation, id, grant) {
         return Err(Error::Disabled);
     }
-    // A consulta ao Cofre pode esperar. Só depois dela ler o conteúdo a enviar.
-    let key = key(st).await.ok_or(Error::Disabled)?;
     let state = st.clone();
     let project = id.to_owned();
     let permit = grant.clone();
-    let prepared = tokio::task::spawn_blocking(move || {
+    let plan = tokio::task::spawn_blocking(move || {
         with_project(&state, generation, &project, &permit, |store| {
-            let plan = semantic::plan(store)?;
-            if plan.ready || plan.batch.is_empty() {
-                return Ok(None);
+            if !valid(&state, generation, &project, &permit) {
+                return Err(Error::Disabled);
             }
-            Ok(Some((plan, Receipt::reserve(&state, &permit)?)))
+            semantic::plan(store)
         })
     })
     .await
     .map_err(|_| Error::Unavailable)??;
-    let Some((plan, receipt)) = prepared else {
+    if plan.ready || plan.batch.is_empty() {
         return Ok(false);
-    };
-    let inputs: Vec<_> = plan.batch.iter().map(|u| u.text.as_str()).collect();
-    if !valid(st, generation, id, grant) {
-        receipt.finish()?;
-        return Err(Error::Disabled);
     }
-    let vectors = match st
-        .embeddings
-        .embed(&key, &inputs, Duration::from_secs(35))
-        .await
-    {
+    let credential = key(st).await.ok_or(Error::Disabled)?;
+    let state = st.clone();
+    let project = id.to_owned();
+    let permit = grant.clone();
+    let (plan, receipt, sending) = tokio::task::spawn_blocking(move || {
+        with_project(&state, generation, &project, &permit, |store| {
+            admit(&state, store, generation, &permit, plan, credential)
+        })
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    let vectors = match sending.response.await {
         Ok(values) => values,
         Err(failure) => {
-            st.embeddings.remember(grant, failure);
+            st.embeddings.remember(grant, failure, sending.version);
             if !matches!(failure, Failure::Unconfirmed | Failure::Rejected) {
                 receipt.finish()?;
+            }
+            if failure == Failure::Unavailable {
+                diagnostic(st);
             }
             return Err(Error::Unavailable);
         }
@@ -419,6 +481,29 @@ async fn advance(
     }
     saved?;
     Ok(true)
+}
+
+fn admit(
+    st: &AppState,
+    store: &Store,
+    generation: u64,
+    grant: &SemanticGrant,
+    plan: semantic::Plan,
+    credential: vault::LockedEntry,
+) -> Result<(semantic::Plan, Receipt, Sending), Error> {
+    if !valid(st, generation, store.project_id()?, grant) {
+        return Err(Error::Disabled);
+    }
+    let current = semantic::plan(store)?;
+    if current.ready || current.fingerprint != plan.fingerprint || current.batch != plan.batch {
+        return Err(Error::Conflict);
+    }
+    let receipt = Receipt::reserve(st, grant)?;
+    let inputs = current.batch.into_iter().map(|unit| unit.text).collect();
+    let sending = st
+        .embeddings
+        .start(credential, inputs, Duration::from_secs(35));
+    Ok((plan, receipt, sending))
 }
 
 fn valid(st: &AppState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {

@@ -11930,6 +11930,12 @@ impl Hangar {
         }
         // Fecha o modal antes de navegar: `open_central` e focos recusam rodar com diálogo ativo.
         window.close_dialog(cx);
+        if note.anchor == crate::tour::anchors::MEMORY_SEMANTIC {
+            self.open_settings(settings::Page::Memory, window, cx);
+            // A resposta do projeto decide se há um controle para apontar.
+            self.settings_ui.memory_news = Some(note);
+            return;
+        }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
@@ -12140,6 +12146,10 @@ impl Hangar {
                     if surface.kind == crate::tour::Kind::Tour { self.tour.stalled(None, gate.now); }
                     surface.anchor = anchor;
                     break (surface, bounds);
+                }
+                None if surface.kind == crate::tour::Kind::News && surface.anchor == crate::tour::anchors::MEMORY_SEMANTIC => {
+                    self.tour.choose(&surface.id, crate::tour::Choice::Close);
+                    return None;
                 }
                 // A peça do passo sumiu (outra sessão aberta, linha rolada para fora): depois de `STALL` o passo é pulado.
                 None if surface.kind == crate::tour::Kind::Tour && !celebrating => {
