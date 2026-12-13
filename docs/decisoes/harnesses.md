@@ -435,7 +435,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   A reaprovação antecipada dos hooks pode receber resposta tardia depois do prazo e a sessão
   pode ficar ociosa. Ao retomar a sessão após reinício do servidor, descarte as respostas de
   reaprovação interna da execução anterior, que perderam a continuação. A compactação e os
-  pedidos de turno sem confirmação continuam bloqueando outra operação que exige a sessão ociosa.
+  pedidos de turno sem confirmação continuam bloqueando outra operação que exige a sessão ociosa; sem
+  terminal, o pedido de turno restaurado de outra vida do ator não volta como trava (o `thread/resume` diz se
+  há turno rodando).
 
 - **Comandos do compositor do Codex atuam na conversa vinculada.** O catálogo da sessão inclui
   `/goal`, `/plan` e `/pwd` (também `/cwd`), com ou sem terminal. A meta pertence ao Codex:
