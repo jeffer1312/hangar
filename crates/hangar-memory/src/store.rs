@@ -91,8 +91,7 @@ impl Store {
         }
     }
 
-    /// # Errors
-    /// Nota excluída também retorna [Error::NotFound]. ID inválido e falha de leitura são distintos.
+    /// Uma nota excluída também retorna [Error::NotFound].
     pub fn get(&self, id: &str) -> Result<Note, Error> {
         Ok(self.read_hit(id)?.note)
     }
@@ -192,8 +191,7 @@ impl Store {
         Ok(())
     }
 
-    /// # Errors
-    /// Revisão divergente retorna [Error::Conflict]. A criação exige revisão zero.
+    /// A criação exige revisão zero. Uma revisão obsoleta retorna [Error::Conflict].
     pub fn save(&self, draft: Draft) -> Result<Note, Error> {
         self.write(draft, false)
     }
@@ -260,11 +258,7 @@ impl Store {
             .collect()
     }
 
-    /// Valida o lote inteiro sob a trava antes de remover. Uma falha de disco
-    /// admite retomar o mesmo lote, preservando marcadores já publicados.
-    ///
-    /// # Errors
-    /// Retorna os erros de [Self::delete] e recusa IDs repetidos com [Error::Invalid].
+    /// IDs repetidos invalidam o lote inteiro.
     pub fn delete_batch(&self, versions: &[(String, u64)]) -> Result<(), Error> {
         self.remove_batch(versions, None)
     }
@@ -273,6 +267,7 @@ impl Store {
         self.remove_batch(versions, Some(batch))
     }
 
+    // A validação precede a primeira escrita. Após falha de disco, o lote pode ser retomado.
     fn remove_batch(&self, versions: &[(String, u64)], batch: Option<&str>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let mut seen = std::collections::HashSet::new();

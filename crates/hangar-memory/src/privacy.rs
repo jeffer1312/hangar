@@ -229,8 +229,7 @@ pub fn exclude_locked(home: &Path, identity: Identity<'_>) -> Result<(), Error> 
     mark(home, "excluded", &ids)
 }
 
-/// # Errors
-/// A entrega de dados privados impede conceder acesso à mesma conversa.
+/// Uma conversa que recebeu dados privados não admite convidados.
 pub fn share(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
     locked(home, || exclude_locked(home, identity))
 }

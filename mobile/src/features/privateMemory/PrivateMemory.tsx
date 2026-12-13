@@ -98,8 +98,7 @@ function Controls({server,onChanged}: {server: Server; onChanged: () => Promise<
 function Project({server}: {server: Server}) {
   const bucket = useSessions(s => s.byServer.find(b => b.server.id === server.id));
   const [chosen, setChosen] = useState<string>();
-  if (!bucket || bucket.error) return <MachineHelp>{m.memory_beta_load_error()}</MachineHelp>;
-  if (!bucket.loaded) return <MachineHelp>{m.comum_carregando()}</MachineHelp>;
+  if (!bucket?.loaded || bucket.error) return <MachineHelp>{m.comum_carregando()}</MachineHelp>;
   const sessions = bucket.sessions.flatMap(row => {
     const scope = memoryScope(server, row);
     return scope ? [{id:JSON.stringify([scope.session, scope.lifecycle_id]), scope}] : [];

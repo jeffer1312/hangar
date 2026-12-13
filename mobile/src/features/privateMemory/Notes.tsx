@@ -74,7 +74,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   });
   const status = <>
     {list?.scope_id ? <MachineHelp>{m.memory_beta_project_id({id: list.scope_id.slice(0, 8)})}</MachineHelp> : null}
-    {busy ? <MachineHelp>{m.comum_carregando()}</MachineHelp> : null}
+    {busy || (!list && !error) ? <MachineHelp>{m.comum_carregando()}</MachineHelp> : null}
     {error ? <MachineGroup><PlainRow title={m.memory_beta_notes()} error={error}/>
       <MachineRow title={m.memory_beta_reload()} action disabled={busy} onPress={()=>{
         setTransfer(undefined);

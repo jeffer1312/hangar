@@ -29,14 +29,12 @@ pub struct Preview {
     pub digest: String,
 }
 
-/// # Errors
 /// A prévia recusa notas vazias ou grandes demais antes de qualquer gravação.
 pub fn preview(markdown: &str) -> Result<Preview, Error> {
     finish(decode(markdown, None)?)
 }
 
-/// # Errors
-/// O pacote deve ser OKF 0.2, sem caminhos inseguros e dentro do limite descompactado.
+/// Recusa caminhos inseguros e pacotes fora dos limites do OKF 0.2.
 pub fn okf(bytes: &[u8]) -> Result<Preview, Error> {
     archive::parse(bytes)
 }

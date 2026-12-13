@@ -30,6 +30,7 @@ struct Panel {
     error: Option<String>,
     saving: bool,
     accounts: Vec<(String, Value)>,
+    accounts_loading: bool,
     catalog_error: bool,
     notes: Option<Entity<Notebook>>,
 }
@@ -86,6 +87,7 @@ impl Hangar {
                 error: None,
                 saving: false,
                 accounts: Vec::new(),
+                accounts_loading: false,
                 catalog_error: false,
                 notes: None,
             };
@@ -164,7 +166,12 @@ impl Panel {
         cx.notify();
     }
 
-    fn load_accounts(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.accounts_loading {
+            return;
+        }
+        self.accounts_loading = true;
+        self.catalog_error = false;
         let api = self.api.clone();
         run(
             &self.runtime,
@@ -177,6 +184,7 @@ impl Panel {
             window,
             cx,
             |this, result, _, _| {
+                this.accounts_loading = false;
                 this.accounts.clear();
                 let Ok((claude, codex)) = result else {
                     this.catalog_error = true;
@@ -213,6 +221,14 @@ impl Panel {
     }
 
     fn summaries(&self, config: &Config, cx: &mut Context<Self>) -> AnyElement {
+        if self.accounts_loading {
+            return Button::new("private-memory-summary")
+                .small()
+                .outline()
+                .disabled(true)
+                .label(tr("loading"))
+                .into_any_element();
+        }
         let mut options = vec![
             (t("memory_beta_manual"), json!("manual")),
             (t("memory_beta_session"), json!("session")),

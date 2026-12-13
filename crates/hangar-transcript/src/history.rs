@@ -794,8 +794,7 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
     parse_range_with(req, offset, end_at, notices, None)
 }
 
-/// Percorre o arquivo em ordem de gravação, sem montar a lista de turnos ou juntar a fila.
-/// O relógio da linha cobre mensagens que não têm data própria.
+/// A hora da linha cobre mensagens sem data própria, sem carregar todo o histórico.
 pub fn each_dated_event(req: &HistoryRequest, mut visit: impl FnMut(f64, ChatEvent)) -> io::Result<()> {
     parse_range_with(req, 0, None, false, Some(&mut visit)).map(|_| ())
 }

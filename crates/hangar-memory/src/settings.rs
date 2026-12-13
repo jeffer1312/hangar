@@ -47,10 +47,7 @@ pub fn read(hangar_dir: &Path) -> Result<Settings, Error> {
     }
 }
 
-/// A geração invalida trabalho em andamento mesmo se a pessoa desligar e ligar de novo.
-///
-/// # Errors
-/// Retorna erro se não conseguir proteger, ler ou gravar o estado do dono.
+/// Desligar e religar invalida os trabalhos iniciados na geração anterior.
 pub fn set(hangar_dir: &Path, value: bool) -> Result<Settings, Error> {
     configure(hangar_dir, value, None)
 }
