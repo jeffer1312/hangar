@@ -1478,7 +1478,7 @@ conversa. O app-server manda `mcpServer/startupStatus/updated` sem `threadId` a 
 e o processo compartilhado da conta (`codex_pool.rs`) repassa o que vem sem `threadId` a todas as
 sessões. O `notices_seen` do ator só evitava a repetição dentro da mesma vida: cada vida nova
 (religação ao processo, reinício do servidor) gravava outra linha. O id fixo reaproveita a regravação
-por `entry_id` que a fila já fazia para a falha de hook. O aviso com `threadId` ficou de fora:
+por `entry_id` que a fila já fazia para a falha de hook do Claude. O aviso com `threadId` ficou de fora:
 repetido numa vida nova, ele regravaria a linha antiga, que guarda a hora em que nasceu, e sumiria do
 fim da conversa.
 

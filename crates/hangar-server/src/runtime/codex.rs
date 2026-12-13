@@ -1540,7 +1540,10 @@ impl Engine {
     /// repassa a todas as sessões: o id fixo por conversa e texto faz a vida nova do ator regravar a mesma linha.
     fn codex_notice(&mut self,text:String,shared:bool,effects:&mut Vec<Effect>) {
         if shared && self.thread_id.is_empty() {
-            if !self.held_notes.contains(&text) { self.held_notes.push(text); }
+            if !self.held_notes.contains(&text) {
+                tracing::debug!(session=%self.state.session,"aviso do Codex retido até a conversa começar: {text}");
+                self.held_notes.push(text);
+            }
             return;
         }
         if !self.notices_seen.insert(text.clone()) { return; }
