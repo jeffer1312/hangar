@@ -110,12 +110,6 @@ impl Journal {
             .unwrap_or_default())
     }
 
-    pub(super) fn requires_reset(&self, channel: &str, chain: &[String]) -> bool {
-        self.receipts
-            .get(channel)
-            .is_some_and(|history| !history.is_empty() && !chain.starts_with(history))
-    }
-
     pub(super) fn status(&self, store: &Store) -> Result<Stats, Error> {
         let mut stats = Stats {
             head: self.head(),
@@ -133,6 +127,11 @@ impl Journal {
                     let note = source.read(store, id)?;
                     choices.push(Choice {
                         hash: state.token(hash)?,
+                        pinned: note.pinned,
+                        updated_at: note.updated_at,
+                        kind: note.kind,
+                        validity: note.validity,
+                        evidence: note.evidence,
                         title: note.title,
                         body: note.body,
                     });
@@ -165,6 +164,38 @@ impl Journal {
         })
     }
 
+    pub(super) fn matches_prefix(&self, channel: &str, after: &Cursor, chain: &[String]) -> bool {
+        let history = self.receipts.get(channel).map_or(&[][..], Vec::as_slice);
+        let Ok(start) = usize::try_from(after.seq) else {
+            return false;
+        };
+        let Some((prefix, rest)) = history.split_at_checked(start) else {
+            return false;
+        };
+        prefix.last().map_or("", String::as_str) == after.hash
+            && rest.iter().zip(chain).all(|(old, new)| old == new)
+    }
+
+    // Um cabeçalho sem texto só foi superado se uma das versões aplicadas descende dele.
+    fn covered(&self, id: &str, hash: &str, known: &HashMap<String, usize>) -> Result<bool, Error> {
+        let state = self.notes.get(id).ok_or(Error::Unavailable)?;
+        if state.deleted || state.heads.contains_key(hash) {
+            return Ok(true);
+        }
+        let mut ancestors: Vec<_> = state.heads.keys().collect();
+        let mut visited = HashSet::new();
+        while let Some(candidate) = ancestors.pop() {
+            if candidate == hash {
+                return Ok(true);
+            }
+            if visited.insert(candidate) {
+                let index = known.get(candidate).ok_or(Error::Unavailable)?;
+                ancestors.extend(&self.entries[*index].header.parents);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn accept(
         &mut self,
         store: &Store,
@@ -182,7 +213,9 @@ impl Journal {
         let mut pending = Vec::new();
         for frame in frames {
             let hash = digest(&frame.header)?;
-            if known.contains_key(&hash) {
+            if known.contains_key(&hash)
+                && (frame.content.is_none() || self.covered(&frame.header.id, &hash, &known)?)
+            {
                 continue;
             }
             let header = frame.header;
@@ -221,8 +254,12 @@ impl Journal {
                 }
                 state.merge(&header, &hash, frame.content, &mut pending)?;
             }
+            // Uma terceira máquina pode já ter confirmado o cabeçalho sem o texto.
             known.insert(hash.clone(), self.entries.len());
             self.append(header, hash)?;
+        }
+        if chain.is_empty() && pending.is_empty() && start > 0 {
+            return Ok(());
         }
         let receipt = self.receipts.entry(channel.to_owned()).or_default();
         receipt.truncate(start as usize);
@@ -421,6 +458,16 @@ impl Source {
         note.validity = self.validity;
         Ok(note)
     }
+}
+
+// Uma edição por uma tela antiga não pode resolver versões que o dono ainda não viu.
+pub(crate) fn has_conflict(store: &Store, id: &str) -> Result<bool, Error> {
+    let path = file(store, JOURNAL)?;
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let journal: Journal = serde_json::from_slice(&fs::read(path)?).map_err(|_| Error::Unavailable)?;
+    Ok(journal.notes.get(id).is_some_and(|state| state.heads.len() > 1))
 }
 
 // Marcado antes de alterar o Markdown. Uma queda só exige outra reconciliação.

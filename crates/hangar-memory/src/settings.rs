@@ -233,12 +233,17 @@ fn reset_sync(root: &Path) -> Result<(), Error> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(e.into()),
     }
-    let depot = root.join("depot");
-    if depot.is_symlink() {
-        return Err(Error::Unavailable);
-    }
-    if depot.try_exists()? {
-        std::fs::remove_dir_all(depot)?;
+    let approvals = root
+        .parent()
+        .ok_or(Error::Unavailable)?
+        .join("memory-approvals");
+    for dir in [root.join("depot"), approvals] {
+        if dir.is_symlink() {
+            return Err(Error::Unavailable);
+        }
+        if dir.try_exists()? {
+            std::fs::remove_dir_all(dir)?;
+        }
     }
     Ok(())
 }

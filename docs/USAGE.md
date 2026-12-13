@@ -927,6 +927,43 @@ escolhida para escrever resumos continua independente.
    As notas permanecem disponíveis quando
    a memória for reativada.
 
+#### Sincronizar o projeto entre suas máquinas
+
+Sem vínculo, as notas ficam no servidor em que você as criou. Para levar um projeto do
+desktop ao notebook, cadastre as duas máquinas uma na outra, com identificadores distintos.
+Ative a beta em ambas. O vínculo usa o chaveiro do Linux ou do Windows. No macOS, a
+memória local continua disponível, mas o vínculo ainda não pode ser criado.
+
+1. Em cada máquina, abra uma sessão privada do projeto e entre em **Configurações → Memória
+   → Notas do projeto → Sincronização entre máquinas → Gerenciar**. Use o desktop local
+   ou um aplicativo aprovado pelo Connect. O acesso remoto só com senha não autoriza vínculos.
+2. Gere um cartão para a outra máquina. Copie os cartões entre as duas por um canal
+   confiável. Antes de aprovar em cada lado, confira o projeto aberto e compare o código
+   do cartão recebido com o mostrado na tela de origem. As pastas e contas de agente podem
+   ser diferentes.
+3. A aprovação vale para as notas privadas de todo o projeto, inclusive resumos, edições
+   e exclusões. Uma máquina vinculada a outras pode repassar essas alterações. Cada uma
+   mantém seu próprio índice e sua autorização do Qwen. As conversas originais, os anexos
+   e as tarefas não acompanham as notas.
+4. Confira **Confirmadas pelo destino** antes de contar com a cópia offline. Se os dois
+   lados alterarem a mesma nota sem conexão, compare as versões e escolha a vigente. A
+   busca deixa de sugerir a nota até essa escolha. A exclusão prevalece sobre edição atrasada.
+
+**Se os horários não coincidem**, ative **Usar esta máquina como depósito** em um terceiro
+servidor seu e selecione esse mesmo depósito nos dois vínculos. O depósito guarda lotes
+cifrados por até sete dias, até 64 MiB no total. Desligar o depósito apaga os lotes de
+todos os projetos. Um depósito registrado ainda precisa de confirmação pelo destino.
+Se faltar espaço ou expirar um lote, mantenha a origem disponível para reenviar.
+
+**Para recuperar um backup antigo**, use **Sincronizar agora** na máquina com as notas
+atuais. Ela confere o acervo desde o início. Se perder a chave, revogue os vínculos da
+máquina nos dois lados e gere cartões novos a partir de uma cópia confiável. O depósito
+sozinho não recupera as notas.
+
+**Revogar vínculo** interrompe as próximas trocas daquele par. Revogue em todos os pares
+ligados à máquina perdida. A revogação não recolhe notas já lidas ou em trânsito. Desligar
+a beta desfaz os vínculos locais e apaga o depósito local, preservando as notas.
+
 #### Revisar com o Sonho
 
 Abra **Sonho** na página de Memória. Na beta, a máquina escolhida revisa as notas e os
@@ -945,7 +982,7 @@ que já recebeu conteúdo privado não pode ser compartilhada nem movida para ou
 enquanto a proteção ainda não acompanha a transferência. Confira as fontes antes de
 agir sobre uma nota histórica.
 
-Nesta beta ainda não há sincronização de acervos entre máquinas nem publicação para colegas.
+A sincronização privada é para máquinas do mesmo dono. A publicação para colegas é uma etapa separada.
 O app nativo de desktop e o app do celular oferecem os controles de memória. A PWA não tem essa página.
 
 ### Tarefas agendadas

@@ -35,7 +35,16 @@ fn offline_edits_converge_only_after_a_choice_and_rebuild_search() {
     send(&b, &a);
     for store in [&a, &b] {
         assert!(store.search("", 5).unwrap().is_empty());
-        assert_eq!(store.get("rota").unwrap().validity, Validity::Conflicted);
+        let note = store.get("rota").unwrap();
+        assert_eq!(note.validity, Validity::Conflicted);
+        assert!(matches!(store.save(Draft {
+            id: Some(note.id),
+            expected_revision: note.revision,
+            title: note.title,
+            body: note.body,
+            pinned: true,
+            ..Default::default()
+        }), Err(Error::Conflict)));
         let mut options: Vec<_> = status(store)
             .unwrap()
             .conflicts
@@ -226,4 +235,41 @@ fn undo_hides_the_import_across_machines_but_a_new_explicit_import_is_allowed() 
     import();
     send(&a, &b);
     assert_eq!(b.search("Texto", 1).unwrap()[0].revision, 2);
+}
+
+#[test]
+fn restored_backup_fills_a_header_only_page_without_reviving_superseded_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let backup = Store::new(&dir.path().join("backup"));
+    let b = Store::new(&dir.path().join("b"));
+    let c = Store::new(&dir.path().join("c"));
+    edit(&a, "rota", 0, "Inicial");
+    send(&a, &backup);
+    edit(&a, "rota", 1, &"B".repeat(64 * 1024));
+    let first = batch(&a, &Cursor::default(), 4096).unwrap();
+    assert!(first.more && first.frames[0].content.is_none());
+    let cursor = apply(&b, CHANNEL, first).unwrap();
+    send(&b, &c);
+    assert!(b.current_notes().unwrap().is_empty());
+    assert!(c.current_notes().unwrap().is_empty());
+
+    let replay = batch(&backup, &Cursor::default(), MAX_BYTES).unwrap();
+    assert_eq!(replay.end, cursor);
+    assert_eq!(apply(&b, CHANNEL, replay.clone()).unwrap(), cursor);
+    assert_eq!(apply(&b, CHANNEL, replay.clone()).unwrap(), cursor);
+    send(&b, &c);
+    for store in [&b, &c] {
+        assert_eq!(store.get("rota").unwrap().body, "Inicial");
+        assert_eq!(store.history("rota").unwrap().len(), 1);
+    }
+
+    let current = send(&a, &b);
+    assert_eq!(apply(&b, CHANNEL, replay.clone()).unwrap(), current);
+    assert_eq!(b.get("rota").unwrap().body, "B".repeat(64 * 1024));
+    assert_eq!(b.history("rota").unwrap().len(), 2);
+    assert!(status(&b).unwrap().conflicts.is_empty());
+    b.delete("rota", 2).unwrap();
+    assert_eq!(apply(&b, CHANNEL, replay).unwrap(), current);
+    assert!(b.is_deleted("rota").unwrap());
 }

@@ -187,12 +187,21 @@ async fn direct_machines_require_approval_and_reject_old_envelopes() {
     assert_eq!(a.link().confirmed.seq, 1);
     b.tick().await.unwrap();
     assert_eq!(a.store().history(&id).unwrap().len(), 1);
+    let file = b.st.hangar_dir.join("memory/sync.json");
+    let backup = fs::read(&file).unwrap();
     let card = b.link().local.encode().unwrap();
     b.command(json!({"op":"pause","peer":"desktop","local_card":card,"paused":true}))
         .await;
     assert!(protocol::receive(&b.st, old.clone(), None).await.is_err());
     b.command(json!({"op":"revoke","peer":"desktop","local_card":card}))
         .await;
+    fs::write(file, backup).unwrap();
+    assert!(
+        b.command(json!({"op":"status"})).await["links"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert!(protocol::receive(&b.st, old, None).await.is_err());
     assert_eq!(b.store().get(&id).unwrap().revision, 1);
 }
@@ -301,4 +310,61 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
     assert_ne!(pair_before.channel().unwrap(), a.link().channel().unwrap());
     assert!(protocol::receive(&b.st, data, None).await.is_err());
     assert_eq!(a.link().confirmed.seq, 0);
+}
+
+#[tokio::test]
+async fn direct_contact_does_not_erase_later_deposits_and_a_one_way_route_still_pulls() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    relay.command(json!({"op":"host","enabled":true})).await;
+    a.connect(&relay);
+    b.connect(&relay);
+    for index in 0..3 {
+        a.store()
+            .save(Draft {
+                title: format!("Página {index}"),
+                body: "a".repeat(64 * 1024),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    assert!(a.tick().await.unwrap());
+    a.tick().await.unwrap();
+    assert_eq!(a.link().pending.len(), 2);
+    a.connect(&b);
+    a.tick().await.unwrap();
+    assert_eq!(a.link().pending.len(), 1);
+    assert_eq!(b.store().current_notes().unwrap().len(), 2);
+    a.set_route(&b, "http://127.0.0.1:0".into());
+    b.connect(&a);
+    b.tick().await.unwrap();
+    assert_eq!(b.store().current_notes().unwrap().len(), 3);
+    a.tick().await.unwrap();
+    assert_eq!(a.link().confirmed.seq, 3);
+}
+
+#[tokio::test]
+async fn capture_pause_disables_recovery_and_keeps_the_last_receipt() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    pair(&a, &b, None).await;
+    a.save();
+    a.tick().await.unwrap();
+    let card = a.link().local.encode().unwrap();
+    settings::with_enabled(&a.st.hangar_dir, a.generation(), |root| {
+        settings::pause(root, &a.scope, true)
+    })
+    .unwrap();
+    let status = a.command(json!({"op":"status"})).await;
+    assert_eq!(status["links"][0]["blocked"], "capture");
+    a.send(
+        json!({"op":"retry","local_card":card,"peer":"notebook"}),
+        "127.0.0.1:10041",
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(a.link().confirmed.seq, 1);
 }

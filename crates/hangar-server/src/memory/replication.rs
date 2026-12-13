@@ -4,7 +4,7 @@ mod protocol;
 mod worker;
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::ConnectInfo;
@@ -136,6 +136,34 @@ struct Pending {
     end: Cursor,
 }
 
+// Restaurar o diretório de notas não restaura autorizações revogadas.
+fn authorization(root: &Path, link: &Link) -> Result<PathBuf, Error> {
+    let dir = root
+        .parent()
+        .ok_or(Error::Unavailable)?
+        .join("memory-approvals");
+    if dir.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    let name = hangar_core::ids::sha256_hex(&encode(&(link.local.scope(), link.local.peer()))?);
+    let path = dir.join(name);
+    if path.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    Ok(path)
+}
+
+fn approved(root: &Path, link: &Link) -> Result<bool, Error> {
+    if link.remote.is_none() {
+        return Ok(true);
+    }
+    match read_replaced(&authorization(root, link)?) {
+        Ok(bytes) => Ok(bytes == link.channel()?.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 impl Book {
     fn read(root: &Path, generation: u64) -> Result<Self, Error> {
         let path = root.join("sync.json");
@@ -144,8 +172,16 @@ impl Book {
         }
         match read_replaced(&path) {
             Ok(data) => {
-                let result: Self = serde_json::from_slice(&data).map_err(|_| Error::Unavailable)?;
+                let mut result: Self =
+                    serde_json::from_slice(&data).map_err(|_| Error::Unavailable)?;
                 if result.generation <= generation {
+                    let mut valid = Vec::new();
+                    for link in result.links {
+                        if approved(root, &link)? {
+                            valid.push(link)
+                        }
+                    }
+                    result.links = valid;
                     return Ok(result);
                 }
             }
@@ -210,6 +246,17 @@ pub(super) async fn command_key(
     st.memory_sync.key(create).await.map(Some)
 }
 
+fn display_code(card: &Card) -> String {
+    let hash = card.fingerprint();
+    format!(
+        "{} {} {} {}",
+        &hash[..8],
+        &hash[8..16],
+        &hash[16..24],
+        &hash[24..32]
+    )
+}
+
 fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Result<(), Error> {
     if relay
         .as_ref()
@@ -233,6 +280,16 @@ pub(super) fn manage(
     let machine = st.current_server_id();
     let mut peers = st.peers.enabled_ids();
     peers.retain(|id| id != &machine);
+    let blocked = |link: &Link| {
+        if settings::paused(root, scope) {
+            Some("capture")
+        } else if link.local.machine() != machine || !peers.iter().any(|id| id == link.local.peer())
+        {
+            Some("peer")
+        } else {
+            None
+        }
+    };
     let mut preview = Value::Null;
     let mut purge = None;
     let changed = !matches!(command, Command::Status | Command::Inspect { .. });
@@ -282,7 +339,7 @@ pub(super) fn manage(
         }
         Command::Inspect { peer, card } => {
             let remote = remote_card(&peer, &card)?;
-            preview = json!({"machine":remote.machine(),"scope":remote.scope(),"fingerprint":remote.fingerprint()});
+            preview = json!({"machine":remote.machine(),"scope":remote.scope(),"fingerprint":display_code(&remote)});
         }
         Command::Approve {
             peer,
@@ -300,6 +357,9 @@ pub(super) fn manage(
                 .mailbox(&link.local, &remote)?;
             link.remote = Some(remote);
             link.relay = relay;
+            let file = authorization(root, link)?;
+            std::fs::create_dir_all(file.parent().ok_or(Error::Unavailable)?)?;
+            atomic_write(&file, link.channel()?.as_bytes())?;
         }
         Command::Pause {
             peer,
@@ -308,11 +368,17 @@ pub(super) fn manage(
         } => book.find(scope, &peer, &local_card)?.paused = paused,
         Command::Revoke { peer, local_card } => {
             let target = book.find(scope, &peer, &local_card)?.clone();
+            if target.remote.is_some() {
+                std::fs::remove_file(authorization(root, &target)?)?;
+            }
             book.links.retain(|v| v.local != target.local);
             purge = Some(target);
         }
         Command::Retry { peer, local_card } => {
             let link = book.find(scope, &peer, &local_card)?;
+            if link.paused || link.remote.is_none() || blocked(link).is_some() {
+                return Err(Error::Disabled);
+            }
             link.problem = None;
             // Uma máquina restaurada pode ter perdido até o último recibo confirmado.
             link.confirmed = Cursor::default();
@@ -360,8 +426,8 @@ pub(super) fn manage(
         };
         let deposited = link.pending.last().map_or(0, |item| item.end.seq);
         links.push(json!({
-            "peer":link.local.peer(),"card":link.local.encode()?,"fingerprint":link.local.fingerprint(),
-            "approved":link.remote.is_some(),"paused":link.paused,"relay":link.relay,
+            "peer":link.local.peer(),"card":link.local.encode()?,"fingerprint":display_code(&link.local),
+            "approved":link.remote.is_some(),"paused":link.paused,"blocked":blocked(link),"relay":link.relay,
             "confirmed":confirmed,"deposited":deposited,"pending":stats.head.seq.saturating_sub(confirmed),
             "received":received,"problem":link.problem
         }));

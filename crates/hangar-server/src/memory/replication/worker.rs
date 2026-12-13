@@ -95,15 +95,35 @@ async fn run(
     if let Ok(ack) = direct {
         let cursor = link.receipt(key, &id, ack).map_err(|_| "key")?;
         let gap = cursor != end;
-        confirm(st, generation, link, cursor, None)
+        let delivered = link
+            .access(st, generation, move |store, live| {
+                let mut covered = Vec::new();
+                if hangar_memory::replica::is_current(store, &cursor)? {
+                    while let Some(first) = live.pending.first() {
+                        if first.end.seq > cursor.seq
+                            || !hangar_memory::replica::is_current(store, &first.end)?
+                        {
+                            break;
+                        }
+                        covered.push(live.pending.remove(0).ticket);
+                    }
+                }
+                live.confirmed = cursor;
+                Ok(covered)
+            })
             .await
             .map_err(|_| "storage")?;
-        if !link.pending.is_empty() && link.relay.is_some() {
-            mailbox(st, generation, link, key, true, Operation::Clear)
-                .await
-                .map_err(|_| "relay")?;
+        let mut incoming = false;
+        if link.relay.is_some() {
+            // O caminho de volta pode estar indisponível mesmo quando o envio direto funcionou.
+            incoming = pull(st, generation, link, key).await.map_err(|_| "relay")?;
+            for ticket in delivered {
+                mailbox(st, generation, link, key, true, Operation::Drop { ticket })
+                    .await
+                    .map_err(|_| "relay")?;
+            }
         }
-        return Ok(more || gap);
+        return Ok(more || gap || incoming);
     }
     if link.relay.is_none() {
         return Err("offline");
@@ -123,21 +143,17 @@ async fn confirm(
     generation: u64,
     link: &Link,
     cursor: Cursor,
-    expected: Option<String>,
+    expected: String,
 ) -> Result<(), Error> {
     link.access(st, generation, move |_, live| {
-        if let Some(id) = expected {
-            let first = live.pending.first().ok_or(Error::Conflict)?;
-            if first.ticket != id {
-                return Err(Error::Conflict);
-            }
-            if first.end == cursor {
-                live.pending.remove(0);
-            } else {
-                live.pending.clear()
-            }
+        let first = live.pending.first().ok_or(Error::Conflict)?;
+        if first.ticket != expected {
+            return Err(Error::Conflict);
+        }
+        if first.end == cursor {
+            live.pending.remove(0);
         } else {
-            live.pending.clear()
+            live.pending.clear();
         }
         live.confirmed = cursor;
         Ok(())
@@ -252,7 +268,7 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
         if let Some(ack) = reply.envelope {
             let cursor = link.receipt(key, &first.ticket, ack)?;
             let gap = cursor != first.end;
-            confirm(st, generation, link, cursor, Some(first.ticket.clone())).await?;
+            confirm(st, generation, link, cursor, first.ticket.clone()).await?;
             let cleanup = if gap {
                 Operation::Clear
             } else {

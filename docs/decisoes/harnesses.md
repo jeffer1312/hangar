@@ -5127,8 +5127,9 @@ a latência do OpenRouter.
   No omp foram 67 ms e 150 ms. Esses tempos incluem a consulta local ao índice
   já existente. As referências chegaram aos 179 e 270 ms. O bloco não apareceu
   no histórico gravado. O Kimi 2.8.1 não entregou os formatos de contexto testados.
-  O Antigravity 1.5.30 exigiu autenticação no ambiente isolado. Sem prova de entrega
-  limitada ao turno, esses dois agentes ficam com a busca explícita.
+  Na [prova com conta real](#antigravity-conserva-o-contexto-injetado-na-retomada-13122026),
+  o Antigravity 1.5.30 reproduziu os três códigos mesmo no turno seguinte, com os hooks
+  já removidos. Os dois agentes mantêm a busca explícita.
 
 ## Índice privado na abertura (13/12/2026)
 

@@ -16,7 +16,7 @@ use crate::store::{self, Kind, Note, Store, Validity};
 use crate::{Error, fingerprint};
 use journal::Journal;
 
-pub(crate) use journal::{dirty, recover};
+pub(crate) use journal::{dirty, has_conflict, recover};
 
 const VERSION: u8 = 1;
 const MAX_BYTES: usize = 180 * 1024;
@@ -55,6 +55,11 @@ pub struct Conflict {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Choice {
     pub hash: String,
+    pub pinned: bool,
+    pub updated_at: DateTime<Utc>,
+    pub kind: Kind,
+    pub validity: Validity,
+    pub evidence: Option<String>,
     pub title: String,
     pub body: String,
 }
@@ -94,6 +99,8 @@ struct Content {
     pinned: bool,
     validity: Validity,
     updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reviewed_versions: Vec<String>,
 }
 
 impl Cursor {
@@ -115,6 +122,7 @@ impl Content {
             pinned: note.pinned,
             validity: note.validity,
             updated_at: note.updated_at,
+            reviewed_versions: note.reviewed_versions.clone(),
         }
     }
 
@@ -134,10 +142,20 @@ impl Content {
             updated_at: self.updated_at,
             links: Vec::new(),
             backlinks: Vec::new(),
+            reviewed_versions: self.reviewed_versions.clone(),
         };
         store::sanitize(&mut note)?;
         Ok(note)
     }
+}
+
+/// Identifica a versão de uma fonte mesmo quando a outra máquina numerou
+/// as revisões de modo diferente e recebeu só o conteúdo portátil.
+///
+/// # Errors
+/// [Error::Invalid] se os campos da nota não puderem ser serializados.
+pub fn version_hash(note: &Note) -> Result<String, Error> {
+    digest(&(VERSION, &note.id, Content::from_note(note)))
 }
 
 /// Conta as notas e expõe as alternativas ainda sem resolução.
@@ -169,6 +187,8 @@ pub fn received(store: &Store, channel: &str) -> Result<Cursor, Error> {
 
 /// Monta um lote que cabe no limite já descontado o envelope de rede.
 /// Um cursor de outro histórico reinicia a cópia sem apagar mudanças locais.
+/// Se o backup também preservou o cursor de um lote incompleto, reinicie do
+/// cursor zero para reenviar o texto das versões que voltaram a ser vigentes.
 ///
 /// # Errors
 /// [Error::Invalid] se o teto não comportar a próxima mudança.
@@ -246,12 +266,11 @@ pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error
         .replaces
         .as_ref()
         .is_some_and(|old| *old != cursor || batch.after != Cursor::default())
-        || (batch.after != cursor && batch.after != Cursor::default())
     {
         return Ok(cursor);
     }
     let start = batch.after.seq;
-    let mut end = batch.after;
+    let mut end = batch.after.clone();
     let mut chain = Vec::with_capacity(batch.frames.len());
     for frame in &batch.frames {
         end = end.advance(&digest(&frame.header)?)?;
@@ -260,12 +279,19 @@ pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error
     if end != batch.end {
         return Err(Error::Invalid);
     }
-    if end != cursor {
-        if start == 0 && batch.replaces.is_none() && journal.requires_reset(channel, &chain) {
+    if batch.replaces.is_none() {
+        if !journal.matches_prefix(channel, &batch.after, &chain) {
             return Ok(cursor);
         }
-        journal.accept(store, channel, start, chain, batch.frames)?;
+        // Um backup pode reenviar o mesmo prefixo com texto que antes não era vigente.
+        if end.seq <= cursor.seq {
+            if !batch.frames.is_empty() {
+                journal.accept(store, channel, cursor.seq, Vec::new(), batch.frames)?;
+            }
+            return Ok(cursor);
+        }
     }
+    journal.accept(store, channel, start, chain, batch.frames)?;
     Ok(end)
 }
 

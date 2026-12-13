@@ -1,11 +1,11 @@
 //! Consolidação do acervo privado da máquina escolhida, sem tocar nas pastas do Claude.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use hangar_dream::run::{Model, review::Source};
 use hangar_memory::{
-    Error, settings,
-    store::{Draft, Kind, Note, Store},
+    Error, replica, settings,
+    store::{Draft, Kind, Note, REVIEW_SOURCES, Store},
 };
 use serde_json::{Value, json};
 
@@ -16,7 +16,11 @@ use super::{
 const PREFIX: &str = "memory:";
 const NOTE_PREFIX: &str = "dream-";
 const INPUT_BYTES: usize = 192 * 1024;
-const INPUT_NOTES: usize = 128;
+
+struct Inputs {
+    notes: Vec<Note>,
+    pending: BTreeSet<String>,
+}
 
 fn failure(error: Error) -> String {
     match error {
@@ -99,10 +103,7 @@ pub(in crate::dream) fn status(
         let pending = enabled
             .then(|| {
                 with_store(dir, generation, &id, false, |store| {
-                    Ok(inputs(store)?
-                        .iter()
-                        .filter(|note| changed(state, &id, note))
-                        .count())
+                    Ok(inputs(store, state, &id)?.pending.len())
                 })
             })
             .transpose()?;
@@ -113,37 +114,53 @@ pub(in crate::dream) fn status(
     Ok(result)
 }
 
-fn inputs(store: &Store) -> Result<Vec<Note>, Error> {
+fn inputs(store: &Store, state: &State, pid: &str) -> Result<Inputs, Error> {
     let mut notes = store.current_notes()?;
+    let mut reviewed = BTreeSet::new();
     notes.retain(|note| {
-        !(note.id.starts_with(NOTE_PREFIX)
+        if note.id.starts_with(NOTE_PREFIX)
             && note.kind == Kind::Summary
             && note
                 .evidence
                 .as_deref()
-                .is_some_and(|text| text.starts_with("Sonho ")))
+                .is_some_and(|text| text.starts_with("Sonho "))
+        {
+            reviewed.extend(note.reviewed_versions().iter().cloned());
+            false
+        } else {
+            true
+        }
     });
-    Ok(notes)
+    let mut pending = BTreeSet::new();
+    for note in &notes {
+        let revision = usize::try_from(note.revision).map_err(|_| Error::Unavailable)?;
+        if state.cursors.get(&cursor(pid, &note.id)) != Some(&revision)
+            && (reviewed.is_empty() || !reviewed.contains(&replica::version_hash(note)?))
+        {
+            pending.insert(note.id.clone());
+        }
+    }
+    Ok(Inputs { notes, pending })
 }
 
 fn cursor(pid: &str, id: &str) -> String {
     format!("{pid}/{id}")
 }
 
-fn changed(state: &State, pid: &str, note: &Note) -> bool {
-    state.cursors.get(&cursor(pid, &note.id)).copied() != usize::try_from(note.revision).ok()
-}
-
-fn select(mut notes: Vec<Note>, state: &State, pid: &str) -> BTreeMap<String, Source> {
-    // As mudanças antigas saem primeiro. A folga contextualiza o lote com as notas fixadas.
-    notes.sort_by_key(|n| (!changed(state, pid, n), !n.pinned, n.updated_at));
-    if !notes.first().is_some_and(|n| changed(state, pid, n)) {
-        return BTreeMap::new();
+fn select(inputs: Inputs) -> (BTreeMap<String, Source>, BTreeSet<String>) {
+    let Inputs {
+        mut notes,
+        mut pending,
+    } = inputs;
+    if pending.is_empty() {
+        return (BTreeMap::new(), pending);
     }
+    // As mudanças antigas saem primeiro. A folga contextualiza o lote com as notas fixadas.
+    notes.sort_by_key(|n| (!pending.contains(&n.id), !n.pinned, n.updated_at));
     let mut available = INPUT_BYTES;
     let mut sources = BTreeMap::new();
     for note in notes {
-        if sources.len() == INPUT_NOTES {
+        if sources.len() == REVIEW_SOURCES {
             break;
         }
         let bytes =
@@ -163,7 +180,9 @@ fn select(mut notes: Vec<Note>, state: &State, pid: &str) -> BTreeMap<String, So
             },
         );
     }
-    sources
+    // Uma fonte usada só como contexto não ganha cursor que sobreviva ao desfazer remoto.
+    pending.retain(|id| sources.contains_key(id));
+    (sources, pending)
 }
 
 pub(super) async fn execute(
@@ -244,8 +263,9 @@ async fn review(
         return Ok(None);
     };
     let dir = &ctx.st.hangar_dir;
-    let notes = with_store(dir, generation, pid, false, inputs)?;
-    let sources = select(notes, state, pid);
+    let (sources, pending) = with_store(dir, generation, pid, false, |store| {
+        inputs(store, state, pid).map(select)
+    })?;
     if sources.is_empty() {
         return Ok(None);
     }
@@ -287,6 +307,7 @@ async fn review(
     let cost = spent.account_usd + spent.key_usd;
     let cursors: BTreeMap<_, _> = sources
         .iter()
+        .filter(|(id, _)| pending.contains(*id))
         .map(|(id, n)| {
             Ok((
                 cursor(pid, id),
@@ -312,7 +333,13 @@ async fn review(
         if progress::stopping() {
             return Err(Error::Disabled);
         }
-        let current: BTreeMap<_, _> = inputs(store)?
+        let current = inputs(store, state, pid)?;
+        // Outra máquina pode ter concluído a mesma revisão enquanto o modelo trabalhava.
+        if !pending.is_subset(&current.pending) {
+            return Err(Error::Conflict);
+        }
+        let current: BTreeMap<_, _> = current
+            .notes
             .into_iter()
             .map(|n| (n.id.clone(), n))
             .collect();
@@ -329,6 +356,10 @@ async fn review(
         }
         let mut counts = NoteCounts::default();
         if !text.is_empty() {
+            let versions = pending
+                .iter()
+                .map(|id| replica::version_hash(&current[id]))
+                .collect::<Result<Vec<_>, _>>()?;
             let id = format!("{NOTE_PREFIX}{}", hangar_core::ids::random_hex(16));
             let mut change = super::place(ctx.me, pid, None, BTreeMap::new());
             change.after.insert(id.clone(), "v1".into());
@@ -336,14 +367,17 @@ async fn review(
             record.places.push(change);
             // A referência de desfazer precisa existir antes da gravação irreversível no acervo.
             super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
-            store.save(Draft {
-                id: Some(id),
-                title: "Revisão do Sonho".into(),
-                body: text,
-                kind: Kind::Summary,
-                evidence: Some(format!("Sonho {}", ctx.run_id)),
-                ..Draft::default()
-            })?;
+            store.save_review(
+                Draft {
+                    id: Some(id),
+                    title: "Revisão do Sonho".into(),
+                    body: text,
+                    kind: Kind::Summary,
+                    evidence: Some(format!("Sonho {}", ctx.run_id)),
+                    ..Draft::default()
+                },
+                versions,
+            )?;
             counts.new = 1;
         } else {
             super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;

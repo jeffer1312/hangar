@@ -16,6 +16,8 @@ use crate::Error;
 
 pub use hit::{EvidenceStatus, Origin, Relation, SearchHit};
 
+pub const REVIEW_SOURCES: usize = 128;
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -69,6 +71,15 @@ pub struct Note {
     pub links: Vec<String>,
     #[serde(default)]
     pub backlinks: Vec<String>,
+    // A entrada comum (Draft) nunca declara quais fontes o Sonho revisou.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reviewed_versions: Vec<String>,
+}
+
+impl Note {
+    pub fn reviewed_versions(&self) -> &[String] {
+        &self.reviewed_versions
+    }
 }
 
 pub struct Store {
@@ -195,14 +206,32 @@ impl Store {
 
     /// A criação exige revisão zero. Uma revisão obsoleta retorna [Error::Conflict].
     pub fn save(&self, draft: Draft) -> Result<Note, Error> {
-        self.write(draft, false)
+        self.write(draft, false, Vec::new())
+    }
+
+    /// Vincula a revisão às versões lidas sem copiar referências de arquivo ou tarefas.
+    ///
+    /// # Errors
+    /// [Error::Invalid] para fontes inválidas ou tentativa de editar uma revisão.
+    /// Demais erros como em [Self::save].
+    pub fn save_review(&self, draft: Draft, mut versions: Vec<String>) -> Result<Note, Error> {
+        if versions.is_empty() || draft.expected_revision != 0 {
+            return Err(Error::Invalid);
+        }
+        versions.sort_unstable();
+        self.write(draft, false, versions)
     }
 
     pub(crate) fn import_note(&self, draft: Draft) -> Result<Note, Error> {
-        self.write(draft, true)
+        self.write(draft, true, Vec::new())
     }
 
-    fn write(&self, draft: Draft, importing: bool) -> Result<Note, Error> {
+    fn write(
+        &self,
+        draft: Draft,
+        importing: bool,
+        reviewed_versions: Vec<String>,
+    ) -> Result<Note, Error> {
         let id = draft.id.unwrap_or_else(|| hangar_core::ids::random_hex(16));
         let _lock = self.lock()?;
         let dir = self.directory(&id)?;
@@ -216,7 +245,7 @@ impl Store {
         } else {
             !undone && draft.expected_revision == current
         };
-        if !allowed {
+        if !allowed || (current > 0 && crate::replica::has_conflict(self, &id)?) {
             return Err(Error::Conflict);
         }
         let mut note = Note {
@@ -226,6 +255,7 @@ impl Store {
             body: draft.body,
             kind: draft.kind,
             evidence: draft.evidence,
+            reviewed_versions,
             pinned: draft.pinned,
             validity: draft.validity,
             updated_at: Utc::now(),
@@ -415,6 +445,22 @@ pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
             *value = cleaned;
         }
         Ok(())
+    }
+    let versions = &note.reviewed_versions;
+    if !versions.is_empty()
+        && (note.kind != Kind::Summary
+            || !note.id.starts_with("dream-")
+            || !note
+                .evidence
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Sonho "))
+            || versions.len() > REVIEW_SOURCES
+            || versions.windows(2).any(|pair| pair[0] >= pair[1])
+            || versions
+                .iter()
+                .any(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        return Err(Error::Invalid);
     }
     clean(&mut note.title, 512)?;
     clean(&mut note.body, 64 * 1024)?;
