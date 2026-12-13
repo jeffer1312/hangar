@@ -856,6 +856,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O `codexErrorInfo` decide antes do `willRetry`: `usageLimitExceeded`/`rateLimitExceeded` é
   `codex_limite_uso` e `unauthorized` é `codex_sem_login`, no Python e no Rust. Turno `failed`
   sem `codexErrorInfo` não apaga essas duas causas, que vieram no `error` anterior.
+- **Aviso do Codex sem `threadId` é uma linha por conversa e texto.** MCP que não subiu e `warning`
+  sem `threadId` levam o `entry_id` `codexnote:<thread>:<sha1 do texto>`, e a fila regrava a linha
+  que já existe; o que chega antes de a conversa existir sai na hora, sem id. Aviso com `threadId` da
+  conversa é ocorrência e ganha linha nova. Ver
+  [aviso repetido do Codex](#aviso-repetido-do-codex-na-conversa-13122026).
 - **Stop do Codex encerra os comandos que o turno interrompido rodava.** `turn/interrupt` fecha
   o turno e deixa o processo vivo; depois dele vai um `thread/backgroundTerminals/terminate` por
   `processId` de item `commandExecution` ainda aberto DAQUELE turno. Comando de turno anterior
@@ -1491,6 +1496,19 @@ o app-server já aberto valeu na thread seguinte, então a conferência do arqui
 teste, sem login, não tinha rollout), nem o Windows.
 
 Prova unitária: `thread_config_sends_the_session_key_to_the_hangar_mcp_only_when_registered`.
+
+## Aviso repetido do Codex na conversa (13/12/2026)
+
+Numa sessão Codex, o mesmo "O servidor MCP `rea` não subiu" apareceu várias vezes seguidas na
+conversa. O app-server manda `mcpServer/startupStatus/updated` sem `threadId` a cada conversa que abre,
+e o processo compartilhado da conta (`codex_pool.rs`) repassa o que vem sem `threadId` a todas as
+sessões. O `notices_seen` do ator só evitava a repetição dentro da mesma vida: cada vida nova
+(religação ao processo, reinício do servidor) gravava outra linha. O id fixo reaproveita a regravação
+por `entry_id` que a fila já fazia para a falha de hook do Claude. O aviso com `threadId` ficou de fora:
+repetido numa vida nova, ele regravaria a linha antiga, que guarda a hora em que nasceu, e sumiria do
+fim da conversa. A nota que chega antes de a conversa existir chegou a esperar por ela, mas ficava
+perdida quando o `thread/start` falhava; sai na hora, sem id, e no pior caso a conversa ganha uma
+linha a mais.
 
 ## Pool do Codex sem terminal depois do reinício (11/12/2026)
 

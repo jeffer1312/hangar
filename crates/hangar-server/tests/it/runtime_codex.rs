@@ -3263,6 +3263,30 @@ fn codex_warnings_and_failed_mcp_server_show_once_in_the_conversation() {
 }
 
 #[test]
+fn codex_note_keeps_its_row_across_actor_lives() {
+    let ids = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::Policy { kind,payload,.. } if kind == "local_output" => payload["entry_id"].as_str().map(str::to_owned),_=>None }).collect::<Vec<_>>();
+    let failed = |name:&str| json!({"method":"mcpServer/startupStatus/updated","params":{"name":name,"status":"failed","error":"No such file or directory (os error 2)"}});
+    let first = ids(&line(&mut engine(),failed("rea"),10.0));
+    assert_eq!(first.len(),1);
+    assert_eq!(ids(&line(&mut engine(),failed("rea"),20.0)),first,"a vida nova do ator regrava a mesma linha");
+    assert_ne!(ids(&line(&mut engine(),failed("tardis"),20.0)),first);
+}
+
+#[test]
+fn shared_codex_note_without_conversation_shows_now_and_own_warning_gets_a_new_row() {
+    let notes = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::Policy { kind,payload,.. } if kind == "local_output" => Some(payload.clone()),_=>None }).collect::<Vec<_>>();
+    let mut fresh = Engine::new(json!({"name":"session","thread_id":"","cwd":"/work","headless":false,"initialized":true,"ready":true}),1,clock(10.0)).with_store();
+    let failed = json!({"method":"mcpServer/startupStatus/updated","params":{"name":"rea","status":"failed","error":"No such file or directory (os error 2)"}});
+    let early = notes(&line(&mut fresh,failed,10.0));
+    assert_eq!(early.len(),1,"sem conversa a nota não espera");
+    assert!(early[0].get("entry_id").is_none());
+    let own = json!({"method":"warning","params":{"message":"Modelo sem suporte a imagem","threadId":"thread-1"}});
+    let own = notes(&line(&mut engine(),own,12.0));
+    assert_eq!(own.len(),1);
+    assert!(own[0].get("entry_id").is_none(),"aviso da própria conversa é ocorrência nova");
+}
+
+#[test]
 fn hook_reapproval_without_answer_shows_the_failure_when_it_expires() {
     let mut engine = Engine::new(json!({"name":"session","thread_id":"thread-1","headless":true,"initialized":true,"ready":true,
         "cwd":"/home/u","codex_home":"/home/u/.codex"}),1,clock(10.0));
