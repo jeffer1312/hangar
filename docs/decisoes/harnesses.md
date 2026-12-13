@@ -557,7 +557,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `thread/start` com `invalid transport`, e num MCP stdio com `http_headers is not supported for stdio`.
   O ambiente do pool tira `CP_SESSION_KEY` e `CP_SESSION_NAME` herdados do servidor. Ver [MCP sem identidade no pool](#mcp-sem-identidade-no-pool-do-codex-13122026).
 - **Pool do Codex sem terminal: app-server mudo é encerrado, e o turno sem resposta não prende a fila.**
-  Pedido da conversa sem nenhuma linha do processo (resposta, notificação ou stderr) desde que saiu, por 120 s (`UNRESPONSIVE_AFTER` em
+  Pedido da conversa sem nenhuma linha do protocolo (resposta ou notificação; stderr não conta) desde que saiu, por 120 s (`UNRESPONSIVE_AFTER` em
   `runtime/codex_pool.rs`), faz o pool matar o processo (término e, sem o grupo inteiro fora em 5 s, `SIGKILL`
   no grupo; zumbi não conta),
   apagar o registro e só então mandar às sessões a saída `-9`, segurando a abertura da chave até lá: elas sobem

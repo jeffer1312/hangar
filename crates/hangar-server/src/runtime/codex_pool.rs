@@ -37,8 +37,9 @@ const RECONNECT_REQUEST_GRACE: Duration = Duration::from_secs(30);
 /// Prazo para um `thread/unsubscribe` receber confirmação RPC do `codex app-server`.
 const UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Pedido esperando sem nenhuma linha do `codex app-server` desde que saiu, por este tempo: o processo está
-/// mudo. O `turn/start` volta na hora mesmo com turno longo, e processo ocupado que ainda fala não conta.
+/// Pedido esperando sem nenhuma linha do protocolo do `codex app-server` desde que saiu, por este tempo: o
+/// processo está mudo. O `turn/start` volta na hora mesmo com turno longo, e processo ocupado que ainda fala
+/// não conta. Stderr não conta: o travado pode seguir repetindo log.
 const UNRESPONSIVE_AFTER: Duration = Duration::from_secs(120);
 
 /// Código de saída que as sessões recebem quando o pool encerra à força um `codex app-server` mudo.
@@ -2106,7 +2107,6 @@ async fn run_mux(ctx: MuxContext) {
                         }
                     }
                     Some(IoEvent::Stderr(text)) => {
-                        last_heard_at = Instant::now();
                         for slot in sessions.values() {
                             let _ = slot.deliver_tx.try_send(SessionMsg::Droppable(IoEvent::Stderr(text.clone())));
                         }
@@ -2569,12 +2569,13 @@ async fn run_mux(ctx: MuxContext) {
         for waiter in pending_unsub_waiters.drain(..) {
             let _ = waiter.done.send(Ok(()));
         }
-        for (session_id, slot) in sessions.drain() {
+        let ends = sessions.drain().map(|(session_id, slot)| async move {
             let end = SessionMsg::Reliable(IoEvent::End { code: Some(UNRESPONSIVE_EXIT) });
             if !tokio::time::timeout(RELIABLE_SEND_TIMEOUT, slot.deliver_tx.send(end)).await.is_ok_and(|sent| sent.is_ok()) {
                 tracing::warn!(session_id, "codex_pool: a sessão não recebeu a saída do processo mudo; ela vê o canal fechado");
             }
-        }
+        });
+        futures_util::future::join_all(ends).await;
         leases.store(0, Ordering::Release);
     }
     slot_exited.notify_waiters();
