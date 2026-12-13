@@ -172,7 +172,7 @@ fn merged_meta(sidecar_dir:&Path,meta:&Value) -> Value {
 }
 
 /// Overrides por thread passados em `thread/start` e `thread/resume` sem terminal: mantém a identidade
-/// da sessão no shell de comandos e o limite de saída mesmo sobre um processo compartilhado.
+/// da sessão no shell de comandos, no MCP `hangar` e o limite de saída mesmo sobre um processo compartilhado.
 pub fn thread_config(meta:&Value) -> Option<serde_json::Map<String,Value>> {
     let mut map = serde_json::Map::new();
     if let Some(name) = meta["name"].as_str().filter(|s|!s.is_empty()) {
@@ -181,11 +181,22 @@ pub fn thread_config(meta:&Value) -> Option<serde_json::Map<String,Value>> {
     if let Some(key) = meta["key"].as_str().filter(|s|!s.is_empty()) {
         map.insert("shell_environment_policy.set.CP_SESSION_KEY".into(),json!(key));
         map.insert("shell_environment_policy.set.HANGAR_CANO_KEY".into(),json!(key));
+        // O `env_http_headers` lê o ambiente do app-server, e o do pool não tem a chave de nenhuma sessão.
+        if meta["codex_home"].as_str().is_some_and(|home|hangar_mcp_registered(Path::new(home))) {
+            map.insert("mcp_servers.hangar.http_headers.X-Hangar-Key".into(),json!(key));
+        }
     }
     if let Some(limit) = meta["tool_output_token_limit"].as_u64().filter(|limit|*limit > 0) {
         map.insert("tool_output_token_limit".into(),json!(limit));
     }
     (!map.is_empty()).then_some(map)
+}
+
+/// Override de um MCP que o `config.toml` da conta não tem derruba o `thread/start` (`invalid transport`).
+fn hangar_mcp_registered(codex_home:&Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml")).ok()
+        .and_then(|raw|toml::from_str::<toml::Table>(&raw).ok())
+        .is_some_and(|config|config.get("mcp_servers").and_then(|servers|servers.get("hangar")).is_some_and(toml::Value::is_table))
 }
 
 /// Comando, ambiente e chave de agrupamento do `codex app-server` compartilhado por conta: exclui
@@ -518,5 +529,15 @@ mod tests {
         assert_eq!(cfg["shell_environment_policy.set.HANGAR_CANO_KEY"], "k1");
         assert_eq!(cfg["tool_output_token_limit"], 9000);
         assert!(thread_config(&json!({})).is_none());
+    }
+
+    #[test]
+    fn thread_config_sends_the_session_key_to_the_hangar_mcp_only_when_registered() {
+        let home = tempfile::tempdir().unwrap();
+        let meta = json!({"name":"cx","key":"k1","codex_home":home.path()});
+        let header = "mcp_servers.hangar.http_headers.X-Hangar-Key";
+        assert!(!thread_config(&meta).unwrap().contains_key(header), "sem o MCP registrado o override derrubaria o thread/start");
+        std::fs::write(home.path().join("config.toml"),hangar_registration::mcp_register::codex_block("http://127.0.0.1:8765/mcp/","tok")).unwrap();
+        assert_eq!(thread_config(&meta).unwrap()[header], "k1");
     }
 }
