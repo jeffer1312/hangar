@@ -40,6 +40,10 @@ fn sample() -> (Exchange, Zeroizing<String>) {
 #[test]
 fn only_the_exact_connect_guest_host_matches_the_account() {
     assert!(valid_address(MEMBER, "ana"));
+    assert!(!valid_address(
+        "https://pc--guest.ana--teste.hangar.dev.br",
+        "ana--teste"
+    ));
     assert!(!valid_address(MEMBER, "bia"));
     for address in [
         "http://notebook--guest.ana.hangar.dev.br",
@@ -206,4 +210,42 @@ async fn missing_callback_oversized_input_and_disabled_beta_do_not_authorize_acc
         Err(Error::Disabled)
     ));
     assert_eq!(count.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn exchange_accepts_headers_after_both_directory_checks() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let client = build_http(crate::http_client().no_proxy(), LIFETIME).unwrap();
+    let url = format!("{address}{EXCHANGE}");
+    let body = json!({});
+    let exchange = crate::groups::peers::request(
+        &client,
+        &address,
+        &url,
+        None,
+        reqwest::Method::POST,
+        Some(&body),
+    );
+    let server = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n{}") {
+            let mut part = [0u8; 1024];
+            let count = socket.read(&mut part).await.unwrap();
+            assert!(count > 0);
+            request.extend_from_slice(&part[..count]);
+        }
+        let text = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert!(!text.contains("authorization:") && !text.contains("cookie:"));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(12)).await;
+        tokio::time::resume();
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+    };
+    let (response, ()) = tokio::join!(exchange, server);
+    assert_eq!(response.unwrap(), (200, Some(json!({}))));
+    assert!(4 * DIRECTORY_WAIT + PROOF_WAIT < LIFETIME);
 }

@@ -1,8 +1,9 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use unicode_normalization::UnicodeNormalization;
 
 use hangar_core::ids::random_hex;
 
@@ -94,20 +95,22 @@ pub(super) fn create(ctx: &Context<'_>, name: &str) -> Result<Response, Error> {
     }
     policy::field(name, 120, false)?;
     let owner = membership(ctx, ctx.account)?;
-    let mut db = open(ctx, true)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(SCHEMA)?;
-    tx.execute(
-        "INSERT INTO project VALUES(?,?,?,?,?,0)",
-        params![ctx.project, ctx.org, name, ctx.account, owner],
-    )?;
-    let response = read(&tx, ctx, access(&tx, ctx)?, "", None, None)?;
-    tx.commit()?;
-    Ok(response)
+    let path = database_path(ctx, true)?;
+    install(&path, |db| {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA)?;
+        tx.execute(
+            "INSERT INTO project VALUES(?,?,?,?,?,0)",
+            params![ctx.project, ctx.org, name, ctx.account, owner],
+        )?;
+        let response = read(&tx, ctx, access(&tx, ctx)?, "", None, None)?;
+        tx.commit()?;
+        Ok(response)
+    })
 }
 
 pub(super) fn authorize(ctx: &Context<'_>) -> Result<Role, Error> {
-    let mut db = open(ctx, false)?;
+    let mut db = open(ctx)?;
     let tx = db.transaction()?;
     Ok(access(&tx, ctx)?.role)
 }
@@ -117,7 +120,7 @@ pub(super) fn execute(
     request: Request,
     now: DateTime<Utc>,
 ) -> Result<Response, Error> {
-    let mut db = open(ctx, false)?;
+    let mut db = open(ctx)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut user = access(&tx, ctx)?;
     let mut preview = None;
@@ -285,7 +288,7 @@ fn directory(path: &Path, create: bool) -> Result<(), Error> {
     Ok(())
 }
 
-fn open(ctx: &Context<'_>, create: bool) -> Result<Connection, Error> {
+fn database_path(ctx: &Context<'_>, create: bool) -> Result<PathBuf, Error> {
     if !policy::hex_id(ctx.project) || !policy::slug(ctx.org) || !policy::slug(ctx.account) {
         return Err(Error::UnknownProject);
     }
@@ -305,33 +308,53 @@ fn open(ctx: &Context<'_>, create: bool) -> Result<Connection, Error> {
             return Err(Error::Unavailable);
         }
     }
-    if create {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&file) {
-            Ok(_) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(Error::Conflict),
-            Err(e) => return Err(e.into()),
-        }
-    } else if !file.try_exists()? {
-        return Err(Error::UnknownProject);
-    }
-    let mut db = Connection::open_with_flags(
-        &file,
+    Ok(file)
+}
+
+fn connect(file: &Path) -> Result<Connection, Error> {
+    let db = Connection::open_with_flags(
+        file,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     db.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")?;
-    if !create && db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? != 1 {
+    Ok(db)
+}
+
+// Só um banco completo pode reservar o nome da autoridade, mesmo se houver outra criação em curso.
+fn install<T>(
+    file: &Path,
+    initialize: impl FnOnce(&mut Connection) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let parent = file.parent().ok_or(Error::Unavailable)?;
+    let temporary = tempfile::Builder::new()
+        .prefix(".decisions-")
+        .tempfile_in(parent)?
+        .into_temp_path();
+    let mut db = connect(&temporary)?;
+    let result = initialize(&mut db)?;
+    db.close().map_err(|(_, e)| Error::from(e))?;
+    match temporary.persist_noclobber(file) {
+        Ok(()) => (),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(Error::Conflict);
+        }
+        Err(e) => return Err(e.error.into()),
+    }
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    Ok(result)
+}
+
+fn open(ctx: &Context<'_>) -> Result<Connection, Error> {
+    let file = database_path(ctx, false)?;
+    if !file.try_exists()? {
+        return Err(Error::UnknownProject);
+    }
+    let mut db = connect(&file)?;
+    if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? != 1 {
         return Err(Error::Unavailable);
     }
-    if !create {
-        reconcile(&mut db, ctx)?
-    }
+    reconcile(&mut db, ctx)?;
     Ok(db)
 }
 
@@ -561,6 +584,8 @@ fn read(
         |row| count(row, 0),
     )?;
     let words = query
+        .nfc()
+        .collect::<String>()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
         .map(|word| format!("\"{word}\""))
@@ -633,4 +658,40 @@ fn read(
         preview,
         next_before,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_schema_installation_allows_retry_and_never_replaces_a_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("decisions.sqlite3");
+        let failed = install(&file, |db| {
+            let tx = db.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE incomplete(id INTEGER); CREATE TABLE incomplete(id INTEGER);",
+            )?;
+            tx.commit()?;
+            Ok(())
+        });
+        assert!(matches!(failed, Err(Error::Unavailable)));
+        assert!(!file.exists());
+        let init = |value: i64| {
+            install(&file, |db| {
+                db.execute_batch("CREATE TABLE owner(id INTEGER);")?;
+                db.execute("INSERT INTO owner VALUES(?)", [value])?;
+                Ok(())
+            })
+        };
+        init(42).unwrap();
+        assert!(matches!(init(7), Err(Error::Conflict)));
+        let db = connect(&file).unwrap();
+        assert_eq!(
+            db.query_row("SELECT id FROM owner", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            42
+        );
+    }
 }

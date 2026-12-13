@@ -495,7 +495,7 @@ fn replacing_a_membership_does_not_restore_access_or_old_authorship() {
             .len(),
         1
     );
-    let visible=run(&office.member(),Request::Status).unwrap();
+    let visible = run(&office.member(), Request::Status).unwrap();
     assert!(!visible.decisions[0].can_revise);
     office.memberships.insert("ana".into(), "5".repeat(64));
     assert!(matches!(
@@ -591,4 +591,44 @@ fn a_stale_revision_records_only_one_conflict_for_each_operation() {
         records,
         vec![("publish".into(), 1, 2), ("withdraw".into(), 1, 2)]
     );
+}
+
+#[test]
+fn decomposed_accents_preserve_complete_search_terms() {
+    let office = Office::new();
+    let admin = office.admin();
+    let proposal = Draft {
+        title: "Revisão".into(),
+        ..draft()
+    };
+    run(&admin, submit(&admin, proposal)).unwrap();
+    let result = run(&admin, query("revisa\u{0303}o")).unwrap();
+    assert_eq!(result.decisions.len(), 1);
+    assert_eq!(result.decisions[0].title, "Revisão");
+}
+
+#[test]
+fn credential_labels_do_not_match_the_suffix_of_an_unrelated_word() {
+    let text = "Use hotkey=ctrl no formulário.";
+    let proposal = Draft {
+        body: text.into(),
+        ..draft()
+    };
+    validate(&proposal).unwrap();
+    validate_query(text).unwrap();
+    for private in [
+        "key=valor",
+        "key: exemplo",
+        "API_KEY=valor",
+        "SERVICE_TOKEN=valor",
+    ] {
+        assert!(matches!(validate_query(private), Err(Error::Invalid)));
+        assert!(matches!(
+            validate(&Draft {
+                body: private.into(),
+                ..draft()
+            }),
+            Err(Error::Invalid)
+        ));
+    }
 }

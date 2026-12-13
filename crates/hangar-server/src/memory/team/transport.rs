@@ -1,9 +1,6 @@
 //! A conta da máquina que pede acesso precisa responder pelo próprio host do Connect.
 mod directory;
 
-#[cfg(test)]
-mod tests;
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,6 +24,8 @@ pub(super) const PROOF: &str = "/api/team-memory/proof";
 pub(super) const LIMIT: usize = 512 * 1024;
 pub(super) const PROOF_LIMIT: usize = 2048;
 const LIFETIME: Duration = Duration::from_secs(30);
+const PROOF_WAIT: Duration = Duration::from_secs(8);
+const DIRECTORY_WAIT: Duration = Duration::from_secs(5);
 const MAX_PENDING: usize = 64;
 
 #[derive(Default)]
@@ -108,7 +107,8 @@ fn host_account(address: &str) -> Option<&str> {
     if !is_guest_host(host) {
         return None;
     }
-    host.split_once('.')?.1.strip_suffix(".hangar.dev.br")
+    let account = host.split_once('.')?.1.strip_suffix(".hangar.dev.br")?;
+    (!account.contains("--")).then_some(account)
 }
 
 pub(super) fn valid_address(address: &str, account: &str) -> bool {
@@ -269,7 +269,7 @@ impl Service {
     async fn post(&self, address: &str, path: &str, body: Value) -> Result<Value, Error> {
         let (limit, wait) = match path {
             EXCHANGE => (LIMIT, LIFETIME),
-            PROOF => (PROOF_LIMIT, Duration::from_secs(8)),
+            PROOF => (PROOF_LIMIT, PROOF_WAIT),
             _ => return Err(Error::Invalid),
         };
         if host_account(address).is_none() {
@@ -284,12 +284,19 @@ impl Service {
             }
             #[cfg(not(test))]
             {
-                use crate::share::pairs;
-                pairs::call(address, None, reqwest::Method::POST, path, Some(&body))
-                    .await
-                    .map_err(peer_error)?
-                    .1
-                    .ok_or(Error::Unavailable)
+                let client = http_client(path, wait)?;
+                crate::groups::peers::request(
+                    client,
+                    address,
+                    &format!("{address}{path}"),
+                    None,
+                    reqwest::Method::POST,
+                    Some(&body),
+                )
+                .await
+                .map_err(peer_error)?
+                .1
+                .ok_or(Error::Unavailable)
             }
         })
         .await
@@ -297,6 +304,32 @@ impl Service {
         bounded(&response, limit)?;
         Ok(response)
     }
+}
+
+// A autoridade só envia os cabeçalhos depois das duas conferências do diretório e da prova.
+fn build_http(builder: reqwest::ClientBuilder, wait: Duration) -> Result<reqwest::Client, Error> {
+    builder
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(wait.min(PROOF_WAIT))
+        .read_timeout(wait)
+        .timeout(wait)
+        .build()
+        .map_err(|_| Error::Unavailable)
+}
+
+#[cfg(not(test))]
+fn http_client(path: &str, wait: Duration) -> Result<&'static reqwest::Client, Error> {
+    use std::sync::OnceLock;
+    static EXCHANGE_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    static PROOF_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    let slot = if path == EXCHANGE {
+        &EXCHANGE_CLIENT
+    } else {
+        &PROOF_CLIENT
+    };
+    slot.get_or_init(|| build_http(crate::http_client().https_only(true), wait).ok())
+        .as_ref()
+        .ok_or(Error::Unavailable)
 }
 
 fn peer_error(error: PeerError) -> Error {
@@ -395,3 +428,6 @@ pub(super) async fn proof(st: &AppState, input: Value) -> Result<Value, Error> {
         .answer(challenge, generation(st)?, Instant::now())?;
     serde_json::to_value(answer).map_err(|_| Error::Invalid)
 }
+
+#[cfg(test)]
+mod tests;

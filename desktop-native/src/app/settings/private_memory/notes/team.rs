@@ -113,6 +113,7 @@ pub(super) struct Panel {
     editor: Option<form::Editor>,
     confirm: Option<Confirmation>,
     access: bool,
+    recoverable: bool,
     selected: Option<String>,
 }
 
@@ -169,6 +170,7 @@ impl Notebook {
                 editor: None,
                 confirm: None,
                 access: false,
+                recoverable: false,
                 selected: None,
             };
             if from_note && let Some(note) = &self.current {
@@ -187,6 +189,7 @@ impl Notebook {
             }
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    eprintln!("[memória] Consulta da equipe encerrada ao sair da janela");
                     this.clear_access(cx)
                 }
             })
@@ -294,7 +297,7 @@ impl Panel {
                             }
                         }
                     }
-                    Err(e) if e.code.as_deref() == Some("memory_invalid") => {
+                    Err(e) if op != "status" && e.code.as_deref() == Some("memory_invalid") => {
                         if let Some(registry) =
                             this.status.as_mut().and_then(|s| s.registry.as_mut())
                         {
@@ -315,13 +318,23 @@ impl Panel {
                     }
                     Err(e) if e.code.as_deref() != Some("memory_scope_changed") => {
                         this.clear_access(cx);
-                        this.notice = None;
-                        this.error = Some(t(match e.code.as_deref() {
-                            Some("memory_conflict") => "memory_team_conflict",
-                            Some("memory_unknown_project") => "memory_team_denied",
-                            Some("memory_unavailable") => "memory_team_offline",
-                            _ => "memory_team_failure",
-                        }));
+                        this.recoverable = matches!(op.as_str(), "status" | "recover");
+                        let denied = e.code.as_deref() == Some("memory_unknown_project")
+                            || matches!(e.status, Some(401 | 403));
+                        if denied {
+                            this.error = Some(t("memory_team_denied"));
+                        } else if op == "status" {
+                            eprintln!(
+                                "[memória] Consulta do registro da equipe indisponível, HTTP {:?}",
+                                e.status
+                            );
+                        } else {
+                            this.error = Some(t(if e.code.as_deref() == Some("memory_conflict") {
+                                "memory_team_conflict"
+                            } else {
+                                "memory_team_failure"
+                            }));
+                        }
                     }
                     _ => {
                         let _ = this.parent.update(cx, |owner, cx| {
@@ -347,8 +360,9 @@ impl Panel {
             data.membership_tags.clear();
         }
         self.access = matches!(op, "grant" | "recover") && data.registry.is_some();
-        if op == "leave" || (op == "draft" && data.draft.is_none()) {
-            self.notice = Some(t("memory_team_expired"));
+        self.recoverable = op == "status" && data.registry.is_none();
+        if self.recoverable && !data.online {
+            eprintln!("[memória] Consulta do registro da equipe indisponível");
         }
         if op == "draft" {
             self.editor = None;
@@ -380,6 +394,7 @@ impl Panel {
                 cx.background_executor().timer(VALIDITY).await;
                 let _ = this.update(cx, |this, cx| {
                     if this.epoch == epoch {
+                        eprintln!("[memória] Validade da consulta da equipe encerrada");
                         this.clear_access(cx)
                     }
                 });
@@ -404,7 +419,8 @@ impl Panel {
             data.membership_tags.clear();
             data.organizations.clear();
         }
-        self.notice = Some(t("memory_team_expired"));
+        self.notice = None;
+        self.recoverable = false;
         cx.notify();
     }
 

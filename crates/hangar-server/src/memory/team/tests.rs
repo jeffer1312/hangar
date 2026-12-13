@@ -373,3 +373,52 @@ async fn only_the_same_administrator_can_recover_the_address() {
     admin.connect(&user);
     admin.send(recover, StatusCode::FORBIDDEN).await;
 }
+
+#[tokio::test]
+async fn offline_status_never_returns_a_binding_removed_during_the_request() {
+    let admin = Machine::new("ana", "portal");
+    let user = Machine::new("bia", "local");
+    let (project, _) = start(&admin, &user).await;
+    user.ok(json!({"op":"draft","project":project,"draft":draft()}))
+        .await;
+    let observed = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let (started, ready) = (observed.clone(), resume.clone());
+    user.st
+        .team_transport
+        .mock(user.directory.clone(), move |_, _, _| {
+            let ready = ready.clone();
+            started.notify_one();
+            Box::pin(async move {
+                ready.notified().await;
+                Err(Error::Unavailable)
+            })
+        });
+    let status = user.send(json!({"op":"status"}), StatusCode::CONFLICT);
+    let leave = async {
+        observed.notified().await;
+        let saved = user.ok(json!({"op":"leave","project":project})).await;
+        assert!(saved["binding"].is_null() && saved["draft"].is_null());
+        resume.notify_one();
+    };
+    let (stale, ()) = tokio::join!(status, leave);
+    assert_eq!(stale["code"], "memory_conflict");
+    assert!(stale.get("draft").is_none());
+}
+
+#[tokio::test]
+async fn registry_observations_are_ordered_by_project() {
+    let locks = RegistryLocks::default();
+    let first = locks.acquire("portal").await.unwrap();
+    let next = locks.acquire("portal");
+    tokio::pin!(next);
+    assert!(futures_util::poll!(&mut next).is_pending());
+    let separate = locks.acquire("sala");
+    tokio::pin!(separate);
+    assert!(futures_util::poll!(&mut separate).is_ready());
+    drop(first);
+    assert!(matches!(
+        futures_util::poll!(&mut next),
+        std::task::Poll::Ready(Ok(_))
+    ));
+}

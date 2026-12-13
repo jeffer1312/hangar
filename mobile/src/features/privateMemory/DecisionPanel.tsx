@@ -26,6 +26,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
   const [confirmation, confirm] = useState<Confirmation>();
   const [draft, setDraft] = useState<TeamDraft | undefined>(() => seed ? teamDraft(seed) : undefined);
   const [access, setAccess] = useState(false);
+  const [recoverable, setRecoverable] = useState(false);
   const [detail, setDetail] = useState<string>();
   const [query, setQuery] = useState('');
   const [submitted, setSubmitted] = useState('');
@@ -39,6 +40,8 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
     setDraft(previous => previous?.id ? undefined : previous);
     confirm(undefined);
     setAccess(false);
+    setRecoverable(false);
+    setNotice(undefined);
     setDetail(undefined);
     setQuery('');
     setSubmitted('');
@@ -63,6 +66,8 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
         }
       }
       setStatus(data);
+      setRecoverable(command.op === 'status' && !data.registry);
+      if (command.op === 'status' && !data.online) console.info('[memória] Consulta do registro da equipe indisponível');
       if (data.online) renew(n => n + 1);
       setDetail(undefined);
       setAccess((command.op === 'grant' || command.op === 'recover') && !!data.registry);
@@ -77,39 +82,48 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
       }
       if (command.op === 'draft') {
         setDraft(undefined);
-        setNotice(data.draft ? m.memory_team_saved() : m.memory_team_expired());
-      } else if (command.op === 'leave') setNotice(m.memory_team_expired());
-      else if (command.op === 'publish' && data.registry) {
+        if (data.draft) setNotice(m.memory_team_saved());
+      } else if (command.op === 'publish' && data.registry) {
         setDraft(undefined);
         setNotice(m.memory_team_published());
       } else if (command.op === 'withdraw' && data.registry) setNotice(m.memory_team_withdrawn());
     } catch (failure) {
       if (epoch.current !== generation) return;
-      const {code} = (failure as {code?: string}) ?? {};
-      if (code === 'memory_invalid') {
+      const {code, status:httpStatus} = (failure as {code?: string; status?:number}) ?? {};
+      if (command.op !== 'status' && code === 'memory_invalid') {
         setStatus(s => s?.registry?.preview ? {...s,registry:{...s.registry,preview:null}} : s);
         setError(m.memory_team_invalid());
         return;
       }
       clear();
       if (code === 'memory_scope_changed' || code === 'memory_private' || code === 'memory_disabled') throw failure;
-      setError(code === 'memory_conflict' ? m.memory_team_conflict()
-        : code === 'memory_unknown_project' ? m.memory_team_denied()
-        : code === 'memory_unavailable' ? m.memory_team_offline()
-        : m.memory_team_failure());
+      setRecoverable(command.op === 'status' || command.op === 'recover');
+      if (code === 'memory_unknown_project' || httpStatus === 401 || httpStatus === 403) {
+        setError(m.memory_team_denied());
+      } else if (command.op === 'status') {
+        console.info('[memória] Consulta do registro da equipe indisponível', httpStatus);
+      } else {
+        setError(code === 'memory_conflict' ? m.memory_team_conflict() : m.memory_team_failure());
+      }
     }
   }), [api, request, clear]);
   const send = (command: TeamRequest) => submit(command, status, draft);
 
   useEffect(() => {
     const visibility = AppState.addEventListener('change', state => {
-      if (state !== 'active') { clear(); setNotice(m.memory_team_expired()); }
+      if (state !== 'active') {
+        console.info('[memória] Consulta da equipe encerrada ao sair da tela');
+        clear();
+      }
     });
     return () => visibility.remove();
   }, [clear]);
   useEffect(() => {
     if (!status?.online) return;
-    const timeout = setTimeout(() => { clear(); setNotice(m.memory_team_expired()); }, 60_000);
+    const timeout = setTimeout(() => {
+      console.info('[memória] Validade da consulta da equipe encerrada');
+      clear();
+    }, 60_000);
     return () => clearTimeout(timeout);
   }, [authorization, status?.online, clear]);
   useEffect(() => { submit({op:'status'}); }, [submit]);
@@ -129,7 +143,6 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
       <MachineRow title={m.memory_beta_back()} action disabled={busy} onPress={onBack} />
     </MachineGroup>
     {notice ? <MachineHelp>{notice}</MachineHelp> : null}
-    {status && !status.online && !error && !notice ? <MachineHelp>{m.memory_team_offline()}</MachineHelp> : null}
   </>;
   if (!status) return header;
   if (confirmation) return <>{header}<MachineGroup>
@@ -197,7 +210,7 @@ export function DecisionPanel({api, busy, request, onBack, seed}: Props) {
     {registry?.role !== 'reader' || (binding && !binding.hosted) ? <MachineGroup>
       {registry?.role !== 'reader' ? <MachineRow title={m.memory_team_new()} action disabled={busy}
         onPress={() => { setNotice(undefined); setDraft(teamDraft()); }} /> : null}
-      {binding?.hosted && !registry && !notice ? <MachineRow title={m.memory_team_recover()} action disabled={busy}
+      {binding?.hosted && recoverable ? <MachineRow title={m.memory_team_recover()} action disabled={busy}
         onPress={() => confirm({command:{op:'recover'},label:m.memory_team_recover(),description:m.memory_team_recover_hint()})} /> : null}
       {binding && !binding.hosted ? <MachineRow title={m.memory_team_leave()} danger action disabled={busy} onPress={() => confirm({
         command:{op:'leave'},label:m.memory_team_leave(),description:m.memory_team_leaving(),

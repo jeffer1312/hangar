@@ -101,6 +101,7 @@ pub struct AppState {
     pub hangar_dir: std::path::PathBuf,
     pub(crate) recall: crate::memory::recall::Service,
     pub(crate) memory_sync: crate::memory::replication::Service,
+    pub(crate) team_locks: crate::memory::team::RegistryLocks,
     pub(crate) team_transport: crate::memory::team::transport::Service,
     pub(crate) embeddings: crate::memory::embedding::Service,
     /// Relógio e sufixo dos nomes do cofre de anexos; o teste de contrato fixa os da referência.
@@ -395,6 +396,7 @@ impl AppState {
             hangar_dir, device_install,
             recall: Default::default(),
             memory_sync: Default::default(),
+            team_locks: Default::default(),
             team_transport: Default::default(),
             embeddings: Default::default(),
             upload_naming: Default::default(),

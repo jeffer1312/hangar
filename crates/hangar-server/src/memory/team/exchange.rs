@@ -95,6 +95,7 @@ pub(super) async fn dispatch(st: &AppState, path: &str, input: Value) -> Result<
     if matches!(request, Request::Grant { .. }) {
         return Err(Error::UnknownProject);
     }
+    let admission = st.team_locks.acquire(&exchange.project).await?;
     let directory = transport::directory(st, &exchange.org).await?;
     if directory.address != exchange.destination {
         return Err(Error::UnknownProject);
@@ -106,6 +107,7 @@ pub(super) async fn dispatch(st: &AppState, path: &str, input: Value) -> Result<
         st,
         epoch,
         directory.clone(),
+        admission,
         project.clone(),
         actor.clone(),
         None,
@@ -113,12 +115,13 @@ pub(super) async fn dispatch(st: &AppState, path: &str, input: Value) -> Result<
     .await?;
     transport::verify(st, &directory, &exchange).await?;
     // A associação pode ter sido retirada durante o desafio.
+    let admission = st.team_locks.acquire(&exchange.project).await?;
     let current = transport::directory(st, &exchange.org).await?;
     if current.address != directory.address || current.account != directory.account {
         return Err(Error::ScopeChanged);
     }
     exchange.check(&current)?;
-    let result = access(st, epoch, current, project, actor, Some(request))
+    let result = access(st, epoch, current, admission, project, actor, Some(request))
         .await?
         .ok_or(Error::Unavailable)?;
     let value = json!(result);
@@ -136,12 +139,14 @@ async fn access(
     st: &AppState,
     epoch: u64,
     directory: Directory,
+    admission: tokio::sync::OwnedMutexGuard<()>,
     project: String,
     actor: String,
     request: Option<Request>,
 ) -> Result<Option<Response>, Error> {
     let dir = st.hangar_dir.clone();
     tokio::task::spawn_blocking(move || {
+        let _admission = admission;
         settings::with_enabled(&dir, epoch, |root| {
             let host = Context {
                 root,

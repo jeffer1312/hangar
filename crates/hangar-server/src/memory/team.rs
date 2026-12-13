@@ -4,10 +4,9 @@ mod local;
 pub(crate) mod transport;
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-use axum::{extract::ConnectInfo, http::request::Parts};
 use hangar_core::ids::random_hex;
 use hangar_memory::{
     Error,
@@ -20,21 +19,6 @@ use super::{AppState, Scope};
 pub(crate) use exchange::{guest_router, public_path};
 use local::{Binding, Card, Local};
 use transport::Directory;
-
-pub(super) fn owner_device(st: &AppState, parts: &Parts) -> bool {
-    if let Some(device) = parts.extensions.get::<crate::connect::gate::DeviceCaller>() {
-        return st.connect_devices.approved_app(&device.id);
-    }
-    parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .is_some_and(|peer| {
-            peer.0.ip().is_loopback()
-                && !parts.headers.keys().any(|header| {
-                    header == "forwarded" || header.as_str().starts_with("x-forwarded-")
-                })
-        })
-}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -75,6 +59,35 @@ enum Command {
 }
 
 type Tags = BTreeMap<String, String>;
+
+// A leitura do Connect e a reconciliação local precisam obedecer à mesma ordem.
+#[derive(Default)]
+pub(crate) struct RegistryLocks(Mutex<BTreeMap<String, Weak<AsyncMutex<()>>>>);
+
+impl RegistryLocks {
+    async fn acquire(&self, project: &str) -> Result<OwnedMutexGuard<()>, Error> {
+        let lock = {
+            let mut active = self.0.lock().map_err(|_| Error::Unavailable)?;
+            active.retain(|_, v| v.strong_count() > 0);
+            let entry = active.entry(project.to_owned()).or_default();
+            let lock = entry.upgrade().unwrap_or_default();
+            *entry = Arc::downgrade(&lock);
+            lock
+        };
+        Ok(lock.lock_owned().await)
+    }
+}
+
+fn offline(st: &AppState, state: &Local) -> Result<Value, Error> {
+    st.diag.report(
+        "rust.memory_team_unavailable",
+        "",
+        "memory_team_unavailable",
+        "consulta coletiva indisponível",
+    );
+    tracing::debug!("consulta coletiva indisponível");
+    result(state, None, &Tags::new(), vec![], false)
+}
 
 fn tags(directory: &Directory, project: &str) -> Tags {
     directory
@@ -144,9 +157,11 @@ pub(super) async fn execute(
             return attach(st, scope, state, card.org.clone(), None, Some(card)).await;
         }
         Command::Status if binding.is_none() => {
-            return match transport::orgs(st).await {
+            let organizations = transport::orgs(st).await;
+            local::ensure(st, scope, &state).await?;
+            return match organizations {
                 Ok(list) => result(&state, None, &Tags::new(), list, true),
-                Err(_) => result(&state, None, &Tags::new(), vec![], false),
+                Err(_) => offline(st, &state),
             };
         }
         Command::Recover => {
@@ -154,6 +169,7 @@ pub(super) async fn execute(
             if !link.hosted {
                 return Err(Error::UnknownProject);
             }
+            let admission = st.team_locks.acquire(&link.card.project).await?;
             let directory = transport::directory(st, &link.card.org).await?;
             if directory.account != link.account || link.card.owner != directory.account {
                 return Err(Error::UnknownProject);
@@ -161,6 +177,7 @@ pub(super) async fn execute(
             let confirmed = link.clone();
             let live = directory.clone();
             local::locked(st, scope, move |root, _| {
+                let _admission = admission;
                 if team::authorize(&confirmed.context(root, &live))? != Role::Admin {
                     return Err(Error::UnknownProject);
                 }
@@ -169,12 +186,15 @@ pub(super) async fn execute(
             .await?;
             check_scope(st, scope).await?;
             let address = transport::open(st).await?;
-            if address != directory.address {
+            let admission = st.team_locks.acquire(&link.card.project).await?;
+            let directory = transport::directory(st, &link.card.org).await?;
+            if directory.account != link.account || address != directory.address {
                 return Err(Error::ScopeChanged);
             }
             link.card.address = address;
             let members = tags(&directory, &link.card.project);
             let (saved, registry) = local::locked(st, scope, move |root, current| {
+                let _admission = admission;
                 current.matches(&state)?;
                 let response = team::execute(&link.context(root, &directory), Request::Status)?;
                 if response.role != Role::Admin {
@@ -258,7 +278,8 @@ pub(super) async fn execute(
         Err(Error::UnknownProject | Error::Unavailable | Error::Disabled | Error::NotFound)
             if status =>
         {
-            return result(&state, None, &Tags::new(), vec![], false);
+            local::ensure(st, scope, &state).await?;
+            return offline(st, &state);
         }
         Err(error) => return Err(error),
     };
@@ -367,6 +388,11 @@ async fn registry(
     request: Request,
     grant: Option<String>,
 ) -> Result<(Response, Tags), Error> {
+    let admission = if link.hosted {
+        Some(st.team_locks.acquire(&link.card.project).await?)
+    } else {
+        None
+    };
     let directory = transport::directory(st, &link.card.org).await?;
     if link.account != directory.account || !directory.members.contains(&link.card.owner) {
         return Err(Error::UnknownProject);
@@ -387,6 +413,7 @@ async fn registry(
         }
         let checked = state.clone();
         let response = local::locked(st, scope, move |root, current| {
+            let _admission = admission;
             current.matches(&checked)?;
             team::execute(&link.context(root, &directory), request)
         })

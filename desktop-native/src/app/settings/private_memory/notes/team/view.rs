@@ -87,9 +87,6 @@ impl Render for Panel {
         {
             return page.child(self.preview(registry, preview, cx));
         }
-        if !data.online && self.notice.is_none() && self.error.is_none() {
-            page = page.child(muted(t("memory_team_offline")));
-        }
         if let Some(editor) = &self.editor {
             return page.child(self.form(editor, data, cx));
         }
@@ -145,10 +142,7 @@ impl Render for Panel {
                 |this, window, cx| this.edit(Draft::default(), window, cx),
             )));
         }
-        if data.registry.is_none()
-            && self.notice.is_none()
-            && data.binding.as_ref().is_some_and(|b| b.hosted)
-        {
+        if self.recoverable && data.binding.as_ref().is_some_and(|b| b.hosted) {
             page = page.child(row().child(self.button(
                 "team-recover",
                 t("memory_team_recover"),

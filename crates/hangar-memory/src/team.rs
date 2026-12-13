@@ -109,26 +109,20 @@ pub fn preview_digest(draft: &Draft) -> Result<String, Error> {
     digest(draft)
 }
 
-/// Cria o registro na máquina do administrador, sob a trava da memória ativa.
-///
 /// # Errors
-/// Recusa identificadores inválidos, membro ausente, projeto existente ou falha de gravação.
+/// A criação exige o administrador local e nunca substitui outro registro.
 pub fn create(ctx: &Context<'_>, name: &str) -> Result<Response, Error> {
     ledger::create(ctx, name)
 }
 
-/// Confere o vínculo sem fornecer o conteúdo. A operação efetiva repete a autorização.
-///
 /// # Errors
-/// Recusa conta, empresa ou projeto sem vínculo ativo e registro ilegível.
+/// Sem vínculo ativo, o pedido é recusado antes de consultar decisões.
 pub fn authorize(ctx: &Context<'_>) -> Result<Role, Error> {
     ledger::authorize(ctx)
 }
 
-/// Executa uma operação já autenticada com a lista de membros atual do Connect.
-///
 /// # Errors
-/// Recusa operação sem permissão, texto impróprio, prévia vencida, conflito ou falha no registro.
+/// Permissões e revisões são conferidas novamente para impedir uma gravação obsoleta.
 pub fn execute(ctx: &Context<'_>, request: Request) -> Result<Response, Error> {
     ledger::execute(ctx, request, Utc::now())
 }

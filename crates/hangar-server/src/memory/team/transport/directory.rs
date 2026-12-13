@@ -26,7 +26,10 @@ impl Directory {
         if self.org != org
             || !valid_address(&self.address, &self.account)
             || !self.members.contains(&self.account)
-            || self.members.iter().any(|name| !valid_label(name))
+            || self
+                .members
+                .iter()
+                .any(|name| !valid_label(name) || name.contains("--"))
         {
             return Err(Error::UnknownProject);
         }
@@ -71,7 +74,7 @@ async fn connected(st: &AppState) -> Result<Connected, Error> {
         return Err(Error::UnknownProject);
     }
     let session = machine_session(&linked).map_err(|_| Error::Unavailable)?;
-    let client = service_client(std::time::Duration::from_secs(10)).ok_or(Error::Unavailable)?;
+    let client = service_client(super::DIRECTORY_WAIT).ok_or(Error::Unavailable)?;
     let profile = client.get_profile(&session).await.map_err(denied)?;
     if linked.account != profile.account {
         return Err(Error::UnknownProject);
@@ -138,14 +141,23 @@ pub(in crate::memory::team) async fn open(st: &AppState) -> Result<String, Error
     #[cfg(not(test))]
     {
         let connection = connected(st).await?;
-        let share = st.share.as_ref().ok_or(Error::Unavailable)?;
-        let published = tokio::time::timeout(super::LIFETIME, share.open_connect_guest_url())
-            .await
-            .map_err(|_| Error::Unavailable)?
-            .map_err(|_| Error::Unavailable)?;
-        if published != connection.address {
-            return Err(Error::UnknownProject);
-        }
-        Ok(published)
+        let supervisor = st
+            .share
+            .as_ref()
+            .and_then(|share| share.connect.clone())
+            .ok_or(Error::Unavailable)?;
+        let deadline = tokio::time::Instant::now() + super::LIFETIME;
+        let host = connection
+            .address
+            .strip_prefix("https://")
+            .ok_or(Error::Invalid)?
+            .to_owned();
+        // Uma publicação já iniciada precisa concluir a troca mesmo se o cliente desconectar.
+        let linked =
+            tokio::spawn(async move { supervisor.publish_guest_until(deadline, &host).await })
+                .await
+                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| Error::Unavailable)?;
+        Ok(format!("https://{}", linked.guest_host))
     }
 }
