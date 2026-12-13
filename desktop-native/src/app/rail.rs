@@ -150,6 +150,8 @@ impl Hangar {
         let show = self.jump_buttons();
         let own = show.own.then(|| {
             let button = floating_material(rail_button("my-messages", IconName::ArrowUp, tr("my_messages"), cx).disabled(show.own_disabled)
+                // Só com o ícone, a dica leva o nome e o que cada clique faz.
+                .tooltip(format!("{}. {}", tr("my_messages"), tr("my_messages_hint")))
                 .on_click(cx.listener(|this, _, _, cx| this.jump_to_previous_message(cx))), RAIL_BUTTON / 2.);
             let slot = div().absolute().left(px(BUTTON_LEFT)).bottom(relative(1.)).mb(px(RAIL_BUTTON_GAP));
             jump_fade(super::popup::anchor(slot, crate::tour::anchors::MY_MESSAGES).child(button), "rail-my-messages-in", cx)
