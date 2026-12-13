@@ -7586,6 +7586,17 @@ consumo sessão por sessão, no nativo e no Expo.
     reservas). Servidor e app já têm parte própria e só emprestam os filhos; o que entra nos auxiliares
     sai dos programas de fora.
   - **Agentes** = soma de `by_provider` − canos.
+    O `codex app-server` compartilhado pela conta (sessões Codex sem terminal no pool) não é de sessão
+    nenhuma (13/12/2026): cada comando que o Codex roda leva no ambiente o `CP_SESSION_KEY` da conversa
+    (`shell_environment_policy.set`), e o primeiro processo abaixo do cano com a chave de uma sessão do pool
+    vai, com os descendentes, para a linha dela. O app-server e os MCPs dele (sem chave) somam no provedor
+    `codex` e no grupo `codex_app_server`, portanto na faixa Agentes, fora de qualquer linha de sessão; o
+    cano do pool fica na faixa Hangar, como os outros. Antes, todos os sidecars do pool traziam o mesmo cano
+    como raiz e a primeira sessão levava a árvore inteira (uma sessão parada mostrou 840 % de CPU de um
+    emulador e de um build de outras duas). O ambiente se lê pelo `sysinfo` (Linux `/proc/<pid>/environ`,
+    macOS `KERN_PROCARGS2`, Windows pelo bloco do processo), só dos processos abaixo dos canos dos pools que
+    ainda não mostraram a chave, relido a cada rodada só no primeiro minuto do processo (lido entre o `fork`
+    e o `exec` ele ainda é o do app-server); sem leitura, o comando fica com o pool, nunca com a sessão errada.
   - **Resto do PC** = memória usada da máquina − Hangar − Agentes, com piso zero: o RSS somado conta
     memória compartilhada e passaria do total.
 - **Unidades de CPU fixas no contrato.** Faixas (`Share.cpu_pct`, `BandPoint`) e `HostBlock.cpu_pct` em
