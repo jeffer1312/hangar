@@ -113,7 +113,7 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
           note={machinesKpi.note} trend={d.machinesDaily} />
         <Kpi href="#s-machines" icon={Users} hue={s.hue} label="Pessoas" value={ownersKpi.value} note={ownersKpi.note} />
         <Kpi href="#s-agents" icon={MessagesSquare} hue={section("agents").hue} label="Mensagens enviadas" value={d.messages}
-          note={fmt.format(d.turns) + " respostas do agente"} trend={d.agentDays.map(r => ({ value: r.total }))} />
+          note={quantity(d.turns, "resposta do agente", "respostas do agente")} trend={d.sourceDays.map(r => ({ value: r.total }))} />
         <Kpi href={onlyRecords ? "#failure-details" : "#s-problems"} icon={TriangleAlert} hue={section("problems").hue} bad={d.failCount > 0}
           label="Falhas" value={d.failCount}
           note={d.failCount ? quantity(d.failKinds, "tipo", "tipos") + " · mesma conta da aba Problemas" : "nenhuma no período"}

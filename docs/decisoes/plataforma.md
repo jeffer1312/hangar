@@ -682,7 +682,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`telemetry-v3`); o booleano legado permanece desligado no aceite de B. Só sai ação comprovada do
   dono e situação de saúde da máquina, com campos de listas fechadas e descrições fixas, e as linhas de
   aviso e erro do log do servidor limpas na máquina (`telemetry_scrub.rs`, até 100 por dia); nunca log
-  bruto nem diário bruto. A época de coleta é conferida a cada POST; `HANGAR_TELEMETRY=0`,
+  bruto nem diário bruto. Em `message_sent`, o aceite de cada destino conta uma vez. Só operações
+  comprovadamente do dono podem informar `sent_by`, inclusive as automações dele e os recados
+  entre agentes. O cabeçalho de origem não concede permissão. O terminal descarta ecos e entradas
+  sem prova de novidade. A época de coleta é conferida a cada POST. `HANGAR_TELEMETRY=0`,
   `DO_NOT_TRACK=1` e CI vencem. O "Não enviar" do dono manda uma única vez por máquina o aviso
   anônimo `POST /v1/declined` (só tipo, versão, sistema e canal; marca `refusal_reported`), nunca com
   desligamento do ambiente nem por convidado. Retratos de hora em hora e final do dia UTC usam o mesmo
@@ -7694,6 +7697,14 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   fluxo para os papéis dele.
 
 ## Telemetria anônima: só o dono, lista fechada, envio diário (26/11/2026)
+
+- **Origem da mensagem (12/12/2026).** O retorno automático da filha e o recado explícito usam
+  o mesmo prefixo `[de: …]`. A sessão de convidado também pode usar o token do dono pelo CLI.
+  Por isso a classificação vem do produtor e a prova de propriedade é independente. A entrada
+  aceita na fila pode ter `delivered=false`, ser promovida, integrar um lote ou reaparecer no
+  histórico. O teste `message_source_terminal_one_echo_two_identical_inputs_both_orders` verifica
+  que o eco do app e duas digitações iguais somam três envios, inclusive com o recibo fora de ordem.
+  O painel mantém os pacotes anteriores em “Sem classificação”.
 
 - **Para que.** Saber quantos donos e máquinas usam o Hangar, como as máquinas se ligam, quais
   recursos são usados, quais erros a pessoa vê e se uma versão ficou mais lenta. Só fatos do próprio

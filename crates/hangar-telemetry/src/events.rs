@@ -178,8 +178,13 @@ dim_enum!(
 );
 
 dim_enum!(
-    /// Quem escreveu a mensagem: a pessoa, ou outra sessão (texto que casa o `FROM` do `input`).
+    /// Dimensão antiga inferida pelo prefixo do texto, mantida para leitores antigos.
     SenderOrigin { Person => "person", Session => "session" }
+);
+
+dim_enum!(
+    /// Autoria do envio aceito. `Unknown` só vale para operações autorizadas a contar.
+    MessageSource { Person => "person", Hangar => "hangar", Agent => "agent", Unknown => "unknown" }
 );
 
 dim_enum!(
@@ -1410,6 +1415,7 @@ mod tests {
         names.extend(Surface::ALL.iter().map(|v| v.as_str()));
         names.extend(ClientKind::ALL.iter().map(|v| v.as_str()));
         names.extend(SenderOrigin::ALL.iter().map(|v| v.as_str()));
+        names.extend(MessageSource::ALL.iter().map(|v| v.as_str()));
         names.extend(OpenedBy::ALL.iter().map(|v| v.as_str()));
         names.extend(UpdateStepName::ALL.iter().map(|v| v.as_str()));
         names.extend(UpdateOrigin::ALL.iter().map(|v| v.as_str()));

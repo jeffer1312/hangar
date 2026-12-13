@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use crate::routes::AppState;
 use crate::session_write::detail_body;
+use crate::session_write::message_source::{MessageContext, declared_source};
 
 const ROUTES: &[(&str,&str)] = &[
     ("/api/sessions/{name}/then","PUT"),("/api/sessions/{name}/then","DELETE"),
@@ -78,7 +79,7 @@ pub trait Backend: Send + Sync {
 }
 
 /// O tique visto pelas rotas: só o relógio, o aviso e a entrega do re-prompt.
-struct RouteEnv<'a> { b: &'a dyn Backend, name: &'a str }
+struct RouteEnv<'a> { b: &'a dyn Backend, name: &'a str, reprompt: Option<(&'a AppState, MessageContext, bool)> }
 
 impl tick::Env for RouteEnv<'_> {
     fn now(&self) -> f64 { self.b.now() }
@@ -90,6 +91,9 @@ impl tick::Env for RouteEnv<'_> {
     fn enqueue(&self, text: String) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             self.b.append(self.name, &text).await.map_err(|(code, _)| code)?;
+            if let Some((st, message, terminal)) = self.reprompt {
+                message.accepted(st, "claude", terminal, false);
+            }
             self.b.drain(self.name).await;
             Ok(())
         })
@@ -165,10 +169,19 @@ fn boolean(m: &Map<String, Value>, key: &str, default: Option<bool>) -> Result<b
     }
 }
 
-fn loop_reply(d: Option<Loop>) -> Reply { (StatusCode::OK, json!({"loop": d})) }
+fn public_loop(mut d: Option<Loop>) -> Option<Loop> {
+    if let Some(d) = &mut d { d.remove("owner_initiated"); }
+    d
+}
+
+fn loop_reply(d: Option<Loop>) -> Reply { (StatusCode::OK, json!({"loop": public_loop(d)})) }
 
 /// Uma rota já autorizada e com a trava de transferência (menos o `GET`).
 pub async fn handle(b: &dyn Backend, name: &str, op: Op, body: &[u8]) -> Reply {
+    handle_request(b, name, op, body, None).await
+}
+
+async fn handle_request(b: &dyn Backend, name: &str, op: Op, body: &[u8], owner: Option<&AppState>) -> Reply {
     match op {
         Op::Get => get(b, name).await,
         Op::ThenClear => match b.store().clear_chain(name) {
@@ -176,9 +189,9 @@ pub async fn handle(b: &dyn Backend, name: &str, op: Op, body: &[u8]) -> Reply {
             Err(e) => unwritable(e),
         },
         Op::ThenSet => then_set(b, name, body).await.unwrap_or_else(|r| r),
-        Op::Create => create(b, name, body).await.unwrap_or_else(|r| r),
+        Op::Create => create(b, name, body, owner).await.unwrap_or_else(|r| r),
         Op::Stop => stop(b, name).await.unwrap_or_else(|r| r),
-        Op::Resolve => resolve(b, name, body).await.unwrap_or_else(|r| r),
+        Op::Resolve => resolve(b, name, body, owner).await.unwrap_or_else(|r| r),
         Op::Refine => refine(b, body).await.unwrap_or_else(|r| r),
     }
 }
@@ -189,7 +202,7 @@ async fn get(b: &dyn Backend, name: &str) -> Reply {
         Some(cwd) => tokio::task::spawn_blocking(move || suggest_checks(std::path::Path::new(&cwd))).await.unwrap_or_default(),
         None => Vec::new(),
     };
-    (StatusCode::OK, json!({"loop": b.store().get(name), "suggestions": suggestions}))
+    (StatusCode::OK, json!({"loop": public_loop(b.store().get(name)), "suggestions": suggestions}))
 }
 
 async fn then_set(b: &dyn Backend, name: &str, body: &[u8]) -> Result<Reply, Reply> {
@@ -205,7 +218,7 @@ async fn then_set(b: &dyn Backend, name: &str, body: &[u8]) -> Result<Reply, Rep
     Ok((StatusCode::OK, json!({"ok": true})))
 }
 
-async fn create(b: &dyn Backend, name: &str, body: &[u8]) -> Result<Reply, Reply> {
+async fn create(b: &dyn Backend, name: &str, body: &[u8], owner: Option<&AppState>) -> Result<Reply, Reply> {
     let m = object(body, &["goal", "check_cmd", "max_iters", "require_branch"])?;
     let goal = text(&m, "goal", None)?;
     let check_cmd = optional_text(&m, "check_cmd")?;
@@ -237,6 +250,10 @@ async fn create(b: &dyn Backend, name: &str, body: &[u8]) -> Result<Reply, Reply
         }
         let mut d = store::new_loop(&goal, check_cmd.as_deref(), max_iters, require_branch, b.now());
         let entry = b.append(name, &goal).await.map_err(|(code, msg)| refused(StatusCode::SERVICE_UNAVAILABLE, &code, &msg, json!({})))?;
+        if let Some(st) = owner {
+            MessageContext::current().accepted(st, &row.provider, !row.headless, false);
+            d.insert("owner_initiated".into(), true.into());
+        }
         d.insert("goal_entry_id".into(), json!(entry));
         store.set(name, &d).map_err(unwritable)?;
     }
@@ -250,14 +267,14 @@ async fn stop(b: &dyn Backend, name: &str) -> Result<Reply, Reply> {
     if store.get(name).is_none() {
         return Err(refused(StatusCode::NOT_FOUND, "erro_loop_inexistente", "nenhum loop nesta sessão", json!({})));
     }
-    let d = tick::end(&store, name, "stopped", "parado pelo usuário", &RouteEnv { b, name }).map_err(unwritable)?;
+    let d = tick::end(&store, name, "stopped", "parado pelo usuário", &RouteEnv { b, name, reprompt: None }).map_err(unwritable)?;
     Ok(loop_reply(d))
 }
 
-async fn resolve(b: &dyn Backend, name: &str, body: &[u8]) -> Result<Reply, Reply> {
+async fn resolve(b: &dyn Backend, name: &str, body: &[u8], owner: Option<&AppState>) -> Result<Reply, Reply> {
     let m = object(body, &["accept"])?;
     let accept = boolean(&m, "accept", None)?;
-    let (store, env) = (b.store(), RouteEnv { b, name });
+    let (store, mut env) = (b.store(), RouteEnv { b, name, reprompt: None });
     let _one = store::lock(name).await;
     let Some(mut d) = store.get(name).filter(|d| status(d) == "done_claimed") else {
         return Err(refused(StatusCode::CONFLICT, "erro_loop_estado_errado", "loop não está aguardando confirmação", json!({})));
@@ -267,16 +284,18 @@ async fn resolve(b: &dyn Backend, name: &str, body: &[u8]) -> Result<Reply, Repl
     if row.as_ref().is_some_and(|r| r.provider != "claude") {
         return Err(refused(StatusCode::CONFLICT, "erro_loop_provider_invalido", "loop runner só suporta sessões claude", json!({})));
     }
+    if owner.is_none() { d.remove("owner_initiated"); }
     d.insert("status".into(), json!("running"));
     store.set(name, &d).map_err(unwritable)?;
     let max = store::int(&d, "max_iters");
     if store::int(&d, "iter") + 1 > max {
         return Ok(loop_reply(tick::end(&store, name, "exhausted", &format!("esgotou {max} iterações"), &env).map_err(unwritable)?));
     }
-    if !row.is_some_and(|r| r.jsonl.is_some()) {
+    let Some(row) = row.filter(|r| r.jsonl.is_some()) else {
         tick::end(&store, name, "failed", "sessão morta", &env).map_err(unwritable)?;
         return Ok(loop_reply(store.get(name)));
-    }
+    };
+    env.reprompt = owner.map(|st| (st, super::reprompt_message(st, &d), !row.headless));
     let after = tick::reprompt(&store, name, d, "conclusão rejeitada pelo usuário", None, &env).await.map_err(unwritable)?;
     Ok(loop_reply(after))
 }
@@ -403,6 +422,15 @@ pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     crate::http_route_response::suppress_head(&method,&mut response);
     response
 }
+// A CLI antiga também usa o token do dono em sessões de convidados.
+fn loop_owner(source: Option<hangar_telemetry::events::MessageSource>, private: impl FnOnce() -> bool) -> bool {
+    match source {
+        None => false,
+        Some(hangar_telemetry::events::MessageSource::Unknown) => private(),
+        Some(_) => true,
+    }
+}
+
 async fn admit(st:&Arc<AppState>,peer:SocketAddr,mut req:Request)->Response {
     if let Some(response)=crate::http_body_limit::precheck(req.headers()){return response;}
     let decoded=percent_decode_str(req.uri().path()).decode_utf8_lossy();
@@ -410,6 +438,7 @@ async fn admit(st:&Arc<AppState>,peer:SocketAddr,mut req:Request)->Response {
     let (_,https)=st.cfg.trusted.resolve(peer.ip(),req.headers());
     if let Some(response)=crate::http_route_response::response(&decision,req.method(),req.uri(),req.headers(),https,&st.cfg.listen.to_string()){return response;}
     let Some((name,operation))=op(req.method(),req.uri().path()) else{return http_response(StatusCode::NOT_FOUND,json!({"detail":"Not Found"}));};
+    let epoch = crate::telemetry_hooks::message_epoch(st.counting());
     // FastAPI lê a sintaxe JSON antes das dependências; o schema vem depois delas.
     if schema_name(operation).is_some() && crate::http_body_input::is_json(req.headers()) {
         let (parts,body)=req.into_parts();
@@ -421,14 +450,18 @@ async fn admit(st:&Arc<AppState>,peer:SocketAddr,mut req:Request)->Response {
         req=Request::from_parts(parts,axum::body::Body::from(bytes));
     }
     let (_,caller)=match crate::routes::who(st,peer,&req).await {Ok(value)=>value,Err(error)=>return crate::auth::unavailable(error)};
+    let owner = matches!(operation, Op::Create | Op::Resolve)
+        && matches!(&caller, Some(crate::share::caller::Caller::Owner))
+        && crate::telemetry_hooks::eligible_request(&req)
+        && loop_owner(declared_source(req.headers()), || crate::telemetry_hooks::terminal::owner_in(st, &name));
     match caller {
         Some(caller) if caller.can(&name,req.method())=>{},
         Some(_)=>return StatusCode::FORBIDDEN.into_response(),
         None=>if let Err(response)=crate::routes::owner_gate(st,peer,&req).await{return response;},
     }
-    serve(st,req).await
+    MessageContext::request(st, &req, owner).since(epoch).scope(serve(st, req, owner)).await
 }
-async fn serve(st: &Arc<AppState>, req: Request) -> Response {
+async fn serve(st: &Arc<AppState>, req: Request, owner: bool) -> Response {
     let Some((name, operation)) = op(req.method(), req.uri().path()) else {
         return http_response(StatusCode::NOT_FOUND, json!({"detail": "Not Found"}));
     };
@@ -445,7 +478,7 @@ async fn serve(st: &Arc<AppState>, req: Request) -> Response {
         let error=crate::login_guests::schema::validate(schema,&Value::String(text.into())).unwrap_err();
         return http_response(StatusCode::from_u16(error.status).unwrap(),error.body);
     }
-    let (status, body) = handle(&Live { st: st.clone(), pass: pass.as_ref() }, &name, operation, &bytes).await;
+    let (status, body) = handle_request(&Live { st: st.clone(), pass: pass.as_ref() }, &name, operation, &bytes, owner.then_some(st.as_ref())).await;
     http_response(status, body)
 }
 

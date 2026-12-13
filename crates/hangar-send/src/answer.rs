@@ -33,7 +33,12 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     let body = json!({"interaction_id": id, "replies": replies}).to_string();
     let route = format!("/api/sessions/{}/child-answer", path_segment(child));
     let endpoint = cx.local();
-    match cx.fetch_with(&endpoint, "POST", &route, Some(&body), &identity_headers(cx)) {
+    let mut headers = identity_headers(cx);
+    // A própria rota local exige a prova do MCP antes de contar ou repassar a classificação.
+    let source = if !headers.iter().any(|(key, _)| *key == "x-hangar-key") { "excluded" }
+        else if cx.var("HANGAR_SEND_PAINEL") == Some("1") { "hangar" } else { "agent" };
+    headers.push((identity::MESSAGE_SOURCE, source.into()));
+    match cx.fetch_with(&endpoint, "POST", &route, Some(&body), &headers) {
         Err(Failure::NoAnswer) => {
             let _ = writeln!(err, "erro: backend inacessível em {} (hangar rodando?)", endpoint.base);
             2

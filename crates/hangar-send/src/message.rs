@@ -30,7 +30,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         return 2;
     }
     let message = words.join(" ");
-    if cx.inv.vars.get("HANGAR_SEND_PAINEL").map(String::as_str) == Some("1") {
+    if cx.var("HANGAR_SEND_PAINEL") == Some("1") {
         // Com "[de: X]" na frente, o destino responderia a X achando que foi X quem escreveu.
         if !message.starts_with("[painel:") {
             let _ = writeln!(err, "erro: HANGAR_SEND_PAINEL=1 exige texto começando com [painel: …]");
@@ -40,7 +40,9 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
             let _ = writeln!(err, "erro: aviso de painel só vai a sessão desta máquina");
             return 2;
         }
-        return deliver(cx, &cx.local(), target, target, &message, out, err);
+        let (name, attached) = identity::resolve(cx);
+        let source = identity::message_source(cx, &name, attached);
+        return deliver(cx, &cx.local(), target, target, &message, source, out, err);
     }
     // Lida uma vez: cada leitura custa até quatro chamadas ao tmux. O aviso só sai se o recado seguir.
     let (short, attached) = identity::resolve(cx);
@@ -86,8 +88,9 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         sender = format!("{server_id}::{short}");
     }
     // O modelo que já escreveu "[de: eu] …" não ganha o prefixo em dobro.
+    let source = identity::message_source(cx, &short, attached);
     let text = format!("[de: {sender}] {}", strip_sender(&message, &[sender.as_str(), short.as_str()]));
-    deliver(cx, &endpoint, target, session, &text, out, err)
+    deliver(cx, &endpoint, target, session, &text, source, out, err)
 }
 
 fn strip_sender(message: &str, senders: &[&str]) -> String {
@@ -113,13 +116,13 @@ fn is_external_alias(body: &[u8], alias: &str) -> bool {
     false
 }
 
-fn deliver(cx: &Ctx, endpoint: &Endpoint, target: &str, session: &str, text: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+fn deliver(cx: &Ctx, endpoint: &Endpoint, target: &str, session: &str, text: &str, source: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let body = json!({"text": text, "steer": true}).to_string();
     let path = format!("/api/sessions/{}/input", path_segment(session));
     // Id do servidor que recebe o recado: lá, `[de: home::x]` e `[de: x]` são a mesma sessão.
     let home = target.split_once("::").map_or(cx.settings.server_id.as_str(), |(server, _)| server);
     let started = unix_now();
-    let fetched = cx.fetch(endpoint, "POST", &path, Some(&body));
+    let fetched = cx.fetch_with(endpoint, "POST", &path, Some(&body), &[(identity::MESSAGE_SOURCE, source.into())]);
     if matches!(fetched, Err(Failure::Cut)) {
         // Nunca um segundo POST: só a conversa do destino diz se o recado entrou.
         return match check_arrival(cx, endpoint, home, session, text, started) {

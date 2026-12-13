@@ -54,7 +54,7 @@ e 20 s entraram depois e só dividem as de antes: o `lt3s` de uma versão anteri
 | Evento | Dimensões | O que conta |
 |---|---|---|
 | `app_visible_minutes` | `client` (`native`, `ios`, `android`) | Minutos com o desktop nativo ou o Expo na tela. Só conta se o início e o fim da medida caem no período ativo e no mesmo dia UTC. No desktop, uma medida que atravessa meia-noite UTC só envia o tempo visível a partir da virada. Cada aviso ao servidor ativo leva até 5 min |
-| `message_sent` | `provider`, `surface` (`terminal`, `headless`), `steer` (sim/não), `origin` (`person`, ou `session` quando a mensagem é recado de outra sessão) | Mensagem que você mandou pelo app ou pela API |
+| `message_sent` | `provider` e `surface` (`terminal`, `headless`) do destino, `steer` (sim/não), `sent_by` (`person`, `hangar`, `agent`, `unknown`) e, quando já existia, `origin` (`person`, `session`) | Cada mensagem nova que o servidor de destino aceitou para o agente |
 | `session_opened` (faixa) | `provider`, `surface`, `model` (veja "Modelo" abaixo; sessão sem modelo escolhido sai `default` em todo agente), `effort`, `permission`, `opened_by` (`person`, `agent`, `restore`, `scheduled`, `other`), e sim/não para `restore`, `jev`, `prewarm`, `worktree` | Sessão que você abriu, com o tempo que levou. `opened_by` diz quem pediu: você pela tela, um agente (pedido com sessão criadora, pelo MCP ou pelo `hangar-send --new` de dentro de uma sessão), a restauração depois de reboot ou uma tarefa agendada. Sessão aberta por convidado não conta |
 | `feature_used` | `feature` (código da lista `FEATURE_ROUTES` ou `session.upload`) | Ação sua que deu certo, como renomear, buscar ou enviar um anexo. Leituras que os apps repetem sozinhos (lista, conversa, status) não contam |
 | `mcp_tool` | `tool` (nome da tool do MCP `hangar`), `error` (sim/não) | Chamada de tool do MCP `hangar` por um agente. Sessão de convidado com login não conta |
@@ -67,6 +67,53 @@ e 20 s entraram depois e só dividem as de antes: o `lt3s` de uma versão anteri
 | `machine_move` | `result` (`requested`, `refused`, `completed`, `undone`, `failed`, `back_here`), e no fim da mudança `provider`, `surface` e `conversation` (`native`: a conversa inteira; `summary`: só o resumo; ausente quando o pacote não chegou a ser montado); `code` na recusa (o da outra máquina quando foi ela que recusou), no `undone` e no `failed` (código da lista do servidor; fora dela, `other`); `stage` no `undone` e no `failed` (`checking`, `waiting_idle`, `parked`, `packed`, `sent`, `opening`, `restoring`, `recovery`, ou a etapa da outra máquina: `package`, `clone`, `name`, `git`, `resolve`, `conversation`, `open`, `envelope`, `queue`, `target`); `forced` (sim/não) no `back_here` | Sessão que você mandou continuar em outra máquina, contada na máquina de origem: o pedido aceito ou recusado, e como acabou. `completed`: a outra máquina abriu e esta fechou a origem; `undone`: a sessão voltou a abrir aqui depois de uma falha ou do cancelamento na espera do turno (`machine_move_cancelled`); `failed`: nem a outra máquina abriu nem esta reabriu; `back_here`: o "Voltar aqui", com `forced` quando a outra máquina não confirmou o desfazer. Máquina, pasta, nome da sessão e id da mudança não saem |
 
 `provider` é `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity` ou `other`.
+
+#### Mensagens enviadas
+
+Cada destino que aceita uma mensagem conta uma vez. Se dois dos três destinatários de um grupo
+aceitarem, o total sobe em dois. A entrada na fila já conta, mesmo que você cancele depois. Repassar
+a mensagem entre máquinas, mudar sua posição, agrupar, tentar entregar de novo ou confirmar a entrega
+não soma outra vez. A resposta do agente tem contagem própria em `turn_finished`.
+
+O campo `sent_by` indica quem fez o envio.
+
+- `person` identifica uma mensagem sua pelo app ou uma entrada direta confirmada no terminal.
+  O texto pode até começar com `[de: …]`.
+- `hangar` identifica um envio automático, como aviso de pareamento, retomada, repetição de um
+  objetivo, tarefa agendada ou retorno de uma filha ligada.
+- `agent` identifica um recado que outro agente mandou, mesmo a seu pedido.
+- `unknown` identifica um envio autorizado cuja autoria ficou em dúvida, por exemplo quando um
+  cliente antigo não informa a origem.
+
+O primeiro pedido de uma sessão também conta quando a abertura o aceita. A escolha automática do
+momento de entrega preserva quem escreveu. O `hangar-send` de uma sessão pede ao servidor local a
+confirmação de que a sessão é do dono e não está compartilhada. Sem essa confirmação, o recado
+segue e fica fora da contagem. O servidor de destino recebe só a classificação para esse fim.
+Se a fila de avisos de pareamento entre máquinas for restaurada após um reinício, o aviso segue
+sem contagem porque a confirmação de autoria não é gravada no disco.
+
+No terminal, o servidor usa os registros novos da conversa e os recibos da fila para reconhecer
+uma entrada direta sem repetir o que o app já enviou. O Codex informa o item concluído na conversa
+principal. Claude, Pi, omp, Kimi e Antigravity gravam as entradas no arquivo da conversa. A leitura
+é local, mesmo com o chat fechado. Se não for possível distinguir um novo envio de uma repetição,
+o contador pode ficar abaixo do total real. O histórico anterior à coleta não entra.
+Quando o Claude junta várias entradas num registro, cada bloco de mensagem identificado pelo
+agente conta separadamente. Quebras de linha dentro de um bloco não criam novos envios.
+
+O servidor não atribui a digitação de um terminal compartilhado ao dono. Quando um convidado
+digita nele, a contagem direta fica suspensa nessa execução do terminal, mesmo depois de retirar
+o acesso, pois o agente pode aceitar o texto mais tarde.
+
+Comandos de controle, seleções, aprovações, teclas e notas locais que não chegam como mensagem ao
+agente ficam fora. Também ficam fora convidados, convites, pares externos e operações sem comprovação
+de que pertencem ao dono. A coleta precisa estar ativa desde o início do envio até o aceite, sem
+interrupção. O contador não leva texto, nome de sessão, identificador ou cabeçalho.
+
+O painel mostra **Sem classificação** para `unknown`, para lotes sem `sent_by` e para valores que ainda
+não conhece. A dimensão antiga `origin` continua no mesmo contador por compatibilidade. Ela usava o
+prefixo da mensagem e misturava avisos e agentes, por isso não permite recuperar a autoria.
+Versões novas cobrem mais formas de envio. Totais de períodos com versões diferentes não são
+diretamente comparáveis.
 
 #### Modelo
 

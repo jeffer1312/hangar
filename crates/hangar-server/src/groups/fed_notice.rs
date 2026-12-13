@@ -25,6 +25,7 @@ use super::routes::{Asked, STORM_MAX, STORM_WINDOW, envelope, failures_text, out
 use super::service::GroupService;
 use crate::routes::AppState;
 use crate::session_write::input::deliver_text;
+use crate::session_write::message_source::MessageContext;
 use crate::session_write::{detail_body, json_response};
 
 const OWNER_DOWN: &str = "erro_grupo_dono_indisponivel";
@@ -93,49 +94,72 @@ impl Notice {
         ask["op"] = json!("message");
         ask
     }
+
+    fn context(&self, message: MessageContext) -> MessageContext {
+        if self.from_outside { MessageContext::default() } else { message }
+    }
+
+    async fn send_once(&self, me: &str, name: &str, message: MessageContext, wait: Duration,
+        send: impl Future<Output = Result<(), Value>> + Send + 'static) -> Result<(), Value> {
+        use tokio::time::{Instant, timeout_at};
+        use crate::share::pair_routes::{notice_claim, notice_key};
+        use crate::telemetry_hooks::NO_TELEMETRY;
+
+        if !self.from_outside && self.origin == me && name == self.sender { return Ok(()) }
+        let deadline = Instant::now() + wait;
+        let reserve = notice_claim(notice_key(me, &self.notice, name));
+        let Some(claim) = timeout_at(deadline, reserve).await.map_err(|_| Self::late())? else { return Ok(()) };
+        if Instant::now() >= deadline { return Err(Self::late()); }
+        // O ator pode aceitar a escrita depois do prazo HTTP. A reserva acompanha a escrita até o fim.
+        let suppressed = NO_TELEMETRY.try_with(|_| ()).is_ok();
+        let task = tokio::spawn(self.context(message).scope(async move {
+            if suppressed { NO_TELEMETRY.scope((), send).await?; } else { send.await?; }
+            claim.delivered();
+            Ok(())
+        }));
+        timeout_at(deadline, task).await.map_err(|_| Self::late())?
+            .map_err(|_| envelope("erro_envio_falhou_desconhecida", "falha desconhecida no envio".into(), json!({})))?
+    }
+
+    fn late() -> Value {
+        envelope("erro_envio_falhou", "não deu pra enviar: groups_notice_timeout".into(), json!({"erro": "groups_notice_timeout"}))
+    }
 }
 
 /// Entrega às sessões daqui do grupo `gid` (menos quem mandou) e, se o aviso não veio de fora, aos
 /// pares de fora daqui, todos ao mesmo tempo e cada um no máximo `wait`. Devolve quem não recebeu
 /// (ou não confirmou no prazo): nome daqui ou endereço de fora, com o erro.
-async fn deliver_here(st: &AppState, groups: &GroupService, gid: &str, n: &Notice, wait: Duration) -> Result<Vec<(String, Value)>, Refusal> {
-    use crate::share::pair_routes::{Direct, notice_claim, notice_key, notify_outside};
+async fn deliver_here(st: &Arc<AppState>, groups: &GroupService, gid: &str, n: &Notice, message: MessageContext, wait: Duration) -> Result<Vec<(String, Value)>, Refusal> {
+    use crate::share::pair_routes::{Direct, notify_outside};
     use futures_util::FutureExt as _;
     let me = groups.server_id();
     let all = groups.sidecars().await.map_err(|e| { tracing::error!(code = "groups_store_failed", error = &e as &dyn std::error::Error, "groups: sidecars ilegíveis no aviso"); unavailable("groups_store_failed") })?;
     let mine: Vec<(String, Sidecar)> = all.into_iter().filter(|(_, s)| s.gid == gid && s.fed.is_some()).collect();
-    let line = n.line(&me);
+    let line: Arc<str> = n.line(&me).into();
     let mut sends: Vec<(String, futures_util::future::BoxFuture<'_, Result<(), Value>>)> = Vec::new();
     for (name, _) in &mine {
-        if !n.from_outside && n.origin == me && *name == n.sender { continue; }
-        // O mesmo aviso pode chegar direto do par de fora e pela dona: entra uma vez. A espera por
-        // outra entrega em andamento fica dentro do prazo `wait` abaixo.
-        let (key, line) = (notice_key(&me, &n.notice, name), &line);
-        sends.push((name.clone(), async move {
-            let Some(claim) = notice_claim(key).await else { return Ok(()) };
-            deliver_text(st, name, line).await.map(|()| claim.delivered())
-        }.boxed()));
+        let (st, target, line) = (st.clone(), name.clone(), line.clone());
+        let send = n.send_once(&me, name, message, wait, async move { deliver_text(&st, &target, &line).await });
+        sends.push((name.clone(), send.boxed()));
     }
     if let Some(share) = st.share.as_ref().filter(|_| !n.from_outside) {
         let outside = outside_addresses(st);
         let addresses: BTreeSet<&String> = mine.iter().flat_map(|(_, s)| s.peers.iter()).filter(|p| outside.contains(*p)).collect();
         for rec in addresses.into_iter().filter_map(|a| share.pairs.by_address(a)) {
             let address = rec.address();
-            sends.push((address, async move { notify_outside(st, share, &Direct, &rec, &n.sender, &n.text, &n.notice).await }.boxed()));
+            sends.push((address, async move {
+                let send = notify_outside(st, share, &Direct, &rec, &n.sender, &n.text, &n.notice);
+                tokio::time::timeout(wait, send).await.unwrap_or_else(|_| Err(Notice::late()))
+            }.boxed()));
         }
     }
-    // shortcut: a entrega que estoura o prazo é abandonada e vai como pulada, mesmo se chegar depois.
-    // Ganha confirmação tardia quando o pulado falso levar quem mandou a repetir o aviso.
-    let done = futures_util::future::join_all(sends.into_iter().map(|(label, send)| async move {
-        let late = || envelope("erro_envio_falhou", "não deu pra enviar: groups_notice_timeout".into(), json!({"erro": "groups_notice_timeout"}));
-        (label, tokio::time::timeout(wait, send).await.unwrap_or_else(|_| Err(late())))
-    })).await;
+    let done = futures_util::future::join_all(sends.into_iter().map(|(label, send)| async move { (label, send.await) })).await;
     Ok(done.into_iter().filter_map(|(label, sent)| sent.err().map(|e| (label, e))).collect())
 }
 
 /// Na dona: limite de tempestade do grupo e o aviso a cada máquina dele menos a de origem (que
 /// entrega aos dela). Devolve o `notice` usado e os pulados, qualificados.
-async fn owner_fanout(st: &AppState, groups: &GroupService, gid: &str, mut n: Notice) -> Result<(String, Vec<String>), Refusal> {
+async fn owner_fanout(st: &Arc<AppState>, groups: &GroupService, gid: &str, mut n: Notice, message: MessageContext) -> Result<(String, Vec<String>), Refusal> {
     let me = groups.server_id().to_owned();
     let (dir, g) = (groups.dir(), gid.to_owned());
     let record = tokio::task::spawn_blocking(move || dir.record(&g)).await.map_err(|e| store_failed(st, e))?
@@ -146,12 +170,13 @@ async fn owner_fanout(st: &AppState, groups: &GroupService, gid: &str, mut n: No
         .collect::<BTreeSet<_>>().into_iter().collect();
     let (path, body) = (format!("/api/groups/{}/deliver", segment(gid)), n.body());
     let (wait, path, body) = (deliver_wait(groups), &path, &body);
+    let peers = &st.peers.with_message_source(n.context(message).wire_source());
     let remote = futures_util::future::join_all(servers.iter().map(|s| async move {
-        tokio::time::timeout(wait, st.peers.call_group(s, reqwest::Method::POST, path, Some(body))).await
+        tokio::time::timeout(wait, peers.call_group(s, reqwest::Method::POST, path, Some(body))).await
             .unwrap_or_else(|_| Err(PeerError::Transport(format!("{s} não respondeu ao aviso em {} s", wait.as_secs_f32()))))
     }));
     // As sessões daqui ao mesmo tempo que as outras máquinas, no mesmo prazo; a de origem entrega as dela.
-    let here = async { if n.origin == me { Ok(Vec::new()) } else { deliver_here(st, groups, gid, &n, wait).await } };
+    let here = async { if n.origin == me { Ok(Vec::new()) } else { deliver_here(st, groups, gid, &n, message, wait).await } };
     let (answers, here) = tokio::join!(remote, here);
     let mut skipped: Vec<String> = here?.into_iter().map(|(label, _)| qualify(&me, &label)).collect();
     for (server, answer) in servers.iter().zip(answers) {
@@ -173,12 +198,13 @@ pub(super) async fn group_message(asked: &Asked, link: &Sidecar, text: String) -
     let mut n = Notice::new(me.clone(), asked.name.clone(), text, String::new(), false);
     let mut down = false;
     let skipped = if owner == me {
-        match owner_fanout(&asked.st, &asked.groups, &link.gid, n.clone()).await {
+        match owner_fanout(&asked.st, &asked.groups, &link.gid, n.clone(), asked.message).await {
             Ok((notice, skipped)) => { n.notice = notice; skipped }
             Err(Refusal(status, body)) => return asked.reply(status, body),
         }
     } else {
-        match asked.st.peers.call_group_waiting(&owner, &format!("/api/groups/{}/ops", segment(&link.gid)), &n.ops_body()).await {
+        let peers = asked.st.peers.with_message_source(asked.message.wire_source());
+        match peers.call_group_waiting(&owner, &format!("/api/groups/{}/ops", segment(&link.gid)), &n.ops_body()).await {
             Ok(v) => {
                 n.notice = v["notice"].as_str().unwrap_or_default().to_owned();
                 v["pulados"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
@@ -196,7 +222,7 @@ pub(super) async fn group_message(asked: &Asked, link: &Sidecar, text: String) -
         }
     };
     if n.notice.is_empty() { n.notice = crate::mods::state::random_hex(8); }
-    let failed = match deliver_here(&asked.st, &asked.groups, &link.gid, &n, deliver_wait(&asked.groups)).await {
+    let failed = match deliver_here(&asked.st, &asked.groups, &link.gid, &n, asked.message, deliver_wait(&asked.groups)).await {
         Ok(failed) => failed,
         Err(Refusal(status, body)) => return asked.reply(status, body),
     };
@@ -210,8 +236,8 @@ pub(super) async fn group_message(asked: &Asked, link: &Sidecar, text: String) -
 }
 
 /// `op: message` na dona.
-pub(super) async fn owner_message(st: &AppState, groups: &GroupService, gid: &str, n: Notice) -> Result<Value, Refusal> {
-    let (notice, skipped) = owner_fanout(st, groups, gid, n).await?;
+pub(super) async fn owner_message(machine: &Machine, n: Notice) -> Result<Value, Refusal> {
+    let (notice, skipped) = owner_fanout(&machine.st, &machine.groups, &machine.gid, n, machine.message).await?;
     Ok(json!({"protocol": PROTOCOL, "notice": notice, "pulados": skipped}))
 }
 
@@ -233,8 +259,10 @@ pub fn relay_outside(st: Arc<AppState>, anchor: String, sender: String, text: St
         let Some(owner) = link.fed.map(|f| f.owner) else { return };
         let me = groups.server_id().to_owned();
         let n = Notice::new(me.clone(), sender, text, notice, true);
-        let done = if owner == me { owner_fanout(&st, &groups, &link.gid, n).await.map(|(_, skipped)| skipped.len()) } else {
-            st.peers.call_group_waiting(&owner, &format!("/api/groups/{}/ops", segment(&link.gid)), &n.ops_body()).await
+        let message = MessageContext::default();
+        let done = if owner == me { owner_fanout(&st, &groups, &link.gid, n, message).await.map(|(_, skipped)| skipped.len()) } else {
+            let peers = st.peers.with_message_source(message.wire_source());
+            peers.call_group_waiting(&owner, &format!("/api/groups/{}/ops", segment(&link.gid)), &n.ops_body()).await
                 .map(|v| v["pulados"].as_array().map_or(0, Vec::len)).map_err(|e| from_owner(&owner, e))
         };
         match done {
@@ -259,7 +287,7 @@ pub(super) async fn deliver(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
     let me = m.groups.server_id().to_owned();
     let known = m.groups.sidecars().await.map(|all| all.iter().any(|(_, s)| s.gid == m.gid && s.fed.is_some()));
     let result = match known {
-        Ok(true) => deliver_here(&m.st, &m.groups, &m.gid, &n, session_wait(deliver_wait(&m.groups))).await
+        Ok(true) => deliver_here(&m.st, &m.groups, &m.gid, &n, m.message, session_wait(deliver_wait(&m.groups))).await
             .map(|failed| json!({"protocol": PROTOCOL, "failed": failed.into_iter().map(|(label, _)| qualify(&me, &label)).collect::<Vec<_>>()})),
         Ok(false) => Err(missing(&m.gid)),
         Err(e) => Err(store_failed(&m.st, e)),
@@ -420,5 +448,114 @@ pub(super) async fn serve_forwarded(st: Arc<AppState>, peer: SocketAddr, req: Re
         (Method::POST, true) => deliver(State(st), ConnectInfo(peer), req).await,
         (Method::GET | Method::PUT, false) => owner_contract(State(st), ConnectInfo(peer), req).await,
         _ => json_response(StatusCode::METHOD_NOT_ALLOWED, detail_body("erro_metodo_nao_permitido", "método não aceito nesta rota", json!({}))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry_hooks::{counted, test_state};
+    use hangar_telemetry::events::{Event, MessageSource};
+
+    #[tokio::test(start_paused = true)]
+    async fn message_source_agent_notice_deadline_keeps_only_started_writes() {
+        use tokio::sync::oneshot;
+        use tokio::time::timeout;
+        use crate::share::pair_routes::{notice_claim, notice_key};
+        use crate::telemetry_hooks::NO_TELEMETRY;
+
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), true);
+        let source = MessageContext::authorized(&st, MessageSource::Agent);
+        let notice = Notice::new("here".into(), "sender".into(), "text".into(), "test-source-deadline".into(), false);
+        let wait = Duration::from_secs(5);
+        let (start, mut started) = oneshot::channel();
+        let (release, done) = oneshot::channel();
+        let target = st.clone();
+        let send = async move {
+            start.send(()).unwrap();
+            done.await.unwrap();
+            assert!(target.counting().is_none());
+            MessageContext::current().accepted(&target, "claude", true, false);
+            Ok(())
+        };
+        let err = NO_TELEMETRY.scope((), notice.send_once("here", "first", source, wait, send)).await.unwrap_err();
+        assert_eq!(err["params"]["erro"], "groups_notice_timeout");
+        started.try_recv().expect("a escrita começou antes do prazo");
+        assert!(counted(st.counting().unwrap(), Event::MessageSent, "sent_by").is_empty());
+        let duplicate = async { panic!("o aviso ainda estava reservado") };
+        let err = notice.send_once("here", "first", source, wait, duplicate).await.unwrap_err();
+        assert_eq!(err["params"]["erro"], "groups_notice_timeout");
+        release.send(()).expect("a entrega em andamento sobrevive ao prazo");
+        let repeated = async { panic!("o aviso já foi entregue") };
+        notice.send_once("here", "first", source, wait, repeated).await.unwrap();
+        assert_eq!(counted(st.counting().unwrap(), Event::MessageSent, "sent_by"), [("agent".to_owned(), 1)]);
+
+        let claim = notice_claim(notice_key("here", &notice.notice, "second")).await.unwrap();
+        let (attempt, attempted) = oneshot::channel();
+        let queued = async move { attempt.send(()).unwrap(); Ok(()) };
+        let err = notice.send_once("here", "second", source, wait, queued).await.unwrap_err();
+        assert_eq!(err["params"]["erro"], "groups_notice_timeout");
+        drop(claim);
+        assert!(timeout(wait, attempted).await.unwrap().is_err(), "a espera vencida não inicia uma escrita");
+    }
+
+    #[tokio::test]
+    async fn message_source_agent_notice_counts_destinations_once_and_excludes_outside() {
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), true);
+        let source = MessageContext::authorized(&st, MessageSource::Agent);
+        let notice = Notice::new("here".into(), "sender".into(), "text".into(), "test-source-group".into(), false);
+        let accept = || {
+            let st = st.clone();
+            async move {
+                MessageContext::current().accepted(&st, "claude", false, false);
+                Ok(())
+            }
+        };
+        for name in ["sender", "first", "second", "first"] {
+            notice.send_once("here", name, source, DELIVER_WAIT, accept()).await.unwrap();
+        }
+        assert!(notice.send_once("here", "third", source, DELIVER_WAIT, async { Err(json!({})) }).await.is_err());
+        let outside = Notice { from_outside: true, ..notice.clone() };
+        outside.send_once("here", "fourth", source, DELIVER_WAIT, accept()).await.unwrap();
+        assert_eq!(counted(st.counting().unwrap(), Event::MessageSent, "sent_by"), [("agent".to_owned(), 2)]);
+
+        notice.send_once("here", "third", source, DELIVER_WAIT, accept()).await.unwrap();
+        assert_eq!(counted(st.counting().unwrap(), Event::MessageSent, "sent_by"), [("agent".to_owned(), 3)]);
+    }
+
+    #[tokio::test]
+    async fn message_source_agent_notice_across_mixed_peers_counts_only_at_destination() {
+        let home = tempfile::tempdir().unwrap();
+        let origin = test_state(&home.path().join("origin"), true);
+        let owner = test_state(&home.path().join("owner"), true);
+        let target = test_state(&home.path().join("target"), true);
+        let notice = Notice::new("origin".into(), "sender".into(), "text".into(), "test-source-hop".into(), false);
+        assert!(notice.body().get("sent_by").is_none());
+        assert!(notice.ops_body().get("sent_by").is_none());
+        let receive = |st: &AppState, header: Option<&'static str>| {
+            let mut request = Request::new(axum::body::Body::empty());
+            if let Some(header) = header {
+                request.headers_mut().insert("x-hangar-message-source", header.parse().unwrap());
+            }
+            MessageContext::request(st, &request, true)
+        };
+        let source = MessageContext::authorized(&origin, MessageSource::Agent);
+        let relay = receive(&owner, Some(source.wire_source()));
+        let forwarded = notice.context(relay).wire_source();
+        for (name, header) in [("new", Some(forwarded)), ("old", None), ("blocked", Some("excluded"))] {
+            let target = target.clone();
+            notice.send_once("target", name, receive(&target, header), DELIVER_WAIT, async move {
+                MessageContext::current().accepted(&target, "codex", false, true);
+                Ok(())
+            }).await.unwrap();
+        }
+        let sent = |st: &AppState| counted(st.counting().unwrap(), Event::MessageSent, "sent_by");
+        assert!(sent(&origin).is_empty());
+        assert!(sent(&owner).is_empty());
+        let mut destinations = sent(&target);
+        destinations.sort();
+        assert_eq!(destinations, [("agent".into(), 1), ("unknown".into(), 1)]);
     }
 }

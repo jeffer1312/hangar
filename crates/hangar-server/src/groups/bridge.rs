@@ -15,6 +15,7 @@ use super::local::JoinRefusal;
 use super::routes::Bridged;
 use super::service::{GroupError, PromoteError};
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 
 const MAX_REPLY: usize = 4 << 20;
 
@@ -24,7 +25,14 @@ const DEFERRED_WAIT: Duration = Duration::from_secs(3);
 
 /// Pedido repassado pelo Python: o recado a sessão sem dono no Rust sai depois da rota (`deliver_deferred`).
 pub(crate) struct BridgeCtx {
-    deliveries: std::sync::Mutex<Vec<Value>>,
+    deliveries: std::sync::Mutex<Vec<Deferred>>,
+}
+
+struct Deferred {
+    name: String,
+    text: String,
+    steer: bool,
+    message: MessageContext,
 }
 
 tokio::task_local! { static CTX: Arc<BridgeCtx>; }
@@ -40,7 +48,7 @@ impl BridgeCtx {
             deliveries: Default::default(),
         })
     }
-    fn take_deliveries(&self) -> Vec<Value> {
+    fn take_deliveries(&self) -> Vec<Deferred> {
         std::mem::take(&mut *self.deliveries.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
@@ -76,22 +84,21 @@ pub(crate) async fn deferring(st: Arc<AppState>, handler: impl std::future::Futu
 /// O recado adiado, em processo: cada sessão na ordem em que chegou, as sessões ao mesmo tempo. A
 /// entrega roda em tarefa própria; o prazo larga só a espera, e a sessão que não terminou nele conta
 /// como falha (`groups_notice_timeout`). Devolve `{sessao, erro}` de quem não recebeu.
-pub(crate) async fn deliver_deferred(st: &Arc<AppState>, deliveries: Vec<Value>, wait: Option<Duration>) -> Vec<Value> {
-    let mut by_session: Vec<(String, Vec<(String, bool)>)> = Vec::new();
-    for d in deliveries {
-        let (Some(name), Some(text)) = (d["name"].as_str(), d["text"].as_str()) else { continue };
-        let item = (text.to_owned(), d["steer"] == true);
-        match by_session.iter_mut().find(|(n, _)| n == name) {
+async fn deliver_deferred(st: &Arc<AppState>, deliveries: Vec<Deferred>, wait: Option<Duration>) -> Vec<Value> {
+    let mut by_session: Vec<(String, Vec<Deferred>)> = Vec::new();
+    for item in deliveries {
+        match by_session.iter_mut().find(|(n, _)| *n == item.name) {
             Some((_, items)) => items.push(item),
-            None => by_session.push((name.to_owned(), vec![item])),
+            None => by_session.push((item.name.clone(), vec![item])),
         }
     }
     let runs = by_session.into_iter().map(|(name, items)| {
         let (st, owned) = (st.clone(), name.clone());
         let task = tokio::spawn(async move {
             let mut failed = Vec::new();
-            for (text, steer) in items {
-                let (status, reply) = crate::session_write::input::write_input(&st, &owned, &text, steer).await;
+            for item in items {
+                let write = crate::session_write::input::write_input(&st, &owned, &item.text, item.steer);
+                let (status, reply) = item.message.scope(write).await;
                 // Sessão sem dono nunca responde 200 sem entregar (o Codex cru fora da caixa vazia é 409): 200 com
                 // `delivered: false` aqui é a fila de um ator do Rust, que entrega sozinho.
                 if status.is_success() { continue; }
@@ -140,7 +147,7 @@ impl BridgeCtx {
         self.deliveries
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(json!({"name": name, "text": text, "steer": steer}));
+            .push(Deferred { name: name.into(), text: text.into(), steer, message: MessageContext::current() });
     }
 }
 

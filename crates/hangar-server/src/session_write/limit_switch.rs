@@ -1461,7 +1461,8 @@ impl Host for Native {
     fn now(&self) -> f64 { crate::state::monitor::wall_now() }
     fn send_continue<'a>(&'a self,name:&'a str) -> BoxFuture<'a,Result<bool,String>> {
         Box::pin(async move {
-            let (status,reply) = super::input::write_input(&self.st,name,CONTINUE,false).await;
+            let message = super::message_source::MessageContext::session_automation(&self.st, name);
+            let (status,reply) = message.scope(super::input::write_input(&self.st,name,CONTINUE,false)).await;
             if status.is_success() { return Ok(reply["delivered"] == true); }
             Err(reply["detail"]["code"].as_str().unwrap_or("limit_switch_continue_refused").to_owned())
         })

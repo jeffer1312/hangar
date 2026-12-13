@@ -30,6 +30,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use subtle::ConstantTimeEq;
 
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 
 const INSTRUCTIONS_HEAD: &str = "Hangar: sessões vizinhas, frota e navegador embutido desta sessão. \
 Visual montado ao usuário (desenho, mock interativo, gráfico, tabela, diagrama): `html_render` sem esperar pedido (imagem por caminho só para print real). \
@@ -83,7 +84,25 @@ pub(crate) async fn resource_catalog(State(st): State<Arc<AppState>>, ConnectInf
 static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| CATALOG.iter().map(|tool| &*tool.name).collect());
 
 #[derive(Clone, Copy)]
-struct OwnerTransport;
+struct OwnerTransport(u64);
+
+impl OwnerTransport {
+    fn current(self, telemetry: &hangar_telemetry::Telemetry) -> bool {
+        telemetry.enabled() && telemetry.consent_epoch() == self.0
+    }
+}
+
+fn tool_message(st: &AppState, name: &str, verified_epoch: Option<u64>) -> MessageContext {
+    use hangar_telemetry::events::MessageSource;
+    let Some(epoch) = verified_epoch else { return MessageContext::default() };
+    let source = match name {
+        "send" | "group" | "new_session" | "child_answer" => MessageSource::Agent,
+        "pair" | "unpair" => MessageSource::Hangar,
+        _ => return MessageContext::default(),
+    };
+    let message = MessageContext::authorized(st, source);
+    if st.counting().is_some_and(|t| t.consent_epoch() == epoch) { message } else { MessageContext::default() }
+}
 
 pub(crate) fn tool_names() -> &'static [&'static str] { &TOOL_NAMES }
 
@@ -230,9 +249,9 @@ impl ServerHandler for Handler {
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         let parts = context.extensions.get::<axum::http::request::Parts>();
         let headers = parts.map(|p| p.headers.clone()).unwrap_or_default();
-        let capture = if parts.is_some_and(|p| p.extensions.get::<OwnerTransport>().is_some())
-            && let Some(telemetry) = self.tools.telemetry() {
-            let epoch = telemetry.consent_epoch();
+        let capture = if let Some(owner) = parts.and_then(|p| p.extensions.get::<OwnerTransport>())
+            && let Some(telemetry) = self.tools.telemetry() && owner.current(telemetry) {
+            let epoch = owner.0;
             match (telemetry.collection(), Box::pin(self.tools.owner_session(&headers)).await) {
                 (Some(period), Some(owner)) if telemetry.consent_epoch() == epoch && telemetry.enabled() => Some((period, epoch, owner)),
                 _ => None,
@@ -247,7 +266,8 @@ impl ServerHandler for Handler {
         let start = std::time::Instant::now();
         // Em debug o futuro de todas as tools junto estoura a pilha de 2 MiB do worker do tokio.
         let call = Box::pin(self.tools.call(name, args, &headers, draft.clone(), external_started.clone()));
-        let call = tools::observed(crate::telemetry_hooks::NO_TELEMETRY.scope((), call));
+        let message = tool_message(&self.tools.st, name, capture.as_ref().map(|(_, epoch, _)| *epoch));
+        let call = tools::observed(message.scope(crate::telemetry_hooks::NO_TELEMETRY.scope((), call)));
         // O rmcp só cancela o token no `notifications/cancelled`: largar o futuro é o que cancela o pedido na dona do cofre
         // e o que recusa o rascunho do WhatsApp, que mora no binário. O `select!` larga o futuro antes do braço rodar.
         let ((result, invalid_arguments, failure, browser_verb), cancelled) = if name == "request_secret" || name.starts_with("vault_") || draft.is_some() {
@@ -357,6 +377,47 @@ mod tests {
         std::thread::Builder::new().stack_size(STACK).spawn(move || rt.block_on(bearer_without_session_body())).unwrap().join().unwrap();
     }
 
+    #[test]
+    fn message_source_mcp_transport_expires_when_consent_restarts() {
+        let home = tempfile::tempdir().unwrap();
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let telemetry = hangar_telemetry::Telemetry::for_test(home.path(), Arc::new(move || now));
+        telemetry.set_consent(true).unwrap();
+        let request = OwnerTransport(telemetry.consent_epoch());
+        assert!(request.current(&telemetry));
+        telemetry.set_consent(false).unwrap();
+        assert!(!request.current(&telemetry));
+        telemetry.set_consent(true).unwrap();
+        assert!(!request.current(&telemetry));
+        assert!(OwnerTransport(telemetry.consent_epoch()).current(&telemetry));
+    }
+
+    #[tokio::test]
+    async fn message_source_agent_only_for_verified_message_tools() {
+        use crate::telemetry_hooks::{NO_TELEMETRY, NoTelemetry, counted, test_state};
+        use hangar_telemetry::events::Event;
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), true);
+        let telemetry = st.counting().unwrap();
+        let epoch = telemetry.consent_epoch();
+        let mut req = Request::new(Body::empty());
+        req.extensions_mut().insert(NoTelemetry);
+        for (tool, proof) in [("send", None), ("send", Some(epoch.wrapping_add(1))), ("sessions", Some(epoch)), ("group", Some(epoch))] {
+            let context = tool_message(&st, tool, proof);
+            context.scope(NO_TELEMETRY.scope((), async {
+                assert!(st.counting().is_none());
+                MessageContext::request(&st, &req, true).accepted(&st, "codex", false, true);
+            })).await;
+        }
+        assert_eq!(counted(telemetry, Event::MessageSent, "sent_by"), [("agent".to_owned(), 1)]);
+        for tool in ["send", "new_session", "child_answer"] {
+            assert_eq!(tool_message(&st, tool, Some(epoch)).wire_source(), "agent");
+        }
+        for tool in ["pair", "unpair"] {
+            assert_eq!(tool_message(&st, tool, Some(epoch)).wire_source(), "hangar");
+        }
+    }
+
     async fn bearer_without_session_body() {
         use tower::ServiceExt;
         let home = tempfile::tempdir().unwrap();
@@ -452,6 +513,8 @@ async fn gate(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<So
     if token.is_empty() || owner.is_empty() || !bool::from(token.ct_eq(owner)) {
         return (StatusCode::UNAUTHORIZED, [("content-type", "application/json")], r#"{"detail":"unauthorized"}"#).into_response();
     }
-    if !crate::telemetry_routes::guest(&req) { req.extensions_mut().insert(OwnerTransport); }
+    if !crate::telemetry_routes::guest(&req) && let Some(epoch) = crate::telemetry_hooks::message_epoch(st.counting()) {
+        req.extensions_mut().insert(OwnerTransport(epoch));
+    }
     next.run(req).await
 }

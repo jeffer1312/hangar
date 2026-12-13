@@ -93,6 +93,20 @@ it.each([
 });
 const ask = { is_async: true, provider: 'codex' as const, request_id: 'r1', interaction_id: 'i1', questions: [] };
 it.each([
+  { path: 'input', body: { text: 'oi', steer: true }, run: () => sendWithDelivery(server, 'sess', 'oi', { kind: 'direct', terminalClaude: true }) },
+  { path: 'steer', body: { text: 'oi' }, run: () => sendWithDelivery(server, 'sess', 'oi', { kind: 'direct', terminalClaude: false }) },
+  { path: 'input', body: { text: 'oi', jev_task: 'a', jev_message: 'oi' }, run: () => sendWithDelivery(server, 'sess', 'oi', { kind: 'jev', task: 'a', message: 'oi' }) },
+  { path: 'answer', body: { answers: [], request_id: 'r1', interaction_id: 'i1', steer: true }, run: () => answerWithDelivery(server, 'sess', [], ask) },
+])('message_source mantém o corpo e identifica o dono em $path', async ({ path, body, run }) => {
+  vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true,"timing_note":"direct"}'));
+  await run();
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(`https://owner.test/api/sessions/sess/${path}`, expect.objectContaining({
+    method: 'POST', headers: expect.objectContaining({ 'X-Hangar-Message-Source': 'person' }),
+  }));
+  expect(JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string)).toEqual(body);
+});
+
+it.each([
   [{ ok: true, fallback: false }, null],
   [{ ok: true, fallback: false, queued: true }, { text: m.mobile_queue_direct_queued(), warning: true }],
   [{ ok: true, fallback: false, timing_note: 'queue' }, { text: m.native_queue_jev_queued(), warning: false }],
