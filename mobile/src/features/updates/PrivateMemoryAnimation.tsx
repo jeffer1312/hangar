@@ -22,7 +22,11 @@ export function FirstPromptAnimation({ width }: { width: number }) {
   return <MemoryPreview width={width} semantic firstPrompt />;
 }
 
-function MemoryPreview({ width, semantic, firstPrompt }: { width: number; semantic: boolean; firstPrompt?: boolean }) {
+export function MemorySyncAnimation({ width }: { width: number }) {
+  return <MemoryPreview width={width} semantic={false} sync />;
+}
+
+function MemoryPreview({ width, semantic, firstPrompt, sync }: { width: number; semantic: boolean; firstPrompt?: boolean; sync?: boolean }) {
   const stage = useRef<View>(null);
   const { height } = useWindowDimensions();
   const paused = useContext(WorkingMarkPaused);
@@ -49,6 +53,13 @@ function MemoryPreview({ width, semantic, firstPrompt }: { width: number; semant
         <SwitchRow title={m.memory_first_prompt_title()} description={m.memory_first_prompt_hint()}
           value={!still && enabled} onChange={() => {}} />
         <MachineRow title={m.memory_semantic_confirm()} action />
+      </MachineGroup> : sync ? <MachineGroup>
+        <Animated.View key={String(enabled)} entering={still ? undefined : FadeIn.duration(220)}>
+          <PlainRow title={m.memory_sync_news()} description={m.memory_sync_progress({
+            confirmed: enabled ? 10 : 8, pending: enabled ? 0 : 2,
+          })} />
+          <MachineRow title={m.memory_sync_retry()} action />
+        </Animated.View>
       </MachineGroup> : semantic ? <MachineGroup>
         <Animated.View key={String(enabled)} entering={still ? undefined : FadeIn.duration(220)}>
           <PlainRow title={m.memory_semantic_title()} description={enabled

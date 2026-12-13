@@ -7,6 +7,8 @@ pub mod privacy;
 pub mod portable;
 pub mod project;
 pub mod recall;
+pub mod replica;
+pub mod seal;
 pub mod semantic;
 pub mod settings;
 pub mod store;

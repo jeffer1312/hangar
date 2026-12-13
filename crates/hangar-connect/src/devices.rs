@@ -509,6 +509,30 @@ impl Store {
         self.proof_key(id).is_some()
     }
 
+    /// Só o aplicativo aprovado por bilhete próprio ou da conta pode autorizar memória.
+    /// A senha do servidor também emite credenciais para peers, inclusive com `install_id`.
+    pub fn approved_app(&self, id: &str) -> bool {
+        let state = self.lock();
+        let suspended = self.lock_suspended();
+        let mut current = state.devices.iter().find(|device| device.id == id);
+        // Um ciclo no arquivo de aparelhos jamais chega à aprovação do dono.
+        for _ in &state.devices {
+            let Some(device) = current else { return false };
+            if device.status != Status::Approved
+                || device.token_hash.is_none()
+                || device.verifier.is_none()
+                || suspended.as_ref().is_some_and(|ids| ids.contains(&device.id))
+                || !(device.install_id.as_deref().is_some_and(valid_install)
+                    || device.account_device.as_ref().is_some_and(|account| !account.is_empty()))
+            {
+                return false;
+            }
+            let Some(by) = &device.approved_by else { return true };
+            current = state.devices.iter().find(|parent| &parent.id == by);
+        }
+        false
+    }
+
     /// O hash guardado é a chave da prova: a máquina mostra que conhece o token sem guardá-lo.
     pub fn proof_key(&self, id: &str) -> Option<String> {
         self.lock().devices.iter().find(|d| d.id == id && d.status == Status::Approved).and_then(|d| d.token_hash.clone())
@@ -661,6 +685,46 @@ mod tests {
     fn redeem(store: &Store, nonce: &str, secret: &str, extra: Value) -> Result<DeviceId, Refusal> {
         let (text, signature) = ticket(nonce, secret, extra);
         store.redeem_from(&text, &signature, secret, None).map(|(id, _)| id)
+    }
+
+    #[test]
+    fn approved_app_requires_a_ticket_and_an_unbroken_app_approval_chain() {
+        let dir = dir();
+        let store = store(&dir);
+        let (peer, _) = store.enroll_install("celular", Some("install-1")).unwrap();
+        store.bind_account_device(&peer, "A").unwrap();
+        assert!(!store.approved_app(&peer));
+        let issue = |nonce: &str, approver: Option<&str>| {
+            let (text, signature) = ticket(nonce, "secret", json!({}));
+            let (id, _) = store.redeem_from(&text, &signature, "secret", Some("install-1")).unwrap();
+            assert!(!store.approved_app(&id));
+            store.approve(&id, approver).unwrap();
+            assert!(matches!(store.status(&id, "secret").unwrap(), Poll::Approved(Some(_))));
+            id
+        };
+        let child = issue("n1", Some(&peer));
+        assert!(!store.approved_app(&child));
+        let grandchild = issue("n2", Some(&child));
+        assert!(!store.approved_app(&grandchild));
+
+        let local = issue("n3", None);
+        assert!(store.approved_app(&local));
+        let machine = redeem(&store, "n4", "secret", json!({})).unwrap();
+        store.approve(&machine, None).unwrap();
+        assert!(matches!(store.status(&machine, "secret").unwrap(), Poll::Approved(Some(_))));
+        assert!(!store.approved_app(&machine));
+
+        let account = redeem(&store, "n5", "secret", json!({"preapproved":true,"account_device":"B"})).unwrap();
+        assert!(matches!(store.status(&account, "secret").unwrap(), Poll::Approved(Some(_))));
+        let trusted = issue("n6", Some(&account));
+        assert!(store.approved_app(&trusted));
+        store.suspend_account_devices(true);
+        assert!(!store.approved_app(&trusted));
+        assert!(store.approved_app(&local));
+        store.suspend_account_devices(false);
+        assert!(store.approved_app(&trusted));
+        store.remove(&account).unwrap();
+        assert!(!store.approved_app(&trusted));
     }
 
     #[test]

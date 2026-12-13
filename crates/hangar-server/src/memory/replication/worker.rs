@@ -1,0 +1,435 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use hangar_core::ids::sha256_hex;
+use hangar_memory::{
+    Error,
+    replica::Cursor,
+    seal::{Envelope, Identity},
+    settings,
+};
+
+use super::{
+    AppState, Attempt, DEPOSIT, EXCHANGE, Link, Pending,
+    depot::{self, Operation, Reply, RequestBox},
+    locked,
+    protocol::{self, ticket},
+};
+
+pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut wait = Duration::ZERO;
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(wait)=>(),
+                _ = st.memory_sync.wake.notified()=>(),
+            }
+            wait = Duration::from_secs(45);
+            let Ok(state) = settings::read(&st.hangar_dir) else {
+                continue;
+            };
+            if !state.enabled {
+                continue;
+            }
+            let generation = state.generation;
+            let Ok(links) = locked(&st, generation, move |root, book| {
+                if book.hosting {
+                    depot::expire(root, book.generation)?
+                }
+                Ok(book.links.clone())
+            })
+            .await
+            else {
+                continue;
+            };
+            let machine = st.current_server_id();
+            let peers = st.peers.enabled_ids();
+            let mut key = None;
+            for link in links.iter().filter(|v| v.active(&machine, &peers)) {
+                if key.is_none() {
+                    key = Some(st.memory_sync.key(false).await)
+                }
+                let problem = match key.as_ref() {
+                    Some(Ok(identity)) if identity.verify_local(&link.local).is_ok() => {
+                        match run(&st, generation, identity, link).await {
+                            Ok(more) => {
+                                if more {
+                                    wait = Duration::from_secs(1)
+                                }
+                                None
+                            }
+                            Err(reason) => Some(reason),
+                        }
+                    }
+                    _ => Some("key"),
+                };
+                let problem = match problem {
+                    Some(reason @ ("offline" | "relay" | "gap")) => {
+                        let code = if reason == "offline" {
+                            "memory_sync_unavailable"
+                        } else {
+                            "memory_depot_unavailable"
+                        };
+                        crate::problem_gate::report_hidden(&st.diag, "", code, Some(reason), None);
+                        None
+                    }
+                    other => other,
+                };
+                let outcome = link
+                    .access(&st, generation, move |_, live| {
+                        live.problem = problem.map(str::to_owned);
+                        Ok(())
+                    })
+                    .await;
+                if matches!(outcome, Err(Error::Unavailable)) {
+                    tracing::warn!(
+                        code = "memory_sync_unavailable",
+                        "Falha ao registrar o estado da sincronização"
+                    );
+                }
+            }
+        }
+    })
+}
+
+async fn run(
+    st: &AppState,
+    generation: u64,
+    key: &Identity,
+    link: &Link,
+) -> Result<bool, &'static str> {
+    let (data, end, more) = link
+        .prepare(st, generation, key, false)
+        .await
+        .map_err(|_| "storage")?;
+    let id = ticket(&data).map_err(|_| "storage")?;
+    let direct = protocol::call::<Envelope>(st, link.local.peer(), EXCHANGE, &data).await;
+    if let Ok(ack) = direct {
+        let cursor = link.receipt(key, &id, ack).map_err(|_| "key")?;
+        let gap = cursor != end;
+        link.access(st, generation, move |store, live| {
+            if hangar_memory::replica::is_current(store, &cursor)? {
+                while let Some(first) = live.pending.first() {
+                    if first.end.seq > cursor.seq
+                        || !hangar_memory::replica::is_current(store, &first.end)?
+                    {
+                        break;
+                    }
+                    live.cleanup.push(live.pending.remove(0).ticket);
+                }
+            }
+            live.confirmed = cursor;
+            Ok(())
+        })
+        .await
+        .map_err(|_| "storage")?;
+        let mut incoming = false;
+        if link.relay.is_some() {
+            // O caminho de volta pode estar indisponível mesmo quando o envio direto funcionou.
+            incoming = pull(st, generation, link, key).await.map_err(|_| "relay")?;
+            flush(st, generation, link, key)
+                .await
+                .map_err(|_| "relay")?;
+        }
+        return Ok(more || gap || incoming);
+    }
+    if link.relay.is_none() {
+        return Err("offline");
+    }
+    // Mesmo sem mudanças locais a caixa pode ter uma remessa do outro lado.
+    let received = pull(st, generation, link, key).await;
+    let sent = push(st, generation, link, key).await;
+    match (received, sent) {
+        (Ok(incoming), Ok(outgoing)) => Ok(incoming || outgoing),
+        (_, Err(Error::Conflict)) => Err("gap"),
+        _ => Err("relay"),
+    }
+}
+
+async fn confirm(
+    st: &AppState,
+    generation: u64,
+    link: &Link,
+    cursor: Cursor,
+    expected: String,
+) -> Result<(), Error> {
+    link.access(st, generation, move |_, live| {
+        let first = live.pending.first().ok_or(Error::Conflict)?;
+        if first.ticket != expected {
+            return Err(Error::Conflict);
+        }
+        if first.end == cursor {
+            live.cleanup.push(live.pending.remove(0).ticket);
+        } else {
+            live.retire_pending();
+        }
+        live.confirmed = cursor;
+        Ok(())
+    })
+    .await
+}
+
+async fn mailbox(
+    st: &AppState,
+    generation: u64,
+    link: &Link,
+    key: &Identity,
+    outgoing: bool,
+    operation: Operation,
+) -> Result<Reply, Error> {
+    let relay = link.relay.as_ref().ok_or(Error::Disabled)?;
+    let mailbox = address(key, link, outgoing)?;
+    link.access(st, generation, |_, _| Ok(())).await?;
+    protocol::call(st, relay, DEPOSIT, &RequestBox { mailbox, operation }).await
+}
+
+fn address(key: &Identity, link: &Link, outgoing: bool) -> Result<String, Error> {
+    let capability = key.mailbox(&link.local, link.other()?)?;
+    let sender = if outgoing {
+        link.local.machine()
+    } else {
+        link.local.peer()
+    };
+    Ok(sha256_hex(format!("{capability}/{sender}").as_bytes()))
+}
+
+// A autorização local já foi retirada. Um depósito fora do ar expurga o restante pelo prazo.
+pub(super) fn purge(st: Arc<AppState>, old: Link) {
+    tokio::spawn(async move {
+        let Some(relay) = old.relay.as_ref() else {
+            return;
+        };
+        let Ok(key) = st.memory_sync.key(false).await else {
+            return;
+        };
+        for outgoing in [true, false] {
+            let Ok(mailbox) = address(&key, &old, outgoing) else {
+                return;
+            };
+            if protocol::call::<Reply>(
+                &st,
+                relay,
+                DEPOSIT,
+                &RequestBox {
+                    mailbox,
+                    operation: Operation::Clear,
+                },
+            )
+            .await
+            .is_err()
+            {
+                tracing::warn!(
+                    code = "memory_depot_unavailable",
+                    "A limpeza de lotes antigos ficou para a expiração"
+                );
+            }
+        }
+    });
+}
+
+async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, Error> {
+    let reply = mailbox(st, generation, link, key, false, Operation::Next).await?;
+    let Some(data) = reply.envelope else {
+        return Ok(false);
+    };
+    let id = ticket(&data)?;
+    if reply.ticket.as_ref() != Some(&id) {
+        return Err(Error::Invalid);
+    }
+    let ack = protocol::receive(st, data, Some(&link.channel()?)).await?;
+    mailbox(
+        st,
+        generation,
+        link,
+        key,
+        false,
+        Operation::Ack {
+            ticket: id,
+            envelope: ack,
+        },
+    )
+    .await?;
+    Ok(true)
+}
+
+// Um contato direto pode confirmar páginas enquanto o depósito está indisponível.
+// Só esqueça os tickets depois que o intermediário aceitar a remoção.
+async fn flush(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<(), Error> {
+    let ids = link
+        .access(st, generation, |_, live| Ok(live.cleanup.clone()))
+        .await?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    for ticket in &ids {
+        mailbox(
+            st,
+            generation,
+            link,
+            key,
+            true,
+            Operation::Drop {
+                ticket: ticket.clone(),
+            },
+        )
+        .await?;
+    }
+    link.access(st, generation, move |_, live| {
+        live.cleanup.retain(|ticket| !ids.contains(ticket));
+        Ok(())
+    })
+    .await
+}
+
+async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, Error> {
+    flush(st, generation, link, key).await?;
+    if let Some(first) = link.pending.first().filter(|item| item.attempt.is_none()) {
+        let reply = mailbox(
+            st,
+            generation,
+            link,
+            key,
+            true,
+            Operation::Check {
+                ticket: first.ticket.clone(),
+            },
+        )
+        .await?;
+        if reply.ticket.as_ref() != Some(&first.ticket) {
+            link.access(st, generation, |_, live| {
+                live.retire_pending();
+                Ok(())
+            })
+            .await?;
+            return Err(Error::Conflict);
+        }
+        if let Some(ack) = reply.envelope {
+            let cursor = link.receipt(key, &first.ticket, ack)?;
+            let gap = cursor != first.end;
+            confirm(st, generation, link, cursor, first.ticket.clone()).await?;
+            flush(st, generation, link, key).await?;
+            if gap {
+                return Err(Error::Conflict);
+            }
+            return Ok(true);
+        }
+    }
+    let mut queue = link.pending.as_slice();
+    if let Some((last, previous)) = queue.split_last()
+        && let Some(attempt) = &last.attempt
+    {
+        let id = ticket(&attempt.envelope)?;
+        if id != last.ticket {
+            return Err(Error::Invalid);
+        }
+        let reply = mailbox(
+            st,
+            generation,
+            link,
+            key,
+            true,
+            Operation::Check { ticket: id.clone() },
+        )
+        .await?;
+        let found = reply.ticket.as_ref() == Some(&id);
+        // Uma resposta perdida pode esconder um depósito ou um recibo já persistido.
+        link.access(st, generation, move |_, live| {
+            let item = live
+                .pending
+                .last_mut()
+                .filter(|item| item.ticket == id)
+                .ok_or(Error::Conflict)?;
+            if found {
+                item.attempt = None;
+            } else {
+                live.pending.pop();
+            }
+            Ok(())
+        })
+        .await?;
+        if found {
+            return Ok(true);
+        }
+        // Se nunca chegou, refaça a página sem o que foi esquecido durante a queda.
+        queue = previous;
+    }
+    if queue.len() >= 32 {
+        return Ok(false);
+    }
+    let (envelope, end, more) = link.prepare(st, generation, key, true).await?;
+    let start = queue.last().map_or(&link.confirmed, |v| &v.end);
+    if &end == start {
+        return Ok(false);
+    }
+    let attempt = Attempt { envelope, more };
+    let pending = Pending {
+        ticket: ticket(&attempt.envelope)?,
+        end,
+        attempt: Some(attempt.clone()),
+    };
+    // A consulta de recuperação precisa do ticket mesmo se a resposta nunca voltar.
+    link.access(st, generation, move |_, live| {
+        live.pending.push(pending);
+        Ok(())
+    })
+    .await?;
+    send_pending(st, generation, link, key, attempt).await
+}
+
+async fn send_pending(
+    st: &AppState,
+    generation: u64,
+    link: &Link,
+    key: &Identity,
+    attempt: Attempt,
+) -> Result<bool, Error> {
+    let id = ticket(&attempt.envelope)?;
+    let reply = mailbox(
+        st,
+        generation,
+        link,
+        key,
+        true,
+        Operation::Put {
+            envelope: attempt.envelope,
+        },
+    )
+    .await?;
+    if reply.ticket.as_ref() != Some(&id) {
+        return Err(Error::Invalid);
+    }
+    let expected = id.clone();
+    let saved = link
+        .access(st, generation, move |_, live| {
+            let last = live
+                .pending
+                .last_mut()
+                .filter(|item| item.ticket == expected)
+                .ok_or(Error::Conflict)?;
+            last.attempt = None;
+            Ok(())
+        })
+        .await;
+    if let Err(error) = saved {
+        // O depósito pode ter gravado depois de o dono revogar o vínculo.
+        let request = RequestBox {
+            mailbox: address(key, link, true)?,
+            operation: Operation::Drop { ticket: id },
+        };
+        if let Some(relay) = link.relay.as_ref()
+            && protocol::call::<Reply>(st, relay, DEPOSIT, &request)
+                .await
+                .is_err()
+        {
+            tracing::warn!(
+                code = "memory_depot_unavailable",
+                "O lote em trânsito será removido na expiração"
+            );
+        }
+        return Err(error);
+    }
+    Ok(attempt.more)
+}
+
+#[cfg(test)]
+mod tests;
