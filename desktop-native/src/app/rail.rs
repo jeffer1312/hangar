@@ -7,15 +7,17 @@ use super::panes::Area;
 /// Abaixo desta largura da conversa o marcador some: encostaria no texto.
 const MIN_WIDTH: f32 = 768.;
 /// Altura de cada risca clicável e o vão entre elas.
-const SLOT: f32 = 10.;
-const GAP: f32 = 3.;
+pub(crate) const RAIL_SLOT: f32 = 10.;
+pub(crate) const RAIL_TICK_GAP: f32 = 3.;
+/// Largura da risca parada.
+pub(crate) const RAIL_TICK: f32 = 12.;
 /// Folga acima e abaixo da pilha de riscas.
 const MARGIN: f32 = 24.;
-/// Vão entre a pilha de riscas e os botões de Minhas mensagens (acima) e Ir para o fim (abaixo).
-const BUTTON_GAP: f32 = 8.;
-const BUTTON: f32 = RAIL_BUTTON;
-/// Centro do botão sobre o centro da risca de 12 px.
-const BUTTON_LEFT: f32 = 6. - BUTTON / 2.;
+/// Botões redondos de Minhas mensagens (acima da pilha) e Ir para o fim (abaixo), e o vão até as riscas.
+pub(crate) const RAIL_BUTTON: f32 = 26.;
+pub(crate) const RAIL_BUTTON_GAP: f32 = 8.;
+/// Centro do botão sobre o centro da risca.
+const BUTTON_LEFT: f32 = (RAIL_TICK - RAIL_BUTTON) / 2.;
 /// Pilha compacta em qualquer altura de janela: passando disso, cada risca vale um trecho da conversa.
 const MAX_TICKS: usize = 12;
 const PREVIEW_PROMPT_CHARS: usize = 160;
@@ -105,8 +107,8 @@ impl Hangar {
         // Colada no fim, o topo lógico passa do último item e acende a última pergunta.
         let top = self.list_state.logical_scroll_top().item_ix;
         let active = rows.partition_point(|&(row, _)| row <= top).saturating_sub(1);
-        let usable = (if height > 0. { height } else { 600. } - 2. * (MARGIN + BUTTON + BUTTON_GAP)).max(SLOT);
-        let capacity = (((usable + GAP) / (SLOT + GAP)).floor() as usize).min(MAX_TICKS);
+        let usable = (if height > 0. { height } else { 600. } - 2. * (MARGIN + RAIL_BUTTON + RAIL_BUTTON_GAP)).max(RAIL_SLOT);
+        let capacity = (((usable + RAIL_TICK_GAP) / (RAIL_SLOT + RAIL_TICK_GAP)).floor() as usize).min(MAX_TICKS);
         let hover = self.rail_hover;
         // Com três perguntas o marcador vira atalho de verdade: a primeira risca leva a âncora da dica.
         let anchored_tip = rows.len() >= 3 && self.tour.tip_pending("rail");
@@ -132,7 +134,7 @@ impl Hangar {
             });
             let id_key = events.get(rows[start].1).map_or("", |e| e.id.as_str());
             div().id(SharedString::from(format!("rail-{id_key}")))
-                .relative().h(px(SLOT)).w_full().flex().items_center().cursor_pointer()
+                .relative().h(px(RAIL_SLOT)).w_full().flex().items_center().cursor_pointer()
                 .role(Role::Button).aria_label(prompt)
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     // Sair de uma risca e entrar na vizinha chegam em qualquer ordem: a saída só apaga a própria.
@@ -145,27 +147,35 @@ impl Hangar {
                 .when(ix == 0 && anchored_tip, |el| super::popup::anchor(el, crate::tour::anchors::RAIL))
                 .into_any_element()
         });
-        let (show_own, own_disabled, latest) = self.jump_buttons();
-        let own = show_own.then(|| {
-            let button = rail_material(rail_button("my-messages", IconName::ArrowUp, tr("my_messages"), cx).disabled(own_disabled)
-                .on_click(cx.listener(|this, _, _, cx| this.jump_to_previous_message(cx))));
-            let slot = div().absolute().left(px(BUTTON_LEFT)).bottom(relative(1.)).mb(px(BUTTON_GAP));
-            fade_in(super::popup::anchor(slot, crate::tour::anchors::MY_MESSAGES).child(button), "rail-my-messages-in", cx)
+        let show = self.jump_buttons();
+        let own = show.own.then(|| {
+            let button = floating_material(rail_button("my-messages", IconName::ArrowUp, tr("my_messages"), cx).disabled(show.own_disabled)
+                .on_click(cx.listener(|this, _, _, cx| this.jump_to_previous_message(cx))), RAIL_BUTTON / 2.);
+            let slot = div().absolute().left(px(BUTTON_LEFT)).bottom(relative(1.)).mb(px(RAIL_BUTTON_GAP));
+            jump_fade(super::popup::anchor(slot, crate::tour::anchors::MY_MESSAGES).child(button), "rail-my-messages-in", cx)
         });
-        let end = latest.then(|| {
-            let button = rail_material(rail_button("jump-latest", IconName::ArrowDown, tr("latest"), cx)
-                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))));
-            fade_in(div().absolute().left(px(BUTTON_LEFT)).top(relative(1.)).mt(px(BUTTON_GAP)).child(button), "rail-latest-in", cx)
+        let end = show.latest.then(|| {
+            let button = floating_material(rail_button("jump-latest", IconName::ArrowDown, tr("latest"), cx)
+                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))), RAIL_BUTTON / 2.);
+            jump_fade(div().absolute().left(px(BUTTON_LEFT)).top(relative(1.)).mt(px(RAIL_BUTTON_GAP)).child(button), "rail-latest-in", cx)
         });
-        Some(div().absolute().left(px(16.)).top_0().bottom_0().w(px(26.)).flex().flex_col().items_start().justify_center()
-            .child(div().relative().w_full().flex().flex_col().gap(px(GAP)).children(ticks).children(own).children(end))
+        Some(div().absolute().left(px(16.)).top_0().bottom_0().w(px(RAIL_BUTTON)).flex().flex_col().items_start().justify_center()
+            .child(div().relative().w_full().flex().flex_col().gap(px(RAIL_TICK_GAP)).children(ticks).children(own).children(end))
             .into_any_element())
     }
 }
 
-fn fade_in(slot: Div, id: &'static str, cx: &App) -> AnyElement {
-    if cx.reduce_motion() { return slot.into_any_element(); }
-    slot.with_animation(id, Animation::new(WORKING_FADE).with_easing(motion::ease_out), |el, t| el.opacity(t)).into_any_element()
+/// Botão redondo só com o ícone, no material das pílulas sobre a conversa; o nome fica na dica.
+pub(crate) fn rail_button(id: &'static str, icon: IconName, label: impl Into<SharedString>, cx: &App) -> Button {
+    let label = label.into();
+    floating_pill(id, theme::border_strong(), cx).size(px(RAIL_BUTTON)).pr(px(0.)).rounded_full()
+        .icon(Icon::new(icon).size(px(13.)).text_color(theme::faint())).accessibility_label(label.clone()).tooltip(label)
+}
+
+/// A risca de uma pergunta no marcador; acesa é a pergunta no topo da tela.
+pub(crate) fn rail_tick(lit: bool, hovered: bool) -> Div {
+    div().h(px(2.)).w(px(if hovered { 20. } else { RAIL_TICK })).rounded(px(1.))
+        .bg(if lit || hovered { theme::text().opacity(0.8) } else { theme::faint().opacity(0.5) })
 }
 
 #[cfg(test)]

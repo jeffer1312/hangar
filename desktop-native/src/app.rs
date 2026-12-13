@@ -17,6 +17,7 @@ mod manual_order;
 mod machine_order;
 mod row_pieces;
 pub(crate) use row_pieces::{flash_look, scheduled_badge};
+pub(crate) use rail::{RAIL_BUTTON, RAIL_BUTTON_GAP, RAIL_TICK_GAP, RAIL_SLOT, RAIL_TICK, rail_button, rail_tick};
 mod tab_preview;
 mod backdrop;
 mod baton;
@@ -484,28 +485,23 @@ pub(crate) fn floating_pill(id: &'static str, border: Hsla, cx: &App) -> Button 
         .bg(fill).h(px(30.)).pr(px(13.)).rounded(px(15.)).border_1().border_color(border).shadow(theme::popover_shadow()).text_size(px(13.))
 }
 
-/// Lado dos botões redondos do marcador de mensagens.
-pub(crate) const RAIL_BUTTON: f32 = 26.;
-
-/// Botão redondo só com o ícone, no material das pílulas sobre a conversa; o nome fica na dica.
-pub(crate) fn rail_button(id: &'static str, icon: IconName, label: String, cx: &App) -> Button {
-    floating_pill(id, theme::border_strong(), cx).size(px(RAIL_BUTTON)).pr(px(0.)).rounded_full()
-        .icon(Icon::new(icon).size(px(13.)).text_color(theme::faint())).accessibility_label(label.clone()).tooltip(label)
-}
-
-pub(crate) fn rail_material(button: Button) -> AnyElement {
+/// A pílula com vidro desfocado atrás quando a aparência pede vidro; `radius` é o canto dela.
+pub(crate) fn floating_material(pill: Button, radius: f32) -> AnyElement {
     if appearance::get().surface_material == appearance::SurfaceMaterial::Glass {
-        chrome::Glass::new(button, px(RAIL_BUTTON / 2.)).into_any_element()
-    } else { button.into_any_element() }
+        chrome::Glass::new(pill, px(radius)).into_any_element()
+    } else { pill.into_any_element() }
 }
 
-/// A risca de uma pergunta no marcador; acesa é a pergunta no topo da tela.
-pub(crate) fn rail_tick(lit: bool, hovered: bool) -> Div {
-    div().h(px(2.)).w(px(if hovered { 20. } else { 12. })).rounded(px(1.))
-        .bg(if lit || hovered { theme::text().opacity(0.8) } else { theme::faint().opacity(0.5) })
+/// Entrada dos botões de navegação da conversa, na pílula ou no marcador.
+fn jump_fade(el: Div, id: &'static str, cx: &App) -> AnyElement {
+    if cx.reduce_motion() { return el.into_any_element(); }
+    el.with_animation(id, Animation::new(WORKING_FADE).with_easing(motion::ease_out), |el, t| el.opacity(t)).into_any_element()
 }
 
-pub(crate) fn own_messages_pill(cx: &App) -> Button {
+/// Quais botões de navegação aparecem.
+pub(super) struct JumpButtons { own: bool, own_disabled: bool, latest: bool }
+
+fn own_messages_pill(cx: &App) -> Button {
     floating_pill("my-messages", theme::border_strong(), cx).pl(px(11.))
         .icon(Icon::new(IconName::ArrowUp).size(px(13.)).text_color(theme::faint()))
         .label(tr("my_messages")).accessibility_label(tr("my_messages")).tooltip(tr("my_messages_hint"))
@@ -7068,34 +7064,32 @@ impl Hangar {
             |el, t| el.opacity(t).top(px(6. * (1. - t)))).into_any_element()
     }
 
-    /// Quais botões de navegação aparecem: (Minhas mensagens, ela desabilitada, Ir para o fim).
-    pub(super) fn jump_buttons(&self) -> (bool, bool, bool) {
+    pub(super) fn jump_buttons(&self) -> JumpButtons {
         let active = self.follow.own_message.is_some() || self.follow.waiting_for_message;
         let target = self.previous_own_message().is_some();
-        let own_disabled = self.follow.waiting_for_message || !target && (!self.has_older || self.loading || self.replace_on_history);
-        (active || target || self.has_older, own_disabled, active || self.follow_detached())
+        JumpButtons {
+            own: active || target || self.has_older,
+            own_disabled: self.follow.waiting_for_message || !target && (!self.has_older || self.loading || self.replace_on_history),
+            latest: active || self.follow_detached(),
+        }
     }
 
     fn render_jump_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Com o marcador de mensagens na tela, os dois botões ficam nele.
         if self.rail_shown() { return None; }
-        let (show_own, own_disabled, latest) = self.jump_buttons();
-        if !latest && !show_own { return None; }
-        let glass = appearance::get().surface_material == appearance::SurfaceMaterial::Glass;
-        let material = |pill: Button| if glass { chrome::Glass::new(pill, px(15.)).into_any_element() } else { pill.into_any_element() };
+        let show = self.jump_buttons();
+        if !show.latest && !show.own { return None; }
         let wrap = div().flex_shrink_0().w_full().py_2().flex().flex_wrap().gap_2().justify_center()
-            .when(show_own, |el| {
+            .when(show.own, |el| {
                 let pill = own_messages_pill(cx)
-                    .disabled(own_disabled)
+                    .disabled(show.own_disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.jump_to_previous_message(cx)));
-                el.child(popup::anchor(div().relative().child(material(pill)), crate::tour::anchors::MY_MESSAGES))
+                el.child(popup::anchor(div().relative().child(floating_material(pill, 15.)), crate::tour::anchors::MY_MESSAGES))
             })
-            .when(latest, |el| el.child(material(floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
+            .when(show.latest, |el| el.child(floating_material(floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
                 .icon(Icon::new(IconName::ArrowDown).size(px(13.)).text_color(theme::faint())).label(tr("latest"))
-                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))))));
-        if cx.reduce_motion() { return Some(wrap.into_any_element()); }
-        Some(wrap.with_animation("jump-latest-in", Animation::new(WORKING_FADE).with_easing(motion::ease_out),
-            |el, t| el.opacity(t)).into_any_element())
+                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))), 15.)));
+        Some(jump_fade(wrap, "jump-latest-in", cx))
     }
 
     fn render_tool(&mut self, tool: Tool, row: &str, cx: &mut Context<Self>) -> AnyElement {
