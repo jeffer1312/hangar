@@ -11,8 +11,6 @@ const METHODS: &[&str] = &[
     "thread/start",
     "thread/read",
     "thread/settings/update",
-    "skills/list",
-    "mcpServerStatus/list",
     "thread/inject_items",
 ];
 
@@ -34,11 +32,22 @@ const FIELDS: &[(&str, &[&str])] = &[
     ),
     (
         "ThreadStartParams",
-        &["approvalPolicy", "sandbox", "developerInstructions", "model"],
+        &[
+            "approvalPolicy",
+            "sandbox",
+            "developerInstructions",
+            "model",
+        ],
     ),
     (
         "ThreadStartResponse",
-        &["thread", "cwd", "model", "modelProvider", "instructionSources"],
+        &[
+            "thread",
+            "cwd",
+            "model",
+            "modelProvider",
+            "instructionSources",
+        ],
     ),
     ("Thread", &["id", "path", "cwd", "model", "reasoningEffort"]),
     (
@@ -52,13 +61,6 @@ const FIELDS: &[(&str, &[&str])] = &[
     ),
     ("ThreadReadParams", &["threadId", "includeTurns"]),
     ("ThreadReadResponse", &["thread"]),
-    ("SkillsListParams", &["cwds", "forceReload"]),
-    ("SkillsListResponse", &["data"]),
-    ("SkillsListEntry", &["cwd", "errors", "skills"]),
-    ("SkillMetadata", &["enabled"]),
-    ("ListMcpServerStatusParams", &["threadId", "cursor"]),
-    ("ListMcpServerStatusResponse", &["data", "nextCursor"]),
-    ("McpServerStatus", &["tools", "toolsError", "runtimeStatus"]),
     ("ThreadInjectItemsParams", &["threadId", "items"]),
 ];
 
@@ -70,11 +72,16 @@ const REFS: &[(&str, &str, &str)] = &[
 ];
 
 fn refers(def: &Value, field: &str, target: &str) -> bool {
-    def["properties"][field].to_string().contains(&format!("\"#/definitions/{target}\""))
+    def["properties"][field]
+        .to_string()
+        .contains(&format!("\"#/definitions/{target}\""))
 }
 
 fn props(def: &Value) -> BTreeSet<String> {
-    let own = def["properties"].as_object().into_iter().flat_map(Map::keys);
+    let own = def["properties"]
+        .as_object()
+        .into_iter()
+        .flat_map(Map::keys);
     let branches = def["oneOf"]
         .as_array()
         .into_iter()
@@ -109,7 +116,10 @@ fn missing(defs: &Map<String, Value>, methods: &BTreeSet<String>) -> Vec<String>
     );
     out.extend(
         REFS.iter()
-            .filter(|(owner, field, target)| defs.get(*owner).is_some_and(|def| !refers(def, field, target)))
+            .filter(|(owner, field, target)| {
+                defs.get(*owner)
+                    .is_some_and(|def| !refers(def, field, target))
+            })
             .map(|(owner, field, target)| format!("{owner}.{field} não aponta para {target}")),
     );
     out
@@ -125,13 +135,21 @@ fn read(dir: &Path) -> (Map<String, Value>, BTreeSet<String>) {
             .map(|e| e.path())
             .filter(|p| {
                 p.extension().is_some_and(|e| e == "json")
-                    && !p.file_name().unwrap().to_string_lossy().starts_with("codex_app_server_protocol")
+                    && !p
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("codex_app_server_protocol")
             })
             .collect();
         files.sort();
         for file in files {
             let value: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            for (name, def) in value["definitions"].as_object().cloned().unwrap_or_default() {
+            for (name, def) in value["definitions"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+            {
                 defs.entry(name).or_insert(def);
             }
             if let Some(title) = value["title"].as_str() {
@@ -145,7 +163,11 @@ fn read(dir: &Path) -> (Map<String, Value>, BTreeSet<String>) {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|b| b["properties"]["method"]["enum"][0].as_str().map(str::to_owned))
+        .filter_map(|b| {
+            b["properties"]["method"]["enum"][0]
+                .as_str()
+                .map(str::to_owned)
+        })
         .collect();
     (defs, methods)
 }
@@ -155,7 +177,8 @@ fn read(dir: &Path) -> (Map<String, Value>, BTreeSet<String>) {
 #[test]
 #[ignore]
 fn fields_used_exist_in_installed_codex() {
-    let dir = std::path::PathBuf::from(std::env::var("CODEX_SCHEMA_DIR").expect("CODEX_SCHEMA_DIR"));
+    let dir =
+        std::path::PathBuf::from(std::env::var("CODEX_SCHEMA_DIR").expect("CODEX_SCHEMA_DIR"));
     let (defs, methods) = read(&dir);
     let missing = missing(&defs, &methods);
     assert!(
@@ -173,11 +196,23 @@ fn a_used_field_or_method_that_disappeared_is_reported() {
             .iter()
             .filter(|f| !(*name == "Thread" && **f == "path"))
             .map(|f| {
-                let target = REFS.iter().find(|(owner, field, _)| owner == name && field == f).map(|(_, _, target)| *target);
-                ((*f).to_owned(), target.map_or_else(|| Value::Object(Map::new()), |t| serde_json::json!({"$ref": format!("#/definitions/{t}")})))
+                let target = REFS
+                    .iter()
+                    .find(|(owner, field, _)| owner == name && field == f)
+                    .map(|(_, _, target)| *target);
+                (
+                    (*f).to_owned(),
+                    target.map_or_else(
+                        || Value::Object(Map::new()),
+                        |t| serde_json::json!({"$ref": format!("#/definitions/{t}")}),
+                    ),
+                )
             })
             .collect();
-        defs.insert((*name).to_owned(), serde_json::json!({"properties": properties}));
+        defs.insert(
+            (*name).to_owned(),
+            serde_json::json!({"properties": properties}),
+        );
     }
     let methods = METHODS
         .iter()

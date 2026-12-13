@@ -1,11 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Linking, Platform, Pressable, View, Text } from 'react-native';
+import { Platform, Pressable, View, Text } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { UnistylesThemes } from 'react-native-unistyles';
 import { ImageThumb, type MediaItem } from './ImageThumb';
 import { AudioChip } from './AudioChip';
 import { DocumentViewer, type DocumentItem } from '../features/attachments/DocumentViewer';
 import { FileCard } from './FileCard';
+import { openTextLink } from './openTextLink';
 import { toast } from '../ui/Toast';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import type { MarkdownStyle } from 'react-native-enriched-markdown';
@@ -255,9 +256,7 @@ export const AssistantBubble = memo(function AssistantBubble({
       if (podeAbrirArquivo) abrirArquivo(arquivo.path);
       return;
     }
-    // O link vem do texto do modelo: esquema de app (tel:, intent:, deep link) não abre por toque.
-    if (!/^(https?|mailto):/i.test(url)) return;
-    Linking.openURL(url).catch((e: unknown) => toast.erro(e instanceof Error ? e.message : String(e)));
+    openTextLink(url);
   }, [abrirArquivo, podeAbrirArquivo]);
   // Arquivo de CÓDIGO citado na prosa (o parseFilePaths acima só pega mídia/pdf/html, que viram
   // miniatura). Só vira chip quando dá pra abrir na aba Arquivos. O `codeCitation` tira a mídia daqui:

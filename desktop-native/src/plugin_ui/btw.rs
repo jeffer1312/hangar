@@ -82,7 +82,7 @@ pub fn panel(pane: &Value, view: &View, max_h: f32, tabs: Option<AnyElement>) ->
     let question = div().flex().items_start().gap_2()
         .child(div().flex_shrink_0().mt(px(1.)).px(px(7.)).rounded_full().border_1().border_color(theme::border())
             .text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(tr("btw_you")))
-        .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(entry["question"].as_str().unwrap_or("").to_owned()));
+        .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(crate::app::linked_text(entry["question"].as_str().unwrap_or(""), "btw-question")));
     let main = match status {
         "pending" => div().flex().items_center().gap_2().text_color(theme::muted())
             .child(div().size(px(6.)).rounded_full().bg(theme::accent())).child(tr("btw_answering")).into_any_element(),
@@ -90,7 +90,7 @@ pub fn panel(pane: &Value, view: &View, max_h: f32, tabs: Option<AnyElement>) ->
             div().text_sm().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::danger()).child(tr("btw_failed")))
                 .child(entry["error"].as_str().unwrap_or("").to_owned())).into_any_element(),
         _ => TextView::markdown(SharedString::from(format!("btw-md-{}", entry["id"])), entry["answer"].as_str().unwrap_or("").to_owned())
-            .selectable(true).scrollable(false).into_any_element(),
+            .selectable(true).scrollable(false).on_link_click(crate::app::open_web_link).into_any_element(),
     };
     let fork_note = match fork {
         "running" => Some(note(theme::border(), None, Some((IconName::GitFork, theme::accent())),

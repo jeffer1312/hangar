@@ -468,7 +468,7 @@ impl SubConversation {
                 let content = conversation_text(div().flex().flex_col().gap_2(), user)
                     .when_some(label, |el, (label, error)| el.child(div().text_xs().font_weight(FontWeight::SEMIBOLD)
                         .text_color(if error { theme::warning() } else { theme::muted() }).child(label)))
-                    .child(collapse(chat_text(&view, cx).on_link_click(open_web_link), long, open))
+                    .child(collapse(chat_text(&view, cx), long, open))
                     .when(long, |el| el.child(more_button(SharedString::from(format!("sub-more-{id}")), open)
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(more_key.clone(), cx)))));
                 div().w_full().flex().flex_col().map(|el| if user { el.items_end().child(user_bubble(content)) }
