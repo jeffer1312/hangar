@@ -292,11 +292,10 @@ async fn process(
         let (project, mut batch) = in_scope(&directory, &authorized, None, |store| {
             Capture::begin(store, &key, &initial.name)
         })?;
-        if initial.provider == "claude"
-            && authorized.transfer.is_none()
+        if authorized.transfer.is_none()
             && let Some(sid) = authorized.sid.as_deref()
         {
-            batch.follow_claude(sid);
+            batch.follow_conversation(&initial.provider, sid);
         }
         let boundary = read_events(
             &mut batch,
@@ -333,23 +332,28 @@ async fn process(
         &batch.input(),
         pending,
     )
-    .await?;
+    .await;
     revalidate(st, row, &authorized, pending).await?;
     let directory = st.hangar_dir.clone();
     let provider = row.provider.clone();
     let conversation =
         crate::locate::session_key(row.jsonl.as_deref().ok_or(Error::UnknownProject)?);
     tokio::task::spawn_blocking(move || {
-        let (_, finished) = in_scope(&directory, &authorized, Some(&project), |store| match batch
-            .commit(store, &provider, &conversation, &output)
-        {
-            Ok(()) => Ok(false),
-            Err(Error::Invalid) => {
-                batch.reject(&directory)?;
-                Ok(true)
-            }
-            Err(error) => Err(error),
-        })?;
+        let (_, finished) = in_scope(
+            &directory,
+            &authorized,
+            Some(&project),
+            |store| match output
+                .and_then(|text| batch.commit(store, &provider, &conversation, &text))
+            {
+                Ok(()) => Ok(false),
+                Err(Error::Invalid) => {
+                    batch.reject(&directory)?;
+                    Ok(true)
+                }
+                Err(error) => Err(error),
+            },
+        )?;
         Ok::<_, Error>(finished)
     })
     .await
@@ -466,7 +470,7 @@ async fn generate(
                 TIMEOUT,
             )
             .await
-            .map_err(|_| Error::Unavailable);
+            .map_err(provider_error);
         }
         SummaryMode::Session => {
             if !matches!(row.provider.as_str(), "claude" | "codex") || row.limited {
@@ -506,7 +510,14 @@ async fn generate(
     }
     dictation::harness::run_prompt(st, &context, &model, summary::PROMPT, input, TIMEOUT)
         .await
-        .map_err(|_| Error::Unavailable)
+        .map_err(provider_error)
+}
+
+fn provider_error(code: &str) -> Error {
+    match code {
+        "dictation_api_invalid_response" | "dictation_organization_failed" => Error::Invalid,
+        _ => Error::Unavailable,
+    }
 }
 
 // O horário de certas mensagens do Codex está na linha do rollout e não no ChatEvent.
@@ -580,6 +591,18 @@ mod tests {
     use super::*;
     use hangar_memory::store::Store;
     use serde_json::json;
+
+    #[test]
+    fn memory_summary_rejects_bad_responses_and_retries_transient_failures() {
+        assert!(matches!(
+            provider_error("dictation_api_invalid_response"),
+            Error::Invalid
+        ));
+        assert!(matches!(
+            provider_error("dictation_api_rate_limited"),
+            Error::Unavailable
+        ));
+    }
 
     #[test]
     fn memory_summary_destination_hides_secrets_and_pins_the_endpoint_and_model() {

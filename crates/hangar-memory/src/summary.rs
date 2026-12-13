@@ -130,14 +130,14 @@ impl Capture {
         Ok(capture)
     }
 
-    /// Após um /clear confirmado, o Claude usa um arquivo novo na mesma vida.
+    /// Após um /clear confirmado, o agente usa um arquivo novo na mesma vida.
     /// Uma transferência ainda precisa encontrar o cursor no histórico composto.
-    pub fn follow_claude(&mut self, sid: &str) {
+    pub fn follow_conversation(&mut self, provider: &str, sid: &str) {
         if !sid.is_empty()
             && self
                 .cursor
                 .as_ref()
-                .is_some_and(|cursor| cursor.provider == "claude" && cursor.conversation != sid)
+                .is_some_and(|cursor| cursor.provider == provider && cursor.conversation != sid)
         {
             self.cursor = None;
             self.previous.clear();

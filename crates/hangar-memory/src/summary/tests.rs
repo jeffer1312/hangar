@@ -195,37 +195,39 @@ fn memory_summary_continues_after_real_codex_normalization() {
 
 #[test]
 fn memory_summary_after_clear_starts_new_context_but_a_gap_still_fails() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::new(dir.path());
-    let mut first = Capture::begin(&store, "life", "tema").unwrap();
-    first.observe("old-turn", Role::User, "Primeiro pedido");
-    first
-        .commit(
-            &store,
-            "claude",
-            "before",
-            r#"{"summary":"Anterior","sources":[1],"decisions":[]}"#,
-        )
-        .unwrap();
-    let read = |sid: &str| {
-        let mut capture = Capture::begin(&store, "life", "tema").unwrap();
-        capture.follow_claude(sid);
-        capture.observe("new-turn", Role::User, "Novo pedido");
-        capture
-    };
-    assert!(matches!(read("before").ready(true), Err(Error::Conflict)));
-    let cleared = read("after");
-    assert!(cleared.ready(true).unwrap());
-    assert!(!cleared.input().contains("Anterior"));
-    cleared
-        .commit(
-            &store,
-            "claude",
-            "after",
-            r#"{"summary":"Novo","sources":[1],"decisions":[]}"#,
-        )
-        .unwrap();
-    assert_eq!(store.current_notes().unwrap()[0].revision, 2);
+    for provider in ["claude", "codex", "antigravity"] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let mut first = Capture::begin(&store, "life", "tema").unwrap();
+        first.observe("old-turn", Role::User, "Primeiro pedido");
+        first
+            .commit(
+                &store,
+                provider,
+                "before",
+                r#"{"summary":"Anterior","sources":[1],"decisions":[]}"#,
+            )
+            .unwrap();
+        let read = |sid: &str| {
+            let mut capture = Capture::begin(&store, "life", "tema").unwrap();
+            capture.follow_conversation(provider, sid);
+            capture.observe("new-turn", Role::User, "Novo pedido");
+            capture
+        };
+        assert!(matches!(read("before").ready(true), Err(Error::Conflict)));
+        let cleared = read("after");
+        assert!(cleared.ready(true).unwrap());
+        assert!(!cleared.input().contains("Anterior"));
+        cleared
+            .commit(
+                &store,
+                provider,
+                "after",
+                r#"{"summary":"Novo","sources":[1],"decisions":[]}"#,
+            )
+            .unwrap();
+        assert_eq!(store.current_notes().unwrap()[0].revision, 2);
+    }
 }
 
 #[test]
