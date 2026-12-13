@@ -863,8 +863,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sem `codexErrorInfo` não apaga essas duas causas, que vieram no `error` anterior.
 - **Aviso de configuração do Codex é uma linha por conversa e texto.** MCP que não subiu (com ou sem
   `threadId`) e `warning` sem `threadId` levam o `entry_id` `codexnote:<thread>:<sha1 do texto>`, e a
-  fila regrava a linha que já existe; o que chega antes de a conversa existir sai na hora, sem id. Aviso com `threadId` da
-  conversa é ocorrência e ganha linha nova. Ver
+  fila regrava a linha que já existe; o que chega antes de a conversa existir sai na hora, sem id.
+  `warning` com `threadId` da conversa é ocorrência e ganha linha nova. Ver
   [aviso repetido do Codex](#aviso-repetido-do-codex-na-conversa-13122026).
 - **Stop do Codex encerra os comandos que o turno interrompido rodava.** `turn/interrupt` fecha
   o turno e deixa o processo vivo; depois dele vai um `thread/backgroundTerminals/terminate` por

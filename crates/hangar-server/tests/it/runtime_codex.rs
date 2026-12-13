@@ -3280,6 +3280,8 @@ fn failed_mcp_server_of_the_own_conversation_keeps_its_row_across_actor_lives() 
     let first = ids(&line(&mut engine(),failed.clone(),10.0));
     assert_eq!(first.len(),1,"a falha de MCP da própria conversa leva id fixo");
     assert_eq!(ids(&line(&mut engine(),failed,20.0)),first);
+    let elsewhere = json!({"method":"mcpServer/startupStatus/updated","params":{"name":"rea","status":"failed","threadId":"thread-9","error":"x"}});
+    assert!(ids(&line(&mut engine(),elsewhere,30.0)).is_empty(),"falha de MCP de outra conversa não entra nesta");
 }
 
 #[test]
