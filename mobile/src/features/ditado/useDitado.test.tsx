@@ -92,7 +92,7 @@ vi.mock('expo-audio', () => ({
   requestNotificationPermissionsAsync: vi.fn(async () => ({ granted: true })),
   setAudioModeAsync: setAudioMode,
   createAudioPlayer: (source: unknown, options: unknown) => {
-    const player = { loop: false, volume: 1, play: vi.fn(), release: vi.fn() };
+    const player = { loop: false, volume: 1, play: vi.fn(), release: vi.fn(), addListener: vi.fn() };
     sessionHold.created.push({ source, options, player });
     return player;
   },

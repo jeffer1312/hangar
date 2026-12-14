@@ -56,6 +56,10 @@ function holdAudioSession(): ManagedPlayer | undefined {
     // Meio segundo de silêncio; o laço do expo-audio emenda as cópias sem parar.
     const silence = `data:audio/wav;base64,${toBase64(pieceWav(new Uint8Array(16_000)))}`;
     const player = createAudioPlayer(silence, { keepAudioSessionActive: true }) as ManagedPlayer;
+    // Falha de carga não lança: sem este aviso, o ditado voltaria a sair vazio sem rastro.
+    player.addListener('playbackStatusUpdate', (status) => {
+      if (status.error) registrarDiag({ evento: 'dictation.recording_failed', nivel: 'aviso', codigo: 'session_hold_failed', detalhe: status.error });
+    });
     player.loop = true;
     player.volume = 0;
     player.play();
