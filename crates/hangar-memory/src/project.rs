@@ -327,7 +327,7 @@ pub fn list_projects(memory_root: &Path) -> Result<Vec<ProjectInfo>, Error> {
         let dir = entry.path();
         let (id, label) = if let Some((id, label)) = by_dir.get(dir_name.as_str()) {
             ((*id).to_owned(), (*label).to_owned())
-        } else if let Some((id, label)) = read_dir_project_meta(&dir) {
+        } else if let Some((id, label)) = read_dir_project_meta(&dir).ok().flatten() {
             let clean = label
                 .filter(|l| !is_hex64(l))
                 .unwrap_or_else(|| {
@@ -359,7 +359,8 @@ fn is_hex64(s: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn read_dir_project_meta(dir: &Path) -> Option<(String, Option<String>)> {
+// `None` só quando a pasta comprovadamente não se identifica; falha de leitura não vira ausência.
+fn read_dir_project_meta(dir: &Path) -> Result<Option<(String, Option<String>)>, Error> {
     #[derive(Deserialize)]
     struct Meta {
         id: String,
@@ -367,15 +368,24 @@ fn read_dir_project_meta(dir: &Path) -> Option<(String, Option<String>)> {
         label: Option<String>,
     }
     let path = dir.join(crate::store::RUNTIME_DIR).join("project.json");
-    if reject_symlink(&path).is_err() {
-        return None;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_symlink() => return Ok(None),
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
     }
-    let bytes = fs::read(path).ok()?;
-    let meta: Meta = serde_json::from_slice(&bytes).ok()?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let Ok(meta) = serde_json::from_slice::<Meta>(&bytes) else {
+        return Ok(None);
+    };
     if meta.id.is_empty() {
-        None
+        Ok(None)
     } else {
-        Some((meta.id, meta.label.filter(|s| !s.is_empty())))
+        Ok(Some((meta.id, meta.label.filter(|s| !s.is_empty()))))
     }
 }
 
@@ -439,11 +449,19 @@ fn root_index_lists(private: &Path, dir: &str) -> bool {
 }
 
 // Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
-fn bundle_by_meta(private: &Path, project_id: &str) -> Option<(String, Option<String>)> {
+fn bundle_by_meta(
+    private: &Path,
+    project_id: &str,
+) -> Result<Option<(String, Option<String>)>, Error> {
+    let entries = match fs::read_dir(private) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
     let mut found = None;
-    for entry in fs::read_dir(private).ok()? {
-        let entry = entry.ok()?;
-        let ft = entry.file_type().ok()?;
+    for entry in entries {
+        let entry = entry?;
+        let ft = entry.file_type()?;
         if ft.is_symlink() || !ft.is_dir() {
             continue;
         }
@@ -453,16 +471,16 @@ fn bundle_by_meta(private: &Path, project_id: &str) -> Option<(String, Option<St
         if name.starts_with('.') || name == project_id {
             continue;
         }
-        if let Some((id, label)) = read_dir_project_meta(&entry.path())
+        if let Some((id, label)) = read_dir_project_meta(&entry.path())?
             && id == project_id
         {
             if found.is_some() {
-                return None;
+                return Ok(None);
             }
             found = Some((name, label.filter(|l| !is_hex64(l))));
         }
     }
-    found
+    Ok(found)
 }
 
 fn resolve_project_location(
@@ -491,7 +509,7 @@ fn resolve_project_location(
         return Ok((dir, Some(existing.label)));
     }
 
-    if let Some((dir_name, meta_label)) = bundle_by_meta(private, project_id) {
+    if let Some((dir_name, meta_label)) = bundle_by_meta(private, project_id)? {
         let label = meta_label
             .or_else(|| hint_label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
             .unwrap_or_else(|| dir_name.clone());

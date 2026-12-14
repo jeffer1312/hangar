@@ -12798,6 +12798,7 @@
   "memory_beta_claude_global_unreadable": "Nenhuma nota pôde ser lida dos projetos selecionados. Busque os projetos de novo e tente outra vez.",
   "memory_beta_claude_global_failed_sources": "{count} pasta(s) do Claude não puderam ser lidas e ficaram de fora, em: {projects}.",
   "memory_beta_claude_global_failed_projects": "Não foi possível gravar as notas de: {projects}. Busque os projetos de novo e tente outra vez.",
+  "memory_beta_claude_global_missing_sources": "{count} pasta(s) do Claude selecionada(s) não existem mais e ficaram de fora. Busque os projetos de novo.",
   "memory_beta_select_all": "Marcar todas",
   "memory_beta_select_none": "Desmarcar todas",
   "memory_beta_storage_dir": "Pasta das memórias",

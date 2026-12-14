@@ -159,33 +159,43 @@ fn assign_ids<'a>(entries: impl IntoIterator<Item = &'a mut Entry>) {
     }
 }
 
-fn finish(entries: Vec<Entry>) -> Result<Preview, Error> {
-    let mut seen_content = BTreeSet::new();
+/// ID final de cada entrada, na ordem dada. A que repete o conteúdo de outra recebe o ID dela.
+fn final_ids(entries: &[Entry]) -> Vec<String> {
+    let mut by_content: BTreeMap<String, String> = BTreeMap::new();
     let mut seen_ids = BTreeSet::new();
     let mut out = Vec::with_capacity(entries.len());
-    for mut entry in entries {
+    for entry in entries {
         let sig = content_sig(entry.kind, &entry.title, &entry.body);
-        if !seen_content.insert(sig.clone()) {
+        if let Some(kept) = by_content.get(&sig) {
+            out.push(kept.clone());
             continue;
         }
-        if !seen_ids.insert(entry.id.clone()) {
+        let mut id = entry.id.clone();
+        if !seen_ids.insert(id.clone()) {
             let short = &sig[..6];
-            let disambiguated = slug_id(entry.kind, &entry.title, Some(short));
-            if seen_ids.insert(disambiguated.clone()) {
-                entry.id = disambiguated;
-            } else {
-                let mut n = 2usize;
-                loop {
-                    let cand = slug_id(entry.kind, &entry.title, Some(&format!("{short}-{n}")));
-                    if seen_ids.insert(cand.clone()) {
-                        entry.id = cand;
-                        break;
-                    }
-                    n += 1;
-                }
+            id = slug_id(entry.kind, &entry.title, Some(short));
+            let mut n = 2usize;
+            while !seen_ids.insert(id.clone()) {
+                id = slug_id(entry.kind, &entry.title, Some(&format!("{short}-{n}")));
+                n += 1;
             }
         }
-        out.push(entry);
+        by_content.insert(sig, id.clone());
+        out.push(id);
+    }
+    out
+}
+
+fn finish(entries: Vec<Entry>) -> Result<Preview, Error> {
+    let ids = final_ids(&entries);
+    let mut kept = BTreeSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for (mut entry, id) in entries.into_iter().zip(ids) {
+        // A repetida pelo conteúdo herdou o ID da primeira e fica de fora.
+        if kept.insert(id.clone()) {
+            entry.id = id;
+            out.push(entry);
+        }
     }
     if out.is_empty()
         || out.len() > MAX_ENTRIES
@@ -215,32 +225,56 @@ pub fn import(
         return Err(Error::Invalid);
     }
     // O mesmo conteúdo já presente, com qualquer identidade, conta como importado.
-    let present: BTreeSet<String> = store
+    let present: BTreeMap<String, String> = store
         .current_notes()?
-        .iter()
-        .map(|note| content_sig(note.kind, &note.title, &note.body))
+        .into_iter()
+        .map(|note| (content_sig(note.kind, &note.title, &note.body), note.id))
         .collect();
     let mut taken = BTreeSet::new();
     let mut add = Vec::new();
+    // Os corpos citam os IDs da prévia; aqui fica onde cada nota foi parar de fato.
+    let mut moved = BTreeMap::new();
     for mut entry in preview.entries {
-        if !ids.remove(&entry.id)
-            || present.contains(&content_sig(entry.kind, &entry.title, &entry.body))
-            || imported_before(store, &entry.legacy_id)?
-        {
+        if !ids.remove(&entry.id) {
             continue;
         }
-        let Some(id) = free_id(store, &entry, &taken)? else {
-            continue;
+        let slot = if let Some(id) =
+            present.get(&content_sig(entry.kind, &entry.title, &entry.body))
+        {
+            Slot::Known(id.clone())
+        } else if imported_before(store, &entry.legacy_id)? {
+            Slot::Known(entry.legacy_id.clone())
+        } else {
+            free_id(store, &entry, &taken)?
         };
-        taken.insert(id.clone());
-        entry.id = id;
-        add.push(entry);
+        match slot {
+            Slot::Known(id) => {
+                if id != entry.id {
+                    moved.insert(entry.id, id);
+                }
+            }
+            Slot::Free(id) => {
+                taken.insert(id.clone());
+                if id != entry.id {
+                    moved.insert(entry.id.clone(), id.clone());
+                }
+                entry.id = id;
+                add.push(entry);
+            }
+        }
     }
     if !ids.is_empty() {
         return Err(Error::Invalid);
     }
     if add.is_empty() {
         return Ok((String::new(), 0));
+    }
+    for entry in &mut add {
+        entry.body = archive::rewrite_links(&format!("{}.md", entry.id), &entry.body, |key| {
+            key.strip_suffix(".md")
+                .and_then(|old| moved.get(old))
+                .map(|new| (new.as_str(), ""))
+        });
     }
     let batch = hangar_core::ids::random_hex(16);
     let drafts: Vec<Draft> = add
@@ -279,14 +313,18 @@ fn imported_before(store: &Store, legacy_id: &str) -> Result<bool, Error> {
     }
 }
 
-/// Escolhe onde gravar a entrada. `None` quando ela já foi importada (mesmo editada depois) ou
-/// quando a exclusão do mesmo ID deve prevalecer. O nome legível ocupado por outro conteúdo
+/// Onde a entrada da prévia fica no projeto.
+enum Slot {
+    /// ID livre onde gravá-la.
+    Free(String),
+    /// Já importada (mesmo editada depois) ou excluída: nada a gravar, os links apontam para cá.
+    Known(String),
+}
+
+/// Escolhe onde gravar a entrada. A exclusão vale para o conteúdo, não só para o ID que a prévia
+/// escolheu, que muda com os homônimos do mesmo lote. O nome legível ocupado por outro conteúdo
 /// cede lugar ao sufixo do conteúdo, em vez de descartar a nota.
-fn free_id(
-    store: &Store,
-    entry: &Entry,
-    taken: &BTreeSet<String>,
-) -> Result<Option<String>, Error> {
+fn free_id(store: &Store, entry: &Entry, taken: &BTreeSet<String>) -> Result<Slot, Error> {
     let mut candidates = vec![entry.id.clone()];
     for id in [slug_id(entry.kind, &entry.title, None), content_id(entry)] {
         if !candidates.contains(&id) {
@@ -296,17 +334,20 @@ fn free_id(
     let mut free = None;
     for id in candidates {
         if store.is_deleted(&id)? {
-            if id == entry.id {
-                return Ok(None);
+            if id == entry.id
+                || store
+                    .deleted_history(&id)?
+                    .iter()
+                    .any(|note| same(note, entry))
+            {
+                return Ok(Slot::Known(id));
             }
             continue;
         }
         match store.history(&id) {
             Ok(versions) => {
-                if versions.iter().any(|note| {
-                    note.kind == entry.kind && note.title == entry.title && note.body == entry.body
-                }) {
-                    return Ok(None);
+                if versions.iter().any(|note| same(note, entry)) {
+                    return Ok(Slot::Known(id));
                 }
             }
             Err(Error::NotFound) => {
@@ -317,7 +358,11 @@ fn free_id(
             Err(e) => return Err(e),
         }
     }
-    free.map(Some).ok_or(Error::Conflict)
+    free.map(Slot::Free).ok_or(Error::Conflict)
+}
+
+fn same(note: &crate::store::Note, entry: &Entry) -> bool {
+    note.kind == entry.kind && note.title == entry.title && note.body == entry.body
 }
 
 /// Desfaz o lote inteiro apenas se nenhuma nota tiver sido editada.
@@ -453,6 +498,37 @@ mod tests {
         assert_eq!(apply(&store, preview(&together).unwrap()).unwrap().1, 0);
         assert_eq!(apply(&store, preview(b).unwrap()).unwrap().1, 0);
         assert_eq!(store.current_notes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_deletion_survives_reimporting_the_note_in_another_grouping() {
+        let a = "# Regra\n\nCorpo A.";
+        let b = "# Regra\n\nCorpo B.";
+        let together = format!("{a}{BREAK}{b}");
+        let deleted_a = |store: &Store| {
+            let note = store
+                .current_notes()
+                .unwrap()
+                .into_iter()
+                .find(|n| n.body == "Corpo A.")
+                .unwrap();
+            store.delete(&note.id, note.revision).unwrap();
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        assert_eq!(apply(&store, preview(&together).unwrap()).unwrap().1, 2);
+        deleted_a(&store);
+        assert_eq!(apply(&store, preview(a).unwrap()).unwrap().1, 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        assert_eq!(apply(&store, preview(a).unwrap()).unwrap().1, 1);
+        deleted_a(&store);
+        assert_eq!(apply(&store, preview(&together).unwrap()).unwrap().1, 1);
+        let notes = store.current_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].body, "Corpo B.");
     }
 
     #[test]
@@ -592,6 +668,93 @@ mod okf_tests {
         assert!(c.body.contains(&format!("[B](/{}.md)", b.id)));
         let a = data.entries.iter().find(|e| e.body == "Corpo A.").unwrap();
         assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn okf_links_keep_their_target_when_resolving_them_splits_or_merges_homonyms() {
+        let index = ("index.md", "---\nokf_version: \"0.2\"\n---\n# Índice\n");
+        let page = |title: &str, body: &str| format!("---\ntype: Note\ntitle: {title}\n---\n{body}");
+        let alvo_a = page("Alvo", "Alvo A.");
+        let alvo_b = page("Alvo", "Alvo B.");
+        let ref_page = page("Ref", "Ver [x](alvo.md).");
+        let ponte_md = page("Ponte", "[a](a/ref.md) e [b](b/ref.md).");
+        // Os dois Ref são iguais até os links apontarem para Alvos diferentes.
+        let data = okf(&pack_files(&[
+            index,
+            ("a/alvo.md", alvo_a.as_str()),
+            ("b/alvo.md", alvo_b.as_str()),
+            ("a/ref.md", ref_page.as_str()),
+            ("b/ref.md", ref_page.as_str()),
+            ("ponte.md", ponte_md.as_str()),
+        ]))
+        .unwrap();
+        let find = |body: &str| data.entries.iter().find(|e| e.body.contains(body)).unwrap();
+        let (ref_a, ref_b) = (
+            find(find("Alvo A.").id.as_str()),
+            find(find("Alvo B.").id.as_str()),
+        );
+        assert_ne!(ref_a.id, ref_b.id);
+        let ponte = find("[a](");
+        assert!(ponte.body.contains(&format!("[a](/{}.md)", ref_a.id)));
+        assert!(ponte.body.contains(&format!("[b](/{}.md)", ref_b.id)));
+
+        // Corpos diferentes que ficam iguais: o link para o descartado vai para o que ficou.
+        let via_b = page("Ref", "Ver [x](../a/alvo.md).");
+        let data = okf(&pack_files(&[
+            index,
+            ("a/alvo.md", alvo_a.as_str()),
+            ("a/ref.md", ref_page.as_str()),
+            ("b/ref.md", via_b.as_str()),
+            ("ponte.md", ponte_md.as_str()),
+        ]))
+        .unwrap();
+        let refs: Vec<_> = data.entries.iter().filter(|e| e.title == "Ref").collect();
+        assert_eq!(refs.len(), 1);
+        let ponte = data.entries.iter().find(|e| e.title == "Ponte").unwrap();
+        assert_eq!(ponte.body.matches(&format!("/{}.md)", refs[0].id)).count(), 2);
+    }
+
+    #[test]
+    fn okf_import_relinks_a_note_moved_off_an_occupied_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path());
+        let occupied = slug_id(Kind::Note, "Base", None);
+        store
+            .save(Draft {
+                id: Some(occupied.clone()),
+                title: "Base".into(),
+                body: "Outra base.".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+        store
+            .save(Draft {
+                id: Some("notes/copia".into()),
+                title: "Igual".into(),
+                body: "Já existe.".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+        let data = okf(&pack_files(&[
+            ("index.md", "---\nokf_version: \"0.2\"\n---\n# Índice\n"),
+            ("notes/base.md", "---\ntype: Note\ntitle: Base\n---\nNova base."),
+            ("notes/igual.md", "---\ntype: Note\ntitle: Igual\n---\nJá existe."),
+            (
+                "notes/ponte.md",
+                "---\ntype: Note\ntitle: Ponte\n---\nVer [B](base.md) e [I](igual.md).",
+            ),
+        ]))
+        .unwrap();
+        let digest = data.digest.clone();
+        let selected = data.entries.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(import(&store, data, &digest, selected).unwrap().1, 2);
+        let notes = store.current_notes().unwrap();
+        let base = notes.iter().find(|n| n.body == "Nova base.").unwrap();
+        assert_ne!(base.id, occupied);
+        let ponte = notes.iter().find(|n| n.title == "Ponte").unwrap();
+        let mut expected = vec![base.id.clone(), "notes/copia".to_owned()];
+        expected.sort();
+        assert_eq!(ponte.links, expected);
     }
 
     #[test]

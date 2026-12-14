@@ -368,11 +368,13 @@ impl Capture {
 
     /// Retoma a posição de um lote trivial descartado. Se o início da captura mudou, os eventos
     /// anteriores a ele não são mais lidos e a posição antiga nunca seria encontrada.
+    /// Depois de um /clear o resumo anterior não tem cursor nesta conversa: vale o marcador dela.
+    /// Chame depois de [`Self::follow_conversation`].
     ///
     /// # Errors
     /// Marcador ilegível bloqueia em vez de reenviar o lote já descartado.
     pub fn resume_skipped(&mut self, dir: &Path, since: u64) -> Result<(), Error> {
-        if self.revision > 0 || self.cursor.is_some() {
+        if self.cursor.is_some() || (self.revision > 0 && self.conversation.is_none()) {
             return Ok(());
         }
         let bytes = match std::fs::read(self.skipped_path(dir)?) {
@@ -381,6 +383,14 @@ impl Capture {
             Err(err) => return Err(err.into()),
         };
         let skipped: SkippedCursor = serde_json::from_slice(&bytes).map_err(|_| Error::Conflict)?;
+        let marker = format!("{}:{}", skipped.cursor.provider, skipped.cursor.conversation);
+        if self
+            .conversation
+            .as_ref()
+            .is_some_and(|current| *current != marker)
+        {
+            return Ok(());
+        }
         if skipped.since == since {
             self.cursor = Some(skipped.cursor.into());
         }
@@ -621,7 +631,7 @@ impl Capture {
                 continue;
             }
             let origin = format!("{provider}/{conversation}#{}", src_refs.join(","));
-            // O slug do ID corta em 48 caracteres; temas longos distintos não podem colidir.
+            // O slug do ID corta em 48 caracteres; o hash do tema inteiro separa os temas longos.
             let entry_id = if slug.len() > 48 {
                 slug_id(kind, &slug, Some(&fingerprint(slug.as_bytes())[..8]))
             } else {
@@ -879,9 +889,6 @@ fn normalize_topic(raw: &str) -> String {
         } else if !prev_dash {
             out.push('-');
             prev_dash = true;
-        }
-        if out.len() >= 80 {
-            break;
         }
     }
     while out.ends_with('-') {

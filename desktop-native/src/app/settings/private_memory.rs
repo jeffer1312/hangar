@@ -87,6 +87,8 @@ struct ClaudeGlobalProjectResult {
 struct ClaudeGlobalImportReply {
     imported_notes: usize,
     projects: Vec<ClaudeGlobalProjectResult>,
+    #[serde(default)]
+    missing_sources: Vec<String>,
 }
 
 struct Panel {
@@ -253,16 +255,21 @@ impl Panel {
                 this.saving = false;
                 match result {
                     Ok(config) => {
-                        if !config.enabled {
+                        let moved = this.config.as_ref().is_some_and(|old| {
+                            old.effective_storage_dir != config.effective_storage_dir
+                        });
+                        // O rascunho aberto na pasta anterior não pode gravar na nova.
+                        if !config.enabled || moved {
                             this.notes = None;
                         } else if news.is_some() && !this.beta {
                             this.open_notes(news, window, cx);
                         }
                         if !this.beta
-                            && this
-                                .config
-                                .as_ref()
-                                .is_some_and(|old| old.enabled != config.enabled)
+                            && (moved
+                                || this
+                                    .config
+                                    .as_ref()
+                                    .is_some_and(|old| old.enabled != config.enabled))
                         {
                             // O Sonho troca de acervo assim que o servidor confirma a mudança.
                             let _ = this.owner.update(cx, |app, cx| {
@@ -779,7 +786,10 @@ impl Panel {
                             ));
                         } else if unread.is_empty() && failed.is_empty() {
                             // Servidor anterior omite o projeto que falhou na leitura: não é duplicata.
-                            parts.push(if reply.projects.len() < expected {
+                            // Projeto cujas pastas sumiram também falta na resposta, com aviso próprio.
+                            parts.push(if reply.projects.len() < expected
+                                && reply.missing_sources.is_empty()
+                            {
                                 t("memory_beta_claude_global_unreadable")
                             } else {
                                 t("memory_beta_claude_global_none_new")
@@ -795,6 +805,12 @@ impl Panel {
                                     ("count", &count.to_string()),
                                     ("projects", &labels.join(", ")),
                                 ],
+                            ));
+                        }
+                        if !reply.missing_sources.is_empty() {
+                            parts.push(tr_shared(
+                                "memory_beta_claude_global_missing_sources",
+                                &[("count", &reply.missing_sources.len().to_string())],
                             ));
                         }
                         if !failed.is_empty() {
@@ -830,6 +846,7 @@ impl Panel {
             .flex_col()
             .gap_1()
             .child(t("memory_beta_claude_global_hint"))
+            .when(self.claude_busy, |el| el.child(muted(tr("loading"))))
             .when_some(self.claude_status.clone(), |el, msg| el.child(muted(msg)));
         block = block.child(setting_row_plain(
             false,

@@ -149,18 +149,18 @@ fn aux_key(st: &AppState) -> Option<String> {
 /// Chave Anthropic ativa do Sonho (catálogo central, `dream/config.json` ou auxiliar Anthropic).
 pub(crate) fn anthropic_api_key(st: &AppState) -> Option<String> {
     // A chave vinculada no cadastro central já é espelhada no campo do Sonho; uma chave solta do
-    // cadastro só entra quando o dono não digitou nem limpou a dele.
-    if let Ok(cfg) = load_config(st) {
-        let trimmed = cfg.api_key.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
-        }
-        if cfg.key_cleared {
-            return None;
-        }
-        if let Some(key) = aux_key(st) {
-            return Some(key);
-        }
+    // cadastro só entra quando o dono não digitou nem limpou a dele. Configuração ilegível pode
+    // esconder a limpeza: sem ela, nenhuma chave.
+    let cfg = load_config(st).ok()?;
+    let trimmed = cfg.api_key.trim();
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_owned());
+    }
+    if cfg.key_cleared {
+        return None;
+    }
+    if let Some(key) = aux_key(st) {
+        return Some(key);
     }
     crate::api_keys::anthropic_key(st).map(|key| key.to_string())
 }

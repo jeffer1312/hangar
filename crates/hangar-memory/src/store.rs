@@ -586,7 +586,8 @@ impl Store {
             } else {
                 None
             };
-            let evidence = format!("Inbox: {file_name}");
+            // A gravação também limpa a evidência; a cópia já salva só é achada na mesma forma.
+            let evidence = scrub(&format!("Inbox: {file_name}")).into_owned();
             if desired_id.is_none() && self.ingested_copy(&title, &body, &evidence)? {
                 // Rodada anterior salvou a nota e não conseguiu apagar a origem: só falta a limpeza.
                 let _ = fs::remove_file(&path);
@@ -813,6 +814,19 @@ impl Store {
         let _lock = self.lock()?;
         let _ = self.note_path(id)?;
         git::deleted(&self.root, id)
+    }
+
+    /// Versões de uma nota excluída, da mais recente para a mais antiga; vazio se ela não foi excluída.
+    pub(crate) fn deleted_history(&self, id: &str) -> Result<Vec<Note>, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        if !git::deleted(&self.root, id)? {
+            return Ok(Vec::new());
+        }
+        git::revisions(&self.root, id)?
+            .into_iter()
+            .map(|revision| read_committed_revision(self, id, revision))
+            .collect()
     }
 
     pub(crate) fn latest(&self, id: &str) -> Result<Note, Error> {

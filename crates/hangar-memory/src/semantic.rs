@@ -216,6 +216,10 @@ pub fn clear_pending(store: &Store) -> Result<(), Error> {
     // O banco antigo da raiz só passa para `.hangar/` sob a trava.
     let _lock = store.lock()?;
     if !path.try_exists()? {
+        // A migração não moveu o banco antigo: a geração pendente continua nele.
+        if store.root.join(storage::FILE).try_exists()? {
+            return Err(Error::Unavailable);
+        }
         return Ok(());
     }
     let mut db = storage::open(store, false)?;

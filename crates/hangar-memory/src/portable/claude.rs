@@ -68,6 +68,9 @@ pub struct ProjectImportResult {
 pub struct GlobalImportReport {
     pub imported_notes: usize,
     pub projects: Vec<ProjectImportResult>,
+    /// Fontes selecionadas que não existem mais no disco; nada delas foi importado.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_sources: Vec<String>,
 }
 
 /// Lista pastas com memórias do Claude Code em `<home>/.claude*/projects/*/memory/`.
@@ -173,8 +176,8 @@ pub fn import_by_project(
     selected_sources: Option<&[String]>,
 ) -> Result<GlobalImportReport, Error> {
     let all = scan_all_sources(home, None);
-    let chosen: Vec<ClaudeSource> = match selected_sources {
-        None => all,
+    let (chosen, missing_sources): (Vec<ClaudeSource>, Vec<String>) = match selected_sources {
+        None => (all, Vec::new()),
         Some(list) => {
             if list.is_empty() {
                 return Err(Error::Invalid);
@@ -187,7 +190,17 @@ pub fn import_by_project(
             if filtered.is_empty() {
                 return Err(Error::Invalid);
             }
-            filtered
+            // A seleção veio de uma busca anterior: a pasta apagada desde então vai no relatório.
+            let missing = wanted
+                .iter()
+                .filter(|w| {
+                    !filtered
+                        .iter()
+                        .any(|s| s.source_id == **w || s.folder == **w)
+                })
+                .map(|w| (*w).to_owned())
+                .collect();
+            (filtered, missing)
         }
     };
 
@@ -280,6 +293,7 @@ pub fn import_by_project(
     Ok(GlobalImportReport {
         imported_notes: total_imported,
         projects,
+        missing_sources,
     })
 }
 
@@ -296,7 +310,8 @@ pub fn preview_dir(home: &Path, spec: &str) -> Result<Preview, Error> {
     finish(entries)
 }
 
-// Pasta legível sem nota aproveitável devolve lista vazia: só leitura falha ou excesso viram erro.
+// Pasta legível sem nota aproveitável devolve lista vazia. Nota que não pôde ser lida ou que a
+// importação recusa derruba a pasta inteira: pulá-la faria a importação parecer completa.
 fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
     let (account, folder) = parse_source_spec(spec)?;
     let claude = home.join(account);
@@ -339,11 +354,9 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
         if meta.is_symlink() || !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE_BYTES {
             continue;
         }
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
+        let raw = fs::read_to_string(&path)?;
         if raw.contains('\0') {
-            continue;
+            return Err(Error::Invalid);
         }
         let Some((title, body, kind)) = convert_claude_note(&name, &raw) else {
             continue;
@@ -351,9 +364,12 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
         let scrubbed_title = scrub(&title).into_owned();
         let scrubbed_body = scrub(&body).into_owned();
         let source_name = format!("claude:{account}/{folder}/{name}");
-        if let Ok(entry) = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind) {
-            entries.push(entry);
-        }
+        entries.push(build_entry(
+            Some(&source_name),
+            scrubbed_title,
+            scrubbed_body,
+            kind,
+        )?);
     }
     Ok(entries)
 }
@@ -571,13 +587,17 @@ fn reconstruct_existing_path(folder: &str) -> Option<PathBuf> {
             }
             return found.len() <= 1;
         }
+        // Pasta que não pôde ser listada pode esconder outro caminho possível.
         let Ok(entries) = fs::read_dir(current) else {
-            return true;
+            return false;
         };
         let mut candidates: Vec<(PathBuf, &str)> = Vec::new();
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
             let Ok(ft) = entry.file_type() else {
-                continue;
+                return false;
             };
             if !ft.is_dir() {
                 continue;
@@ -910,6 +930,24 @@ mod tests {
         let report = import_by_project(home, &memory_root, None).unwrap();
         assert_eq!(report.imported_notes, 0);
         assert_eq!(report.projects.len(), 1);
+        assert_eq!(report.projects[0].failed_sources, vec![source]);
+    }
+
+    #[test]
+    fn claude_import_reports_a_source_with_a_rejected_note_instead_of_skipping_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let memory_root = home.join(".hangar/memory");
+        let folder = "-nota-grande";
+        let mem = home.join(".claude/projects").join(folder).join("memory");
+        fs::create_dir_all(&mem).unwrap();
+        fs::write(mem.join("a.md"), "# Pequena\n\nCabe.\n").unwrap();
+        // Cabe no limite do arquivo, mas não no da nota.
+        fs::write(mem.join("b.md"), format!("# Grande\n\n{}\n", "x".repeat(70 * 1024))).unwrap();
+        let source = format!(".claude/{folder}");
+        assert!(matches!(preview_dir(home, &source), Err(Error::Invalid)));
+        let report = import_by_project(home, &memory_root, None).unwrap();
+        assert_eq!(report.imported_notes, 0);
         assert_eq!(report.projects[0].failed_sources, vec![source]);
     }
 

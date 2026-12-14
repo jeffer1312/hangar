@@ -680,6 +680,24 @@ fn okf_subfolders_relative_links_hidden_runtime_and_inbox_ingest() {
 }
 
 #[test]
+fn inbox_source_with_a_secret_in_its_name_is_recognized_after_a_failed_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    let source = inbox.join("token=segredo123.md");
+    let text = "# Rascunho secreto\n\nTexto solto.\n";
+    std::fs::write(&source, text).unwrap();
+    let store = Store::new(dir.path());
+    let ingested = store.ingest_inbox().unwrap();
+    assert_eq!(ingested.len(), 1);
+    assert!(!ingested[0].evidence.as_deref().unwrap().contains("segredo123"));
+    // A origem volta como se a remoção tivesse falhado.
+    std::fs::write(&source, text).unwrap();
+    assert!(store.ingest_inbox().unwrap().is_empty());
+    assert_eq!(store.current_notes().unwrap().len(), 1);
+}
+
+#[test]
 fn inbox_draft_with_a_valid_name_is_ingested_without_a_previous_index() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("inbox")).unwrap();

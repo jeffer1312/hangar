@@ -423,6 +423,46 @@ fn memory_summary_trivial_first_batch_advances_without_creating_a_note() {
 }
 
 #[test]
+fn memory_summary_trivial_batch_after_clear_is_not_offered_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let mut first = Capture::begin(&store, "life", "tema").unwrap();
+    first.observe("old", Role::User, "Primeiro pedido");
+    first
+        .commit(
+            &store,
+            "claude",
+            "before",
+            r#"{"summary":"Anterior","sources":[1],"decisions":[]}"#,
+        )
+        .unwrap();
+
+    let prepare = |sid: &str| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.follow_conversation("claude", sid);
+        batch.resume_skipped(dir.path(), 1).unwrap();
+        batch.observe("a", Role::User, "saudacao-trivial");
+        batch
+    };
+    let cleared = prepare("after");
+    assert!(cleared.ready(true).unwrap());
+    let outcome = cleared
+        .commit_outcome(&store, "claude", "after", r#"{"skip":true}"#)
+        .unwrap();
+    assert_eq!(outcome, CommitOutcome::Skipped);
+    cleared.skip(dir.path(), 1, "claude", "after").unwrap();
+
+    // O resumo anterior já tem revisão, mas o marcador desta conversa vale depois do /clear.
+    let mut next = prepare("after");
+    next.observe("b", Role::User, "pedido-relevante");
+    assert!(next.ready(true).unwrap());
+    assert!(next.input().contains("pedido-relevante"));
+    assert!(!next.input().contains("saudacao-trivial"));
+    // Depois de outro /clear, o marcador da conversa anterior não vale.
+    assert!(prepare("other").input().contains("saudacao-trivial"));
+}
+
+#[test]
 fn memory_summary_entries_keep_pinned_and_superseded_notes_and_need_a_source() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -446,7 +486,8 @@ fn memory_summary_entries_keep_pinned_and_superseded_notes_and_need_a_source() {
             ..Default::default()
         })
         .unwrap();
-    let long = "a".repeat(50);
+    // Além do corte do ID e com os mesmos 80 primeiros caracteres.
+    let long = "a".repeat(90);
     let mut batch = Capture::begin(&store, "life", "tema").unwrap();
     batch.observe("m1", Role::User, "contexto do lote");
     let reply = serde_json::json!({

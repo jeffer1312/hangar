@@ -342,8 +342,10 @@ pub fn update_config(
     let (mode, destination) = match summary {
         Some(SummaryMode::Api) => (SummaryMode::Api, Some(destination.ok_or(Error::Invalid)?)),
         Some(mode) => (mode, None),
+        // Geração zero: a configuração nunca foi gravada, então Manual ainda não foi uma escolha.
         None if value
             && !settings.enabled
+            && settings.generation == 0
             && settings.summary == SummaryMode::Manual
             && default_on_enable.is_some() =>
         {
@@ -364,7 +366,7 @@ pub fn update_config(
     let validated_storage = match requested_storage {
         None => None,
         Some(None) => Some(None),
-        Some(Some(path)) => Some(Some(create_storage_dir(&path)?)),
+        Some(Some(path)) => Some(Some(create_storage_dir(hangar_dir, &path)?)),
     };
     let mode_changed = mode != settings.summary;
     // Ao trocar de provedor sem informar modelo, limpa o modelo do provedor anterior para usar o padrão do novo.
@@ -445,7 +447,7 @@ pub fn update_config(
     Ok(settings)
 }
 
-fn create_storage_dir(path: &Path) -> Result<String, Error> {
+fn create_storage_dir(hangar_dir: &Path, path: &Path) -> Result<String, Error> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -457,6 +459,25 @@ fn create_storage_dir(path: &Path) -> Result<String, Error> {
         return Err(Error::Invalid);
     }
     let canonical = path.canonicalize().map_err(|_| Error::Invalid)?;
+    // Desligar a Memória apaga estas pastas; nelas, ou num pai onde um projeto pegaria o mesmo
+    // nome, as notas sumiriam junto.
+    let hangar = hangar_dir.canonicalize()?;
+    let root = hangar.join("memory");
+    if canonical == hangar
+        || canonical == root
+        || canonical.starts_with(root.join("depot"))
+        || canonical.starts_with(hangar.join("memory-approvals"))
+    {
+        return Err(Error::Invalid);
+    }
+    // Criar e listar a pasta não prova que dá para gravar nela.
+    let probe = canonical.join(format!(".hangar-write-{}", hangar_core::ids::random_hex(8)));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map_err(|_| Error::Invalid)?;
+    std::fs::remove_file(&probe)?;
     Ok(canonical.to_str().ok_or(Error::Invalid)?.to_owned())
 }
 
@@ -819,6 +840,56 @@ mod tests {
             .is_err()
         );
         assert!(!enabled(home));
+    }
+
+    #[test]
+    fn default_summary_applies_only_to_the_first_activation() {
+        let enable = |home: &Path| {
+            update_config(
+                home,
+                true,
+                None,
+                Some(SummaryMode::OpenRouter),
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+            .summary
+        };
+        let fresh = tempfile::tempdir().unwrap();
+        assert_eq!(enable(fresh.path()), SummaryMode::OpenRouter);
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        set(home, true).unwrap();
+        set(home, false).unwrap();
+        assert_eq!(enable(home), SummaryMode::Manual);
+    }
+
+    #[test]
+    fn storage_dir_cannot_live_where_disabling_the_memory_deletes() {
+        let temp = tempfile::tempdir().unwrap();
+        let hangar_dir = temp.path().join(".hangar");
+        set(&hangar_dir, true).unwrap();
+        for reserved in [
+            hangar_dir.join("memory/depot/notas"),
+            hangar_dir.join("memory-approvals"),
+            hangar_dir.join("memory"),
+        ] {
+            assert!(matches!(
+                update_with_storage(
+                    &hangar_dir,
+                    true,
+                    None,
+                    None,
+                    Some(Some(reserved.to_string_lossy().into_owned())),
+                ),
+                Err(Error::Invalid)
+            ));
+        }
+        assert!(read(&hangar_dir).unwrap().storage_dir.is_none());
     }
 
     #[test]

@@ -426,12 +426,12 @@ async fn process(
         let (project, mut batch) = in_scope(&directory, &authorized, None, |store| {
             Capture::begin(store, &key, &initial.name)
         })?;
-        batch.resume_skipped(&directory, since)?;
         if authorized.transfer.is_none()
             && let Some(sid) = authorized.sid.as_deref()
         {
             batch.follow_conversation(&initial.provider, sid);
         }
+        batch.resume_skipped(&directory, since)?;
         let boundary = read_events(
             &mut batch,
             &initial,
@@ -803,7 +803,7 @@ pub(super) async fn ordered_harness_homes(
                 if raw_path.is_empty() {
                     continue;
                 }
-                if crate::claude_p::exhausted(row) {
+                if spent(row, now) {
                     exhausted_paths.push(std::path::PathBuf::from(raw_path));
                     continue;
                 }
@@ -838,7 +838,7 @@ pub(super) async fn ordered_harness_homes(
                 if raw_path.is_empty() {
                     continue;
                 }
-                if crate::claude_p::exhausted(row) {
+                if spent(row, now) {
                     exhausted_paths.push(std::path::PathBuf::from(raw_path));
                     continue;
                 }
@@ -901,6 +901,19 @@ pub(super) async fn ordered_harness_homes(
     paths
 }
 
+// A leitura em cache de uma janela que já reiniciou não prova cota esgotada.
+fn spent(row: &Value, now: f64) -> bool {
+    row["janelas"].as_array().is_some_and(|windows| {
+        windows.iter().any(|window| {
+            window["por_modelo"] != true
+                && window["pct"].as_f64().is_some_and(|pct| pct >= 100.0)
+                && !window["reset_ts"]
+                    .as_f64()
+                    .is_some_and(|reset| reset > 0.0 && reset <= now)
+        })
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_best_harness_account(
     st: &Arc<AppState>,
@@ -956,13 +969,14 @@ async fn run_best_harness_account(
 
 /// Executa um prompt (como a consolidação do Sonho) usando o mesmo provedor, modelo e plano B
 /// configurados na Memória (`OpenRouter`, `DreamApi`, `Api` ou `Harness` por maior folga de cota).
-/// Retorna `None` quando a Memória está em modo `Manual` ou `Session`.
+/// Recebe a configuração que o chamador já leu, para o provedor sair da mesma leitura que decidiu
+/// o pagador. Retorna `None` quando a Memória está em modo `Manual` ou `Session`.
 pub(crate) async fn run_configured_prompt(
     st: &Arc<AppState>,
+    settings: &Settings,
     system_prompt: &str,
     input: &str,
 ) -> Option<Result<String, Error>> {
-    let settings = settings::read(&st.hangar_dir).ok()?;
     let config = match dictation::routes::configuration(st).await {
         Ok(cfg) => cfg,
         Err(_) => return Some(Err(Error::Unavailable)),
@@ -1310,10 +1324,12 @@ fn read_events(
     let mut boundary = false;
     let mut internal = false;
     let mut observe = |ts: f64, event: hangar_api::chat::ChatEvent| {
-        if !ts.is_finite() || ts < since || event.queued_ts.is_some() {
+        if !ts.is_finite() || event.queued_ts.is_some() {
             return;
         }
-        if resumed > 0 && ts.floor() <= resumed as f64 {
+        // Antes do início da captura ou durante a pausa, o evento só serve para achar a posição
+        // já resumida; o texto dele não vai ao resumidor.
+        if ts < since || (resumed > 0 && ts.floor() <= resumed as f64) {
             batch.skip_paused(&event.id);
             return;
         }
@@ -1457,5 +1473,50 @@ mod tests {
             read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0).unwrap();
             assert!(batch.input().contains("pedido"), "{provider}");
         }
+    }
+
+    #[test]
+    fn memory_summary_finds_the_saved_position_before_the_capture_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(&dir.path().join("store"));
+        let path = dir.path().join("claude.jsonl");
+        let line = |id: &str, time: &str, text: &str| {
+            json!({"type":"user","uuid":id,"timestamp":time,"message":{"role":"user","content":text}})
+                .to_string()
+        };
+        let old = line("a", "2026-01-01T00:00:00Z", "pedido antigo");
+        std::fs::write(&path, format!("{old}\n")).unwrap();
+        let row: SessionRow =
+            serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path}))
+                .unwrap();
+        let mut first = Capture::begin(&store, "key", "tema").unwrap();
+        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0).unwrap();
+        first.skip(dir.path(), 7, "claude", "conversa").unwrap();
+        let new = line("b", "2026-01-01T00:01:00Z", "pedido novo");
+        std::fs::write(&path, format!("{old}\n{new}\n")).unwrap();
+        let mut batch = Capture::begin(&store, "key", "tema").unwrap();
+        batch.resume_skipped(dir.path(), 7).unwrap();
+        // A troca de modelo levou o início da captura para depois da posição salva.
+        read_events(&mut batch, &row, dir.path(), dir.path(), 1_767_225_601.0, 0).unwrap();
+        assert!(batch.ready(true).unwrap());
+        assert!(batch.input().contains("pedido novo"));
+        assert!(!batch.input().contains("pedido antigo"));
+    }
+
+    #[test]
+    fn memory_summary_keeps_an_account_whose_spent_window_already_reset() {
+        let row = |reset: f64| {
+            json!({"janelas":[{"rotulo":"5h","pct":100.0,"reset_ts":reset,"por_modelo":false}]})
+        };
+        assert!(spent(&row(2_000.0), 1_000.0));
+        assert!(!spent(&row(500.0), 1_000.0));
+        assert!(spent(
+            &json!({"janelas":[{"rotulo":"7d","pct":100.0,"reset_ts":null}]}),
+            1_000.0
+        ));
+        assert!(!spent(
+            &json!({"janelas":[{"rotulo":"5h","pct":100.0,"por_modelo":true}]}),
+            1_000.0
+        ));
     }
 }

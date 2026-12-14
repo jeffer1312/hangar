@@ -12798,6 +12798,7 @@
   "memory_beta_claude_global_unreadable": "No notes could be read from the selected projects. Search for projects again and retry.",
   "memory_beta_claude_global_failed_sources": "{count} Claude folder(s) couldn't be read and were left out, in: {projects}.",
   "memory_beta_claude_global_failed_projects": "Couldn't save the notes of: {projects}. Search for projects again and retry.",
+  "memory_beta_claude_global_missing_sources": "{count} selected Claude folder(s) no longer exist and were left out. Search for projects again.",
   "memory_beta_select_all": "Select all",
   "memory_beta_select_none": "Clear selection",
   "memory_beta_storage_dir": "Memory folder",

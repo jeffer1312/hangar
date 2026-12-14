@@ -21,6 +21,8 @@ const PREFIX: &str = "memory:";
 const NOTE_PREFIX: &str = "dream-";
 const SESSION_DREAM_PREFIX: &str = "sessions/dream-";
 const INPUT_BYTES: usize = 192 * 1024;
+// Mesmo teto do corpo que o Store aceita (`sanitize`).
+const NOTE_BODY_BYTES: usize = 64 * 1024;
 
 /// O conteúdo de antes fica no histórico da nota: o registro guarda só revisões, e esquecer a nota
 /// não deixa cópia dela no Sonho.
@@ -322,12 +324,16 @@ async fn review(
 
     // Tenta primeiro o provedor configurado na Memória. A chave do Sonho (DreamApi) só passa pelo
     // pagador do Sonho, que respeita o modo do projeto, os tetos e a cobrança.
-    let inline = settings::read(dir).is_ok_and(|s| s.summary != settings::SummaryMode::DreamApi);
-    let unified = match serde_json::to_string(&sources) {
-        Ok(payload) if inline => {
+    // A mesma leitura escolhe o provedor e o pagador: uma troca para DreamApi no meio da rodada
+    // não chega ao executor inline.
+    let inline = settings::read(dir)
+        .ok()
+        .filter(|s| s.summary != settings::SummaryMode::DreamApi);
+    let unified = match (serde_json::to_string(&sources), &inline) {
+        (Ok(payload), Some(configured)) => {
             let mut stop = progress::STOP.subscribe();
             tokio::select! {
-                unified = crate::memory::summary::run_configured_prompt(ctx.st, run::review::INLINE_PROMPT, &payload) => unified,
+                unified = crate::memory::summary::run_configured_prompt(ctx.st, configured, run::review::INLINE_PROMPT, &payload) => unified,
                 _ = stop.wait_for(|stop| *stop) => return Err("dream_stopped".into()),
             }
         }
@@ -428,19 +434,18 @@ async fn review(
                 } else {
                     analysis.summary_markdown.clone()
                 };
-                store
-                    .save_review(
-                        Draft {
-                            id: Some(review_id.clone()),
-                            title: format!("Revisão do Sonho — {}", name(dir, pid)),
-                            body,
-                            kind: Kind::Summary,
-                            evidence: Some(evidence_tag.clone()),
-                            ..Draft::default()
-                        },
-                        versions,
-                    )
-                    .map(|_| ())
+                let saved = store.save_review(
+                    Draft {
+                        id: Some(review_id.clone()),
+                        title: format!("Revisão do Sonho — {}", name(dir, pid)),
+                        body,
+                        kind: Kind::Summary,
+                        evidence: Some(evidence_tag.clone()),
+                        ..Draft::default()
+                    },
+                    versions,
+                );
+                reconciled(store, &review_id, 1, &evidence_tag, saved).map(|_| ())
             });
             if let Err(error) = applied {
                 // O que já foi gravado fica no registro para o Desfazer alcançar a rodada que falhou.
@@ -572,6 +577,60 @@ fn free_id(store: &Store, kind: Kind, slug: &str) -> Result<String, Error> {
     Ok(slug_id(kind, slug, Some(random.as_str())))
 }
 
+/// A correção pela tela preserva a evidência: só a revisão que trocou a evidência para a de uma
+/// rodada foi escrita pelo Sonho.
+fn written_by_dream(store: &Store, note: &Note) -> Result<bool, Error> {
+    if !note
+        .evidence
+        .as_deref()
+        .is_some_and(|text| text.starts_with("Sonho "))
+    {
+        return Ok(false);
+    }
+    if note.revision == 1 {
+        return Ok(true);
+    }
+    Ok(store
+        .history(&note.id)?
+        .into_iter()
+        .find(|old| old.revision + 1 == note.revision)
+        .is_some_and(|old| old.evidence != note.evidence))
+}
+
+/// Mesmo teto do corpo no Store: a anotação que passaria dele recusa a ação antes de gravar.
+fn fits(body: &str) -> bool {
+    body.len() <= NOTE_BODY_BYTES
+}
+
+/// Uma gravação que falhou depois de deixar a operação pendente pode ser concluída pela
+/// recuperação do Store; a releitura conclui a pendência e a gravação reconhecida entra no
+/// registro do Desfazer. Sem ela, vale o erro original.
+fn reconciled(
+    store: &Store,
+    id: &str,
+    revision: u64,
+    evidence: &str,
+    saved: Result<Note, Error>,
+) -> Result<Note, Error> {
+    saved.or_else(|error| {
+        store
+            .history(id)
+            .ok()
+            .and_then(|history| {
+                history.into_iter().find(|note| {
+                    note.revision == revision && note.evidence.as_deref() == Some(evidence)
+                })
+            })
+            .ok_or(error)
+    })
+}
+
+fn save_reconciled(store: &Store, draft: Draft, evidence: &str) -> Result<Note, Error> {
+    let id = draft.id.clone().ok_or(Error::Invalid)?;
+    let revision = draft.expected_revision.saturating_add(1);
+    reconciled(store, &id, revision, evidence, store.save(draft))
+}
+
 fn recorded_revision(text: &str) -> Option<u64> {
     text.strip_prefix('v')?.parse().ok()
 }
@@ -614,14 +673,14 @@ fn apply_actions(
                         if seen == Some(note.revision)
                             && note.kind == kind
                             && !note.pinned
-                            && note.validity == Validity::Current
-                            && note
-                                .evidence
-                                .as_deref()
-                                .is_some_and(|text| text.starts_with("Sonho ")) =>
+                            && note.validity == Validity::Current =>
                     {
                         Some(note)
                     }
+                    _ => None,
+                };
+                let reuse = match reuse {
+                    Some(note) if written_by_dream(store, &note)? => Some(note),
                     _ => None,
                 };
                 let target_id = match &reuse {
@@ -633,15 +692,29 @@ fn apply_actions(
                 if !full_body.contains(&link_back) {
                     full_body.push_str(&format!("\n\nOrigem: [{}]({link_back})", src.title));
                 }
-                let saved = store.save(Draft {
-                    id: Some(target_id.clone()),
-                    expected_revision: reuse.as_ref().map_or(0, |note| note.revision),
-                    title: title.clone(),
-                    body: full_body,
-                    kind,
-                    evidence: Some(evidence_tag.to_owned()),
-                    ..Draft::default()
-                })?;
+                // Se a nota de origem veio de `inbox/` e não é fixada, marca como superada apontando para a promovida.
+                let retire = src.kind == Kind::Inbox && !src.pinned && src.id != target_id;
+                let note_body = format!(
+                    "{}\n\nPromovida para [{title}]({}) pelo Sonho.",
+                    src.body,
+                    relative_link(&src.id, &target_id)
+                );
+                if !fits(&full_body) || (retire && !fits(&note_body)) {
+                    continue;
+                }
+                let saved = save_reconciled(
+                    store,
+                    Draft {
+                        id: Some(target_id.clone()),
+                        expected_revision: reuse.as_ref().map_or(0, |note| note.revision),
+                        title: title.clone(),
+                        body: full_body,
+                        kind,
+                        evidence: Some(evidence_tag.to_owned()),
+                        ..Draft::default()
+                    },
+                    evidence_tag,
+                )?;
                 if let Some(note) = &reuse {
                     record_before_snapshot(change, note, saved.revision);
                     counts.changed += 1;
@@ -653,23 +726,21 @@ fn apply_actions(
                     .insert(saved.id.clone(), format!("v{}", saved.revision));
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
-                // Se a nota de origem veio de `inbox/` e não é fixada, marca como superada apontando para a promovida.
-                if src.kind == Kind::Inbox && !src.pinned && src.id != target_id {
-                    let href = relative_link(&src.id, &target_id);
-                    let note_body = format!(
-                        "{}\n\nPromovida para [{title}]({href}) pelo Sonho.",
-                        src.body
-                    );
-                    let saved = store.save(Draft {
-                        id: Some(src.id.clone()),
-                        expected_revision: src.revision,
-                        title: src.title.clone(),
-                        body: note_body,
-                        kind: src.kind,
-                        pinned: src.pinned,
-                        validity: Validity::Superseded,
-                        evidence: Some(evidence_tag.to_owned()),
-                    })?;
+                if retire {
+                    let saved = save_reconciled(
+                        store,
+                        Draft {
+                            id: Some(src.id.clone()),
+                            expected_revision: src.revision,
+                            title: src.title.clone(),
+                            body: note_body,
+                            kind: src.kind,
+                            pinned: src.pinned,
+                            validity: Validity::Superseded,
+                            evidence: Some(evidence_tag.to_owned()),
+                        },
+                        evidence_tag,
+                    )?;
                     record_before_snapshot(change, &src, saved.revision);
                     change
                         .after
@@ -691,24 +762,7 @@ fn apply_actions(
                 if keep.pinned || keep.validity != Validity::Current {
                     continue;
                 }
-                let saved_keep = store.save(Draft {
-                    id: Some(keep.id.clone()),
-                    expected_revision: keep.revision,
-                    title: title.clone(),
-                    body: body.clone(),
-                    kind: keep.kind,
-                    pinned: keep.pinned,
-                    validity: Validity::Current,
-                    evidence: Some(evidence_tag.to_owned()),
-                })?;
-                record_before_snapshot(change, &keep, saved_keep.revision);
-                change
-                    .after
-                    .insert(saved_keep.id.clone(), format!("v{}", saved_keep.revision));
-                updated_revisions.insert(saved_keep.id.clone(), saved_keep.revision);
-                live.insert(saved_keep.id.clone(), saved_keep);
-                counts.changed += 1;
-
+                let mut absorbed = Vec::new();
                 for aid in absorb_ids {
                     let Some(old) = live.get(aid).cloned() else {
                         continue;
@@ -721,16 +775,48 @@ fn apply_actions(
                         "{}\n\nMesclada em [{title}]({href}) pelo Sonho.",
                         old.body
                     );
-                    let saved_old = store.save(Draft {
-                        id: Some(old.id.clone()),
-                        expected_revision: old.revision,
-                        title: old.title.clone(),
-                        body: merged_body,
-                        kind: old.kind,
-                        pinned: old.pinned,
-                        validity: Validity::Superseded,
+                    absorbed.push((old, merged_body));
+                }
+                if !fits(body) || absorbed.iter().any(|(_, merged)| !fits(merged)) {
+                    continue;
+                }
+                let saved_keep = save_reconciled(
+                    store,
+                    Draft {
+                        id: Some(keep.id.clone()),
+                        expected_revision: keep.revision,
+                        title: title.clone(),
+                        body: body.clone(),
+                        kind: keep.kind,
+                        pinned: keep.pinned,
+                        validity: Validity::Current,
                         evidence: Some(evidence_tag.to_owned()),
-                    })?;
+                    },
+                    evidence_tag,
+                )?;
+                record_before_snapshot(change, &keep, saved_keep.revision);
+                change
+                    .after
+                    .insert(saved_keep.id.clone(), format!("v{}", saved_keep.revision));
+                updated_revisions.insert(saved_keep.id.clone(), saved_keep.revision);
+                live.insert(saved_keep.id.clone(), saved_keep);
+                counts.changed += 1;
+
+                for (old, merged_body) in absorbed {
+                    let saved_old = save_reconciled(
+                        store,
+                        Draft {
+                            id: Some(old.id.clone()),
+                            expected_revision: old.revision,
+                            title: old.title.clone(),
+                            body: merged_body,
+                            kind: old.kind,
+                            pinned: old.pinned,
+                            validity: Validity::Superseded,
+                            evidence: Some(evidence_tag.to_owned()),
+                        },
+                        evidence_tag,
+                    )?;
                     record_before_snapshot(change, &old, saved_old.revision);
                     change
                         .after
@@ -759,16 +845,23 @@ fn apply_actions(
                     "{}\n\nSuperada por [{}]({href}): {reason}",
                     old.body, newer.title
                 );
-                let saved = store.save(Draft {
-                    id: Some(old.id.clone()),
-                    expected_revision: old.revision,
-                    title: old.title.clone(),
-                    body: next_body,
-                    kind: old.kind,
-                    pinned: old.pinned,
-                    validity: Validity::Superseded,
-                    evidence: Some(evidence_tag.to_owned()),
-                })?;
+                if !fits(&next_body) {
+                    continue;
+                }
+                let saved = save_reconciled(
+                    store,
+                    Draft {
+                        id: Some(old.id.clone()),
+                        expected_revision: old.revision,
+                        title: old.title.clone(),
+                        body: next_body,
+                        kind: old.kind,
+                        pinned: old.pinned,
+                        validity: Validity::Superseded,
+                        evidence: Some(evidence_tag.to_owned()),
+                    },
+                    evidence_tag,
+                )?;
                 record_before_snapshot(change, &old, saved.revision);
                 change
                     .after
@@ -796,16 +889,23 @@ fn apply_actions(
                     continue;
                 }
                 let next_body = format!("{}\n\nRelacionado: [{}]({href})", from.body, to.title);
-                let saved = store.save(Draft {
-                    id: Some(from.id.clone()),
-                    expected_revision: from.revision,
-                    title: from.title.clone(),
-                    body: next_body,
-                    kind: from.kind,
-                    pinned: from.pinned,
-                    validity: from.validity,
-                    evidence: Some(evidence_tag.to_owned()),
-                })?;
+                if !fits(&next_body) {
+                    continue;
+                }
+                let saved = save_reconciled(
+                    store,
+                    Draft {
+                        id: Some(from.id.clone()),
+                        expected_revision: from.revision,
+                        title: from.title.clone(),
+                        body: next_body,
+                        kind: from.kind,
+                        pinned: from.pinned,
+                        validity: from.validity,
+                        evidence: Some(evidence_tag.to_owned()),
+                    },
+                    evidence_tag,
+                )?;
                 record_before_snapshot(change, &from, saved.revision);
                 change
                     .after

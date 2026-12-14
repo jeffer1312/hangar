@@ -207,6 +207,10 @@ pub fn parse_reply(
                     "- Promoção ({target_kind}) — {title} (de [{source_id}](/{source_id}.md) v{})",
                     src.revision
                 ));
+                // A inbox não fixada sai superada pela promoção; resumo de sessão continua vigente.
+                if src.kind == "inbox" && !src.pinned {
+                    touched_absorbed.insert(source_id.clone());
+                }
                 actions.push(ConsolidationAction::Promote {
                     source_id,
                     target_kind,
@@ -571,6 +575,8 @@ mod tests {
             ("notes/c".into(), note("note", false)),
             ("decisions/d".into(), note("decision", false)),
             ("decisions/fixada".into(), note("decision", true)),
+            ("inbox/e".into(), note("inbox", false)),
+            ("sessions/resumo".into(), note("summary", false)),
         ]
         .into();
         let parse = |actions: String| {
@@ -596,6 +602,15 @@ mod tests {
             parse(r#"[{"op":"promote","source_id":"decisions/d","target_kind":"note","topic":"d","title":"D","body":"D."}]"#.into())
                 .is_err()
         );
+        // A inbox promovida já sai superada: mesclar nela depois não seria aplicado.
+        let promote = |id: &str| {
+            format!(r#"{{"op":"promote","source_id":"{id}","target_kind":"note","topic":"e","title":"E","body":"E."}}"#)
+        };
+        let merge_into = |id: &str| {
+            format!(r#"{{"op":"merge","keep_id":"{id}","absorb_ids":["notes/c"],"title":"E","body":"E e C."}}"#)
+        };
+        assert!(parse(format!("[{},{}]", promote("inbox/e"), merge_into("inbox/e"))).is_err());
+        assert!(parse(format!("[{},{}]", promote("sessions/resumo"), merge_into("sessions/resumo"))).is_ok());
 
         let pinned = parse(
             r#"[{"op":"merge","keep_id":"decisions/fixada","absorb_ids":["notes/a"],"title":"F","body":"Novo."},

@@ -651,3 +651,140 @@ async fn dream_private_promotion_never_overwrites_and_detail_hides_forgotten_not
     assert!(detail.to_string().contains("invalidação por mtime"));
     assert!(!detail.to_string().contains("Segredo da inbox"));
 }
+
+#[test]
+fn dream_private_promotion_reuses_only_a_dream_revision_the_model_read() {
+    let source = |note: &Note| Source {
+        revision: note.revision,
+        pinned: note.pinned,
+        kind: kind_label(note.kind).to_owned(),
+        title: note.title.clone(),
+        body: note.body.clone(),
+        evidence: note.evidence.clone(),
+    };
+    let promote = [ConsolidationAction::Promote {
+        source_id: "inbox/ideia".into(),
+        target_kind: "decision".into(),
+        topic: "cache-local".into(),
+        title: "Usar cache local".into(),
+        body: "Manter cache local com invalidação por mtime.".into(),
+    }];
+    // (destino lido pelo modelo, destino corrigido na tela, promoção reaproveita o destino)
+    for (read, corrected, reused) in [(false, false, false), (true, false, true), (true, true, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let inbox = store
+            .save(Draft {
+                id: Some("inbox/ideia".into()),
+                title: "Ideia".into(),
+                body: "Cache local.".into(),
+                kind: Kind::Inbox,
+                ..Draft::default()
+            })
+            .unwrap();
+        let written = Draft {
+            id: Some("decisions/cache-local".into()),
+            title: "Cache".into(),
+            body: "Escrita pelo Sonho.".into(),
+            kind: Kind::Decision,
+            evidence: Some("Sonho antigo".into()),
+            ..Draft::default()
+        };
+        let mut target = store.save(written.clone()).unwrap();
+        if corrected {
+            // A correção pela tela preserva a evidência da nota.
+            target = store
+                .save(Draft {
+                    expected_revision: target.revision,
+                    body: "Corrigida à mão.".into(),
+                    ..written
+                })
+                .unwrap();
+        }
+        let mut sources = BTreeMap::from([(inbox.id.clone(), source(&inbox))]);
+        if read {
+            sources.insert(target.id.clone(), source(&target));
+        }
+        let mut live: BTreeMap<String, Note> = [inbox, target.clone()]
+            .into_iter()
+            .map(|note| (note.id.clone(), note))
+            .collect();
+        let mut change = super::super::place("local", "p", None, BTreeMap::new());
+        apply_actions(
+            &store,
+            &promote,
+            &sources,
+            "Sonho novo",
+            &mut live,
+            &mut change,
+            &mut NoteCounts::default(),
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
+        let kept = store.get("decisions/cache-local").unwrap();
+        if reused {
+            assert!(kept.body.contains("invalidação por mtime"));
+            assert!(store.get("decisions/cache-local-2").is_err());
+        } else {
+            assert_eq!(kept.body, target.body);
+            assert!(
+                store
+                    .get("decisions/cache-local-2")
+                    .unwrap()
+                    .body
+                    .contains("invalidação por mtime")
+            );
+        }
+    }
+}
+
+#[test]
+fn dream_private_refuses_an_action_whose_note_would_outgrow_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let inbox = store
+        .save(Draft {
+            id: Some("inbox/longa".into()),
+            title: "Longa".into(),
+            body: "a".repeat(NOTE_BODY_BYTES),
+            kind: Kind::Inbox,
+            ..Draft::default()
+        })
+        .unwrap();
+    let sources = BTreeMap::from([(
+        inbox.id.clone(),
+        Source {
+            revision: inbox.revision,
+            pinned: false,
+            kind: "inbox".into(),
+            title: inbox.title.clone(),
+            body: inbox.body.clone(),
+            evidence: None,
+        },
+    )]);
+    let mut live = BTreeMap::from([(inbox.id.clone(), inbox.clone())]);
+    let mut change = super::super::place("local", "p", None, BTreeMap::new());
+    let mut counts = NoteCounts::default();
+    apply_actions(
+        &store,
+        &[ConsolidationAction::Promote {
+            source_id: inbox.id.clone(),
+            target_kind: "note".into(),
+            topic: "longa".into(),
+            title: "Longa".into(),
+            body: "Resumo.".into(),
+        }],
+        &sources,
+        "Sonho teto",
+        &mut live,
+        &mut change,
+        &mut counts,
+        &mut BTreeMap::new(),
+    )
+    .unwrap();
+    // Sem anotação cabendo na fonte, nada é gravado: nem a promovida, nem a fonte truncada.
+    assert!(change.after.is_empty());
+    assert_eq!(counts, NoteCounts::default());
+    assert!(store.get(&slug_id(Kind::Note, "longa", None)).is_err());
+    assert_eq!(store.get("inbox/longa").unwrap().body, inbox.body);
+}

@@ -57,14 +57,33 @@ pub(super) struct CandidateScore {
 /// Remove acentos comuns (PT-BR e latinos) e converte para minúsculas.
 pub(super) fn normalize_fold(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    // Na forma decomposta (NFD) o acento vem como marca combinante; o FTS5 a descarta sem
-    // quebrar a palavra, então aqui ela também some em vez de virar separador.
-    for ch in input.chars().filter(|c| !('\u{0300}'..='\u{036F}').contains(c)) {
+    // Na forma decomposta (NFD) o acento vem como marca combinante. O FTS5 descarta sem quebrar a
+    // palavra só as marcas da tabela dele; as demais separam palavras lá, inclusive as que o Rust
+    // conta como letra (U+0345), e aqui também.
+    for ch in input.chars() {
+        if fts_diacritic(ch) {
+            continue;
+        }
+        if ('\u{0300}'..='\u{036F}').contains(&ch) {
+            out.push(' ');
+            continue;
+        }
         for lower in ch.to_lowercase() {
             out.push(fold_char(lower));
         }
     }
     out
+}
+
+/// Mesma tabela de `sqlite3Fts5UnicodeIsdiacritic`, usada pelo `unicode61` com `remove_diacritics`.
+fn fts_diacritic(c: char) -> bool {
+    const LOW: u32 = 0x0802_9FDF;
+    const HIGH: u32 = 0x0003_61F8;
+    match u32::from(c) {
+        c @ 768..=799 => LOW & (1 << (c - 768)) != 0,
+        c @ 800..=817 => HIGH & (1 << (c - 800)) != 0,
+        _ => false,
+    }
 }
 
 /// Tokeniza em palavras alfanuméricas normalizadas (mesma fronteira do FTS5 `unicode61`).
@@ -508,6 +527,9 @@ mod tests {
         assert_eq!(tokenize_alnum(decomposed), vec!["acao"]);
         assert_eq!(tokenize_alnum("ação"), vec!["acao"]);
         assert_eq!(tokenize_alnum("chave_api"), vec!["chave", "api"]);
+        // Fora da tabela do FTS5 a marca separa as palavras, como no índice.
+        assert_eq!(tokenize_alnum("foo\u{0338}bar"), vec!["foo", "bar"]);
+        assert_eq!(tokenize_alnum("foo\u{0301}bar"), vec!["foobar"]);
     }
 
     #[test]

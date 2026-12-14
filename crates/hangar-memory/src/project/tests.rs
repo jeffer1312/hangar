@@ -248,6 +248,18 @@ fn readable_bundle_is_found_by_its_metadata_when_the_registry_lost_it() {
 }
 
 #[test]
+fn unreadable_bundle_metadata_blocks_allocating_another_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let private = temp.path().join("private");
+    // Diretório no lugar do arquivo: a leitura falha sem depender de permissão.
+    fs::create_dir_all(private.join("meu-app/.hangar/project.json")).unwrap();
+    let id = crate::fingerprint(b"ilegivel");
+    assert!(super::resolve_project_location(&private, &id, Some("outro-app")).is_err());
+    assert!(!private.join("outro-app").exists());
+    assert!(!private.join(super::PROJECTS_REGISTRY).exists());
+}
+
+#[test]
 fn global_index_lists_a_project_once_its_folder_exists() {
     let temp = tempfile::tempdir().unwrap();
     let private = temp.path().join("private");
