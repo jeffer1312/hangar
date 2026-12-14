@@ -296,7 +296,7 @@ export function NewConversation({
   };
 
   const handleSend = async () => {
-    if (!body || blocked || busy || !restored || recording || (!text.trim() && !attachments.length) || submitting.current) return;
+    if (!body || blocked || busy || !restored || recording || (!text.trim() && !attachments.length) || copying > 0 || submitting.current) return;
     submitting.current = true;
     try {
       // A reserva é desta máquina: encaminhada, a sessão nasce fria lá.
@@ -324,9 +324,13 @@ export function NewConversation({
     setAttachments((current) => (current.some((a) => a.uri === kept.uri) ? current : [...current, { ...kept, size: picked.size }]));
   };
 
+  // Uma cópia de cada vez: a lista e a primeira mensagem seguem a ordem da escolha, e o Enviar espera a última.
+  const copies = useRef<Promise<void>>(Promise.resolve());
+  const [copying, setCopying] = useState(0);
   const pick = (picked: PickedAttachment) => {
     setAttachError('');
-    void adopt(picked);
+    setCopying((n) => n + 1);
+    copies.current = copies.current.then(() => adopt(picked)).finally(() => { if (mounted.current) setCopying((n) => n - 1); });
   };
 
   const removeAttachment = (uri: string) => {
@@ -356,7 +360,7 @@ export function NewConversation({
   const receivedMessages = issue?.kind === 'unknown' && issue.events
     ? issue.events.filter((event) => event.kind === 'user_msg').slice(-3) : null;
   const hasContent = !!text.trim() || attachments.length > 0;
-  const canSend = !!body && !blocked && !busy && restored && !pending && !recording && hasContent;
+  const canSend = !!body && !blocked && !busy && restored && !pending && !recording && copying === 0 && hasContent;
 
   // Sem pasta escolhida o seletor ocupa o meio; escolhida, o meio fica com o título, como no PC.
   const showPicker = destinationPending && sheet === null;

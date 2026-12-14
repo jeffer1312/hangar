@@ -325,6 +325,7 @@ import { motivoCotaAntiga, type CotaContaResumo } from '@hangar/core';
 import { CreateSessionSheet } from './CreateSessionSheet';
 import { _resetNewConversationForTests } from '../../stores/newConversation';
 import { _resetCarriedForTests } from './NewConversation';
+import { retainDraftAttachment } from '../../chat/draftAttachments';
 import { useSessions } from '../../stores/sessions';
 import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
 
@@ -1448,6 +1449,27 @@ describe('CreateSessionSheet Codex', () => {
     expect(calls.upload.mock.calls.map((call) => [call[1], call[2].name])).toEqual([['nova', 'fixture.png'], ['nova', 'second.zip']]);
     expect(calls.send).toHaveBeenCalledExactlyOnceWith(server, 'nova', 'oi — 📎 board_imagem: /up/fixture.png 📎 board_arquivo: /up/second.zip');
     expect(calls.replace).toHaveBeenCalledWith('/s/server-b/nova');
+    root.unmount();
+  });
+
+  it('a cópia lenta do primeiro anexo não troca a ordem, e o Enviar espera as cópias', async () => {
+    let release!: () => void;
+    vi.mocked(retainDraftAttachment).mockImplementationOnce((a) => new Promise((resolve) => { release = () => resolve(a); }));
+    const { container, root } = await renderSheet();
+    for (const pick of ['pick-fixture', 'pick-second']) {
+      await act(async () => button(container, 'composer_adicionar_ao_chat')!.click());
+      await act(async () => button(container, pick)!.click());
+    }
+    await send(container);
+    expect(calls.create).not.toHaveBeenCalled();
+    await act(async () => release());
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    const text = container.textContent ?? '';
+    expect(text.indexOf('fixture.png')).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('fixture.png')).toBeLessThan(text.indexOf('second.zip'));
+    await send(container);
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    expect(calls.upload.mock.calls.map((call) => call[2].name)).toEqual(['fixture.png', 'second.zip']);
     root.unmount();
   });
 
