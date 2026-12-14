@@ -877,6 +877,12 @@ fn a_crash_reports_the_login_only_once_and_only_for_fresh_lines() {
     line(&mut stale,login,11.0);
     line(&mut stale,json!({"type":"result","subtype":"success","is_error":false}),12.0);
     assert_eq!(refusals(&line(&mut stale,json!({"type":"cano_saiu","rc":-9}),13.0)),0,"linha de antes do turno bom");
+
+    let mut relogged = fresh();
+    line(&mut relogged,json!({"type":"result","subtype":"success","is_error":true,"api_error_status":401}),11.0);
+    line(&mut relogged,json!({"type":"result","subtype":"success","is_error":false}),12.0);
+    line(&mut relogged,json!({"type":"cano_stderr","linha":"Not logged in · Please run /login"}),13.0);
+    assert_eq!(refusals(&line(&mut relogged,json!({"type":"cano_saiu","rc":1}),14.0)),1,"depois de um turno bom a queda volta a avisar");
 }
 
 /// A abertura que não acha o Claude, morto logo na partida, lê a recusa do stderr guardado pelo cano.

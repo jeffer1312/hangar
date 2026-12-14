@@ -1528,8 +1528,8 @@ impl ClaudeEngine {
                     if !error_reply { self.cli_note(None,format!("⚙️ Turno parado: {reason}"),effects); }
                 }
                 if !failed && subtype == "success" && !local {
-                    // O stderr de antes de um turno bom não explica uma queda depois.
-                    self.stderr_tail.clear();
+                    // O stderr de antes de um turno bom não explica uma queda depois, e um login novo pode cair de novo.
+                    self.stderr_tail.clear(); self.login_refused = false;
                     self.state.problema = None; self.state.problema_detalhe = None;
                     if std::mem::take(&mut self.problem_persisted) {
                         effects.push(Effect::PersistClaude { operation_id:None,patch:json!({"problema":null}) });

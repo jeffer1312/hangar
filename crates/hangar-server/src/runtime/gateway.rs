@@ -2513,7 +2513,11 @@ impl RuntimeRegistry {
                     // guarda linhas de logins antigos.
                     if let Some((exited,tail))=held {
                         let tail=if exited { Some(tail) } else {
-                            cano::connect(&target.binding).await.ok().filter(|fresh|fresh.snapshot.saiu.is_some()).map(|fresh|fresh.snapshot.stderr_tail.clone())
+                            match tokio::time::timeout(Duration::from_secs(2),cano::connect(&target.binding)).await {
+                                Ok(Ok(fresh))=>fresh.snapshot.saiu.is_some().then(||fresh.snapshot.stderr_tail.clone()),
+                                Ok(Err(fail))=>{ tracing::debug!(key=%target.key,code=%fail.code,"retrato novo do cano indisponível; a recusa de login não é lida"); None },
+                                Err(_)=>{ tracing::debug!(key=%target.key,"retrato novo do cano sem resposta; a recusa de login não é lida"); None },
+                            }
                         };
                         if let Some(refusal)=tail.as_deref().and_then(hangar_claude_engine::crash_refusal) {
                             self.auth_failed(&target.name,target.metadata["config_dir"].as_str().map(PathBuf::from),refusal);
