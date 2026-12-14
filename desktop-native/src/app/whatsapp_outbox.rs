@@ -743,7 +743,7 @@ mod tests {
 
     #[::gpui::test]
     fn an_empty_event_empties_the_outbox_an_open_dialog_still_holds(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+        use ::gpui::AppContext;
         let runtime = Arc::new(Runtime::new().unwrap());
         let outbox = cx.new(|_| WhatsAppOutbox { api: None, runtime, machine: String::new(), cards: Vec::new(), clock: None, edit: false });
         let list = parse(&json!({"drafts": [draft("d1", "pending")]})).unwrap();

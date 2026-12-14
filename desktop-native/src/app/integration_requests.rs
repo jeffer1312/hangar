@@ -654,7 +654,7 @@ mod tests {
 
     #[::gpui::test]
     fn drop_requests_clears_cards_and_api_even_when_a_dialog_holds_the_entity(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+        use ::gpui::AppContext;
         let runtime = Arc::new(Runtime::new().unwrap());
         let entity = cx.new(|_| IntegrationRequests {
             api: None,
