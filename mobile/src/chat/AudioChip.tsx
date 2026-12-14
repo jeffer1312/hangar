@@ -29,16 +29,18 @@ export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta
   const [carregado, setCarregado] = useState(false);
   const voiceActive = useVoiceAudioState((state) => state.voiceActive);
   const fim = status.duration > 0 && status.currentTime >= status.duration - 0.1;
+  // No iOS o pause desliga a sessão de áudio do app 100 ms depois e corta o microfone que acabou de abrir.
+  const pauseIfPlaying = () => { if (player.playing) player.pause(); };
 
   useEffect(() => {
-    if (useVoiceAudioState.getState().voiceActive) player.pause();
+    if (useVoiceAudioState.getState().voiceActive) pauseIfPlaying();
     return useVoiceAudioState.subscribe((state, previous) => {
-      if (state.voiceActive && !previous.voiceActive) player.pause();
+      if (state.voiceActive && !previous.voiceActive) pauseIfPlaying();
     });
   }, [player]);
 
   useEffect(() => {
-    if (disabled) player.pause();
+    if (disabled) pauseIfPlaying();
   }, [disabled, player]);
 
   const alternar = () => {
@@ -81,7 +83,7 @@ export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta
       </View>
       {onRemove || hideShare ? null : <AudioShare uri={uri} headers={headers} name={name} />}
       {onRemove ? (
-        <Pressable onPress={() => { player.pause(); onRemove(); }} disabled={disabled} style={styles.btn}
+        <Pressable onPress={() => { pauseIfPlaying(); onRemove(); }} disabled={disabled} style={styles.btn}
           accessibilityRole="button" accessibilityLabel={`${m.board_remover_anexo()}: ${name}`}
           accessibilityState={{ disabled }}>
           <Icon name="X" size={16} color={theme.tokens.text.secondary} />
