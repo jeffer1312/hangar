@@ -392,7 +392,7 @@ export function GroupTable({ host, pc, compact }: { host: StatusHostBlock; pc: S
     </View> : null}
     {BANDS.map((b) => <View accessible key={b} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 26 }}>
       <View style={{ width: '38%', flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
-        <View style={{ width: 9, height: 9, borderRadius: 3, backgroundColor: colors[b] }} />
+        <View style={{ width: 9, height: 9, borderRadius: RADIUS.xs, backgroundColor: colors[b] }} />
         <Text style={{ flexShrink: 1, color: c.text, fontSize: theme.base.text.xxs }}>{bandName(b)}</Text>
       </View>
       {number(bytes(pc[b].rss_bytes))}{number(pct(pc[b].cpu_pct))}
