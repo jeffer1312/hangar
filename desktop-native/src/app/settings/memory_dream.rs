@@ -213,6 +213,7 @@ enum Field {
 struct DreamPage {
     api: Api,
     runtime: Arc<Runtime>,
+    owner: WeakEntity<Hangar>,
     targets: Vec<Target>,
     config: Option<Config>,
     status: Option<Status>,
@@ -280,11 +281,11 @@ impl Hangar {
         let Some(api) = self.api.clone() else {
             return SettingsPage::new(PageHeader::new(t("dream_title")).lead(t("dream_lead")), muted(tr("settings_offline")));
         };
-        let (label, runtime) = (self.server_label(cx), self.runtime.clone());
+        let (label, runtime, owner) = (self.server_label(cx), self.runtime.clone(), cx.entity().downgrade());
         let this = &*self;
         // Vive enquanto a página é desenhada: reabrir a página relê tudo.
         let page = window.use_keyed_state(SharedString::from(format!("memory-dream-{}-{}", api.identity(), self.settings_ui.memory_epoch)), cx, |window, cx| {
-            DreamPage::new(api.clone(), runtime, this.dream_targets(label), window, cx)
+            DreamPage::new(api.clone(), runtime, owner, this.dream_targets(label), window, cx)
         });
         // O cabeçalho sai da própria página: Sonhar agora e Parar mudam o estado dela.
         let header = page.update(cx, |page, cx| {
@@ -326,7 +327,7 @@ impl Hangar {
 }
 
 impl DreamPage {
-    fn new(api: Api, runtime: Arc<Runtime>, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(api: Api, runtime: Arc<Runtime>, owner: WeakEntity<Hangar>, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut inputs = Vec::new();
         let mut subscriptions = Vec::new();
         for field in [Field::Key, Field::Hour, Field::ProjectCap, Field::MonthCap] {
@@ -349,6 +350,7 @@ impl DreamPage {
         let mut page = Self {
             api,
             runtime,
+            owner,
             targets,
             config: None,
             status: None,
@@ -1290,12 +1292,34 @@ impl Render for DreamPage {
             None => usd(status.month.key_usd),
         };
         let spent = tr_shared("dream_month_value", &[("key", &key_spent), ("account", &usd(status.month.account_usd))]);
+        let dream_weak = cx.entity().downgrade();
+        let dream_reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+            let _ = dream_weak.update(cx, |this, cx| this.load(window, cx));
+        });
+        let dream_picker = self
+            .owner
+            .update(cx, |h, cx| {
+                h.render_api_key_picker(
+                    "dream-api-key-picker",
+                    super::super::api_keys::Feature::MemoryDream,
+                    tr_shared("api_keys_select_none", &[]),
+                    Some(dream_reload),
+                    cx,
+                )
+            })
+            .ok();
+        let dream_key_ctrl = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(dream_picker)
+            .child(self.field_control(Field::Key, 180., "dream_key"))
+            .into_any_element();
         let settings = settings_box()
             .child(setting_row(false, IconName::Moon, t("dream_enabled"), div().child(t(if status.private_memory { "memory_beta_dream_enabled" } else { "dream_enabled_hint" })), true, enabled.into_any_element()))
             .when(!status.private_memory, |el| el.child(setting_row(false, IconName::User, t("dream_user_memory"), div().child(t("dream_user_memory_hint")), true, user_memory.into_any_element())))
             .child(setting_row(false, IconName::Server, t("dream_machine"), machine_desc, true, self.machine_picker(&config, cx)))
-            .child(setting_row(false, IconName::Key, t("dream_key"), self.described(Some("dream_key_hint"), Field::Key), true,
-                self.field_control(Field::Key, 220., "dream_key")))
+            .child(setting_row(false, IconName::Key, t("dream_key"), self.described(Some("dream_key_hint"), Field::Key), true, dream_key_ctrl))
             .child(setting_row(false, IconName::Clock, t("dream_hour"), self.described(None, Field::Hour), true,
                 self.field_control(Field::Hour, 88., "dream_hour")))
             .child(setting_row(false, IconName::Coins, t("dream_project_cap"), self.described(Some(if status.private_memory { "memory_beta_dream_cap" } else { "dream_project_cap_hint" }), Field::ProjectCap),

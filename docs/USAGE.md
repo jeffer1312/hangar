@@ -901,11 +901,11 @@ A busca começa por texto em cada projeto e funciona sem credencial. Para encont
 outras palavras, o dono pode autorizar o **Qwen3 Embedding 8B** pelo OpenRouter. A conta
 escolhida para escrever resumos continua independente.
 
-1. No **Cofre** local do servidor, crie uma entrada chamada `OpenRouter Memória` com
-   uma chave dedicada do OpenRouter e limite de gasto. A política **Liberada** permite o uso
-   em segundo plano e também permite que os agentes usem a chave sem pedir. Se preferir
-   **Pedir sempre**, a busca permanece local. Um cofre hospedado em outra máquina não
-   fornece credenciais a esta função.
+1. Em **Configurações → Chaves de API** (ou direto no seletor em **Configurações → Memória →
+   Notas do projeto**), cadastre uma chave do **OpenRouter** (recomendado com limite de gasto) e
+   vincule-a à **Busca por significado**. Quem já usava a entrada `OpenRouter Memória` com política
+   **Liberada** no **Cofre** local continua funcionando sem copiar o segredo para fora do Cofre,
+   enquanto não houver chave vinculada no cadastro central.
 2. No desktop ou no celular, abra **Configurações → Memória → Notas do projeto**. Na sessão
    privada do projeto, escolha **Revisar envio**. Confira o identificador, os dados e a estimativa
    para preparar o índice. O valor usa um teto por milhão de tokens e uma estimativa conservadora

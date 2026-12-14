@@ -855,6 +855,12 @@ impl Hangar {
         cx.notify();
     }
 
+    pub(super) fn reload_server_config_if_loaded(&mut self, cx: &mut Context<Self>) {
+        if !self.server_config.fields.is_empty() {
+            self.load_server_config(cx);
+        }
+    }
+
     fn load_server_config(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let s = &mut self.server_config;
@@ -1713,6 +1719,30 @@ impl Hangar {
                 .child(Select::new(picker).small().disabled(off).accessibility_label(tr(field.label))).into_any_element()),
             Kind::Text | Kind::Secret => None,
         };
+        let key_picker = api_keys::Feature::from_config_key(key).map(|feature| {
+            let picker_id: &'static str = match feature {
+                api_keys::Feature::JevMain => "api-key-picker-jev-main",
+                api_keys::Feature::JevAux => "api-key-picker-jev-aux",
+                api_keys::Feature::VoiceTranscription => "api-key-picker-voice-stt",
+                api_keys::Feature::VoiceOrg => "api-key-picker-voice-org",
+                api_keys::Feature::VoiceBriefing => "api-key-picker-voice-briefing",
+                api_keys::Feature::VoiceTts => "api-key-picker-voice-tts",
+                api_keys::Feature::MemorySemantic => "api-key-picker-memory-semantic",
+                api_keys::Feature::MemoryDream => "api-key-picker-memory-dream",
+            };
+            div()
+                .mt(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(self.render_api_key_picker(
+                    picker_id,
+                    feature,
+                    tr_shared("api_keys_select_none", &[]),
+                    None,
+                    cx,
+                ))
+        });
         let removing = s.removing(key);
         let below = custom.or_else(|| matches!(field.kind, Kind::Text | Kind::Secret).then_some(input).flatten().map(|i| {
             let mask = (field.kind == Kind::Secret && !removing).then(|| s.secret_mask(key)).flatten();
@@ -1760,7 +1790,7 @@ impl Hangar {
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
                     .child(div().font_weight(FontWeight::MEDIUM).child(tr(field.label))).child(self.config_badges(key)))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(field.help)))
-                .children(verdict).children(below).children(removal)
+                .children(verdict).children(key_picker).children(below).children(removal)
                 .children(error.map(|error| div().id(SharedString::from(format!("server-{key}-error"))).role(Role::Alert)
                     .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error.to_owned()))));
         let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(14.))

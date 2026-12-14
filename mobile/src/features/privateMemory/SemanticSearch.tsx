@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { memorySemanticCost, memorySemanticDescription, type MemorySemantic } from '@hangar/core';
+import { memorySemanticCost, memorySemanticDescription, type MemorySemantic, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
 import { PlainRow, SwitchRow } from '../dream/rows';
 import { MachineRow } from '../machines/MachineRows';
 import { TourAnchor } from '../tour/TourAnchor';
 
 type Props = {
+  server: Server;
   status: MemorySemantic;
   paused: boolean;
   busy: boolean;
@@ -14,13 +16,22 @@ type Props = {
   onAction: (enabled?: boolean, firstPrompt?: boolean) => void;
 };
 
-export function SemanticSearch({ status, paused, busy, reviewing, onAction, onCancel }: Props) {
+export function SemanticSearch({ server, status, paused, busy, reviewing, onAction, onCancel }: Props) {
   const description = [memorySemanticDescription(status)];
   if (status.first_prompt_supported === true) {
     description.push(m.memory_first_prompt_local());
     if (status.enabled) description.push(status.first_prompt ? m.memory_first_prompt_on() : m.memory_first_prompt_off());
   }
   return <>
+    <ApiKeyPickerRow
+      server={server}
+      feature="memory_semantic"
+      title={m.api_keys_semantic_key_label()}
+      description={m.api_keys_semantic_key_hint()}
+      noneLabel={m.api_keys_semantic_disabled()}
+      disabled={busy}
+      onChanged={() => onAction()}
+    />
     <TourAnchor id="settings-memory-semantic">
       <PlainRow title={m.memory_semantic_title()} description={description.join('\n\n')} />
     </TourAnchor>
@@ -34,7 +45,7 @@ export function SemanticSearch({ status, paused, busy, reviewing, onAction, onCa
 }
 
 // A escolha só vive enquanto esta confirmação está aberta.
-function Review({ status, paused, busy, onAction, onCancel }: Omit<Props, 'reviewing'>) {
+function Review({ status, paused, busy, onAction, onCancel }: Omit<Props, 'reviewing' | 'server'>) {
   const [includeFirstPrompt, setIncludeFirstPrompt] = useState(false);
   const canEnable = !busy && !paused && status.available && status.state === 'off' && !!status.consent_id;
   return <>

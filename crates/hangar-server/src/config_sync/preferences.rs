@@ -296,6 +296,9 @@ fn providers(value: &Value) -> Result<Value, String> {
             };
             fields[name] = json!(value.trim());
         }
+        if let Some(key_id) = item.get("api_key_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            fields["api_key_id"] = json!(key_id);
+        }
         let id = fields["id"].as_str().unwrap();
         if id.is_empty() || id.chars().count() > 64 {
             return Err(format!("{place} sem id"));

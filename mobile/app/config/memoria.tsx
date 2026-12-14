@@ -4,6 +4,7 @@ import { Stack, useRouter } from 'expo-router';
 import { dismissDreamSuggestion, dreamErrorText, dreamFactsText, dreamLastText, dreamMonthText, dreamRowState, parseDreamCap, putDreamConfig, startDream,
   validDreamHour, type DreamConfigPatch } from '@hangar/core';
 import { PrivateMemory } from '../../src/features/privateMemory/PrivateMemory';
+import { ApiKeyPickerRow } from '../../src/features/apiKeys/ApiKeyPickerRow';
 import { ProgressCard } from '../../src/features/dream/ProgressCard';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
@@ -62,6 +63,8 @@ export default function Memoria() {
           value={config.machine ? d.labelOf(config.machine) : '—'} error={[...unconfirmed, ...unreachable].join('\n') || undefined}
           options={servers.map((s) => ({ id: s.id, title: s.label, selected: !!config.machine && configs[s.id]?.this_machine === config.machine, disabled: !configs[s.id] }))}
           onPick={chooseMachine} />
+        <ApiKeyPickerRow server={dreamer} feature="memory_dream" title={m.dream_key()} description={m.dream_key_hint()}
+          disabled={busy} onChanged={() => void d.reload()} />
         <FieldRow key={config.api_key} title={m.dream_key()} description={m.dream_key_hint()} value="" placeholder={config.api_key || '—'} secureTextEntry
           disabled={busy} onCommit={(text) => (text.trim() ? put({ api_key: text.trim() }) : true)} />
         <FieldRow title={m.dream_hour()} value={config.hour} keyboardType="numbers-and-punctuation" disabled={busy}

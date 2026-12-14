@@ -57,18 +57,18 @@ impl Default for Service {
 }
 
 impl Service {
-    pub(super) fn changed(&self) {
+    pub(crate) fn changed(&self) {
         self.wake.notify_one();
     }
 
     fn start(
         &self,
-        credential: vault::LockedEntry,
+        credential: ResolvedCredential,
         inputs: Vec<String>,
         timeout: Duration,
     ) -> Sending {
         let version = version(&credential);
-        let token = credential.entry.password;
+        let token = credential.secret;
         #[cfg(test)]
         let mock = self.transport;
         let mut response = async move {
@@ -80,7 +80,7 @@ impl Service {
             openrouter::embed(&token, &inputs, timeout).await
         }
         .boxed();
-        // Inicia o POST sob as travas do Cofre e da memória. A espera de rede fica fora delas.
+        // Inicia o POST sob as travas da credencial e da memória. A espera de rede fica fora delas.
         if let Some(answer) = response.as_mut().now_or_never() {
             response = futures_util::future::ready(answer).boxed();
         }
@@ -128,8 +128,26 @@ impl Service {
 
 const CREDENTIAL: &str = "OpenRouter Memória";
 
-// O ambiente geral é herdado por sessões. A chave dedicada fica no cofre deste servidor.
-async fn key(st: &AppState) -> Option<vault::LockedEntry> {
+struct ResolvedCredential {
+    id: String,
+    updated_at: f64,
+    secret: zeroize::Zeroizing<String>,
+    _vault_lease: Option<vault::LockedEntry>,
+}
+
+// Prioriza a chave OpenRouter vinculada no cadastro central (`Chaves de API`) e mantém leitura
+// do Cofre legado como reserva sem copiar segredos do Cofre para texto puro.
+async fn key(st: &AppState) -> Option<ResolvedCredential> {
+    if let Some(bound) = crate::api_keys::semantic_key(st) {
+        let cred = ResolvedCredential {
+            id: bound.id,
+            updated_at: bound.updated_at,
+            secret: bound.secret,
+            _vault_lease: None,
+        };
+        st.embeddings.observed(&version(&cred));
+        return Some(cred);
+    }
     if !matches!(
         vault::config::placement(&st.hangar_dir),
         Ok(vault::config::Placement::Owner)
@@ -143,17 +161,25 @@ async fn key(st: &AppState) -> Option<vault::LockedEntry> {
     .await
     .ok()?
     .ok()?;
-    let token = &entry.entry.password;
-    st.embeddings.observed(&version(&entry));
-    (matches!(entry.entry.policy, vault::Policy::Free)
-        && token.starts_with("sk-or-")
-        && token.len() > 10
-        && token.bytes().all(|b| b.is_ascii_graphic()))
-    .then_some(entry)
+    let valid_token = matches!(entry.entry.policy, vault::Policy::Free)
+        && entry.entry.password.starts_with("sk-or-")
+        && entry.entry.password.len() > 10
+        && entry.entry.password.bytes().all(|b| b.is_ascii_graphic());
+    if !valid_token {
+        return None;
+    }
+    let cred = ResolvedCredential {
+        id: entry.entry.id.clone(),
+        updated_at: entry.entry.updated_at,
+        secret: entry.entry.password.clone(),
+        _vault_lease: Some(entry),
+    };
+    st.embeddings.observed(&version(&cred));
+    Some(cred)
 }
 
-fn version(lease: &vault::LockedEntry) -> Version {
-    (lease.entry.id.clone(), lease.entry.updated_at.to_bits())
+fn version(cred: &ResolvedCredential) -> Version {
+    (cred.id.clone(), cred.updated_at.to_bits())
 }
 
 fn diagnostic(st: &AppState) {
@@ -491,7 +517,7 @@ fn admit(
     generation: u64,
     grant: &SemanticGrant,
     plan: semantic::Plan,
-    credential: vault::LockedEntry,
+    credential: ResolvedCredential,
 ) -> Result<(semantic::Plan, Receipt, Sending), Error> {
     if !valid(st, generation, store.project_id()?, grant) {
         return Err(Error::Disabled);

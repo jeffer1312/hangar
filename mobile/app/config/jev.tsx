@@ -3,6 +3,7 @@ import { AccessibilityInfo, Pressable, ScrollView, Text, TextInput, View } from 
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { getComputerControlEnabled, getJevAuxCliproxy, listJevAuxModels, patchConfigForServer, sameJevAuxUrl, type JevAuxCliproxy } from '@hangar/core';
 import { BlockHead, Box, ConfigRow, Disclosure, Muted, RowShell, ScopeChips, ServerConfigPage, useInputStyle } from '../../src/features/config/ServerConfigParts';
+import { ApiKeyPickerRow } from '../../src/features/apiKeys/ApiKeyPickerRow';
 import { AnchoredPanel } from '../../src/ui/AnchoredPanel';
 import { Icon } from '../../src/ui/Icon';
 import { Pill } from '../../src/features/config/PageHeader';
@@ -119,6 +120,7 @@ export default function Jev() {
 
       <BlockHead title={m.browser_jev_decisions_title()} help={m.browser_jev_decisions_help()} />
       <Box>
+        <ApiKeyPickerRow server={server} feature="jev_main" onChanged={cfg.reload} />
         <ConfigRow cfg={cfg} k="jev_api_key" />
       </Box>
       <Disclosure open={advanced} label={m.jev_advanced()} onChange={setAdvanced} />
@@ -158,6 +160,7 @@ export default function Jev() {
             <Text accessibilityRole="alert" style={[styles.note, { color: failed }]}>{m.browser_jev_aux_cliproxy_error({ e: cliproxyError })}</Text>
           ) : null}
           <Box>
+            <ApiKeyPickerRow server={server} feature="jev_aux" onChanged={cfg.reload} />
             <ConfigRow cfg={cfg} k="jev_aux_base_url" />
             <ConfigRow cfg={cfg} k="jev_aux_api_key" />
             <ModelField cfg={cfg} models={fetchValid ? models : []}

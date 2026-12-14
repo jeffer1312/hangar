@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MenuView } from '@react-native-menu/menu';
 import { ehEstilo, listarVozesTts, parseTranscriptionProviders, saldoTts, type TtsVoz } from '@hangar/core';
 import { BlockHead, Box, Chip, ConfigRow, Disclosure, Muted, RowShell, ScopeChips, ServerConfigPage, useInputStyle } from '../../src/features/config/ServerConfigParts';
+import { ApiKeyPickerRow } from '../../src/features/apiKeys/ApiKeyPickerRow';
 import { Pill } from '../../src/features/config/PageHeader';
 import { Segmented } from '../../src/features/config/Segmented';
 import { Slider } from '../../src/features/config/Slider';
@@ -89,6 +90,9 @@ export default function Voice() {
     <ServerConfigPage title={m.native_settings_page_voice()} cfg={cfg}>
       <BlockHead title={m.native_voice_transcribe()} help={m.native_voice_transcribe_help()} right={<Status text={transcribe} />} />
       {!transcribe ? <Muted>{m.native_voice_transcribe_no_key()}</Muted> : null}
+      <Box>
+        <ApiKeyPickerRow server={cfg.server} feature="voice_transcription" onChanged={cfg.reload} />
+      </Box>
       {rows(['groq_api_key'])}
       <View style={styles.links}>
         <Pill icon="ExternalLink" label={m.native_voice_create_key()} onPress={() => { void Linking.openURL('https://console.groq.com/keys'); }} />
@@ -124,9 +128,19 @@ export default function Voice() {
       ) : null}
       {!organization || organization.v === 'external_api' ? (
         <>
+          <Box>
+            <ApiKeyPickerRow server={cfg.server} feature="voice_org" onChanged={cfg.reload} />
+          </Box>
           {rows(SECTIONS[1])}
           <Disclosure open={open.briefing} label={m.native_voice_briefing_own()} onChange={toggle('briefing')} />
-          {open.briefing ? rows(SECTIONS[2]) : null}
+          {open.briefing ? (
+            <>
+              <Box>
+                <ApiKeyPickerRow server={cfg.server} feature="voice_briefing" onChanged={cfg.reload} />
+              </Box>
+              {rows(SECTIONS[2])}
+            </>
+          ) : null}
         </>
       ) : null}
 
@@ -136,6 +150,7 @@ export default function Voice() {
       {open.eleven ? (
         <>
           <Box>
+            <ApiKeyPickerRow server={cfg.server} feature="voice_tts" onChanged={cfg.reload} />
             <ConfigRow cfg={cfg} k="elevenlabs_api_key" removable />
             {elevenKey ? <VoiceRow cfg={cfg} /> : null}
           </Box>

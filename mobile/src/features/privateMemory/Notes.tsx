@@ -219,7 +219,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
           setTeamSeed(null);
         }} />
       </TourAnchor> : null}
-      {semantic ? <SemanticSearch status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
+      {semantic ? <SemanticSearch server={server} status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
         onCancel={() => setReviewing(false)}
         onAction={(enabled, firstPrompt) => void request(async () => {
           const result = enabled === undefined ? await api.semanticStatus() : await api.semantic(enabled, semantic, firstPrompt);

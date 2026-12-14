@@ -1,0 +1,1274 @@
+//! Página "Chaves de API" e seletor compatível compartilhado por Memória, Sonho, Jev e Voz.
+//! Cada chave pertence a um provedor; cada recurso filtra apenas os provedores que aceita e vincula pelo `id`.
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui_kit::component::menu::PopupMenuItem;
+
+use super::*;
+use super::settings::{Page, PageHeader, SettingsPage, section_head, settings_alert_banner, settings_box};
+use super::vault::{alert, alert_banner, chip, muted};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Provider {
+    Openrouter,
+    Openai,
+    Anthropic,
+    Groq,
+    Elevenlabs,
+    Typesafe,
+    Custom,
+}
+
+impl Provider {
+    pub(super) const ALL: [Self; 7] = [
+        Self::Openrouter,
+        Self::Openai,
+        Self::Anthropic,
+        Self::Groq,
+        Self::Elevenlabs,
+        Self::Typesafe,
+        Self::Custom,
+    ];
+
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Openrouter => "openrouter",
+            Self::Openai => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Groq => "groq",
+            Self::Elevenlabs => "elevenlabs",
+            Self::Typesafe => "typesafe",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub(super) const fn badge(self) -> &'static str {
+        match self {
+            Self::Openrouter => "OR",
+            Self::Openai => "OA",
+            Self::Anthropic => "AN",
+            Self::Groq => "GQ",
+            Self::Elevenlabs => "EL",
+            Self::Typesafe => "TS",
+            Self::Custom => "URL",
+        }
+    }
+
+    pub(super) fn label(self) -> String {
+        tr_shared(&format!("api_keys_provider_{}", self.as_str()), &[])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Feature {
+    MemorySemantic,
+    MemoryDream,
+    JevMain,
+    JevAux,
+    VoiceTranscription,
+    VoiceOrg,
+    VoiceBriefing,
+    VoiceTts,
+}
+
+impl Feature {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::MemorySemantic => "memory_semantic",
+            Self::MemoryDream => "memory_dream",
+            Self::JevMain => "jev_main",
+            Self::JevAux => "jev_aux",
+            Self::VoiceTranscription => "voice_transcription",
+            Self::VoiceOrg => "voice_org",
+            Self::VoiceBriefing => "voice_briefing",
+            Self::VoiceTts => "voice_tts",
+        }
+    }
+
+    pub(super) fn label(self) -> String {
+        tr_shared(&format!("api_keys_feature_{}", self.as_str()), &[])
+    }
+
+    pub(super) const fn allowed(self) -> &'static [Provider] {
+        match self {
+            Self::MemorySemantic => &[Provider::Openrouter],
+            Self::MemoryDream => &[Provider::Anthropic],
+            Self::JevMain => &[Provider::Typesafe, Provider::Openrouter],
+            Self::JevAux | Self::VoiceOrg | Self::VoiceBriefing => &[
+                Provider::Openrouter,
+                Provider::Openai,
+                Provider::Groq,
+                Provider::Custom,
+            ],
+            Self::VoiceTranscription => &[
+                Provider::Groq,
+                Provider::Openai,
+                Provider::Elevenlabs,
+                Provider::Custom,
+            ],
+            Self::VoiceTts => &[Provider::Elevenlabs],
+        }
+    }
+
+    pub(super) const fn settings_page(self) -> Page {
+        match self {
+            Self::MemorySemantic | Self::MemoryDream => Page::Memory,
+            Self::JevMain | Self::JevAux => Page::Jev,
+            Self::VoiceTranscription | Self::VoiceOrg | Self::VoiceBriefing | Self::VoiceTts => Page::Voice,
+        }
+    }
+
+    pub(super) fn from_config_key(key: &str) -> Option<Self> {
+        match key {
+            "jev_api_key" => Some(Self::JevMain),
+            "jev_aux_api_key" => Some(Self::JevAux),
+            "groq_api_key" => Some(Self::VoiceTranscription),
+            "llm_api_key" => Some(Self::VoiceOrg),
+            "llm_briefing_api_key" => Some(Self::VoiceBriefing),
+            "elevenlabs_api_key" => Some(Self::VoiceTts),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub(super) struct Entry {
+    pub(super) id: String,
+    pub(super) provider: Provider,
+    pub(super) name: String,
+    #[serde(default)]
+    pub(super) base_url: String,
+    #[serde(default)]
+    pub(super) tail: String,
+    #[serde(default)]
+    pub(super) usages: Vec<Feature>,
+}
+
+impl Entry {
+    pub(super) fn option_label(&self, show_provider: bool) -> String {
+        let prov = self.provider.label();
+        let show = show_provider && !self.name.eq_ignore_ascii_case(&prov);
+        if show {
+            format!("{} · {prov} (••••{})", self.name, self.tail)
+        } else {
+            format!("{} (••••{})", self.name, self.tail)
+        }
+    }
+
+    fn subtitle(&self) -> String {
+        let prov = self.provider.label();
+        let mut parts = Vec::new();
+        if !self.name.eq_ignore_ascii_case(&prov) {
+            parts.push(prov);
+        }
+        if self.provider == Provider::Custom && !self.base_url.is_empty() {
+            parts.push(self.base_url.clone());
+        }
+        parts.push(format!("••••{}", self.tail));
+        parts.join(" · ")
+    }
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub(super) struct Snapshot {
+    #[serde(default)]
+    pub(super) keys: Vec<Entry>,
+    #[serde(default)]
+    pub(super) bindings: BTreeMap<Feature, Option<String>>,
+}
+
+impl Snapshot {
+    pub(super) fn bound_entry(&self, feature: Feature) -> Option<&Entry> {
+        let id = self.bindings.get(&feature)?.as_deref()?;
+        self.keys.iter().find(|k| k.id == id)
+    }
+
+    pub(super) fn compatible(&self, feature: Feature) -> Vec<Entry> {
+        let allowed = feature.allowed();
+        self.keys
+            .iter()
+            .filter(|k| allowed.contains(&k.provider))
+            .cloned()
+            .collect()
+    }
+
+    fn default_name_for(&self, provider: Provider) -> String {
+        let base = provider.label();
+        let count = self.keys.iter().filter(|k| k.provider == provider).count();
+        if count == 0 {
+            base
+        } else {
+            format!("{base} ({})", count + 1)
+        }
+    }
+}
+
+/// Cache das chaves do servidor ativo, usado pela página central e pelos seletores das outras páginas.
+#[derive(Default)]
+pub(super) struct ApiKeysState {
+    pub(super) connection: u64,
+    pub(super) loading: bool,
+    pub(super) busy: bool,
+    pub(super) snapshot: Option<Result<Snapshot, String>>,
+    pub(super) notice: Option<String>,
+    pub(super) error: Option<String>,
+}
+
+fn default_provider_for(feature: Option<Feature>) -> Provider {
+    feature
+        .and_then(|f| f.allowed().first().copied())
+        .unwrap_or(Provider::Openrouter)
+}
+
+fn allowed_providers(feature: Option<Feature>) -> &'static [Provider] {
+    feature.map(Feature::allowed).unwrap_or(&Provider::ALL)
+}
+
+fn format_usages(usages: &[Feature]) -> String {
+    usages
+        .iter()
+        .map(|f| f.label())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Formulário modal para criar ou editar uma chave de API.
+struct ApiKeyForm {
+    api: Api,
+    runtime: Arc<Runtime>,
+    hangar: WeakEntity<Hangar>,
+    editing: Option<Entry>,
+    bind_feature: Option<Feature>,
+    existing: Snapshot,
+    provider: Provider,
+    name: Entity<InputState>,
+    base_url: Entity<InputState>,
+    secret: Entity<InputState>,
+    saving: bool,
+    error: Option<String>,
+    on_saved: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+impl ApiKeyForm {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        api: Api,
+        runtime: Arc<Runtime>,
+        hangar: WeakEntity<Hangar>,
+        editing: Option<Entry>,
+        bind_feature: Option<Feature>,
+        existing: Snapshot,
+        on_saved: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let provider = editing
+            .as_ref()
+            .map(|e| e.provider)
+            .unwrap_or_else(|| default_provider_for(bind_feature));
+        let default_name = existing.default_name_for(provider);
+        let name = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .placeholder(tr_shared("api_keys_name_optional", &[("name", &default_name)]));
+            if let Some(entry) = &editing {
+                input.set_value(entry.name.clone(), window, cx);
+            }
+            input
+        });
+        let base_url = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .placeholder(tr_shared("api_keys_base_url_placeholder", &[]));
+            if let Some(entry) = &editing {
+                if !entry.base_url.is_empty() {
+                    input.set_value(entry.base_url.clone(), window, cx);
+                }
+            }
+            input
+        });
+        let secret = cx.new(|cx| {
+            let placeholder = if editing.is_some() {
+                tr_shared("api_keys_secret_replace_placeholder", &[])
+            } else {
+                tr_shared("api_keys_secret_placeholder", &[])
+            };
+            InputState::new(window, cx).masked(true).placeholder(placeholder)
+        });
+        Self {
+            api,
+            runtime,
+            hangar,
+            editing,
+            bind_feature,
+            existing,
+            provider,
+            name,
+            base_url,
+            secret,
+            saving: false,
+            error: None,
+            on_saved,
+        }
+    }
+
+    fn set_provider(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        self.provider = provider;
+        let default_name = self.existing.default_name_for(provider);
+        self.name.update(cx, |input, cx| {
+            input.set_placeholder(
+                tr_shared("api_keys_name_optional", &[("name", &default_name)]),
+                window,
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let name = self.name.read(cx).value().trim().to_owned();
+        let base_url = self.base_url.read(cx).value().trim().to_owned();
+        let secret = self.secret.read(cx).value().trim().to_owned();
+
+        if self.editing.is_none() && secret.is_empty() {
+            self.error = Some(tr_shared("api_keys_secret_placeholder", &[]));
+            cx.notify();
+            return;
+        }
+        if self.provider == Provider::Custom
+            && !(base_url.starts_with("http://") || base_url.starts_with("https://"))
+        {
+            self.error = Some(tr_shared("api_keys_base_url_placeholder", &[]));
+            cx.notify();
+            return;
+        }
+
+        self.saving = true;
+        self.error = None;
+        let api = self.api.clone();
+        let editing_id = self.editing.as_ref().map(|e| e.id.clone());
+        let provider = self.provider;
+        let bind_feature = self.bind_feature;
+        let on_saved = self.on_saved.clone();
+        let hangar = self.hangar.clone();
+
+        let body = if editing_id.is_some() {
+            let mut map = serde_json::Map::new();
+            if !name.is_empty() {
+                map.insert("name".into(), json!(name));
+            }
+            if provider == Provider::Custom {
+                map.insert("base_url".into(), json!(base_url));
+            }
+            if !secret.is_empty() {
+                map.insert("secret".into(), json!(secret));
+            }
+            Value::Object(map)
+        } else {
+            let mut map = serde_json::Map::new();
+            map.insert("provider".into(), json!(provider.as_str()));
+            if !name.is_empty() {
+                map.insert("name".into(), json!(name));
+            }
+            if provider == Provider::Custom {
+                map.insert("base_url".into(), json!(base_url));
+            }
+            map.insert("secret".into(), json!(secret));
+            if let Some(feature) = bind_feature {
+                map.insert("bind_feature".into(), json!(feature.as_str()));
+            }
+            Value::Object(map)
+        };
+
+        run(
+            &self.runtime,
+            async move {
+                if let Some(id) = editing_id {
+                    api.server_send(reqwest::Method::PATCH, &["api-keys", &id], Some(body), 15)
+                        .await
+                } else {
+                    api.server_send(reqwest::Method::POST, &["api-keys"], Some(body), 15)
+                        .await
+                }
+            },
+            window,
+            cx,
+            move |this: &mut Self, result, window, cx| {
+                this.saving = false;
+                match result.and_then(|v| {
+                    serde_json::from_value::<Snapshot>(v).map_err(|_| Failure {
+                        status: None,
+                        detail: tr("invalid_response"),
+                        retry_after: None,
+                        uncertain: false,
+                        code: None,
+                    })
+                }) {
+                    Ok(snapshot) => {
+                        let notice = match bind_feature {
+                            Some(feature) => tr_shared(
+                                "api_keys_bound_notice",
+                                &[("feature", &feature.label())],
+                            ),
+                            None => tr_shared("api_keys_saved_notice", &[]),
+                        };
+                        let _ = hangar.update(cx, |h, cx| {
+                            h.apply_api_keys_snapshot(snapshot, Some(notice), cx);
+                        });
+                        if let Some(cb) = &on_saved {
+                            cb(window, cx);
+                        }
+                        window.close_dialog(cx);
+                    }
+                    Err(error) => {
+                        this.error = Some(Hangar::fetch_failure(&error));
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+}
+
+impl Render for ApiKeyForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let off = self.saving;
+        let allowed = allowed_providers(self.bind_feature);
+        let editing = self.editing.clone();
+        let provider = self.provider;
+        let field = |label: String, control: AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                .child(control)
+        };
+
+        let provider_control = if editing.is_some() || allowed.len() == 1 {
+            div()
+                .px_3()
+                .py(px(7.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::inset())
+                .text_color(theme::muted())
+                .child(provider.label())
+                .into_any_element()
+        } else {
+            let weak = cx.entity().downgrade();
+            Button::new("api-key-form-provider")
+                .outline()
+                .small()
+                .w_full()
+                .disabled(off)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(provider.label())
+                        .child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())),
+                )
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    let mut menu = sidebar::menu_style(menu).min_w(px(260.));
+                    for &p in allowed {
+                        let weak = weak.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(p.label())
+                                .checked(p == provider)
+                                .on_click(move |_, window, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.set_provider(p, window, cx)
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                })
+                .into_any_element()
+        };
+
+        let save_label = if editing.is_some() {
+            tr_shared("api_keys_save_changes", &[])
+        } else if self.bind_feature.is_some() {
+            tr_shared("api_keys_save_and_bind", &[])
+        } else {
+            tr_shared("api_keys_save", &[])
+        };
+
+        let rotate_notice = editing
+            .as_ref()
+            .filter(|e| !e.usages.is_empty())
+            .map(|e| {
+                settings_alert_banner(
+                    theme::Alert::Warning,
+                    tr_shared("api_keys_rotate_notice", &[("uses", &format_usages(&e.usages))]),
+                )
+            });
+
+        div()
+            .id("api-key-form")
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .text_size(px(13.))
+            .child(field(tr_shared("api_keys_provider", &[]), provider_control))
+            .when(provider == Provider::Custom, |el| {
+                el.child(field(
+                    tr_shared("api_keys_base_url", &[]),
+                    Input::new(&self.base_url)
+                        .small()
+                        .disabled(off)
+                        .aria_label(tr_shared("api_keys_base_url", &[]))
+                        .into_any_element(),
+                ))
+            })
+            .child(field(
+                tr_shared(
+                    if editing.is_some() {
+                        "api_keys_secret_replace"
+                    } else {
+                        "api_keys_secret"
+                    },
+                    &[],
+                ),
+                Input::new(&self.secret)
+                    .small()
+                    .mask_toggle()
+                    .disabled(off)
+                    .aria_label(tr_shared("api_keys_secret", &[]))
+                    .into_any_element(),
+            ))
+            .when(editing.is_none(), |el| {
+                el.child(muted(tr_shared("api_keys_secret_hint", &[])).text_size(px(12.)))
+            })
+            .child(field(
+                tr_shared("api_keys_name", &[]),
+                Input::new(&self.name)
+                    .small()
+                    .disabled(off)
+                    .aria_label(tr_shared("api_keys_name", &[]))
+                    .into_any_element(),
+            ))
+            .when(editing.is_some(), |el| {
+                el.child(muted(tr_shared("api_keys_name_rename_hint", &[])).text_size(px(12.)))
+            })
+            .children(rotate_notice)
+            .children(self.error.clone().map(|err| alert("api-key-form-error", err)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(
+                        Button::new("api-key-form-cancel")
+                            .ghost()
+                            .small()
+                            .label(tr("cancel"))
+                            .disabled(off)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("api-key-form-save")
+                            .primary()
+                            .small()
+                            .label(save_label)
+                            .loading(off)
+                            .disabled(off)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    ),
+            )
+    }
+}
+
+/// Modal de confirmação de exclusão, avisando os recursos que serão desvinculados.
+struct ApiKeyDeleteDialog {
+    api: Api,
+    runtime: Arc<Runtime>,
+    hangar: WeakEntity<Hangar>,
+    entry: Entry,
+    deleting: bool,
+    error: Option<String>,
+}
+
+impl ApiKeyDeleteDialog {
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.deleting {
+            return;
+        }
+        self.deleting = true;
+        self.error = None;
+        let api = self.api.clone();
+        let id = self.entry.id.clone();
+        let hangar = self.hangar.clone();
+        run(
+            &self.runtime,
+            async move {
+                api.server_send(reqwest::Method::DELETE, &["api-keys", &id], None, 15)
+                    .await
+            },
+            window,
+            cx,
+            move |this: &mut Self, result, window, cx| {
+                this.deleting = false;
+                match result.and_then(|v| {
+                    serde_json::from_value::<Snapshot>(v).map_err(|_| Failure {
+                        status: None,
+                        detail: tr("invalid_response"),
+                        retry_after: None,
+                        uncertain: false,
+                        code: None,
+                    })
+                }) {
+                    Ok(snapshot) => {
+                        let notice = tr_shared("api_keys_deleted_notice", &[]);
+                        let _ = hangar.update(cx, |h, cx| {
+                            h.apply_api_keys_snapshot(snapshot, Some(notice), cx);
+                        });
+                        window.close_dialog(cx);
+                    }
+                    Err(error) => {
+                        this.error = Some(Hangar::fetch_failure(&error));
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+}
+
+impl Render for ApiKeyDeleteDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let off = self.deleting;
+        let in_use = !self.entry.usages.is_empty();
+        let body = if in_use {
+            settings_alert_banner(
+                theme::Alert::Warning,
+                tr_shared("api_keys_delete_in_use", &[("uses", &format_usages(&self.entry.usages))]),
+            )
+            .into_any_element()
+        } else {
+            muted(tr_shared("api_keys_delete_unused", &[])).into_any_element()
+        };
+        let confirm_label = tr_shared(
+            if in_use {
+                "api_keys_delete_unbind_confirm"
+            } else {
+                "api_keys_delete_confirm"
+            },
+            &[],
+        );
+
+        div()
+            .id("api-key-delete-dialog")
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .text_size(px(13.))
+            .child(body)
+            .children(self.error.clone().map(|err| alert("api-key-delete-error", err)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(
+                        Button::new("api-key-delete-cancel")
+                            .ghost()
+                            .small()
+                            .label(tr("cancel"))
+                            .disabled(off)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("api-key-delete-confirm")
+                            .danger()
+                            .small()
+                            .label(confirm_label)
+                            .loading(off)
+                            .disabled(off)
+                            .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
+                    ),
+            )
+    }
+}
+
+impl Hangar {
+    pub(super) fn ensure_api_keys_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.api.is_none() {
+            return;
+        }
+        if self.api_keys.connection == self.connection
+            && (self.api_keys.loading || self.api_keys.snapshot.is_some())
+        {
+            return;
+        }
+        self.load_api_keys(window, cx);
+    }
+
+    pub(super) fn load_api_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        self.api_keys.connection = self.connection;
+        self.api_keys.loading = true;
+        self.api_keys.error = None;
+        let conn = self.connection;
+        run(
+            &self.runtime,
+            async move { api.server_read(&["api-keys"], &[], 15).await },
+            window,
+            cx,
+            move |this: &mut Self, result, _, _| {
+                if this.connection != conn {
+                    return;
+                }
+                this.api_keys.loading = false;
+                match result.and_then(|v| {
+                    serde_json::from_value::<Snapshot>(v).map_err(|_| Failure {
+                        status: None,
+                        detail: tr("invalid_response"),
+                        retry_after: None,
+                        uncertain: false,
+                        code: None,
+                    })
+                }) {
+                    Ok(snapshot) => {
+                        this.api_keys.snapshot = Some(Ok(snapshot));
+                    }
+                    Err(error) => {
+                        this.api_keys.snapshot = Some(Err(Hangar::fetch_failure(&error)));
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn apply_api_keys_snapshot(
+        &mut self,
+        snapshot: Snapshot,
+        notice: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.api_keys.connection = self.connection;
+        self.api_keys.loading = false;
+        self.api_keys.busy = false;
+        self.api_keys.error = None;
+        self.api_keys.notice = notice;
+        self.api_keys.snapshot = Some(Ok(snapshot));
+        // Recarrega a configuração do servidor quando já estiver aberta, para refletir as chaves propagadas.
+        self.reload_server_config_if_loaded(cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_api_key_form(
+        &mut self,
+        editing: Option<Entry>,
+        bind_feature: Option<Feature>,
+        on_saved: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        let existing = self
+            .api_keys
+            .snapshot
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .cloned()
+            .unwrap_or_default();
+        let title = if editing.is_some() {
+            tr_shared("api_keys_edit_title", &[])
+        } else if let Some(feature) = bind_feature {
+            tr_shared("api_keys_new_for", &[("feature", &feature.label())])
+        } else {
+            tr_shared("api_keys_new", &[])
+        };
+        let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
+        let form = cx.new(|cx| {
+            ApiKeyForm::new(
+                api,
+                runtime,
+                hangar,
+                editing,
+                bind_feature,
+                existing,
+                on_saved,
+                window,
+                cx,
+            )
+        });
+        let first = form.read(cx).secret.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            popup::dialog(dialog)
+                .w(px(460.))
+                .title(title.clone())
+                .child(form.clone())
+        });
+        window.on_next_frame(move |window, cx| {
+            first.update(cx, |input, cx| input.focus(window, cx))
+        });
+    }
+
+    fn open_api_key_delete(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        let title = tr_shared("api_keys_delete_title", &[]);
+        let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
+        let dialog_body = cx.new(|_| ApiKeyDeleteDialog {
+            api,
+            runtime,
+            hangar,
+            entry,
+            deleting: false,
+            error: None,
+        });
+        window.open_dialog(cx, move |dialog, _, _| {
+            popup::dialog(dialog)
+                .w(px(440.))
+                .title(title.clone())
+                .child(dialog_body.clone())
+        });
+    }
+
+    pub(super) fn bind_api_key_for_feature(
+        &mut self,
+        feature: Feature,
+        key_id: Option<String>,
+        on_done: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        if self.api_keys.busy {
+            return;
+        }
+        self.api_keys.busy = true;
+        self.api_keys.error = None;
+        let conn = self.connection;
+        let feat = feature.as_str().to_owned();
+        let unbinding = key_id.is_none();
+        run(
+            &self.runtime,
+            async move {
+                api.server_send(
+                    reqwest::Method::PUT,
+                    &["api-keys", "bindings", &feat],
+                    Some(json!({ "key_id": key_id })),
+                    15,
+                )
+                .await
+            },
+            window,
+            cx,
+            move |this: &mut Self, result, window, cx| {
+                if this.connection != conn {
+                    return;
+                }
+                this.api_keys.busy = false;
+                match result.and_then(|v| {
+                    serde_json::from_value::<Snapshot>(v).map_err(|_| Failure {
+                        status: None,
+                        detail: tr("invalid_response"),
+                        retry_after: None,
+                        uncertain: false,
+                        code: None,
+                    })
+                }) {
+                    Ok(snapshot) => {
+                        let notice = tr_shared(
+                            if unbinding {
+                                "api_keys_unbound_notice"
+                            } else {
+                                "api_keys_bound_notice"
+                            },
+                            &[("feature", &feature.label())],
+                        );
+                        this.apply_api_keys_snapshot(snapshot, Some(notice), cx);
+                        if let Some(cb) = &on_done {
+                            cb(window, cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.api_keys.error = Some(Hangar::fetch_failure(&error));
+                    }
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// Seletor reutilizável de chave compatível para Memória, Sonho, Jev e Voz.
+    pub(super) fn render_api_key_picker(
+        &self,
+        id: &'static str,
+        feature: Feature,
+        none_label: String,
+        on_done: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let snapshot = self
+            .api_keys
+            .snapshot
+            .as_ref()
+            .and_then(|r| r.as_ref().ok());
+        let current = snapshot.and_then(|s| s.bound_entry(feature));
+        let compat = snapshot.map(|s| s.compatible(feature)).unwrap_or_default();
+        let multi = feature.allowed().len() > 1;
+        let trigger_text = current
+            .map(|e| e.option_label(multi))
+            .unwrap_or_else(|| none_label.clone());
+        let current_id = current.map(|e| e.id.clone());
+        let add_label = if feature.allowed().len() == 1 {
+            tr_shared(
+                "api_keys_add_provider_inline",
+                &[("provider", &feature.allowed()[0].label())],
+            )
+        } else {
+            tr_shared("api_keys_add_inline", &[])
+        };
+        let manage_label = tr_shared("api_keys_select_manage", &[]);
+        let weak = cx.entity().downgrade();
+        let busy = self.api_keys.busy;
+
+        Button::new(SharedString::from(id))
+            .outline()
+            .small()
+            .disabled(busy || self.api.is_none())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .max_w(px(380.))
+                    .child(chrome::small_icon(IconName::Key, 13., theme::muted()))
+                    .child(div().flex_1().min_w_0().truncate().child(trigger_text))
+                    .child(chrome::small_icon(IconName::ChevronDown, 12., theme::muted())),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let mut menu = sidebar::menu_style(menu).min_w(px(260.));
+                let weak_none = weak.clone();
+                let cb_none = on_done.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(none_label.clone())
+                        .checked(current_id.is_none())
+                        .on_click(move |_, window, cx| {
+                            let _ = weak_none.update(cx, |this, cx| {
+                                this.bind_api_key_for_feature(
+                                    feature,
+                                    None,
+                                    cb_none.clone(),
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }),
+                );
+                if !compat.is_empty() {
+                    menu = menu.separator();
+                    for entry in &compat {
+                        let selected = current_id.as_deref() == Some(entry.id.as_str());
+                        let key_id = entry.id.clone();
+                        let label = entry.option_label(multi);
+                        let weak_item = weak.clone();
+                        let cb_item = on_done.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(selected)
+                                .on_click(move |_, window, cx| {
+                                    let _ = weak_item.update(cx, |this, cx| {
+                                        this.bind_api_key_for_feature(
+                                            feature,
+                                            Some(key_id.clone()),
+                                            cb_item.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    });
+                                }),
+                        );
+                    }
+                }
+                menu = menu.separator();
+                let weak_add = weak.clone();
+                let cb_add = on_done.clone();
+                menu = menu.item(PopupMenuItem::new(add_label.clone()).on_click(
+                    move |_, window, cx| {
+                        let _ = weak_add.update(cx, |this, cx| {
+                            this.open_api_key_form(
+                                None,
+                                Some(feature),
+                                cb_add.clone(),
+                                window,
+                                cx,
+                            )
+                        });
+                    },
+                ));
+                let weak_manage = weak.clone();
+                menu = menu.item(PopupMenuItem::new(manage_label.clone()).on_click(
+                    move |_, window, cx| {
+                        let _ = weak_manage.update(cx, |this, cx| {
+                            this.open_settings(Page::ApiKeys, window, cx)
+                        });
+                    },
+                ));
+                menu
+            })
+            .into_any_element()
+    }
+
+    /// Página "Chaves de API" dentro da navegação lateral de Configurações.
+    pub(super) fn render_api_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
+        let Some(_) = self.api else {
+            return SettingsPage::new(
+                PageHeader::new(Page::ApiKeys.title()).lead(tr_shared("api_keys_subtitle", &[])),
+                muted(tr("settings_offline")),
+            );
+        };
+        self.ensure_api_keys_loaded(window, cx);
+
+        let add = Button::new("api-keys-new")
+            .primary()
+            .small()
+            .icon(IconName::Plus)
+            .label(tr_shared("api_keys_new", &[]))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_api_key_form(None, None, None, window, cx)
+            }));
+
+        let mut header = PageHeader::new(Page::ApiKeys.title())
+            .lead(tr_shared("api_keys_subtitle", &[]))
+            .action(add);
+        if let Some(error) = self.api_keys.error.clone() {
+            header = header.note(alert_banner("api-keys-action-error", error));
+        } else if let Some(notice) = self.api_keys.notice.clone() {
+            header = header.note(settings_alert_banner(theme::Alert::Info, notice));
+        }
+
+        let body: AnyElement = match &self.api_keys.snapshot {
+            None => settings_box()
+                .child(div().p_4().child(muted(tr("loading"))))
+                .into_any_element(),
+            Some(Err(err)) => settings_box()
+                .child(
+                    div()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(alert_banner("api-keys-load-error", err.clone()))
+                        .child(
+                            div().flex().child(
+                                Button::new("api-keys-retry")
+                                    .outline()
+                                    .small()
+                                    .label(tr("retry"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.load_api_keys(window, cx)
+                                    })),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+            Some(Ok(snapshot)) => {
+                let list_box = if snapshot.keys.is_empty() {
+                    settings_box().child(
+                        div()
+                            .p_6()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tr_shared("api_keys_empty_title", &[])),
+                            )
+                            .child(muted(tr_shared("api_keys_empty_hint", &[])))
+                            .child(
+                                div().pt_2().child(
+                                    Button::new("api-keys-empty-add")
+                                        .primary()
+                                        .small()
+                                        .icon(IconName::Plus)
+                                        .label(tr_shared("api_keys_new", &[]))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_api_key_form(None, None, None, window, cx)
+                                        })),
+                                ),
+                            ),
+                    )
+                } else {
+                    let mut card = settings_box();
+                    for entry in snapshot.keys.clone() {
+                        let edit_entry = entry.clone();
+                        let delete_entry = entry.clone();
+                        let edit_id = SharedString::from(format!("api-key-edit-{}", entry.id));
+                        let del_id = SharedString::from(format!("api-key-del-{}", entry.id));
+                        let usages_row = if entry.usages.is_empty() {
+                            div().mt(px(6.)).flex().child(chip(
+                                tr_shared("api_keys_unused", &[]),
+                                theme::muted(),
+                                theme::inset(),
+                            ))
+                        } else {
+                            let mut chips = div().mt(px(6.)).flex().flex_wrap().gap(px(6.));
+                            for &feature in &entry.usages {
+                                let target_page = feature.settings_page();
+                                let chip_id = SharedString::from(format!(
+                                    "api-key-use-{}-{}",
+                                    entry.id,
+                                    feature.as_str()
+                                ));
+                                chips = chips.child(
+                                    Button::new(chip_id)
+                                        .outline()
+                                        .xsmall()
+                                        .label(feature.label())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_settings(target_page, window, cx)
+                                        })),
+                                );
+                            }
+                            chips
+                        };
+                        card = card.child(
+                            div()
+                                .mt(px(-1.))
+                                .border_t_1()
+                                .border_color(theme::border())
+                                .px_4()
+                                .py(px(14.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(14.))
+                                .hover(|el| el.bg(theme::hover()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(12.))
+                                        .child(
+                                            div()
+                                                .size(px(36.))
+                                                .flex_shrink_0()
+                                                .rounded(px(9.))
+                                                .border_1()
+                                                .border_color(theme::border())
+                                                .bg(theme::inset())
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .font_family(theme::MONO)
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .child(entry.provider.badge()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.))
+                                                .child(
+                                                    div()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .child(entry.name.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_family(theme::MONO)
+                                                        .text_xs()
+                                                        .text_color(theme::muted())
+                                                        .whitespace_normal()
+                                                        .child(entry.subtitle()),
+                                                )
+                                                .child(usages_row),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            Button::new(edit_id)
+                                                .ghost()
+                                                .small()
+                                                .icon(IconName::SquarePen)
+                                                .label(tr("accounts_edit"))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.open_api_key_form(
+                                                        Some(edit_entry.clone()),
+                                                        None,
+                                                        None,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(del_id)
+                                                .ghost()
+                                                .small()
+                                                .icon(IconName::Trash)
+                                                .accessibility_label(tr_shared(
+                                                    "api_keys_delete_confirm",
+                                                    &[],
+                                                ))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.open_api_key_delete(
+                                                        delete_entry.clone(),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })),
+                                        ),
+                                ),
+                        );
+                    }
+                    card
+                };
+
+                let migration_note = settings_box().child(section_head(
+                    IconName::RefreshCw,
+                    tr_shared("api_keys_migration_title", &[]),
+                    Some(tr_shared("api_keys_migration_hint", &[])),
+                    None,
+                    px(16.),
+                ));
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(list_box)
+                    .child(migration_note)
+                    .into_any_element()
+            }
+        };
+
+        SettingsPage::new(header, body)
+    }
+}

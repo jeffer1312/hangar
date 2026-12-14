@@ -489,3 +489,34 @@ async fn memory_first_prompt_only_uses_vectors_with_the_specific_permission() {
         assert_eq!(result["context"].as_str().unwrap().contains(&note), enabled);
     }
 }
+
+#[tokio::test]
+async fn semantic_search_uses_central_api_key_without_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    headless(dir.path(), "alpha");
+    let mut app = state(dir.path());
+    app.embeddings.transport = Some(sample);
+    let st = Arc::new(app);
+    // Sem Cofre configurado: começa indisponível.
+    assert!(!available(&st).await);
+
+    // Ao vincular uma chave OpenRouter pelo cadastro central, a busca por significado fica disponível.
+    crate::api_keys::create(
+        &st,
+        crate::api_keys::CreateRequest {
+            provider: crate::api_keys::Provider::Openrouter,
+            name: "OpenRouter".into(),
+            base_url: String::new(),
+            secret: "sk-or-TEST-central-key".into(),
+            bind_feature: Some(crate::api_keys::Feature::MemorySemantic),
+        },
+    )
+    .unwrap();
+    assert!(available(&st).await);
+
+    let (id, _) = switch(&st, true).await;
+    let _note = create(&st, "Regra de backup");
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    assert!(advance(&st, generation, &id, &grant).await.unwrap());
+}

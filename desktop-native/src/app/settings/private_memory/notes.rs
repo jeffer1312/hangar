@@ -71,6 +71,7 @@ struct Editor {
 }
 
 pub(super) struct Notebook {
+    owner: WeakEntity<Hangar>,
     api: Api,
     runtime: Arc<Runtime>,
     scope: Scope,
@@ -109,6 +110,7 @@ impl Note {
 
 impl Notebook {
     pub(super) fn new(
+        owner: WeakEntity<Hangar>,
         api: Api,
         runtime: Arc<Runtime>,
         scope: Scope,
@@ -117,6 +119,7 @@ impl Notebook {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut notes = Self {
+            owner,
             api,
             runtime,
             scope,
