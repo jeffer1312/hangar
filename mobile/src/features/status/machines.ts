@@ -1,4 +1,5 @@
-import { healthOf, peerSnap, railMachines, statusBands, type PeerState, type StatusGlow, type StatusHealth, type StatusSnapshot } from '@hangar/core';
+import { healthOf, peerSnap, railMachines, statusBands, type StatusGlow, type StatusHealth, type StatusSnapshot } from '@hangar/core';
+import type { FeedState } from './useStatus';
 import { useMemo, useRef } from 'react';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -16,6 +17,7 @@ export interface RailItem {
   snap?: StatusSnapshot;
   refreshing?: boolean;
   staleRead?: boolean;
+  refreshFailed?: boolean;
   bands: { mem: number[]; cpu: number[] } | null;
   /** Problemas sérios de agora, a mesma regra do ícone. */
   bad: number;
@@ -23,17 +25,19 @@ export interface RailItem {
 
 /** Mesma máquina, mesmo retrato e mesmo estado: a linha de antes serve. */
 const sameRow = (a: RailItem, b: Omit<RailItem, 'bands' | 'bad'>) => a.id === b.id && a.label === b.label && a.local === b.local
-  && a.unreachable === b.unreachable && a.failed === b.failed && a.snap === b.snap && a.refreshing === b.refreshing && a.staleRead === b.staleRead;
+  && a.unreachable === b.unreachable && a.failed === b.failed && a.snap === b.snap
+  && a.refreshing === b.refreshing && a.staleRead === b.staleRead && a.refreshFailed === b.refreshFailed;
 
 /** `prev`: a lista anterior; a linha que não mudou mantém o mesmo objeto, e o botão em `memo` não redesenha. */
-export function railItems(local: StatusSnapshot, peers: Record<string, PeerState & { refreshing?: boolean }>, now = Date.now(), prev?: RailItem[] | null): RailItem[] | null {
+export function railItems(local: StatusSnapshot, peers: Record<string, FeedState>, now = Date.now(), prev?: RailItem[] | null): RailItem[] | null {
   const list = railMachines(local);
   if (!list) return null;
   return list.map((mc) => {
     const unreachable = !mc.this_machine && mc.state !== 'ok';
     const snap = mc.this_machine ? local : unreachable ? undefined : peerSnap(peers[mc.id], now);
     const row = { id: mc.id, label: mc.label, local: mc.this_machine, unreachable, failed: !unreachable && !snap && !peers[mc.id]?.refreshing && !!peers[mc.id]?.failure, snap,
-      refreshing: peers[mc.id]?.refreshing, staleRead: !!snap && !!peers[mc.id]?.failure };
+      refreshing: peers[mc.id]?.refreshing, staleRead: !!snap && !!peers[mc.id]?.failure,
+      refreshFailed: !!snap && !!peers[mc.id]?.refreshFailed };
     const before = prev?.find((it) => it.id === mc.id);
     if (before && sameRow(before, row)) return before;
     return { ...row, bands: snap ? statusBands(snap) : null, bad: snap ? healthOf(snap).bad : 0 };
@@ -41,7 +45,7 @@ export function railItems(local: StatusSnapshot, peers: Record<string, PeerState
 }
 
 /** `railItems` recalculado só com retrato novo, daqui ou de fora, guardando as linhas que não mudaram. */
-export function useRailItems(local: StatusSnapshot | undefined, peers: Record<string, PeerState>): RailItem[] | null {
+export function useRailItems(local: StatusSnapshot | undefined, peers: Record<string, FeedState>): RailItem[] | null {
   const prev = useRef<RailItem[] | null>(null);
   return useMemo(() => (prev.current = local ? railItems(local, peers, Date.now(), prev.current) : null), [local, peers]);
 }

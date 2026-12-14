@@ -57,7 +57,8 @@ pub(super) struct StatusFeed {
     live: bool,
     /// A última notícia da conexão aberta foi a queda ou a recusa: o servidor de outra máquina não responde.
     failed: bool,
-    /// O último erro da leitura. Com um retrato válido ele aparece junto da atualização.
+    /// Com retrato válido, só o pedido explícito sem resposta nova pode mostrar aviso.
+    manual_refresh: bool,
     error: Option<Failure>,
     /// O ícone da última vez que a barra foi avisada: retrato que não o muda não redesenha a barra.
     drawn: Option<pulse::Icon>,
@@ -76,7 +77,7 @@ impl StatusFeed {
     fn stop(&mut self) {
         self.generation = next_generation();
         if let Some(task) = self.stream.take() { task.abort(); }
-        (self.live, self.failed) = (false, false);
+        (self.live, self.failed, self.manual_refresh) = (false, false, false);
     }
 
     /// Geração de uma conexão nova, que substitui a anterior. A falha da anterior continua até a nova responder: só a
@@ -89,11 +90,21 @@ impl StatusFeed {
         self.generation
     }
 
+    fn begin_refresh(&mut self) -> u64 {
+        let generation = self.begin();
+        self.manual_refresh = true;
+        self.error = None;
+        generation
+    }
+
+    fn refresh_failed(&self) -> bool { self.manual_refresh && self.error.is_some() }
+
     /// Aplica um evento da conexão atual; devolve se mudou algo que a tela mostra. Evento de conexão anterior não conta.
     fn accept(&mut self, generation: u64, feed: Feed) -> bool {
         if generation != self.generation { return false; }
         match feed {
             Feed::Snapshot(snapshot) => {
+                self.manual_refresh = false;
                 (self.snapshot, self.error, self.live, self.failed) = (Some(snapshot), None, true, false);
             }
             // Só prova que a conexão vive: muda a tela só quando desfaz uma queda.
@@ -101,7 +112,7 @@ impl StatusFeed {
             Feed::Lost => {
                 (self.live, self.failed) = (false, true);
                 // Caiu antes do primeiro retrato: sem o erro, a página ficaria no esqueleto a cada reconexão.
-                if self.snapshot.is_none() { self.error = Some(Failure::local("stream_lost")); }
+                if self.snapshot.is_none() || self.manual_refresh { self.error = Some(Failure::local("stream_lost")); }
             }
             Feed::Failed(error) => {
                 // Só falha de rede (ou o proxy dizendo que não alcança) prova o servidor fora: um 404 ou 403 é
@@ -410,7 +421,7 @@ impl Hangar {
         let wanted = feed_wanted(self.api.is_some(), self.active_invite(), self.window_tray.hidden);
         let feed = &self.status_feed;
         match feed_action(wanted, feed.stream.as_ref().map(|_| feed.full), self.settings == Some(Page::Status)) {
-            FeedAction::Open => self.status_connect(),
+            FeedAction::Open => self.status_connect(false),
             FeedAction::Stop => self.status_feed.stop(),
             FeedAction::Keep => {}
         }
@@ -424,12 +435,12 @@ impl Hangar {
     }
 
     /// Abre a conexão. O retrato que já está na tela fica até o próximo chegar.
-    fn status_connect(&mut self) {
+    fn status_connect(&mut self, manual: bool) {
         #[cfg(debug_assertions)]
         if PREVIEW_UP.load(std::sync::atomic::Ordering::Relaxed) { return; }
         let Some(api) = self.api.clone() else { return };
         let full = self.settings == Some(Page::Status);
-        let generation = self.status_feed.begin();
+        let generation = if manual { self.status_feed.begin_refresh() } else { self.status_feed.begin() };
         let done = self.device_send_later();
         self.status_feed.full = full;
         self.status_feed.stream = Some(self.runtime.spawn(stream(api, generation, full, done)));
@@ -799,6 +810,26 @@ mod tests {
         assert!(feed.snapshot.is_some());
         assert!(!feed.live && !feed.failed);
         assert!(!feed.accept(generation, Feed::Ping), "a conexão fechada não muda mais nada");
+    }
+
+    #[test]
+    fn cached_status_warns_only_after_manual_refresh_failure() {
+        let mut feed = StatusFeed::default();
+        let first = feed.begin();
+        feed.accept(first, Feed::Snapshot(snapshot()));
+        feed.accept(first, Feed::Failed(http(404)));
+        assert!(!feed.refresh_failed());
+        assert!(!feed.live && feed.snapshot.is_some() && feed.error.is_some());
+        let request = feed.begin_refresh();
+        assert!(!feed.refresh_failed());
+        feed.accept(request, Feed::Lost);
+        assert!(feed.refresh_failed());
+        feed.accept(request, Feed::Ping);
+        assert!(feed.refresh_failed() && !feed.live);
+        feed.accept(request, Feed::Snapshot(snapshot()));
+        assert!(!feed.refresh_failed() && feed.live);
+        feed.accept(request, Feed::Lost);
+        assert!(!feed.refresh_failed() && !feed.live);
     }
 
     #[test]

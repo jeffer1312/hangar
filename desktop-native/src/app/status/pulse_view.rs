@@ -655,9 +655,9 @@ impl Hangar {
     pub(super) fn status_refresh_button(&self, peer: Option<&str>, page: bool, cx: &mut Context<Self>) -> Button {
         let label = tr_shared("status_refresh", &[]);
         let (busy, failed) = match peer {
-            Some(id) => (self.status_feed.peers.busy(id), self.status_feed.peers.error(id).is_some()),
-            None => (!self.status_live() && !self.status_feed.failed && self.status_feed.error.is_none(),
-                self.status_feed.failed || self.status_feed.error.is_some()),
+            Some(id) => (self.status_feed.peers.busy(id), self.status_feed.peers.refresh_failed(id)),
+            None => (!self.status_live() && (!self.status_feed.failed || self.status_feed.manual_refresh) && self.status_feed.error.is_none(),
+                self.status_feed.refresh_failed()),
         };
         let age = self.status_reading(peer, page).and_then(|s| model::reading_age(s, chrono::Utc::now()));
         let text = if busy { tr("accounts_refreshing") } else { age.unwrap_or_else(|| label.clone()) };
@@ -668,7 +668,7 @@ impl Hangar {
             .on_click(cx.listener(move |this, _, _, cx| {
                 match peer.as_deref() {
                     Some(id) => this.status_peer_now(id, true),
-                    None => this.status_connect(),
+                    None => this.status_connect(true),
                 }
                 this.status_redraw(true, cx);
             }))

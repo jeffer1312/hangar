@@ -10,7 +10,7 @@ export type StatusView =
   | { kind: 'loading'; label: string }
   | { kind: 'down'; label: string; since?: number }
   | { kind: 'error'; label: string; failure: StatusFailure }
-  | { kind: 'ok'; label: string; snap: StatusSnapshot; refreshing?: boolean; failure?: StatusFailure };
+  | { kind: 'ok'; label: string; snap: StatusSnapshot; refreshing?: boolean; failure?: StatusFailure; refreshFailed?: boolean };
 
 const RETRY_MS = [1000, 2000, 5000, 10000];
 // Retrato guardado mais velho que isto não volta como atual ao reassinar: espera a leitura nova.
@@ -54,7 +54,7 @@ export function keepUnchanged(prev: StatusSnapshot | undefined, next: StatusSnap
 // O último retrato fica pela identidade da conexão (servidor, token e endereço) depois de fechar, para a volta
 // não piscar o carregando; outro token ou outro endereço esperam a primeira leitura deles.
 // `light` é o modo da leitura que trouxe o retrato; `at`, a hora da última leitura boa.
-type FeedState = PeerState & { light?: boolean; refreshing?: boolean };
+export type FeedState = PeerState & { light?: boolean; refreshing?: boolean; refreshFailed?: boolean };
 const isStale = (s: FeedState) => Date.now() - (s.at ?? 0) > STATUS_STALE_MS;
 type Feed = { screen: number; icon: number; light: boolean; stop: () => void };
 const feeds = new Map<string, Feed>();
@@ -92,7 +92,7 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   // tentativa dela, carregando. A falha da expiração é sempre a desta, porque a leitura boa (`keep`) a apaga.
   const before = states.get(key);
   const retained = before?.snap && !isStale(before);
-  if (retained) publish(key, { ...before, failure: manual ? before.failure : undefined, refreshing: true });
+  if (retained) publish(key, { snap: before.snap, light: before.light, at: before.at, refreshing: true });
   else if (manual || before?.failure || before?.refreshing) publish(key, { snap: before?.snap, light: before?.light, at: before?.at });
   const unwatch = () => { if (watchdog) clearTimeout(watchdog); watchdog = null; };
   const close = () => { unwatch(); source?.close(); source = null; };
@@ -145,7 +145,7 @@ function connect(server: Server, light: boolean, manual = false): () => void {
     });
     stream.onerror = () => { if (source === stream) drop(); };
   };
-  const load = async () => {
+  const load = async (requested = false) => {
     try {
       const snap = await getStatus(server, { light });
       if (!alive) return;
@@ -158,11 +158,12 @@ function connect(server: Server, light: boolean, manual = false): () => void {
       // O retrato fica ao lado da falha: quem assina o mostra enquanto ele serve (ainda no prazo, e completo para a
       // tela) e mostra o erro depois. Tenta de novo com o mesmo recuo.
       close();
-      publish(key, { ...states.get(key), failure, refreshing: false });
+      const last = states.get(key);
+      publish(key, { ...last, failure, refreshing: false, refreshFailed: requested || last?.refreshFailed });
       later();
     }
   };
-  void load();
+  void load(manual);
   return halt;
 }
 
@@ -307,7 +308,8 @@ function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: 
   if (down) return { view: { kind: 'down', label, since: bucket?.offlineSince }, ...at };
   // Retrato vencido (sem leitura boa no prazo, com ou sem conexão aberta) ou leve para a tela: carregando ou o erro,
   // não o estado de antes.
-  if (usable(state, mode)) return { view: { kind: 'ok', label, snap: state.snap, failure: state.failure, refreshing: state.refreshing }, ...at };
+  if (usable(state, mode)) return { view: { kind: 'ok', label, snap: state.snap, failure: state.failure,
+    refreshing: state.refreshing, refreshFailed: state.refreshFailed }, ...at };
   if (state?.failure) return { view: { kind: 'error', label, failure: state.failure }, ...at };
   return { view: { kind: 'loading', label }, ...at };
 }
@@ -347,7 +349,7 @@ function loadPeer(key: string, force = false) {
   if (!feed || peerBusy.has(key)) return;
   if (force) {
     peerBackoff.delete(key);
-    publishPeer(key, { ...peerStates.get(key), refreshing: true });
+    publishPeer(key, { ...peerStates.get(key), refreshing: true, refreshFailed: false });
   } else if ((peerBackoff.get(key)?.until ?? 0) > Date.now()) return;
   peerBusy.add(key);
   const light = !wantsFull(feed);
@@ -359,7 +361,8 @@ function loadPeer(key: string, force = false) {
     const streak = (peerBackoff.get(key)?.streak ?? 0) + 1;
     if (streak === 1) registrarDiag({ evento: 'status.peer_failed', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
     peerBackoff.set(key, { streak, until: Date.now() + PEER_BACKOFF_MS[Math.min(streak, PEER_BACKOFF_MS.length) - 1] });
-    publishPeer(key, { ...peerStates.get(key), failure, refreshing: false });
+    const last = peerStates.get(key);
+    publishPeer(key, { ...last, failure, refreshing: false, refreshFailed: force || last?.refreshFailed });
   }).finally(() => {
     peerBusy.delete(key);
     // Leitura leve que terminou com alguém já pedindo a completa: a completa sai agora, sem esperar o intervalo.

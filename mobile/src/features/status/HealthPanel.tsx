@@ -67,7 +67,7 @@ export function HealthPanel({ open, anchor, view, serverId, items, onRetry, onRe
   const label = remote?.label ?? local?.label ?? (view.kind === 'none' ? '' : view.label);
   const snap = remote ? remote.snap : view.kind === 'ok' ? view.snap : undefined;
   const busy = remote && !remote.unreachable ? remote.refreshing : view.kind === 'ok' && view.refreshing;
-  const staleRead = remote ? remote.staleRead : view.kind === 'ok' && view.failure;
+  const refreshFailed = remote ? remote.refreshFailed : view.kind === 'ok' && view.refreshFailed;
   const health = snap && healthOf(snap);
   const warnings = health?.warn === 1 ? m.status_pop_soft_one() : m.status_pop_soft({ count: String(health?.warn ?? 0) });
   const refresh = () => remote && !remote.unreachable && onReload ? onReload(remote.id) : onRetry();
@@ -106,7 +106,7 @@ export function HealthPanel({ open, anchor, view, serverId, items, onRetry, onRe
             {snap && open ? <StatusRefresh generatedAt={snap.generated_at} busy={busy} onPress={refresh} /> : null}
           </View>
           <ScrollView key={id} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: SPACE[3], padding: SPACE[3] }}>
-            {staleRead ? <Text accessibilityRole="alert" style={{ ...theme.type.meta, color: c.muted }}>{m.status_error_title()}</Text> : null}
+            {refreshFailed ? <Text accessibilityRole="alert" style={{ ...theme.type.meta, color: c.muted }}>{m.status_error_title()}</Text> : null}
             {body}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: SPACE[1],
               paddingTop: SPACE[2], borderTopWidth: 1, borderTopColor: c.border }}>

@@ -15,7 +15,7 @@ const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 't
 type Bucket = { server: Server; error: string | null; offlineSince?: number };
 const calls = vi.hoisted(() => ({
   getStatus: vi.fn(), getPeerStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(), push: vi.fn(), setParams: vi.fn(),
-  params: {} as { jump?: string }, paramsListeners: new Set<() => void>(), pathname: '/',
+  params: {} as { jump?: string; machine?: string }, paramsListeners: new Set<() => void>(), pathname: '/',
   servers: [] as Server[], activeId: null as string | null, byServer: [] as Bucket[],
 }));
 
@@ -39,7 +39,7 @@ vi.mock('expo-router', async () => {
   // Como o real: trocar o parâmetro redesenha quem o lê.
   const router = {
     push: (path: string) => calls.push(path),
-    setParams: (p: { jump?: string }) => { calls.setParams(p); calls.params = { ...calls.params, ...p }; calls.paramsListeners.forEach((l) => l()); },
+    setParams: (p: typeof calls.params) => { calls.setParams(p); calls.params = { ...calls.params, ...p }; calls.paramsListeners.forEach((l) => l()); },
   };
   const subscribe = (l: () => void) => { calls.paramsListeners.add(l); return () => { calls.paramsListeners.delete(l); }; };
   return { Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => options.headerRight?.() ?? null }, useFocusEffect: (cb: () => void | (() => void)) => { useEffect(() => cb(), [cb]); },
@@ -267,6 +267,25 @@ describe('tela Status', () => {
     expect(c.textContent).not.toContain(m.status_error_title());
     expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '32' }));
     expect(refresh()?.textContent).toContain(m.status_updated_now());
+  });
+
+  it('só avisa sobre a falha remota com leitura válida se a atualização foi pedida', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.params = { machine: 'casa' };
+    calls.openStream.mockReturnValue(fakeSource());
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    const remote = { ...FIXTURE, host: { ...FIXTURE.host!, cpus: 16 } };
+    calls.getPeerStatus.mockResolvedValue(remote);
+    const c = await mount();
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
+    calls.getPeerStatus.mockRejectedValue(new Error('offline'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(c.textContent).not.toContain(m.status_pc_live());
+    expect(c.textContent).not.toContain(m.status_error_title());
+    await tap(c, m.status_refresh());
+    expect(c.textContent).toContain(m.status_error_title());
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
   });
 
   it('abas e detalhes mantêm a máquina, o destino do aviso e o retorno', async () => {
@@ -1042,6 +1061,7 @@ describe('tela Status', () => {
       await tick(29_000);
       expect(calls.getStatus.mock.calls.length).toBeGreaterThan(2);
       expect(c.textContent).toContain(m.status_cpu_groups());
+      expect(c.textContent).not.toContain(m.status_error_title());
       await tick(2_000);
       expect(c.textContent).not.toContain(m.status_cpu_groups());
       expect(c.textContent).toContain(m.status_error_title());

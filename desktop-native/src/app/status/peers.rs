@@ -38,6 +38,7 @@ struct Peer {
     /// O retrato guardado é o completo: o leve vem sem o histórico da CPU e as séries das partes.
     full: bool,
     error: Option<Failure>,
+    manual_refresh: bool,
     busy: bool,
     tried: Option<Instant>,
     /// Falhas seguidas: espaçam o próximo pedido (`backoff`); zeram com resposta, com o tentar de novo ou com o estado
@@ -110,11 +111,15 @@ impl Peers {
 
     pub(super) fn busy(&self, id: &str) -> bool { self.map.get(id).is_some_and(|peer| peer.busy) }
 
+    pub(super) fn refresh_failed(&self, id: &str) -> bool {
+        self.map.get(id).is_some_and(|peer| peer.manual_refresh && peer.error.is_some())
+    }
+
     /// O que ainda chegar dos pedidos em curso é descartado; os retratos ficam.
     fn stop(&mut self) {
         if let Some(task) = self.ticker.take() { task.abort(); }
         self.generation = next_generation();
-        for peer in self.map.values_mut() { peer.busy = false; }
+        for peer in self.map.values_mut() { (peer.busy, peer.manual_refresh) = (false, false); }
     }
 
     /// Retrato de amostra que não envelhece, para a prévia do build de debug.
@@ -130,7 +135,7 @@ impl Peers {
     pub(super) fn soon(&mut self, id: &str, retry: bool) {
         let peer = self.map.entry(id.to_owned()).or_default();
         // A máquina que vem falhando só é pedida antes da espera pelo tentar de novo da pessoa.
-        if retry { (peer.error, peer.fails) = (None, 0); }
+        if retry { (peer.error, peer.fails, peer.manual_refresh) = (None, 0, true); }
         if peer.fails == 0 { peer.tried = None; }
     }
 }
@@ -260,7 +265,10 @@ impl Hangar {
                 let peer = self.status_feed.peers.map.entry(id.clone()).or_default();
                 peer.busy = false;
                 match result.and_then(|value| serde_json::from_value::<StatusSnapshot>(value).map_err(|_| Failure::local("invalid_response"))) {
-                    Ok(snapshot) => (peer.snapshot, peer.full, peer.error, peer.fails) = (Some((Box::new(snapshot), Instant::now())), full, None, 0),
+                    Ok(snapshot) => {
+                        peer.manual_refresh = false;
+                        (peer.snapshot, peer.full, peer.error, peer.fails) = (Some((Box::new(snapshot), Instant::now())), full, None, 0);
+                    }
                     Err(error) => {
                         peer.fails += 1;
                         // Falha de acompanhamento: vai ao log, não à tela (o pedido HTTP já foi ao diário pela Api); só a
@@ -296,6 +304,27 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn cached_status_warns_only_after_manual_refresh_failure_on_the_requested_peer() {
+        let mut peers = Peers::default();
+        let now = Instant::now();
+        for id in ["casa", "notebook"] {
+            peers.soon(id, false);
+            let peer = peers.map.get_mut(id).expect("máquina");
+            peer.snapshot = Some((serde_json::from_str(include_str!("../../../../crates/hangar-api/tests/fixtures/status.json")).expect("fixture"), now));
+            peer.error = Some(Failure::local("network_error"));
+            assert_eq!(peers.reading(id, now, false).0, Reach::Ready);
+            assert!(!peers.refresh_failed(id));
+        }
+        peers.soon("casa", true);
+        assert!(!peers.refresh_failed("casa"));
+        peers.map.get_mut("casa").expect("máquina").error = Some(Failure::local("network_error"));
+        assert!(peers.refresh_failed("casa"));
+        assert!(!peers.refresh_failed("notebook"));
+        peers.stop();
+        assert!(!peers.refresh_failed("casa"));
+    }
 
     #[test]
     fn a_remote_snapshot_goes_stale_after_ninety_seconds() {

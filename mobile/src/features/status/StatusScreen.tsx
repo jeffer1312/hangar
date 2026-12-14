@@ -92,6 +92,7 @@ export default function StatusScreen() {
 
   const busy = remote && !remote.unreachable ? remote.refreshing : view.kind === 'ok' && view.refreshing;
   const staleRead = remote ? remote.staleRead : view.kind === 'ok' && view.failure;
+  const refreshFailed = remote ? remote.refreshFailed : view.kind === 'ok' && view.refreshFailed;
   const count = shown?.sessions?.open;
   const options = { overview: m.status_tab_overview(), sessions: m.status_sessions_title(), diagnostics: m.status_tab_diagnostics() };
   const selected = remote?.id ?? localId;
@@ -137,7 +138,7 @@ export default function StatusScreen() {
               : remote?.unreachable ? <Unreachable label={remote.label} onRetry={retry} />
               : remote?.failed ? <Unread onRetry={() => reload(remote.id)} />
               : shown ? <>
-                {staleRead ? <InfoNotice text={m.status_error_title()} /> : null}
+                {refreshFailed ? <InfoNotice text={m.status_error_title()} /> : null}
                 {detail ? <Pressable accessibilityRole="button" accessibilityLabel={m.native_settings_back()} onPress={() => setDetail(undefined)}
                   style={{ flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: SPACE[1] }}>
                   <Icon name="ChevronLeft" size={16} color={c.accentText} />
