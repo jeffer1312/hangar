@@ -15,6 +15,7 @@ use crate::list::procs::{ProcessView,SystemProcs};
 use crate::session_open::claude::ClaudeContext;
 use crate::session_open::terminal::{Mux, MuxOutput, PaneSpec, TerminalEnv};
 use crate::session_open::{Account,ChangeReason,PermissionMode,SessionChange,SessionSpec,Surface};
+use hangar_claude_engine::{policy_unread,refuses_login};
 use serde_json::{Value,json};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -238,19 +239,6 @@ fn screen_tail(screen:&str) -> Vec<String> {
     screen.lines().map(str::trim).rev().filter(|line|!line.is_empty() && !line.starts_with("Pane is dead"))
         .take(5).map(|line|line.chars().take(300).collect()).collect()
 }
-
-fn says(line:&str,signs:&[&str]) -> bool {
-    let line=line.to_lowercase().replace('\u{2019}',"'");
-    signs.iter().any(|sign|line.contains(sign))
-}
-
-/// A linha diz que o Claude ficou sem login.
-fn refuses_login(line:&str) -> bool {
-    says(line,&["not logged in","run /login","cannot be renewed","oauth token has expired","invalid api key","authentication_error"])
-}
-
-/// A linha diz que o Claude não leu a política da organização: sem login, ou numa falha de rede que passa.
-fn policy_unread(line:&str) -> bool { says(line,&["organization's settings or policy"]) }
 
 async fn wait_gone(lives:Vec<(i64,f64)>,limit:Duration) -> Result<(),RuntimeError> {
     let deadline=tokio::time::Instant::now()+limit;

@@ -1589,6 +1589,11 @@ impl ClaudeEngine {
                     self.state.problema_detalhe = Some(detail.clone());
                     self.problem_persisted = true;
                     effects.push(Effect::PersistClaude { operation_id:None,patch:json!({"problema":["headless_processo_caiu",detail]}) });
+                    // Sem login o Claude cai, e com o Code Mode já na partida: a política da organização só se lê logado.
+                    // O vigia reabre na mesma conta se o login do disco estiver bom, ou passa para a conta logada de mais folga.
+                    if self.stderr_tail.iter().any(|line|refuses_login(line) || policy_unread(line)) {
+                        effects.push(Effect::AuthFailed { code:"authentication_failed".into() });
+                    }
                 }
                 for (operation_id,wire) in &mut self.wires {
                     if !wire.final_result {
@@ -2273,6 +2278,19 @@ pub fn auth_error(error:Option<&str>,status:Option<u64>) -> Option<String> {
     error.filter(|error|AUTH_ERRORS.contains(error)).map(str::to_owned)
         .or_else(||(status == Some(401)).then(||"api_401".to_owned()))
 }
+
+fn says(line:&str,signs:&[&str]) -> bool {
+    let line=line.to_lowercase().replace('\u{2019}',"'");
+    signs.iter().any(|sign|line.contains(sign))
+}
+
+/// A linha diz que o Claude ficou sem login.
+pub fn refuses_login(line:&str) -> bool {
+    says(line,&["not logged in","run /login","cannot be renewed","oauth token has expired","invalid api key","authentication_error"])
+}
+
+/// A linha diz que o Claude não leu a política da organização: sem login, ou numa falha de rede que passa.
+pub fn policy_unread(line:&str) -> bool { says(line,&["organization's settings or policy"]) }
 
 /// Por que o turno parou, e a linha em que parou. Só a linha de erro da API passa pela lista do que é
 /// passageiro; a interrupção (`aborted_*`) não é resposta, e o resto que não acabou bem nunca continua.

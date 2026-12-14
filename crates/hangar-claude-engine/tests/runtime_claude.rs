@@ -840,6 +840,24 @@ fn crash_stays_idle_with_the_reason_and_survives_into_the_next_life() {
     assert_eq!(persisted_problem(&effects),Some(Value::Null),"o turno bom limpa o arquivo da sessão");
 }
 
+/// O Claude que morre sem login avisa o vigia da troca de conta. Com o Code Mode ele cai já na partida, com a linha
+/// da política da organização, que ele só lê logado.
+#[test]
+fn a_crash_without_login_asks_the_account_watcher() {
+    let refusals = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::AuthFailed { code } => Some(code.clone()),_=>None }).collect::<Vec<_>>();
+    let exit = |stderr:&str,rc:i64| {
+        let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+        line(&mut engine,json!({"type":"cano_stderr","linha":stderr}),11.0);
+        refusals(&line(&mut engine,json!({"type":"cano_saiu","rc":rc}),12.0))
+    };
+    let code_mode = "Failed to resume session: This session is in Code Mode (experimental), which isn't available right now: Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help).";
+    for stderr in ["Not logged in · Please run /login",code_mode] {
+        assert_eq!(exit(stderr,1),vec!["authentication_failed".to_owned()],"{stderr}");
+    }
+    assert!(exit("Error: ENOENT: no such file or directory",1).is_empty(),"queda sem sinal de login não troca de conta");
+    assert!(exit("Not logged in · Please run /login",0).is_empty(),"saída limpa não é queda");
+}
+
 #[test]
 fn clean_exit_is_not_a_crash() {
     for rc in [0,-15] {
