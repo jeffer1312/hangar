@@ -523,11 +523,10 @@ fn drop_unproven_or_undo(hangar: &Path, version: &str, previous: Option<PathBuf>
 
 /// A espera acabou: pela soma das pausas ou pelo relógio. Cada consulta de porta também gasta tempo
 /// (o PowerShell leva cerca de 1 s para abrir), e contar só as pausas multiplicaria o prazo.
-/// O órfão guarda o pid do pai morto (Windows): quem nasceu antes do dono atual desse pid não é filho
-/// dele. Nascimento 0 é ilegível: o do pai não decide; o do filho, sob pai legível, deixa de fora.
-fn born_under(child: u64, parent: u64) -> bool { parent == 0 || (child != 0 && child >= parent) }
-
 fn past(started: Instant, waited: Duration, limit: Duration) -> bool { waited >= limit || started.elapsed() >= limit }
+
+/// Pid de pai reaproveitado no Windows: filho nascido antes do pai, ou ilegível sob pai legível, não é dele.
+fn born_under(child: u64, parent: u64) -> bool { parent == 0 || (child != 0 && child >= parent) }
 
 /// `hangar-server.exe` ou `hangar-launcher.exe` com `launch backend` (o lançador da tarefa).
 fn is_backend_launcher(name: &str, cmd: &[String]) -> bool {
