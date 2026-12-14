@@ -765,7 +765,6 @@ pub const FEATURE_ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/api/vault/use", "vault.use"),
     ("POST", "/api/keyring/unlock", "keyring_unlock"),
     ("POST", "/api/diag/report", "diag_report"),
-    ("POST", "/api/device-install/start", "device_install"),
     ("POST", "/api/config-sync/apply", "config_sync"),
     ("PUT", "/api/tags", "tags"),
     ("POST", "/api/push/mute", "push.mute"),

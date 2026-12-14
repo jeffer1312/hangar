@@ -34,7 +34,6 @@ pub mod watchdog;
 pub mod costs;
 pub mod costs_routes;
 pub use hangar_core::costs_failure;
-pub mod device_install;
 pub mod devices;
 pub mod diag;
 pub(crate) mod diag_report;
