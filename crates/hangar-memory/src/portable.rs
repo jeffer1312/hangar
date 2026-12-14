@@ -15,6 +15,7 @@ use crate::{
 
 const BREAK: &str = "\n\n<!-- hangar-note -->\n\n";
 const DOCUMENT_LIMIT: usize = 64 * 1024;
+pub(super) const MAX_ENTRIES: usize = 2048;
 
 #[derive(Serialize)]
 pub struct Entry {
@@ -98,8 +99,14 @@ fn build_entry(
     {
         return Err(Error::Invalid);
     }
-    let id =
-        fingerprint(format!("import\0{}\0{title}\0{body}", name.unwrap_or_default()).as_bytes());
+    let kind_name = okf::kind_to_type(kind);
+    let id = fingerprint(
+        format!(
+            "import\0{}\0{kind_name}\0{title}\0{body}",
+            name.unwrap_or_default()
+        )
+        .as_bytes(),
+    );
     Ok(Entry {
         id,
         title,
@@ -112,7 +119,7 @@ fn finish(mut entries: Vec<Entry>) -> Result<Preview, Error> {
     let mut ids = BTreeSet::new();
     entries.retain(|e| ids.insert(e.id.clone()));
     if entries.is_empty()
-        || entries.len() > 2048
+        || entries.len() > MAX_ENTRIES
         || entries.iter().any(|e| e.body.len() > DOCUMENT_LIMIT)
     {
         return Err(Error::Invalid);
@@ -420,5 +427,48 @@ mod okf_tests {
         assert_eq!(derivada.kind, Kind::Decision);
         assert_eq!(base.kind, Kind::Solution);
         assert_eq!(derivada.links, vec![base.id.clone()]);
+    }
+
+    #[test]
+    fn okf_round_trip_keeps_underscore_ids_and_distinct_kinds() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let dst_dir = tempfile::tempdir().unwrap();
+        let src = Store::new(src_dir.path());
+        let dst = Store::new(dst_dir.path());
+        src.save(Draft {
+            id: Some("_interna".into()),
+            title: "Interna".into(),
+            body: "Nota com sublinhado inicial.".into(),
+            kind: Kind::Note,
+            ..Default::default()
+        })
+        .unwrap();
+        src.save(Draft {
+            id: Some("comum".into()),
+            title: "Comum".into(),
+            body: "Liga para [Interna](/_interna.md \"Fonte\").".into(),
+            kind: Kind::Decision,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let bytes = export_okf(&src).unwrap();
+        let data = okf(&bytes).unwrap();
+        assert_eq!(data.entries.len(), 2);
+        let digest = data.digest.clone();
+        let selected: Vec<_> = data.entries.iter().map(|e| e.id.clone()).collect();
+        let (_, imported) = import(&dst, data, &digest, selected).unwrap();
+        assert_eq!(imported, 2);
+        let notes = dst.current_notes().unwrap();
+        let interna = notes.iter().find(|n| n.title == "Interna").unwrap();
+        let comum = notes.iter().find(|n| n.title == "Comum").unwrap();
+        assert_eq!(comum.links, vec![interna.id.clone()]);
+
+        let pasted = format!(
+            "---\ntype: Note\ntitle: Mesmo\n---\nCorpo igual.{BREAK}---\ntype: Decision\ntitle: Mesmo\n---\nCorpo igual."
+        );
+        let previewed = preview(&pasted).unwrap();
+        assert_eq!(previewed.entries.len(), 2);
+        assert_ne!(previewed.entries[0].id, previewed.entries[1].id);
     }
 }

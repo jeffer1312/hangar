@@ -9,6 +9,12 @@ use crate::Error;
 pub(crate) const OKF_VERSION: &str = "0.2";
 const MAX_LOG_ENTRIES: usize = 500;
 
+pub(crate) struct Concept {
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) kind: Kind,
+}
+
 #[derive(Deserialize, Serialize)]
 struct Frontmatter {
     #[serde(rename = "type")]
@@ -56,17 +62,23 @@ struct HangarMeta {
     reviewed_versions: Vec<String>,
 }
 
-pub(crate) struct Concept {
-    pub(crate) title: String,
-    pub(crate) body: String,
-    pub(crate) kind: Kind,
+trait GeneratedTime {
+    fn as_deref_time(&self) -> Option<DateTime<Utc>>;
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+impl GeneratedTime for Option<ActorEvent> {
+    fn as_deref_time(&self) -> Option<DateTime<Utc>> {
+        let event = self.as_ref()?;
+        if event.by.trim().is_empty() {
+            return None;
+        }
+        DateTime::parse_from_rfc3339(&event.at)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc))
+    }
 }
 
-fn kind_to_type(kind: Kind) -> &'static str {
+pub(crate) fn kind_to_type(kind: Kind) -> &'static str {
     match kind {
         Kind::Note => "Note",
         Kind::Summary => "Summary",
@@ -75,89 +87,7 @@ fn kind_to_type(kind: Kind) -> &'static str {
     }
 }
 
-fn type_to_kind(value: &str) -> Kind {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "summary" => Kind::Summary,
-        "decision" => Kind::Decision,
-        "solution" => Kind::Solution,
-        // OKF §4.1: consumidores devem tolerar tipos desconhecidos como conceito genérico.
-        _ => Kind::Note,
-    }
-}
-
-fn validity_to_status(validity: Validity) -> &'static str {
-    match validity {
-        Validity::Current => "stable",
-        Validity::Superseded | Validity::Invalid => "deprecated",
-        Validity::Conflicted => "draft",
-    }
-}
-
-fn actor_for(note: &Note) -> String {
-    if note.id.starts_with("dream-")
-        || note
-            .evidence
-            .as_deref()
-            .is_some_and(|s| s.starts_with("Sonho "))
-    {
-        "process:hangar-dream".to_owned()
-    } else if note
-        .evidence
-        .as_deref()
-        .is_some_and(|s| s.starts_with("Importação "))
-    {
-        "process:hangar-import".to_owned()
-    } else {
-        format!("hangar/{}", env!("CARGO_PKG_VERSION"))
-    }
-}
-
-fn build_sources(note: &Note) -> (Vec<SourceEntry>, Option<String>) {
-    let Some(evidence) = &note.evidence else {
-        return (Vec::new(), None);
-    };
-    if note.origin() == Origin::Transcript
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(evidence)
-        && let (Some(provider), Some(conversation), Some(first), Some(last)) = (
-            value["provider"].as_str(),
-            value["conversation"].as_str(),
-            value["first"].as_str(),
-            value["last"].as_str(),
-        )
-    {
-        return (
-            vec![SourceEntry {
-                id: Some("transcript".to_owned()),
-                resource: format!("{provider}/{conversation}#{first}..{last}"),
-                title: Some("Transcript".to_owned()),
-            }],
-            Some(evidence.clone()),
-        );
-    }
-    (
-        vec![SourceEntry {
-            id: Some("evidence".to_owned()),
-            resource: evidence.clone(),
-            title: None,
-        }],
-        None,
-    )
-}
-
-fn one_line_summary(text: &str, max_bytes: usize) -> Option<String> {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return None;
-    }
-    let end = collapsed.floor_char_boundary(max_bytes);
-    let mut out = collapsed[..end].trim_end().to_owned();
-    if end < collapsed.len() {
-        out.push('…');
-    }
-    Some(out)
-}
-
-fn clean_label(text: &str) -> String {
+pub(crate) fn clean_label(text: &str) -> String {
     text.replace(['\r', '\n', '[', ']'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -266,22 +196,6 @@ pub(crate) fn parse_note(
     Ok(note)
 }
 
-trait GeneratedTime {
-    fn as_deref_time(&self) -> Option<DateTime<Utc>>;
-}
-
-impl GeneratedTime for Option<ActorEvent> {
-    fn as_deref_time(&self) -> Option<DateTime<Utc>> {
-        let event = self.as_ref()?;
-        if event.by.trim().is_empty() {
-            return None;
-        }
-        DateTime::parse_from_rfc3339(&event.at)
-            .ok()
-            .map(|dt| dt.with_timezone(&Utc))
-    }
-}
-
 /// Lê um documento OKF v0.2 externo (para importação). Exige frontmatter YAML com `type` não-vazio.
 ///
 /// # Errors
@@ -340,35 +254,20 @@ pub(crate) fn has_version_0_2(index_md: &str) -> bool {
 
 /// Gera o `index.md` da raiz do bundle conforme OKF v0.2 (§8 e §12).
 pub(crate) fn render_index(notes: &[Note]) -> String {
-    let mut active: Vec<&Note> = notes
-        .iter()
-        .filter(|note| note.validity == Validity::Current)
-        .collect();
-    active.sort_by(|a, b| {
-        b.pinned
-            .cmp(&a.pinned)
-            .then_with(|| a.title.cmp(&b.title))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let mut out = format!("---\nokf_version: \"{OKF_VERSION}\"\n---\n# Memory\n");
-    if !active.is_empty() {
-        out.push('\n');
-        for note in active {
-            let label = clean_label(&note.title);
-            let label = if label.is_empty() {
-                note.id.as_str()
-            } else {
-                label.as_str()
-            };
-            match one_line_summary(&note.body, 120) {
-                Some(summary) => {
-                    out.push_str(&format!("* [{label}]({}.md) - {summary}\n", note.id))
-                }
-                None => out.push_str(&format!("* [{label}]({}.md)\n", note.id)),
-            }
-        }
+    render_index_body(notes, true)
+}
+
+/// Gera o `index.md` respeitando um limite máximo em bytes (ex.: pacote portátil).
+pub(crate) fn render_index_bounded(notes: &[Note], max_bytes: usize) -> String {
+    let full = render_index_body(notes, true);
+    if full.len() <= max_bytes {
+        return full;
     }
-    out
+    let compact = render_index_body(notes, false);
+    if compact.len() <= max_bytes {
+        return compact;
+    }
+    format!("---\nokf_version: \"{OKF_VERSION}\"\n---\n# Memory\n")
 }
 
 /// Atualiza o `log.md` no formato cronológico do OKF v0.2 (§9), mantendo as entradas mais recentes.
@@ -426,4 +325,121 @@ pub(crate) fn log_link(note: &Note) -> String {
         label.as_str()
     };
     format!("[{label}](/{}.md)", note.id)
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn type_to_kind(value: &str) -> Kind {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "summary" => Kind::Summary,
+        "decision" => Kind::Decision,
+        "solution" => Kind::Solution,
+        // OKF §4.1: consumidores devem tolerar tipos desconhecidos como conceito genérico.
+        _ => Kind::Note,
+    }
+}
+
+fn validity_to_status(validity: Validity) -> &'static str {
+    match validity {
+        Validity::Current => "stable",
+        Validity::Superseded | Validity::Invalid => "deprecated",
+        Validity::Conflicted => "draft",
+    }
+}
+
+fn actor_for(note: &Note) -> String {
+    if note.id.starts_with("dream-")
+        || note
+            .evidence
+            .as_deref()
+            .is_some_and(|s| s.starts_with("Sonho "))
+    {
+        "process:hangar-dream".to_owned()
+    } else if note
+        .evidence
+        .as_deref()
+        .is_some_and(|s| s.starts_with("Importação "))
+    {
+        "process:hangar-import".to_owned()
+    } else {
+        format!("hangar/{}", env!("CARGO_PKG_VERSION"))
+    }
+}
+
+fn build_sources(note: &Note) -> (Vec<SourceEntry>, Option<String>) {
+    let Some(evidence) = &note.evidence else {
+        return (Vec::new(), None);
+    };
+    if note.origin() == Origin::Transcript
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(evidence)
+        && let (Some(provider), Some(conversation), Some(first), Some(last)) = (
+            value["provider"].as_str(),
+            value["conversation"].as_str(),
+            value["first"].as_str(),
+            value["last"].as_str(),
+        )
+    {
+        return (
+            vec![SourceEntry {
+                id: Some("transcript".to_owned()),
+                resource: format!("{provider}/{conversation}#{first}..{last}"),
+                title: Some("Transcript".to_owned()),
+            }],
+            Some(evidence.clone()),
+        );
+    }
+    (
+        vec![SourceEntry {
+            id: Some("evidence".to_owned()),
+            resource: evidence.clone(),
+            title: None,
+        }],
+        None,
+    )
+}
+
+fn one_line_summary(text: &str, max_bytes: usize) -> Option<String> {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let end = collapsed.floor_char_boundary(max_bytes);
+    let mut out = collapsed[..end].trim_end().to_owned();
+    if end < collapsed.len() {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn render_index_body(notes: &[Note], include_summary: bool) -> String {
+    let mut active: Vec<&Note> = notes
+        .iter()
+        .filter(|note| note.validity == Validity::Current)
+        .collect();
+    active.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut out = format!("---\nokf_version: \"{OKF_VERSION}\"\n---\n# Memory\n");
+    if !active.is_empty() {
+        out.push('\n');
+        for note in active {
+            let label = clean_label(&note.title);
+            let label = if label.is_empty() {
+                note.id.as_str()
+            } else {
+                label.as_str()
+            };
+            if include_summary && let Some(summary) = one_line_summary(&note.body, 120) {
+                out.push_str(&format!("* [{label}]({}.md) - {summary}\n", note.id));
+            } else {
+                out.push_str(&format!("* [{label}]({}.md)\n", note.id));
+            }
+        }
+    }
+    out
 }

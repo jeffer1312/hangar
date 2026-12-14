@@ -373,7 +373,13 @@ impl Capture {
                 Ok(_) => return Err(Error::Conflict),
                 Err(error) => return Err(error),
             }
-            body.push_str(&format!("\n\n[{decision_title}](/{id}.md)"));
+            let link_label = crate::store::okf::clean_label(&decision_title);
+            let link_label = if link_label.is_empty() {
+                id.as_str()
+            } else {
+                link_label.as_str()
+            };
+            body.push_str(&format!("\n\n[{link_label}](/{id}.md)"));
         }
         store.save(Draft {
             id: Some(self.id.clone()),

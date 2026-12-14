@@ -281,7 +281,7 @@ fn search_hit_preserves_navigable_ids_and_typed_incoming_relations() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     store.save(draft("base", 0, "Decisão inicial")).unwrap();
-    let body = "Ver [Base](/base.md) [Base](./base.md#sec) [Outro](https://example.com/base.md) [Fora](../fora.md) [Eu](/nova.md)";
+    let body = "Ver [Base](/base.md) [Base](./base.md#sec \"Fonte\") [Base](/base.md 'Ref') [Outro](https://example.com/base.md) [Fora](../fora.md) [Eu](/nova.md)";
     store.save(draft("nova", 0, body)).unwrap();
     store.rebuild().unwrap();
 
@@ -434,4 +434,42 @@ fn okf_bundle_keeps_one_file_per_note_clean_git_tree_and_survives_git_gc() {
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].body, "Usar OKF v0.2 com Git local.");
     assert_eq!(history[1].body, "Usar OKF v0.2 nativamente.");
+}
+
+#[test]
+fn git_recovery_completes_interrupted_writes_deletes_and_ignores_ref_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let first = store.save(draft("nota", 0, "Versão 1")).unwrap();
+
+    // Simula arquivo .lock deixado por SIGKILL durante update-ref.
+    std::fs::write(
+        dir.path().join(".git/refs/hangar/notes/nota/rev/2.lock"),
+        b"lock",
+    )
+    .unwrap();
+    assert_eq!(super::revisions(&store, "nota").unwrap(), [1]);
+    assert_eq!(store.get("nota").unwrap().body, "Versão 1");
+
+    // Simula queda depois de sobrescrever nota.md para r2, mas antes de publicar a ref r2.
+    let mut second = first.clone();
+    second.revision = 2;
+    second.body = "Versão 2".into();
+    let rendered = super::okf::render_note(&second).unwrap();
+    std::fs::write(dir.path().join("nota.md"), rendered).unwrap();
+    let pending = serde_json::json!({ "Write": { "note": second, "is_create": false } });
+    std::fs::write(dir.path().join("git.pending"), pending.to_string()).unwrap();
+
+    let recovered = Store::new(dir.path());
+    assert_eq!(recovered.get("nota").unwrap().revision, 2);
+    assert_eq!(recovered.get("nota").unwrap().body, "Versão 2");
+    assert!(!dir.path().join("git.pending").exists());
+    assert_eq!(recovered.history("nota").unwrap().len(), 2);
+
+    // Simula queda após remover nota.md durante delete, antes de gravar a ref deleted.
+    std::fs::remove_file(dir.path().join("nota.md")).unwrap();
+    let pending_del = serde_json::json!({ "Delete": { "id": "nota", "expected_revision": 2 } });
+    std::fs::write(dir.path().join("git.pending"), pending_del.to_string()).unwrap();
+    assert!(recovered.is_deleted("nota").unwrap());
+    assert!(!dir.path().join("git.pending").exists());
 }

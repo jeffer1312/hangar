@@ -422,7 +422,8 @@ impl Journal {
                     let _ = store.note_path(&note.id)?;
                     // O processo pode cair entre a publicação e a confirmação.
                     if store::git::has_revision(&store.root, &note.id, note.revision)? {
-                        let existing = store::read_revision(store, &note.id, note.revision)?;
+                        let existing =
+                            store::read_committed_revision(store, &note.id, note.revision)?;
                         if encode(&existing)? != encode(note)? {
                             return Err(Error::Conflict);
                         }

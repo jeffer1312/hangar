@@ -84,7 +84,8 @@ impl Note {
     /// Extrai ligações entre conceitos no formato padrão de links Markdown do OKF (§6.1).
     pub(super) fn relations(&self) -> Vec<Relation> {
         static LINK: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"\[[^\]\n]*\]\(([^()\s\n]+)\)").expect("expressão de link OKF")
+            Regex::new(r#"\[[^\]\n]*\]\(([^()\s\n]+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)"#)
+                .expect("expressão de link OKF")
         });
         let mut relations = BTreeSet::new();
         for caps in LINK.captures_iter(&self.body) {

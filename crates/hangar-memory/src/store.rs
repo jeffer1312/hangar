@@ -397,6 +397,7 @@ impl Store {
         let path = self.root.join("store.lock");
         reject_symlink(&path)?;
         let lock = lock_file(&path)?;
+        git::recover(self)?;
         crate::replica::recover(self, history)?;
         Ok(lock)
     }
@@ -478,7 +479,7 @@ impl Store {
         Ok(ids.into_iter().collect())
     }
 
-    fn build_index(
+    pub(crate) fn build_index(
         &self,
         override_note: Option<&Note>,
         exclude_id: Option<&str>,
@@ -628,6 +629,15 @@ pub(crate) fn read_revision(store: &Store, id: &str, revision: u64) -> Result<No
     {
         return read_working_file(&path, id, Some(revision));
     }
+    read_committed_revision(store, id, revision)
+}
+
+/// Lê sempre do blob Git da ref já confirmada, sem consultar o arquivo mutável no working tree.
+pub(crate) fn read_committed_revision(
+    store: &Store,
+    id: &str,
+    revision: u64,
+) -> Result<Note, Error> {
     let text = git::read_blob(&store.root, id, revision)?;
     okf::parse_note(&text, id, Some(revision))
 }

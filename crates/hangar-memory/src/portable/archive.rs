@@ -51,7 +51,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Preview, Error> {
         if !kind.is_file() || file.size() > MAX_FILE_BYTES {
             return Err(Error::Invalid);
         }
-        if !name.ends_with(".md") || name.starts_with('_') || name.starts_with('.') {
+        if !name.ends_with(".md") || name.starts_with('.') {
             continue;
         }
         let mut text = String::new();
@@ -90,8 +90,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Preview, Error> {
 /// Empacota as notas vigentes do projeto em um bundle OKF v0.2 (`.tar.gz`).
 pub(super) fn pack(store: &Store) -> Result<Vec<u8>, Error> {
     let notes = store.current_notes()?;
+    if notes.len() > super::MAX_ENTRIES {
+        return Err(Error::Invalid);
+    }
     let mut archive = tar::Builder::new(Vec::new());
-    let index_md = okf::render_index(&notes);
+    let index_md = okf::render_index_bounded(&notes, MAX_FILE_BYTES as usize);
     append_file(&mut archive, "index.md", index_md.as_bytes())?;
     let log_path = store.root.join("log.md");
     reject_symlink(&log_path)?;
@@ -105,9 +108,15 @@ pub(super) fn pack(store: &Store) -> Result<Vec<u8>, Error> {
     }
     for note in &notes {
         let content = okf::render_note(note)?;
+        if content.len() as u64 > MAX_FILE_BYTES {
+            return Err(Error::Invalid);
+        }
         append_file(&mut archive, &format!("{}.md", note.id), content.as_bytes())?;
     }
     let tar_bytes = archive.into_inner().map_err(|_| Error::Unavailable)?;
+    if tar_bytes.len() as u64 > UNPACKED {
+        return Err(Error::Invalid);
+    }
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
     gz.write_all(&tar_bytes).map_err(|_| Error::Unavailable)?;
     gz.finish().map_err(|_| Error::Unavailable)
@@ -124,8 +133,12 @@ fn append_file(archive: &mut tar::Builder<Vec<u8>>, name: &str, bytes: &[u8]) ->
 }
 
 fn rewrite_links(name: &str, body: &str, pages: &BTreeMap<String, Entry>) -> String {
-    static LINK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\[([^\]\n]*)\]\(([^()#\n]+\.md)(?:#[^()\n]*)?\)").unwrap());
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"\[([^\]\n]*)\]\(([^()#\s\n]+\.md)(?:#[^()\s\n]*)?(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)"#,
+        )
+        .unwrap()
+    });
     LINK.replace_all(body, |caps: &Captures<'_>| {
         let dest = &caps[2];
         if dest.contains("://") {
