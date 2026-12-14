@@ -45,7 +45,7 @@ const { fakeRec, createRecorder, requestPermission, setAudioMode, appState, reco
 });
 
 const sessionHold = vi.hoisted(() => ({
-  created: [] as { source: unknown; options: unknown; player: { loop: boolean; volume: number; play: () => void; remove: () => void } }[],
+  created: [] as { source: unknown; options: unknown; player: { loop: boolean; volume: number; play: () => void; release: () => void } }[],
 }));
 
 // O WAV que o gravador do iPhone escreve: dados a partir do byte 4096, 32 bytes por ms gravado.
@@ -92,7 +92,7 @@ vi.mock('expo-audio', () => ({
   requestNotificationPermissionsAsync: vi.fn(async () => ({ granted: true })),
   setAudioModeAsync: setAudioMode,
   createAudioPlayer: (source: unknown, options: unknown) => {
-    const player = { loop: false, volume: 1, play: vi.fn(), remove: vi.fn() };
+    const player = { loop: false, volume: 1, play: vi.fn(), release: vi.fn() };
     sessionHold.created.push({ source, options, player });
     return player;
   },
@@ -1074,9 +1074,9 @@ describe('useDitado — sessão de áudio do iPhone', () => {
     expect(options).toEqual({ keepAudioSessionActive: true });
     expect(player).toMatchObject({ loop: true, volume: 0 });
     expect(player.play).toHaveBeenCalledTimes(1);
-    expect(player.remove).not.toHaveBeenCalled();
+    expect(player.release).not.toHaveBeenCalled();
     await act(async () => { await h.getHook().parar('botao'); });
-    expect(player.remove).toHaveBeenCalledTimes(1);
+    expect(player.release).toHaveBeenCalledTimes(1);
     await h.unmount();
   });
 

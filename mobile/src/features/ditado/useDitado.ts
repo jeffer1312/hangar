@@ -10,7 +10,7 @@ import {
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
 } from 'expo-audio';
-import type { AudioPlayer, AudioRecorder, RecordingEvents, RecordingOptions, RecordingStatus } from 'expo-audio';
+import type { AudioEvents, AudioPlayer, AudioRecorder, RecordingEvents, RecordingOptions, RecordingStatus } from 'expo-audio';
 import type { SharedObject } from 'expo';
 import { File as FsFile, FileMode } from 'expo-file-system';
 import { runtimeVersion } from 'expo-updates';
@@ -38,6 +38,7 @@ const backgroundRecording = () => Platform.OS === 'ios'
 
 // O tipo do áudio não resolve a base quando o core do Expo fica aninhado no SDK.
 type ManagedRecorder = AudioRecorder & InstanceType<SharedObject<RecordingEvents>>;
+type ManagedPlayer = AudioPlayer & InstanceType<SharedObject<AudioEvents>>;
 
 // Montadas na hora de gravar, como antes: ler as constantes do expo-audio ao importar o módulo quebra quem só o importa.
 const m4aOptions = (): RecordingOptions => ({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true });
@@ -50,11 +51,11 @@ const wavOptions = (): RecordingOptions => ({
 
 // iPhone: o expo-audio desliga a sessão de áudio 100 ms depois que qualquer tocador do app pausa ou acaba, e isso
 // para o gravador. Ele não desliga enquanto algum tocador toca: este toca silêncio até a gravação acabar.
-function holdAudioSession(): AudioPlayer | undefined {
+function holdAudioSession(): ManagedPlayer | undefined {
   try {
     // Meio segundo de silêncio; o laço do expo-audio emenda as cópias sem parar.
     const silence = `data:audio/wav;base64,${toBase64(pieceWav(new Uint8Array(16_000)))}`;
-    const player = createAudioPlayer(silence, { keepAudioSessionActive: true });
+    const player = createAudioPlayer(silence, { keepAudioSessionActive: true }) as ManagedPlayer;
     player.loop = true;
     player.volume = 0;
     player.play();
@@ -110,7 +111,7 @@ interface Recording {
   /** Gravando em WAV (iPhone); falso = o .m4a de hoje. */
   wav: boolean;
   pieces?: LivePieces;
-  sessionHold?: AudioPlayer;
+  sessionHold?: ManagedPlayer;
 }
 
 function reportRecordingError(recording: Recording, error: unknown) {
@@ -160,7 +161,8 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       reportRecordingError(recording, e);
     } finally {
       if (recordingRef.current === recording) recordingRef.current = null;
-      recording.sessionHold?.remove();
+      // `remove` só tira do registro do expo-audio; quem para o tocador é o `release`.
+      recording.sessionHold?.release();
       recording.releaseAudio();
     }
   }, []);
@@ -252,6 +254,8 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       recording.phase = 'preparing';
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, allowsBackgroundRecording: background });
       if (recording.interrupted) return;
+      // Antes de preparar o gravador: o tocador leva um instante carregando até contar como tocando.
+      if (Platform.OS === 'ios') recording.sessionHold = holdAudioSession();
 
       const onStatus = (status: RecordingStatus) => {
         if (status.hasError || status.mediaServicesDidReset) {
@@ -322,7 +326,6 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       const ceilingMs = styleStore.getState().ceilingMs;
       recording.ceilingMs = ceilingMs;
       // O teto nativo continua valendo quando o sistema suspende os timers JS.
-      if (Platform.OS === 'ios') recording.sessionHold = holdAudioSession();
       recording.recordStartedAt = Date.now();
       recorder.record({ forDuration: ceilingMs / 1000 });
       if (recording.interrupted) return;
