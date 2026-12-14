@@ -6,6 +6,8 @@ use axum::http::Method;
 /// GET registradas lá, mais os `matches` de Git/arquivos e de worktrees que o `pass_any` consulta.
 pub fn rust_route(method: &Method, path: &str) -> bool {
     if path == "/api/memory/config" { return matches!(*method, Method::GET | Method::PUT); }
+    if path == "/api/memory/claude/sources" { return *method == Method::GET; }
+    if path == "/api/memory/claude/import" { return *method == Method::POST; }
     if path == "/api/memory" { return *method == Method::POST; }
     if crate::auxiliary::owns_path(path) { return true; }
     let workflow = path.strip_prefix("/api/sessions/").and_then(|rest| rest.split_once('/'))

@@ -1,0 +1,15 @@
+{
+  "thalia": {
+    "url": "https://github.com/debpalash/voicestudio-gallery/releases/download/voices-v1/community_pt_br_thalia.wav",
+    "sha256": "7b0ed14bb7ffe3807bff8394482f7f9cfe77979e4a9f316a01a9616b889f6cfb",
+    "text": "Olá! Hoje acordei animada, abri a janela e vi a chuva chegando. Que surpresa! Preparei um café quentinho, respirei fundo e pensei: vai ser um ótimo dia!",
+    "credit": "Voz “Thalia”, de iluucasz, galeria comunitária do VoiceStudio (CC BY 4.0)",
+    "styles": {
+      "calmo": {
+        "instruct": "female, young adult, low pitch",
+        "exclamation": false
+      },
+      "animado": {}
+    }
+  }
+}

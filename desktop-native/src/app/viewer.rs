@@ -984,7 +984,7 @@ impl Render for Viewer {
                 };
                 let Some(&first) = points.first() else { continue };
                 let width = (width * view.scale).max(1.);
-                let options = StrokeOptions::default().with_line_width(width).with_line_cap(LineCap::Round);
+                let options = StrokeOptions { line_width: width, line_cap: LineCap::Round, ..Default::default() };
                 let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(options));
                 path.move_to(at(first));
                 // Um clique sem arrastar ainda deixa um ponto.

@@ -55,17 +55,17 @@ fn fit(bounds: Bounds<Pixels>, (width, height): (u32, u32)) -> Bounds<Pixels> {
 mod platform {
     use std::sync::Arc;
     use gpui_kit::{App, Bounds, Pixels, Window};
-    use gpui_wgpu::wgpu;
+    use gpui_renderer_wgpu::wgpu;
     use hangar_video::FrameRef;
 
     pub(super) struct Shown { texture: wgpu::Texture, device: wgpu::Device }
 
     pub(super) fn current(shown: &Shown) -> bool {
-        gpui_wgpu::WgpuContext::shared_device().is_some_and(|(device, _)| device == shown.device)
+        gpui_renderer_wgpu::WgpuContext::shared_device().is_some_and(|(device, _)| device == shown.device)
     }
 
     pub(super) fn upload(shown: &mut Option<Shown>, frame: &FrameRef<'_>, _: &mut Window) -> Result<(), String> {
-        let (device, queue) = gpui_wgpu::WgpuContext::shared_device().ok_or("a GPUI não expôs o device wgpu")?;
+        let (device, queue) = gpui_renderer_wgpu::WgpuContext::shared_device().ok_or("a GPUI não expôs o device wgpu")?;
         let (width, height) = (frame.width, frame.height);
         let reuse = shown.as_ref().filter(|s| s.device == device && s.texture.width() == width && s.texture.height() == height);
         let texture = match reuse {
@@ -79,6 +79,7 @@ mod platform {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             }),
         };
         // A fila do wgpu ordena a escrita depois do último desenho que ainda lê a textura.
@@ -101,7 +102,7 @@ mod platform {
 mod platform {
     use std::sync::Arc;
     use gpui_kit::{App, Bounds, Pixels, Window};
-    use gpui_windows::SurfaceTexture;
+    use gpui_renderer_d3d11::SurfaceTexture;
     use hangar_video::FrameRef;
 
     pub(super) type Shown = Arc<SurfaceTexture>;
