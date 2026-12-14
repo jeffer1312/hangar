@@ -159,8 +159,8 @@ T = {
  'p_h2': ('Levantou da mesa? A sessão vai junto', 'Left your desk? The session comes along'),
  'p_p': ('Responda a pergunta que travou o agente, aprove uma permissão, interrompa, mande o próximo prompt ou dite por voz. No Wi-Fi de casa, pela Tailscale ou de qualquer rede pelo Hangar Connect.',
          'Answer the question that blocked the agent, approve a permission, interrupt, send the next prompt or dictate it. On your home Wi-Fi, over Tailscale, or from any network through Hangar Connect.'),
- 'p_app': ('O Android está em teste fechado na Play Store; enquanto isso, o .apk baixa aqui. No iPhone, o app de desktop instala pelo cabo USB, em Configurações, Instalar no celular, e não chegam notificações. Se preferir não instalar nada, o PWA abre no navegador. No app, entre com a conta do Hangar Connect ou leia o QR do Hangar.',
-           'Android is in closed testing on the Play Store; meanwhile, the .apk downloads here. On iPhone, the desktop app installs it over a USB cable, from Settings, Install on phone, and it gets no notifications. Prefer not to install anything? The PWA opens in the browser. In the app, sign in with your Hangar Connect account or scan the Hangar QR code.'),
+ 'p_app': ('O Android está em teste fechado na Play Store; enquanto isso, o .apk baixa aqui. No iPhone, o app está na App Store e, por enquanto, não recebe notificações. Se preferir não instalar nada, o PWA abre no navegador. No app, entre com a conta do Hangar Connect ou leia o QR do Hangar.',
+           'Android is in closed testing on the Play Store; meanwhile, the .apk downloads here. On iPhone, the app is on the App Store and, for now, gets no notifications. Prefer not to install anything? The PWA opens in the browser. In the app, sign in with your Hangar Connect account or scan the Hangar QR code.'),
  'cta_app': ('Baixar o app do celular', 'Get the phone app'),
  'p_chips': (chips(['Perguntas com botões', 'Fila de prompts', 'Ditado', 'Notificações', 'Diffs']), chips(['Tap-to-answer questions', 'Prompt queue', 'Dictation', 'Notifications', 'Diffs'])),
  'alt_phone': ('Hangar no celular respondendo uma pergunta do agente', 'Hangar on the phone answering an agent question'),
@@ -241,8 +241,8 @@ DOWNLOADS = [  # (plataforma, nome pt/en, arquitetura pt/en, arquivo pt/en, dest
     ("macos", ("macOS", "macOS"), ("Apple Silicon · .zip",) * 2, ("Hangar-macos-aarch64.zip",) * 2, f"{NATIVE}/Hangar-macos-aarch64.zip"),
     ("macos", ("macOS", "macOS"), ("Intel · .zip",) * 2, ("Hangar-macos-x86_64.zip",) * 2, f"{NATIVE}/Hangar-macos-x86_64.zip"),
     ("android", ("Android", "Android"), ("App nativo · .apk", "Native app · .apk"), ("hangar.apk",) * 2, f"{MOBILE}/hangar.apk"),
-    ("iphone", ("iPhone", "iPhone"), ("App nativo · pelo app de desktop", "Native app · via the desktop app"),
-     ("Configurações · Instalar no celular", "Settings · Install on phone"), "#celular"),
+    ("iphone", ("iPhone", "iPhone"), ("App nativo · App Store", "Native app · App Store"),
+     ("Baixar na App Store", "Download on the App Store"), "https://apps.apple.com/app/id6843352272"),
 ]
 
 AGENTS = (("claude", "Claude Code"), ("codex", "Codex"), ("antigravity", "Antigravity"), ("pi", "Pi"), ("omp", "omp"), ("kimi", "Kimi Code"))
@@ -330,6 +330,6 @@ FAQ = [
      "a": ("Sim. Cada sessão é um processo próprio, e dá para abrir cada uma numa branch e numa worktree separadas, para que não mexam nos mesmos arquivos. As sessões também mandam recado umas às outras e dividem um contrato quando estão pareadas.",
            "Yes. Each session is its own process, and you can open each one on its own branch and worktree so they never touch the same files. Sessions can also message each other and share a contract when paired.")},
     {"q": ("Tem app para iPhone?", "Is there an iPhone app?"),
-     "a": ("Tem, mas ainda fora da App Store: ele instala pelo cabo USB, pelo app de desktop, em Configurações › Instalar no celular, e por enquanto não recebe notificações. Sem instalar nada, o Hangar também abre no navegador do celular.",
-           "Yes, though not on the App Store yet: it installs over USB from the desktop app, in Settings › Install on phone, and it does not get notifications for now. Without installing anything, Hangar also opens in the phone's browser.")},
+     "a": ("Tem, na App Store. Por enquanto ele não recebe notificações. Sem instalar nada, o Hangar também abre no navegador do celular.",
+           "Yes, on the App Store. For now it gets no notifications. Without installing anything, Hangar also opens in the phone's browser.")},
 ]
