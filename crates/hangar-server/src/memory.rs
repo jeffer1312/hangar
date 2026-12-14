@@ -645,7 +645,13 @@ async fn execute(
 
 fn perform(store: &Store, action: Action) -> Result<Value, Error> {
     Ok(match action {
-        Action::Export => json!({"markdown":portable::export(store)?}),
+        Action::Export => {
+            use base64::Engine;
+            let markdown = portable::export(store)?;
+            let okf_base64 =
+                base64::engine::general_purpose::STANDARD.encode(portable::export_okf(store)?);
+            json!({"markdown":markdown,"okf_base64":okf_base64})
+        }
         Action::Preview {
             markdown,
             okf_base64,

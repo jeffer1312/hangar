@@ -1,15 +1,19 @@
-//! Notas privadas de um único projeto já autorizado pelo servidor.
+//! Notas privadas de um único projeto em bundle OKF v0.2 com repositório Git local.
 
+pub(crate) mod git;
 mod hit;
 mod index;
+pub(crate) mod okf;
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use hangar_core::fs::{atomic_write, lock_file};
+use hangar_core::fs::lock_file;
 use hangar_dream::secrets::scrub;
 
 use crate::Error;
@@ -17,6 +21,7 @@ use crate::Error;
 pub use hit::{EvidenceStatus, Origin, Relation, SearchHit};
 
 pub const REVIEW_SOURCES: usize = 128;
+const MAX_NOTE_BYTES: u64 = 128 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,13 +138,11 @@ impl Store {
     }
 
     pub(crate) fn mark_deleted(&self, id: &str, expected_revision: u64) -> Result<(), Error> {
-        let dir = self.directory(id)?;
-        private_directory(&dir)?;
+        let _ = self.note_path(id)?;
+        private_directory(&self.root)?;
         index::invalidate(self, id)?;
-        Ok(atomic_write(
-            &dir.join("deleted"),
-            expected_revision.to_string().as_bytes(),
-        )?)
+        let index_md = self.build_index(None, Some(id))?;
+        git::commit_delete(&self.root, id, expected_revision, &index_md)
     }
 
     /// Busca até 100 notas vigentes. Sem termos, lista as fixadas primeiro.
@@ -194,7 +197,7 @@ impl Store {
         })
     }
 
-    /// Substitui só o SQLite a partir dos arquivos de cada nota.
+    /// Substitui só o SQLite a partir dos arquivos OKF de cada nota.
     ///
     /// # Errors
     /// Retorna [Error::Unavailable] para falhas de acesso ou revisões corrompidas.
@@ -234,12 +237,15 @@ impl Store {
     ) -> Result<Note, Error> {
         let id = draft.id.unwrap_or_else(|| hangar_core::ids::random_hex(16));
         let _lock = self.lock()?;
-        let dir = self.directory(&id)?;
-        if deleted(&dir)? {
+        let _ = self.note_path(&id)?;
+        if git::deleted(&self.root, &id)? {
             return Err(Error::Conflict);
         }
-        let current = revisions(&dir)?.first().copied().unwrap_or_default();
-        let undone = current > 0 && import_undone(&dir, current)?;
+        let current = git::revisions(&self.root, &id)?
+            .first()
+            .copied()
+            .unwrap_or_default();
+        let undone = current > 0 && git::import_undone(&self.root, &id, current)?;
         let allowed = if importing {
             current == 0 || undone
         } else {
@@ -263,8 +269,9 @@ impl Store {
             backlinks: Vec::new(),
         };
         sanitize(&mut note)?;
-        if current > 0 && !importing && note.kind == Kind::Summary && note.id.starts_with("dream-") {
-            let previous = read_revision(&dir, &note.id, current)?;
+        if current > 0 && !importing && note.kind == Kind::Summary && note.id.starts_with("dream-")
+        {
+            let previous = read_revision(self, &note.id, current)?;
             // Fixar a síntese não torna as mesmas fontes pendentes em outra máquina.
             if previous.kind == note.kind
                 && previous.title == note.title
@@ -275,31 +282,32 @@ impl Store {
                 note.reviewed_versions = previous.reviewed_versions;
             }
         }
-        private_directory(&dir)?;
+        private_directory(&self.root)?;
         crate::replica::dirty(self)?;
         note.backlinks = hit::ids(&index::invalidate(self, &note.id)?);
-        write_revision(&dir, &note)?;
+        let index_md = self.build_index(Some(&note), None)?;
+        git::commit_write(&self.root, &note, current == 0, &index_md)?;
         Ok(note)
     }
 
-    /// Versões da mais recente para a mais antiga.
+    /// Versões da mais recente para a mais antiga, lidas do repositório Git do bundle.
     ///
     /// # Errors
     /// Retorna [Error::Invalid] para ID inválido, [Error::NotFound] para
     /// nota ausente e [Error::Unavailable] para falhas de leitura.
     pub fn history(&self, id: &str) -> Result<Vec<Note>, Error> {
         let _lock = self.lock_for(Some(id))?;
-        let dir = self.directory(id)?;
-        if deleted(&dir)? {
+        let _ = self.note_path(id)?;
+        if git::deleted(&self.root, id)? {
             return Err(Error::NotFound);
         }
-        let versions = revisions(&dir)?;
-        if versions.is_empty() || import_undone(&dir, versions[0])? {
+        let versions = git::revisions(&self.root, id)?;
+        if versions.is_empty() || git::import_undone(&self.root, id, versions[0])? {
             return Err(Error::NotFound);
         }
         versions
             .into_iter()
-            .map(|revision| read_revision(&dir, id, revision))
+            .map(|revision| read_revision(self, id, revision))
             .collect()
     }
 
@@ -321,17 +329,17 @@ impl Store {
             if !seen.insert(id) {
                 return Err(Error::Invalid);
             }
-            let dir = self.directory(id)?;
-            if deleted(&dir)? {
-                if fs::read_to_string(dir.join("deleted"))? != revision.to_string() {
+            let _ = self.note_path(id)?;
+            if git::deleted(&self.root, id)? {
+                if git::deleted_revision(&self.root, id)? != Some(*revision) {
                     return Err(Error::Conflict);
                 }
             } else if let Some(batch) = batch {
-                if revisions(&dir)?.first() != Some(revision) {
+                if git::revisions(&self.root, id)?.first() != Some(revision) {
                     return Err(Error::Conflict);
                 }
-                if !import_undone(&dir, *revision)? {
-                    let note = read_revision(&dir, id, *revision)?;
+                if !git::import_undone(&self.root, id, *revision)? {
+                    let note = read_revision(self, id, *revision)?;
                     if note.evidence != Some(format!("Importação {batch}")) {
                         return Err(Error::Conflict);
                     }
@@ -358,19 +366,26 @@ impl Store {
     /// ID inválido ou falha de leitura impedem confirmar a exclusão permanente.
     pub fn is_deleted(&self, id: &str) -> Result<bool, Error> {
         let _lock = self.lock()?;
-        deleted(&self.directory(id)?)
+        let _ = self.note_path(id)?;
+        git::deleted(&self.root, id)
     }
 
     pub(crate) fn latest(&self, id: &str) -> Result<Note, Error> {
-        let dir = self.directory(id)?;
-        if deleted(&dir)? {
+        let path = self.note_path(id)?;
+        if git::deleted(&self.root, id)? {
             return Err(Error::NotFound);
         }
-        let revision = revisions(&dir)?.first().copied().ok_or(Error::NotFound)?;
-        if import_undone(&dir, revision)? {
+        let versions = git::revisions(&self.root, id)?;
+        if let Some(&revision) = versions.first() {
+            if git::import_undone(&self.root, id, revision)? {
+                return Err(Error::NotFound);
+            }
+            return read_working_file(&path, id, Some(revision));
+        }
+        if !path.try_exists()? {
             return Err(Error::NotFound);
         }
-        read_revision(&dir, id, revision)
+        read_working_file(&path, id, None)
     }
 
     pub(crate) fn lock(&self) -> Result<fs::File, Error> {
@@ -382,56 +397,123 @@ impl Store {
         let path = self.root.join("store.lock");
         reject_symlink(&path)?;
         let lock = lock_file(&path)?;
+        git::recover(self)?;
         crate::replica::recover(self, history)?;
         Ok(lock)
     }
 
     // A réplica já conferiu a causalidade e mantém a trava até confirmar o cursor.
     pub(crate) fn publish_replica(&self, note: &Note) -> Result<(), Error> {
-        let dir = self.directory(&note.id)?;
-        private_directory(&dir)?;
-        if deleted(&dir)? {
+        let _ = self.note_path(&note.id)?;
+        private_directory(&self.root)?;
+        if git::deleted(&self.root, &note.id)? {
             return Err(Error::Conflict);
         }
         index::invalidate(self, &note.id)?;
-        write_revision(&dir, note)
+        let is_create = git::revisions(&self.root, &note.id)?.is_empty();
+        let index_md = self.build_index(Some(note), None)?;
+        git::commit_write(&self.root, note, is_create, &index_md)
     }
 
     pub(crate) fn undo_revision(&self, id: &str, revision: u64) -> Result<(), Error> {
+        let _ = self.note_path(id)?;
+        private_directory(&self.root)?;
         index::invalidate(self, id)?;
-        Ok(atomic_write(
-            &self.directory(id)?.join(format!("{revision}.undone")),
-            b"1",
-        )?)
+        let index_md = self.build_index(None, Some(id))?;
+        git::commit_undo(&self.root, id, revision, &index_md)
     }
 
-    pub(crate) fn directory(&self, id: &str) -> Result<PathBuf, Error> {
+    pub(crate) fn note_path(&self, id: &str) -> Result<PathBuf, Error> {
         if !valid_id(id) {
             return Err(Error::Invalid);
         }
-        // O prefixo também evita nomes de dispositivo reservados no Windows.
-        let dir = self.root.join(format!("note-{id}"));
-        match fs::symlink_metadata(&dir) {
-            Ok(metadata) if !metadata.is_dir() => return Err(Error::Unavailable),
+        let path = self.root.join(format!("{id}.md"));
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_symlink() || !metadata.is_file() => {
+                return Err(Error::Unavailable);
+            }
             Ok(_) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
             Err(error) => return Err(error.into()),
         }
-        Ok(dir)
+        Ok(path)
+    }
+
+    /// Lista os IDs presentes como arquivos `.md` de conceito no working tree do bundle.
+    pub(crate) fn active_ids(&self) -> Result<Vec<String>, Error> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(file) = name.to_str() else {
+                continue;
+            };
+            if matches!(file, "index.md" | "log.md") {
+                continue;
+            }
+            let Some(id) = file.strip_suffix(".md") else {
+                continue;
+            };
+            if !valid_id(id) {
+                continue;
+            }
+            let file_type = entry.file_type()?;
+            if file_type.is_symlink() || !file_type.is_file() {
+                return Err(Error::Unavailable);
+            }
+            ids.push(id.to_owned());
+        }
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    /// Todos os IDs conhecidos no working tree ou no histórico Git (incluindo deletados/desfeitos).
+    pub(crate) fn known_ids(&self) -> Result<Vec<String>, Error> {
+        let mut ids: BTreeSet<String> = self.active_ids()?.into_iter().collect();
+        ids.extend(git::tracked_ids(&self.root)?);
+        Ok(ids.into_iter().collect())
+    }
+
+    pub(crate) fn build_index(
+        &self,
+        override_note: Option<&Note>,
+        exclude_id: Option<&str>,
+    ) -> Result<String, Error> {
+        let mut notes = Vec::new();
+        for id in self.active_ids()? {
+            if exclude_id == Some(id.as_str()) || override_note.is_some_and(|n| n.id == id) {
+                continue;
+            }
+            if let Ok(note) = self.latest(&id)
+                && note.validity == Validity::Current
+            {
+                notes.push(note);
+            }
+        }
+        if let Some(note) = override_note
+            && note.validity == Validity::Current
+        {
+            notes.push(note.clone());
+        }
+        Ok(okf::render_index(&notes))
     }
 }
 
-pub(crate) fn deleted(dir: &Path) -> Result<bool, Error> {
-    let path = dir.join("deleted");
-    reject_symlink(&path)?;
-    Ok(path.try_exists()?)
+pub(crate) fn deleted(store: &Store, id: &str) -> Result<bool, Error> {
+    git::deleted(&store.root, id)
 }
 
-// O desfazer oculta uma revisão específica. Reimportar publica outra sem apagar o histórico.
-pub(crate) fn import_undone(dir: &Path, revision: u64) -> Result<bool, Error> {
-    let path = dir.join(format!("{revision}.undone"));
-    reject_symlink(&path)?;
-    Ok(path.try_exists()?)
+pub(crate) fn import_undone(store: &Store, id: &str, revision: u64) -> Result<bool, Error> {
+    git::import_undone(&store.root, id, revision)
+}
+
+pub(crate) fn revisions(store: &Store, id: &str) -> Result<Vec<u64>, Error> {
+    git::revisions(&store.root, id)
 }
 
 fn private_directory(path: &Path) -> Result<(), Error> {
@@ -449,7 +531,7 @@ pub(crate) fn reject_symlink(path: &Path) -> Result<(), Error> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_symlink() => Err(Error::Unavailable),
         Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
@@ -493,74 +575,85 @@ pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
     Ok(())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+        && !matches!(
+            id,
+            "index"
+                | "log"
+                | "con"
+                | "prn"
+                | "aux"
+                | "nul"
+                | "com1"
+                | "com2"
+                | "com3"
+                | "com4"
+                | "com5"
+                | "com6"
+                | "com7"
+                | "com8"
+                | "com9"
+                | "lpt1"
+                | "lpt2"
+                | "lpt3"
+                | "lpt4"
+                | "lpt5"
+                | "lpt6"
+                | "lpt7"
+                | "lpt8"
+                | "lpt9"
+        )
         && scrub(id) == id
 }
 
-pub(crate) fn revisions(dir: &Path) -> Result<Vec<u64>, Error> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut versions = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "md") {
-            let revision = path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.parse::<u64>().ok())
-                .ok_or(Error::Unavailable)?;
-            if !entry.file_type()?.is_file()
-                || revision == 0
-                || entry.file_name() != format!("{revision}.md").as_str()
-            {
-                return Err(Error::Unavailable);
-            }
-            versions.push(revision);
-        }
-    }
-    versions.sort_unstable_by(|a, b| b.cmp(a));
-    Ok(versions)
-}
-
-fn write_revision(dir: &Path, note: &Note) -> Result<(), Error> {
-    // O corpo fica em Markdown. O cabeçalho em uma linha aceita títulos com quebras.
-    let mut metadata = serde_json::to_value(note).map_err(|_| Error::Unavailable)?;
-    let fields = metadata.as_object_mut().ok_or(Error::Unavailable)?;
-    for key in ["body", "links", "backlinks"] {
-        fields.remove(key);
-    }
-    let markdown = format!("---\n{metadata}\n---\n{}", note.body);
-    Ok(atomic_write(
-        &dir.join(format!("{}.md", note.revision)),
-        markdown.as_bytes(),
-    )?)
-}
-
-pub(crate) fn read_revision(dir: &Path, id: &str, revision: u64) -> Result<Note, Error> {
-    let path = dir.join(format!("{revision}.md"));
-    if fs::symlink_metadata(&path)?.len() > 128 * 1024 {
+fn read_working_file(path: &Path, id: &str, expected_revision: Option<u64>) -> Result<Note, Error> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_symlink() || !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
         return Err(Error::Unavailable);
     }
     let text = fs::read_to_string(path)?;
-    let (metadata, body) = text
-        .strip_prefix("---\n")
-        .and_then(|text| text.split_once("\n---\n"))
-        .ok_or(Error::Unavailable)?;
-    let mut note: Note = serde_json::from_str(metadata).map_err(|_| Error::Unavailable)?;
-    if note.id != id || note.revision != revision {
-        return Err(Error::Unavailable);
+    okf::parse_note(&text, id, expected_revision)
+}
+
+pub(crate) fn read_revision(store: &Store, id: &str, revision: u64) -> Result<Note, Error> {
+    let path = store.note_path(id)?;
+    let latest = git::revisions(&store.root, id)?.first().copied();
+    if latest == Some(revision)
+        && !git::deleted(&store.root, id)?
+        && !git::import_undone(&store.root, id, revision)?
+        && path.try_exists()?
+    {
+        return read_working_file(&path, id, Some(revision));
     }
-    note.body = body.into();
-    sanitize(&mut note).map_err(|_| Error::Unavailable)?;
-    Ok(note)
+    read_committed_revision(store, id, revision)
+}
+
+/// Lê sempre do blob Git da ref já confirmada, sem consultar o arquivo mutável no working tree.
+pub(crate) fn read_committed_revision(
+    store: &Store,
+    id: &str,
+    revision: u64,
+) -> Result<Note, Error> {
+    let text = git::read_blob(&store.root, id, revision)?;
+    okf::parse_note(&text, id, Some(revision))
+}
+
+/// Lê uma nota já gravada no working tree (antes do commit final), usada na recuperação de falha.
+pub(crate) fn read_uncommitted_file(
+    store: &Store,
+    id: &str,
+    revision: u64,
+) -> Result<Option<Note>, Error> {
+    let path = store.note_path(id)?;
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let note = read_working_file(&path, id, None)?;
+    Ok((note.revision == revision).then_some(note))
 }
 
 #[cfg(test)]

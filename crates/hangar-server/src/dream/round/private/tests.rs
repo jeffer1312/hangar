@@ -128,7 +128,7 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
             .into_iter()
             .find(|n| n.id != "origin")
             .unwrap();
-        assert!(summary.body.contains("[[origin]]"));
+        assert!(summary.body.contains("[origin](/origin.md)"));
         if edited {
             store
                 .save(Draft {

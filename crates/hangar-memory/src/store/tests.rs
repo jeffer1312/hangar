@@ -69,10 +69,27 @@ fn private_markdown_rejects_invalid_paths_and_scrubs_credentials() {
     assert_eq!(stored.title, "Rota com password=***");
     assert_eq!(stored.body, "Passo com token=***");
     assert_eq!(stored.evidence.as_deref(), Some("Fonte com api_key=***"));
-    let path = dir.path().join(format!("note-{}/1.md", note.id));
-    assert!(!std::fs::read_to_string(path).unwrap().contains(secret));
+    let path = dir.path().join(format!("{}.md", note.id));
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains(secret));
+    assert!(raw.starts_with("---\ntype: Note\n"));
+    assert!(dir.path().join(".git").is_dir());
+    let index_md = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
+    assert!(index_md.contains("okf_version: \"0.2\""));
+    let log_md = std::fs::read_to_string(dir.path().join("log.md")).unwrap();
+    assert!(log_md.starts_with("# Directory Update Log\n"));
 
-    for id in ["", "../fora", "fora\\arquivo", "C:arquivo", "a.b", "a/b"] {
+    for id in [
+        "",
+        "../fora",
+        "fora\\arquivo",
+        "C:arquivo",
+        "a.b",
+        "a/b",
+        "index",
+        "log",
+        "con",
+    ] {
         assert!(matches!(
             store.save(draft(id, 0, "Texto")),
             Err(Error::Invalid)
@@ -90,13 +107,15 @@ fn private_markdown_rejects_invalid_paths_and_scrubs_credentials() {
 
 #[cfg(unix)]
 #[test]
-fn private_store_rejects_redirected_directory() {
+fn private_store_rejects_redirected_file() {
     let dir = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(other.path(), dir.path().join("note-rota")).unwrap();
+    let target = other.path().join("externo.md");
+    std::fs::write(&target, "").unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join("rota.md")).unwrap();
     let store = Store::new(dir.path());
     assert!(store.save(draft("rota", 0, "Texto")).is_err());
-    assert_eq!(other.path().read_dir().unwrap().count(), 0);
+    assert_eq!(std::fs::metadata(target).unwrap().len(), 0);
 }
 
 #[test]
@@ -137,7 +156,11 @@ fn memory_rank_current_evidence_tracks_renames_and_live_links() {
     store
         .save(draft("api_42", 0, "Solução descartada"))
         .unwrap();
-    let mut source = draft("fonte", 0, "Solução [[api_42]] [[api_42]] [[../fora]]");
+    let mut source = draft(
+        "fonte",
+        0,
+        "Solução [API](/api_42.md) [API](./api_42.md) [Fora](../fora.md)",
+    );
     source.evidence = Some("handler::listar_itens".into());
     source.pinned = true;
     let saved = store.save(source).unwrap();
@@ -206,7 +229,7 @@ fn index_ranks_exact_id_above_pinned_references() {
     store
         .save(Draft {
             pinned: true,
-            ..draft("fonte", 0, "Referência [[api_42]]")
+            ..draft("fonte", 0, "Referência [API](/api_42.md)")
         })
         .unwrap();
     assert_eq!(store.search("api_42", 1).unwrap()[0].id, "api_42");
@@ -217,7 +240,7 @@ fn index_never_copies_a_credential_from_an_external_markdown_edit() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     store.save(draft("nota", 0, "Arquivo")).unwrap();
-    let path = dir.path().join("note-nota/1.md");
+    let path = dir.path().join("nota.md");
     let markdown = std::fs::read_to_string(&path).unwrap();
     std::fs::write(path, format!("{markdown}\npassword=credencialexterna")).unwrap();
     store.rebuild().unwrap();
@@ -258,7 +281,7 @@ fn search_hit_preserves_navigable_ids_and_typed_incoming_relations() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     store.save(draft("base", 0, "Decisão inicial")).unwrap();
-    let body = "Ver [[base]] [[solves:base]] [[derived_from:base]] [[supersedes:base]] [[solves:base]] [[outro:base]] [[solves:../fora]]";
+    let body = "Ver [Base](/base.md) [Base](./base.md#sec \"Fonte\") [Base](/base.md 'Ref') [Outro](https://example.com/base.md) [Fora](../fora.md) [Eu](/nova.md)";
     store.save(draft("nova", 0, body)).unwrap();
     store.rebuild().unwrap();
 
@@ -271,10 +294,8 @@ fn search_hit_preserves_navigable_ids_and_typed_incoming_relations() {
         (&target["incoming_relations"], "nova"),
     ] {
         let relations = value.as_array().expect("relações");
-        assert_eq!(relations.len(), 4);
-        for kind in ["link", "solves", "supersedes", "derived_from"] {
-            assert!(relations.contains(&json!({"kind":kind,"id":id})));
-        }
+        assert_eq!(relations.len(), 1);
+        assert!(relations.contains(&json!({"kind":"link","id":id})));
     }
     store.save(draft("nova", 1, "Referência removida")).unwrap();
     assert_eq!(
@@ -317,4 +338,138 @@ fn search_hit_exposes_a_relevant_snippet_and_unverified_source() {
     let hit = json!(store.read_hit("resumo").unwrap());
     assert_eq!(hit["origin"], "transcript");
     assert_eq!(hit["evidence_status"], "unverified");
+}
+
+#[test]
+fn okf_bundle_keeps_one_file_per_note_clean_git_tree_and_survives_git_gc() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("decisao".into()),
+            title: "Decisão inicial".into(),
+            body: "Usar OKF v0.2 nativamente.".into(),
+            kind: super::Kind::Decision,
+            evidence: Some("RFC-01".into()),
+            pinned: true,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("decisao".into()),
+            expected_revision: 1,
+            title: "Decisão atualizada".into(),
+            body: "Usar OKF v0.2 com Git local.".into(),
+            kind: super::Kind::Decision,
+            evidence: Some("RFC-02".into()),
+            pinned: true,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("descartar".into()),
+            title: "Temporária".into(),
+            body: "Será removida.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store.delete("descartar", 1).unwrap();
+
+    // Apenas um .md por conceito ativo + index.md + log.md (sem duplicação nem note-*).
+    let mut md_files: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            name.ends_with(".md").then_some(name)
+        })
+        .collect();
+    md_files.sort();
+    assert_eq!(md_files, ["decisao.md", "index.md", "log.md"]);
+
+    let raw = std::fs::read_to_string(dir.path().join("decisao.md")).unwrap();
+    assert!(raw.contains("type: Decision"));
+    assert!(raw.contains("status: stable"));
+    assert!(raw.contains("resource: RFC-02"));
+    assert!(raw.contains("revision: 2"));
+
+    let index_md = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
+    assert!(index_md.contains("okf_version: \"0.2\""));
+    assert!(index_md.contains("[Decisão atualizada](decisao.md)"));
+    assert!(!index_md.contains("descartar.md"));
+
+    let log_md = std::fs::read_to_string(dir.path().join("log.md")).unwrap();
+    assert!(log_md.contains("**Deletion**"));
+    assert!(log_md.contains("**Update**: Updated [Decisão atualizada](/decisao.md) (rev 2)."));
+    assert!(log_md.contains("**Creation**: Created [Decisão inicial](/decisao.md)."));
+
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let status = git(&["status", "--porcelain"]);
+    assert!(status.status.success());
+    assert!(
+        status.stdout.is_empty(),
+        "working tree deve ficar limpo: {}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+
+    // Compacta refs em packed-refs para confirmar que leitura/histórico/delete continuam íntegros.
+    assert!(git(&["pack-refs", "--all", "--prune"]).status.success());
+    assert!(dir.path().join(".git/packed-refs").is_file());
+    assert!(store.is_deleted("descartar").unwrap());
+    let history = store.history("decisao").unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].body, "Usar OKF v0.2 com Git local.");
+    assert_eq!(history[1].body, "Usar OKF v0.2 nativamente.");
+}
+
+#[test]
+fn git_recovery_completes_interrupted_writes_deletes_and_ignores_ref_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let first = store.save(draft("nota", 0, "Versão 1")).unwrap();
+
+    // Simula arquivo .lock deixado por SIGKILL durante update-ref.
+    std::fs::write(
+        dir.path().join(".git/refs/hangar/notes/nota/rev/2.lock"),
+        b"lock",
+    )
+    .unwrap();
+    assert_eq!(super::revisions(&store, "nota").unwrap(), [1]);
+    assert_eq!(store.get("nota").unwrap().body, "Versão 1");
+
+    // Simula queda depois de sobrescrever nota.md para r2, mas antes de publicar a ref r2.
+    let mut second = first.clone();
+    second.revision = 2;
+    second.body = "Versão 2".into();
+    let rendered = super::okf::render_note(&second).unwrap();
+    std::fs::write(dir.path().join("nota.md"), rendered).unwrap();
+    let pending = serde_json::json!({ "Write": { "note": second, "is_create": false } });
+    std::fs::write(dir.path().join("git.pending"), pending.to_string()).unwrap();
+
+    let recovered = Store::new(dir.path());
+    assert_eq!(recovered.get("nota").unwrap().revision, 2);
+    assert_eq!(recovered.get("nota").unwrap().body, "Versão 2");
+    assert!(!dir.path().join("git.pending").exists());
+    assert_eq!(recovered.history("nota").unwrap().len(), 2);
+
+    // Simula queda após remover nota.md durante delete, antes de gravar a ref deleted.
+    std::fs::remove_file(dir.path().join("nota.md")).unwrap();
+    let pending_del = serde_json::json!({ "Delete": { "id": "nota", "expected_revision": 2 } });
+    std::fs::write(dir.path().join("git.pending"), pending_del.to_string()).unwrap();
+    assert!(recovered.is_deleted("nota").unwrap());
+    assert!(!dir.path().join("git.pending").exists());
 }
