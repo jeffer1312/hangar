@@ -3,13 +3,14 @@ import { AppState, Platform } from 'react-native';
 import {
   AudioModule,
   AudioQuality,
+  createAudioPlayer,
   IOSOutputFormat,
   RecordingPresets,
   requestNotificationPermissionsAsync,
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
 } from 'expo-audio';
-import type { AudioRecorder, RecordingEvents, RecordingOptions, RecordingStatus } from 'expo-audio';
+import type { AudioPlayer, AudioRecorder, RecordingEvents, RecordingOptions, RecordingStatus } from 'expo-audio';
 import type { SharedObject } from 'expo';
 import { File as FsFile, FileMode } from 'expo-file-system';
 import { runtimeVersion } from 'expo-updates';
@@ -20,7 +21,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { dictationStyleStore } from './ditadoEstiloStore';
 import { beginVoiceDictation } from '../voice/audioSession';
 import { toast } from '../../ui/Toast';
-import { startLivePieces, type GrowingFile, type LivePieces, type PiecesHandle } from './livePieces';
+import { toBase64 } from '../../ui/base64';
+import { pieceWav, startLivePieces, type GrowingFile, type LivePieces, type PiecesHandle } from './livePieces';
 
 const STOP_STATUS_TIMEOUT_MS = 5_000;
 // Servidor lento não segura o microfone: passado isto vale o último teto conhecido.
@@ -45,6 +47,24 @@ const wavOptions = (): RecordingOptions => ({
   ios: { extension: '.wav', outputFormat: IOSOutputFormat.LINEARPCM, audioQuality: AudioQuality.MAX, sampleRate: 16000,
     linearPCMBitDepth: 16, linearPCMIsBigEndian: false, linearPCMIsFloat: false },
 });
+
+// iPhone: o expo-audio desliga a sessão de áudio 100 ms depois que qualquer tocador do app pausa ou acaba, e isso
+// para o gravador. Ele não desliga enquanto algum tocador toca: este toca silêncio até a gravação acabar.
+function holdAudioSession(): AudioPlayer | undefined {
+  try {
+    // Meio segundo de silêncio; o laço do expo-audio emenda as cópias sem parar.
+    const silence = `data:audio/wav;base64,${toBase64(pieceWav(new Uint8Array(16_000)))}`;
+    const player = createAudioPlayer(silence, { keepAudioSessionActive: true });
+    player.loop = true;
+    player.volume = 0;
+    player.play();
+    return player;
+  } catch (e) {
+    registrarDiag({ evento: 'dictation.recording_failed', nivel: 'aviso', codigo: 'session_hold_failed',
+      detalhe: e instanceof Error ? e.message : undefined });
+    return undefined;
+  }
+}
 
 function openGrowingFile(uri: string): GrowingFile {
   const handle = new FsFile(uri).open(FileMode.ReadOnly);
@@ -90,6 +110,7 @@ interface Recording {
   /** Gravando em WAV (iPhone); falso = o .m4a de hoje. */
   wav: boolean;
   pieces?: LivePieces;
+  sessionHold?: AudioPlayer;
 }
 
 function reportRecordingError(recording: Recording, error: unknown) {
@@ -139,6 +160,7 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       reportRecordingError(recording, e);
     } finally {
       if (recordingRef.current === recording) recordingRef.current = null;
+      recording.sessionHold?.remove();
       recording.releaseAudio();
     }
   }, []);
@@ -300,6 +322,7 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       const ceilingMs = styleStore.getState().ceilingMs;
       recording.ceilingMs = ceilingMs;
       // O teto nativo continua valendo quando o sistema suspende os timers JS.
+      if (Platform.OS === 'ios') recording.sessionHold = holdAudioSession();
       recording.recordStartedAt = Date.now();
       recorder.record({ forDuration: ceilingMs / 1000 });
       if (recording.interrupted) return;

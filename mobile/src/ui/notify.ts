@@ -11,8 +11,7 @@ function playChime(): void {
   // Na chamada de voz o som entraria no microfone e cortaria a fala.
   if (useVoiceAudioState.getState().voiceActive) return;
   try {
-    // Sem isto, o fim do som no iOS desliga o áudio do app e corta um ditado em andamento.
-    player ??= createAudioPlayer(CHIME, { keepAudioSessionActive: true });
+    player ??= createAudioPlayer(CHIME);
     const p = player;
     void p.seekTo(0).then(() => p.play(), (e: unknown) => console.warn('notify_chime_failed', e));
   } catch (e) {

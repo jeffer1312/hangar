@@ -8,13 +8,12 @@ import { setLiveVoiceAudioActive, useVoiceAudioState } from '../features/voice/a
 
 const h = vi.hoisted(() => ({
   player: { play: vi.fn(), pause: vi.fn(), replace: vi.fn(), seekTo: vi.fn() },
-  playerOptions: undefined as unknown,
   status: { playing: false, duration: 10, currentTime: 3, error: null as string | null },
   share: vi.fn(),
   toast: vi.fn(),
 }));
 vi.mock('expo-audio', () => ({
-  useAudioPlayer: (_source: unknown, options: unknown) => { h.playerOptions = options; return h.player; },
+  useAudioPlayer: () => h.player,
   useAudioPlayerStatus: () => h.status,
 }));
 vi.mock('../features/attachments/mediaCache', () => ({ shareFile: h.share }));
@@ -44,8 +43,8 @@ async function mount(props: Partial<Parameters<typeof AudioChip>[0]> = {}) {
   return { container, root };
 }
 const button = (container: HTMLElement) => container.querySelector<HTMLButtonElement>('button')!;
-// O módulo de arquivos carrega sob demanda: espera a condição, não um tempo.
-const until = (check: () => void) => act(() => vi.waitFor(check, { timeout: 5000 }));
+// O módulo de arquivos carrega sob demanda: espera o import e a promessa assentarem.
+const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
 beforeEach(() => {
   useVoiceAudioState.setState({ voiceActive: false, dictations: 0 });
@@ -57,13 +56,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => { for (const root of roots.splice(0)) root.unmount(); });
   useVoiceAudioState.setState({ voiceActive: false, dictations: 0 });
-});
-
-describe('AudioChip — ditado em andamento', () => {
-  it('o tocador não desliga a sessão de áudio ao pausar, o que cortaria a gravação', async () => {
-    await mount();
-    expect(h.playerOptions).toEqual({ keepAudioSessionActive: true });
-  });
 });
 
 describe('AudioChip — coexistência com voz ao vivo', () => {
@@ -169,12 +161,14 @@ describe('AudioChip — baixar e compartilhar', () => {
     }));
     const { container } = await mount();
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="share-ditado.m4a"]')!.click());
-    await until(() => expect(h.share).toHaveBeenCalledWith('https://a.test/audio.m4a', { Authorization: 'Bearer token' }, 'ditado.m4a', expect.anything()));
+    await flush();
+    expect(h.share).toHaveBeenCalledWith('https://a.test/audio.m4a', { Authorization: 'Bearer token' }, 'ditado.m4a', expect.anything());
     const cancel = container.querySelector<HTMLButtonElement>('[aria-label="cancel-ditado.m4a"]');
     expect(cancel).not.toBeNull();
     await act(async () => cancel!.click());
-    await until(() => expect(container.querySelector('[aria-label="share-ditado.m4a"]')).not.toBeNull());
+    await flush();
     expect(signal?.aborted).toBe(true);
+    expect(container.querySelector('[aria-label="share-ditado.m4a"]')).not.toBeNull();
     expect(h.toast).not.toHaveBeenCalled();
   });
 
@@ -182,6 +176,7 @@ describe('AudioChip — baixar e compartilhar', () => {
     h.share.mockRejectedValue(new Error('response has status: 404'));
     const { container } = await mount();
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="share-ditado.m4a"]')!.click());
-    await until(() => expect(h.toast).toHaveBeenCalledWith('ditado.m4a: missing'));
+    await flush();
+    expect(h.toast).toHaveBeenCalledWith('ditado.m4a: missing');
   });
 });

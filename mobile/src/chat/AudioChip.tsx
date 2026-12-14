@@ -24,8 +24,7 @@ export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta
   hideShare?: boolean;
 }) {
   const { theme } = useUnistyles();
-  // No iOS, pausar ou acabar um tocador sem isto desliga o áudio do app 100 ms depois e corta a gravação do ditado.
-  const player = useAudioPlayer(null, { keepAudioSessionActive: true });
+  const player = useAudioPlayer(null);
   const status = useAudioPlayerStatus(player);
   const [carregado, setCarregado] = useState(false);
   const voiceActive = useVoiceAudioState((state) => state.voiceActive);
