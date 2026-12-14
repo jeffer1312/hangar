@@ -3797,8 +3797,8 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   de aceitar o Connect. No core, a rede local que o salvo descobre e prova antes de o Connect responder vence (com o
   salvo fora da rede local, só depois da vez dele, abaixo).
 - O Connect recusa o bilhete de página e parte das rotas do dono (`/api/alcance/pareamento`, `/api/peers/*/token`,
-  `/api/connect/link`, `/api/device-install/*`) e atende outras como aparelho, com menos do que o dono pode. O nativo
-  guarda se o salvo respondeu desde a última decisão e manda por ele `connect`, `device-install` e `peers` (menos
+  `/api/connect/link`) e atende outras como aparelho, com menos do que o dono pode. O nativo
+  guarda se o salvo respondeu desde a última decisão e manda por ele `connect` e `peers` (menos
   `identificador`); salvo ainda não perguntado é perguntado na hora, e sem resposta a recusa aparece como antes. No core, a importação de máquinas manda a senha ao salvo
   que provar a identidade.
 - Sem Connect e sem rede local conhecida, o nativo dá à prova da rede local o tempo que o salvo levou para responder.
@@ -3817,8 +3817,8 @@ endereço salvo uma tentativa inútil, que falhava em milissegundos e enchia o d
 Custo: quem usa o Tailscale com o Connect mudo espera 2 s a mais. O que antes vinha da resposta do salvo vem de outro
 jeito: com o Connect provado, o `/api/peers/identificador` é lido pelo próprio Connect (credencial de aparelho) e a
 rede local nova (IP trocado por DHCP, primeira vez) é aprendida e provada ali, vencendo na mesma decisão quando
-responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`,
-`device-install`) pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
+responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`)
+pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
 navegador" aparece enquanto essa pergunta não foi feita, e sem resposta a recusa aparece como antes.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado

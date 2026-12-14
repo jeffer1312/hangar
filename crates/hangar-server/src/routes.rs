@@ -156,8 +156,6 @@ pub struct AppState {
     pub share_unavailable: bool,
     /// A porta do convidado já está escutando; a saúde anuncia.
     pub guest_bound: std::sync::atomic::AtomicBool,
-    /// Instalar o SideStore no iPhone/iPad do cabo; o teste troca aparelho e Apple por falsos.
-    pub device_install: Arc<crate::device_install::job::DeviceInstall>,
     /// Reservas pré-aquecidas do Claude sem terminal (tela de nova conversa aberta).
     pub prewarm: Arc<crate::prewarm::Store>,
     /// Base das releases do pacote que o `GET /api/atualizacao` consulta; o teste troca.
@@ -325,12 +323,6 @@ impl AppState {
             Err(e) => { tracing::error!("{e}"); (None, true) }
         };
         if let Some(share) = &share { list.set_shares(share.clone()); }
-        let device_install = {
-            let env = crate::accounts::environment::AccountEnvironment::capture();
-            Arc::new(crate::device_install::job::DeviceInstall::new(
-                Arc::new(crate::device_install::UsbLink::new(&hangar_dir)), Arc::new(crate::device_install::apple::IsideloadSigner), &hangar_dir)
-                .with_config(Arc::new(move || crate::runtime::codex_launch::runtime_config(&env))))
-        };
         let mission=Arc::new(hangar_mission::Store::new(hangar_dir.join("mission")));
         let work_review = crate::work_review_watch::engine(connectors.clone(), mission.clone(), mission_notify.clone(), diag.clone(), hangar_dir.join("work-review-drafts"));
         let _ = list.work_review.set(work_review.clone());
@@ -393,7 +385,7 @@ impl AppState {
             telemetry: None,
             placement_reservations: Arc::default(),
             terminal_env: Arc::default(),
-            hangar_dir, device_install,
+            hangar_dir,
             recall: Default::default(),
             memory_sync: Default::default(),
             team_locks: Default::default(),
@@ -1388,14 +1380,6 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .merge(crate::integrations::http::router(state.clone()))
         // Relatório de diagnóstico: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/diag/report", axum::routing::post(crate::diag_report::report_route).options(pass_any))
-        // SideStore no iPhone/iPad do cabo: só o dono, nunca repassado (a senha da Apple ID não vai ao Python).
-        .route("/api/device-install/devices", get(crate::device_install::routes::devices))
-        .route("/api/device-install/progress", get(crate::device_install::routes::progress))
-        .route("/api/device-install/trust", axum::routing::post(crate::device_install::routes::trust))
-        .route("/api/device-install/start", axum::routing::post(crate::device_install::routes::start))
-        .route("/api/device-install/code", axum::routing::post(crate::device_install::routes::code))
-        .route("/api/device-install/certs", axum::routing::post(crate::device_install::routes::certs))
-        .route("/api/device-install/cancel", axum::routing::post(crate::device_install::routes::cancel))
         // Tela web ligada ou não: só o dono, nunca repassado.
         .route("/api/web-ui", get(crate::ui::setting).put(crate::ui::setting))
         // Consentimento do relatório automático da atualização: só o dono, nunca repassado.
