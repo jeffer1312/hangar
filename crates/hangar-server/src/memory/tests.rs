@@ -173,7 +173,7 @@ async fn memory_http_owner_scope_and_agent_confirmation() {
         .expect("escopo inicial");
 
     let save = json!({"action":"save","scope_id":scope_id,"note":{
-        "title":"Fila", "body":"Preservar a ordem de chegada.", "expected_revision":0
+        "title":"Fila", "body":"Preservar a ordem de chegada.", "kind":"decision", "pinned":true, "expected_revision":0
     }});
     let created = post(&app, save, None, StatusCode::OK).await;
     assert_eq!(created["scope_id"], scope_id);
@@ -193,17 +193,38 @@ async fn memory_http_owner_scope_and_agent_confirmation() {
     .await;
     let note = post(&app, read.clone(), Some(SID), StatusCode::OK).await;
     assert_eq!(note["note"]["body"], "Preservar a ordem de chegada.");
-    let edit = json!({"action":"save","note":{
-        "id":id, "expected_revision":1, "title":"Fila", "body":"Inverter a ordem."
+
+    // Edição sem expected_revision > 0 continua recusada.
+    let invalid_edit = json!({"action":"save","note":{
+        "id":id, "expected_revision":0, "title":"Fila", "body":"Sem revisão."
     }});
-    post(&app, edit, Some(SID), StatusCode::FORBIDDEN).await;
-    let forget = json!({"action":"forget","id":id,"expected_revision":1,"confirm":true});
-    let pending = post(&app, forget, Some(SID), StatusCode::OK).await;
-    assert_eq!(pending["deleted"], false);
-    assert_eq!(pending["confirmation_required"], true);
-    let preserved = post(&app, read, Some(SID), StatusCode::OK).await;
-    assert_eq!(preserved["note"]["revision"], 1);
-    assert_eq!(preserved["note"]["body"], "Preservar a ordem de chegada.");
+    post(&app, invalid_edit, Some(SID), StatusCode::FORBIDDEN).await;
+
+    // Agente edita nota existente passando id + expected_revision, preservando pinned e kind omitidos.
+    let edit = json!({"action":"save","note":{
+        "id":id, "expected_revision":1, "title":"Fila", "body":"Preservar ordem e priorizar urgência."
+    }});
+    let edited = post(&app, edit, Some(SID), StatusCode::OK).await;
+    assert_eq!(edited["note"]["revision"], 2);
+    assert_eq!(edited["note"]["body"], "Preservar ordem e priorizar urgência.");
+    assert_eq!(edited["note"]["pinned"], true);
+    assert_eq!(edited["note"]["kind"], "decision");
+
+    // Revisão obsoleta falha com conflito (409).
+    let stale_edit = json!({"action":"save","note":{
+        "id":id, "expected_revision":1, "title":"Fila", "body":"Revisão velha."
+    }});
+    post(&app, stale_edit, Some(SID), StatusCode::CONFLICT).await;
+
+    // Histórico mantém a versão anterior no Git.
+    let history = post(&app, json!({"action":"history","id":id}), Some(SID), StatusCode::OK).await;
+    assert_eq!(history["notes"].as_array().unwrap().len(), 2);
+
+    // Agente pode excluir diretamente com expected_revision atual.
+    let forget = json!({"action":"forget","id":id,"expected_revision":2,"confirm":true});
+    let deleted = post(&app, forget, Some(SID), StatusCode::OK).await;
+    assert_eq!(deleted["deleted"], true);
+    post(&app, read, Some(SID), StatusCode::NOT_FOUND).await;
 
     // A vida continua a mesma, mas a sessão passou a trabalhar em outro projeto.
     headless(home, "beta");

@@ -43,6 +43,8 @@ pub struct Relation {
 
 impl SearchHit {
     pub(super) fn new(mut note: Note, snippet: String, incoming: Vec<Relation>) -> Self {
+        let relations = note.relations();
+        note.links = ids(&relations);
         note.backlinks = ids(&incoming);
         Self {
             snippet: scrub(&snippet[..snippet.floor_char_boundary(1024)]).into_owned(),
@@ -52,7 +54,7 @@ impl SearchHit {
             } else {
                 EvidenceStatus::NotProvided
             },
-            relations: note.relations(),
+            relations,
             incoming_relations: incoming,
             note,
         }

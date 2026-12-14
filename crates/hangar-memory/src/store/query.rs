@@ -302,7 +302,8 @@ pub(super) fn fts_clause(term: &QueryTerm) -> String {
     }
 }
 
-/// Pontua um candidato combinando cobertura ponderada por IDF, match no título, BM25 e proximidade.
+/// Pontua um candidato combinando cobertura ponderada por IDF, match no título, BM25, proximidade,
+/// hierarquia de camadas OKF (decisões > soluções > notas > sessões/inbox), recência e autoridade no grafo.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn score_candidate(
     parsed: &ParsedQuery,
@@ -311,6 +312,9 @@ pub(super) fn score_candidate(
     body: &str,
     evidence: Option<&str>,
     pinned: bool,
+    updated_at: Option<&str>,
+    backlinks: usize,
+    now_ts: i64,
     bm25_pos: f64,
     snippet: String,
 ) -> CandidateScore {
@@ -360,6 +364,26 @@ pub(super) fn score_candidate(
         .max(0.7 * proximity_score(&parsed.terms, &body_words));
     let exact_id = id == parsed.raw_trimmed;
     let pin_bonus = if pinned { 0.03 } else { 0.0 };
+    let (tier_bonus, half_life_days) = if id.starts_with("decisions/") {
+        (0.025, 180.0)
+    } else if id.starts_with("solutions/") {
+        (0.015, 90.0)
+    } else if id.starts_with("sessions/") || id.starts_with("inbox/") {
+        (-0.020, 30.0)
+    } else {
+        (0.0, 90.0)
+    };
+    let recency_bonus = updated_at
+        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+        .map_or(0.0, |dt| {
+            let age_days = ((now_ts - dt.timestamp()).max(0) as f64) / 86_400.0;
+            0.030 / (1.0 + age_days / half_life_days)
+        });
+    let graph_bonus = if backlinks > 0 {
+        0.020 * ((backlinks as f64).ln_1p() / 3.0).min(1.0)
+    } else {
+        0.0
+    };
     let exact_id_bonus = if exact_id { 10.0 } else { 0.0 };
 
     let score = 0.48 * idf_cov
@@ -367,6 +391,9 @@ pub(super) fn score_candidate(
         + 0.18 * bm25_norm
         + 0.10 * prox
         + pin_bonus
+        + tier_bonus
+        + recency_bonus
+        + graph_bonus
         + exact_id_bonus;
 
     CandidateScore {

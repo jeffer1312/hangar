@@ -224,6 +224,9 @@ fn select(inputs: Inputs) -> (BTreeMap<String, Source>, BTreeSet<String>) {
                 title: note.title,
                 body: note.body,
                 evidence: note.evidence,
+                updated_at: note.updated_at.to_rfc3339(),
+                links: note.links,
+                backlinks: note.backlinks,
             },
         );
     }

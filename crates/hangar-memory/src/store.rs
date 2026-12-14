@@ -281,6 +281,68 @@ impl Store {
         Ok(SearchHit::new(note, String::new(), incoming))
     }
 
+    /// Lê documentos especiais OKF (`index`, `log`, ou `<categoria>/index`, com ou sem `.md`)
+    /// para permitir navegação do catálogo e auditoria do log pelos agentes.
+    /// Retorna `Ok(None)` quando `id` não é um documento especial.
+    ///
+    /// # Errors
+    /// Retorna [Error::NotFound] se o arquivo especial ainda não existir, ou [Error::Unavailable]
+    /// em falhas de leitura / symlink.
+    pub fn read_meta_doc(&self, id: &str) -> Result<Option<Note>, Error> {
+        let trimmed = id.trim();
+        let clean = trimmed.strip_suffix(".md").unwrap_or(trimmed);
+        let (canonical_id, title, rel_path) = if clean == "index" {
+            ("index".to_owned(), "Índice do projeto".to_owned(), PathBuf::from("index.md"))
+        } else if clean == "log" {
+            ("log".to_owned(), "Log de alterações".to_owned(), PathBuf::from("log.md"))
+        } else if let Some(cat) = clean.strip_suffix("/index")
+            && !cat.is_empty()
+            && !cat.contains('/')
+            && valid_id(cat)
+        {
+            (
+                format!("{cat}/index"),
+                format!("Índice — {cat}"),
+                PathBuf::from(cat).join("index.md"),
+            )
+        } else {
+            return Ok(None);
+        };
+        let _lock = self.lock()?;
+        if let Some(parent) = rel_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            reject_symlink(&self.root.join(parent))?;
+        }
+        let path = self.root.join(&rel_path);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Err(Error::NotFound),
+            Err(err) => return Err(err.into()),
+        };
+        if meta.is_symlink() || !meta.is_file() {
+            return Err(Error::Unavailable);
+        }
+        let body = fs::read_to_string(&path)?;
+        let updated_at = meta
+            .modified()
+            .ok()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(Utc::now);
+        Ok(Some(Note {
+            id: canonical_id,
+            revision: 0,
+            title,
+            body,
+            kind: Kind::Note,
+            evidence: None,
+            pinned: false,
+            validity: Validity::Current,
+            updated_at,
+            links: Vec::new(),
+            backlinks: Vec::new(),
+            reviewed_versions: Vec::new(),
+        }))
+    }
+
     /// O marcador prevalece sobre o histórico e impede a recriação pelo mesmo ID.
     ///
     /// # Errors

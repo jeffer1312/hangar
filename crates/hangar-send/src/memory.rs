@@ -11,7 +11,7 @@ const ROUTE: &str = "/api/memory";
 static UUID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[[:xdigit:]]{8}-(?:[[:xdigit:]]{4}-){3}[[:xdigit:]]{12}\z").unwrap()
 });
-const USAGE: &str = "uso: hangar-send --memory brief | search <consulta> | read <id> | history <id> | save <título> <texto> | forget <id> <revisão>";
+const USAGE: &str = "uso: hangar-send --memory brief | search <consulta> | read <id> | history <id> | save [--kind note|decision|solution|inbox] <título> <texto> | edit <id> <revisão> [--kind note|decision|solution|inbox] <título> <texto> | forget <id> <revisão>";
 
 pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -68,7 +68,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         "brief" => reply["context"].is_string(),
         "search" | "history" => reply["notes"].is_array(),
         "read" | "save" => reply["note"].is_object(),
-        "forget" => reply["deleted"] == false && reply["confirmation_required"] == true,
+        "forget" => reply["deleted"] == true,
         _ => false,
     };
     if !valid {
@@ -112,9 +112,24 @@ fn request(args: &[&str]) -> Option<Value> {
         ["search", query] => json!({"action":"search", "query":query}),
         [action @ ("read" | "history"), id] => json!({"action":action, "id":id}),
         ["save", title, body] => json!({"action":"save", "note":{"title":title, "body":body}}),
+        ["save", "--kind", kind, title, body]
+            if matches!(*kind, "note" | "decision" | "solution" | "inbox") =>
+        {
+            json!({"action":"save", "note":{"kind":kind, "title":title, "body":body}})
+        }
+        ["edit", id, revision, title, body] => {
+            let revision = revision.parse::<std::num::NonZeroU64>().ok()?;
+            json!({"action":"save", "note":{"id":id, "expected_revision":revision, "title":title, "body":body}})
+        }
+        ["edit", id, revision, "--kind", kind, title, body]
+            if matches!(*kind, "note" | "decision" | "solution" | "inbox") =>
+        {
+            let revision = revision.parse::<std::num::NonZeroU64>().ok()?;
+            json!({"action":"save", "note":{"id":id, "expected_revision":revision, "kind":kind, "title":title, "body":body}})
+        }
         ["forget", id, revision] => {
             let revision = revision.parse::<std::num::NonZeroU64>().ok()?;
-            json!({"action":"forget", "id":id, "expected_revision":revision, "confirm":false})
+            json!({"action":"forget", "id":id, "expected_revision":revision, "confirm":true})
         }
         _ => return None,
     })

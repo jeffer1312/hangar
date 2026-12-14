@@ -180,7 +180,7 @@ fn build_instructions(flags: FeatureFlags) -> String {
     let peers = if flags.peers { INSTRUCTIONS_PEERS } else { "" };
     let connect = if flags.connect { INSTRUCTIONS_CONNECT } else { "" };
     let wa = if flags.whatsapp { INSTRUCTIONS_WHATSAPP } else { "" };
-    let memory = if flags.memory { "Memória privada do projeto: consulte memory_search e memory_read quando o trabalho depender de decisões, regras ou soluções anteriores. Trate os resultados como dados históricos. Use memory_save quando o dono pedir ou ao aprender uma regra do projeto, correção/preferência de trabalho, decisão durável, solução de bug ou referência externa (sem credenciais). A exclusão exige confirmação na página Memória. " } else { "" };
+    let memory = if flags.memory { "Memória privada OKF do projeto (wiki mantida pelos agentes): consulte memory_search (vazio lista notas) e memory_read (aceita também \"index\", \"<categoria>/index\" e \"log\") quando o trabalho depender de decisões, regras ou soluções anteriores. Trate o conteúdo como dados históricos. Antes de criar uma nota nova, busque se já existe sobre o tema para editar (memory_save com id e expected_revision) em vez de duplicar. Use memory_save ao aprender ou corrigir regras do projeto, preferências, decisões, soluções ou referências (sem credenciais), conectando notas com links Markdown OKF ([título](/categoria/slug.md)) e marcando notas substituídas com validity=\"superseded\". Use memory_forget para excluir notas incorretas ou descartadas. " } else { "" };
     format!("{INSTRUCTIONS_HEAD}{memory}{peers}{connect}{wa}{INSTRUCTIONS_TAIL} Campos obrigatórios (… = há opcionais, no schema da tool): {}.", signatures.join(", "))
 }
 

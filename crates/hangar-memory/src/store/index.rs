@@ -41,6 +41,8 @@ struct RawCandidate {
     body: String,
     evidence: Option<String>,
     pinned: bool,
+    updated: Option<String>,
+    backlinks: usize,
     bm25_pos: f64,
     snippet: String,
 }
@@ -230,6 +232,7 @@ pub(super) fn search(
         });
     }
 
+    let now_ts = chrono::Utc::now().timestamp();
     let mut ranked: Vec<CandidateScore> = candidates
         .into_values()
         .map(|cand| {
@@ -240,6 +243,9 @@ pub(super) fn search(
                 &cand.body,
                 cand.evidence.as_deref(),
                 cand.pinned,
+                cand.updated.as_deref(),
+                cand.backlinks,
+                now_ts,
                 cand.bm25_pos,
                 cand.snippet,
             )
@@ -331,7 +337,9 @@ fn collect_candidates(
     out: &mut HashMap<String, RawCandidate>,
 ) -> Result<(), Error> {
     let mut stmt = db.prepare(
-        "SELECT id, title, body, evidence, pinned, -bm25(notes, 10, 6, 1.5, 1),
+        "SELECT id, title, body, evidence, pinned, updated,
+                (SELECT COUNT(*) FROM links WHERE target = notes.id),
+                -bm25(notes, 10, 6, 1.5, 1),
                 snippet(notes, -1, '', '', ' … ', 26)
          FROM notes WHERE notes MATCH ?1 AND (?3 IS NULL OR id = ?3)
          ORDER BY bm25(notes, 10, 6, 1.5, 1), updated DESC, id
@@ -340,7 +348,7 @@ fn collect_candidates(
     let mut rows = stmt.query(params![fts_expr, cap as i64, exact_id])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
-        let bm25_pos = row.get::<_, f64>(5)?.max(0.0);
+        let bm25_pos = row.get::<_, f64>(7)?.max(0.0);
         let replace = out
             .get(&id)
             .is_none_or(|existing| bm25_pos > existing.bm25_pos);
@@ -353,8 +361,10 @@ fn collect_candidates(
                     body: row.get(2)?,
                     evidence: row.get(3)?,
                     pinned: row.get::<_, bool>(4)?,
+                    updated: row.get(5)?,
+                    backlinks: row.get::<_, i64>(6)?.max(0) as usize,
                     bm25_pos,
-                    snippet: row.get(6)?,
+                    snippet: row.get(8)?,
                 },
             );
         }
