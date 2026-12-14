@@ -84,7 +84,7 @@ def render_bench(i):
             bars.append(f'<li class="bar bar-{key}"><span class="bar-name">{name}</span><span class="bar-track"><span class="bar-fill" style="width:{width}"></span></span><span class="bar-val mono">{label}</span></li>')
         mine = values.get("hangar")
         reading = (f"{mine:g}".replace(".", ",") if i == 0 else f"{mine:g}") if mine is not None else ""
-        rows.append(f'<div class="bench-row"><h4>{(pt, en)[i]}</h4><p class="reading" data-count="{mine if mine is not None else ''}"><b>{reading}</b><span>{unit}</span></p><ol>{"".join(bars)}</ol></div>')
+        rows.append(f'<div class="bench-row"><h4>{(pt, en)[i]}</h4><p class="reading"{f' data-count="{mine}"' if mine is not None else ""}><b>{reading}</b><span>{unit}</span></p><ol>{"".join(bars)}</ol></div>')
     return "\n".join(rows)
 
 
