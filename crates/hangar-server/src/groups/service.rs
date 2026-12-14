@@ -157,7 +157,7 @@ impl GroupService {
         let name = input.name.clone();
         let (plan, unmerged) = blocking(move || -> Result<(local::JoinPlan, Vec<String>), GroupError> {
             let read = reader(&dir);
-            if adopt && let Some(refused) = local::adoption_refusal(&read, &input.name, &input.others) {
+            if adopt && let Some(refused) = local::adoption_refusal(&|n: &str| dir.sidecar(n), &input.name, &input.others)? {
                 return Err(GroupError::Refused(refused));
             }
             let outside = |p: &str| input.outside.contains(p);

@@ -335,7 +335,12 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     drop(held);
     if !children.is_empty() {
         super::link_orphans::relinked(&asked.st, &children).await;
-        record_linked(&asked.st, children.clone(), adopting).await;
+        // Sem a marca `adopted` gravada, a recuperação devolveria ao pai o turno que a pessoa deu: desfaz.
+        if !record_linked(&asked.st, children.clone(), adopting).await && adopting {
+            if let Err(failed) = asked.restore(before.clone()).await { return failed; }
+            return asked.refuse(StatusCode::SERVICE_UNAVAILABLE, "erro_link_registro",
+                "o registro da ligação não foi gravado; a ligação foi desfeita", json!({}));
+        }
     }
     let undelivered = if prompt.is_empty() { Vec::new() } else { deliver_linked_task(&asked.st, &asked.name, &children, &harness, &prompt).await };
     // Só quem estava solto recebe o protocolo; grupo de orquestração não recebe nada. A ligação também
@@ -399,7 +404,8 @@ pub(super) fn access_warning(denied: &[String]) -> Value {
 pub(super) const ACCESS_FAILED: &str = "erro_grupo_acesso_externo_falhou";
 
 /// `linked_at` das filhas em `link-returns.json`. Falhar não desfaz a ligação, que já está no grupo.
-pub(super) async fn record_linked(st: &AppState, children: Vec<String>, adopted: bool) {
+/// `false` quando a gravação falhou.
+pub(super) async fn record_linked(st: &AppState, children: Vec<String>, adopted: bool) -> bool {
     let dir = st.hangar_dir.clone();
     let now = crate::state::monitor::wall_now();
     let first = children.first().cloned().unwrap_or_default();
@@ -408,7 +414,9 @@ pub(super) async fn record_linked(st: &AppState, children: Vec<String>, adopted:
         tracing::warn!(code = "erro_link_registro", error = &error as &dyn std::error::Error, "groups: linked_at da filha não gravado");
         // Sem `linked_at` o retorno da filha não acha o começo: a falha vai ao diário, visível.
         st.diag.report("rust.groups_link_record_failed", &first, "erro_link_registro", "linked_at da filha não gravado; a ligação vale");
+        return false;
     }
+    true
 }
 
 #[derive(Deserialize)]

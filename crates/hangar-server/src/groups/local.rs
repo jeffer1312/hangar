@@ -137,22 +137,22 @@ pub fn plan_join(read: &dyn Fn(&str) -> Option<Sidecar>, input: &JoinInput, fres
 }
 
 /// Sessão já aberta que não vira filha de `name`: já tem outro pai, ou é ancestral de `name` (as respostas
-/// iriam e voltariam entre as duas sem parar).
-pub fn adoption_refusal(read: &dyn Fn(&str) -> Option<Sidecar>, name: &str, others: &[String]) -> Option<JoinRefusal> {
+/// iriam e voltariam entre as duas sem parar). Ilegível não é solto: o erro sobe e a ligação não acontece.
+pub fn adoption_refusal<E>(read: &dyn Fn(&str) -> Result<Option<Sidecar>, E>, name: &str, others: &[String]) -> Result<Option<JoinRefusal>, E> {
     for child in others {
-        if let Some(parent) = read(child).as_ref().and_then(Sidecar::linked_parent).filter(|p| *p != name) {
-            return Some(JoinRefusal::LinkTaken { child: child.clone(), parent: parent.to_owned() });
+        if let Some(parent) = read(child)?.as_ref().and_then(Sidecar::linked_parent).filter(|p| *p != name) {
+            return Ok(Some(JoinRefusal::LinkTaken { child: child.clone(), parent: parent.to_owned() }));
         }
     }
     let mut seen = vec![name.to_owned()];
     let mut current = name.to_owned();
-    while let Some(parent) = read(&current).as_ref().and_then(Sidecar::linked_parent).map(str::to_owned) {
-        if others.contains(&parent) { return Some(JoinRefusal::LinkCycle { parent }); }
+    while let Some(parent) = read(&current)?.as_ref().and_then(Sidecar::linked_parent).map(str::to_owned) {
+        if others.contains(&parent) { return Ok(Some(JoinRefusal::LinkCycle { parent })); }
         if is_remote(&parent) || seen.contains(&parent) { break; }
         seen.push(parent.clone());
         current = parent;
     }
-    None
+    Ok(None)
 }
 
 /// `orq_alive`: grupo `orq` com execução viva (ou ilegível) fica com o árbitro sozinho.

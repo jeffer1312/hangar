@@ -235,10 +235,13 @@ fn an_open_session_is_not_adopted_from_another_parent_nor_by_its_own_descendant(
     d.apply(&p.writes, &[]);
     let p = plan_join(&d.read(), &JoinInput { linked: true, ..input("pai", &["neta".into()], "", &h) }, &gid("g1")).ok().unwrap();
     d.apply(&p.writes, &[]);
-    assert_eq!(adoption_refusal(&d.read(), "outro", &["pai".into()]), Some(JoinRefusal::LinkTaken { child: "pai".into(), parent: "avo".into() }));
-    assert_eq!(adoption_refusal(&d.read(), "neta", &["avo".into()]), Some(JoinRefusal::LinkCycle { parent: "avo".into() }));
-    assert_eq!(adoption_refusal(&d.read(), "avo", &["pai".into()]), None, "o mesmo pai liga de novo");
-    assert_eq!(adoption_refusal(&d.read(), "neta", &["solta".into()]), None);
+    let read = |n: &str| Ok::<_, ()>(d.read()(n));
+    assert_eq!(adoption_refusal(&read, "outro", &["pai".into()]), Ok(Some(JoinRefusal::LinkTaken { child: "pai".into(), parent: "avo".into() })));
+    assert_eq!(adoption_refusal(&read, "neta", &["avo".into()]), Ok(Some(JoinRefusal::LinkCycle { parent: "avo".into() })));
+    assert_eq!(adoption_refusal(&read, "avo", &["pai".into()]), Ok(None), "o mesmo pai liga de novo");
+    assert_eq!(adoption_refusal(&read, "neta", &["solta".into()]), Ok(None));
+    let broken = |n: &str| if n == "pai" { Err(()) } else { Ok(d.read()(n)) };
+    assert_eq!(adoption_refusal(&broken, "neta", &["solta".into()]), Err(()), "ancestral ilegível não deixa ligar");
 }
 
 #[test]
