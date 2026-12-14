@@ -58,7 +58,8 @@ pub(super) fn headless(home: &Path, project: &str) {
         "name":NAME, "key":KEY, "provider":"claude", "headless":true,
         "session_id":SID, "cwd":cwd
     });
-    fs::write(dir.join(format!("{NAME}.json")), sidecar.to_string()).unwrap();
+    // Como o servidor grava: o arquivo novo trocado de nome muda a data da pasta, que a lista usa para reler.
+    hangar_core::fs::atomic_write(&dir.join(format!("{NAME}.json")), sidecar.to_string().as_bytes()).unwrap();
 }
 
 fn app(home: &Path) -> Router {

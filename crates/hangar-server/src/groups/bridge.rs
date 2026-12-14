@@ -180,6 +180,8 @@ pub(crate) fn group_failed(e: GroupError) -> Failed {
             super::routes::ORQ_ARBITER_CODE,
             super::routes::ORQ_ARBITER_MSG,
         ),
+        GroupError::Refused(JoinRefusal::LinkTaken { child, parent }) => fail("erro_link_ja_tem_pai", format!("'{child}' já é filha ligada de '{parent}'")),
+        GroupError::Refused(JoinRefusal::LinkCycle { parent }) => fail("erro_link_ciclo", format!("'{parent}' é pai (direto ou acima) desta sessão")),
         GroupError::Orq(PromoteError::Conflict(text)) => fail("erro_orq_arquivo_mudou", text),
         GroupError::Orq(PromoteError::ConflictWithRemaining { message, .. }) => fail("erro_orq_arquivo_mudou", message),
         GroupError::Orq(PromoteError::IdentityUnavailable(text)) => fail("erro_orq_promocao_sem_identidade", text),

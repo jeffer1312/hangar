@@ -39,6 +39,10 @@ pub struct LinkReturn {
     /// dela não volta.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovered: bool,
+    /// Ligada já aberta (`pair` com `link`): o primeiro turno e a resposta de antes da ligação são de outra pessoa,
+    /// só volta o turno marcado pelo pai.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -93,9 +97,9 @@ fn modify(hangar_dir: &Path, change: impl FnOnce(&mut LinkReturns) -> bool) -> i
 }
 
 /// Ligação nova: `linked_at` agora e nenhum retorno ainda (o de uma vida antiga com o mesmo nome não vale).
-pub fn record_linked(hangar_dir: &Path, children: &[String], now: f64) -> io::Result<()> {
+pub fn record_linked(hangar_dir: &Path, children: &[String], now: f64, adopted: bool) -> io::Result<()> {
     update(hangar_dir, |all| {
-        for child in children { all.insert(child.clone(), LinkReturn { linked_at: now, ..LinkReturn::default() }); }
+        for child in children { all.insert(child.clone(), LinkReturn { linked_at: now, adopted, ..LinkReturn::default() }); }
     })
 }
 
@@ -137,12 +141,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(read(dir.path()).unwrap().is_empty());
         update(dir.path(), |all| { all.insert("b".into(), LinkReturn { linked_at: 1.0, returned_at: Some(2.0), ..LinkReturn::default() }); }).unwrap();
-        record_linked(dir.path(), &["a".to_owned()], 10.5).unwrap();
+        record_linked(dir.path(), &["a".to_owned()], 10.5, false).unwrap();
         let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(path(dir.path())).unwrap()).unwrap();
         assert_eq!(raw, serde_json::json!({"a": {"linked_at": 10.5, "returned_at": null, "returned_key": null},
             "b": {"linked_at": 1.0, "returned_at": 2.0, "returned_key": null}}));
         // Religar a mesma filha zera o retorno da vida anterior.
-        record_linked(dir.path(), &["b".to_owned()], 20.0).unwrap();
+        record_linked(dir.path(), &["b".to_owned()], 20.0, false).unwrap();
         assert_eq!(read(dir.path()).unwrap()["b"], LinkReturn { linked_at: 20.0, ..LinkReturn::default() });
     }
 
@@ -150,7 +154,7 @@ mod tests {
     fn an_unreadable_file_is_not_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(path(dir.path()), "{torto").unwrap();
-        assert!(record_linked(dir.path(), &["a".to_owned()], 1.0).is_err());
+        assert!(record_linked(dir.path(), &["a".to_owned()], 1.0, false).is_err());
         assert_eq!(std::fs::read_to_string(path(dir.path())).unwrap(), "{torto");
     }
 
@@ -183,7 +187,7 @@ mod tests {
         assert_eq!(raw["a"]["asked_key"], "q1");
         assert_eq!(raw["a"]["asked_queue_id"], "row1");
         // Religar zera a pergunta da vida anterior.
-        record_linked(dir.path(), &["a".to_owned()], 5.0).unwrap();
+        record_linked(dir.path(), &["a".to_owned()], 5.0, false).unwrap();
         assert_eq!(read(dir.path()).unwrap()["a"], LinkReturn { linked_at: 5.0, ..LinkReturn::default() });
     }
 

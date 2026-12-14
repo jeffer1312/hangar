@@ -35,30 +35,18 @@ impl Source {
     // permite reconhecer exclusões e desfazimentos sem reler todos os corpos na busca.
     pub(super) fn read(store: &Store) -> Result<Self, Error> {
         let mut revisions = BTreeMap::new();
-        for entry in store.root.read_dir()? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(id) = name.to_str().and_then(|name| name.strip_prefix("note-")) else {
+        for id in store.active_ids()? {
+            if store::deleted(store, &id)? {
+                continue;
+            }
+            let Some(&revision) = store::revisions(store, &id)?.first() else {
                 continue;
             };
-            let dir = entry.path();
-            if !entry.file_type()?.is_dir() {
-                return Err(Error::Unavailable);
-            }
-            if store::deleted(&dir)? {
+            if store::import_undone(store, &id, revision)? {
                 continue;
             }
-            let Some(&revision) = store::revisions(&dir)?.first() else {
-                continue;
-            };
-            if store::import_undone(&dir, revision)? {
-                continue;
-            }
-            let metadata = dir.join(format!("{revision}.md")).symlink_metadata()?;
-            revisions.insert(
-                id.to_owned(),
-                (revision, metadata.len(), metadata.modified()?),
-            );
+            let metadata = store.note_path(&id)?.symlink_metadata()?;
+            revisions.insert(id, (revision, metadata.len(), metadata.modified()?));
         }
         let stamp = digest(&(PROFILE, store.project_id()?, &revisions))?;
         Ok(Self {

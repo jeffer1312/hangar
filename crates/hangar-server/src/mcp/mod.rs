@@ -35,7 +35,8 @@ use crate::session_write::message_source::MessageContext;
 const INSTRUCTIONS_HEAD: &str = "Hangar: sessões vizinhas, frota e navegador embutido desta sessão. \
 Visual montado ao usuário (desenho, mock interativo, gráfico, tabela, diagrama): `html_render` sem esperar pedido (imagem por caminho só para print real). \
 Navegador da sessão: `browser_open` e `browser`/`browser_batch` (com Jev: `browser_goal`, `browser_check`); diff visual antes/depois de editar front: `visual_check`. \
-Sessões e filhas: `sessions`, `send`, `group` (unidirecional), `pair`/`unpair`, `new_session`, `close_session`, `interrupt`, `child_status`, `child_answer`, `contract`, `session_description`. \
+Sessões e filhas: `sessions`, `send`, `group` (unidirecional), `pair`/`unpair`, `new_session`, `close_session`, `interrupt`, `child_status`, `child_answer`, `contract`, `session_description`, `session_rename`. \
+Falta de tool não quer dizer que o Hangar não faz: modelo, permissão, conta, reabrir, mover e ocultar sessão estão em `hangar_help(topic=\"app\")`. \
 Segredos fora do chat: `request_secret` e `vault_*`. Tickets: `mission`. Agenda: `scheduled_tasks`. Temas desktop: `theme` (`action=schema`). \
 Frota local/online: `machines` (consulte antes de perguntar em qual PC algo está), `fleet_search`, `session_read`. ";
 

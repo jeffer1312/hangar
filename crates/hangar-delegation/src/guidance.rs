@@ -19,6 +19,12 @@ pub fn child_prefix(parent: &str) -> String {
     format!("{OPENING}{parent}': {CHILD}")
 }
 
+/// O prompt da filha ligada com a linha dela na frente. Espaço, não quebra de linha: o prompt de uma linha
+/// continua de uma linha no pane.
+pub fn with_child_prefix(parent: &str, prompt: &str) -> String {
+    format!("{} {prompt}", child_prefix(parent))
+}
+
 /// `text` sem a linha de `child_prefix` no começo, para resumo e título: sem isso toda filha ligada
 /// teria o mesmo começo, e o pedido real ficaria cortado.
 pub fn without_child_prefix(text: &str) -> &str {

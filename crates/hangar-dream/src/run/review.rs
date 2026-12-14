@@ -76,6 +76,7 @@ pub async fn analyze(
         if !(min..=8).contains(&finding.ids.len())
             || detail.is_empty()
             || detail.contains("[[")
+            || detail.contains("](")
             || detail.chars().count() > 700
         {
             return Err(invalid());
@@ -83,7 +84,7 @@ pub async fn analyze(
         let mut refs = Vec::new();
         for id in finding.ids {
             let note = sources.get(&id).ok_or_else(invalid)?;
-            let reference = format!("[[{id}]] v{}", note.revision);
+            let reference = format!("[{id}](/{id}.md) v{}", note.revision);
             if refs.contains(&reference) {
                 return Err(invalid());
             }
@@ -140,7 +141,9 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            result.contains("Contradição") && result.contains("[[a]]") && result.contains("[[b]]")
+            result.contains("Contradição")
+                && result.contains("[a](/a.md)")
+                && result.contains("[b](/b.md)")
         );
         assert!(result.contains("v2") && result.contains("Conferir a data."));
         assert_eq!(paid.spent().key_usd, 0.25);

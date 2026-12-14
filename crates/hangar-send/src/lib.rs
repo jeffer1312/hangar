@@ -100,6 +100,8 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
         Some("--tasks") => tasks::run(&cx, &args[1..], out, err),
         Some("--memory") => memory::run(&cx, &args[1..], out, err),
         Some("--descricao") => description::run(&cx, &args[1..], out, err),
+        Some("--rename") => rename::run(&cx, &args[1..], out, err),
+        Some("--api") => api::run(&cx, &args[1..], out, err),
         Some("--continuar-em") => continue_on::run(&cx, &args[1..], out, err),
         Some("--empresa") => orgs::list(&cx, &args[1..], out, err),
         Some("--pedir-par") => orgs::pair_request(&cx, &args[1..], out, err),
@@ -109,6 +111,7 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
 }
 
 mod answer;
+mod api;
 mod continue_on;
 mod description;
 mod env;
@@ -121,6 +124,7 @@ mod message;
 mod new;
 mod orgs;
 mod peer_reach;
+mod rename;
 mod tasks;
 mod webhooks;
 pub use new::create_timeout;
