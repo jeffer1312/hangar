@@ -1132,6 +1132,11 @@ impl Hangar {
                         s.follow_readers();
                         s.saved = Some(seq);
                         if sent.contains_key("jev_api_key") { self.invalidate_queue_jev(&self.active_key()); }
+                        let touched_secret = ["jev_api_key", "jev_aux_api_key", "jev_aux_cliproxy", "groq_api_key", "llm_api_key", "llm_briefing_api_key", "elevenlabs_api_key", PROVIDERS]
+                            .iter().any(|k| sent.contains_key(*k));
+                        if touched_secret && self.api_keys.snapshot.is_some() {
+                            self.load_api_keys(window, cx);
+                        }
                         self.fill_config_inputs(window, cx);
                         self.load_dictation_style(cx);
                         cx.spawn(async move |this, cx| {
@@ -1771,7 +1776,8 @@ impl Hangar {
                     cx,
                 ))
         });
-        let bound_central = api_keys::Feature::from_config_key(key).is_some_and(|f| self.has_api_key_binding(f));
+        let key_feature = api_keys::Feature::from_config_key(key);
+        let bound_central = key_feature.is_some_and(|f| self.has_api_key_binding(f) || self.api_keys.loading);
         let removing = s.removing(key);
         let below = custom.or_else(|| matches!(field.kind, Kind::Text | Kind::Secret).then_some(input).flatten().map(|i| {
             let mask = (field.kind == Kind::Secret && !removing).then(|| s.secret_mask(key)).flatten();

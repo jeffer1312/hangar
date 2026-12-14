@@ -222,9 +222,16 @@ impl RuntimeConfig {
                                             item["api_key_id"] = json!(id);
                                         }
                                     }
-                                } else if strip_changed_api_key_id && incoming.trim() != secret {
-                                    if let Some(obj) = item.as_object_mut() {
-                                        obj.remove("api_key_id");
+                                } else if strip_changed_api_key_id {
+                                    let kind = item["kind"].as_str().unwrap_or("").trim();
+                                    let endpoint_changed = previous["kind"].as_str() != Some(kind)
+                                        || (kind != "elevenlabs"
+                                            && item["base_url"].as_str().unwrap_or("").trim()
+                                                != previous["base_url"].as_str().unwrap_or(""));
+                                    if incoming.trim() != secret || endpoint_changed {
+                                        if let Some(obj) = item.as_object_mut() {
+                                            obj.remove("api_key_id");
+                                        }
                                     }
                                 }
                             }

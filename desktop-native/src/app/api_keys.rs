@@ -779,7 +779,12 @@ impl Hangar {
                     })
                 }) {
                     Ok(snapshot) => {
+                        let bound_features: Vec<Feature> = Feature::ALL
+                            .into_iter()
+                            .filter(|&f| snapshot.bound_entry(f).is_some())
+                            .collect();
                         this.api_keys.snapshot = Some(Ok(snapshot));
+                        this.unstage_bound_secret_drafts(&bound_features);
                     }
                     Err(error) => {
                         this.api_keys.snapshot = Some(Err(Hangar::fetch_failure(&error)));

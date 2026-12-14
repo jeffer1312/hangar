@@ -438,13 +438,14 @@ fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<bool, 
     let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
     let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
 
-    // Lê a configuração de Sonho com erro explícito (arquivo ausente continua válido).
+    // Lê a configuração de Sonho com erro explícito (arquivo ausente continua válido; erro de permissão falha).
     let dream_cfg = crate::dream::with_config_lock(|| {
         let dream_path = crate::dream::Paths::of(st).config();
-        if !dream_path.exists() {
-            return Ok(None);
+        match dream_path.try_exists() {
+            Ok(false) => Ok(None),
+            Ok(true) => crate::dream::load_config(st).map(Some).map_err(Error::Io),
+            Err(e) => Err(Error::Io(format!("dream_config_unreadable: {e}"))),
         }
-        crate::dream::load_config(st).map(Some).map_err(Error::Io)
     })?;
 
     let text = |k: &str| values.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
@@ -1025,6 +1026,37 @@ fn sync_stt_items_for_key(st: &AppState, key_id: &str, updated: Option<&ApiKeyEn
     Ok(())
 }
 
+/// Valida previamente a legibilidade dos destinos de propagação antes de gravar `api-keys.json`.
+fn preflight_propagation(st: &AppState, features: &BTreeSet<Feature>, has_stt: bool) -> Result<(), Error> {
+    let needs_runtime = has_stt
+        || features.iter().any(|f| {
+            matches!(
+                f,
+                Feature::JevMain
+                    | Feature::JevAux
+                    | Feature::VoiceTranscription
+                    | Feature::VoiceOrg
+                    | Feature::VoiceBriefing
+                    | Feature::VoiceTts
+            )
+        });
+    if needs_runtime {
+        let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
+        let _ = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+    }
+    if features.contains(&Feature::MemoryDream) {
+        crate::dream::with_config_lock(|| {
+            let dream_path = crate::dream::Paths::of(st).config();
+            match dream_path.try_exists() {
+                Ok(false) => Ok(()),
+                Ok(true) => crate::dream::load_config(st).map(|_| ()).map_err(Error::Io),
+                Err(e) => Err(Error::Io(format!("dream_config_unreadable: {e}"))),
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// Registra a transição de vínculo de um recurso em `doc` e nas pendências de propagação.
 fn apply_binding_transition(
     doc: &mut ApiKeysDoc,
@@ -1127,6 +1159,9 @@ pub fn create(st: &AppState, req: CreateRequest) -> Result<(String, Value), Erro
     });
 
     if let Some(feature) = req.bind_feature {
+        let mut check = BTreeSet::new();
+        check.insert(feature);
+        preflight_propagation(st, &check, feature == Feature::VoiceTranscription)?;
         apply_binding_transition(&mut doc, feature, Some(&id));
     }
 
@@ -1238,6 +1273,9 @@ pub fn delete(st: &AppState, id: &str) -> Result<Value, Error> {
         .map(|(f, _)| *f)
         .collect();
     doc.bindings.retain(|_, bound_id| bound_id.as_str() != id);
+
+    let affected_set: BTreeSet<Feature> = affected.iter().copied().collect();
+    preflight_propagation(st, &affected_set, true)?;
 
     for f in affected {
         doc.pending.features.insert(f);
