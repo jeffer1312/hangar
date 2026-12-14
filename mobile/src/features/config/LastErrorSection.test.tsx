@@ -7,7 +7,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const state = vi.hoisted(() => ({ saved: undefined as string | undefined, copy: vi.fn(), share: vi.fn(), error: vi.fn(), ok: vi.fn() }));
-vi.mock('../../stores/prefs', () => ({ prefs: { getString: () => state.saved } }));
+vi.mock('../../stores/prefs', () => ({ prefs: { getString: () => state.saved, set: (_key: string, value: string) => { state.saved = value; } } }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: state.copy }));
 vi.mock('react-native', async original => ({ ...await original<typeof import('react-native')>(), Share: { share: state.share } }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: state.error, ok: state.ok } }));
@@ -42,6 +42,18 @@ it('reabre relatório salvo, mostra mensagem/rota/pilha e copia ou compartilha o
     expect(JSON.parse(copied)).toEqual(report);
     await act(async () => page.node.querySelector<HTMLButtonElement>(`button[aria-label="${m.native_last_error_export()}"]`)!.click());
     expect(state.share).toHaveBeenCalledWith({ message: copied });
+  } finally { await page.close(); }
+});
+
+it('mostra a queda nativa que o iOS entrega com a tela aberta', async () => {
+  const page = await mount();
+  try {
+    expect(page.node.textContent).toContain(m.native_last_error_empty());
+    const { storeNativeCrash } = await import('../../net/fatalErrors');
+    await act(async () => storeNativeCrash({ timestamp: '2026-12-13T10:00:00.000Z', signal: 11, exceptionType: 1, frames: ['Hangar+0x10'] },
+      { platform: 'ios', version: '0.1.0', runtime: 'native-8' }));
+    expect(page.node.textContent).toContain('SIGSEGV');
+    expect(page.node.textContent).toContain('Hangar+0x10');
   } finally { await page.close(); }
 });
 

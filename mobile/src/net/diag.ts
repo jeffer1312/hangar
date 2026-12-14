@@ -257,7 +257,8 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
   checkActiveRoute();
   setInterval(() => { visibleTime(); maybeSettingsSnapshot(); sendDiag(); }, VISIBLE_EVERY_MS);
   useServers.subscribe(() => { checkActiveRoute(); sendDiag(); maybeReplay(); });
-  subscribeRoutes(() => { checkActiveRoute(); sendDiag(); });
+  // A rota confirmada é a primeira chance de mandar a queda guardada enquanto ela ainda não estava provada.
+  subscribeRoutes(() => { checkActiveRoute(); sendDiag(); maybeReplay(); });
   const foregroundTracker = createForegroundReturnTracker(AppState.currentState ?? 'active');
   AppState.addEventListener('change', (estado) => {
     const { returnedFromBackground, enteredBackground } = foregroundTracker.onChange(estado);

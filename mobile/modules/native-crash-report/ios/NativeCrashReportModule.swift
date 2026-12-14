@@ -19,9 +19,13 @@ public class NativeCrashReportModule: Module {
       NativeCrashCollector.shared.clearListener(owner)
     }
 
-    // Lê e apaga: o relatório passa para o JS, e a mesma queda não volta.
-    Function("takeLatest") { () -> String? in
-      NativeCrashCollector.shared.takeLatest()
+    // Ler não apaga: só depois de o JS gravar ele confirma, e uma falha de gravação não perde a queda.
+    Function("pending") { () -> String? in
+      NativeCrashCollector.shared.pending()
+    }
+
+    Function("consume") { (json: String) in
+      NativeCrashCollector.shared.consume(json)
     }
   }
 }
@@ -64,13 +68,18 @@ final class NativeCrashCollector: NSObject, MXMetricManagerSubscriber {
     handle(payloads)
   }
 
-  func takeLatest() -> String? {
+  func pending() -> String? {
+    lock.lock()
+    defer { lock.unlock() }
+    return UserDefaults.standard.string(forKey: Self.pendingKey)
+  }
+
+  /// Apaga só a queda que o JS gravou: uma mais nova que chegou no meio continua guardada.
+  func consume(_ json: String) {
     lock.lock()
     defer { lock.unlock() }
     let defaults = UserDefaults.standard
-    let value = defaults.string(forKey: Self.pendingKey)
-    defaults.removeObject(forKey: Self.pendingKey)
-    return value
+    if defaults.string(forKey: Self.pendingKey) == json { defaults.removeObject(forKey: Self.pendingKey) }
   }
 
   private func handle(_ payloads: [MXDiagnosticPayload]) {
@@ -138,7 +147,8 @@ final class NativeCrashCollector: NSObject, MXMetricManagerSubscriber {
     let tree: MXCallStackTree? = crash.callStackTree
     guard let data = tree?.jsonRepresentation(),
           let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-          let stacks = root["callStacks"] as? [[String: Any]] else { return [] }
+          // A árvore vem embrulhada em `callStackTree` no formato documentado; sem o embrulho, lê da raiz.
+          let stacks = ((root["callStackTree"] as? [String: Any]) ?? root)["callStacks"] as? [[String: Any]] else { return [] }
     let crashed = stacks.first { ($0["threadAttributed"] as? Bool) == true } ?? stacks.first
     var level = crashed?["callStackRootFrames"] as? [[String: Any]] ?? []
     var out: [String] = []

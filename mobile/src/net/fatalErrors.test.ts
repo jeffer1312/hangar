@@ -199,7 +199,8 @@ function fakeNative(first?: object) {
   let pending: string | null = first ? JSON.stringify(first) : null;
   let listener: (() => void) | undefined;
   return {
-    takeLatest: vi.fn(() => { const value = pending; pending = null; return value; }),
+    pending: vi.fn(() => pending),
+    consume: vi.fn((json: string) => { if (pending === json) pending = null; }),
     addListener: vi.fn((_event: 'crash', next: () => void) => { listener = next; }),
     deliver(next: object) { pending = JSON.stringify(next); listener?.(); },
   };
@@ -218,7 +219,7 @@ it('converte a queda nativa no relatório guardado, sem texto livre', async () =
   // A atualização pelo ar de agora não é a da vida que caiu.
   expect(report?.metadata).not.toHaveProperty('updateId');
   expect(JSON.stringify(report)).not.toContain('texto');
-  expect(native.takeLatest).toHaveBeenCalledOnce();
+  expect(native.consume).toHaveBeenCalledOnce();
   expect(errors.takeFatalErrorNotice()).toBe(true);
 });
 
@@ -365,6 +366,30 @@ it('a queda guardada durante um envio que falha pede outro envio', async () => {
   fail(new Error('offline'));
   await expect(first).rejects.toThrow('offline');
   expect(listener).toHaveBeenCalledOnce();
+});
+
+it('o mesmo fatal do JS capturado duas vezes vai à telemetria uma vez só', async () => {
+  const app = await boot();
+  const error = new TypeError('Cannot read property of undefined');
+  app.report(error);
+  app.decorate({ isFatal: true, name: 'TypeError', message: error.message, stack: error.stack });
+  const sent: string[] = [];
+  await app.errors.replayFatalError(async (report) => { sent.push(report.name); return true; });
+  expect(sent).toEqual(['TypeError']);
+});
+
+it('a queda nativa só sai do iOS depois de gravada; se a gravação falha, fica para a próxima', async () => {
+  const errors = await import('./fatalErrors');
+  const native = fakeNative(crash);
+  storage.fail = true;
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try { errors.installNativeCrashCapture(native, meta); } finally { warn.mockRestore(); storage.fail = false; }
+  expect(native.consume).not.toHaveBeenCalled();
+  expect(native.pending()).not.toBeNull();
+  native.deliver(crash);
+  expect(native.consume).toHaveBeenCalledOnce();
+  expect(native.pending()).toBeNull();
+  expect(errors.readFatalError()?.name).toBe('SIGABRT');
 });
 
 it('a queda nativa vai à telemetria só com códigos fechados', async () => {

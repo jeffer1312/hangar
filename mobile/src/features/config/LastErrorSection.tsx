@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, Share, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import * as Clipboard from 'expo-clipboard';
-import { exceptionTypeName, readFatalError, signalName, type NativeCrash } from '../../net/fatalErrors';
+import { exceptionTypeName, onFatalErrorStored, readFatalError, signalName, type NativeCrash } from '../../net/fatalErrors';
 import { toast } from '../../ui/Toast';
 import { SectionCard } from './SectionCard';
 import { SettingsRow } from './SettingsRow';
@@ -26,10 +26,13 @@ function nativeLines(native: NativeCrash): string[] {
 }
 
 export function LastErrorSection() {
-  const [saved] = useState(() => {
+  const read = () => {
     try { return { report: readFatalError(), failed: false }; }
     catch { return { report: null, failed: true }; }
-  });
+  };
+  const [saved, setSaved] = useState(read);
+  // O iOS entrega a queda nativa quando quer, inclusive com esta tela aberta.
+  useEffect(() => onFatalErrorStored(() => setSaved(read())), []);
   const text = saved.report ? JSON.stringify(saved.report, null, 2) : '';
   const native = saved.report?.kind === 'native' ? saved.report.native : undefined;
   const copy = async () => {

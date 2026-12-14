@@ -138,8 +138,12 @@ function storeFatal(error: unknown, metadata: FatalErrorMetadata): void {
     let backlog: FatalErrorReport[] = [];
     try {
       const current = readStored();
+      // O handler global repassa o mesmo erro ao ExceptionsManager, que o captura de novo: é a mesma ocorrência.
+      const same = !!current && !current.report.kind && current.report.name === report.name && current.report.message === report.message
+        && current.report.route === report.route && current.report.stack === report.stack && current.report.componentStack === report.componentStack
+        && Math.abs(Date.parse(report.timestamp) - Date.parse(current.report.timestamp)) < 60_000;
       // O erro anterior ainda não enviado não some: vai à telemetria antes.
-      backlog = current ? (current.pending ? [...(current.backlog ?? []), current.report] : current.backlog ?? []).slice(-BACKLOG_MAX) : [];
+      backlog = current ? (current.pending && !same ? [...(current.backlog ?? []), current.report] : current.backlog ?? []).slice(-BACKLOG_MAX) : [];
     } catch { /* registro ilegível: o erro novo toma o lugar */ }
     // Síncrono: Promise/arquivo assíncrono não termina antes do RCTFatal.
     prefs.set(KEY, JSON.stringify({ report, pending: true, launch, ...(backlog.length ? { backlog } : {}) } satisfies StoredError));
@@ -266,7 +270,7 @@ export function storeNativeCrash(summary: unknown, metadata: FatalErrorMetadata)
   for (const listener of storedListeners) listener();
 }
 
-type NativeCrashModule = { takeLatest(): string | null; addListener(event: 'crash', listener: () => void): unknown };
+type NativeCrashModule = { pending(): string | null; consume(json: string): void; addListener(event: 'crash', listener: () => void): unknown };
 
 /** Binário sem o módulo (Android, web, versão anterior do app) passa `null` e nada acontece. */
 export function installNativeCrashCapture(native: NativeCrashModule | null | undefined, metadata: FatalErrorMetadata): void {
@@ -274,8 +278,10 @@ export function installNativeCrashCapture(native: NativeCrashModule | null | und
   nativeInstalled = true;
   const take = () => {
     try {
-      const raw = native.takeLatest();
-      if (raw) storeNativeCrash(JSON.parse(raw), metadata);
+      const raw = native.pending();
+      if (!raw) return;
+      storeNativeCrash(JSON.parse(raw), metadata);
+      native.consume(raw);
     } catch {
       console.warn('native_crash_capture_failed');
     }
