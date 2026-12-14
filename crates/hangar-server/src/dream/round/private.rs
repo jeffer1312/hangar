@@ -350,10 +350,16 @@ async fn review(
         Some(Err(_)) | None => run_via_dream_payer(ctx, state, pid, idx, &ps, &sources, model).await?,
     };
     // Só aqui se sabe que a promoção pode reaproveitar uma nota lida, que entra nas cadeias.
-    run::review::check_chains(&sources, &analysis.actions, |target_kind, slug| {
-        Some(slug_id(promoted_kind(target_kind), slug, None))
-    })
-    .map_err(|e| e.to_string())?;
+    let chains = with_store(dir, generation, pid, false, |store| {
+        // A mesma regra do aplicador: só a nota que ele reaproveitaria entra na cadeia.
+        Ok(run::review::check_chains(&sources, &analysis.actions, |target_kind, slug| {
+            reusable_target(store, &sources, promoted_kind(target_kind), slug)
+                .ok()
+                .flatten()
+                .map(|note| note.id)
+        }))
+    })?;
+    chains.map_err(|e| e.to_string())?;
 
     let mut cursors: BTreeMap<_, _> = sources
         .iter()
@@ -598,6 +604,30 @@ fn free_id(store: &Store, kind: Kind, slug: &str) -> Result<String, Error> {
 
 /// A correção pela tela preserva a evidência: só a revisão que trocou a evidência para a de uma
 /// rodada foi escrita pelo Sonho.
+/// Nota que a promoção do tema atualiza no lugar: só a versão que o modelo leu, vigente, não
+/// fixada e escrita pelo próprio Sonho.
+fn reusable_target(
+    store: &Store,
+    sources: &BTreeMap<String, Source>,
+    kind: Kind,
+    slug: &str,
+) -> Result<Option<Note>, Error> {
+    let base_id = slug_id(kind, slug, None);
+    let seen = sources.get(&base_id).map(|source| source.revision);
+    let note = match store.get(&base_id) {
+        Ok(note)
+            if seen == Some(note.revision)
+                && note.kind == kind
+                && !note.pinned
+                && note.validity == Validity::Current =>
+        {
+            note
+        }
+        _ => return Ok(None),
+    };
+    Ok(written_by_dream(store, &note)?.then_some(note))
+}
+
 fn written_by_dream(store: &Store, note: &Note) -> Result<bool, Error> {
     if !note
         .evidence
@@ -713,24 +743,7 @@ fn apply_actions(
                 let target_slug = if topic.is_empty() { title } else { topic };
                 // Promover o mesmo tema de novo atualiza a nota que o Sonho criou, sem acumular
                 // cópias com sufixo; nota fixada ou escrita por outra pessoa nunca é sobrescrita.
-                let base_id = slug_id(kind, target_slug, None);
-                let seen = sources.get(&base_id).map(|source| source.revision);
-                let reuse = match store.get(&base_id) {
-                    // Só a versão que o modelo leu pode ser substituída pela promoção.
-                    Ok(note)
-                        if seen == Some(note.revision)
-                            && note.kind == kind
-                            && !note.pinned
-                            && note.validity == Validity::Current =>
-                    {
-                        Some(note)
-                    }
-                    _ => None,
-                };
-                let reuse = match reuse {
-                    Some(note) if written_by_dream(store, &note)? => Some(note),
-                    _ => None,
-                };
+                let reuse = reusable_target(store, sources, kind, target_slug)?;
                 let target_id = match &reuse {
                     Some(note) => note.id.clone(),
                     None => free_id(store, kind, target_slug)?,
