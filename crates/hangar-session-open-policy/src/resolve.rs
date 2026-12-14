@@ -120,7 +120,8 @@ pub trait OpenFacts {
 pub enum OpenCaller {
     Owner,
     /// Só abre dentro da pasta dele, não herda de sessão do dono nem usa as contas e plugins do dono.
-    Guest { root: std::path::PathBuf },
+    /// Sem `asks_approval` o modo é o da conta, como o do dono; com ele, só os modos que pedem aprovação.
+    Guest { root: std::path::PathBuf, asks_approval: bool },
 }
 
 /// O spec e o que é só da abertura: avisos para a tela, a primeira mensagem e o lembrar provedor.
@@ -189,6 +190,7 @@ struct QuotaReads { network: std::cell::OnceCell<Vec<Value>>, unknown_reported: 
 fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn OpenFacts, saved_choice: bool,
                 used_saved_choice: &mut bool, reads: &QuotaReads) -> Result<Resolved, OpenError> {
     let guest = matches!(caller, OpenCaller::Guest { .. });
+    let asks_approval = matches!(caller, OpenCaller::Guest { asks_approval: true, .. });
     let mut warnings = Vec::new();
     // O omitido vem da criadora; `inherit: false` deixa tudo no padrão da conta. O convidado
     // nunca herda conta nem modo de uma sessão do dono, e nem fica sabendo dela.
@@ -290,8 +292,8 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     // `default` é o nome que o Claude Code dá ao manual (`claude --permission-mode default`).
     let mut permission = request.permission_mode.clone()
         .map(|mode| if provider == AgentProvider::Claude && mode == "default" { "manual".to_owned() } else { mode });
-    // O convidado nunca escolhe um modo em que o agente age sem pedir aprovação a ninguém.
-    if guest && let Some(mode) = permission.as_deref() && PermissionMode::named_acts_alone(mode) {
+    // O convidado marcado para pedir aprovação nunca escolhe um modo em que o agente age sozinho.
+    if asks_approval && let Some(mode) = permission.as_deref() && PermissionMode::named_acts_alone(mode) {
         return Err(OpenError::new(403, GUEST_MODE_REFUSED, "o convidado não abre sessão num modo que age sem pedir aprovação")
             .with_params(json!({"mode": mode})));
     }
@@ -438,8 +440,8 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     let name_auto = folder_pattern(&name, &request.cwd);
 
     let surface = if headless { Surface::Headless } else { Surface::Terminal };
-    // O padrão da conta é do dono e costuma ser o bypass: o convidado fica no que pergunta.
-    let guest_mode = if guest { PermissionMode::guest_default(provider, surface) } else { None };
+    // O padrão da conta costuma ser o bypass: o convidado marcado fica no que pergunta.
+    let guest_mode = if asks_approval { PermissionMode::guest_default(provider, surface) } else { None };
     let permission_mode = match provider {
         AgentProvider::Claude => Some(match (permission.as_deref(), guest_mode) {
             // `validate` já recusou o modo fora da lista.
@@ -771,7 +773,7 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
         return Err(OpenError::new(400, "erro_criacao_sessao", ULTRAFAST_REFUSED).because("ultrafast_refused"));
     }
     // Antes de qualquer outra coisa da pasta: o convidado nem fica sabendo se ela existe fora da dele.
-    if let OpenCaller::Guest { root } = caller && !facts.real_path(&request.cwd).starts_with(root) {
+    if let OpenCaller::Guest { root, .. } = caller && !facts.real_path(&request.cwd).starts_with(root) {
         return Err(OpenError::new(403, "erro_fora_da_pasta", "o convidado só abre sessão dentro da pasta dele"));
     }
     if facts.existing_dir(&request.cwd).is_none() {

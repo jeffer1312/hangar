@@ -63,13 +63,13 @@ pub fn remember_provider(claude_base: &Path, provider: &str) -> std::io::Result<
 
 /// O convidado com login (`guests.json`: o Python grava os convidados, os dois gravam o dono das sessões).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LoginGuest { pub id: String, pub name: String, pub root: PathBuf }
+pub struct LoginGuest { pub id: String, pub name: String, pub root: PathBuf, pub asks_approval: bool }
 
 /// `guest_users.lookup_token`, só lendo: o hash do token contra o `token_hash` de cada um. Ausente,
 /// ilegível ou com um convidado torto é "nenhum convidado", como no `_load` de lá.
 pub fn login_guest(claude_base: &Path, token: &[u8]) -> Option<LoginGuest> {
     crate::login_guests::store::Store::shared(claude_base.join("guests.json")).lookup(token)
-        .map(|g| LoginGuest { id:g.id, name:g.name, root:g.root })
+        .map(|g| LoginGuest { id:g.id, name:g.name, root:g.root, asks_approval:g.asks_approval })
 }
 
 /// Grava o dono da sessão sob a trava do cadastro; arquivo ilegível não é sobrescrito.
@@ -80,7 +80,8 @@ pub fn claim_guest(claude_base: &Path, session: &str, guest: &str, life: Option<
 
 fn guest_in(raw: &Value, id: &str) -> Option<LoginGuest> {
     let guest = raw["guests"].as_array()?.iter().find(|g| g["id"] == id)?;
-    Some(LoginGuest { id: id.into(), name: guest["name"].as_str()?.into(), root: guest["root"].as_str()?.into() })
+    Some(LoginGuest { id: id.into(), name: guest["name"].as_str()?.into(), root: guest["root"].as_str()?.into(),
+        asks_approval: crate::login_guests::store::truth(guest.get("asks_approval"), false) })
 }
 
 /// O `guests.json`, `None` sem arquivo; ilegível é erro, nunca "sem convidados".
@@ -494,7 +495,7 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
             (claim, _) => claim,
         };
         // A filha de sessão de convidado segue as regras dele, mesmo aberta com o token do dono.
-        let caller = claim.as_ref().map_or(caller, |g| OpenCaller::Guest { root: g.root.clone() });
+        let caller = claim.as_ref().map_or(caller, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
         let link = match super::link_plan(&request, &caller) {
             Ok(link) => link,
             Err(error) => return Decision::Refused(error),
@@ -740,7 +741,7 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     };
     // O porteiro já disse quem é; o MCP da sessão do convidado chega assim, sem o token dele.
     let admitted = parts.extensions.get::<crate::login_guests::gate::Login>()
-        .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() });
+        .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone(), asks_approval: login.guest.asks_approval });
     let guest = if owner { None } else {
         admitted.or_else(|| crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
             .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)))
@@ -752,7 +753,7 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     if !owner && guest.is_none() { return pass(parts, bytes).await; }
     let Ok(request) = SessionOpenRequest::parse(&bytes) else { return crate::session_write::invalid_body(&parts.headers) };
     let _progress = super::open::Progress::track(request.name.as_deref().unwrap_or(""));
-    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
+    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
     let done = |mut response: Response| {
         crate::routes::cors(&parts.headers, response.headers_mut());
         access_diary("POST /api/sessions", &response, started, &diag);
@@ -957,8 +958,8 @@ pub async fn resume_archived(st: &Arc<AppState>, project: &str, sid: &str, body:
 async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut body: super::archive::ArchiveBody, guest: Option<LoginGuest>)
     -> Result<Value, OpenError> {
     if guest.is_some() { (body.config_dir, body.codex_account) = (None, None); }
-    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
-    let copy = if let OpenCaller::Guest { root } = &caller {
+    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
+    let copy = if let OpenCaller::Guest { root, .. } = &caller {
         let (worker, root, p, s) = (st.clone(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
         let provider = super::AgentProvider::parse(&body.provider)
             .ok_or_else(|| OpenError::new(400, "erro_provider_invalido", "provider invalido"))?;
@@ -1008,7 +1009,7 @@ pub async fn archive_resume(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     let guest = if owner { None } else {
         req.extensions().get::<crate::login_guests::gate::Login>()
-            .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() })
+            .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone(), asks_approval: login.guest.asks_approval })
     };
     if !owner && guest.is_none() { return crate::routes::pass(&st, req, &fwd).await; }
     let headers = req.headers().clone();
@@ -1030,7 +1031,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let st = crate::telemetry_hooks::test_state(home.path(), true);
         let text = Some("[de: filha] terminei");
-        let guest = OpenCaller::Guest { root: "/g".into() };
+        let guest = OpenCaller::Guest { root: "/g".into(), asks_approval: false };
         let owner = OpenCaller::Owner;
         let scheduled = MessageContext::automation(&st, true);
         let agent = MessageContext::authorized(&st, MessageSource::Agent);
@@ -1090,7 +1091,7 @@ mod tests {
             display: vec![], server_config_dir: None, default_config_dir: claude.clone(), birth: std::time::Duration::ZERO };
         let host = super::ServerHost { st: Arc::new(crate::routes::AppState::new(cfg)), env, terminal, mux: super::ProcessMux::default() };
         let opened = crate::session_open::open::Opened { body: serde_json::json!({"name": "dela"}), undo: None, key: "k-dela".into(), life: None };
-        let guest = super::LoginGuest { id: "ana".into(), name: "Ana".into(), root: home.path().into() };
+        let guest = super::LoginGuest { id: "ana".into(), name: "Ana".into(), root: home.path().into(), asks_approval: false };
         let Err(error) = host.claim(opened, &guest).await else { panic!("o dono ilegível não pode virar registro") };
         assert_eq!((error.status, error.cause), (500, Some("owner_unregistered")), "{error:?}");
         assert_eq!(error.params, serde_json::json!({"session": "dela", "cleanup": false}));

@@ -538,7 +538,7 @@ mod tests {
         let owner = OpenCaller::Owner;
         let plain = SessionOpenRequest { cwd: "/x".into(), machine: Some(AUTO.into()), ..Default::default() };
         assert_eq!(kept_by_request(&plain, &owner), None);
-        let guest = OpenCaller::Guest { root: "/g".into() };
+        let guest = OpenCaller::Guest { root: "/g".into(), asks_approval: false };
         assert_eq!(kept_by_request(&plain, &guest), Some("guest"));
         let cases: [(&str, fn(&mut SessionOpenRequest)); 6] = [
             ("prewarm", |r| r.prewarm = Some("p".into())),
@@ -721,7 +721,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
         let rule = ReasonCode::ProjectRule { project: ProjectId("git:github.com/a/segredo".into()) };
-        count_placed(Some(&telemetry), &OpenCaller::Guest { root: "/g".into() }, Some(&rule), &Step::Here(None));
+        count_placed(Some(&telemetry), &OpenCaller::Guest { root: "/g".into(), asks_approval: false }, Some(&rule), &Step::Here(None));
         assert!(telemetry.counters().is_empty(), "convidado não conta");
         count_placed(Some(&telemetry), &OpenCaller::Owner, None, &Step::Here(None));
         count_placed(Some(&telemetry), &OpenCaller::Owner, Some(&ReasonCode::NotBalanced { why: "orq".into() }), &Step::Here(None));

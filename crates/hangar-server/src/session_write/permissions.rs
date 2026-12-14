@@ -68,10 +68,10 @@ async fn serve(st:Arc<AppState>,peer:SocketAddr,req:Request,set:bool)->Response 
     let (parts,body)=req.into_parts();
     // Lido uma vez; o erro dele só responde lá embaixo, na ordem de sempre.
     let body=if set {Some(to_bytes(body,BODY_LIMIT).await.map(|bytes|mode_body(&bytes)))} else {None};
-    // O convidado nunca põe a sessão num modo que age sem perguntar.
+    // O convidado marcado nunca põe a sessão num modo que age sem perguntar.
     let asked=body.as_ref().and_then(|read|read.as_ref().ok()?.as_deref().ok())
         .and_then(|mode|crate::session_open::PermissionMode::claude(mode).or_else(||crate::session_open::PermissionMode::kimi(mode)));
-    if let Some(refused)=super::guest_mode_refusal(caller.as_ref(),asked,&parts.headers) {return refused;}
+    if let Some(refused)=super::guest_mode_refusal(super::asks_approval(&parts.extensions),asked,&parts.headers) {return refused;}
     let Some(runtime)=st.state.runtime.get().cloned() else {return super::no_runtime(&parts.headers)};
     // Cópia dos cabeçalhos: o pedido não atravessa os `await` emprestado, e o futuro segue `Send`.
     let headers=parts.headers.clone();
@@ -217,41 +217,50 @@ pub async fn set_mode(State(st):State<Arc<AppState>>,ConnectInfo(peer):ConnectIn
 mod tests {
     use super::*;
     use crate::share::caller::{Caller,GuestGrant};
-    fn guest() -> Caller {
-        Caller::Guest(Arc::new(GuestGrant {token:"t".into(),token_hash:"0".repeat(64),
-            sessions:[("s".to_owned(),crate::share::store::Kind::Share)].into(),pair_roots:vec![],invite:true}))
-    }
-    fn guest_post(mode:&str)->Request {
+    fn guest_post(mode:&str,asks_approval:bool)->Request {
         let mut req=Request::builder().method(axum::http::Method::POST).uri("/api/sessions/s/permission-mode")
             .header("content-type","application/json").body(axum::body::Body::from(json!({"mode":mode}).to_string())).unwrap();
-        req.extensions_mut().insert(guest());
+        req.extensions_mut().insert(Caller::Guest(Arc::new(GuestGrant {token:"t".into(),token_hash:"0".repeat(64),
+            sessions:[("s".to_owned(),crate::share::store::Kind::Share)].into(),pair_roots:vec![],invite:true})));
+        let guest=crate::login_guests::store::Guest {id:"g".into(),name:"g".into(),root:"/g".into(),sees_owner:false,owner_sees:true,asks_approval};
+        req.extensions_mut().insert(crate::login_guests::gate::Login {guest,token:"t".into()});
         req
     }
-    /// O convidado (de convite ou com login) nunca põe a sessão num modo que age sem perguntar.
+    fn state()->Arc<AppState> {
+        Arc::new(AppState::new(crate::config::Config {listen:"127.0.0.1:0".parse().unwrap(),internal_secret:"s".into(),
+            auth_token:"dono".into(),log_path:None,trusted:crate::auth::TrustedHosts::parse("127.0.0.1")}))
+    }
+    /// O convidado marcado para pedir aprovação nunca põe a sessão num modo que age sem perguntar.
     #[tokio::test]
-    async fn a_guest_cannot_switch_to_a_mode_that_acts_alone() {
-        let st=Arc::new(AppState::new(crate::config::Config {listen:"127.0.0.1:0".parse().unwrap(),internal_secret:"s".into(),
-            auth_token:"dono".into(),log_path:None,trusted:crate::auth::TrustedHosts::parse("127.0.0.1")}));
+    async fn a_marked_guest_cannot_switch_to_a_mode_that_acts_alone() {
+        let st=state();
         let peer:SocketAddr="127.0.0.1:43210".parse().unwrap();
         for mode in ["bypassPermissions","auto","yolo"] {
-            let response=set_mode(State(st.clone()),ConnectInfo(peer),guest_post(mode)).await;
+            let response=set_mode(State(st.clone()),ConnectInfo(peer),guest_post(mode,true)).await;
             assert_eq!(response.status(),StatusCode::FORBIDDEN,"{mode}");
             let body:Value=serde_json::from_slice(&to_bytes(response.into_body(),usize::MAX).await.unwrap()).unwrap();
             assert_eq!(body["detail"]["code"],"erro_convidado_modo_permissao","{mode}");
         }
         // O modo que pergunta segue o caminho de sempre: aqui, o servidor sem registro de sessões.
-        let response=set_mode(State(st),ConnectInfo(peer),guest_post("manual")).await;
+        let response=set_mode(State(st),ConnectInfo(peer),guest_post("manual",true)).await;
         assert_eq!(response.status(),StatusCode::SERVICE_UNAVAILABLE);
     }
-    /// A mesma recusa no seletor do Codex: Full Access sim, os outros dois não; o dono segue livre.
+    /// O convidado sem a marca troca de modo como o dono, bypass inclusive.
+    #[tokio::test]
+    async fn an_unmarked_guest_may_switch_to_bypass() {
+        let peer:SocketAddr="127.0.0.1:43210".parse().unwrap();
+        let response=set_mode(State(state()),ConnectInfo(peer),guest_post("bypassPermissions",false)).await;
+        assert_eq!(response.status(),StatusCode::SERVICE_UNAVAILABLE);
+    }
+    /// A mesma recusa no seletor do Codex: Full Access sim, os outros dois não; sem a marca, nada recusa.
     #[test]
-    fn the_codex_picker_refuses_full_access_to_a_guest() {
+    fn the_codex_picker_refuses_full_access_only_to_a_marked_guest() {
         use crate::session_open::PermissionMode;
         let headers=axum::http::HeaderMap::new();
-        let refused=super::super::guest_mode_refusal(Some(&guest()),PermissionMode::codex(" full access"),&headers).map(|r|r.status());
+        let refused=super::super::guest_mode_refusal(true,PermissionMode::codex(" full access"),&headers).map(|r|r.status());
         assert_eq!(refused,Some(StatusCode::FORBIDDEN));
-        assert!(super::super::guest_mode_refusal(Some(&guest()),PermissionMode::codex("Approve for me"),&headers).is_none());
-        assert!(super::super::guest_mode_refusal(Some(&Caller::Owner),PermissionMode::codex("Full Access"),&headers).is_none());
+        assert!(super::super::guest_mode_refusal(true,PermissionMode::codex("Approve for me"),&headers).is_none());
+        assert!(super::super::guest_mode_refusal(false,PermissionMode::codex("Full Access"),&headers).is_none());
     }
     #[test]
     fn legacy_alias_and_rejection_status_are_preserved() {

@@ -104,10 +104,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   o nome e grava o `SessionSpec` em `~/.hangar/session-specs/<chave>.json`. Modelo, esforço e
   permissão omitidos vêm do padrão
   salvo no servidor (`~/.hangar/session-defaults.json`), que vence a criadora; `inherit: true` traz
-  a permissão dela; convidado não recebe. Sessão de convidado nunca age sem pedir aprovação: sem modo
-  nasce no que pergunta, e bypass, Full Access, `auto` ou `yolo` pedidos por ele, na abertura ou nas
-  rotas de modo e na tarefa agendada, são 403 `erro_convidado_modo_permissao`
-  ([motivo](#sessão-de-convidado-nunca-age-sem-pedir-aprovação-09122026)). Reabrir é `reopen_session(spec ⊕ SessionChange)`;
+  a permissão dela; convidado não recebe. Convidado abre no modo da conta, como o dono, e escolhe qualquer
+  modo. Só o marcado pelo dono (`asks_approval: true` no `guests.json`) nasce no que pergunta, e bypass,
+  Full Access, `auto` ou `yolo` pedidos por ele, na abertura ou nas rotas de modo e na tarefa agendada,
+  são 403 `erro_convidado_modo_permissao`
+  ([motivo](#convidado-marcado-pede-aprovação-antes-de-agir-13122026)). Reabrir é `reopen_session(spec ⊕ SessionChange)`;
   retomar do Arquivo e `/resume` passam pelas mesmas guardas da criação. Com o servidor fora, o
   comando de terminal `hangar-server open` abre igual e o servidor adota depois; `-p`, pipe,
   `--resume` explícito, subcomando e flag desconhecida seguem com o CLI cru. Depois de reboot ou
@@ -3514,29 +3515,31 @@ parado. Ficam na máquina o que depende da tela e as escolhas de segurança dela
 o arquivo quando ele muda por fora: sem isso, o próximo ajuste feito nele gravaria a memória antiga
 por cima do que chegou.
 
-## Sessão de convidado nunca age sem pedir aprovação (09/12/2026)
+## Convidado marcado pede aprovação antes de agir (13/12/2026)
 
-Antes, a sessão aberta por convidado (convite da 8766, login, Connect) nascia no modo padrão da conta
-do dono, que na prática é o bypass, e o Codex sem modo abria em Full Access. O agente do convidado roda
-como o usuário do sistema do dono: sem aprovação, um comando dele alcança a máquina inteira, não só a
-pasta `root`.
+A sessão de convidado (convite da 8766, login, Connect) nasce no modo padrão da conta do dono, que na
+prática é o bypass, e o Codex sem modo abre em Full Access: o dono dá a pasta para a pessoa usar sem
+limitação. A regra abaixo vale só para o convidado com login marcado à mão no `guests.json` com
+`"asks_approval": true`, como a conta de demonstração da revisão da App Store, cujo agente rodaria como o
+usuário do sistema do dono numa máquina dele. Entre 09/12 e 13/12 ela valia para todo convidado, e o
+dono pediu de volta o modo da conta para os outros. Convidado de convite (8766) não tem marca.
 
-- Abertura (`resolve_open` com `OpenCaller::Guest`): sem modo pedido, o Claude nasce em `manual`, o
+- Abertura (`resolve_open` com `OpenCaller::Guest { asks_approval: true }`): sem modo pedido, o Claude nasce em `manual`, o
   Codex em `Ask for approval`, o Antigravity sem terminal em `manual` e com terminal em `plan` (a TUI
   do `agy` não tem flag para o modo que pergunta e sem flag abre em `auto`). O padrão da conta, o salvo
-  e o da criadora nunca chegam ao convidado. O plano sem terminal volta ao `manual` ao implementar
+  e o da criadora nunca chegam ao convidado marcado. O plano sem terminal volta ao `manual` ao implementar
   (`previous_non_plan`), nunca ao modo da conta.
 - Modo que age sozinho (`PermissionMode::acts_alone`): `bypassPermissions`, `Full Access`, `auto`
   (classificador do Claude, `auto` do `agy`, `Never Ask` do Kimi) e o `yolo` do Kimi (`Ask When
-  Needed`). Pedido do convidado é 403 `erro_convidado_modo_permissao` na abertura e nas rotas
+  Needed`). Pedido do convidado marcado é 403 `erro_convidado_modo_permissao` na abertura e nas rotas
   `POST /api/sessions/{name}/permission-mode` e `POST /api/sessions/{name}/codex-permissions`. Seguem
   livres `manual`, `acceptEdits`, `plan`, `dontAsk` e o `Approve for me` do Codex (sandbox
   `workspace-write`).
-- Tarefa agendada: o convidado com login não grava tarefa com modo que age sozinho (403
+- Tarefa agendada: o convidado marcado não grava tarefa com modo que age sozinho (403
   `erro_convidado_modo_permissao`); a abertura de cada rodada recusaria do mesmo jeito.
-- Seletor do Codex com terminal: o convidado só escolhe os três nomes que o servidor conhece; rótulo
+- Seletor do Codex com terminal: o convidado marcado só escolhe os três nomes que o servidor conhece; rótulo
   desconhecido é 422, porque o seletor moveria até qualquer linha que lesse.
-- Spec reaproveitado: `open_resolved` com `OpenCaller::Guest` (restauração depois do reboot, reabertura
+- Spec reaproveitado: `open_resolved` com `OpenCaller::Guest { asks_approval: true }` (restauração depois do reboot, reabertura
   da caída) passa o spec por `SessionSpec::keep_guest_mode`, que troca pelo modo que pergunta o que age
   sozinho, o ausente (cada lançador o troca pelo padrão dele) e o `manual` do `agy` com terminal.
 - Limites conhecidos: Pi e omp não têm aprovação, e o Kimi sem flag abre no padrão do config dele; a
@@ -3549,8 +3552,9 @@ pasta `root`.
   no modo gravado; e a base do plano sem lembrança cai no modo da conta. Essas rotas não sabem quem é o
   dono da sessão; levar a regra até elas é o próximo passo.
 
-Provas: os testes `guest_*` de `crates/hangar-session-open-policy/src/tests.rs`,
-`a_guest_cannot_switch_to_a_mode_that_acts_alone` e `the_codex_picker_refuses_full_access_to_a_guest`
+Provas: os testes `guest_*` e `an_unmarked_guest_opens_in_the_account_mode_and_may_pick_bypass` de
+`crates/hangar-session-open-policy/src/tests.rs`, `a_marked_guest_cannot_switch_to_a_mode_that_acts_alone`,
+`an_unmarked_guest_may_switch_to_bypass` e `the_codex_picker_refuses_full_access_only_to_a_marked_guest`
 em `crates/hangar-server/src/session_write/permissions.rs`.
 
 ## Compartilhar sessão: a porta do convidado é a única na internet
