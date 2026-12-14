@@ -273,7 +273,8 @@ it('o abort que segue um fatal do JS completa o mesmo relatório, sem novo aviso
     expect(report).toMatchObject({ name: 'TypeError', route: '/startup', timestamp: '2026-12-13T09:59:00.000Z',
       native: { signal: 6, exceptionName: 'RCTFatalException' } });
     expect(report.kind).toBeUndefined();
-    expect(stored).not.toHaveBeenCalled();
+    // A tela ouve para mostrar o lado nativo; o aviso não se repete.
+    expect(stored).toHaveBeenCalledOnce();
     expect(app.errors.takeFatalErrorNotice()).toBe(false);
     expect(app.errors.fatalTelemetryEvent(report)).toMatchObject({ codigo: 'TypeError' });
   } finally { vi.useRealTimers(); }
@@ -390,6 +391,36 @@ it('a queda nativa só sai do iOS depois de gravada; se a gravação falha, fica
   expect(native.consume).toHaveBeenCalledOnce();
   expect(native.pending()).toBeNull();
   expect(errors.readFatalError()?.name).toBe('SIGABRT');
+});
+
+it('resumo nativo ilegível sai do iOS em vez de travar', async () => {
+  const errors = await import('./fatalErrors');
+  const native = fakeNative();
+  native.pending.mockReturnValueOnce('{quebrado');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try { errors.installNativeCrashCapture(native, meta); } finally { warn.mockRestore(); }
+  expect(native.consume).toHaveBeenCalledWith('{quebrado');
+  expect(errors.readFatalError()).toBeNull();
+});
+
+it('o mesmo fatal do JS em outra abertura conta de novo', async () => {
+  const app = await boot();
+  app.report(new TypeError('Cannot read property of undefined'));
+  vi.resetModules();
+  const next = await boot();
+  next.report(new TypeError('Cannot read property of undefined'));
+  const sent: string[] = [];
+  await next.errors.replayFatalError(async (report) => { sent.push(report.name); return true; });
+  expect(sent).toEqual(['TypeError', 'TypeError']);
+});
+
+it('a mesma queda nativa lida de novo não vai duas vezes à telemetria', async () => {
+  const errors = await import('./fatalErrors');
+  errors.storeNativeCrash(crash, meta);
+  errors.storeNativeCrash(crash, meta);
+  const sent: string[] = [];
+  await errors.replayFatalError(async (report) => { sent.push(report.name); return true; });
+  expect(sent).toEqual(['SIGABRT']);
 });
 
 it('a queda nativa vai à telemetria só com códigos fechados', async () => {

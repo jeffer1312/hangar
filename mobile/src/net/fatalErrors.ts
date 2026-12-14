@@ -139,7 +139,7 @@ function storeFatal(error: unknown, metadata: FatalErrorMetadata): void {
     try {
       const current = readStored();
       // O handler global repassa o mesmo erro ao ExceptionsManager, que o captura de novo: é a mesma ocorrência.
-      const same = !!current && !current.report.kind && current.report.name === report.name && current.report.message === report.message
+      const same = !!current && !current.report.kind && current.launch === launch && current.report.name === report.name && current.report.message === report.message
         && current.report.route === report.route && current.report.stack === report.stack && current.report.componentStack === report.componentStack
         && Math.abs(Date.parse(report.timestamp) - Date.parse(current.report.timestamp)) < 60_000;
       // O erro anterior ainda não enviado não some: vai à telemetria antes.
@@ -245,6 +245,9 @@ export function storeNativeCrash(summary: unknown, metadata: FatalErrorMetadata)
   let current: StoredError | null = null;
   try { current = readStored(); } catch { /* registro ilegível: a queda nova toma o lugar */ }
   const backlog = current?.backlog ?? [];
+  // A mesma queda lida de novo (a confirmação ao iOS falhou) não entra outra vez.
+  const seen = (r: FatalErrorReport) => JSON.stringify(r) === JSON.stringify(report);
+  if (current && (seen(current.report) || JSON.stringify(current.report.native) === JSON.stringify(report.native) || backlog.some(seen))) return;
   if (current) {
     const delta = Date.parse(report.timestamp) - Date.parse(current.report.timestamp);
     // O fatal do JS termina em abort: é a mesma queda, já avisada e contada; só ganha o lado nativo. O nome
@@ -255,6 +258,7 @@ export function storeNativeCrash(summary: unknown, metadata: FatalErrorMetadata)
       && (report.native.signal === 6 || report.native.exceptionName?.startsWith('RCTFatal') === true);
     if (sameCrash) {
       prefs.set(KEY, JSON.stringify({ ...current, report: { ...current.report, native: report.native } } satisfies StoredError));
+      for (const listener of storedListeners) listener();
       return;
     }
     // Mais velha que o último erro guardado: o relatório atual fica, e ela só vai à telemetria.
@@ -280,7 +284,15 @@ export function installNativeCrashCapture(native: NativeCrashModule | null | und
     try {
       const raw = native.pending();
       if (!raw) return;
-      storeNativeCrash(JSON.parse(raw), metadata);
+      let summary: unknown;
+      try { summary = JSON.parse(raw); } catch { summary = null; }
+      // Ilegível nunca vai passar: sai do iOS para não travar a fila; falha ao gravar fica para a próxima.
+      if (!nativeCrashReport(summary, metadata)) {
+        native.consume(raw);
+        console.warn('native_crash_summary_invalid');
+        return;
+      }
+      storeNativeCrash(summary, metadata);
       native.consume(raw);
     } catch {
       console.warn('native_crash_capture_failed');
