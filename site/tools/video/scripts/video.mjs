@@ -14,7 +14,7 @@ const { values } = parseArgs({
     catalog: { type: 'string', default: 'catalog.json' },
     voice: { type: 'boolean' }, narration: { type: 'string' }, music: { type: 'string' },
     omnivoice: { type: 'string' }, style: { type: 'string', default: 'calmo' },
-    'music-volume': { type: 'string', default: '-12' },
+    'music-below': { type: 'string', default: '12' },
   },
 });
 const key = takeVoiceKey(mode, values.voice, process.env);
@@ -60,7 +60,7 @@ try {
   }
   const mix = await soundtrack(scenes, {
     key, voice: process.env.VIDEO_VOICE_ID, model: process.env.VIDEO_VOICE_MODEL,
-    music: values.music, narration: values.narration, musicVolume: Number(values['music-volume']),
+    music: values.music, narration: values.narration, musicBelow: Number(values['music-below']),
     omnivoice: values.omnivoice && {
       style: values.style,
       synthesize: requests => synthesize(requests, { voice: values.omnivoice }),

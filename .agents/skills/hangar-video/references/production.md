@@ -56,7 +56,7 @@ Há duas vozes sintetizadas. Escolha uma por execução, só depois de autorizar
 npm --prefix site/tools/video run render -- --narration site/tools/video/local/voz.wav --music site/tools/video/local/trilha.mp3
 ```
 
-Use música instrumental com espaço para a voz. Sob a voz, a trilha fica 12 dB abaixo por padrão; ajuste com `--music-volume -8` (mais alta) ou `--music-volume -18` (mais baixa), de -40 a 0. Referência da série: [Cat Walk, de Arulo](https://mixkit.co/free-stock-music/), faixa 371. Confirme a [licença](https://mixkit.co/license/) para o canal, guarde a origem e não redistribua o MP3 no Git. O modelo repete a trilha curta, suaviza as pontas e reduz o volume durante a fala. Confira a emenda e a inteligibilidade.
+Use música instrumental com espaço para a voz. Sob a voz, a trilha fica 12 dB abaixo por padrão; ajuste com `--music-below 8` (mais alta) ou `--music-below 18` (mais baixa), de 0 a 40. Referência da série: [Cat Walk, de Arulo](https://mixkit.co/free-stock-music/), faixa 371. Confirme a [licença](https://mixkit.co/license/) para o canal, guarde a origem e não redistribua o MP3 no Git. O modelo repete a trilha curta, suaviza as pontas e reduz o volume durante a fala. Confira a emenda e a inteligibilidade.
 
 ## Entrega
 

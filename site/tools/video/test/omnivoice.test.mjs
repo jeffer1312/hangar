@@ -102,9 +102,9 @@ test('a pronúncia aprovada entra na fala, não na legenda', () => {
 
 test('a música fica 12 dB abaixo da voz por padrão e aceita outro nível', () => {
   assert.equal(musicLevel(), -29);
-  assert.equal(musicLevel(-6), -23);
-  assert.throws(() => musicLevel(3), /music-volume/);
-  assert.throws(() => musicLevel(NaN), /music-volume/);
+  assert.equal(musicLevel(6), -23);
+  assert.throws(() => musicLevel(-3), /music-below/);
+  assert.throws(() => musicLevel(NaN), /music-below/);
 });
 
 test('o roteiro aceita estilo de voz por cena', () => {

@@ -34,7 +34,7 @@ def main():
     try:
         import omnivoice  # noqa: F401
     except ImportError:
-        # Só o Python do próprio Colab funcionou; um venv isolado quebrava o transformers.
+        # No Python do próprio Colab: o pacote depende das versões de torch e transformers dele.
         print('instalando omnivoice', flush=True)
         subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', job['package']], check=True)
         importlib.invalidate_caches()
@@ -62,7 +62,10 @@ def main():
         style = job['styles'][clip['style']]
         extra = {'instruct': style['instruct']} if style.get('instruct') else {}
         audio = samples(model.generate(text=clip['text'], voice_clone_prompt=prompt, **extra))
-        soundfile.write(os.path.join(OUT, clip['id'] + '.wav'), audio, RATE)
+        # Arquivo pela metade não pode entrar no resultado parcial.
+        final = os.path.join(OUT, clip['id'] + '.wav')
+        soundfile.write(final + '.tmp', audio, RATE, format='WAV')
+        os.replace(final + '.tmp', final)
         print(f'fala {index + 1}/{len(clips)}', flush=True)
 
     pack()

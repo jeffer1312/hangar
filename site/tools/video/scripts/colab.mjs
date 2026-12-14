@@ -101,7 +101,7 @@ async function stop(account, name, { run, log }) {
  */
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
-// colab exec desiste após 30 s sem saída: o trabalho roda solto na VM e é consultado aos poucos.
+// colab exec cai quando o código fica muito tempo sem saída: o trabalho roda solto na VM e é consultado.
 export async function runRemote(session, { files, script, args = [], result, local, log = console.log,
   wait = 3000, limit = 40 * 60000, scratch }) {
   const work = '/content/hangar-voz';
@@ -154,7 +154,7 @@ export async function runRemote(session, { files, script, args = [], result, loc
     if (state) {
       const error = new Error('O trabalho no Colab falhou: ' + state.error + '\n' + tail.slice(-1500));
       // O que ficou pronto antes da falha volta para o cache e não é pago de novo.
-      if (state.partial) error.partial = (await session.run(['download', `${work}/${result}`, local], { timeout: 600000 })).ok;
+      if (state.partial) await session.run(['download', `${work}/${result}`, local], { timeout: 600000 });
       throw error;
     }
     if (Date.now() - started > limit) throw new Error('O trabalho no Colab passou do tempo limite');
@@ -201,7 +201,10 @@ export async function withGpu(work, {
         if (!created.ok) {
           // Um tempo esgotado pode ter alocado a máquina mesmo assim.
           const listed = await run(account, ['sessions']);
-          if (parseSessions(listed.out).some(s => s.name === name)) await stop(account, name, { run, log });
+          if (!listed.ok || parseSessions(listed.out).some(s => s.name === name)) {
+            const stopped = await run(account, ['stop', '-s', name]);
+            if (!stopped.ok && !listed.ok) log(`Aviso: confira se ${name} ficou ligada. Rode colab stop -s ${name}`);
+          }
           active = null;
           reasons.push(`${account.name}/${gpu}: ${created.out.trim().split('\n').at(-1)}`);
           continue;

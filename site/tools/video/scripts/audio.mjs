@@ -63,11 +63,11 @@ export function checkDuration(seconds, limit) {
   if (seconds > limit) throw new Error(`A fala (${seconds}s) excede o espaço disponível (${limit}s)`);
 }
 
-export function musicLevel(volume = -12) {
-  if (!Number.isFinite(volume) || volume > 0 || volume < -40) {
-    throw new Error('--music-volume vai de -40 a 0 dB em relação à voz');
+export function musicLevel(below = 12) {
+  if (!Number.isFinite(below) || below < 0 || below > 40) {
+    throw new Error('--music-below vai de 0 a 40 dB abaixo da voz');
   }
-  return -17 + volume;
+  return -17 - below;
 }
 
 // O silêncio das pontas de cada fala somaria à pausa calculada entre os trechos.
@@ -94,13 +94,13 @@ function joinClips(sources, captions, path) {
 }
 
 export async function soundtrack(scenes, {
-  key, voice, model, music, narration, omnivoice, musicVolume,
+  key, voice, model, music, narration, omnivoice, musicBelow,
 }, output, duration) {
   if ([key, narration, omnivoice].filter(Boolean).length > 1) {
     throw new Error('Escolha só uma entre --voice, --omnivoice e --narration');
   }
   if (!music && !narration && !key && !omnivoice) return;
-  const under = musicLevel(musicVolume);
+  const under = musicLevel(musicBelow);
   const bed = music && asset(music);
   if (bed) checkDuration(probe(bed, 'a:0').duration, Infinity);
   const tracks = [];
