@@ -373,11 +373,6 @@ impl Flip {
     pub fn horizontal(mut self) -> Self { self.horizontal = true; self }
 }
 
-impl IntoElement for Flip {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
-
 impl Element for Flip {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -416,11 +411,6 @@ impl Element for Flip {
 
 /// Prepaint e pintura do filho dentro do recorte guardado, quando há um.
 struct Masked { child: AnyElement, mask: std::rc::Rc<std::cell::Cell<Option<ContentMask<Pixels>>>> }
-
-impl IntoElement for Masked {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
 
 impl Element for Masked {
     type RequestLayoutState = ();

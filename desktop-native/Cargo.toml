@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-gpui-kit = { version = "=0.9.1", features = [
+gpui-kit = { version = "=1.0.0", features = [
     "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp",
     "tree-sitter-css", "tree-sitter-diff", "tree-sitter-elixir", "tree-sitter-go", "tree-sitter-html",
     "tree-sitter-java", "tree-sitter-javascript", "tree-sitter-lua", "tree-sitter-make",
@@ -13,7 +13,7 @@ gpui-kit = { version = "=0.9.1", features = [
     "tree-sitter-scala", "tree-sitter-sql", "tree-sitter-svelte", "tree-sitter-toml",
     "tree-sitter-tsx", "tree-sitter-typescript", "tree-sitter-yaml", "tree-sitter-zig",
 ] }
-tokio = { version = "=1.53.1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "process"] }
+tokio = { version = "=1.53.4", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "process"] }
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "json", "stream", "gzip", "zstd"] }
 # Formatos da conversa compartilhados com o hangar-server: um tipo só dos dois lados.
 hangar-api = { path = "../crates/hangar-api" }
@@ -28,7 +28,7 @@ hangar-video = { path = "../crates/hangar-video" }
 # Os campos de abertura que a tarefa agendada guarda: a mesma lista que o servidor confere.
 hangar-session-open-fields = { path = "../crates/hangar-session-open-fields" }
 hangar-themes = { path = "../crates/hangar-themes" }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.151"
 futures = "=0.3.34"
 eventsource-stream = "=0.2.3"
@@ -36,9 +36,11 @@ url = "=2.5.8"
 async-channel = "=2.5.0"
 chrono-tz = "=0.10.4"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
+# Data e hora dos campos do kit (DatePicker, TimeField): a mesma versão que o kit usa.
+jiff = "=1.0.1"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # A mesma que o gpui já compila: grava as marcações (com o texto das notas) na imagem do visor.
-resvg = { version = "=0.46.0", default-features = false, features = ["text"] }
+resvg = { version = "=0.49.0", default-features = false, features = ["text"] }
 ring = "=0.17.14"
 base64 = "=0.22.1"
 alacritty_terminal = { version = "=0.26.0", default-features = false }
@@ -51,7 +53,7 @@ opus-rs = "=0.1.37"
 sonora = { version = "=0.2.0", default-features = false }
 notify-rust = "=4.18.0"
 symphonia = { version = "=0.5.4", features = ["mp3", "aac", "isomp4"] }
-tree-sitter = "=0.26.13"
+tree-sitter = "=0.27.3"
 tree-sitter-c-sharp = "=0.23.5"
 tree-sitter-swift = "=0.7.3"
 tree-sitter-pascal = "=0.10.2"
@@ -64,14 +66,14 @@ qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
 dirs = "=6.0.0"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-wry = "=0.55.1"
+wry = "=0.58.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Mesmas versões que o wry já usa: tipos COM de versões diferentes não se misturam.
-webview2-com = "=0.38.2"
-windows = { version = "=0.61.3", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+webview2-com = "=0.39.1"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # Textura da página da conversa no device da GPUI (`SurfaceTexture`, ajuste nosso no vendorizado).
-gpui_windows = { package = "gpui-pre-windows", version = "=0.3.12" }
+gpui_renderer_d3d11 = "=0.3.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # O navegador é um Chromium sem janela: o pipe do CDP vai nos fd 3 e 4 dele, e o quadro numa textura do device da GPUI.
@@ -80,7 +82,7 @@ libc = "=0.2.189"
 # via oo7; a chave PBKDF2-SHA1 vem do `ring` que o app já usa.
 aes = "=0.8.4"
 cbc = { version = "=0.1.2", features = ["block-padding"] }
-gpui-pre-wgpu = "=0.3.12"
+gpui_renderer_wgpu = "=0.3.0"
 # Ícone na bandeja (StatusNotifierItem) sobre o zbus que o notify-rust já traz. Sem a feature padrão `tokio`: ela
 # trocaria o executor do zbus para todos os usuários dele.
 ksni = { version = "=0.3.6", default-features = false, features = ["async-io", "blocking"] }
@@ -89,10 +91,10 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io", 
 
 [dev-dependencies]
 # `start_paused` nos testes que precisam de um instante de origem.
-tokio = { version = "=1.53.1", features = ["test-util"] }
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
-# A mesma versão que o lockfile já tem por dependência do kit.
-proptest = "=1.11.0"
+tokio = { version = "=1.53.4", features = ["test-util"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
+# A mesma versão que o gpui pede no test-support.
+proptest = "=1.12.0"
 # Pastas temporárias dos testes; a mesma versão que o lockfile já tem.
 tempfile = "=3.27.0"
 
@@ -100,14 +102,15 @@ tempfile = "=3.27.0"
 embed-resource = "=3.0.11"
 
 [patch.crates-io]
-gpui-component = { path = "vendor/gpui-component-0.9.1" }
-gpui-base = { path = "vendor/gpui-base-0.9.1" }
-gpui-pre = { path = "vendor/gpui-pre-0.3.12" }
-gpui-pre-linux = { path = "vendor/gpui-pre-linux-0.3.12" }
-gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu-0.3.12" }
-gpui-pre-macos = { path = "vendor/gpui-pre-macos-0.3.12" }
-gpui-pre-apple = { path = "vendor/gpui-pre-apple-0.3.12" }
-gpui-pre-windows = { path = "vendor/gpui-pre-windows-0.3.12" }
+gpui-component = { path = "vendor/gpui-component-1.0.0" }
+gpui-base = { path = "vendor/gpui-base-1.0.0" }
+gpui = { path = "vendor/gpui-0.3.0" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux-0.3.0" }
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu-0.3.0" }
+gpui_platform_macos = { path = "vendor/gpui_platform_macos-0.3.0" }
+gpui_platform_apple = { path = "vendor/gpui_platform_apple-0.3.0" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows-0.3.0" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11-0.3.0" }
 
 [profile.dev]
 debug = 0

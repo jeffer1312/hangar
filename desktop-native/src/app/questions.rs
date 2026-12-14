@@ -104,8 +104,31 @@ pub(super) fn question_text(text: &str, scope: &str) -> TextView {
 
 fn text_view(text: &str, scope: &str, html: String) -> TextView {
     let id = SharedString::from(format!("ask-text-{scope}-{:x}", swatch_seed(text)));
-    TextView::html(id, format!("<pre>{html}</pre>"))
+    TextView::html(id, keep_whitespace(&html))
         .selection_format(SelectionFormat::Plain).selectable(true).scrollable(false).on_link_click(open_web_link)
+}
+
+// O kit lê `<pre>` como bloco de código, que perde os links: a quebra vira `<br>` e o espaço que o HTML juntaria, a
+// entidade, que o minificador do kit não junta e a cópia devolve como espaço comum.
+fn keep_whitespace(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let (mut in_tag, mut line_start, mut after_space) = (false, true, false);
+    for ch in html.chars() {
+        if in_tag {
+            in_tag = ch != '>';
+            out.push(ch);
+            continue;
+        }
+        match ch {
+            '<' => { in_tag = true; out.push(ch); }
+            '\n' => { out.push_str("<br>"); (line_start, after_space) = (true, false); continue; }
+            '\t' => { out.push_str("&#9;"); (line_start, after_space) = (false, true); continue; }
+            ' ' if line_start || after_space => { out.push_str("&#32;"); (line_start, after_space) = (false, true); continue; }
+            _ => out.push(ch),
+        }
+        (line_start, after_space) = (false, ch == ' ');
+    }
+    out
 }
 
 // Uma única seleção atravessa as amostras e copia o código original de cada cor.
@@ -783,6 +806,12 @@ mod tests {
     }
     use gpui::{Context, Entity, IntoElement, Modifiers, Render, ScrollHandle, TestAppContext, VisualTestContext, Window, div, point, px, size, prelude::*};
     use gpui_kit::component::input::{AnyInputState, Textarea, TextareaState};
+
+    #[test]
+    fn question_html_keeps_line_breaks_indent_and_links_without_pre() {
+        let html = super::keep_whitespace("1.  um\n  dois\t<a href=\"http://x.test/a b\">x</a>");
+        assert_eq!(html, "1. &#32;um<br>&#32;&#32;dois&#9;<a href=\"http://x.test/a b\">x</a>");
+    }
 
     struct QuestionSurface {
         minimized: bool,

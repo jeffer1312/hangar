@@ -145,11 +145,6 @@ pub(super) fn area_scope(area: Area, child: AnyElement) -> AnyElement { AreaScop
 
 struct AreaScope { area: Area, child: AnyElement }
 
-impl IntoElement for AreaScope {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
-
 impl Element for AreaScope {
     type RequestLayoutState = ();
     type PrepaintState = ();

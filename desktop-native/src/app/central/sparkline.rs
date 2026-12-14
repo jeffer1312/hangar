@@ -55,7 +55,7 @@ fn paint_sparkline(bounds: Bounds<Pixels>, values: &[f64], color: Hsla, window: 
         }
 
         // Linha principal da série.
-        let options = StrokeOptions::default().with_line_width(1.7).with_line_cap(LineCap::Round);
+        let options = StrokeOptions { line_width: 1.7, line_cap: LineCap::Round, ..Default::default() };
         let mut line = PathBuilder::stroke(px(1.7)).with_style(PathStyle::Stroke(options));
         line.move_to(point(px(pts[0].0), px(pts[0].1)));
         for &(x, y) in &pts[1..] {
