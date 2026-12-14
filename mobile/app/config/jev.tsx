@@ -3,6 +3,7 @@ import { AccessibilityInfo, Pressable, ScrollView, Text, TextInput, View } from 
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { getComputerControlEnabled, getJevAuxCliproxy, listJevAuxModels, patchConfigForServer, sameJevAuxUrl, type JevAuxCliproxy } from '@hangar/core';
 import { BlockHead, Box, ConfigRow, Disclosure, Muted, RowShell, ScopeChips, ServerConfigPage, useInputStyle } from '../../src/features/config/ServerConfigParts';
+import { ApiKeyPickerRow } from '../../src/features/apiKeys/ApiKeyPickerRow';
 import { AnchoredPanel } from '../../src/ui/AnchoredPanel';
 import { Icon } from '../../src/ui/Icon';
 import { Pill } from '../../src/features/config/PageHeader';
@@ -31,6 +32,8 @@ export default function Jev() {
   const [modelsError, setModelsError] = useState('');
   const [computer, setComputer] = useState<{ enabled: boolean } | { error: string } | null>(null);
   const [cliproxyError, setCliproxyError] = useState('');
+  const [boundMain, setBoundMain] = useState(false);
+  const [boundAux, setBoundAux] = useState(false);
   // Troca de servidor no meio de uma chamada: a resposta do anterior não pinta esta tela.
   const gen = useRef(0);
 
@@ -119,7 +122,19 @@ export default function Jev() {
 
       <BlockHead title={m.browser_jev_decisions_title()} help={m.browser_jev_decisions_help()} />
       <Box>
-        <ConfigRow cfg={cfg} k="jev_api_key" />
+        <ApiKeyPickerRow
+          server={server}
+          feature="jev_main"
+          disabled={cfg.saving}
+          onBoundChange={setBoundMain}
+          onBusyChange={cfg.setExternalBusy}
+          onReturnFocus={cfg.reload}
+          onChanged={() => {
+            cfg.unstage('jev_api_key');
+            cfg.reload();
+          }}
+        />
+        {!boundMain ? <ConfigRow cfg={cfg} k="jev_api_key" /> : null}
       </Box>
       <Disclosure open={advanced} label={m.jev_advanced()} onChange={setAdvanced} />
       {advanced ? (
@@ -158,8 +173,19 @@ export default function Jev() {
             <Text accessibilityRole="alert" style={[styles.note, { color: failed }]}>{m.browser_jev_aux_cliproxy_error({ e: cliproxyError })}</Text>
           ) : null}
           <Box>
+            <ApiKeyPickerRow
+              server={server}
+              feature="jev_aux"
+              disabled={cfg.saving}
+              onBoundChange={setBoundAux}
+              onBusyChange={cfg.setExternalBusy}
+              onChanged={() => {
+                cfg.unstage('jev_aux_api_key');
+                cfg.reload();
+              }}
+            />
             <ConfigRow cfg={cfg} k="jev_aux_base_url" />
-            <ConfigRow cfg={cfg} k="jev_aux_api_key" />
+            {!boundAux ? <ConfigRow cfg={cfg} k="jev_aux_api_key" /> : null}
             <ModelField cfg={cfg} models={fetchValid ? models : []}
               onOpen={() => { if (url && !fetching && (!fetchValid || modelsError)) fetchModels(); }}
               notice={!url ? m.browser_jev_aux_models_need_url()

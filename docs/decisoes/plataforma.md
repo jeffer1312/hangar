@@ -7431,9 +7431,11 @@ autorizar ou revogar. O aceite depende da vida e do projeto resolvidos no servid
 acervo mostrado, da ativação da beta e do perfil exato. O MCP e a CLI podem consultar,
 mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
 em `query_consent`. Assim, um cliente antigo não envia sem querer um rascunho ao voltar
-da leitura. O servidor consulta a entrada `OpenRouter Memória` do Cofre local, apenas na
-política **Liberada**. A credencial não entra no ambiente dos agentes, nas preferências da
-memória, nos retornos HTTP nem no diário.
+da leitura. O servidor resolve primeiro a chave OpenRouter vinculada a `memory_semantic` no
+cadastro central de Chaves de API (`api-keys.json`, `0600`) e, sem vínculo, mantém leitura
+somente-leitura da entrada legada `OpenRouter Memória` do Cofre local (política **Liberada**),
+sem copiar o segredo do Cofre para texto puro. A credencial não entra no ambiente dos agentes,
+nas preferências da memória, nos retornos HTTP nem no diário.
 
 A indexação usa lotes de até oito textos. A pendência vem da diferença entre as revisões
 vigentes e o índice, sem uma segunda cópia do texto em uma fila. Antes de aceitar a resposta,

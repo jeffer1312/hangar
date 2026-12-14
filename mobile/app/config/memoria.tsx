@@ -4,6 +4,7 @@ import { Stack, useRouter } from 'expo-router';
 import { dismissDreamSuggestion, dreamErrorText, dreamFactsText, dreamLastText, dreamMonthText, dreamRowState, parseDreamCap, putDreamConfig, startDream,
   validDreamHour, type DreamConfigPatch } from '@hangar/core';
 import { PrivateMemory } from '../../src/features/privateMemory/PrivateMemory';
+import { ApiKeyPickerRow } from '../../src/features/apiKeys/ApiKeyPickerRow';
 import { ProgressCard } from '../../src/features/dream/ProgressCard';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
@@ -19,6 +20,7 @@ export default function Memoria() {
   const router = useRouter();
   const d = useDream();
   const [showDream, setShowDream] = useState(false);
+  const [dreamBound, setDreamBound] = useState(false);
   const { config, status, dreamer, servers, configs, busy } = d;
   // Servidores que não gravaram a última escolha de máquina: a escolha vale em todos.
   const [unconfirmed, setUnconfirmed] = useState<string[]>([]);
@@ -62,8 +64,10 @@ export default function Memoria() {
           value={config.machine ? d.labelOf(config.machine) : '—'} error={[...unconfirmed, ...unreachable].join('\n') || undefined}
           options={servers.map((s) => ({ id: s.id, title: s.label, selected: !!config.machine && configs[s.id]?.this_machine === config.machine, disabled: !configs[s.id] }))}
           onPick={chooseMachine} />
-        <FieldRow key={config.api_key} title={m.dream_key()} description={m.dream_key_hint()} value="" placeholder={config.api_key || '—'} secureTextEntry
-          disabled={busy} onCommit={(text) => (text.trim() ? put({ api_key: text.trim() }) : true)} />
+        <ApiKeyPickerRow server={dreamer} feature="memory_dream" title={m.dream_key()} description={m.dream_key_hint()}
+          disabled={busy} onBoundChange={setDreamBound} onChanged={() => void d.reload()} />
+        {!dreamBound ? <FieldRow key={config.api_key} title={m.dream_key()} description={m.dream_key_hint()} value="" placeholder={config.api_key || '—'} secureTextEntry
+          disabled={busy} onCommit={(text) => (text.trim() ? put({ api_key: text.trim() }) : true)} /> : null}
         <FieldRow title={m.dream_hour()} value={config.hour} keyboardType="numbers-and-punctuation" disabled={busy}
           onCommit={(text) => { if (!validDreamHour(text.trim())) { toast.erro(m.dream_invalid_hour()); return false; } return put({ hour: text.trim() }); }} />
         <FieldRow title={m.dream_project_cap()} description={status.private_memory ? m.memory_beta_dream_cap() : m.dream_project_cap_hint()} value={String(config.project_cap_usd)} keyboardType="decimal-pad"

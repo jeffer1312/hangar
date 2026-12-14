@@ -27,6 +27,13 @@ pub struct Config {
     /// desligada, a pessoa liga depois de ler o que ela gera.
     #[serde(default)]
     pub user_memory: bool,
+    /// Marca que o usuário ou o cadastro central removeu a chave explicitamente, impedindo reimportação automática do Jev auxiliar legado.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub key_cleared: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn default_hour() -> String {
@@ -47,6 +54,7 @@ impl Default for Config {
             month_cap_usd: None,
             machine: String::new(),
             user_memory: false,
+            key_cleared: false,
         }
     }
 }

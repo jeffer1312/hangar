@@ -11,6 +11,7 @@ export type BalloonAction = { label: string; primary?: boolean; onPress: () => v
 export function tourText(id: string): { title: string; body: string } {
   // Passo que virou dica ("tour-search") fala como o passo.
   switch (id.replace(/^tour-/, '')) {
+    case 'api-keys': return { title: m.native_tour_tip_api_keys_title(), body: m.native_tour_tip_api_keys_body() };
     case 'resource-catalog': return { title: m.native_tour_tip_catalog_title(), body: m.native_tour_tip_catalog_body() };
     case 'new': return { title: m.native_tour_new_title(), body: m.mobile_tour_new_body() };
     case 'sessions': return { title: m.mobile_tour_sessions_title(), body: m.mobile_tour_sessions_body() };

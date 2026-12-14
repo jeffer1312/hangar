@@ -111,10 +111,36 @@ impl Notebook {
                 .filter(|target| target.note.anchor == crate::tour::anchors::MEMORY_SEMANTIC),
             |el, target| el.child(reveal_here(target.scroll.clone(), Rc::new(Cell::new(true)))),
         );
+        let notebook_weak = cx.entity().downgrade();
+        let refresh_semantic: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+            let _ = notebook_weak.update(cx, |this, cx| {
+                this.request(json!({"action":"semantic_status"}), window, cx)
+            });
+        });
+        let key_row = self
+            .owner
+            .update(cx, |h, cx| {
+                let picker = h.render_api_key_picker(
+                    "memory-semantic-key-picker",
+                    super::super::super::super::api_keys::Feature::MemorySemantic,
+                    tr_shared("api_keys_semantic_disabled", &[]),
+                    Some(refresh_semantic),
+                    cx,
+                );
+                setting_row_plain(
+                    false,
+                    tr_shared("api_keys_semantic_key_label", &[]),
+                    div().child(tr_shared("api_keys_semantic_key_hint", &[])),
+                    true,
+                    picker,
+                )
+            })
+            .ok();
         let panel = div()
             .flex()
             .flex_col()
             .gap_2()
+            .children(key_row)
             .child(popup::anchor(row, crate::tour::anchors::MEMORY_SEMANTIC));
         if !self.review {
             return panel;

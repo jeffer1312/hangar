@@ -126,6 +126,7 @@ impl Panel {
         };
         self.notes = Some(cx.new(|cx| {
             Notebook::new(
+                self.owner.clone(),
                 self.api.clone(),
                 self.runtime.clone(),
                 scope,

@@ -276,6 +276,7 @@ pub(in crate::app) struct ServerConfig {
     /// O que foi mexido e ainda não gravado, das páginas todas. Morre só na troca de servidor.
     draft: draft::Draft,
     saving: bool,
+    reload_after_save: bool,
     save_seq: u64,
     /// Número do salvar cujo "salvo" está no rodapé: some 2,5 s depois se nenhum outro o trocou.
     saved: Option<u64>,
@@ -855,6 +856,42 @@ impl Hangar {
         cx.notify();
     }
 
+    pub(super) fn reload_server_config_if_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.server_config.saving {
+            self.server_config.reload_after_save = true;
+            return;
+        }
+        if !self.server_config.fields.is_empty() || self.server_config.load.loading {
+            self.load_server_config(cx);
+        }
+    }
+
+    pub(super) fn unstage_bound_secret_drafts(
+        &mut self,
+        features: &[super::api_keys::Feature],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for feature in features {
+            let key = match feature {
+                super::api_keys::Feature::JevMain => Some("jev_api_key"),
+                super::api_keys::Feature::JevAux => Some("jev_aux_api_key"),
+                super::api_keys::Feature::VoiceTranscription => Some("groq_api_key"),
+                super::api_keys::Feature::VoiceOrg => Some("llm_api_key"),
+                super::api_keys::Feature::VoiceBriefing => Some("llm_briefing_api_key"),
+                super::api_keys::Feature::VoiceTts => Some("elevenlabs_api_key"),
+                super::api_keys::Feature::MemorySemantic
+                | super::api_keys::Feature::MemoryDream => None,
+            };
+            if let Some(k) = key {
+                self.server_config.draft.unstage(k);
+                if let Some((_, input)) = self.server_config.inputs.iter().find(|(ik, _)| *ik == k) {
+                    input.update(cx, |state, cx| state.set_value("", window, cx));
+                }
+            }
+        }
+    }
+
     fn load_server_config(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let s = &mut self.server_config;
@@ -1103,6 +1140,11 @@ impl Hangar {
                         s.follow_readers();
                         s.saved = Some(seq);
                         if sent.contains_key("jev_api_key") { self.invalidate_queue_jev(&self.active_key()); }
+                        let touched_secret = ["jev_api_key", "jev_aux_api_key", "jev_aux_cliproxy", "groq_api_key", "llm_api_key", "llm_briefing_api_key", "elevenlabs_api_key", PROVIDERS]
+                            .iter().any(|k| sent.contains_key(*k));
+                        if touched_secret && self.api_keys.snapshot.is_some() {
+                            self.load_api_keys(window, cx);
+                        }
                         self.fill_config_inputs(window, cx);
                         self.load_dictation_style(cx);
                         cx.spawn(async move |this, cx| {
@@ -1112,6 +1154,11 @@ impl Hangar {
                     }
                     // Erro de validação do backend chega como veio ("stall_seconds: …"); o rascunho fica intacto.
                     Err(error) => s.save_error = Some(error),
+                }
+                if std::mem::take(&mut self.server_config.reload_after_save) {
+                    let preserved_error = self.server_config.save_error.clone();
+                    self.load_server_config(cx);
+                    self.server_config.save_error = preserved_error;
                 }
             }
             ServerConfigReply::QuietLoaded(seq, result) => {
@@ -1713,11 +1760,37 @@ impl Hangar {
                 .child(Select::new(picker).small().disabled(off).accessibility_label(tr(field.label))).into_any_element()),
             Kind::Text | Kind::Secret => None,
         };
+        let key_picker = api_keys::Feature::from_config_key(key).map(|feature| {
+            let picker_id: &'static str = match feature {
+                api_keys::Feature::JevMain => "api-key-picker-jev-main",
+                api_keys::Feature::JevAux => "api-key-picker-jev-aux",
+                api_keys::Feature::VoiceTranscription => "api-key-picker-voice-stt",
+                api_keys::Feature::VoiceOrg => "api-key-picker-voice-org",
+                api_keys::Feature::VoiceBriefing => "api-key-picker-voice-briefing",
+                api_keys::Feature::VoiceTts => "api-key-picker-voice-tts",
+                api_keys::Feature::MemorySemantic => "api-key-picker-memory-semantic",
+                api_keys::Feature::MemoryDream => "api-key-picker-memory-dream",
+            };
+            div()
+                .mt(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(self.render_api_key_picker(
+                    picker_id,
+                    feature,
+                    tr_shared("api_keys_select_none", &[]),
+                    None,
+                    cx,
+                ))
+        });
+        let key_feature = api_keys::Feature::from_config_key(key);
+        let bound_central = key_feature.is_some_and(|f| self.blocks_manual_secret(f));
         let removing = s.removing(key);
         let below = custom.or_else(|| matches!(field.kind, Kind::Text | Kind::Secret).then_some(input).flatten().map(|i| {
             let mask = (field.kind == Kind::Secret && !removing).then(|| s.secret_mask(key)).flatten();
             div().mt(px(8.)).flex().items_center().gap(px(10.))
-                .child(div().flex_1().min_w_0().child(Input::new(&i).small().disabled(off).aria_label(tr(field.label))))
+                .child(div().flex_1().min_w_0().child(Input::new(&i).small().disabled(off || bound_central).aria_label(tr(field.label))))
                 .children(mask.map(|mask| div().id(SharedString::from(format!("server-{key}-mask"))).flex_shrink_0().flex().items_center().gap(px(6.))
                     .text_size(px(12.5)).text_color(theme::muted())
                     .child(div().font_family(theme::MONO).child(mask)).child(tr("server_secret_set"))
@@ -1746,7 +1819,7 @@ impl Hangar {
                 .child(Button::new(SharedString::from(format!("server-{key}-undo"))).ghost().xsmall().label(tr("server_undo"))
                     .on_click(cx.listener(move |this, _, window, cx| this.undo_config(key, window, cx))))
                 .into_any_element())
-        } else if s.edited_in_app(key) {
+        } else if s.edited_in_app(key) && !bound_central {
             Some(div().flex().child(Button::new(SharedString::from(format!("server-{key}-remove"))).ghost().xsmall().label(tr("server_remove"))
                 .text_color(theme::danger()).accessibility_label(tr("server_root_remove").replace("{p}", &tr(field.label)))
                 .on_click(cx.listener(move |this, _, window, cx| this.remove_config(key, window, cx))))
@@ -1760,7 +1833,7 @@ impl Hangar {
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
                     .child(div().font_weight(FontWeight::MEDIUM).child(tr(field.label))).child(self.config_badges(key)))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(field.help)))
-                .children(verdict).children(below).children(removal)
+                .children(verdict).children(key_picker).children(below).children(removal)
                 .children(error.map(|error| div().id(SharedString::from(format!("server-{key}-error"))).role(Role::Alert)
                     .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error.to_owned()))));
         let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(14.))
