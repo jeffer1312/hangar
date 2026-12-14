@@ -35,6 +35,8 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
 /// `/api/sessions/<sessao>/<rota da lista>`, com query opcional; segmento vazio, `.` ou `..` (também
 /// codificado) não passa.
 fn allowed(path: &str) -> bool {
+    // O cliente HTTP corta o fragmento e trata a barra invertida: o caminho enviado seria outro.
+    if path.contains(['#', '\\']) || path.chars().any(char::is_whitespace) { return false; }
     let route = path.split_once('?').map_or(path, |(route, _)| route);
     let Some((session, tail)) = route.strip_prefix("/api/sessions/").and_then(|rest| rest.split_once('/')) else { return false };
     let dots = |s: &str| s.is_empty() || s.replace("%2e", ".").replace("%2E", ".").trim_matches('.').is_empty();
@@ -54,7 +56,7 @@ mod tests {
             assert!(super::allowed(ok), "{ok}");
         }
         for bad in ["/api/sessions/s1/../../x", "/api/sessions/../model", "/api/sessions/%2e%2e/move", "/api/sessions//move",
-            "/api/sessions/s1/pair", "/api/x", "/api/sessions/s1/move/x"] {
+            "/api/sessions/s1/pair", "/api/x", "/api/sessions/s1/move/x", "/api/sessions/s1#x/model", "/api/sessions/s1\\..\\x/model"] {
             assert!(!super::allowed(bad), "{bad}");
         }
     }

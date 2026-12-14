@@ -145,12 +145,21 @@ impl GroupService {
     /// A pasta `.hangar-pair`, onde o Python também guarda `external_pairs.json`.
     pub fn pair_root(&self) -> &std::path::Path { self.dir.root() }
 
-    pub async fn join(&self, input: JoinOwned) -> Result<JoinOutcome, GroupError> {
+    pub async fn join(&self, input: JoinOwned) -> Result<JoinOutcome, GroupError> { self.join_as(input, false).await }
+
+    /// `join` de `others` já abertas como filhas ligadas de `name`, recusando, sob o mesmo lock, filha de outro
+    /// pai e ancestral de `name` (`local::adoption_refusal`).
+    pub async fn adopt(&self, input: JoinOwned) -> Result<JoinOutcome, GroupError> { self.join_as(input, true).await }
+
+    async fn join_as(&self, input: JoinOwned, adopt: bool) -> Result<JoinOutcome, GroupError> {
         let _guard = self.lock.lock().await;
         let dir = self.dir.clone();
         let name = input.name.clone();
         let (plan, unmerged) = blocking(move || -> Result<(local::JoinPlan, Vec<String>), GroupError> {
             let read = reader(&dir);
+            if adopt && let Some(refused) = local::adoption_refusal(&read, &input.name, &input.others) {
+                return Err(GroupError::Refused(refused));
+            }
             let outside = |p: &str| input.outside.contains(p);
             let join = JoinInput { name: &input.name, others: &input.others, task: &input.task, replace_task: input.replace_task,
                 harness: &input.harness, orq: input.orq, outside: &outside, linked: input.linked };

@@ -229,6 +229,19 @@ fn link_marks_only_the_child_and_survives_merge_join_and_rename() {
 }
 
 #[test]
+fn an_open_session_is_not_adopted_from_another_parent_nor_by_its_own_descendant() {
+    let (d, h) = (Disk::new(), none());
+    let p = plan_join(&d.read(), &JoinInput { linked: true, ..input("avo", &["pai".into()], "", &h) }, &gid("g1")).ok().unwrap();
+    d.apply(&p.writes, &[]);
+    let p = plan_join(&d.read(), &JoinInput { linked: true, ..input("pai", &["neta".into()], "", &h) }, &gid("g1")).ok().unwrap();
+    d.apply(&p.writes, &[]);
+    assert_eq!(adoption_refusal(&d.read(), "outro", &["pai".into()]), Some(JoinRefusal::LinkTaken { child: "pai".into(), parent: "avo".into() }));
+    assert_eq!(adoption_refusal(&d.read(), "neta", &["avo".into()]), Some(JoinRefusal::LinkCycle { parent: "avo".into() }));
+    assert_eq!(adoption_refusal(&d.read(), "avo", &["pai".into()]), None, "o mesmo pai liga de novo");
+    assert_eq!(adoption_refusal(&d.read(), "neta", &["solta".into()]), None);
+}
+
+#[test]
 fn lead_is_who_formed_the_group_and_survives_join_merge_and_rename() {
     let (d, h) = (Disk::new(), none());
     let p = plan_join(&d.read(), &input("coord", &["a".into(), "b".into()], "", &h), &gid("g1")).ok().unwrap();

@@ -1414,7 +1414,7 @@ impl Tools {
     async fn pair(&self, headers: &HeaderMap, a: Pair) -> Outcome {
         let me = self.me(headers, &a.sessao).await?;
         let body = json!({"peer": a.alvo, "task": a.tarefa, "replace_task": a.substituir_tarefa, "orq": a.orq, "link": a.link,
-            "initial_prompt": a.initial_prompt});
+            "adopt": a.link, "initial_prompt": a.initial_prompt});
         self.ok(Method::POST, &format!("/api/sessions/{}/pair", segment(&me)), Some(body)).await.map(dict)
     }
 
@@ -1619,7 +1619,8 @@ impl Tools {
     fn local_target(&self, me: &str, voice: bool, alvo: Option<&str>, tool: &str) -> Result<String, String> {
         match alvo.map(str::trim).filter(|alvo| !alvo.is_empty()) {
             Some(alvo) => match remote_target(alvo)? {
-                Some((server, name)) if server == self.server_id => Ok(name),
+                // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
+                Some((server, name)) if server == self.st.current_server_id() => Ok(name),
                 Some(_) => Err(format!("{tool} só alcança sessão desta máquina")),
                 None => Ok(alvo.to_owned()),
             },

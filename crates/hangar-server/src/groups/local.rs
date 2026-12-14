@@ -10,7 +10,7 @@ pub use hangar_group_store::is_remote;
 pub type Snapshot = BTreeMap<String, Option<Sidecar>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum JoinRefusal { Mix, TaskConflict { existing: String }, OrqOutside, Orq }
+pub enum JoinRefusal { Mix, TaskConflict { existing: String }, OrqOutside, Orq, LinkTaken { child: String, parent: String }, LinkCycle { parent: String } }
 
 pub struct JoinInput<'a> {
     pub name: &'a str,
@@ -134,6 +134,25 @@ pub fn plan_join(read: &dyn Fn(&str) -> Option<Sidecar>, input: &JoinInput, fres
         (m.clone(), Sidecar { peers, task: Some(task.clone()), gid: gid.clone(), harness: harness.clone(), orq, fed, linked_by, lead: lead.clone(), linked_children, tag: tag.clone() })
     }).collect();
     Ok(JoinPlan { members, gid, new_gid, task, orq, merged, writes, before })
+}
+
+/// Sessão já aberta que não vira filha de `name`: já tem outro pai, ou é ancestral de `name` (as respostas
+/// iriam e voltariam entre as duas sem parar).
+pub fn adoption_refusal(read: &dyn Fn(&str) -> Option<Sidecar>, name: &str, others: &[String]) -> Option<JoinRefusal> {
+    for child in others {
+        if let Some(parent) = read(child).as_ref().and_then(Sidecar::linked_parent).filter(|p| *p != name) {
+            return Some(JoinRefusal::LinkTaken { child: child.clone(), parent: parent.to_owned() });
+        }
+    }
+    let mut seen = vec![name.to_owned()];
+    let mut current = name.to_owned();
+    while let Some(parent) = read(&current).as_ref().and_then(Sidecar::linked_parent).map(str::to_owned) {
+        if others.contains(&parent) { return Some(JoinRefusal::LinkCycle { parent }); }
+        if is_remote(&parent) || seen.contains(&parent) { break; }
+        seen.push(parent.clone());
+        current = parent;
+    }
+    None
 }
 
 /// `orq_alive`: grupo `orq` com execução viva (ou ilegível) fica com o árbitro sozinho.

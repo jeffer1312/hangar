@@ -22,8 +22,9 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                        --orq: grupo de orquestração (skill orquestrar); o
                                        pareamento não manda aviso a ninguém, o kick-off traz tudo
                                        --link: liga a sessão, já aberta e desta máquina, como
-                                       filha DESTA (a resposta final de turno pedido por você
-                                       volta sozinha; interrompe e responde como filha ligada);
+                                       filha DESTA (em Claude, Codex e Antigravity a resposta
+                                       final de turno pedido por você volta sozinha; interrompe e
+                                       responde como filha ligada);
                                        --prompt "<tarefa>" entrega a tarefa com a linha de filha.
                                        Recusa filha de outro pai e o próprio pai. Desligar: --unpair
   hangar-send --pair --orq [tarefa...]  grupo de orquestração só com ESTA sessão (árbitro do

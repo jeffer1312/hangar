@@ -1140,8 +1140,9 @@ enum Refusal {
 
 /// Critérios 4 em diante, sobre o turno lido: devolve o texto e a identidade da resposta.
 fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
-    let adopted = c.link.as_ref().is_some_and(|l| l.adopted);
-    if !asked_by_parent(turn, c.parent, c.server, !adopted) || (before_link(c) && (adopted || !first_turn(turn))) { return Err(Refusal::NotAsked); }
+    // Recuperada não sabe se foi aberta ou adotada: vale a regra estrita, e a filha aberta ainda volta pela linha dela.
+    let strict = c.link.as_ref().is_some_and(|l| l.adopted || l.recovered);
+    if !asked_by_parent(turn, c.parent, c.server, !strict) || (before_link(c) && (strict || !first_turn(turn))) { return Err(Refusal::NotAsked); }
     let returned = |key: &str| c.link.as_ref().and_then(|l| l.returned_key.as_deref()) == Some(key);
     let Some((answer, asked)) = final_answer(&turn.events) else {
         let key = unanswered_key(&turn.events);

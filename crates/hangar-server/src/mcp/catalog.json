@@ -132,7 +132,7 @@
  },
  {
   "name": "pair",
-  "description": "Pareia esta sessão com `alvo` (local ou `servidor::sessao`) sob o título curto `tarefa` (`chave + assunto`), registrando no app quando o usuário pedir pareamento. `orq: true` cria grupo de orquestração. `link: true` liga `alvo`, sessão já aberta desta máquina, como filha desta (resposta final volta sozinha, `interrupt`, `child_status`); passe a tarefa em `initial_prompt`, que chega a ela com a linha de filha.",
+  "description": "Pareia esta sessão com `alvo` (local ou `servidor::sessao`) sob o título curto `tarefa` (`chave + assunto`), registrando no app quando o usuário pedir pareamento. `orq: true` cria grupo de orquestração. `link: true` liga `alvo`, sessão já aberta desta máquina, como filha desta (`interrupt`, `child_status`; em Claude, Codex e Antigravity a resposta final volta sozinha); passe a tarefa em `initial_prompt`, que chega a ela com a linha de filha.",
   "inputSchema": {
    "properties": {
     "alvo": {

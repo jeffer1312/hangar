@@ -229,8 +229,8 @@ struct PairBody {
     #[serde(default)] link: bool,
     /// A tarefa da filha já aberta, entregue depois da ligação (só com `link`).
     #[serde(default)] initial_prompt: String,
-    /// Os `peers` acabaram de abrir (só a abertura manda): sem isto, `link` liga sessão já aberta.
-    #[serde(default)] just_opened: bool,
+    /// Com `link`: os `peers` já estavam abertos (`pair` do agente), e não acabaram de nascer da abertura.
+    #[serde(default)] adopt: bool,
 }
 
 pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -287,7 +287,7 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
             }
         }
     }
-    let adopting = body.link && !body.just_opened;
+    let adopting = body.link && body.adopt;
     if adopting && federated {
         let msg = if others.iter().any(|o| is_remote(o)) {
             "só sessão desta máquina, já aberta, vira filha ligada; a de outra máquina, abra ligada por new_session"
@@ -296,7 +296,6 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         };
         return asked.refuse(StatusCode::BAD_REQUEST, "erro_link_remoto_existente", msg, json!({}));
     }
-    if adopting && let Some(refused) = adoption_refusal(&asked, &others).await { return refused; }
     if federated {
         return super::federation::pair(asked, held, others, body.task, body.replace_task, body.orq, body.link).await;
     }
@@ -310,8 +309,9 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     }
     let outside = outside_addresses(&asked.st);
     let children = if body.link { others.clone() } else { Vec::new() };
-    let joined = asked.groups.join(JoinOwned { name, others, task: body.task, replace_task: body.replace_task, harness: harness.clone(),
-        orq: body.orq, outside, linked: body.link }).await;
+    let join = JoinOwned { name, others, task: body.task, replace_task: body.replace_task, harness: harness.clone(),
+        orq: body.orq, outside, linked: body.link };
+    let joined = if adopting { asked.groups.adopt(join).await } else { asked.groups.join(join).await };
     let JoinOutcome { members, gid, task, orq, newcomers, before, promotion_warning } = match joined {
         Ok(outcome) => outcome,
         Err(GroupError::Refused(JoinRefusal::Mix)) => return asked.refuse(StatusCode::BAD_REQUEST, "erro_pareamento_mistura_cross", MIX_MSG, json!({})),
@@ -319,6 +319,10 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         Err(GroupError::Refused(JoinRefusal::TaskConflict { existing })) => return asked.refuse(StatusCode::CONFLICT, "erro_pareamento_tarefa_existente",
             &format!("o grupo já tem tarefa: {} — repita com --substituir-tarefa pra trocar", py_repr(&json!(existing))), json!({"existente": existing})),
         // Só a ligação chega aqui: o `join` local não recusa `orq` de outro jeito.
+        Err(GroupError::Refused(JoinRefusal::LinkTaken { child, parent })) => return asked.refuse(StatusCode::CONFLICT, "erro_link_ja_tem_pai",
+            &format!("'{child}' já é filha ligada de '{parent}'"), json!({"pai": parent})),
+        Err(GroupError::Refused(JoinRefusal::LinkCycle { parent })) => return asked.refuse(StatusCode::CONFLICT, "erro_link_ciclo",
+            &format!("'{parent}' é pai (direto ou acima) desta sessão; ligá-la como filha fecharia um ciclo"), json!({"pai": parent})),
         Err(GroupError::Refused(JoinRefusal::Orq)) => return asked.refuse(StatusCode::CONFLICT, "erro_link_orq",
             "grupo de orquestração não recebe sessão ligada", json!({})),
         Err(GroupError::Orq(PromoteError::Conflict(text))) => return asked.refuse(StatusCode::CONFLICT, "erro_orq_arquivo_mudou", &text, json!({})),
@@ -368,35 +372,6 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
             json!({"avisos": undelivered, "anterior": warning}))
     };
     asked.reply(StatusCode::OK, json!({"ok": true, "members": members, "gid": gid, "warning": warning}))
-}
-
-/// Sessão já aberta que não vira filha de quem chama: já tem outro pai, ou é ancestral dele (as respostas
-/// iriam e voltariam entre as duas sem parar).
-async fn adoption_refusal(asked: &Asked, others: &[String]) -> Option<Response> {
-    for other in others {
-        match asked.groups.link(other).await {
-            Ok(s) => if let Some(parent) = s.as_ref().and_then(super::model::Sidecar::linked_parent).filter(|p| *p != asked.name) {
-                return Some(asked.refuse(StatusCode::CONFLICT, "erro_link_ja_tem_pai",
-                    &format!("'{other}' já é filha ligada de '{parent}'"), json!({"pai": parent})));
-            },
-            Err(error) => return Some(asked.store_failed(&error)),
-        }
-    }
-    let mut current = asked.name.clone();
-    // ponytail: teto de profundidade; cadeia mais longa que isto não existe na prática.
-    for _ in 0..32 {
-        let parent = match asked.groups.link(&current).await {
-            Ok(s) => s.as_ref().and_then(super::model::Sidecar::linked_parent).map(str::to_owned),
-            Err(error) => return Some(asked.store_failed(&error)),
-        };
-        let Some(parent) = parent else { return None };
-        if others.contains(&parent) {
-            return Some(asked.refuse(StatusCode::CONFLICT, "erro_link_ciclo",
-                &format!("'{parent}' é pai (direto ou acima) desta sessão; ligá-la como filha fecharia um ciclo"), json!({"pai": parent})));
-        }
-        current = parent;
-    }
-    None
 }
 
 /// A tarefa da filha já aberta: com a linha de filha na frente quando o provedor devolve a resposta sozinho,

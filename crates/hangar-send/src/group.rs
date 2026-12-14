@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use crate::http::Endpoint;
 use crate::{Ctx, fields, identity, list, missing, msys_drive_path, parse, path_segment, read_text_universal, text, truthy, unreadable};
 
-const PAIR_USAGE: &str = "uso: hangar-send --pair <sessao|servidor::sessao> [tarefa...] [--substituir-tarefa] [--orq] [--link [--prompt <tarefa da filha>]] | --pair --orq [tarefa...]";
+const PAIR_USAGE: &str = "uso: hangar-send --pair <sessao|servidor::sessao> [tarefa...] [--substituir-tarefa] [--orq] | --pair --orq [tarefa...]";
 const ACCEPT_USAGE: &str = "uso: hangar-send --aceitar-par <link https://….ts.net:8443/par/… ou https://…--guest.….hangar.dev.br/par/…>";
 const CLOSE_USAGE: &str = "uso: hangar-send --close <sessao|servidor::sessao>";
 const CONTRACT_USAGE: &str = "uso: hangar-send --contrato [--gravar <arquivo> [--mtime <valor da leitura>]]";
@@ -60,7 +60,10 @@ pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
     body.insert("task".into(), task.join(" ").into());
     body.insert("replace_task".into(), replace.into());
     body.insert("orq".into(), orq.into());
-    body.insert("link".into(), link.into());
+    if link {
+        body.insert("link".into(), true.into());
+        body.insert("adopt".into(), true.into());
+    }
     if let Some(prompt) = prompt { body.insert("initial_prompt".into(), prompt.into()); }
     let (me, attached) = identity::sender(cx, false, err);
     // O cliente anexado é palpite: a filha não ganha pai por palpite.
@@ -81,7 +84,7 @@ pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
     } else if orq {
         let _ = writeln!(out, "pareado: {me} <-> {peer} (grupo de orquestração: ninguém recebe aviso; o kick-off traz o protocolo)");
     } else if link {
-        let _ = writeln!(out, "ligada: {peer} é filha de {me} (a resposta final de turno pedido por você volta sozinha)");
+        let _ = writeln!(out, "ligada: {peer} é filha de {me} (em Claude, Codex e Antigravity, a resposta final de turno pedido por você volta sozinha)");
         if let Some(warning) = object(&response).and_then(|r| r.get("warning").and_then(|w| w.get("msg")).map(text)) {
             let _ = writeln!(err, "aviso: {warning}");
             return 1;

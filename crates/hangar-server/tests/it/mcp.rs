@@ -282,6 +282,15 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             assert!(rust["inputSchema"]["properties"]["permitir_risco"].is_object(), "falta permitir_risco no browser_goal");
             continue;
         }
+        // `link` e `initial_prompt` vieram depois do Python: ligam como filha uma sessão já aberta.
+        if name == "pair" {
+            assert_eq!(rust["outputSchema"], python["outputSchema"]);
+            for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
+                assert_eq!(&rust["inputSchema"]["properties"][key], schema, "parâmetro {key} do pair igual ao Python");
+            }
+            assert!(rust["inputSchema"]["properties"]["link"].is_object() && rust["inputSchema"]["properties"]["initial_prompt"].is_object());
+            continue;
+        }
         if name != "new_session" {
             assert_eq!((&rust["inputSchema"], &rust["outputSchema"]), (&python["inputSchema"], &python["outputSchema"]), "{name} mantém schema do Python");
             continue;
