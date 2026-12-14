@@ -57,10 +57,12 @@ async function remote(clips, job, scratch, log) {
     const unpacked = join(scratch, 'unpacked');
     mkdirSync(unpacked);
     try {
-      execFileSync('tar', ['-xf', tar, '-C', unpacked], { stdio: 'ignore' });
+      execFileSync('tar', ['-xf', tar, '-C', unpacked], { stdio: 'pipe' });
       renameSync(join(unpacked, 'out'), join(scratch, 'out'));
-    } catch {
-      failure ??= new Error('O resultado baixado do Colab veio incompleto');
+    } catch (error) {
+      const detail = String(error.stderr ?? error.message).trim();
+      if (failure) log('Resultado parcial descartado: ' + detail);
+      failure ??= new Error('O resultado baixado do Colab veio incompleto: ' + detail);
     }
   }
   if (failure) throw failure;

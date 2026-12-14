@@ -113,7 +113,7 @@ test('máquina alocada depois de um new que falhou também é desligada', async 
   const run = async (account, args) => {
     if (args[0] === 'new' && account.name === 'padrão' && !late) {
       late = args[2];
-      return { ok: false, out: 'tempo esgotado' };
+      return { ok: false, timedOut: true, out: 'tempo esgotado' };
     }
     // O Colab só termina a alocação depois da primeira consulta que segue o new que desistiu.
     if (late && args[0] === 'sessions' && ++listings === 2) {
@@ -121,9 +121,27 @@ test('máquina alocada depois de um new que falhou também é desligada', async 
     }
     return colab.run(account, args);
   };
-  await withGpu(async () => {}, { ...quiet, run });
+  await withGpu(async () => {}, { ...quiet, run, settle: 0 });
   assert.deepEqual(colab.sessions, {});
   assert.ok(colab.calls.some(([account, command, , name]) => account === 'padrão' && command === 'stop' && name === late));
+});
+
+test('interrupção depois de um new que estourou o tempo também desliga a alocação tardia', async () => {
+  const colab = fakeColab();
+  const signals = new EventEmitter();
+  const stopped = [];
+  signals.exit = () => {};
+  let late;
+  const run = async (account, args) => {
+    if (args[0] === 'new' && !late) {
+      late = args[2];
+      return { ok: false, timedOut: true, out: 'tempo esgotado' };
+    }
+    return colab.run(account, args);
+  };
+  await withGpu(async () => signals.emit('SIGINT', 'SIGINT'),
+    { ...quiet, run, signals, settle: 0, stopSync: (_, name) => stopped.push(name) });
+  assert.ok(stopped.includes(late));
 });
 
 test('a conta padrão vem primeiro e cada conta extra precisa de credencial própria', () => {

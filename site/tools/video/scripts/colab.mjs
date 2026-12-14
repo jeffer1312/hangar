@@ -30,7 +30,9 @@ export function runColab(account, args, { timeout = 180000 } = {}) {
   return new Promise(done => {
     execFile('colab', [...account.args, ...args], {
       env: { ...process.env, ...account.env }, timeout, maxBuffer: 64 * 1024 * 1024,
-    }, (error, stdout, stderr) => done({ ok: !error, out: String(stdout) + String(stderr) }));
+    }, (error, stdout, stderr) => done({
+      ok: !error, timedOut: Boolean(error?.killed), out: String(stdout) + String(stderr),
+    }));
   });
 }
 
@@ -166,15 +168,16 @@ export async function runRemote(session, { files, script, args = [], result, loc
 export async function withGpu(work, {
   run = runColab, list = accounts(), gpus = ['L4', 'G4', 'T4'], minUnits = 2,
   log = console.log, host = sessionHost(), alive = isAlive, signals = process, stopSync = stopNow,
+  settle = 10000,
 } = {}) {
   const reasons = [];
   const doubtful = [];
   let active = null;
   // Vale da alocação até o fim do desligamento: o Colab pode ter alocado a máquina mesmo com o new em curso.
   const onSignal = signal => {
-    if (active) {
-      log(`${signal}: desligando ${active.name}`);
-      if (!stopSync(active.account, active.name)) log(`Não consegui desligar. Rode colab stop -s ${active.name}`);
+    for (const session of [active, ...doubtful].filter(Boolean)) {
+      log(`${signal}: desligando ${session.name}`);
+      if (!stopSync(session.account, session.name)) log(`Não consegui desligar. Rode colab stop -s ${session.name}`);
     }
     signals.exit(128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[signal] ?? 0));
   };
@@ -199,7 +202,7 @@ export async function withGpu(work, {
         if (!created.ok) {
           // Um tempo esgotado pode ter alocado a máquina mesmo assim, inclusive depois desta resposta.
           await run(account, ['stop', '-s', name]);
-          doubtful.push({ account, name });
+          if (created.timedOut) doubtful.push({ account, name });
           active = null;
           reasons.push(`${account.name}/${gpu}: ${created.out.trim().split('\n').at(-1)}`);
           continue;
@@ -226,10 +229,15 @@ export async function withGpu(work, {
     }
   } finally {
     for (const { account, name } of doubtful) {
-      const listed = await run(account, ['sessions']);
-      if (listed.ok && !parseSessions(listed.out).some(s => s.name === name)) continue;
-      const stopped = await run(account, ['stop', '-s', name]);
-      if (!stopped.ok) log(`Aviso: confira se ${name} (conta ${account.name}) ficou ligada. Rode colab stop -s ${name}`);
+      let clear = false;
+      for (let check = 0; check < 3 && !clear; check++) {
+        if (check) await sleep(settle);
+        const listed = await run(account, ['sessions']);
+        if (listed.ok && parseSessions(listed.out).some(s => s.name === name)) {
+          clear = (await run(account, ['stop', '-s', name])).ok;
+        }
+      }
+      if (!clear) log(`Aviso: a alocação de ${name} (conta ${account.name}) não respondeu a tempo. Confira com colab sessions e rode colab stop -s ${name}`);
     }
     for (const signal of names) signals.off(signal, onSignal);
   }
