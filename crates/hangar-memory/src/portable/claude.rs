@@ -328,6 +328,7 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
     };
 
     let mut files = Vec::new();
+    let mut index_file = None;
     for entry in read_dir {
         let entry = entry?;
         let ft = entry.file_type()?;
@@ -337,6 +338,10 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
+        if name.eq_ignore_ascii_case("memory.md") {
+            index_file = Some((name, entry.path()));
+            continue;
+        }
         if !is_note_file(&name) {
             continue;
         }
@@ -370,6 +375,31 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
             scrubbed_body,
             kind,
         )?);
+    }
+    if let Some((idx_name, idx_path)) = index_file {
+        let meta = fs::symlink_metadata(&idx_path)?;
+        if !meta.is_symlink() && meta.is_file() && meta.len() > 0 && meta.len() <= MAX_FILE_BYTES {
+            let raw = fs::read_to_string(&idx_path)?;
+            if raw.contains('\0') {
+                return Err(Error::Invalid);
+            }
+            for (idx, (title, body, kind)) in extract_memory_index_notes(&raw).into_iter().enumerate()
+            {
+                if entries.len() >= MAX_ENTRIES {
+                    return Err(Error::Invalid);
+                }
+                let scrubbed_title = scrub(&title).into_owned();
+                let scrubbed_body = scrub(&body).into_owned();
+                let source_name =
+                    format!("claude:{account}/{folder}/{idx_name}#{idx}:{scrubbed_title}");
+                entries.push(build_entry(
+                    Some(&source_name),
+                    scrubbed_title,
+                    scrubbed_body,
+                    kind,
+                )?);
+            }
+        }
     }
     Ok(entries)
 }
@@ -654,17 +684,130 @@ fn count_notes(mem_dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(mem_dir) else {
         return 0;
     };
-    entries
-        .flatten()
-        .filter(|entry| {
-            entry.file_type().is_ok_and(|ft| ft.is_file() && !ft.is_symlink())
-                && entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(is_note_file)
-                && entry.metadata().is_ok_and(|m| m.len() > 0 && m.len() <= MAX_FILE_BYTES)
-        })
-        .count()
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_file() && !ft.is_symlink()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !entry.metadata().is_ok_and(|m| m.len() > 0 && m.len() <= MAX_FILE_BYTES) {
+            continue;
+        }
+        if is_note_file(&name) {
+            count += 1;
+        } else if name.eq_ignore_ascii_case("memory.md")
+            && let Ok(raw) = fs::read_to_string(entry.path())
+        {
+            count += extract_memory_index_notes(&raw).len();
+        }
+    }
+    count
+}
+
+/// Extrai anotações próprias escritas diretamente dentro de `MEMORY.md` (ignorando linhas que
+/// são apenas links de índice `- [título](outro.md)` para arquivos já importados separadamente).
+fn extract_memory_index_notes(raw: &str) -> Vec<(String, String, Kind)> {
+    let clean = raw.replace("\r\n", "\n");
+    let text = clean.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut doc_title: Option<String> = None;
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    let mut current_heading: Option<String> = None;
+    let mut current_lines: Vec<String> = Vec::new();
+
+    let flush = |heading: Option<String>,
+                 lines: &mut Vec<String>,
+                 doc_title: &Option<String>,
+                 out: &mut Vec<(String, Vec<String>)>| {
+        let kept: Vec<String> = lines
+            .drain(..)
+            .filter(|line| {
+                let t = line.trim();
+                let is_index_link = t
+                    .strip_prefix('-')
+                    .or_else(|| t.strip_prefix('*'))
+                    .is_some_and(|rest| {
+                        let rest = rest.trim_start();
+                        rest.starts_with('[') && rest.contains("](") && rest.contains(".md)")
+                    });
+                !is_index_link
+            })
+            .collect();
+        if !kept.iter().any(|l| !l.trim().is_empty()) {
+            return;
+        }
+        let title = heading
+            .or_else(|| doc_title.clone())
+            .unwrap_or_else(|| "Memória do projeto".to_owned());
+        out.push((title, kept));
+    };
+
+    for line in text.lines() {
+        if let Some(h1) = line.strip_prefix("# ").map(str::trim)
+            && !h1.is_empty()
+            && doc_title.is_none()
+            && current_heading.is_none()
+            && current_lines.is_empty()
+        {
+            doc_title = Some(h1.to_owned());
+            continue;
+        }
+        if let Some(h2) = line.strip_prefix("## ").map(str::trim)
+            && !h2.is_empty()
+        {
+            flush(current_heading.take(), &mut current_lines, &doc_title, &mut sections);
+            current_heading = Some(h2.to_owned());
+            continue;
+        }
+        current_lines.push(line.to_owned());
+    }
+    flush(current_heading.take(), &mut current_lines, &doc_title, &mut sections);
+
+    let mut notes = Vec::new();
+    for (title, lines) in sections {
+        let body = lines.join("\n").trim().to_owned();
+        if body.len() < 15 {
+            continue;
+        }
+        let lower = title.to_lowercase();
+        let kind = if [
+            "regra",
+            "rule",
+            "decis",
+            "prefer",
+            "feedback",
+            "proibid",
+            "conven",
+        ]
+        .iter()
+        .any(|k| lower.contains(k))
+        {
+            Kind::Decision
+        } else if [
+            "erro",
+            "error",
+            "fix",
+            "gotcha",
+            "pitfall",
+            "solu",
+            "bug",
+            "workaround",
+            "troubleshoot",
+        ]
+        .iter()
+        .any(|k| lower.contains(k))
+        {
+            Kind::Solution
+        } else {
+            Kind::Note
+        };
+        notes.push((title, body, kind));
+    }
+    notes
 }
 
 fn format_label(folder: &str, home_prefix: &str) -> String {
@@ -769,27 +912,38 @@ fn parse_claude_frontmatter(text: &str) -> (ClaudeFrontmatter, &str, bool) {
     let after = &rest[end + 4..];
     let body = after.strip_prefix('\n').unwrap_or(after);
     let mut fm = ClaudeFrontmatter::default();
+    let mut in_metadata = false;
     for line in block.lines() {
-        if line.starts_with([' ', '\t', '-']) {
+        let indented = line.starts_with([' ', '\t']);
+        if line.starts_with('-') {
             continue;
         }
         let Some((key, val)) = line.split_once(':') else {
+            if !indented {
+                in_metadata = false;
+            }
             continue;
         };
+        let key_lc = key.trim().to_ascii_lowercase();
         let val = val
             .trim()
             .trim_matches('"')
             .trim_matches('\'')
             .trim()
             .to_owned();
-        if val.is_empty() {
-            continue;
-        }
-        match key.trim().to_ascii_lowercase().as_str() {
-            "name" | "title" => fm.name = Some(val),
-            "description" => fm.description = Some(val),
-            "type" => fm.kind = Some(val),
-            _ => {}
+        if !indented {
+            in_metadata = key_lc == "metadata" && val.is_empty();
+            if val.is_empty() {
+                continue;
+            }
+            match key_lc.as_str() {
+                "name" | "title" => fm.name = Some(val),
+                "description" => fm.description = Some(val),
+                "type" => fm.kind = Some(val),
+                _ => {}
+            }
+        } else if in_metadata && !val.is_empty() && key_lc == "type" && fm.kind.is_none() {
+            fm.kind = Some(val);
         }
     }
     (fm, body, true)
@@ -962,6 +1116,47 @@ mod tests {
         assert_eq!(reconstruct_existing_path(&folder), Some(nested));
         fs::create_dir_all(base.join("work-app")).unwrap();
         assert_eq!(reconstruct_existing_path(&folder), None);
+    }
+
+    #[test]
+    fn claude_import_extracts_standalone_rules_written_directly_in_memory_md() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let repo = home.join("projetos/ms-devops");
+        fs::create_dir_all(&repo).unwrap();
+        let folder = sanitize(repo.to_str().unwrap());
+        let mem = home.join(".claude/projects").join(&folder).join("memory");
+        fs::create_dir_all(&mem).unwrap();
+        fs::write(
+            mem.join("MEMORY.md"),
+            "# Memória do Projeto\n\n## Índice\n- [Regra](regra.md)\n\n## Regras de PDF\n- Gerar PDF via WeasyPrint a partir de templates Jinja2.\n- Não usar async diretamente no WeasyPrint.\n",
+        )
+        .unwrap();
+        fs::write(
+            mem.join("regra_nested.md"),
+            "---\nname: Testes sem mock\ndescription: Usar banco real nos testes\nmetadata:\n  type: feedback\n---\nNão mockar o banco nos testes de integração.\n",
+        )
+        .unwrap();
+
+        let sources = list_sources(home, &repo);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].note_count, 2);
+
+        let preview = preview_dir(home, &sources[0].source_id).unwrap();
+        assert_eq!(preview.entries.len(), 2);
+        let pdf = preview
+            .entries
+            .iter()
+            .find(|e| e.title == "Regras de PDF")
+            .unwrap();
+        assert_eq!(pdf.kind, Kind::Decision);
+        assert!(pdf.body.contains("WeasyPrint"));
+        let nested = preview
+            .entries
+            .iter()
+            .find(|e| e.title == "Testes sem mock")
+            .unwrap();
+        assert_eq!(nested.kind, Kind::Decision);
     }
 
     #[test]
