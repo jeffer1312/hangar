@@ -2101,10 +2101,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
             wl_keyboard::Event::Enter { surface, .. } => {
                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
                 state.enter_token = Some(());
+                let modifiers = state.modifiers;
+                let capslock = state.capslock;
 
                 if let Some(window) = state.keyboard_focused_window.clone() {
                     drop(state);
                     window.set_focused(true);
+                    window.handle_input(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers,
+                        capslock,
+                    }));
                 }
             }
             wl_keyboard::Event::Leave { surface, .. } => {
@@ -2115,12 +2121,42 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 state.repeat.current_id += 1;
                 state.restore_cursor_after_hide();
 
+                // Overlays de print/launcher no Wayland (ex.: Super+Shift+S) podem roubar o foco
+                // antes da soltura dos modificadores e devolver Enter sem reenviar Modifiers=0.
+                let had_modifiers = state.modifiers != Modifiers::default();
+                let updated = state.keymap_state.as_mut().map(|keymap_state| {
+                    let locked = keymap_state.serialize_mods(xkbcommon::xkb::STATE_MODS_LOCKED);
+                    let layout =
+                        keymap_state.serialize_layout(xkbcommon::xkb::STATE_LAYOUT_EFFECTIVE);
+                    keymap_state.update_mask(0, 0, locked, 0, 0, layout);
+                    (
+                        modifiers_from_xkb(keymap_state),
+                        capslock_from_xkb(keymap_state),
+                    )
+                });
+                if let Some((modifiers, capslock)) = updated {
+                    state.modifiers = modifiers;
+                    state.capslock = capslock;
+                } else {
+                    state.modifiers = Modifiers::default();
+                }
+                let cleared_modifiers = state.modifiers;
+                let capslock = state.capslock;
+
                 if let Some(window) = keyboard_focused_window {
                     if let Some(ref mut compose) = state.compose_state {
                         compose.reset();
                     }
                     state.pre_edit_text.take();
                     drop(state);
+                    if had_modifiers {
+                        window.handle_input(PlatformInput::ModifiersChanged(
+                            ModifiersChangedEvent {
+                                modifiers: cleared_modifiers,
+                                capslock,
+                            },
+                        ));
+                    }
                     window.handle_ime(ImeInput::DeleteText);
                     window.set_focused(false);
                 }

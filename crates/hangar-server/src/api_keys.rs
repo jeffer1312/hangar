@@ -737,6 +737,46 @@ pub(crate) fn with_semantic_key_lock<R>(
     f(key)
 }
 
+/// Chave Anthropic disponível no catálogo central (prioriza o vínculo do Sonho).
+pub(crate) fn anthropic_key(st: &AppState) -> Option<Zeroizing<String>> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let doc = load_raw(&st.hangar_dir).ok()?;
+    let pick = |id: &str| {
+        doc.keys
+            .iter()
+            .find(|k| k.id == id && k.provider == Provider::Anthropic)
+            .map(|k| k.secret.trim())
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()))
+            .map(|s| Zeroizing::new(s.to_owned()))
+    };
+    if let Some(bound_id) = doc.bindings.get(&Feature::MemoryDream)
+        && let Some(key) = pick(bound_id)
+    {
+        return Some(key);
+    }
+    doc.keys
+        .iter()
+        .filter(|k| k.provider == Provider::Anthropic)
+        .map(|k| k.secret.trim())
+        .find(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()))
+        .map(|s| Zeroizing::new(s.to_owned()))
+}
+
+/// Chave OpenRouter disponível no catálogo central (prioriza o vínculo da busca semântica).
+pub(crate) fn openrouter_key(st: &AppState) -> Option<Zeroizing<String>> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(resolved) = semantic_key_unlocked(st) {
+        return Some(resolved.secret);
+    }
+    let doc = load_raw(&st.hangar_dir).ok()?;
+    doc.keys
+        .iter()
+        .filter(|k| k.provider == Provider::Openrouter)
+        .map(|k| k.secret.trim())
+        .find(|s| valid_semantic_secret(s))
+        .map(|s| Zeroizing::new(s.to_owned()))
+}
+
 /// Reconcilia uma gravação manual em `dream/config.json`: relê o valor atual em disco sob `WRITE_LOCK` e desvincula se divergir.
 pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature) -> Result<(), Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());

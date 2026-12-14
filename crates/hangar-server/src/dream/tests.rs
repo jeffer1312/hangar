@@ -326,3 +326,19 @@ fn note_counts_compare_before_and_after() {
     let after = std::collections::BTreeMap::from([("a.md".to_string(), "1".to_string()), ("b.md".to_string(), "3".to_string()), ("c.md".to_string(), "4".to_string())]);
     assert_eq!(super::progress::NoteCounts::between(&before, &after), super::progress::NoteCounts { new: 1, changed: 1, removed: 0 });
 }
+
+#[test]
+fn an_unreadable_dream_config_never_falls_back_to_the_central_key() {
+    let home = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let keys = crate::api_keys::path(&st.hangar_dir);
+    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
+    let catalog = json!({"keys": [{"id": "central", "provider": "anthropic", "name": "Central", "secret": "chave-central-de-teste"}]});
+    std::fs::write(&keys, catalog.to_string()).unwrap();
+    assert_eq!(super::routes::anthropic_api_key(&st).as_deref(), Some("chave-central-de-teste"));
+    // A limpeza da chave do Sonho pode estar no arquivo que não se lê.
+    let config = super::Paths::of(&st).config();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "{ilegível").unwrap();
+    assert_eq!(super::routes::anthropic_api_key(&st), None);
+}

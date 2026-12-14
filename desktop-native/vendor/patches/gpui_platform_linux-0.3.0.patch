@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_platform_linux-0.3.0/MODIFICADO.md gpui_platform_linux-0.3.0/MODIFICADO.md
 --- gpui_platform_linux-0.3.0/MODIFICADO.md
 +++ gpui_platform_linux-0.3.0/MODIFICADO.md
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,47 @@
 +# Cópia modificada do gpui_platform_linux 0.3.0
 +
 +Origem: crate `gpui_platform_linux` 0.3.0 do crates.io (antes `gpui-pre-linux`), checksum `661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -43,6 +43,12 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +(`src/linux/wayland/client.rs` e `clipboard.rs`, com `O_NONBLOCK` no pipe para não travar em imagens grandes) e pelo
 +`set_image` no X11 (`src/linux/x11/client.rs` e `clipboard.rs`, usando o átomo do formato da imagem em vez de fixar
 +PNG), alinhando o Linux ao que Windows e macOS já fazem.
++
++Modificadores presos ao perder foco no Wayland: `wl_keyboard::Event::Leave` (`src/linux/wayland/client.rs`) zera
++os modificadores `depressed`/`latched` no `xkb::State` e limpa `state.modifiers` (preservando `locked`/CapsLock),
++evitando que atalhos globais do compositor (ex.: captura de tela `Super+Shift+S` que rouba foco sem entregar o
++`KeyUp`) deixem `Super`/`Shift` travados e bloqueiem a digitação no chat ao voltar para a janela. `Event::Enter`
++também ressincroniza `state.modifiers` e `state.capslock` a partir do estado xkb atual.
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_platform_linux-0.3.0/src/linux/platform.rs gpui_platform_linux-0.3.0/src/linux/platform.rs
 --- gpui_platform_linux-0.3.0/src/linux/platform.rs
 +++ gpui_platform_linux-0.3.0/src/linux/platform.rs
@@ -286,7 +292,67 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  data_source.offer(mime_type.to_string());
              }
              data_source.offer(state.clipboard.self_mime());
-@@ -2173,8 +2188,7 @@
+@@ -2086,10 +2101,16 @@
+             wl_keyboard::Event::Enter { surface, .. } => {
+                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
+                 state.enter_token = Some(());
++                let modifiers = state.modifiers;
++                let capslock = state.capslock;
+ 
+                 if let Some(window) = state.keyboard_focused_window.clone() {
+                     drop(state);
+                     window.set_focused(true);
++                    window.handle_input(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
++                        modifiers,
++                        capslock,
++                    }));
+                 }
+             }
+             wl_keyboard::Event::Leave { surface, .. } => {
+@@ -2100,12 +2121,42 @@
+                 state.repeat.current_id += 1;
+                 state.restore_cursor_after_hide();
+ 
++                // Overlays de print/launcher no Wayland (ex.: Super+Shift+S) podem roubar o foco
++                // antes da soltura dos modificadores e devolver Enter sem reenviar Modifiers=0.
++                let had_modifiers = state.modifiers != Modifiers::default();
++                let updated = state.keymap_state.as_mut().map(|keymap_state| {
++                    let locked = keymap_state.serialize_mods(xkbcommon::xkb::STATE_MODS_LOCKED);
++                    let layout =
++                        keymap_state.serialize_layout(xkbcommon::xkb::STATE_LAYOUT_EFFECTIVE);
++                    keymap_state.update_mask(0, 0, locked, 0, 0, layout);
++                    (
++                        modifiers_from_xkb(keymap_state),
++                        capslock_from_xkb(keymap_state),
++                    )
++                });
++                if let Some((modifiers, capslock)) = updated {
++                    state.modifiers = modifiers;
++                    state.capslock = capslock;
++                } else {
++                    state.modifiers = Modifiers::default();
++                }
++                let cleared_modifiers = state.modifiers;
++                let capslock = state.capslock;
++
+                 if let Some(window) = keyboard_focused_window {
+                     if let Some(ref mut compose) = state.compose_state {
+                         compose.reset();
+                     }
+                     state.pre_edit_text.take();
+                     drop(state);
++                    if had_modifiers {
++                        window.handle_input(PlatformInput::ModifiersChanged(
++                            ModifiersChangedEvent {
++                                modifiers: cleared_modifiers,
++                                capslock,
++                            },
++                        ));
++                    }
+                     window.handle_ime(ImeInput::DeleteText);
+                     window.set_focused(false);
+                 }
+@@ -2173,8 +2224,7 @@
                          let mut keystroke =
                              keystroke_from_xkb(keymap_state, state.modifiers, keycode);
                          if let Some(mut compose) = state.compose_state.take() {
@@ -296,7 +362,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                  xkb::Status::Composing => {
                                      keystroke.key_char = None;
                                      state.pre_edit_text =
-@@ -2209,7 +2223,13 @@
+@@ -2209,7 +2259,13 @@
                                      compose.feed(keysym);
                                      state = client.borrow_mut();
                                  }
@@ -311,7 +377,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                              }
                              state.compose_state = Some(compose);
                          }
-@@ -2217,6 +2237,7 @@
+@@ -2217,6 +2273,7 @@
                              keystroke: keystroke.clone(),
                              is_held: false,
                              prefer_character_input: false,
@@ -319,7 +385,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                          });
  
                          state.repeat.current_id += 1;
-@@ -2232,6 +2253,7 @@
+@@ -2232,6 +2289,7 @@
                                      keystroke,
                                      is_held: true,
                                      prefer_character_input: false,
@@ -327,7 +393,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                  });
                                  let this = this.clone();
                                  move |event_timestamp, _metadata, _| {
-@@ -2321,6 +2343,7 @@
+@@ -2321,6 +2379,7 @@
                              },
                              is_held: false,
                              prefer_character_input: false,

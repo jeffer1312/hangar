@@ -18,7 +18,7 @@ use crate::vault;
 
 use super::AppState;
 use openrouter::Failure;
-pub(super) use search::{automatic, query, results};
+pub(super) use search::{automatic, local_results, query, results_with_local};
 
 type Answer = Result<Vec<Vec<f32>>, Failure>;
 type Version = (String, u64);
@@ -34,6 +34,19 @@ struct Block {
     version: Version,
 }
 
+type FileStamp = (Option<(u64, u128)>, Option<(u64, u128)>);
+
+#[derive(Clone, PartialEq, Eq)]
+struct StatusKey {
+    stamp: FileStamp,
+    generation: u64,
+    semantic_revision: u64,
+    enabled: bool,
+    paused: bool,
+    available: bool,
+    blocked: Option<Failure>,
+}
+
 pub(crate) struct Service {
     #[cfg(test)]
     transport: Option<fn(&[&str]) -> Result<Vec<Vec<f32>>, Failure>>,
@@ -41,6 +54,7 @@ pub(crate) struct Service {
     queries: Semaphore,
     active_batch: Arc<Mutex<Option<String>>>,
     failures: Mutex<HashMap<String, Block>>,
+    status_cache: Mutex<HashMap<String, (StatusKey, Value)>>,
 }
 
 impl Default for Service {
@@ -52,12 +66,17 @@ impl Default for Service {
             queries: Semaphore::new(2),
             active_batch: Arc::default(),
             failures: Mutex::default(),
+            status_cache: Mutex::default(),
         }
     }
 }
 
 impl Service {
     pub(crate) fn changed(&self) {
+        self.status_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         self.wake.notify_one();
     }
 
@@ -284,6 +303,10 @@ fn permission(st: &AppState, project: &str) -> Option<SemanticGrant> {
         .cloned()
 }
 
+pub(super) fn enabled_for(st: &AppState, project: &str) -> bool {
+    permission(st, project).is_some()
+}
+
 pub(super) fn status(
     st: &AppState,
     store: &Store,
@@ -356,7 +379,42 @@ pub(super) fn status(
 
 pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, available: bool) {
     // Falha no índice opcional não bloqueia o resultado do FTS ou a pausa.
+    let Ok(id) = store.project_id() else {
+        return;
+    };
+    let Ok(config) = settings::read(&st.hangar_dir) else {
+        return;
+    };
+    let grant = config
+        .semantic_projects
+        .get(id)
+        .filter(|grant| grant.profile == PROFILE);
+    let key = StatusKey {
+        stamp: store.status_stamp(),
+        generation: config.generation,
+        semantic_revision: config.semantic_revision,
+        enabled: grant.is_some(),
+        paused: settings::paused(&st.hangar_dir.join("memory"), id),
+        available,
+        blocked: grant.and_then(|g| blocked(st, g)),
+    };
+    if let Some((cached_key, cached_val)) = st
+        .embeddings
+        .status_cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(id)
+        && cached_key == &key
+    {
+        response["semantic"] = cached_val.clone();
+        return;
+    }
     if let Ok(value) = status(st, store, false, available) {
+        st.embeddings
+            .status_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.to_owned(), (key, value.clone()));
         response["semantic"] = value;
     }
 }
@@ -422,7 +480,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     continue;
                 }
                 if matches!(advance(&st, config.generation, &id, &grant).await, Ok(true)) {
-                    wait = Duration::from_secs(1);
+                    wait = Duration::from_millis(50);
                 }
             }
         }
@@ -444,12 +502,13 @@ fn with_project<T>(
         {
             return Err(Error::Disabled);
         }
-        let private = root.join("private");
-        let path = private.join(id);
+        let private = settings::private_root(root)?;
+        let path = hangar_memory::project::project_dir(root, id, None)?;
         if private.is_symlink() || path.is_symlink() || !path.is_dir() {
             return Err(Error::UnknownProject);
         }
-        action(&Store::new(&path))
+        let store = hangar_memory::project::open_store(root, id, None)?;
+        action(&store)
     })
 }
 

@@ -39,3 +39,9 @@ Copiar imagem: `write_to_clipboard` oferece e envia `ClipboardEntry::Image` pelo
 (`src/linux/wayland/client.rs` e `clipboard.rs`, com `O_NONBLOCK` no pipe para não travar em imagens grandes) e pelo
 `set_image` no X11 (`src/linux/x11/client.rs` e `clipboard.rs`, usando o átomo do formato da imagem em vez de fixar
 PNG), alinhando o Linux ao que Windows e macOS já fazem.
+
+Modificadores presos ao perder foco no Wayland: `wl_keyboard::Event::Leave` (`src/linux/wayland/client.rs`) zera
+os modificadores `depressed`/`latched` no `xkb::State` e limpa `state.modifiers` (preservando `locked`/CapsLock),
+evitando que atalhos globais do compositor (ex.: captura de tela `Super+Shift+S` que rouba foco sem entregar o
+`KeyUp`) deixem `Super`/`Shift` travados e bloqueiem a digitação no chat ao voltar para a janela. `Event::Enter`
+também ressincroniza `state.modifiers` e `state.capslock` a partir do estado xkb atual.

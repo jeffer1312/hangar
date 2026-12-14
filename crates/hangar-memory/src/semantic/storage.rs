@@ -25,11 +25,12 @@ const SCHEMA: &str = "
 ";
 
 pub(super) fn open(store: &Store, create: bool) -> Result<Connection, Error> {
+    let path = store.runtime_path(FILE)?;
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
-    let db = Connection::open_with_flags(store.root.join(FILE), flags)?;
+    let db = Connection::open_with_flags(path, flags)?;
     if create {
         db.execute_batch(SCHEMA)?;
     }
@@ -121,7 +122,7 @@ pub(super) fn pending(db: &Connection, store: &Store) -> Result<Plan, Error> {
             continue;
         }
         pending_bytes += part.bytes;
-        if batch.len() < 8 && pending_bytes <= 24_000 {
+        if batch.len() < 32 && pending_bytes <= 96_000 {
             batch.push(part.load(store)?);
         }
     }

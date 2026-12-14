@@ -520,3 +520,63 @@ async fn semantic_search_uses_central_api_key_without_vault() {
     let generation = settings::read(&st.hangar_dir).unwrap().generation;
     assert!(advance(&st, generation, &id, &grant).await.unwrap());
 }
+
+#[tokio::test]
+async fn memory_embedding_cascade_skips_remote_on_confident_local_and_escalates_when_uncertain() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REMOTE_QUERIES: AtomicUsize = AtomicUsize::new(0);
+    REMOTE_QUERIES.store(0, Ordering::SeqCst);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = setup(dir.path());
+    app.embeddings.transport = Some(|inputs| {
+        if inputs[0].starts_with("Instruct:") {
+            REMOTE_QUERIES.fetch_add(1, Ordering::SeqCst);
+        }
+        sample(inputs)
+    });
+    let st = Arc::new(app);
+    let api = super::super::router(st.clone());
+    let pbuilder = create(&st, "outra nota: PBuilder publicação de build no Backblaze");
+    let prazo = create(&st, "entrega");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    assert!(advance(&st, generation, &id, &grant).await.unwrap());
+    assert!(!advance(&st, generation, &id, &grant).await.unwrap());
+
+    let consent = active_consent(&id, &grant);
+    // 1. Frase descritiva bem coberta localmente -> resolve sem chamar OpenRouter.
+    let local_hit = post(
+        &api,
+        json!({
+            "action": "search",
+            "scope_id": id,
+            "query": "como funciona publicacao de build no pbuilder",
+            "query_consent": consent,
+        }),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(local_hit["search_mode"], "text");
+    assert_eq!(local_hit["notes"][0]["id"], pbuilder);
+    assert_eq!(REMOTE_QUERIES.load(Ordering::SeqCst), 0);
+
+    // 2. Consulta conceitual sem termos literais -> escala para o Qwen (modo híbrido).
+    let semantic_hit = post(
+        &api,
+        json!({
+            "action": "search",
+            "scope_id": id,
+            "query": "qual prazo?",
+            "query_consent": consent,
+        }),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(semantic_hit["search_mode"], "hybrid");
+    assert_eq!(semantic_hit["notes"][0]["id"], prazo);
+    assert_eq!(REMOTE_QUERIES.load(Ordering::SeqCst), 1);
+}
