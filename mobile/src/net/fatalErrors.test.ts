@@ -344,6 +344,15 @@ it('o fatal do JS ainda não enviado vai à telemetria antes da queda nativa que
   expect(sent).toEqual([]);
 });
 
+it('a queda nativa ainda não enviada vai à telemetria antes do fatal do JS que tomou o lugar dela', async () => {
+  const app = await boot();
+  app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: new Date(Date.now() - 60_000).toISOString(), signal: 11, exceptionType: 1 }), meta);
+  app.report(new TypeError('Cannot read property of undefined'));
+  const sent: string[] = [];
+  await app.errors.replayFatalError(async (report) => { sent.push(report.name); return true; });
+  expect(sent).toEqual(['SIGSEGV', 'TypeError']);
+});
+
 it('a queda guardada durante um envio que falha pede outro envio', async () => {
   const app = await boot();
   app.report(new TypeError('Cannot read property of undefined'));

@@ -135,10 +135,14 @@ function storeFatal(error: unknown, metadata: FatalErrorMetadata): void {
       stack: safeFrames(e.extraData?.rawStack ?? e.stack),
       componentStack: safeFrames(e.componentStack), metadata,
     };
-    let backlog: FatalErrorReport[] | undefined;
-    try { backlog = readStored()?.backlog; } catch { /* registro ilegível: o erro novo toma o lugar */ }
+    let backlog: FatalErrorReport[] = [];
+    try {
+      const current = readStored();
+      // O erro anterior ainda não enviado não some: vai à telemetria antes.
+      backlog = current ? (current.pending ? [...(current.backlog ?? []), current.report] : current.backlog ?? []).slice(-BACKLOG_MAX) : [];
+    } catch { /* registro ilegível: o erro novo toma o lugar */ }
     // Síncrono: Promise/arquivo assíncrono não termina antes do RCTFatal.
-    prefs.set(KEY, JSON.stringify({ report, pending: true, launch, ...(backlog?.length ? { backlog } : {}) } satisfies StoredError));
+    prefs.set(KEY, JSON.stringify({ report, pending: true, launch, ...(backlog.length ? { backlog } : {}) } satisfies StoredError));
   } catch {
     console.warn('fatal_error_capture_failed');
   } finally { capturing = false; }
@@ -243,7 +247,7 @@ export function storeNativeCrash(summary: unknown, metadata: FatalErrorMetadata)
     // RCTFatal nem sempre vem; o abort (SIGABRT) da mesma versão, logo nas aberturas seguintes, liga as duas pontas.
     const sameVersion = !current.report.metadata.version || !report.metadata.version || current.report.metadata.version === report.metadata.version;
     const sameCrash = !current.report.kind && !current.report.native && delta >= -60_000 && sameVersion
-      && current.launch !== undefined && launch - current.launch <= SAME_CRASH_LAUNCHES
+      && current.launch !== undefined && launch > 0 && launch >= current.launch && launch - current.launch <= SAME_CRASH_LAUNCHES
       && (report.native.signal === 6 || report.native.exceptionName?.startsWith('RCTFatal') === true);
     if (sameCrash) {
       prefs.set(KEY, JSON.stringify({ ...current, report: { ...current.report, native: report.native } } satisfies StoredError));
