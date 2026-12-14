@@ -695,6 +695,7 @@ mod tests {
             title: "Título".into(),
             body: "Corpo.".into(),
             evidence: None,
+            ..Source::default()
         };
         let sources: BTreeMap<String, Source> = [
             ("notes/a".into(), note("note")),
