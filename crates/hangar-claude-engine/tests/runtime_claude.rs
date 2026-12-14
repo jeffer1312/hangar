@@ -840,6 +840,61 @@ fn crash_stays_idle_with_the_reason_and_survives_into_the_next_life() {
     assert_eq!(persisted_problem(&effects),Some(Value::Null),"o turno bom limpa o arquivo da sessão");
 }
 
+/// O Claude que morre sem login avisa o vigia da troca de conta. Com o Code Mode ele cai já na partida, com a linha
+/// da política da organização, que ele só lê logado.
+#[test]
+fn a_crash_without_login_asks_the_account_watcher() {
+    let refusals = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::AuthFailed { code } => Some(code.clone()),_=>None }).collect::<Vec<_>>();
+    let exit = |stderr:&str,rc:i64| {
+        let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+        line(&mut engine,json!({"type":"cano_stderr","linha":stderr}),11.0);
+        refusals(&line(&mut engine,json!({"type":"cano_saiu","rc":rc}),12.0))
+    };
+    let code_mode = "Failed to resume session: This session is in Code Mode (experimental), which isn't available right now: Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help).";
+    assert_eq!(exit("Not logged in · Please run /login",1),vec!["authentication_failed".to_owned()]);
+    assert_eq!(exit(code_mode,1),vec![hangar_claude_engine::POLICY_UNREAD.to_owned()],"a política ilegível pode ser a rede: o servidor confere o login do disco");
+    assert!(exit("Error: ENOENT: no such file or directory",1).is_empty(),"queda sem sinal de login não troca de conta");
+    assert!(exit("Not logged in · Please run /login",0).is_empty(),"saída limpa não é queda");
+}
+
+/// Só a queda do próprio processo, com linhas depois do último turno bom e sem aviso anterior nesta vida, avisa o vigia.
+#[test]
+fn a_crash_reports_the_login_only_once_and_only_for_fresh_lines() {
+    let refusals = |effects:&[Effect]| effects.iter().filter(|e|matches!(e,Effect::AuthFailed { .. })).count();
+    let fresh = || engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    let login = json!({"type":"cano_stderr","linha":"OAuth token has expired. Please obtain a new token or refresh your existing token."});
+
+    let mut asked = fresh();
+    line(&mut asked,login.clone(),11.0);
+    assert_eq!(refusals(&line(&mut asked,json!({"type":"cano_saiu","rc":-9,"asked":true}),12.0)),0,"parada pedida pelo Hangar");
+
+    let mut twice = fresh();
+    assert_eq!(refusals(&line(&mut twice,json!({"type":"result","subtype":"success","is_error":true,"api_error_status":401}),11.0)),1);
+    line(&mut twice,login.clone(),12.0);
+    assert_eq!(refusals(&line(&mut twice,json!({"type":"cano_saiu","rc":1}),13.0)),0,"o turno já avisou esta vida");
+
+    let mut stale = fresh();
+    line(&mut stale,login,11.0);
+    line(&mut stale,json!({"type":"result","subtype":"success","is_error":false}),12.0);
+    assert_eq!(refusals(&line(&mut stale,json!({"type":"cano_saiu","rc":-9}),13.0)),0,"linha de antes do turno bom");
+
+    let mut relogged = fresh();
+    line(&mut relogged,json!({"type":"result","subtype":"success","is_error":true,"api_error_status":401}),11.0);
+    line(&mut relogged,json!({"type":"result","subtype":"success","is_error":false}),12.0);
+    line(&mut relogged,json!({"type":"cano_stderr","linha":"Not logged in · Please run /login"}),13.0);
+    assert_eq!(refusals(&line(&mut relogged,json!({"type":"cano_saiu","rc":1}),14.0)),1,"depois de um turno bom a queda volta a avisar");
+}
+
+/// A abertura que não acha o Claude, morto logo na partida, lê a recusa do stderr guardado pelo cano.
+#[test]
+fn the_crash_tail_tells_the_login_refusal() {
+    let tail = |lines:&[&str]| lines.iter().map(|line|(*line).to_owned()).collect::<Vec<_>>();
+    assert_eq!(hangar_claude_engine::crash_refusal(&tail(&["aviso","Not logged in · Please run /login"])),Some("authentication_failed"));
+    assert_eq!(hangar_claude_engine::crash_refusal(&tail(&["Claude Code couldn't read your organization's settings or policy"])),
+        Some(hangar_claude_engine::POLICY_UNREAD));
+    assert_eq!(hangar_claude_engine::crash_refusal(&tail(&["Error: ENOENT: no such file or directory"])),None);
+}
+
 #[test]
 fn clean_exit_is_not_a_crash() {
     for rc in [0,-15] {

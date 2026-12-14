@@ -105,7 +105,7 @@ def render_downloads(i):
             '</span></span>'
             '<span class="dl-foot">'
             f'<span class="dl-file mono">{file_[i]}</span>'
-            f'<svg class="dl-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{GO_ARROW if href.startswith("#") else DOWNLOAD_ARROW}</svg>'
+            f'<svg class="dl-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{GO_ARROW if href.startswith(("#", "https://apps.apple.com/")) else DOWNLOAD_ARROW}</svg>'
             '</span></a>'
         )
     return "\n".join(out)
@@ -252,7 +252,7 @@ def table_row(line):
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
 
 
-UNSUPPORTED = r"```|~~~|#{4,}|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<"
+UNSUPPORTED = r"```|~~~|#|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<"
 
 
 def markdown_html(text):
@@ -261,12 +261,13 @@ def markdown_html(text):
     for block in re.split(r"\n\s*\n", text.strip()):
         lines = block.split("\n")
         first = lines[0]
-        if m := re.match(r"(#{1,3}) (.+)$", first):
+        if m := re.match(r"(#{1,4}) (.+)$", first):
             if len(lines) > 1:
                 raise SystemExit(f"título com texto colado: {first}")
             level, title = len(m[1]), m[2].strip()
             ident = slug(title, seen)
-            toc.append((level, ident, inline(title)))
+            if level <= 3:
+                toc.append((level, ident, inline(title)))
             out.append(f'<h{level} id="{ident}">{inline(title)}</h{level}>')
         elif first.startswith("|"):
             head, rule, *rows = [table_row(line) for line in lines]
@@ -285,7 +286,7 @@ def markdown_html(text):
                 else:
                     raise SystemExit(f"lista fora do formato: {line}")
             out.append("<ul>" + "".join(f"<li>{inline(i)}</li>" for i in items) + "</ul>")
-        elif re.match(UNSUPPORTED, first) or any(re.match(UNSUPPORTED + r"|[-|#] ", line) for line in lines[1:]):
+        elif re.match(UNSUPPORTED, first) or any(re.match(UNSUPPORTED + r"|[-|] ", line) for line in lines[1:]):
             raise SystemExit(f"Markdown sem suporte no build do site: {first}")
         else:
             out.append(f"<p>{inline(' '.join(line.strip() for line in lines))}</p>")

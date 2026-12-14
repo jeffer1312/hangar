@@ -6325,6 +6325,13 @@ a conta que acabou de perdê-lo. Sem destino, a linha mostra `limit_switch_login
 de conta da pessoa: como no limite, ela é trocada e o diário registra `explicit_account`. Sessão em
 motor não muda de conta.
 
+Sem terminal, o Claude que cai sem login também chega ao vigia, pelo stderr da queda (o do ator, ou o que
+o cano guardou quando ele morre antes de o Hangar achar o processo): com o Code Mode ele cai já na
+partida, sem turno, com a linha da política da organização. Essa linha também aparece com a
+rede fora, então só vale como recusa com o login acabado no disco (`needs_login`), como na reabertura
+com terminal. Sem essa prova (login válido, arquivo ausente ou ilegível) o diário registra
+`rust.claude_policy_unread`, a conta não muda e a sessão fica parada até a próxima mensagem.
+
 ## Relatório automático quando a atualização falha (30/10/2026)
 
 **Decisão.** Atualização por pacote que falha manda o "Reportar problema" sozinha, pelo próprio
