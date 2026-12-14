@@ -165,9 +165,9 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       reportRecordingError(recording, e);
     } finally {
       if (recordingRef.current === recording) recordingRef.current = null;
+      recording.releaseAudio();
       // `remove` só tira do registro do expo-audio; quem para o tocador é o `release`.
       recording.sessionHold?.release();
-      recording.releaseAudio();
     }
   }, []);
 
