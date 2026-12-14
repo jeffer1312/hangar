@@ -2,12 +2,28 @@ import { useState } from 'react';
 import { Pressable, Share, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import * as Clipboard from 'expo-clipboard';
-import { readFatalError } from '../../net/fatalErrors';
+import { exceptionTypeName, readFatalError, signalName, type NativeCrash } from '../../net/fatalErrors';
 import { toast } from '../../ui/Toast';
 import { SectionCard } from './SectionCard';
 import { SettingsRow } from './SettingsRow';
 import { InfoNotice } from './InfoNotice';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+// Legível na tela; copiar e exportar continuam com o relatório inteiro.
+function nativeLines(native: NativeCrash): string[] {
+  const named = (name: string | undefined, value: number) => name ? `${name} (${value})` : String(value);
+  const lines: string[] = [];
+  if (native.exceptionType !== undefined) {
+    const code = native.exceptionCode === undefined ? '' : ` · ${native.exceptionCode}`;
+    lines.push(m.native_last_error_native_exception({ value: named(exceptionTypeName(native.exceptionType), native.exceptionType) + code }));
+  }
+  if (native.signal !== undefined) lines.push(m.native_last_error_native_signal({ value: named(signalName(native.signal), native.signal) }));
+  if (native.terminationReason) lines.push(m.native_last_error_native_reason({ value: native.terminationReason }));
+  const objc = [native.exceptionClass, native.exceptionName].filter(Boolean).join(' · ');
+  if (objc) lines.push(m.native_last_error_native_objc({ value: objc }));
+  if (native.frames.length) lines.push('', m.native_last_error_native_frames(), ...native.frames);
+  return lines;
+}
 
 export function LastErrorSection() {
   const [saved] = useState(() => {
@@ -15,6 +31,7 @@ export function LastErrorSection() {
     catch { return { report: null, failed: true }; }
   });
   const text = saved.report ? JSON.stringify(saved.report, null, 2) : '';
+  const native = saved.report?.kind === 'native' ? saved.report.native : undefined;
   const copy = async () => {
     try { await Clipboard.setStringAsync(text); toast.ok(m.toast_copiado()); }
     catch { toast.erro(m.native_last_error_copy_failed()); }
@@ -27,8 +44,8 @@ export function LastErrorSection() {
     <SectionCard icon="Info" title={m.native_last_error_title()}>
       {saved.report ? (
         <>
-          <SettingsRow title={saved.report.name} description={m.native_last_error_privacy()}>
-            <Text selectable style={styles.report}>{text}</Text>
+          <SettingsRow title={saved.report.name} description={native ? m.native_last_error_native_privacy() : m.native_last_error_privacy()}>
+            <Text selectable style={styles.report}>{native ? nativeLines(native).join('\n') : text}</Text>
             <View style={styles.actions}>
               <Pressable accessibilityRole="button" accessibilityLabel={m.native_last_error_copy()} onPress={copy} style={styles.action}>
                 <Text style={styles.actionText}>{m.native_last_error_copy()}</Text>

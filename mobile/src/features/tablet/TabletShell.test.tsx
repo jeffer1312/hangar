@@ -60,7 +60,7 @@ vi.mock('../../net/configureCore', () => ({ configureCore: () => {} }));
 vi.mock('../machines/importMachines', () => ({ discoverSavedMachines: () => {} }));
 vi.mock('../../stores/chat', () => ({ setChatsForeground: () => {}, syncChatTranscripts: () => {} }));
 vi.mock('../../chat/useQueueDelivery', () => ({ setQueueDeliveryForeground: () => {} }));
-vi.mock('../../net/fatalErrors', () => ({ setFatalErrorRoute: () => {}, takeFatalErrorNotice: () => false }));
+vi.mock('../../net/fatalErrors', () => ({ setFatalErrorRoute: () => {}, takeFatalErrorNotice: () => false, onFatalErrorStored: () => () => {} }));
 vi.mock('../push/expoPush', () => ({ installNotificationHandler: () => {}, pushRegistrationKey: () => '',
   registerExpoPush: async () => {}, retryExpoPushIfDenied: async () => {}, useNotificationNavigation: () => {} }));
 vi.mock('../tour/TourHost', () => ({ TourHost: () => null }));

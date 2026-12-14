@@ -1,0 +1,153 @@
+import ExpoModulesCore
+import Foundation
+import MetricKit
+
+public class NativeCrashReportModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("NativeCrashReport")
+    Events("crash")
+
+    // O iOS entrega a queda na abertura seguinte, às vezes antes do JS ouvir: o coletor guarda e só avisa.
+    OnCreate {
+      NativeCrashCollector.shared.onStored = { [weak self] in self?.sendEvent("crash", [:]) }
+      NativeCrashCollector.shared.start()
+    }
+
+    OnDestroy {
+      NativeCrashCollector.shared.onStored = nil
+    }
+
+    // Lê e apaga: o relatório passa para o JS, e a mesma queda não volta.
+    Function("takeLatest") { () -> String? in
+      NativeCrashCollector.shared.takeLatest()
+    }
+  }
+}
+
+final class NativeCrashCollector: NSObject, MXMetricManagerSubscriber {
+  static let shared = NativeCrashCollector()
+
+  private static let pendingKey = "hangar.nativeCrash.pending"
+  private static let lastSeenKey = "hangar.nativeCrash.lastSeenAt"
+  private static let maxFrames = 40
+  private static let identifierChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")
+  private static let binaryChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-")
+
+  private let lock = NSLock()
+  private var started = false
+  private var listener: (() -> Void)?
+
+  var onStored: (() -> Void)? {
+    get { lock.lock(); defer { lock.unlock() }; return listener }
+    set { lock.lock(); listener = newValue; lock.unlock() }
+  }
+
+  func start() {
+    lock.lock()
+    let first = !started
+    started = true
+    lock.unlock()
+    guard first else { return }
+    MXMetricManager.shared.add(self)
+    // O que chegou antes do assinante desta vida (a queda da vida anterior).
+    handle(MXMetricManager.shared.pastDiagnosticPayloads)
+  }
+
+  func didReceive(_ payloads: [MXDiagnosticPayload]) {
+    handle(payloads)
+  }
+
+  func takeLatest() -> String? {
+    lock.lock()
+    defer { lock.unlock() }
+    let defaults = UserDefaults.standard
+    let value = defaults.string(forKey: Self.pendingKey)
+    defaults.removeObject(forKey: Self.pendingKey)
+    return value
+  }
+
+  private func handle(_ payloads: [MXDiagnosticPayload]) {
+    lock.lock()
+    let defaults = UserDefaults.standard
+    // O passado do MetricKit se repete a cada abertura: só passa o que é mais novo que o último guardado.
+    let lastSeen = defaults.double(forKey: Self.lastSeenKey)
+    var newest: (at: Date, crash: MXCrashDiagnostic)?
+    for payload in payloads {
+      let at = payload.timeStampEnd
+      guard at.timeIntervalSince1970 > lastSeen else { continue }
+      let crashes: [MXCrashDiagnostic]? = payload.crashDiagnostics
+      for crash in crashes ?? [] where newest == nil || at >= newest!.at {
+        newest = (at, crash)
+      }
+    }
+    var stored = false
+    if let newest,
+       let data = try? JSONSerialization.data(withJSONObject: summary(newest.crash, at: newest.at)),
+       let json = String(data: data, encoding: .utf8) {
+      defaults.set(json, forKey: Self.pendingKey)
+      defaults.set(newest.at.timeIntervalSince1970, forKey: Self.lastSeenKey)
+      stored = true
+    }
+    let notify = listener
+    lock.unlock()
+    if stored { notify?() }
+  }
+
+  /// Só números, nomes de classe e de biblioteca: a mensagem da exceção (`composedMessage`) pode ter texto da conversa.
+  private func summary(_ crash: MXCrashDiagnostic, at: Date) -> [String: Any] {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    var out: [String: Any] = ["timestamp": formatter.string(from: at), "frames": frames(crash)]
+    let version: String? = crash.applicationVersion
+    let meta: MXMetaData? = crash.metaData
+    let build: String? = meta?.applicationBuildVersion
+    let type: NSNumber? = crash.exceptionType
+    let code: NSNumber? = crash.exceptionCode
+    let signal: NSNumber? = crash.signal
+    let reason: String? = crash.terminationReason
+    if let value = token(version, Self.binaryChars) { out["appVersion"] = value }
+    if let value = token(build, Self.binaryChars) { out["appBuild"] = value }
+    if let type { out["exceptionType"] = type.intValue }
+    if let code { out["exceptionCode"] = code.int64Value }
+    if let signal { out["signal"] = signal.intValue }
+    if let reason, !reason.isEmpty { out["terminationReason"] = String(reason.prefix(300)) }
+    if #available(iOS 17.0, *) {
+      let exception: MXCrashDiagnosticObjectiveCExceptionReason? = crash.exceptionReason
+      let className: String? = exception?.className
+      let exceptionName: String? = exception?.exceptionName
+      if let value = token(className, Self.identifierChars) { out["exceptionClass"] = value }
+      // O nome do RCTFatal leva a mensagem do JS depois de `:`; fica só o identificador do começo.
+      if let value = token(exceptionName, Self.identifierChars) { out["exceptionName"] = value }
+    }
+    return out
+  }
+
+  /// A thread que caiu, do topo para baixo, como `biblioteca+0xdeslocamento`.
+  private func frames(_ crash: MXCrashDiagnostic) -> [String] {
+    let tree: MXCallStackTree? = crash.callStackTree
+    guard let data = tree?.jsonRepresentation(),
+          let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let stacks = root["callStacks"] as? [[String: Any]] else { return [] }
+    let crashed = stacks.first { ($0["threadAttributed"] as? Bool) == true } ?? stacks.first
+    var level = crashed?["callStackRootFrames"] as? [[String: Any]] ?? []
+    var out: [String] = []
+    while let frame = level.first, out.count < Self.maxFrames {
+      let binary = token(frame["binaryName"] as? String, Self.binaryChars) ?? "?"
+      let offset = (frame["offsetIntoBinaryTextSegment"] as? NSNumber)?.uint64Value ?? 0
+      out.append("\(binary)+0x\(String(offset, radix: 16))")
+      level = frame["subFrames"] as? [[String: Any]] ?? []
+    }
+    return out
+  }
+
+  /// O começo do texto enquanto só tem os caracteres permitidos, até 80.
+  private func token(_ value: String?, _ allowed: CharacterSet) -> String? {
+    guard let value else { return nil }
+    var out = String.UnicodeScalarView()
+    for scalar in value.unicodeScalars {
+      guard allowed.contains(scalar), out.count < 80 else { break }
+      out.append(scalar)
+    }
+    return out.isEmpty ? nil : String(out)
+  }
+}

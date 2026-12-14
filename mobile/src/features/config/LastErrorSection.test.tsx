@@ -67,3 +67,22 @@ it('informa falha de cópia e exportação sem anunciar sucesso', async () => {
     expect(state.ok).not.toHaveBeenCalled();
   } finally { await page.close(); }
 });
+
+it('mostra a queda nativa legível e copia o relatório inteiro', async () => {
+  const native = { ...report, kind: 'native', name: 'SIGABRT', message: 'EXC_CRASH · SIGABRT', route: '', stack: 'Hangar+0x1a2b', componentStack: '',
+    native: { exceptionType: 10, exceptionCode: 0, signal: 6, terminationReason: 'Namespace SIGNAL, Code 6', exceptionClass: 'NSException',
+      exceptionName: 'NSInvalidArgumentException', frames: ['libsystem_kernel.dylib+0x9f10', 'Hangar+0x1a2b'] } };
+  state.saved = JSON.stringify({ report: native, pending: false });
+  const page = await mount();
+  try {
+    const text = page.node.textContent;
+    for (const line of [m.native_last_error_native_privacy(), m.native_last_error_native_exception({ value: 'EXC_CRASH (10) · 0' }),
+      m.native_last_error_native_signal({ value: 'SIGABRT (6)' }), m.native_last_error_native_reason({ value: 'Namespace SIGNAL, Code 6' }),
+      m.native_last_error_native_objc({ value: 'NSException · NSInvalidArgumentException' }), m.native_last_error_native_frames(),
+      'libsystem_kernel.dylib+0x9f10', 'Hangar+0x1a2b']) expect(text).toContain(line);
+    // A tela não despeja o JSON; copiar leva o relatório inteiro.
+    expect(text).not.toContain('"exceptionType"');
+    await act(async () => page.node.querySelector<HTMLButtonElement>(`button[aria-label="${m.native_last_error_copy()}"]`)!.click());
+    expect(JSON.parse(state.copy.mock.calls[0][0])).toEqual(native);
+  } finally { await page.close(); }
+});

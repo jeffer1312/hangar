@@ -4,7 +4,7 @@ import Constants from 'expo-constants';
 import { baseOf, configureDiag, criarTransporteDiag, getTelemetry, isOwnMachine, isServerParked, registrarDiag,
   SETTINGS_CONSENT_SCOPE, subscribeRoutes, TELEMETRY_CONSENT_SCOPE, UNCONFIRMED_BASE, type EventoDiag, type Server, type TelemetrySetting } from '@hangar/core';
 import { useServers } from '../stores/servers';
-import { fatalTelemetryEvent, replayFatalError } from './fatalErrors';
+import { fatalTelemetryEvent, onFatalErrorStored, replayFatalError } from './fatalErrors';
 import { setTelemetrySavedListener } from './telemetrySaved';
 import { holdDiagUploads, isDiagUploadHeld, releaseDiagHold, setDiagHoldFlushListener } from './diagHold';
 import { createForegroundReturnTracker } from './foregroundTracker';
@@ -119,7 +119,9 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
       // A versão do app só vale quando a queda foi neste binário e nesta atualização; senão fica de fora.
       const sameBuild = (report.metadata.runtime ?? null) === (runtimeVersion ?? null) && (report.metadata.updateId ?? null) === (updateId ?? null);
       const fatalBuild = { versao: sameBuild ? build.versao : undefined, runtime: report.metadata.runtime ?? undefined };
-      const eventos = [{ ...event, ...fatalBuild }, { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq }];
+      const crash = { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq };
+      // A queda nativa não tem mensagem nem tela do JS: vai só a linha de códigos fechados.
+      const eventos = report.kind === 'native' ? [crash] : [{ ...event, ...fatalBuild }, crash];
       const response = await fetch(`${base}/api/diag`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.token}` },
         body: JSON.stringify({ eventos }), signal: AbortSignal.timeout(8000),
@@ -144,6 +146,7 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
     replay();
   };
   maybeReplay();
+  onFatalErrorStored(maybeReplay);
   // Só ao servidor ativo (o `registrar` sem destino); fora da tela não conta.
   let visibleSince: number | null = (AppState.currentState ?? 'active') === 'active' ? Date.now() : null;
   // Só minutos inteiros saem: o servidor arredonda cada evento, e idas curtas ao fundo somariam zero.

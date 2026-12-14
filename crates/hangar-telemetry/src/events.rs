@@ -873,7 +873,7 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("accounts", Kind::List(COUNT_BANDS)), ("no_login", Kind::List(COUNT_BANDS)), ("spent", Kind::List(COUNT_BANDS)),
     ("quota_unread", Kind::List(COUNT_BANDS)), ("full", Kind::List(COUNT_BANDS)),
     ("io", Kind::List(IO_KINDS)), ("panic_at", Kind::Site),
-    ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "signal_other", "none"])),
+    ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "sigbus", "sigtrap", "signal_other", "none"])),
     ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
     ("psmux_mismatch", Kind::List(PSMUX_MISMATCHES)),
     ("browser_verb", Kind::List(BROWSER_VERBS)),
@@ -1044,7 +1044,7 @@ pub const MCP_CAUSES: &[&str] = &[
 
 /// Códigos que os apps mandam nas falhas; status HTTP sai exato (`http_409`) e, fora da lista, na família (`http_4xx`).
 pub const CLIENT_CODES: &[&str] = &[
-    "route_timeout", "aborted", "type_error", "panic", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
+    "route_timeout", "aborted", "type_error", "panic", "native_crash", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
     "http_4xx", "http_5xx", "primeiro_quadro_timeout", "stream_fechado", "stream_interrompido", "json_invalido",
     "produtor_falhou", "conexao", "sincronia", "par_attach", "page",
     "http_2xx", "http_3xx", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
@@ -1199,6 +1199,10 @@ mod tests {
         assert_eq!(closed(CONTEXT, "panic_at", "desktop-native.src.interaction:171").as_deref(), Some("desktop-native.src.interaction:171"));
         assert_eq!(closed(CONTEXT, "panic_at", "dependency.accesskit_consumer").as_deref(), Some("dependency.accesskit_consumer"));
         assert_eq!(closed(CONTEXT, "panic_at", "home.jefferson.cargo:1").as_deref(), Some("other"));
+        // A queda nativa do iPhone: o trap do Swift e o erro de barramento também têm nome.
+        assert_eq!(closed(CONTEXT, "exit", "sigtrap").as_deref(), Some("sigtrap"));
+        assert_eq!(closed(CONTEXT, "exit", "sigbus").as_deref(), Some("sigbus"));
+        assert_eq!(closed(CONTEXT, "exit", "Abort trap: 6").as_deref(), Some("other"));
         for (table, _) in [(MACHINE, 0), (CONTEXT, 1)] {
             for (key, kind) in table {
                 assert!(is_name(key), "{key}");

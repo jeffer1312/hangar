@@ -11,6 +11,17 @@ type Exception = {
   extraData?: { rawStack?: string };
 };
 export type FatalErrorMetadata = { platform: string; version?: string; runtime?: string; updateId?: string; embedded?: boolean };
+/** A queda do código nativo que o iOS conta pelo MetricKit: números, nomes de classe e `biblioteca+0xdeslocamento`. */
+export type NativeCrash = {
+  exceptionType?: number;
+  exceptionCode?: number;
+  signal?: number;
+  terminationReason?: string;
+  exceptionClass?: string;
+  exceptionName?: string;
+  appBuild?: string;
+  frames: string[];
+};
 export type FatalErrorReport = {
   timestamp: string;
   name: string;
@@ -19,6 +30,10 @@ export type FatalErrorReport = {
   stack: string;
   componentStack: string;
   metadata: FatalErrorMetadata;
+  /** Ausente no relatório do JS. */
+  kind?: 'native';
+  /** Na queda nativa, e no fatal do JS quando o iOS mandou o lado nativo da mesma queda. */
+  native?: NativeCrash;
 };
 type StoredError = { report: FatalErrorReport; pending: boolean; noticed?: boolean };
 type Runtime = {
@@ -29,9 +44,17 @@ type Runtime = {
 };
 const KEY = 'diagnostics.lastFatalError';
 let installed = false;
+let nativeInstalled = false;
 let capturing = false;
 let route = '/startup';
 let replaying = false;
+const storedListeners = new Set<() => void>();
+// O fatal do JS termina em abort, e o iOS manda essa mesma queda na abertura seguinte.
+const SAME_CRASH_MS = 10 * 60_000;
+const SIGNALS: Record<number, string> = { 4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 8: 'SIGFPE', 9: 'SIGKILL', 10: 'SIGBUS', 11: 'SIGSEGV', 13: 'SIGPIPE', 15: 'SIGTERM' };
+const EXCEPTIONS: Record<number, string> = { 1: 'EXC_BAD_ACCESS', 2: 'EXC_BAD_INSTRUCTION', 3: 'EXC_ARITHMETIC', 5: 'EXC_SOFTWARE', 6: 'EXC_BREAKPOINT', 10: 'EXC_CRASH', 11: 'EXC_RESOURCE', 12: 'EXC_GUARD' };
+// Os valores de `exit` que a telemetria aceita (events.rs, CONTEXT).
+const SIGNAL_EXITS: Record<number, string> = { 5: 'sigtrap', 6: 'sigabrt', 9: 'sigkill', 10: 'sigbus', 11: 'sigsegv', 15: 'sigterm' };
 
 // A rota é a do arquivo do Router: nunca leva nome da sessão, servidor ou parâmetros.
 export function setFatalErrorRoute(segments: readonly string[]): void {
@@ -152,8 +175,98 @@ export function takeFatalErrorNotice(): boolean {
   return true;
 }
 
-/** A queda para a telemetria: o nome do erro e o modelo da rota, nunca mensagem nem pilha. */
-export function fatalTelemetryEvent(report: FatalErrorReport): { evento: 'app.crash'; ts: string; codigo: string; tela: string } {
+/** Avisa quando uma queda nativa entra depois da abertura (o MetricKit entrega quando quer). */
+export function onFatalErrorStored(listener: () => void): () => void {
+  storedListeners.add(listener);
+  return () => { storedListeners.delete(listener); };
+}
+
+export function signalName(signal: number | undefined): string | undefined {
+  return signal === undefined ? undefined : SIGNALS[signal];
+}
+
+export function exceptionTypeName(type: number | undefined): string | undefined {
+  return type === undefined ? undefined : EXCEPTIONS[type];
+}
+
+const integer = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
+const identifier = (value: unknown) => typeof value === 'string' && /^[\w.]{1,80}$/.test(value) ? value : undefined;
+const build = (value: unknown) => typeof value === 'string' && /^[\w.+-]{1,32}$/.test(value) ? value : undefined;
+
+/** O resumo do módulo nativo virando o relatório guardado; o formato é conferido de novo aqui. */
+export function nativeCrashReport(summary: unknown, metadata: FatalErrorMetadata): FatalErrorReport | null {
+  if (!summary || typeof summary !== 'object') return null;
+  const s = summary as Record<string, unknown>;
+  const at = typeof s.timestamp === 'string' ? Date.parse(s.timestamp) : NaN;
+  if (!Number.isFinite(at)) return null;
+  const frames = Array.isArray(s.frames) ? s.frames : [];
+  const native: NativeCrash = {
+    exceptionType: integer(s.exceptionType), exceptionCode: integer(s.exceptionCode), signal: integer(s.signal),
+    // Texto do sistema (`Namespace SIGNAL, Code 6`), não da exceção.
+    terminationReason: typeof s.terminationReason === 'string' && s.terminationReason ? s.terminationReason.slice(0, 300) : undefined,
+    exceptionClass: identifier(s.exceptionClass), exceptionName: identifier(s.exceptionName), appBuild: build(s.appBuild),
+    frames: frames.filter((f): f is string => typeof f === 'string' && /^(?:[\w.+-]{1,80}|\?)\+0x[0-9a-f]{1,16}$/.test(f)).slice(0, 40),
+  };
+  const signal = signalName(native.signal);
+  const exception = exceptionTypeName(native.exceptionType);
+  return {
+    timestamp: new Date(at).toISOString(), name: signal ?? exception ?? 'NativeCrash',
+    message: [exception, signal].filter(Boolean).join(' · ') || '[redacted]',
+    route: '', stack: native.frames.join('\n'), componentStack: '',
+    // A atualização pelo ar da vida que caiu não chega no resumo: só o binário.
+    metadata: { platform: metadata.platform, version: build(s.appVersion) ?? metadata.version, runtime: metadata.runtime },
+    kind: 'native', native,
+  };
+}
+
+export function storeNativeCrash(summary: unknown, metadata: FatalErrorMetadata): void {
+  const report = nativeCrashReport(summary, metadata);
+  if (!report?.native) return;
+  let current: StoredError | null = null;
+  try { current = readStored(); } catch { /* registro ilegível: a queda nova toma o lugar */ }
+  if (current) {
+    const delta = Date.parse(report.timestamp) - Date.parse(current.report.timestamp);
+    // O fatal do JS termina em abort (RCTFatal): é a mesma queda, já avisada e contada; só ganha o lado nativo.
+    const sameCrash = !current.report.kind && !current.report.native && delta >= -60_000
+      && (delta <= SAME_CRASH_MS || (report.native.exceptionName?.startsWith('RCTFatal') === true && delta <= 86_400_000));
+    if (sameCrash) {
+      prefs.set(KEY, JSON.stringify({ ...current, report: { ...current.report, native: report.native } } satisfies StoredError));
+      return;
+    }
+    // Mais velha que o último erro guardado: o relatório atual fica.
+    if (!(delta > 0)) return;
+  }
+  prefs.set(KEY, JSON.stringify({ report, pending: true } satisfies StoredError));
+  for (const listener of storedListeners) listener();
+}
+
+type NativeCrashModule = { takeLatest(): string | null; addListener(event: 'crash', listener: () => void): unknown };
+
+/** Binário sem o módulo (OTA num native-7, Android, web) passa `null` e nada acontece. */
+export function installNativeCrashCapture(native: NativeCrashModule | null | undefined, metadata: FatalErrorMetadata): void {
+  if (!native || nativeInstalled) return;
+  nativeInstalled = true;
+  const take = () => {
+    try {
+      const raw = native.takeLatest();
+      if (raw) storeNativeCrash(JSON.parse(raw), metadata);
+    } catch {
+      console.warn('native_crash_capture_failed');
+    }
+  };
+  native.addListener('crash', take);
+  take();
+}
+
+/** A queda para a telemetria: o nome do erro e o modelo da rota, nunca mensagem nem pilha. A nativa vai só com o sinal. */
+export function fatalTelemetryEvent(report: FatalErrorReport):
+  { evento: 'app.crash'; ts: string; codigo: string; tela: string } | { evento: 'app.crash'; nivel: 'erro'; ts: string; codigo: 'native_crash'; exit: string } {
+  if (report.kind === 'native') {
+    const signal = report.native?.signal;
+    // Sem o js.fatal ao lado, é esta linha que leva a queda à telemetria do diário, que só lê linha com nível.
+    return { evento: 'app.crash', nivel: 'erro', ts: report.timestamp, codigo: 'native_crash',
+      exit: signal === undefined ? 'none' : SIGNAL_EXITS[signal] ?? 'signal_other' };
+  }
   return { evento: 'app.crash', ts: report.timestamp, codigo: report.name, tela: report.route };
 }
 
@@ -165,7 +278,9 @@ export async function replayFatalError(send: (report: FatalErrorReport) => Promi
     if (!stored?.pending) return;
     if (await send(stored.report)) {
       const current = readStored();
-      if (current && JSON.stringify(current.report) === JSON.stringify(stored.report)) prefs.set(KEY, JSON.stringify({ ...current, pending: false }));
+      // O lado nativo que chega durante o envio completa o mesmo erro: não pede outro envio.
+      const sent = (report: FatalErrorReport) => JSON.stringify({ ...report, native: report.kind ? report.native : undefined });
+      if (current && sent(current.report) === sent(stored.report)) prefs.set(KEY, JSON.stringify({ ...current, pending: false }));
     }
   } finally { replaying = false; }
 }

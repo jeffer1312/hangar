@@ -188,3 +188,117 @@ it('avisa uma vez por erro e de novo quando surge outro', async () => {
   app.decorate({ isFatal: true, name: 'Error', message: 'Maximum update depth exceeded.' });
   expect(app.errors.takeFatalErrorNotice()).toBe(true);
 });
+
+const meta = { platform: 'ios', version: '0.1.0', runtime: 'native-8', updateId: 'ota-two', embedded: false };
+const crash = { timestamp: '2026-12-13T10:00:00.000Z', appVersion: '0.1.0', appBuild: '42', exceptionType: 10, exceptionCode: 0, signal: 6,
+  terminationReason: 'Namespace SIGNAL, Code 6 Abort trap: 6', exceptionClass: 'NSException', exceptionName: 'NSInvalidArgumentException',
+  frames: ['libsystem_kernel.dylib+0x9f10', 'Hangar+0x1a2b3c', '?+0x10'] };
+
+// O módulo do iOS: guarda a última queda até o JS ler, e avisa quando chega outra.
+function fakeNative(first?: object) {
+  let pending: string | null = first ? JSON.stringify(first) : null;
+  let listener: (() => void) | undefined;
+  return {
+    takeLatest: vi.fn(() => { const value = pending; pending = null; return value; }),
+    addListener: vi.fn((_event: 'crash', next: () => void) => { listener = next; }),
+    deliver(next: object) { pending = JSON.stringify(next); listener?.(); },
+  };
+}
+
+it('converte a queda nativa no relatório guardado, sem texto livre', async () => {
+  const errors = await import('./fatalErrors');
+  const native = fakeNative({ ...crash, exceptionName: 'RCTFatalException: texto da conversa', frames: [...crash.frames, 'texto livre'] });
+  errors.installNativeCrashCapture(native, meta);
+  const report = errors.readFatalError();
+  expect(report).toMatchObject({ kind: 'native', name: 'SIGABRT', message: 'EXC_CRASH · SIGABRT', route: '', timestamp: crash.timestamp,
+    stack: crash.frames.join('\n'), componentStack: '', metadata: { platform: 'ios', version: '0.1.0', runtime: 'native-8' },
+    native: { exceptionType: 10, exceptionCode: 0, signal: 6, terminationReason: crash.terminationReason, exceptionClass: 'NSException',
+      appBuild: '42', frames: crash.frames } });
+  expect(report?.native?.exceptionName).toBeUndefined();
+  // A atualização pelo ar de agora não é a da vida que caiu.
+  expect(report?.metadata).not.toHaveProperty('updateId');
+  expect(JSON.stringify(report)).not.toContain('texto');
+  expect(native.takeLatest).toHaveBeenCalledOnce();
+  expect(errors.takeFatalErrorNotice()).toBe(true);
+});
+
+it('lê o relatório do JS gravado sem os campos da queda nativa', async () => {
+  const report = { timestamp: '2026-10-18T10:26:00.000Z', name: 'TypeError', message: 'Out of memory', route: '/startup',
+    stack: '', componentStack: '', metadata: { platform: 'ios', runtime: 'native-7' } };
+  disk.set('diagnostics.lastFatalError', JSON.stringify({ report, pending: true }));
+  const errors = await import('./fatalErrors');
+  expect(errors.readFatalError()).toEqual(report);
+  expect(errors.fatalTelemetryEvent(report)).toEqual({ evento: 'app.crash', ts: report.timestamp, codigo: 'TypeError', tela: '/startup' });
+});
+
+it.each([null, undefined])('binário sem o módulo nativo (%s) não faz nada', async (native) => {
+  const errors = await import('./fatalErrors');
+  expect(() => errors.installNativeCrashCapture(native, meta)).not.toThrow();
+  expect(errors.readFatalError()).toBeNull();
+  expect(disk.size).toBe(0);
+});
+
+it('a queda nativa que chega depois da abertura avisa uma vez', async () => {
+  const errors = await import('./fatalErrors');
+  const native = fakeNative();
+  errors.installNativeCrashCapture(native, meta);
+  // A abertura (`_layout`) já olhou e não havia nada.
+  expect(errors.takeFatalErrorNotice()).toBe(false);
+  const toast = vi.fn();
+  const stop = errors.onFatalErrorStored(() => { if (errors.takeFatalErrorNotice()) toast(); });
+  native.deliver(crash);
+  // O passado do MetricKit pode vir de novo: a mesma queda não troca o relatório nem avisa outra vez.
+  native.deliver(crash);
+  expect(toast).toHaveBeenCalledOnce();
+  expect(errors.readFatalError()?.name).toBe('SIGABRT');
+  stop();
+  native.deliver({ ...crash, timestamp: '2026-12-13T11:00:00.000Z', signal: 5, exceptionType: 6 });
+  expect(toast).toHaveBeenCalledOnce();
+  expect(errors.readFatalError()?.name).toBe('SIGTRAP');
+});
+
+it('o abort que segue um fatal do JS completa o mesmo relatório, sem novo aviso nem nova contagem', async () => {
+  // O fatal do JS um minuto antes do abort que o iOS conta.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-13T09:59:00.000Z'));
+  try {
+    const app = await boot();
+    app.report(new TypeError('Cannot read property of undefined'));
+    expect(app.errors.takeFatalErrorNotice()).toBe(true);
+    const stored = vi.fn();
+    app.errors.onFatalErrorStored(stored);
+    app.errors.installNativeCrashCapture(fakeNative({ ...crash, exceptionName: 'RCTFatalException' }), meta);
+    const report = app.errors.readFatalError()!;
+    expect(report).toMatchObject({ name: 'TypeError', route: '/startup', timestamp: '2026-12-13T09:59:00.000Z',
+      native: { signal: 6, exceptionName: 'RCTFatalException' } });
+    expect(report.kind).toBeUndefined();
+    expect(stored).not.toHaveBeenCalled();
+    expect(app.errors.takeFatalErrorNotice()).toBe(false);
+    expect(app.errors.fatalTelemetryEvent(report)).toMatchObject({ codigo: 'TypeError' });
+  } finally { vi.useRealTimers(); }
+});
+
+it('a queda nativa vai à telemetria só com códigos fechados', async () => {
+  const errors = await import('./fatalErrors');
+  const event = (summary: object) => errors.fatalTelemetryEvent(errors.nativeCrashReport(summary, meta)!);
+  expect(event(crash)).toEqual({ evento: 'app.crash', nivel: 'erro', ts: crash.timestamp, codigo: 'native_crash', exit: 'sigabrt' });
+  expect(event({ ...crash, signal: 5 })).toMatchObject({ exit: 'sigtrap' });
+  expect(event({ ...crash, signal: 31 })).toMatchObject({ exit: 'signal_other' });
+  expect(event({ timestamp: crash.timestamp })).toMatchObject({ codigo: 'native_crash', exit: 'none' });
+  expect(errors.nativeCrashReport({ ...crash, timestamp: 'ontem' }, meta)).toBeNull();
+});
+
+it('o lado nativo que chega durante o envio do fatal do JS não pede outro envio', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-13T09:59:00.000Z'));
+  try {
+    const app = await boot();
+    app.report(new TypeError('Cannot read property of undefined'));
+    let done!: (ok: boolean) => void;
+    const pending = app.errors.replayFatalError(() => new Promise<boolean>(resolve => { done = resolve; }));
+    app.errors.installNativeCrashCapture(fakeNative(crash), meta);
+    done(true); await pending;
+    const saved = JSON.parse(disk.get('diagnostics.lastFatalError')!);
+    expect(saved).toMatchObject({ pending: false, report: { name: 'TypeError', native: { signal: 6 } } });
+  } finally { vi.useRealTimers(); }
+});
