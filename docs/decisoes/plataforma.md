@@ -320,13 +320,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   409 `busy`, 429, 401 e 408 tentam de novo; outro 4xx com código é recusa. Membro de fora só
   alcança a máquina do par; par 1:1 antigo vira grupo sozinho. Sem rede sob o lock de grupo.
   Evidência em [plataforma.md](#grupo-entre-máquinas-do-dono-uma-dona-um-gid-e-fila-em-disco-20102026).
-- **Sessão filha ligada: `link` na abertura, vínculo no arquivo de grupo da filha.** Só o dono liga
+- **Sessão filha ligada: `link` na abertura (ou no `pair` de uma sessão já aberta), vínculo no arquivo de grupo da filha.** Só o dono liga
   (`erro_link_convidado`), a criadora é desta máquina (`erro_link_remoto`), nunca em grupo `orq`. A
   filha pode abrir noutra máquina (`servidor::nome`, `machine`): a ligação é feita daqui, e o vínculo
   vai pela federação (`GroupRecord.links`, `linked_by = "<id A>::pai"` no sidecar da filha lá). O
   vínculo vale só com o pai entre os `peers`; o pai sair o apaga, pela fila do grupo quando é de outra
   máquina. Ligar não injeta protocolo de grupo, nem no `SessionStart`: a filha desta máquina recebe uma
-  linha curta no começo do `initial_prompt` (sem ele, nada). `interrupt` (MCP) só alcança filha ligada
+  linha curta no começo do `initial_prompt` (sem ele, nada); a já aberta, no `initial_prompt` do `pair`, que a rota entrega depois de ligar, com a mesma regra por provedor. Ligar sessão já aberta (`pair` com `link` e `adopt`) vale só nesta máquina e recusa, sob o lock do grupo, filha de outro pai (`erro_link_ja_tem_pai`) e ancestral de quem chama (`erro_link_ciclo`); dela só volta turno marcado pelo pai (`adopted` em `link-returns.json`; sem a marca gravada, a ligação é desfeita), nunca o primeiro turno nem resposta de antes da ligação. `link` sem `adopt` segue sendo a ligação da abertura (`session_open::link_child`): a rota é só do dono, e as travas protegem quem liga pelo `pair` e pelo `hangar-send`, não são fronteira de segurança. `interrupt` (MCP) só alcança filha ligada
   a quem chama; a de outra máquina, por `POST /api/sessions/{name}/linked-interrupt`, que confere
   `linked_parent` lá. `child_status` e `child_answer` (MCP) só alcançam filha ligada desta máquina. A
   resposta final de turno pedido pelo pai volta sozinha como `[de: <filha>]` (de outra máquina,
@@ -3797,8 +3797,8 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   de aceitar o Connect. No core, a rede local que o salvo descobre e prova antes de o Connect responder vence (com o
   salvo fora da rede local, só depois da vez dele, abaixo).
 - O Connect recusa o bilhete de página e parte das rotas do dono (`/api/alcance/pareamento`, `/api/peers/*/token`,
-  `/api/connect/link`, `/api/device-install/*`) e atende outras como aparelho, com menos do que o dono pode. O nativo
-  guarda se o salvo respondeu desde a última decisão e manda por ele `connect`, `device-install` e `peers` (menos
+  `/api/connect/link`) e atende outras como aparelho, com menos do que o dono pode. O nativo
+  guarda se o salvo respondeu desde a última decisão e manda por ele `connect` e `peers` (menos
   `identificador`); salvo ainda não perguntado é perguntado na hora, e sem resposta a recusa aparece como antes. No core, a importação de máquinas manda a senha ao salvo
   que provar a identidade.
 - Sem Connect e sem rede local conhecida, o nativo dá à prova da rede local o tempo que o salvo levou para responder.
@@ -3817,8 +3817,8 @@ endereço salvo uma tentativa inútil, que falhava em milissegundos e enchia o d
 Custo: quem usa o Tailscale com o Connect mudo espera 2 s a mais. O que antes vinha da resposta do salvo vem de outro
 jeito: com o Connect provado, o `/api/peers/identificador` é lido pelo próprio Connect (credencial de aparelho) e a
 rede local nova (IP trocado por DHCP, primeira vez) é aprendida e provada ali, vencendo na mesma decisão quando
-responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`,
-`device-install`) pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
+responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`)
+pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
 navegador" aparece enquanto essa pergunta não foi feita, e sem resposta a recusa aparece como antes.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
@@ -7518,17 +7518,21 @@ pelo servidor. Um cliente do dono começa com uma busca por sessão e vida e dev
 O agente apresenta a identidade local e nunca indica outro projeto. A rota `/api/memory`
 e a configuração em `/api/memory/config` ficam fora da porta dos convidados.
 
-A fonte de verdade fica em `~/.hangar/memory/private/<projeto>/note-<id>/<revisão>.md`.
-Cada revisão contém os metadados da nota e o corpo Markdown. A gravação compara
-`expected_revision` sob trava. Em conflito, o cliente recarrega a nota antes de editar.
-A marca `deleted` impede leitura e reindexação mesmo quando as revisões ainda estão no disco.
-O desfazer de uma importação usa
-`<revisão>.undone` para permitir uma reimportação explícita. O arquivo `index.sqlite3` contém
-a busca FTS5 e os vínculos. Com o servidor parado, remover
-apenas esse índice faz a próxima busca reconstruí-lo. Uma interrupção entre a invalidação e
-a publicação do Markdown deixa a releitura pendente. As relações `[[id]]`, `[[derived_from:id]]`,
-`[[solves:id]]` e `[[supersedes:id]]` preservam o destino ao trocar o título. Evidência declarada
-ainda requer conferência. A busca corrente exclui revisões inválidas, superadas e conflitantes.
+A fonte de verdade fica em `~/.hangar/memory/private/<projeto>/` como um bundle **OKF v0.2** com
+repositório Git local: um único `<id>.md` por nota ativa (frontmatter YAML OKF v0.2 com `type`,
+`title`, `description`, `status`, `generated`, `sources` e bloco de extensão `hangar:` + corpo
+Markdown), `index.md` (`okf_version: "0.2"`) e `log.md`. A gravação compara `expected_revision`
+sob trava e cria um commit no Git local, registrando refs internas (`refs/hangar/notes/<id>/rev/<n>`,
+`deleted`, `undone/<n>`) sem duplicar arquivos de revisão no diretório. Em conflito, o cliente
+recarrega a nota antes de editar. A marca de exclusão impede leitura e reindexação mesmo após
+reconstrução do índice ou `git pack-refs`. O desfazer de uma importação remove o arquivo do
+working tree mantendo a revisão no Git para permitir uma reimportação explícita. O arquivo
+`index.sqlite3` (ignorado no `.gitignore`) contém a busca FTS5 e os vínculos. Com o servidor
+parado, remover apenas esse índice faz a próxima busca reconstruí-lo. Uma interrupção entre a
+invalidação e a publicação do Markdown deixa a releitura pendente. As relações entre notas usam
+links Markdown padrão do OKF (`[Título](/<id>.md)`), preservando o destino ao trocar o título.
+Evidência declarada ainda requer conferência. A busca corrente exclui revisões inválidas,
+superadas e conflitantes.
 
 Resumos são opcionais. O modo manual dispensa modelo. A captura automática considera sessões
 gerenciadas abertas após a escolha do destino. O lote leva o resumo atual e até 96 eventos

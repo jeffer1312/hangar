@@ -62,19 +62,12 @@ impl Publish {
     }
 
     fn validate(&self, store: &Store) -> Result<(), Error> {
-        let dir = store.directory(self.id())?;
-        let path = match self {
-            Self::Write(note) => {
-                if store::deleted(&dir)? || store::import_undone(&dir, note.revision)? {
-                    return Err(Error::Conflict);
-                }
-                dir.join(format!("{}.md", note.revision))
-            }
-            Self::Delete(..) => dir.join("deleted"),
-            Self::Undo(_, revision) => dir.join(format!("{revision}.undone")),
-        };
-        store::reject_symlink(&path)?;
-        if path.try_exists()? && (matches!(self, Self::Write(_)) || !path.is_file()) {
+        let _ = store.note_path(self.id())?;
+        if let Self::Write(note) = self
+            && (store::deleted(store, &note.id)?
+                || store::import_undone(store, &note.id, note.revision)?
+                || store::git::has_revision(&store.root, &note.id, note.revision)?)
+        {
             return Err(Error::Conflict);
         }
         Ok(())
@@ -95,15 +88,7 @@ impl Journal {
         } else {
             Self::default()
         };
-        let mut ids = Vec::new();
-        for entry in fs::read_dir(&store.root)? {
-            let name = entry?.file_name();
-            if let Some(id) = name.to_str().and_then(|name| name.strip_prefix("note-")) {
-                ids.push(id.to_owned());
-            }
-        }
-        ids.sort_unstable();
-        for id in ids {
+        for id in store.known_ids()? {
             journal.capture(store, &id)?;
         }
         atomic_write(&path, &encode(&journal)?)?;
@@ -257,7 +242,7 @@ impl Journal {
             }
             let header = frame.header;
             let id = &header.id;
-            store.directory(id)?;
+            let _ = store.note_path(id)?;
             if !header.parents.is_sorted()
                 || header.parents.windows(2).any(|w| w[0] == w[1])
                 || header.parents.iter().any(|parent| {
@@ -343,20 +328,23 @@ impl Journal {
     }
 
     fn capture(&mut self, store: &Store, id: &str) -> Result<(), Error> {
-        let dir = store.directory(id)?;
+        let _ = store.note_path(id)?;
         let state = self.notes.get(id);
         if state.is_some_and(|s| s.deleted) {
             return Ok(());
         }
-        let revision = store::revisions(&dir)?.first().copied().unwrap_or_default();
-        if store::deleted(&dir)? {
+        let revision = store::revisions(store, id)?
+            .first()
+            .copied()
+            .unwrap_or_default();
+        if store::deleted(store, id)? {
             self.record(id, revision, None, true)?;
         } else if revision > 0 {
-            let undone = store::import_undone(&dir, revision)?;
+            let undone = store::import_undone(store, id, revision)?;
             if state.is_none_or(|s| s.revision != revision || s.undone != undone) {
                 // Mesmo antes da primeira sincronização, o desfazer tem uma origem específica.
                 if undone && state.is_none_or(|s| s.revision != revision) {
-                    let original = store::read_revision(&dir, id, revision)?;
+                    let original = store::read_revision(store, id, revision)?;
                     self.record(id, revision, Some(&original), false)?;
                 }
                 let note = (!undone).then(|| store.latest(id)).transpose()?;
@@ -431,17 +419,24 @@ impl Journal {
         for action in pending {
             match action {
                 Publish::Write(note) => {
-                    let dir = store.directory(&note.id)?;
-                    let path = dir.join(format!("{}.md", note.revision));
-                    store::reject_symlink(&path)?;
+                    let _ = store.note_path(&note.id)?;
                     // O processo pode cair entre a publicação e a confirmação.
-                    if path.try_exists()? {
-                        let existing = store::read_revision(&dir, &note.id, note.revision)?;
+                    if store::git::has_revision(&store.root, &note.id, note.revision)? {
+                        let existing =
+                            store::read_committed_revision(store, &note.id, note.revision)?;
                         if encode(&existing)? != encode(note)? {
                             return Err(Error::Conflict);
                         }
                         // O rename pode ter ocorrido antes de falhar a sincronização do diretório.
-                        sync(&dir)?;
+                        sync(&store.root)?;
+                    } else if let Some(existing) =
+                        store::read_uncommitted_file(store, &note.id, note.revision)?
+                    {
+                        if encode(&existing)? != encode(note)? {
+                            return Err(Error::Conflict);
+                        }
+                        sync(&store.root)?;
+                        store.publish_replica(note)?;
                     } else {
                         store.publish_replica(note)?;
                     }
@@ -549,9 +544,7 @@ impl State {
 
 impl Source {
     fn read(&self, store: &Store, id: &str) -> Result<Note, Error> {
-        let dir = store.directory(id)?;
-        store::reject_symlink(&dir.join(format!("{}.md", self.revision)))?;
-        let mut note = store::read_revision(&dir, id, self.revision)?;
+        let mut note = store::read_revision(store, id, self.revision)?;
         note.validity = self.validity;
         Ok(note)
     }

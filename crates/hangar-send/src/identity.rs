@@ -69,6 +69,30 @@ pub(crate) fn resolve(cx: &Ctx) -> (String, bool) {
     (if current.is_empty() { "cli".into() } else { current }, true)
 }
 
+/// A sessão desta máquina que o comando muda: a dita, ou a desta.
+pub(crate) fn local_session(cx: &Ctx, target: Option<&str>, flag: &str, usage: &str, err: &mut dyn Write) -> Result<String, u8> {
+    match target {
+        Some(target) if target.contains("::") => {
+            let _ = writeln!(err, "erro: {flag} só alcança sessão desta máquina");
+            Err(2)
+        }
+        Some(target) => Ok(target.to_owned()),
+        None => {
+            // Sem sessão dita, vale a desta; o cliente anexado é palpite e não escreve por ninguém.
+            let (me, attached) = resolve(cx);
+            if attached {
+                let _ = writeln!(err, "erro: {flag} não usa a identidade do cliente tmux anexado ('{me}'); informe a sessão");
+                return Err(2);
+            }
+            if me == "cli" {
+                let _ = writeln!(err, "erro: fora de uma sessão, informe a sessão: {usage}");
+                return Err(2);
+            }
+            Ok(me)
+        }
+    }
+}
+
 pub(crate) fn warn_attached(name: &str, err: &mut dyn Write) {
     let _ = writeln!(err, "{WARNING_HEAD} ('{name}'). {WARNING_TAIL}");
 }

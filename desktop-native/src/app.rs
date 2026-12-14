@@ -91,6 +91,7 @@ mod linked_children;
 pub(crate) mod popup;
 mod rail;
 mod rows;
+pub(crate) use rows::{counted, steps_progress_ring, task_columns, task_glyph, task_grid, task_state_label, task_title_color};
 mod run;
 mod share;
 mod files;
@@ -651,8 +652,6 @@ enum Payload {
     WorktreeSettings(worktree_settings::WorktreeSettingsReply),
     Sync(sync::SyncReply),
     Connect(connect::ConnectReply),
-    // Instalar o app nos aparelhos pelo cabo do servidor desta máquina.
-    Devices(devices::DevicesReply),
     // Configuração compartilhada: fala com várias máquinas, cada uma pelo token dela.
     SharedConfig(shared_config::SharedConfigReply),
     // Máquinas: identificador, alcance e reinício do servidor conectado.
@@ -3900,7 +3899,6 @@ impl Hangar {
             }
             Payload::Sync(reply) => { self.receive_sync(reply, window, cx); return; }
             Payload::Connect(reply) => { self.receive_connect(reply, window, cx); return; }
-            Payload::Devices(reply) => { self.receive_devices(reply, window, cx); return; }
             Payload::SharedConfig(reply) => { self.receive_shared_config(reply, cx); return; }
             Payload::Machines(reply) => { self.receive_machines(reply, window, cx); return; }
             Payload::Computer(reply) => { self.receive_computer(reply, window, cx); return; }
@@ -11380,7 +11378,8 @@ impl Hangar {
                 if open { this.plugin_open_steps.insert(id); } else { this.plugin_open_steps.remove(&id); }
                 // A trilha mora no painel de baixo e na tela grande, que é da raiz.
                 this.redraw(panes::Area::Bottom, cx);
-                if this.plugin_expanded_shown() { this.notify_areas(panes::AreaSet::NONE, cx); }
+                // A prévia da aba também desenha a faixa na raiz, fora da área de baixo.
+                if this.plugin_expanded_shown() || this.tab_preview.is_some() { this.notify_areas(panes::AreaSet::NONE, cx); }
             });
         })
     }

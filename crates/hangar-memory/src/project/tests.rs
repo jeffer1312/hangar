@@ -161,7 +161,7 @@ fn binding_fixes_the_target_until_explicit_removal() {
     assert!(matches!(bind(root, &other, &other), Err(Error::Conflict)));
     assert_eq!(resolve(root, &source).unwrap(), shared);
 
-    let note = folder(root, &format!("private/{shared}/note-1")).join("conteúdo");
+    let note = folder(root, &format!("private/{shared}")).join("nota.md");
     fs::write(&note, "decisão").unwrap();
     unbind(root, &source).unwrap();
     unbind(root, &source).expect("desvínculo idempotente");

@@ -14,6 +14,7 @@ sys.path.insert(0, str(SITE / "src"))
 import strings as S  # noqa: E402
 
 ICONS = json.loads((SITE / "src" / "icons.json").read_text(encoding="utf-8"))
+LUCIDE = json.loads((SITE / "src" / "lucide.json").read_text(encoding="utf-8"))
 OS_ICONS = json.loads((SITE / "src" / "os-icons.json").read_text(encoding="utf-8"))
 OS_ICON = {"linux": "linux", "windows": "windows", "macos": "apple", "android": "android", "iphone": "apple"}
 HANGAR_ARCS = '<path d="M 34.18 138 A 76 76 0 1 1 165.82 138"></path><path d="M 49.59 116.38 A 53 53 0 1 1 150.41 116.38"></path><path d="M 70.16 103.14 A 30 30 0 1 1 129.84 103.14"></path>'
@@ -43,11 +44,31 @@ def render_flags():
     return "".join(f'<li class="ag-{key}" style="--i:{n}">{agent_icon(key)}<span>{name}</span></li>' for n, (key, name) in enumerate(S.AGENTS))
 
 
-def render_november(i):
-    month = ("nov", "Nov")[i]
-    return "\n".join(
-        f'<li><span class="mono">{f"{day} {month}" if i == 0 else f"{month} {day}"}</span><span>{esc(item[i])}</span></li>'
-        for day, *item in S.NOVEMBER
+def lucide(name):
+    return f'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{LUCIDE[name]}</svg>'
+
+
+def beta_chip(title):
+    plain = title.removesuffix(" (Beta)")
+    return esc(plain) + ('<span class="chip-beta">Beta</span>' if plain != title else "")
+
+
+def render_news_month(i):
+    month = ("dez", "Dec")[i]
+    when = lambda day: f"{day} {month}" if i == 0 else f"{month} {day}"
+    (day, _, *first), *rest = S.DECEMBER
+    apple = f'<svg class="ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="{OS_ICONS[OS_ICON["iphone"]]}"></path></svg>'
+    href = next(d[4] for d in S.DOWNLOADS if d[0] == "iphone")
+    feat = (
+        f'<li class="dec-feat"><span class="dec-tile">{apple}</span>'
+        f'<span class="dec-date mono">{when(day)}</span><strong>{esc(first[i])}</strong>'
+        f'<span class="dec-p">{esc(S.T["dec_feat_p"][i])}</span>'
+        f'<a class="btn btn-sm dec-btn" href="{href}">{apple}{esc(S.T["cta_appstore"][i])}</a></li>'
+    )
+    return feat + "".join(
+        f'<li class="dec-item" style="--i:{n + 1}"><span class="dec-tile">{lucide(icon)}</span><span class="dec-txt">'
+        f'<span class="dec-date mono">{when(day)}</span><strong>{beta_chip(item[i])}</strong></span></li>'
+        for n, (day, icon, *item) in enumerate(rest)
     )
 
 
@@ -61,7 +82,9 @@ def render_bench(i):
             width = f"{v / top * 100:.1f}%" if v is not None and top else "0%"
             label = f"{v:g} {unit}".replace(".", ",") if i == 0 and v is not None else (f"{v:g} {unit}" if v is not None else S.T["bn_todo"][i])
             bars.append(f'<li class="bar bar-{key}"><span class="bar-name">{name}</span><span class="bar-track"><span class="bar-fill" style="width:{width}"></span></span><span class="bar-val mono">{label}</span></li>')
-        rows.append(f'<div class="bench-row"><h4>{(pt, en)[i]}</h4><ol>{"".join(bars)}</ol></div>')
+        mine = values.get("hangar")
+        reading = (f"{mine:g}".replace(".", ",") if i == 0 else f"{mine:g}") if mine is not None else ""
+        rows.append(f'<div class="bench-row"><h4>{(pt, en)[i]}</h4><p class="reading"{f' data-count="{mine}"' if mine is not None else ""}><b>{reading}</b><span>{unit}</span></p><ol>{"".join(bars)}</ol></div>')
     return "\n".join(rows)
 
 
@@ -86,10 +109,15 @@ def lang_switch(lang):
 
 
 def render_small(i):
-    return "\n".join(
-        f'<div class="mini"><span class="mono">{esc(f["k"])}</span><h3>{esc(f["t"])}</h3><p>{esc(f["d"])}</p></div>'
-        for f in S.SMALL[S.LANGS[i]]
-    )
+    out = []
+    for n, f in enumerate(S.SMALL[S.LANGS[i]]):
+        tag = "Beta" if "beta" in f["k"] else ("Pi · omp" if f["k"] == "pi · omp" else "")
+        chip = f'<span class="chip-beta">{tag}</span>' if tag else ""
+        out.append(
+            f'<div class="feat{" feat-wide" if f.get("w") else ""}" style="--i:{n}"><span class="dec-tile">{lucide(f["i"])}</span>'
+            f'<div><h3>{esc(f["t"])}{chip}</h3><p>{esc(f["d"])}</p></div></div>'
+        )
+    return "\n".join(out)
 
 
 def render_downloads(i):
@@ -100,7 +128,7 @@ def render_downloads(i):
             '<span class="dl-head">'
             f'<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="{OS_ICONS[OS_ICON[platform]]}"></path></svg>'
             '<span class="dl-info">'
-            f'<span class="dl-name">{os_[i]}<span class="badge-mine" hidden>{S.T["your_os"][i]}</span></span>'
+            f'<span class="dl-name">{os_[i]}<span class="badge-mine" hidden>{S.T["your_os"][i]}</span>{f"""<span class="chip-new">{S.T["new_badge"][i]}</span>""" if platform == "iphone" else ""}</span>'
             f'<span class="dl-arch">{arch[i]}</span>'
             '</span></span>'
             '<span class="dl-foot">'
@@ -120,6 +148,11 @@ def asset_name(name):
 
 def media(name):
     return f"/assets/media/{name}"
+
+
+def two_tone(text):
+    m = re.match(r"(.+?[.?])\s+(.+)", text)
+    return f'<span class="lead-in">{m[1]}</span> {m[2]}' if m else text
 
 
 def render_faq(i):
@@ -172,8 +205,13 @@ def render_page(i):
     clip = {c["key"]: c for c in S.CLIPS}
     extra = {
         "canonical": S.BASE_URL + ("/" if lang == "pt" else "/en/"),
-        "og_image": S.BASE_URL + media(f"og-card-{lang}-v2.png"),
+        "og_image": S.BASE_URL + media(f"og-card-{lang}-v3.png"),
         "h1_plain": S.T["h1"][i],
+        "APPSTORE_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "iphone"),
+        **{f"LUCIDE:{name}": lucide(name) for name in LUCIDE},
+        "APK_URL": next(d[4] for d in S.DOWNLOADS if d[0] == "android"),
+        "APPLE_PATH": OS_ICONS[OS_ICON["iphone"]],
+        **{k: two_tone(S.T[k][i]) for k in ("f_h2", "p_h2", "b_h", "m_h2", "t_h2", "n_h2")},
         "lang_switch": lang_switch(lang),
         "SMALL": render_small(i),
         "DOWNLOADS": render_downloads(i),
@@ -184,11 +222,11 @@ def render_page(i):
         "FAQ": render_faq(i),
         "AGENTS_LEAD": render_agents_lead(i),
         "FLAGS": render_flags(),
-        "NOVEMBER": render_november(i),
+        "NEWS_MONTH": render_news_month(i),
         "BENCH": render_bench(i),
         "NEWS_CARDS": render_news_cards(i),
         "VIDEO_wa": lang_media(i, "news-whatsapp.mp4"), "POSTER_wa": lang_media(i, "news-whatsapp.jpg"),
-        "COMPAT": "".join(f'<li class="ag-{key}">{agent_icon(key)}<span>{name}</span></li>' for key, name in S.AGENTS),
+        "COMPAT": "".join(f'<li class="ag-{key}" style="--i:{n}">{agent_icon(key)}<span>{name}</span><small>{S.T["compat_sub"][i]}</small></li>' for n, (key, name) in enumerate(S.AGENTS)),
         "VIDEO_orq": media(clip["orq"]["video"][i]), "POSTER_orq": media(clip["orq"]["poster"][i]),
         "VIDEO_pair": media(clip["pair"]["video"][i]), "POSTER_pair": media(clip["pair"]["poster"][i]),
     }

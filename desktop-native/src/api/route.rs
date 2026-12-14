@@ -1616,7 +1616,7 @@ mod tests {
         with(|t| t.get_mut(&api.identity()).unwrap().saved_answered = true);
         assert!(reaches_owner_port(saved));
         assert_eq!(owner_route(&api), api.base);
-        for path in [&["alcance", "pareamento"][..], &["connect", "link"], &["connect"], &["connect", "devices", "dev-2"], &["peers"], &["peers", "casa", "token"], &["peers", "app-list"], &["device-install", "devices"]] {
+        for path in [&["alcance", "pareamento"][..], &["connect", "link"], &["connect"], &["connect", "devices", "dev-2"], &["peers"], &["peers", "casa", "token"], &["peers", "app-list"]] {
             assert_eq!(api.server_url(path, &[]).origin(), api.base.origin(), "{path:?}");
         }
         for path in [&["peers", "identificador"][..], &["config"]] {
@@ -1783,7 +1783,7 @@ mod tests {
         to_test.notified().await;
         let target = tokio::spawn({
             let api = api.clone();
-            async move { api.server_target(&reqwest::Method::GET, &["device-install", "devices"], &[]).await }
+            async move { api.server_target(&reqwest::Method::GET, &["alcance", "pareamento"], &[]).await }
         });
         for _ in 0..20 { tokio::task::yield_now().await; }
         assert!(!target.is_finished(), "espera a pergunta ao salvo que a decisão deixou correndo");

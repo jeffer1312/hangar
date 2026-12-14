@@ -1,16 +1,21 @@
-//! Leitura em memória de um pacote de projeto OKF. Nenhum caminho do pacote vira arquivo local.
+//! Leitura e empacotamento em memória de um bundle de projeto OKF v0.2.
+//! Nenhum caminho do pacote vira arquivo local.
+
 use std::collections::BTreeMap;
-use std::io::Read;
-use std::path::{Component, Path};
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use flate2::read::GzDecoder;
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use regex::{Captures, Regex};
 
-use super::{Entry, Preview, decode, finish};
+use super::{Entry, Preview, decode_okf, finish};
 use crate::Error;
+use crate::store::{Store, okf, reject_symlink};
 
 const UNPACKED: u64 = 16 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Preview, Error> {
     let mut data = Vec::new();
@@ -43,37 +48,26 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Preview, Error> {
         if kind.is_dir() {
             continue;
         }
-        if !kind.is_file() || file.size() > 256 * 1024 {
+        if !kind.is_file() || file.size() > MAX_FILE_BYTES {
             return Err(Error::Invalid);
         }
-        if !name.ends_with(".md") || name.starts_with('_') {
+        if !name.ends_with(".md") || name.starts_with('.') {
             continue;
         }
         let mut text = String::new();
         file.read_to_string(&mut text).map_err(|_| Error::Invalid)?;
         if name == "index.md" {
-            if manifest
-                || !text
-                    .replace("\r\n", "\n")
-                    .strip_prefix("---\n")
-                    .and_then(|body| body.split_once("\n---"))
-                    .is_some_and(|(head, _)| {
-                        head.lines().any(|line| {
-                            line.strip_prefix("okf_version:")
-                                .is_some_and(|v| v.trim().trim_matches(['"', '\'']) == "0.2")
-                        })
-                    })
-            {
+            if manifest || !okf::has_version_0_2(&text) {
                 return Err(Error::Invalid);
             }
             manifest = true;
             continue;
         }
-        if name.ends_with("/index.md") || name == "log.md" {
+        if name.ends_with("/index.md") || name == "log.md" || name.ends_with("/log.md") {
             continue;
         }
-        let mut notes = decode(&text, Some(name))?;
-        if notes.len() != 1 || pages.insert(name.to_owned(), notes.remove(0)).is_some() {
+        let entry = decode_okf(&text, name)?;
+        if pages.insert(name.to_owned(), entry).is_some() {
             return Err(Error::Invalid);
         }
     }
@@ -82,25 +76,86 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Preview, Error> {
     }
     let mut entries = Vec::new();
     for (file, entry) in &pages {
-        let body = links(file, &entry.body, &pages);
+        let body = rewrite_links(file, &entry.body, &pages);
         entries.push(Entry {
             id: entry.id.clone(),
             title: entry.title.clone(),
             body,
+            kind: entry.kind,
         });
     }
     finish(entries)
 }
 
-fn links(name: &str, body: &str, pages: &BTreeMap<String, Entry>) -> String {
-    static LINK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\[([^\]\n]*)\]\(([^()#\n]+\.md)(?:#[^()\n]*)?\)").unwrap());
+/// Empacota as notas vigentes do projeto em um bundle OKF v0.2 (`.tar.gz`).
+pub(super) fn pack(store: &Store) -> Result<Vec<u8>, Error> {
+    let notes = store.current_notes()?;
+    if notes.len() > super::MAX_ENTRIES {
+        return Err(Error::Invalid);
+    }
+    let mut archive = tar::Builder::new(Vec::new());
+    let index_md = okf::render_index_bounded(&notes, MAX_FILE_BYTES as usize);
+    append_file(&mut archive, "index.md", index_md.as_bytes())?;
+    let log_path = store.root.join("log.md");
+    reject_symlink(&log_path)?;
+    match fs::read(&log_path) {
+        Ok(bytes) if bytes.len() as u64 <= MAX_FILE_BYTES => {
+            append_file(&mut archive, "log.md", &bytes)?;
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    for note in &notes {
+        let content = okf::render_note(note)?;
+        if content.len() as u64 > MAX_FILE_BYTES {
+            return Err(Error::Invalid);
+        }
+        append_file(&mut archive, &format!("{}.md", note.id), content.as_bytes())?;
+    }
+    let tar_bytes = archive.into_inner().map_err(|_| Error::Unavailable)?;
+    if tar_bytes.len() as u64 > UNPACKED {
+        return Err(Error::Invalid);
+    }
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&tar_bytes).map_err(|_| Error::Unavailable)?;
+    gz.finish().map_err(|_| Error::Unavailable)
+}
+
+fn append_file(archive: &mut tar::Builder<Vec<u8>>, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    let mut header = tar::Header::new_gnu();
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o600);
+    header.set_cksum();
+    archive
+        .append_data(&mut header, name, bytes)
+        .map_err(|_| Error::Unavailable)
+}
+
+fn rewrite_links(name: &str, body: &str, pages: &BTreeMap<String, Entry>) -> String {
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"\[([^\]\n]*)\]\(([^()#\s\n]+\.md)(?:#[^()\s\n]*)?(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)"#,
+        )
+        .unwrap()
+    });
     LINK.replace_all(body, |caps: &Captures<'_>| {
-        let mut base = Path::new(name)
-            .parent()
-            .unwrap_or(Path::new(""))
-            .to_path_buf();
-        for part in Path::new(&caps[2]).components() {
+        let dest = &caps[2];
+        if dest.contains("://") {
+            return caps[0].to_owned();
+        }
+        let (mut base, rel) = if let Some(stripped) = dest.strip_prefix('/') {
+            (PathBuf::new(), stripped)
+        } else {
+            (
+                Path::new(name)
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .to_path_buf(),
+                dest,
+            )
+        };
+        for part in Path::new(rel).components() {
             match part {
                 Component::Normal(piece) => base.push(piece),
                 Component::CurDir => {}
@@ -110,7 +165,14 @@ fn links(name: &str, body: &str, pages: &BTreeMap<String, Entry>) -> String {
         }
         let key = base.to_string_lossy().replace('\\', "/");
         match pages.get(&key) {
-            Some(page) => format!("{} [[{}]]", &caps[1], page.id),
+            Some(page) => {
+                let label = if caps[1].trim().is_empty() {
+                    page.title.as_str()
+                } else {
+                    &caps[1]
+                };
+                format!("[{label}](/{}.md)", page.id)
+            }
             None => caps[0].to_owned(),
         }
     })

@@ -132,7 +132,7 @@
  },
  {
   "name": "pair",
-  "description": "Pareia esta sessão com `alvo` (local ou `servidor::sessao`) sob o título curto `tarefa` (`chave + assunto`), registrando no app quando o usuário pedir pareamento. `orq: true` cria grupo de orquestração.",
+  "description": "Pareia esta sessão com `alvo` (local ou `servidor::sessao`) sob o título curto `tarefa` (`chave + assunto`), registrando no app quando o usuário pedir pareamento. `orq: true` cria grupo de orquestração. `link: true` liga `alvo`, sessão já aberta desta máquina, como filha desta (`interrupt`, `child_status`; em Claude, Codex e Antigravity a resposta final volta sozinha); passe a tarefa em `initial_prompt`, que chega a ela com a linha de filha.",
   "inputSchema": {
    "properties": {
     "alvo": {
@@ -154,6 +154,16 @@
      "default": false,
      "title": "Orq",
      "type": "boolean"
+    },
+    "link": {
+     "default": false,
+     "title": "Link",
+     "type": "boolean"
+    },
+    "initial_prompt": {
+     "default": "",
+     "title": "Initial Prompt",
+     "type": "string"
     },
     "sessao": {
      "default": "",
@@ -1391,6 +1401,40 @@
   "outputSchema": {
    "additionalProperties": true,
    "title": "session_descriptionDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "session_rename",
+  "description": "Renomeia uma sessão desta máquina (`alvo`; vazio = esta) para `new_name`, como o Renomear do app: grupo, filhas e conversa seguem a sessão.",
+  "inputSchema": {
+   "properties": {
+    "alvo": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Alvo"
+    },
+    "new_name": {
+     "title": "New Name",
+     "type": "string"
+    }
+   },
+   "required": [
+    "new_name"
+   ],
+   "title": "session_renameArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "session_renameDictOutput",
    "type": "object"
   }
  },

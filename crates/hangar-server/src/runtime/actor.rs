@@ -435,6 +435,14 @@ impl RuntimeEngine {
     }
 }
 
+/// Alguma operação com o prefixo `id` (a subida, os passos dela e as subidas de respawn da mesma geração)
+/// que a fila já não despacha de novo.
+fn bootstrap_spent(state:&super::queue::State,id:&str) -> bool {
+    let step = format!("{id}:");
+    state.operations.iter().any(|(op_id,op)|(op_id == id || op_id.starts_with(&step))
+        && !matches!(op.status,Status::Prepared|Status::Dispatching|Status::Deferred))
+}
+
 /// Classifica um `io::Error` da fila em causa fechada de `WARN_CAUSES`, sem texto livre nem caminho.
 fn queue_io_cause(error: &std::io::Error) -> hangar_core::warn_cause::WarnCause {
     use hangar_core::warn_cause::WarnCause;
@@ -1051,9 +1059,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
         boot_pending = engine.view()["initialized"] != true;
     } else if adopted || engine.view()["initialized"] != true || target.provider == "codex" && engine.view()["ready"] != true {
         let mut id = if target.provider=="claude" {format!("bootstrap:{}:{}:{}:{}",target.key,target.generation,target.binding.pid,target.metadata["cano"]["process_birth"])} else {format!("bootstrap:{}:{}",target.key,target.generation)};
-        // Vida nova do ator na mesma geração (reabertura): a subida da vida anterior já fechou e não pode ser
-        // reenviada; esta sobe com outra operação, senão o `initialize` nunca sai.
-        if initial.operations.get(&id).is_some_and(|op|matches!(op.status,Status::Accepted|Status::Rejected|Status::Confirmed)) { id = format!("{id}:{}",unique()); }
+        // Vida nova do ator na mesma geração (reabertura): a subida da vida anterior, ou um passo dela, já fechou
+        // ou ficou incerta e a fila não a reenvia; esta sobe com outra operação, senão o `initialize` nunca sai.
+        if bootstrap_spent(initial,&id) { id = format!("{id}:{}",unique()); }
         queue.exec(target.generation,&format!("prepare:{id}"),clock(start),Action::Prepare { id:id.clone(),payload:json!({"kind":"bootstrap"}),entry_id:None }).await.map_err(io_failure)?;
         effects.extend(engine.initialize(id)?);
     }

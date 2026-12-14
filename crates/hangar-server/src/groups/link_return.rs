@@ -1052,7 +1052,7 @@ pub(crate) struct Check<'a> {
 /// resposta posterior a ela.
 fn settled(c: &Check) -> bool {
     let (Some(at), Some(link)) = (c.last_reply_at, &c.link) else { return false };
-    let early = link.returned_at.is_none() && !link.recovered;
+    let early = link.returned_at.is_none() && !link.recovered && !link.adopted;
     (early || at > link.returned_at.unwrap_or(f64::MIN).max(link.linked_at)) && c.now - at < MAX_AGE
 }
 
@@ -1112,8 +1112,8 @@ type Scanned = Option<ChatEvent>;
 const SCAN_REACH: u64 = 8;
 
 /// Critério 4: a última mensagem do usuário veio do pai, ou é a primeira da conversa (o
-/// `initial_prompt`). Turno dado à mão na filha não volta.
-fn asked_by_parent(turn: &Turn, parent: &str, server: &str) -> bool {
+/// `initial_prompt`; `first_counts` falso na filha ligada já aberta). Turno dado à mão na filha não volta.
+fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool) -> bool {
     let mut users = turn.events.iter().filter(|e| user_request(e));
     let Some(last) = users.next_back() else { return false };
     let text = last.text.as_deref().unwrap_or_default().trim_start();
@@ -1121,7 +1121,7 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str) -> bool {
         || (!server.is_empty() && text.starts_with(&format!("[de: {server}::{parent}]")))
         // A primeira mensagem da filha, mesmo quando a conversa é longa demais para ser lida inteira.
         || text.starts_with(&hangar_delegation::guidance::child_prefix(parent));
-    from_parent || (turn.whole && users.next().is_none())
+    from_parent || (first_counts && turn.whole && users.next().is_none())
 }
 
 /// Por que a resposta não volta.
@@ -1140,7 +1140,8 @@ enum Refusal {
 
 /// Critérios 4 em diante, sobre o turno lido: devolve o texto e a identidade da resposta.
 fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
-    if !asked_by_parent(turn, c.parent, c.server) || (before_link(c) && !first_turn(turn)) { return Err(Refusal::NotAsked); }
+    let strict = c.link.as_ref().is_some_and(|l| l.adopted);
+    if !asked_by_parent(turn, c.parent, c.server, !strict) || (before_link(c) && (strict || !first_turn(turn))) { return Err(Refusal::NotAsked); }
     let returned = |key: &str| c.link.as_ref().and_then(|l| l.returned_key.as_deref()) == Some(key);
     let Some((answer, asked)) = final_answer(&turn.events) else {
         let key = unanswered_key(&turn.events);
@@ -1637,14 +1638,18 @@ mod tests {
     fn the_child_line_keeps_the_first_message_returnable() {
         let first = format!("{} faz a busca", hangar_delegation::guidance::child_prefix("pai"));
         let whole = turn(vec![ev(ChatKind::UserMsg, &first), ev(ChatKind::AssistantMsg, "achei")], true);
-        assert!(asked_by_parent(&whole, "pai", "casa"), "a primeira da conversa continua sendo do pai");
+        assert!(asked_by_parent(&whole, "pai", "casa", true), "a primeira da conversa continua sendo do pai");
+        let typed = turn(vec![ev(ChatKind::UserMsg, "faz a busca"), ev(ChatKind::AssistantMsg, "achei")], true);
+        assert!(!asked_by_parent(&typed, "pai", "casa", false), "na ligada já aberta, a primeira é de quem a abriu");
+        let adopted = Check { link: Some(LinkReturn { adopted: true, ..check().link.unwrap() }), ..check() };
+        assert_eq!(decide(&adopted, &typed), Err(Refusal::NotAsked));
         assert_eq!(decide(&check(), &whole).map(|(a, _)| a), Ok("achei"));
         // Conversa lida só pelo fim: é a linha que diz que o pedido veio do pai.
         let cut = turn(vec![ev(ChatKind::UserMsg, &first), ev(ChatKind::AssistantMsg, "achei")], false);
-        assert!(asked_by_parent(&cut, "pai", "casa"), "a linha marca o pedido do pai");
-        assert!(!asked_by_parent(&cut, "outro", "casa"), "a linha de outro pai não serve");
+        assert!(asked_by_parent(&cut, "pai", "casa", true), "a linha marca o pedido do pai");
+        assert!(!asked_by_parent(&cut, "outro", "casa", true), "a linha de outro pai não serve");
         let plain = turn(vec![ev(ChatKind::UserMsg, "faz a busca"), ev(ChatKind::AssistantMsg, "achei")], false);
-        assert!(!asked_by_parent(&plain, "pai", "casa"), "sem a linha e sem ler o começo, o turno não é do pai");
+        assert!(!asked_by_parent(&plain, "pai", "casa", true), "sem a linha e sem ler o começo, o turno não é do pai");
     }
 
     #[test]
