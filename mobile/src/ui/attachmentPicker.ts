@@ -32,6 +32,8 @@ export async function pickImages(multiple = false): Promise<PickedAttachment[]> 
       mediaTypes: MEDIA_TYPES,
       quality: 0.8,
       allowsMultipleSelection: multiple,
+      // Sem ela o iOS devolve as fotos numa ordem própria, e a mensagem citaria fora da ordem da escolha.
+      orderedSelection: multiple,
     });
     if (res.canceled) return [];
     return (res.assets ?? []).map(fromImageAsset);

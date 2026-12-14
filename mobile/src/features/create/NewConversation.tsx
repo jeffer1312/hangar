@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, ActivityIndicator, AppState, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import Animated, {
   Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSpring, withTiming,
@@ -24,7 +24,7 @@ import { removeDraftAttachment, retainDraftAttachment } from '../../chat/draftAt
 import { withoutUpload } from '../../stores/drafts';
 import { superficie } from '../../theme/superficie';
 import {
-  adoptCandidate, attemptAttachment, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, sendFirstInput,
+  adoptCandidate, attemptAttachments, beginAttempt, discardAttempt, recoverAttempt, restoreAttempt, sendFirstInput,
   useNewConversation, type NewConversationInput,
 } from '../../stores/newConversation';
 import { HomeIntroMark, HomeQuietMark } from './HomeAmbient';
@@ -78,11 +78,29 @@ type Props = {
   forward?: { at: Server; machine: string } | null;
 };
 
-// O form remonta ao trocar de máquina: o que já foi digitado e anexado vai junto.
-const carried: { text: string; attachment: PickedAttachment | null } = { text: '', attachment: null };
+// O form remonta ao trocar de máquina: o que já foi digitado vai junto.
+const carried = { text: '' };
 export function _resetCarriedForTests(): void {
   carried.text = '';
-  carried.attachment = null;
+}
+
+/** Os anexos de uma tela de criação, com as cópias em andamento: moram acima do form, que remonta na troca de máquina. */
+export type AttachmentSlot = {
+  attachments: PickedAttachment[];
+  copies: Promise<void>;
+  copying: number;
+  error: string;
+  // Sobe a cada limpeza do campo: a cópia que termina depois dela não volta ao campo vazio.
+  generation: number;
+  listeners: Set<() => void>;
+};
+export function createAttachmentSlot(): AttachmentSlot {
+  return { attachments: [], copies: Promise.resolve(), copying: 0, error: '', generation: 0, listeners: new Set() };
+}
+export const AttachmentSlotContext = createContext<AttachmentSlot | null>(null);
+function updateSlot(slot: AttachmentSlot, next: Partial<Omit<AttachmentSlot, 'listeners' | 'copies'>>): void {
+  Object.assign(slot, next);
+  for (const listener of slot.listeners) listener();
 }
 
 // Sem a cópia do app sobra só um arquivo órfão; nada que a pessoa escreveu se perde.
@@ -129,7 +147,11 @@ export function NewConversation({
   const issue = useNewConversation((s) => s.issues[serverId] ?? null);
   const busy = useNewConversation((s) => !!s.busy[serverId]);
   const [text, setText] = useState(carried.text);
-  const [attachment, setAttachment] = useState<PickedAttachment | null>(carried.attachment);
+  const providedSlot = useContext(AttachmentSlotContext);
+  const ownSlot = useRef<AttachmentSlot | null>(null);
+  const slot = providedSlot ?? (ownSlot.current ??= createAttachmentSlot());
+  const [attachments, setAttachments] = useState<PickedAttachment[]>(slot.attachments);
+  const [copying, setCopying] = useState(slot.copying);
   const [attachError, setAttachError] = useState('');
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
@@ -177,7 +199,16 @@ export function NewConversation({
   }));
 
   useEffect(() => { carried.text = text; }, [text]);
-  useEffect(() => { carried.attachment = attachment; }, [attachment]);
+  useEffect(() => {
+    const sync = () => {
+      setAttachments(slot.attachments);
+      setCopying(slot.copying);
+      if (slot.error) { setAttachError(slot.error); slot.error = ''; }
+    };
+    slot.listeners.add(sync);
+    sync();
+    return () => { slot.listeners.delete(sync); };
+  }, [slot]);
 
   const dictation = useHomeDictation(server, (spoken) => {
     setText((current) => (current.trim() ? `${current.trimEnd()} ${spoken}` : spoken));
@@ -232,8 +263,8 @@ export function NewConversation({
     // Texto com ACK não volta ao campo: descartar e enviar criaria outra conversa com ele.
     if (saved && saved.phase !== 'sent') {
       setText((current) => current || saved.text);
-      const kept = attemptAttachment(saved);
-      if (kept) setAttachment((current) => current ?? kept);
+      const kept = attemptAttachments(saved);
+      if (kept.length && !slot.attachments.length) updateSlot(slot, { attachments: kept });
     }
     setRestored(true);
   }, [serverId]);
@@ -241,7 +272,7 @@ export function NewConversation({
   // A cópia do anexo é da tentativa enquanto ela existir; só a de ninguém pode ser apagada.
   const heldByAttempt = (uri: string) => {
     const current = useNewConversation.getState().attempts[serverId];
-    return !!current && attemptAttachment(current)?.uri === uri;
+    return !!current && attemptAttachments(current).some((a) => a.uri === uri);
   };
 
   // Na tela inicial (base da pilha) a conversa empilha, e voltar chega aqui com o campo limpo;
@@ -249,10 +280,9 @@ export function NewConversation({
   const open = (name: string) => {
     const href = (`/s/${serverId}/${name}` as never) as never;
     carried.text = '';
-    carried.attachment = null;
+    updateSlot(slot, { attachments: [], generation: slot.generation + 1 });
     if (router.canGoBack?.() ?? true) return router.replace(href);
     setText('');
-    setAttachment(null);
     router.push(href);
   };
 
@@ -270,9 +300,8 @@ export function NewConversation({
       current = useNewConversation.getState().attempts[serverId];
     }
     if (!mounted.current || !current?.sessionName) return;
-    // Entregue, a cópia local do anexo já não serve a ninguém.
-    const sent = current.phase === 'sent' ? attemptAttachment(current) : null;
-    if (sent) dropCopy(sent.uri);
+    // Entregues, as cópias locais dos anexos já não servem a ninguém.
+    if (current.phase === 'sent') for (const sent of attemptAttachments(current)) dropCopy(sent.uri);
     if (current.phase === 'created' || current.phase === 'sent' || current.phase === 'send_unknown') open(current.sessionName);
   };
 
@@ -297,14 +326,14 @@ export function NewConversation({
   };
 
   const handleSend = async () => {
-    if (!body || blocked || busy || !restored || recording || (!text.trim() && !attachment) || submitting.current) return;
+    if (!body || blocked || busy || !restored || recording || (!text.trim() && !attachments.length) || copying > 0 || submitting.current) return;
     submitting.current = true;
     try {
       // A reserva é desta máquina: encaminhada, a sessão nasce fria lá.
       const ticket = forward ? null : takePrewarm?.() ?? null;
       await beginAttempt(serverId, {
         body: ticket ? { ...body, prewarm: ticket.id } : body, reserveName: ticket?.name,
-        text, attachment: attachment ? withoutUpload(attachment) : null,
+        text, attachments: attachments.map((a) => withoutUpload(a)),
         forward: forward ? { via: server.id, machine: forward.machine } : null,
       });
       if (!useNewConversation.getState().attempts[serverId]?.sessionName) resumePrewarm?.();
@@ -312,35 +341,39 @@ export function NewConversation({
     } finally { submitting.current = false; }
   };
 
-  const adopt = async (picked: PickedAttachment) => {
+  const adopt = async (picked: PickedAttachment, generation: number) => {
     let kept: PickedAttachment;
     try {
       kept = await retainDraftAttachment(withoutUpload(picked));
     } catch (e) {
-      setAttachError(e instanceof Error && e.message ? e.message : m.board_falha_upload());
+      if (slot.generation === generation) updateSlot(slot, { error: e instanceof Error && e.message ? e.message : m.board_falha_upload() });
       return;
     }
-    if (!mounted.current) return;
-    if (attachment && attachment.uri !== kept.uri && !heldByAttempt(attachment.uri)) dropCopy(attachment.uri);
-    setAttachment({ ...kept, size: picked.size });
+    if (slot.generation !== generation) { dropCopy(kept.uri); return; }
+    if (!slot.attachments.some((a) => a.uri === kept.uri)) updateSlot(slot, { attachments: [...slot.attachments, { ...kept, size: picked.size }] });
   };
 
+  // Uma cópia de cada vez: a lista e a primeira mensagem seguem a ordem da escolha, e o Enviar espera a última.
   const pick = (picked: PickedAttachment) => {
     setAttachError('');
-    void adopt(picked);
+    const generation = slot.generation;
+    updateSlot(slot, { copying: slot.copying + 1 });
+    // Uma falha fora da cópia não pode parar a fila: as escolhas seguintes seguem.
+    slot.copies = slot.copies.then(() => adopt(picked, generation)).catch((e: unknown) => console.warn('attachment_copy_failed', e))
+      .finally(() => updateSlot(slot, { copying: Math.max(0, slot.copying - 1) }));
   };
 
-  const removeAttachment = () => {
-    if (!attachment) return;
-    if (!heldByAttempt(attachment.uri)) dropCopy(attachment.uri);
-    setAttachment(null);
+  const removeAttachment = (uri: string) => {
+    if (!heldByAttempt(uri)) dropCopy(uri);
+    updateSlot(slot, { attachments: slot.attachments.filter((a) => a.uri !== uri) });
   };
 
   const discard = (id: string) => {
-    const held = pending ? attemptAttachment(pending) : null;
+    const held = pending ? attemptAttachments(pending) : [];
     discardAttempt(serverId, id);
-    // Sessão já criada guarda o anexo no rascunho dela; sem sessão e fora do campo, ninguém mais o usa.
-    if (held && !pending?.sessionName && held.uri !== attachment?.uri && !useNewConversation.getState().attempts[serverId]) dropCopy(held.uri);
+    // Sessão já criada guarda os anexos no rascunho dela; sem sessão e fora do campo, ninguém mais os usa.
+    if (pending?.sessionName || useNewConversation.getState().attempts[serverId]) return;
+    for (const a of held) if (!attachments.some((b) => b.uri === a.uri)) dropCopy(a.uri);
   };
 
   const openSheet = (kind: 'folder' | 'resume', opener: View | null) => {
@@ -356,8 +389,8 @@ export function NewConversation({
   const pending = attempt && attempt.phase !== 'draft' ? attempt : null;
   const receivedMessages = issue?.kind === 'unknown' && issue.events
     ? issue.events.filter((event) => event.kind === 'user_msg').slice(-3) : null;
-  const hasContent = !!text.trim() || !!attachment;
-  const canSend = !!body && !blocked && !busy && restored && !pending && !recording && hasContent;
+  const hasContent = !!text.trim() || attachments.length > 0;
+  const canSend = !!body && !blocked && !busy && restored && !pending && !recording && copying === 0 && hasContent;
 
   // Sem pasta escolhida o seletor ocupa o meio; escolhida, o meio fica com o título, como no PC.
   const showPicker = destinationPending && sheet === null;
@@ -404,12 +437,12 @@ export function NewConversation({
           <View style={styles.pending}>
             <Text style={styles.label}>{m.nova_conversa_guardada()}</Text>
             <Text style={styles.pendingText} numberOfLines={3}>{pending.text}</Text>
-            {attemptAttachment(pending) ? (
-              <View style={styles.pendingAttach}>
+            {attemptAttachments(pending).map((a) => (
+              <View key={a.uri} style={styles.pendingAttach}>
                 <Icon name="Paperclip" size={14} color={theme.tokens.text.muted} />
-                <Text style={[styles.hint, styles.flex]} numberOfLines={1}>{attemptAttachment(pending)!.name}</Text>
+                <Text style={[styles.hint, styles.flex]} numberOfLines={1}>{a.name}</Text>
               </View>
-            ) : null}
+            ))}
             {receivedMessages ? (
               <View>
                 <Text style={styles.label}>{m.new_conversation_received_messages()}</Text>
@@ -501,9 +534,17 @@ export function NewConversation({
           settings={providerChip}
           beforeMic={resume ? <View ref={resumeAnchor}><HistoryButton busy={resume.busy}
             disabled={busy || resume.busy} onPress={() => openSheet('resume', resumeAnchor.current)} /></View> : null}
-          send={{ label: m.nova_conversa_enviar(), disabled: !canSend, busy, showBusy: true, onPress: () => void handleSend() }} />
+          send={{ label: m.nova_conversa_enviar(), disabled: !canSend, busy: busy || copying > 0, showBusy: true, onPress: () => void handleSend() }} />
       )}>
-        {attachment ? <AttachmentPreview attachment={attachment} onRemove={removeAttachment} disabled={busy} /> : null}
+        {attachments.length === 1 ? (
+          <AttachmentPreview attachment={attachments[0]} onRemove={() => removeAttachment(attachments[0].uri)} disabled={busy} />
+        ) : attachments.length > 1 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.attachStrip}>
+            {attachments.map((a) => (
+              <AttachmentPreview key={a.uri} attachment={a} onRemove={() => removeAttachment(a.uri)} disabled={busy} style={styles.attachTile} />
+            ))}
+          </ScrollView>
+        ) : null}
         <SlashSuggest matches={suggestions} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
         {/* Até cinco linhas e rola; com o teclado aberto, só o que cabe acima dele. */}
@@ -517,10 +558,7 @@ export function NewConversation({
           onPaste={(files, error) => {
             if (busy || dictation.gravando) return;
             if (error) { setAttachError(formataErro(error) ?? error); return; }
-            const f = files[0];
-            if (!f) return;
-            pick(fromPastedFile(f));
-            if (files.length > 1) setAttachError(m.nova_conversa_um_anexo());
+            for (const f of files) pick(fromPastedFile(f));
           }} />
         </View>
         {dictation.transcribing ? <Text style={styles.meta} accessibilityLiveRegion="polite">{m.composer_transcrevendo_audio()}</Text> : null}
@@ -568,6 +606,7 @@ export function NewConversation({
         open={attachMenuOpen}
         onClose={() => setAttachMenuOpen(false)}
         onPick={pick}
+        multiple
         onError={setAttachError}
         onPaste={() => {
           readClipboard()
@@ -660,6 +699,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   pendingText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
   pendingAttach: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
+  attachStrip: { gap: theme.base.space[2] },
+  attachTile: { width: 220 },
   label: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary, fontWeight: theme.base.weight.medium },
   hint: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
   meta: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
