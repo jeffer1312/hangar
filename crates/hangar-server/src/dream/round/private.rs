@@ -412,15 +412,37 @@ async fn review(
             record.places.push(change.clone());
             super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
 
-            if let Err(error) = apply_actions(
+            let applied = apply_actions(
                 store,
                 &analysis.actions,
+                &sources,
                 &evidence_tag,
                 &mut live,
                 &mut change,
                 &mut counts,
                 &mut updated_revisions,
-            ) {
+            )
+            .and_then(|()| {
+                let body = if analysis.summary_markdown.is_empty() {
+                    "Consolidação aplicada pelo Sonho.".to_owned()
+                } else {
+                    analysis.summary_markdown.clone()
+                };
+                store
+                    .save_review(
+                        Draft {
+                            id: Some(review_id.clone()),
+                            title: format!("Revisão do Sonho — {}", name(dir, pid)),
+                            body,
+                            kind: Kind::Summary,
+                            evidence: Some(evidence_tag.clone()),
+                            ..Draft::default()
+                        },
+                        versions,
+                    )
+                    .map(|_| ())
+            });
+            if let Err(error) = applied {
                 // O que já foi gravado fica no registro para o Desfazer alcançar a rodada que falhou.
                 change.after.remove(&review_id);
                 change.written = !change.after.is_empty();
@@ -429,23 +451,6 @@ async fn review(
                 super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
                 return Ok((counts, updated_revisions, Some((failure(error), written))));
             }
-
-            let body = if analysis.summary_markdown.is_empty() {
-                "Consolidação aplicada pelo Sonho.".to_owned()
-            } else {
-                analysis.summary_markdown.clone()
-            };
-            store.save_review(
-                Draft {
-                    id: Some(review_id),
-                    title: format!("Revisão do Sonho — {}", name(dir, pid)),
-                    body,
-                    kind: Kind::Summary,
-                    evidence: Some(evidence_tag),
-                    ..Draft::default()
-                },
-                versions,
-            )?;
             counts.new += 1;
 
             // Atualiza o registro final com todos os snapshots de desfazer das ações aplicadas.
@@ -574,6 +579,7 @@ fn recorded_revision(text: &str) -> Option<u64> {
 fn apply_actions(
     store: &Store,
     actions: &[ConsolidationAction],
+    sources: &BTreeMap<String, Source>,
     evidence_tag: &str,
     live: &mut BTreeMap<String, Note>,
     change: &mut super::PlaceChange,
@@ -600,9 +606,13 @@ fn apply_actions(
                 let target_slug = if topic.is_empty() { title } else { topic };
                 // Promover o mesmo tema de novo atualiza a nota que o Sonho criou, sem acumular
                 // cópias com sufixo; nota fixada ou escrita por outra pessoa nunca é sobrescrita.
-                let reuse = match store.get(&slug_id(kind, target_slug, None)) {
+                let base_id = slug_id(kind, target_slug, None);
+                let seen = sources.get(&base_id).map(|source| source.revision);
+                let reuse = match store.get(&base_id) {
+                    // Só a versão que o modelo leu pode ser substituída pela promoção.
                     Ok(note)
-                        if note.kind == kind
+                        if seen == Some(note.revision)
+                            && note.kind == kind
                             && !note.pinned
                             && note.validity == Validity::Current
                             && note
