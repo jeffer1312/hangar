@@ -276,6 +276,7 @@ pub(in crate::app) struct ServerConfig {
     /// O que foi mexido e ainda não gravado, das páginas todas. Morre só na troca de servidor.
     draft: draft::Draft,
     saving: bool,
+    reload_after_save: bool,
     save_seq: u64,
     /// Número do salvar cujo "salvo" está no rodapé: some 2,5 s depois se nenhum outro o trocou.
     saved: Option<u64>,
@@ -856,8 +857,30 @@ impl Hangar {
     }
 
     pub(super) fn reload_server_config_if_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.server_config.saving {
+            self.server_config.reload_after_save = true;
+            return;
+        }
         if !self.server_config.fields.is_empty() {
             self.load_server_config(cx);
+        }
+    }
+
+    pub(super) fn unstage_bound_secret_drafts(&mut self, features: &[super::api_keys::Feature]) {
+        for feature in features {
+            let key = match feature {
+                super::api_keys::Feature::JevMain => Some("jev_api_key"),
+                super::api_keys::Feature::JevAux => Some("jev_aux_api_key"),
+                super::api_keys::Feature::VoiceTranscription => Some("groq_api_key"),
+                super::api_keys::Feature::VoiceOrg => Some("llm_api_key"),
+                super::api_keys::Feature::VoiceBriefing => Some("llm_briefing_api_key"),
+                super::api_keys::Feature::VoiceTts => Some("elevenlabs_api_key"),
+                super::api_keys::Feature::MemorySemantic
+                | super::api_keys::Feature::MemoryDream => None,
+            };
+            if let Some(k) = key {
+                self.server_config.draft.unstage(k);
+            }
         }
     }
 
@@ -1118,6 +1141,9 @@ impl Hangar {
                     }
                     // Erro de validação do backend chega como veio ("stall_seconds: …"); o rascunho fica intacto.
                     Err(error) => s.save_error = Some(error),
+                }
+                if std::mem::take(&mut self.server_config.reload_after_save) {
+                    self.load_server_config(cx);
                 }
             }
             ServerConfigReply::QuietLoaded(seq, result) => {
@@ -1743,11 +1769,12 @@ impl Hangar {
                     cx,
                 ))
         });
+        let bound_central = api_keys::Feature::from_config_key(key).is_some_and(|f| self.has_api_key_binding(f));
         let removing = s.removing(key);
         let below = custom.or_else(|| matches!(field.kind, Kind::Text | Kind::Secret).then_some(input).flatten().map(|i| {
             let mask = (field.kind == Kind::Secret && !removing).then(|| s.secret_mask(key)).flatten();
             div().mt(px(8.)).flex().items_center().gap(px(10.))
-                .child(div().flex_1().min_w_0().child(Input::new(&i).small().disabled(off).aria_label(tr(field.label))))
+                .child(div().flex_1().min_w_0().child(Input::new(&i).small().disabled(off || bound_central).aria_label(tr(field.label))))
                 .children(mask.map(|mask| div().id(SharedString::from(format!("server-{key}-mask"))).flex_shrink_0().flex().items_center().gap(px(6.))
                     .text_size(px(12.5)).text_color(theme::muted())
                     .child(div().font_family(theme::MONO).child(mask)).child(tr("server_secret_set"))

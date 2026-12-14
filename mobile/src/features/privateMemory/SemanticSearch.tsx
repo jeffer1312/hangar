@@ -14,9 +14,10 @@ type Props = {
   reviewing: boolean;
   onCancel: () => void;
   onAction: (enabled?: boolean, firstPrompt?: boolean) => void;
+  onRefreshStatus: () => void;
 };
 
-export function SemanticSearch({ server, status, paused, busy, reviewing, onAction, onCancel }: Props) {
+export function SemanticSearch({ server, status, paused, busy, reviewing, onAction, onRefreshStatus, onCancel }: Props) {
   const description = [memorySemanticDescription(status)];
   if (status.first_prompt_supported === true) {
     description.push(m.memory_first_prompt_local());
@@ -30,7 +31,7 @@ export function SemanticSearch({ server, status, paused, busy, reviewing, onActi
       description={m.api_keys_semantic_key_hint()}
       noneLabel={m.api_keys_semantic_disabled()}
       disabled={busy}
-      onChanged={() => onAction()}
+      onChanged={onRefreshStatus}
     />
     <TourAnchor id="settings-memory-semantic">
       <PlainRow title={m.memory_semantic_title()} description={description.join('\n\n')} />
@@ -45,7 +46,7 @@ export function SemanticSearch({ server, status, paused, busy, reviewing, onActi
 }
 
 // A escolha só vive enquanto esta confirmação está aberta.
-function Review({ status, paused, busy, onAction, onCancel }: Omit<Props, 'reviewing' | 'server'>) {
+function Review({ status, paused, busy, onAction, onCancel }: Omit<Props, 'reviewing' | 'server' | 'onRefreshStatus'>) {
   const [includeFirstPrompt, setIncludeFirstPrompt] = useState(false);
   const canEnable = !busy && !paused && status.available && status.state === 'off' && !!status.consent_id;
   return <>

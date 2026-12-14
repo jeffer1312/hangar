@@ -277,3 +277,162 @@ async fn rejects_mcp_session_headers() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn short_secret_omits_tail_and_jev_rotation_preserves_custom_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let rt = RuntimeConfig::from_state(&st).unwrap();
+    let mut initial = Map::new();
+    initial.insert("jev_api_key".into(), json!("apik-initial-1234"));
+    initial.insert("jev_endpoint".into(), json!("https://proxy.empresa.local/v1"));
+    rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
+
+    let api = routes::router(st.clone());
+    let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
+    let jev_id = snap["bindings"]["jev_main"].as_str().unwrap().to_owned();
+
+    // Rotacionar chave do mesmo provedor preserva jev_endpoint customizado.
+    req(
+        &api,
+        Method::PATCH,
+        &format!("/api/api-keys/{jev_id}"),
+        Some(json!({ "secret": "apik-rotated-5678" })),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(rt.read()["jev_api_key"], "apik-rotated-5678");
+    assert_eq!(rt.read()["jev_endpoint"], "https://proxy.empresa.local/v1");
+
+    // Trocar de provedor (TypeSafe -> OpenRouter) limpa jev_endpoint antigo.
+    let or = req(
+        &api,
+        Method::POST,
+        "/api/api-keys",
+        Some(json!({
+            "provider": "openrouter",
+            "secret": "sk-or-v1-jev-9999",
+            "bind_feature": "jev_main"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(rt.read()["jev_api_key"], "sk-or-v1-jev-9999");
+    assert!(rt.read().get("jev_endpoint").is_none());
+
+    // Segredo curto nunca devolve o segredo inteiro no campo `tail`.
+    let short = req(
+        &api,
+        Method::POST,
+        "/api/api-keys",
+        Some(json!({
+            "provider": "groq",
+            "secret": "abcd"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let short_id = short["created_id"].as_str().unwrap();
+    let entry = short["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == short_id)
+        .unwrap();
+    assert_eq!(entry["tail"], "");
+    let _ = or;
+}
+
+#[tokio::test]
+async fn transcription_queue_associates_migrated_items_and_updates_active_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let rt = RuntimeConfig::from_state(&st).unwrap();
+    let mut initial = Map::new();
+    initial.insert(
+        "transcription_providers".into(),
+        json!([
+            {
+                "id": "local-whisper",
+                "kind": "whisper_cpp",
+                "name": "Local",
+                "base_url": "",
+                "api_key": "",
+                "model": "",
+                "executable_path": "/usr/bin/whisper",
+                "model_path": "/tmp/ggml.bin",
+                "language": "pt",
+                "converter_path": ""
+            },
+            {
+                "id": "el-old",
+                "kind": "elevenlabs",
+                "name": "ElevenLabs antigo",
+                "base_url": "",
+                "api_key": "sk_el_migrated_8888",
+                "model": "scribe_v2"
+            }
+        ]),
+    );
+    rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
+
+    let api = routes::router(st.clone());
+    let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
+    let el_id = snap["bindings"]["voice_transcription"].as_str().unwrap().to_owned();
+
+    // Migração gravou api_key_id no item ElevenLabs preservando whisper_cpp.
+    let queue_after_mig = rt.read()["transcription_providers"].as_array().unwrap().clone();
+    assert_eq!(queue_after_mig.len(), 2);
+    assert_eq!(queue_after_mig[0]["id"], "local-whisper");
+    assert_eq!(queue_after_mig[1]["api_key_id"], el_id);
+
+    // Criar e vincular OpenAI substitui o item anterior e preserva whisper_cpp na fila ativa.
+    let created = req(
+        &api,
+        Method::POST,
+        "/api/api-keys",
+        Some(json!({
+            "provider": "openai",
+            "name": "OpenAI STT",
+            "secret": "sk-openai-stt-1111",
+            "bind_feature": "voice_transcription"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let oa_id = created["created_id"].as_str().unwrap();
+    let queue_after_bind = rt.read()["transcription_providers"].as_array().unwrap().clone();
+    assert_eq!(queue_after_bind.len(), 2);
+    assert_eq!(queue_after_bind[0]["id"], "local-whisper");
+    assert_eq!(queue_after_bind[1]["api_key_id"], oa_id);
+    assert_eq!(queue_after_bind[1]["kind"], "openai");
+    assert_eq!(queue_after_bind[1]["api_key"], "sk-openai-stt-1111");
+}
+
+#[tokio::test]
+async fn corrupt_runtime_keeps_migration_pending_and_manual_edit_reconciles() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let rt_path = dir.path().join(".claude/runtime-config.json");
+    std::fs::create_dir_all(rt_path.parent().unwrap()).unwrap();
+    std::fs::write(&rt_path, "{ invalid json").unwrap();
+
+    let api = routes::router(st.clone());
+    req(&api, Method::GET, "/api/api-keys", None, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(!path(&st.hangar_dir).exists(), "não deve gravar migrated=true com runtime ilegível");
+
+    // Repara o runtime e verifica que a migração agora conclui normalmente.
+    std::fs::write(&rt_path, r#"{"jev_api_key":"apik-repaired-4444"}"#).unwrap();
+    let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
+    assert!(snap["bindings"]["jev_main"].is_string());
+
+    // Edição manual divergente em /api/config desvincula jev_main.
+    let mut saved = Map::new();
+    saved.insert("jev_api_key".into(), json!("apik-manual-override-9999"));
+    let mut changes = Map::new();
+    changes.insert("jev_api_key".into(), json!("apik-manual-override-9999"));
+    reconcile_runtime_changes(&st, &saved, &changes, &BTreeSet::new());
+
+    let after = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
+    assert!(after["bindings"]["jev_main"].is_null());
+}

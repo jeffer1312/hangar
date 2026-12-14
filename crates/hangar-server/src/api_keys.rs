@@ -3,8 +3,6 @@
 //! as telas filtram por compatibilidade de provedor e apontam para a entrada pelo `id`.
 
 pub mod routes;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -190,15 +188,60 @@ pub struct ApiKeyEntry {
 }
 
 impl ApiKeyEntry {
+    /// Sufixo seguro só quando a política de máscara já revela os 4 últimos caracteres.
     pub fn tail(&self) -> String {
+        let masked = self.masked();
+        if masked.is_empty() || masked.chars().all(|c| c == '•' || c == '*') {
+            return String::new();
+        }
         let chars: Vec<char> = self.secret.chars().collect();
-        let start = chars.len().saturating_sub(4);
-        chars[start..].iter().collect()
+        if chars.len() < 8 {
+            return String::new();
+        }
+        let candidate: String = chars[chars.len() - 4..].iter().collect();
+        if masked.ends_with(&candidate) {
+            candidate
+        } else {
+            String::new()
+        }
     }
 
     pub fn masked(&self) -> String {
         crate::engines::store::mask(&self.secret)
     }
+}
+
+/// Pendências de propagação salvas junto ao cadastro para retomar automaticamente após erro parcial.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PendingPropagation {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub features: BTreeSet<Feature>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_jev_endpoint: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed_stt_keys: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub updated_stt_keys: BTreeSet<String>,
+}
+
+impl PendingPropagation {
+    fn is_empty(&self) -> bool {
+        self.features.is_empty()
+            && !self.clear_jev_endpoint
+            && self.removed_stt_keys.is_empty()
+            && self.updated_stt_keys.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.features.clear();
+        self.clear_jev_endpoint = false;
+        self.removed_stt_keys.clear();
+        self.updated_stt_keys.clear();
+    }
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -211,6 +254,8 @@ pub struct ApiKeysDoc {
     pub keys: Vec<ApiKeyEntry>,
     #[serde(default)]
     pub bindings: BTreeMap<Feature, String>,
+    #[serde(default, skip_serializing_if = "PendingPropagation::is_empty")]
+    pub pending: PendingPropagation,
 }
 
 const fn default_version() -> u32 {
@@ -383,91 +428,114 @@ fn upsert_migrated_key(
 }
 
 /// Migra uma vez as chaves já gravadas em `runtime-config.json` e `dream/config.json`,
-/// deduplicando entradas idênticas e preservando a compatibilidade com os campos existentes.
-fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> bool {
+/// deduplicando entradas idênticas, associando `api_key_id` na fila STT e preservando erros de leitura.
+fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<bool, Error> {
     if doc.migrated {
-        return false;
+        return Ok(false);
     }
     let now = now_secs();
 
-    if let Ok(rt) = RuntimeConfig::from_state(st) {
-        let values = rt.read();
-        let text = |k: &str| values.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
+    let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
+    let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
 
-        let jev_key = text("jev_api_key");
-        if !jev_key.is_empty() {
-            let (prov, url) = infer_jev_provider(&text("jev_endpoint"), &jev_key);
-            if let Some(id) = upsert_migrated_key(doc, prov, url, &jev_key, now) {
-                doc.bindings.entry(Feature::JevMain).or_insert(id);
+    // Lê a configuração de Sonho com erro explícito (arquivo ausente continua válido).
+    let dream_cfg = crate::dream::with_config_lock(|| {
+        let dream_path = crate::dream::Paths::of(st).config();
+        if !dream_path.exists() {
+            return Ok(None);
+        }
+        crate::dream::load_config(st).map(Some).map_err(Error::Io)
+    })?;
+
+    let text = |k: &str| values.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
+
+    let jev_key = text("jev_api_key");
+    if !jev_key.is_empty() {
+        let (prov, url) = infer_jev_provider(&text("jev_endpoint"), &jev_key);
+        if let Some(id) = upsert_migrated_key(doc, prov, url, &jev_key, now) {
+            doc.bindings.entry(Feature::JevMain).or_insert(id);
+        }
+    }
+
+    let aux_key = text("jev_aux_api_key");
+    if !aux_key.is_empty() {
+        let (prov, url) = infer_llm_provider(&text("jev_aux_base_url"), &aux_key);
+        if Feature::JevAux.accepts(prov) {
+            if let Some(id) = upsert_migrated_key(doc, prov, url, &aux_key, now) {
+                doc.bindings.entry(Feature::JevAux).or_insert(id);
             }
         }
+    }
 
-        let aux_key = text("jev_aux_api_key");
-        if !aux_key.is_empty() {
-            let (prov, url) = infer_llm_provider(&text("jev_aux_base_url"), &aux_key);
-            if Feature::JevAux.accepts(prov) {
-                if let Some(id) = upsert_migrated_key(doc, prov, url, &aux_key, now) {
-                    doc.bindings.entry(Feature::JevAux).or_insert(id);
-                }
+    let llm_key = text("llm_api_key");
+    if !llm_key.is_empty() {
+        let (prov, url) = infer_llm_provider(&text("llm_base_url"), &llm_key);
+        if Feature::VoiceOrg.accepts(prov) {
+            if let Some(id) = upsert_migrated_key(doc, prov, url, &llm_key, now) {
+                doc.bindings.entry(Feature::VoiceOrg).or_insert(id);
             }
         }
+    }
 
-        let llm_key = text("llm_api_key");
-        if !llm_key.is_empty() {
-            let (prov, url) = infer_llm_provider(&text("llm_base_url"), &llm_key);
-            if Feature::VoiceOrg.accepts(prov) {
-                if let Some(id) = upsert_migrated_key(doc, prov, url, &llm_key, now) {
-                    doc.bindings.entry(Feature::VoiceOrg).or_insert(id);
-                }
+    let brief_key = text("llm_briefing_api_key");
+    if !brief_key.is_empty() {
+        let (prov, url) = infer_llm_provider(&text("llm_briefing_base_url"), &brief_key);
+        if Feature::VoiceBriefing.accepts(prov) {
+            if let Some(id) = upsert_migrated_key(doc, prov, url, &brief_key, now) {
+                doc.bindings.entry(Feature::VoiceBriefing).or_insert(id);
             }
         }
+    }
 
-        let brief_key = text("llm_briefing_api_key");
-        if !brief_key.is_empty() {
-            let (prov, url) = infer_llm_provider(&text("llm_briefing_base_url"), &brief_key);
-            if Feature::VoiceBriefing.accepts(prov) {
-                if let Some(id) = upsert_migrated_key(doc, prov, url, &brief_key, now) {
-                    doc.bindings.entry(Feature::VoiceBriefing).or_insert(id);
-                }
+    let tts_key = text("elevenlabs_api_key");
+    if !tts_key.is_empty() {
+        if let Some(id) = upsert_migrated_key(doc, Provider::Elevenlabs, String::new(), &tts_key, now) {
+            doc.bindings.entry(Feature::VoiceTts).or_insert(id);
+        }
+    }
+
+    let groq_key = text("groq_api_key");
+    if !groq_key.is_empty() {
+        let (prov, url) = infer_stt_provider("openai", &text("transcription_base_url"), &groq_key);
+        if Feature::VoiceTranscription.accepts(prov) {
+            if let Some(id) = upsert_migrated_key(doc, prov, url, &groq_key, now) {
+                doc.bindings.entry(Feature::VoiceTranscription).or_insert(id);
             }
         }
+    }
 
-        let tts_key = text("elevenlabs_api_key");
-        if !tts_key.is_empty() {
-            if let Some(id) = upsert_migrated_key(doc, Provider::Elevenlabs, String::new(), &tts_key, now) {
-                doc.bindings.entry(Feature::VoiceTts).or_insert(id);
+    if let Some(items) = values.get("transcription_providers").and_then(Value::as_array) {
+        let mut updated_items = items.clone();
+        let mut items_changed = false;
+        for item in &mut updated_items {
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+            if kind == "whisper_cpp" {
+                continue;
             }
-        }
-
-        let groq_key = text("groq_api_key");
-        if !groq_key.is_empty() {
-            let (prov, url) = infer_stt_provider("openai", &text("transcription_base_url"), &groq_key);
-            if Feature::VoiceTranscription.accepts(prov) {
-                if let Some(id) = upsert_migrated_key(doc, prov, url, &groq_key, now) {
-                    doc.bindings.entry(Feature::VoiceTranscription).or_insert(id);
-                }
-            }
-        }
-
-        if let Some(items) = values.get("transcription_providers").and_then(Value::as_array) {
-            for item in items {
-                let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
-                if kind == "whisper_cpp" {
-                    continue;
-                }
-                let secret = item.get("api_key").and_then(Value::as_str).unwrap_or("");
-                let base_url = item.get("base_url").and_then(Value::as_str).unwrap_or("");
-                if !secret.trim().is_empty() {
-                    let (prov, url) = infer_stt_provider(kind, base_url, secret);
-                    if let Some(id) = upsert_migrated_key(doc, prov, url, secret, now) {
-                        doc.bindings.entry(Feature::VoiceTranscription).or_insert(id);
+            let secret = item.get("api_key").and_then(Value::as_str).unwrap_or("").to_owned();
+            let base_url = item.get("base_url").and_then(Value::as_str).unwrap_or("").to_owned();
+            if !secret.trim().is_empty() {
+                let (prov, url) = infer_stt_provider(kind, &base_url, &secret);
+                if let Some(id) = upsert_migrated_key(doc, prov, url, &secret, now) {
+                    doc.bindings.entry(Feature::VoiceTranscription).or_insert(id.clone());
+                    if item.get("api_key_id").and_then(Value::as_str) != Some(id.as_str()) {
+                        if let Some(obj) = item.as_object_mut() {
+                            obj.insert("api_key_id".into(), json!(id));
+                            items_changed = true;
+                        }
                     }
                 }
             }
         }
+        if items_changed {
+            let mut changes = Map::new();
+            changes.insert("transcription_providers".into(), Value::Array(updated_items));
+            rt.apply_checked(&changes, &BTreeSet::new())
+                .map_err(|e| Error::Io(e.message))?;
+        }
     }
 
-    if let Ok(dream_cfg) = crate::dream::load_config(st) {
+    if let Some(dream_cfg) = dream_cfg {
         let dream_key = dream_cfg.api_key.trim();
         if !dream_key.is_empty() {
             if let Some(id) = upsert_migrated_key(doc, Provider::Anthropic, String::new(), dream_key, now) {
@@ -477,18 +545,42 @@ fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> bool {
     }
 
     doc.migrated = true;
-    true
+    Ok(true)
+}
+
+fn flush_pending_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<(), Error> {
+    if doc.pending.is_empty() {
+        return Ok(());
+    }
+    let removed_stt: Vec<String> = doc.pending.removed_stt_keys.iter().cloned().collect();
+    for old_id in &removed_stt {
+        sync_stt_items_for_key(st, old_id, None)?;
+    }
+    let updated_stt: Vec<String> = doc.pending.updated_stt_keys.iter().cloned().collect();
+    for key_id in &updated_stt {
+        if let Some(entry) = doc.keys.iter().find(|k| &k.id == key_id) {
+            sync_stt_items_for_key(st, key_id, Some(entry))?;
+        }
+    }
+    if !doc.pending.features.is_empty() {
+        let features: Vec<Feature> = doc.pending.features.iter().copied().collect();
+        propagate_features(st, doc, &features, doc.pending.clear_jev_endpoint)?;
+    }
+    doc.pending.clear();
+    save_raw(&st.hangar_dir, doc)?;
+    Ok(())
 }
 
 fn load_migrated_locked(st: &AppState) -> Result<ApiKeysDoc, Error> {
     let mut doc = load_raw(&st.hangar_dir)?;
     let had_file = path(&st.hangar_dir).exists();
-    if migrate_existing_locked(st, &mut doc) && (!doc.keys.is_empty() || had_file) {
+    if migrate_existing_locked(st, &mut doc)? && (!doc.keys.is_empty() || had_file) {
         save_raw(&st.hangar_dir, &doc)?;
     }
     // Remove vínculos órfãos caso o arquivo tenha sido editado à mão.
     let ids: BTreeSet<&str> = doc.keys.iter().map(|k| k.id.as_str()).collect();
     doc.bindings.retain(|_, id| ids.contains(id.as_str()));
+    flush_pending_locked(st, &mut doc)?;
     Ok(doc)
 }
 
@@ -571,9 +663,7 @@ fn valid_semantic_secret(secret: &str) -> bool {
         && secret.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// Chave OpenRouter vinculada à busca por significado da memória privada (sem exigir Cofre).
-pub(crate) fn semantic_key(st: &AppState) -> Option<ResolvedSemanticKey> {
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+fn semantic_key_unlocked(st: &AppState) -> Option<ResolvedSemanticKey> {
     let doc = load_raw(&st.hangar_dir).ok()?;
     let key_id = doc.bindings.get(&Feature::MemorySemantic)?;
     let entry = doc.keys.iter().find(|k| &k.id == key_id)?;
@@ -588,11 +678,161 @@ pub(crate) fn semantic_key(st: &AppState) -> Option<ResolvedSemanticKey> {
     })
 }
 
+/// Chave OpenRouter vinculada à busca por significado da memória privada (sem exigir Cofre).
+pub(crate) fn semantic_key(st: &AppState) -> Option<ResolvedSemanticKey> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    semantic_key_unlocked(st)
+}
+
+/// Executa `f` com a chave semântica vigente sob a mesma trava de alterações de vínculo.
+pub(crate) fn with_semantic_key_lock<R>(
+    st: &AppState,
+    f: impl FnOnce(Option<ResolvedSemanticKey>) -> R,
+) -> R {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let key = semantic_key_unlocked(st);
+    f(key)
+}
+
+/// Reconcilia uma gravação manual em `dream/config.json`: se o segredo divergente mudou, desvincula.
+pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature, new_secret: &str) {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(mut doc) = load_raw(&st.hangar_dir) else {
+        return;
+    };
+    let Some(bound_id) = doc.bindings.get(&feature) else {
+        return;
+    };
+    let matches_bound = doc
+        .keys
+        .iter()
+        .find(|k| &k.id == bound_id)
+        .is_some_and(|k| k.secret.trim() == new_secret.trim());
+    if !matches_bound {
+        doc.bindings.remove(&feature);
+        let _ = save_raw(&st.hangar_dir, &doc);
+    }
+}
+
+/// Reconcilia uma gravação manual em `POST /api/config`: se um campo secreto divergir do vínculo, desvincula.
+pub(crate) fn reconcile_runtime_changes(
+    st: &AppState,
+    saved: &Map<String, Value>,
+    changes: &Map<String, Value>,
+    remove: &BTreeSet<String>,
+) {
+    const MAP: &[(&str, Feature)] = &[
+        ("jev_api_key", Feature::JevMain),
+        ("jev_aux_api_key", Feature::JevAux),
+        ("groq_api_key", Feature::VoiceTranscription),
+        ("llm_api_key", Feature::VoiceOrg),
+        ("llm_briefing_api_key", Feature::VoiceBriefing),
+        ("elevenlabs_api_key", Feature::VoiceTts),
+    ];
+    let touched = MAP
+        .iter()
+        .any(|(k, _)| changes.contains_key(*k) || remove.contains(*k))
+        || changes.contains_key("transcription_providers")
+        || remove.contains("transcription_providers");
+    if !touched {
+        return;
+    }
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(mut doc) = load_raw(&st.hangar_dir) else {
+        return;
+    };
+    let mut dirty = false;
+    for &(field, feature) in MAP {
+        if !changes.contains_key(field) && !remove.contains(field) {
+            continue;
+        }
+        let Some(bound_id) = doc.bindings.get(&feature) else {
+            continue;
+        };
+        let Some(entry) = doc.keys.iter().find(|k| &k.id == bound_id) else {
+            continue;
+        };
+        // ElevenLabs STT mora em `transcription_providers`, não em `groq_api_key`.
+        if feature == Feature::VoiceTranscription && entry.provider == Provider::Elevenlabs {
+            continue;
+        }
+        let current = saved
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if current != entry.secret.trim() {
+            doc.bindings.remove(&feature);
+            dirty = true;
+        }
+    }
+    if changes.contains_key("transcription_providers") || remove.contains("transcription_providers") {
+        if let Some(bound_id) = doc.bindings.get(&Feature::VoiceTranscription).cloned() {
+            if let Some(entry) = doc.keys.iter().find(|k| k.id == bound_id) {
+                let items = saved
+                    .get("transcription_providers")
+                    .and_then(Value::as_array);
+                let has_linked = items.is_some_and(|list| {
+                    list.iter().any(|item| {
+                        item.get("api_key_id").and_then(Value::as_str) == Some(bound_id.as_str())
+                    })
+                });
+                let non_empty = items.is_some_and(|list| !list.is_empty());
+                if (entry.provider == Provider::Elevenlabs || non_empty) && !has_linked {
+                    doc.bindings.remove(&Feature::VoiceTranscription);
+                    dirty = true;
+                }
+            }
+        }
+    }
+    if dirty {
+        let _ = save_raw(&st.hangar_dir, &doc);
+    }
+}
+
+/// Insere ou atualiza o item gerenciado na fila `transcription_providers`, preservando itens locais e modelos.
+fn upsert_stt_queue_item(
+    list: &mut Vec<Value>,
+    entry: &ApiKeyEntry,
+) {
+    let kind = match entry.provider {
+        Provider::Elevenlabs => "elevenlabs",
+        _ => "openai",
+    };
+    let base_url = match entry.provider {
+        Provider::Elevenlabs => String::new(),
+        other => other.effective_base_url(&entry.base_url),
+    };
+    if let Some(item) = list.iter_mut().find(|p| {
+        p.get("api_key_id").and_then(Value::as_str) == Some(&entry.id)
+            || (entry.provider == Provider::Elevenlabs
+                && p.get("kind").and_then(Value::as_str) == Some("elevenlabs")
+                && p.get("api_key_id").is_none())
+    }) {
+        item["kind"] = json!(kind);
+        item["base_url"] = json!(base_url);
+        item["api_key"] = json!(entry.secret);
+        item["api_key_id"] = json!(entry.id);
+    } else {
+        list.push(json!({
+            "id": format!("key-{}", entry.id),
+            "kind": kind,
+            "name": entry.name,
+            "base_url": base_url,
+            "api_key": entry.secret,
+            "api_key_id": entry.id,
+            // Modelo em branco delega ao padrão do transcritor (`scribe_v2` no ElevenLabs, Whisper padrão nos demais).
+            "model": "",
+        }));
+    }
+}
+
 /// Aplica nos consumidores reais (RuntimeConfig, Dream, Embeddings) os vínculos afetados.
 fn propagate_features(
     st: &AppState,
     doc: &ApiKeysDoc,
     features: &[Feature],
+    clear_jev_endpoint: bool,
 ) -> Result<(), Error> {
     let mut rt_changes = Map::new();
     let mut rt_remove = BTreeSet::new();
@@ -615,8 +855,10 @@ fn propagate_features(
             Feature::JevMain => {
                 if let Some(entry) = bound {
                     rt_changes.insert("jev_api_key".into(), json!(entry.secret));
-                    // Limpa endpoint customizado antigo quando troca entre TypeSafe e OpenRouter.
-                    rt_remove.insert("jev_endpoint".into());
+                    // Só limpa `jev_endpoint` quando o provedor muda, preservando URL personalizada na rotação.
+                    if clear_jev_endpoint {
+                        rt_remove.insert("jev_endpoint".into());
+                    }
                 } else {
                     rt_remove.insert("jev_api_key".into());
                     rt_remove.insert("jev_endpoint".into());
@@ -637,7 +879,20 @@ fn propagate_features(
                 }
             }
             Feature::VoiceTranscription => {
+                let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
+                let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+                let mut list = values
+                    .get("transcription_providers")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let queue_active = !list.is_empty();
+
                 if let Some(entry) = bound {
+                    if entry.provider == Provider::Elevenlabs || queue_active {
+                        upsert_stt_queue_item(&mut list, entry);
+                        rt_changes.insert("transcription_providers".into(), Value::Array(list));
+                    }
                     match entry.provider {
                         Provider::Groq => {
                             rt_changes.insert("groq_api_key".into(), json!(entry.secret));
@@ -649,35 +904,6 @@ fn propagate_features(
                                 "transcription_base_url".into(),
                                 json!(entry.provider.effective_base_url(&entry.base_url)),
                             );
-                        }
-                        Provider::Elevenlabs => {
-                            // Para ElevenLabs STT, atualiza ou insere item compatível em `transcription_providers`.
-                            if let Ok(rt) = RuntimeConfig::from_state(st) {
-                                let values = rt.read();
-                                let mut list = values
-                                    .get("transcription_providers")
-                                    .and_then(Value::as_array)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                if let Some(item) = list.iter_mut().find(|p| {
-                                    p.get("api_key_id").and_then(Value::as_str) == Some(&entry.id)
-                                        || p.get("kind").and_then(Value::as_str) == Some("elevenlabs")
-                                }) {
-                                    item["api_key"] = json!(entry.secret);
-                                    item["api_key_id"] = json!(entry.id);
-                                } else {
-                                    list.push(json!({
-                                        "id": format!("key-{}", entry.id),
-                                        "kind": "elevenlabs",
-                                        "name": entry.name,
-                                        "base_url": "",
-                                        "api_key": entry.secret,
-                                        "api_key_id": entry.id,
-                                        "model": "scribe_v1",
-                                    }));
-                                }
-                                rt_changes.insert("transcription_providers".into(), Value::Array(list));
-                            }
                         }
                         _ => {}
                     }
@@ -728,10 +954,13 @@ fn propagate_features(
     }
 
     if let Some(secret) = update_dream {
-        let mut cfg = crate::dream::load_config(st).map_err(Error::Io)?;
-        cfg.api_key = secret;
-        cfg.save(&crate::dream::Paths::of(st).config())
-            .map_err(|e| Error::Io(format!("dream_io: {e}")))?;
+        crate::dream::with_config_lock(|| -> Result<(), Error> {
+            let mut cfg = crate::dream::load_config(st).map_err(Error::Io)?;
+            cfg.api_key = secret;
+            cfg.save(&crate::dream::Paths::of(st).config())
+                .map_err(|e| Error::Io(format!("dream_io: {e}")))?;
+            Ok(())
+        })?;
         crate::dream::WAKE.notify_one();
     }
 
@@ -744,10 +973,8 @@ fn propagate_features(
 
 /// Atualiza itens de `transcription_providers` que referenciam `key_id` quando uma chave muda ou é excluída.
 fn sync_stt_items_for_key(st: &AppState, key_id: &str, updated: Option<&ApiKeyEntry>) -> Result<(), Error> {
-    let Ok(rt) = RuntimeConfig::from_state(st) else {
-        return Ok(());
-    };
-    let values = rt.read();
+    let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
+    let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
     let Some(items) = values.get("transcription_providers").and_then(Value::as_array) else {
         return Ok(());
     };
@@ -764,7 +991,7 @@ fn sync_stt_items_for_key(st: &AppState, key_id: &str, updated: Option<&ApiKeyEn
                 }
                 next.push(cloned);
             }
-            // Se a chave foi excluída, o item vinculado a ela é removido da fila de transcrição.
+            // Se a chave foi excluída ou substituída, o item vinculado a ela é removido da fila de transcrição.
         } else {
             next.push(item.clone());
         }
@@ -776,6 +1003,43 @@ fn sync_stt_items_for_key(st: &AppState, key_id: &str, updated: Option<&ApiKeyEn
             .map_err(|e| Error::Io(e.message))?;
     }
     Ok(())
+}
+
+/// Registra a transição de vínculo de um recurso em `doc` e nas pendências de propagação.
+fn apply_binding_transition(
+    doc: &mut ApiKeysDoc,
+    feature: Feature,
+    next_id: Option<&str>,
+) {
+    let previous_id = doc.bindings.get(&feature).cloned();
+    let previous_provider = previous_id
+        .as_deref()
+        .and_then(|old| doc.keys.iter().find(|k| k.id == old))
+        .map(|k| k.provider);
+    let next_provider = next_id
+        .and_then(|nid| doc.keys.iter().find(|k| k.id == nid))
+        .map(|k| k.provider);
+
+    match next_id {
+        Some(id) => {
+            doc.bindings.insert(feature, id.to_owned());
+        }
+        None => {
+            doc.bindings.remove(&feature);
+        }
+    }
+
+    doc.pending.features.insert(feature);
+    if feature == Feature::JevMain && previous_provider != next_provider {
+        doc.pending.clear_jev_endpoint = true;
+    }
+    if feature == Feature::VoiceTranscription {
+        if let Some(old_id) = previous_id {
+            if Some(old_id.as_str()) != next_id {
+                doc.pending.removed_stt_keys.insert(old_id);
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -843,13 +1107,11 @@ pub fn create(st: &AppState, req: CreateRequest) -> Result<(String, Value), Erro
     });
 
     if let Some(feature) = req.bind_feature {
-        doc.bindings.insert(feature, id.clone());
+        apply_binding_transition(&mut doc, feature, Some(&id));
     }
 
     save_raw(&st.hangar_dir, &doc)?;
-    if let Some(feature) = req.bind_feature {
-        propagate_features(st, &doc, &[feature])?;
-    }
+    flush_pending_locked(st, &mut doc)?;
     Ok((id, serialize_snapshot(&doc)))
 }
 
@@ -919,8 +1181,7 @@ pub fn update(st: &AppState, id: &str, req: UpdateRequest) -> Result<Value, Erro
     }
 
     entry.updated_at = now_secs();
-    doc.keys[idx] = entry.clone();
-    save_raw(&st.hangar_dir, &doc)?;
+    doc.keys[idx] = entry;
 
     if secret_or_url_changed {
         let affected: Vec<Feature> = doc
@@ -929,12 +1190,14 @@ pub fn update(st: &AppState, id: &str, req: UpdateRequest) -> Result<Value, Erro
             .filter(|(_, bound_id)| bound_id.as_str() == id)
             .map(|(f, _)| *f)
             .collect();
-        if !affected.is_empty() {
-            propagate_features(st, &doc, &affected)?;
+        for f in affected {
+            doc.pending.features.insert(f);
         }
-        sync_stt_items_for_key(st, id, Some(&entry))?;
+        doc.pending.updated_stt_keys.insert(id.to_owned());
     }
 
+    save_raw(&st.hangar_dir, &doc)?;
+    flush_pending_locked(st, &mut doc)?;
     Ok(serialize_snapshot(&doc))
 }
 
@@ -956,44 +1219,40 @@ pub fn delete(st: &AppState, id: &str) -> Result<Value, Error> {
         .collect();
     doc.bindings.retain(|_, bound_id| bound_id.as_str() != id);
 
-    save_raw(&st.hangar_dir, &doc)?;
-    if !affected.is_empty() {
-        propagate_features(st, &doc, &affected)?;
+    for f in affected {
+        doc.pending.features.insert(f);
+        if f == Feature::JevMain {
+            doc.pending.clear_jev_endpoint = true;
+        }
     }
-    sync_stt_items_for_key(st, id, None)?;
+    doc.pending.removed_stt_keys.insert(id.to_owned());
+
+    save_raw(&st.hangar_dir, &doc)?;
+    flush_pending_locked(st, &mut doc)?;
     Ok(serialize_snapshot(&doc))
 }
 
 pub fn bind(st: &AppState, feature: Feature, key_id: Option<&str>) -> Result<Value, Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc = load_migrated_locked(st)?;
-    let previous_id = doc.bindings.get(&feature).cloned();
     let next_id = key_id.map(str::trim).filter(|s| !s.is_empty());
 
-    match next_id {
-        Some(id) => {
-            let entry = doc.keys.iter().find(|k| k.id == id).ok_or(Error::NotFound)?;
-            if !feature.accepts(entry.provider) {
-                return Err(Error::Incompatible);
-            }
-            if feature == Feature::MemorySemantic && !valid_semantic_secret(entry.secret.trim()) {
-                return Err(Error::Invalid("api_key_invalid_openrouter", "a chave do OpenRouter deve começar com sk-or-".into()));
-            }
-            doc.bindings.insert(feature, id.to_owned());
+    if let Some(id) = next_id {
+        let entry = doc.keys.iter().find(|k| k.id == id).ok_or(Error::NotFound)?;
+        if !feature.accepts(entry.provider) {
+            return Err(Error::Incompatible);
         }
-        None => {
-            doc.bindings.remove(&feature);
+        if feature == Feature::MemorySemantic && !valid_semantic_secret(entry.secret.trim()) {
+            return Err(Error::Invalid("api_key_invalid_openrouter", "a chave do OpenRouter deve começar com sk-or-".into()));
         }
     }
 
+    apply_binding_transition(&mut doc, feature, next_id);
+
     save_raw(&st.hangar_dir, &doc)?;
-    if feature == Feature::VoiceTranscription {
-        if let Some(old_id) = previous_id.as_deref() {
-            if Some(old_id) != next_id {
-                sync_stt_items_for_key(st, old_id, None)?;
-            }
-        }
-    }
-    propagate_features(st, &doc, &[feature])?;
+    flush_pending_locked(st, &mut doc)?;
     Ok(serialize_snapshot(&doc))
 }
+
+#[cfg(test)]
+mod tests;

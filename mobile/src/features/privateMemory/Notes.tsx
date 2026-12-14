@@ -37,6 +37,13 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [invalidDraft, setInvalidDraft] = useState(false);
   const active = useRef(false);
   const pending = useRef(false);
+  const semanticRefreshQueued = useRef(false);
+
+  const runSemanticRefresh = useCallback(async () => {
+    const result = await api.semanticStatus();
+    if (!active.current) return;
+    setList((prev) => (prev ? { ...prev, semantic: result.semantic } : prev));
+  }, [api]);
 
   const request = useCallback(async (act:()=>Promise<void>, operation?: 'save' | 'semantic')=>{
     if (!active.current || pending.current) return;
@@ -66,8 +73,23 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
         setError(code === 'memory_private' ? m.memory_sync_private()
           : status === 409 || code === 'memory_scope_changed' ? m.memory_beta_scope_changed() : m.memory_beta_load_error());
       }
-    } finally { pending.current=false; setBusy(false); }
-  }, []);
+    } finally {
+      pending.current=false;
+      setBusy(false);
+      if (semanticRefreshQueued.current && active.current) {
+        semanticRefreshQueued.current = false;
+        void request(runSemanticRefresh, 'semantic');
+      }
+    }
+  }, [runSemanticRefresh]);
+
+  const refreshSemantic = useCallback(() => {
+    if (pending.current) {
+      semanticRefreshQueued.current = true;
+      return;
+    }
+    void request(runSemanticRefresh, 'semantic');
+  }, [request, runSemanticRefresh]);
   const search = useCallback(async (text:string, submitted?:MemorySemantic) => {
     const result=await api.search(text, submitted);
     setListChanged(false);
@@ -221,6 +243,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       </TourAnchor> : null}
       {semantic ? <SemanticSearch server={server} status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
         onCancel={() => setReviewing(false)}
+        onRefreshStatus={refreshSemantic}
         onAction={(enabled, firstPrompt) => void request(async () => {
           const result = enabled === undefined ? await api.semanticStatus() : await api.semantic(enabled, semantic, firstPrompt);
           setList({...list, semantic:result.semantic});

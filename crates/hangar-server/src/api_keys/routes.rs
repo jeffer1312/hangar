@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, patch, put};
 use hangar_core::http::json_response;
@@ -18,6 +18,21 @@ use crate::mcp::identity;
 use crate::routes::AppState;
 
 const BODY_LIMIT: usize = 32 * 1024;
+
+pub(crate) fn matches(method: &Method, path: &str) -> bool {
+    if path == "/api/api-keys" {
+        return matches!(*method, Method::GET | Method::POST);
+    }
+    if let Some(rest) = path.strip_prefix("/api/api-keys/bindings/") {
+        return *method == Method::PUT && !rest.is_empty() && !rest.contains('/');
+    }
+    if let Some(id) = path.strip_prefix("/api/api-keys/") {
+        return matches!(*method, Method::PATCH | Method::DELETE)
+            && !id.is_empty()
+            && !id.contains('/');
+    }
+    false
+}
 
 pub(crate) fn router(st: Arc<AppState>) -> Router {
     Router::new()

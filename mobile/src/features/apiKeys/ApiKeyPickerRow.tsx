@@ -10,6 +10,8 @@ import {
   type Server,
 } from '@hangar/core';
 import { PickerRow } from '../dream/rows';
+import { MachineRow } from '../machines/MachineRows';
+import { Notice } from '../machines/parts';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -17,6 +19,7 @@ import { ApiKeySheet } from './ApiKeySheet';
 import { entryOptionLabel, featureLabel, providerLabel } from './labels';
 
 const NONE_ID = '__none__';
+const EMPTY_ID = '__empty__';
 const NEW_ID = '__new__';
 const MANAGE_ID = '__manage__';
 
@@ -28,6 +31,9 @@ export function ApiKeyPickerRow({
   noneLabel,
   disabled,
   onChanged,
+  onBoundChange,
+  onBusyChange,
+  onReturnFocus,
 }: {
   server: Server | null | undefined;
   feature: ApiKeyFeature;
@@ -36,42 +42,89 @@ export function ApiKeyPickerRow({
   noneLabel?: string;
   disabled?: boolean;
   onChanged?: () => void;
+  onBoundChange?: (bound: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
+  onReturnFocus?: () => void;
 }) {
   const router = useRouter();
   const [snapshot, setSnapshot] = useState<ApiKeysSnapshot | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [unsupported, setUnsupported] = useState(false);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const seq = useRef(0);
+  const lastBoundRef = useRef<boolean | null>(null);
+  const mountedOnce = useRef(false);
+
+  const reportBusy = useCallback(
+    (next: boolean) => {
+      setBusy(next);
+      onBusyChange?.(next);
+    },
+    [onBusyChange],
+  );
+
+  const reportBound = useCallback(
+    (snap: ApiKeysSnapshot | null) => {
+      const bound = Boolean(snap?.bindings?.[feature]);
+      if (lastBoundRef.current !== bound) {
+        lastBoundRef.current = bound;
+        onBoundChange?.(bound);
+      }
+    },
+    [feature, onBoundChange],
+  );
 
   const load = useCallback(() => {
     if (!server) return;
     const id = ++seq.current;
     setUnsupported(false);
+    setLoading(true);
+    setLoadError('');
     listApiKeys(server)
       .then((next) => {
-        if (id === seq.current) setSnapshot(next);
+        if (id !== seq.current) return;
+        setSnapshot(next);
+        reportBound(next);
       })
       .catch((e: unknown) => {
         if (id !== seq.current) return;
-        if ((e as { status?: number })?.status === 404) setUnsupported(true);
+        if ((e as { status?: number })?.status === 404) {
+          setUnsupported(true);
+          reportBound(null);
+          return;
+        }
+        setLoadError(e instanceof Error && e.message ? e.message : m.api_keys_error_load());
+      })
+      .finally(() => {
+        if (id === seq.current) setLoading(false);
       });
-  }, [server?.id, server?.baseUrl, server?.token]);
+  }, [server?.id, server?.baseUrl, server?.token, reportBound]);
 
   useEffect(() => {
     setSnapshot(null);
+    setLoadError('');
+    reportBound(null);
     return () => {
       seq.current++;
+      reportBusy(false);
     };
-  }, [server?.id, server?.baseUrl, server?.token]);
+  }, [server?.id, server?.baseUrl, server?.token, reportBound, reportBusy]);
 
   useFocusEffect(
     useCallback(() => {
+      if (mountedOnce.current) {
+        onReturnFocus?.();
+      } else {
+        mountedOnce.current = true;
+      }
       load();
       return () => {
         seq.current++;
+        reportBusy(false);
       };
-    }, [load]),
+    }, [load, reportBusy, onReturnFocus]),
   );
 
   if (!server || unsupported) return null;
@@ -88,21 +141,23 @@ export function ApiKeyPickerRow({
       : m.api_keys_add_inline();
 
   const onPick = (picked: string) => {
+    if (picked === EMPTY_ID) return;
     if (picked === NEW_ID) {
       setCreating(true);
       return;
     }
     if (picked === MANAGE_ID) {
-      router.push('/config/api-keys' as never);
+      router.push({ pathname: '/config/api-keys', params: { serverId: server.id } } as never);
       return;
     }
     const targetId = picked === NONE_ID ? null : picked;
     const reqId = ++seq.current;
-    setBusy(true);
+    reportBusy(true);
     bindApiKey(server, feature, targetId)
       .then((next) => {
         if (reqId !== seq.current) return;
         setSnapshot(next);
+        reportBound(next);
         toast.ok(
           targetId
             ? m.api_keys_bound_notice({ feature: featureLabel(feature) })
@@ -116,24 +171,47 @@ export function ApiKeyPickerRow({
         haptic.error();
       })
       .finally(() => {
-        if (reqId === seq.current) setBusy(false);
+        if (reqId === seq.current) reportBusy(false);
       });
   };
+
+  if (loadError && !snapshot) {
+    return (
+      <>
+        <Notice text={loadError} error />
+        <MachineRow
+          title={m.lista_tentar_novamente()}
+          action
+          disabled={loading}
+          onPress={load}
+        />
+      </>
+    );
+  }
+
+  const valueText =
+    !snapshot && loading
+      ? m.comum_carregando()
+      : current
+        ? entryOptionLabel(current, multi)
+        : noneText;
 
   return (
     <>
       <PickerRow
         title={title ?? m.api_keys_select_label()}
         description={description ?? m.api_keys_select_hint()}
-        value={current ? entryOptionLabel(current, multi) : noneText}
+        value={valueText}
         disabled={disabled || busy || !snapshot}
         options={[
           { id: NONE_ID, title: noneText, selected: !current },
-          ...compat.map((k) => ({
-            id: k.id,
-            title: entryOptionLabel(k, multi),
-            selected: k.id === current?.id,
-          })),
+          ...(compat.length
+            ? compat.map((k) => ({
+                id: k.id,
+                title: entryOptionLabel(k, multi),
+                selected: k.id === current?.id,
+              }))
+            : [{ id: EMPTY_ID, title: m.api_keys_empty_hint(), selected: false, disabled: true }]),
           { id: NEW_ID, title: addText, selected: false },
           { id: MANAGE_ID, title: m.api_keys_select_manage(), selected: false },
         ]}
@@ -148,6 +226,7 @@ export function ApiKeyPickerRow({
           onClose={() => setCreating(false)}
           onChanged={(next) => {
             setSnapshot(next);
+            reportBound(next);
             onChanged?.();
           }}
         />

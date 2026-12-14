@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshControl } from 'react-native';
-import { Stack } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import { listApiKeys, type ApiKeyEntry, type ApiKeysSnapshot } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
@@ -14,12 +14,16 @@ import * as m from '@hangar/core/src/paraglide/messages';
 const errMsg = (e: unknown) => (e instanceof Error && e.message ? e.message : m.api_keys_error_load());
 
 export default function ApiKeysScreen() {
-  const server = useServers((s) => s.active());
+  const { serverId } = useLocalSearchParams<{ serverId?: string }>();
+  const server = useServers((s) =>
+    serverId ? s.servers.find((item) => item.id === serverId) ?? s.active() : s.active(),
+  );
   const [snapshot, setSnapshot] = useState<ApiKeysSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [editing, setEditing] = useState<ApiKeyEntry | 'new' | null>(null);
+  const [editing, setEditing] = useState<{ entry: ApiKeyEntry | null; openedGen: number } | null>(null);
   const seq = useRef(0);
+  const serverGen = useRef(0);
   const serverRef = useRef(server);
   serverRef.current = server;
 
@@ -42,6 +46,7 @@ export default function ApiKeysScreen() {
   }, []);
 
   useEffect(() => {
+    serverGen.current++;
     setSnapshot(null);
     setEditing(null);
     load();
@@ -76,7 +81,7 @@ export default function ApiKeysScreen() {
             <MachineRow
               title={m.api_keys_new()}
               action
-              onPress={() => setEditing('new')}
+              onPress={() => setEditing({ entry: null, openedGen: serverGen.current })}
             />
           </MachineGroup>
           {snapshot.keys.length ? (
@@ -90,7 +95,7 @@ export default function ApiKeysScreen() {
                     key={entry.id}
                     title={entry.name}
                     description={`${entrySubtitle(entry)}\n${uses}`}
-                    onPress={() => setEditing(entry)}
+                    onPress={() => setEditing({ entry, openedGen: serverGen.current })}
                   />
                 );
               })}
@@ -103,11 +108,18 @@ export default function ApiKeysScreen() {
       ) : null}
       {server && editing ? (
         <ApiKeySheet
+          key={`${editing.openedGen}:${editing.entry?.id ?? 'new'}`}
           server={server}
-          entry={editing === 'new' ? null : editing}
+          entry={editing.entry}
           existing={snapshot?.keys ?? []}
-          onClose={() => setEditing(null)}
-          onChanged={(next) => setSnapshot(next)}
+          onClose={() =>
+            setEditing((cur) => (cur?.openedGen === editing.openedGen ? null : cur))
+          }
+          onChanged={(next) => {
+            if (editing.openedGen !== serverGen.current) return;
+            seq.current++;
+            setSnapshot(next);
+          }}
         />
       ) : null}
     </Pagina>

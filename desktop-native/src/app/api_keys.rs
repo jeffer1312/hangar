@@ -75,6 +75,17 @@ pub(super) enum Feature {
 }
 
 impl Feature {
+    const ALL: [Self; 8] = [
+        Self::MemorySemantic,
+        Self::MemoryDream,
+        Self::JevMain,
+        Self::JevAux,
+        Self::VoiceTranscription,
+        Self::VoiceOrg,
+        Self::VoiceBriefing,
+        Self::VoiceTts,
+    ];
+
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::MemorySemantic => "memory_semantic",
@@ -210,11 +221,13 @@ impl Snapshot {
 #[derive(Default)]
 pub(super) struct ApiKeysState {
     pub(super) connection: u64,
+    pub(super) read_gen: u64,
     pub(super) loading: bool,
     pub(super) busy: bool,
     pub(super) snapshot: Option<Result<Snapshot, String>>,
     pub(super) notice: Option<String>,
     pub(super) error: Option<String>,
+    pub(super) error_feature: Option<Feature>,
 }
 
 fn default_provider_for(feature: Option<Feature>) -> Provider {
@@ -371,9 +384,13 @@ impl ApiKeyForm {
         } else {
             let mut map = serde_json::Map::new();
             map.insert("provider".into(), json!(provider.as_str()));
-            if !name.is_empty() {
-                map.insert("name".into(), json!(name));
-            }
+            // Envia o mesmo padrão exibido no placeholder quando o campo fica vazio, evitando divergência de idioma.
+            let final_name = if name.is_empty() {
+                self.existing.default_name_for(provider)
+            } else {
+                name
+            };
+            map.insert("name".into(), json!(final_name));
             if provider == Provider::Custom {
                 map.insert("base_url".into(), json!(base_url));
             }
@@ -703,6 +720,16 @@ impl Render for ApiKeyDeleteDialog {
 }
 
 impl Hangar {
+    pub(super) fn has_api_key_binding(&self, feature: Feature) -> bool {
+        self.api_keys.connection == self.connection
+            && self
+                .api_keys
+                .snapshot
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|s| s.bound_entry(feature).is_some())
+    }
+
     pub(super) fn ensure_api_keys_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.api.is_none() {
             return;
@@ -719,9 +746,18 @@ impl Hangar {
         let Some(api) = self.api.clone() else {
             return;
         };
-        self.api_keys.connection = self.connection;
+        if self.api_keys.connection != self.connection {
+            // Troca de servidor descarta snapshot, avisos e estado de operação da conexão anterior.
+            self.api_keys.connection = self.connection;
+            self.api_keys.snapshot = None;
+            self.api_keys.busy = false;
+            self.api_keys.notice = None;
+        }
+        self.api_keys.read_gen = self.api_keys.read_gen.wrapping_add(1);
+        let read_gen = self.api_keys.read_gen;
         self.api_keys.loading = true;
         self.api_keys.error = None;
+        self.api_keys.error_feature = None;
         let conn = self.connection;
         run(
             &self.runtime,
@@ -729,7 +765,7 @@ impl Hangar {
             window,
             cx,
             move |this: &mut Self, result, _, _| {
-                if this.connection != conn {
+                if this.connection != conn || this.api_keys.read_gen != read_gen {
                     return;
                 }
                 this.api_keys.loading = false;
@@ -761,11 +797,19 @@ impl Hangar {
         cx: &mut Context<Self>,
     ) {
         self.api_keys.connection = self.connection;
+        // Invalida qualquer GET iniciado antes desta mutação confirmada.
+        self.api_keys.read_gen = self.api_keys.read_gen.wrapping_add(1);
         self.api_keys.loading = false;
         self.api_keys.busy = false;
         self.api_keys.error = None;
+        self.api_keys.error_feature = None;
         self.api_keys.notice = notice;
+        let bound_features: Vec<Feature> = Feature::ALL
+            .into_iter()
+            .filter(|&f| snapshot.bound_entry(f).is_some())
+            .collect();
         self.api_keys.snapshot = Some(Ok(snapshot));
+        self.unstage_bound_secret_drafts(&bound_features);
         // Recarrega a configuração do servidor quando já estiver aberta, para refletir as chaves propagadas.
         self.reload_server_config_if_loaded(cx);
         cx.notify();
@@ -855,11 +899,17 @@ impl Hangar {
         let Some(api) = self.api.clone() else {
             return;
         };
+        if self.api_keys.connection != self.connection {
+            self.api_keys.connection = self.connection;
+            self.api_keys.busy = false;
+            self.api_keys.snapshot = None;
+        }
         if self.api_keys.busy {
             return;
         }
         self.api_keys.busy = true;
         self.api_keys.error = None;
+        self.api_keys.error_feature = None;
         let conn = self.connection;
         let feat = feature.as_str().to_owned();
         let unbinding = key_id.is_none();
@@ -906,6 +956,7 @@ impl Hangar {
                     }
                     Err(error) => {
                         this.api_keys.error = Some(Hangar::fetch_failure(&error));
+                        this.api_keys.error_feature = Some(feature);
                     }
                 }
             },
@@ -913,7 +964,7 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Seletor reutilizável de chave compatível para Memória, Sonho, Jev e Voz.
+    /// Seletor reutilizável de chave compatível para Memória, Sonho, Jev e Voz (cobre os 4 estados).
     pub(super) fn render_api_key_picker(
         &self,
         id: &'static str,
@@ -922,17 +973,26 @@ impl Hangar {
         on_done: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let snapshot = self
-            .api_keys
-            .snapshot
-            .as_ref()
-            .and_then(|r| r.as_ref().ok());
+        let same_conn = self.api_keys.connection == self.connection;
+        let load_error = same_conn
+            .then(|| self.api_keys.snapshot.as_ref().and_then(|r| r.as_ref().err()).cloned())
+            .flatten();
+        let snapshot = same_conn
+            .then(|| self.api_keys.snapshot.as_ref().and_then(|r| r.as_ref().ok()))
+            .flatten();
+        let loading = self.api.is_some() && (!same_conn || self.api_keys.snapshot.is_none());
         let current = snapshot.and_then(|s| s.bound_entry(feature));
         let compat = snapshot.map(|s| s.compatible(feature)).unwrap_or_default();
         let multi = feature.allowed().len() > 1;
-        let trigger_text = current
-            .map(|e| e.option_label(multi))
-            .unwrap_or_else(|| none_label.clone());
+        let trigger_text = if loading {
+            tr("loading")
+        } else if load_error.is_some() {
+            tr_shared("api_keys_error_load", &[])
+        } else {
+            current
+                .map(|e| e.option_label(multi))
+                .unwrap_or_else(|| none_label.clone())
+        };
         let current_id = current.map(|e| e.id.clone());
         let add_label = if feature.allowed().len() == 1 {
             tr_shared(
@@ -943,13 +1003,21 @@ impl Hangar {
             tr_shared("api_keys_add_inline", &[])
         };
         let manage_label = tr_shared("api_keys_select_manage", &[]);
+        let empty_hint = tr_shared("api_keys_empty_hint", &[]);
+        let retry_label = tr("retry");
+        let has_load_error = load_error.is_some();
         let weak = cx.entity().downgrade();
         let busy = self.api_keys.busy;
+        let feature_error = if self.api_keys.error_feature == Some(feature) {
+            self.api_keys.error.clone()
+        } else {
+            load_error
+        };
 
-        Button::new(SharedString::from(id))
+        let trigger = Button::new(SharedString::from(id))
             .outline()
             .small()
-            .disabled(busy || self.api.is_none())
+            .disabled(busy || loading || self.api.is_none())
             .child(
                 div()
                     .flex()
@@ -961,50 +1029,62 @@ impl Hangar {
                     .child(chrome::small_icon(IconName::ChevronDown, 12., theme::muted())),
             )
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let mut menu = sidebar::menu_style(menu).min_w(px(260.));
-                let weak_none = weak.clone();
-                let cb_none = on_done.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(none_label.clone())
-                        .checked(current_id.is_none())
-                        .on_click(move |_, window, cx| {
-                            let _ = weak_none.update(cx, |this, cx| {
-                                this.bind_api_key_for_feature(
-                                    feature,
-                                    None,
-                                    cb_none.clone(),
-                                    window,
-                                    cx,
-                                )
-                            });
-                        }),
-                );
-                if !compat.is_empty() {
+                let mut menu = sidebar::menu_style(menu).min_w(px(280.));
+                if has_load_error {
+                    let weak_retry = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(retry_label.clone()).on_click(
+                        move |_, window, cx| {
+                            let _ = weak_retry.update(cx, |this, cx| this.load_api_keys(window, cx));
+                        },
+                    ));
                     menu = menu.separator();
-                    for entry in &compat {
-                        let selected = current_id.as_deref() == Some(entry.id.as_str());
-                        let key_id = entry.id.clone();
-                        let label = entry.option_label(multi);
-                        let weak_item = weak.clone();
-                        let cb_item = on_done.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(selected)
-                                .on_click(move |_, window, cx| {
-                                    let _ = weak_item.update(cx, |this, cx| {
-                                        this.bind_api_key_for_feature(
-                                            feature,
-                                            Some(key_id.clone()),
-                                            cb_item.clone(),
-                                            window,
-                                            cx,
-                                        )
-                                    });
-                                }),
-                        );
+                } else {
+                    let weak_none = weak.clone();
+                    let cb_none = on_done.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(none_label.clone())
+                            .checked(current_id.is_none())
+                            .on_click(move |_, window, cx| {
+                                let _ = weak_none.update(cx, |this, cx| {
+                                    this.bind_api_key_for_feature(
+                                        feature,
+                                        None,
+                                        cb_none.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                            }),
+                    );
+                    menu = menu.separator();
+                    if compat.is_empty() {
+                        menu = menu.item(PopupMenuItem::new(empty_hint.clone()).disabled(true));
+                    } else {
+                        for entry in &compat {
+                            let selected = current_id.as_deref() == Some(entry.id.as_str());
+                            let key_id = entry.id.clone();
+                            let label = entry.option_label(multi);
+                            let weak_item = weak.clone();
+                            let cb_item = on_done.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label)
+                                    .checked(selected)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = weak_item.update(cx, |this, cx| {
+                                            this.bind_api_key_for_feature(
+                                                feature,
+                                                Some(key_id.clone()),
+                                                cb_item.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    }),
+                            );
+                        }
                     }
+                    menu = menu.separator();
                 }
-                menu = menu.separator();
                 let weak_add = weak.clone();
                 let cb_add = on_done.clone();
                 menu = menu.item(PopupMenuItem::new(add_label.clone()).on_click(
@@ -1029,8 +1109,25 @@ impl Hangar {
                     },
                 ));
                 menu
-            })
-            .into_any_element()
+            });
+
+        if let Some(err) = feature_error {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(trigger)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::danger())
+                        .whitespace_normal()
+                        .child(err),
+                )
+                .into_any_element()
+        } else {
+            trigger.into_any_element()
+        }
     }
 
     /// Página "Chaves de API" dentro da navegação lateral de Configurações.
@@ -1251,13 +1348,16 @@ impl Hangar {
                     card
                 };
 
-                let migration_note = settings_box().child(section_head(
-                    IconName::RefreshCw,
-                    tr_shared("api_keys_migration_title", &[]),
-                    Some(tr_shared("api_keys_migration_hint", &[])),
-                    None,
-                    px(16.),
-                ));
+                let migration_note = self.mark(
+                    settings_box().child(section_head(
+                        IconName::RefreshCw,
+                        tr_shared("api_keys_migration_title", &[]),
+                        Some(tr_shared("api_keys_migration_hint", &[])),
+                        None,
+                        px(16.),
+                    )),
+                    "api_keys_migration_title",
+                );
 
                 div()
                     .flex()

@@ -91,7 +91,10 @@ impl Service {
         self.failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|_, block| block.error != Failure::InvalidKey || &block.version == current);
+            .retain(|_, block| {
+                !matches!(block.error, Failure::InvalidKey | Failure::Quota)
+                    || &block.version == current
+            });
     }
 
     fn remember(&self, grant: &SemanticGrant, failure: Failure, version: Version) {
@@ -526,12 +529,33 @@ fn admit(
     if current.ready || current.fingerprint != plan.fingerprint || current.batch != plan.batch {
         return Err(Error::Conflict);
     }
-    let receipt = Receipt::reserve(st, grant)?;
     let inputs = current.batch.into_iter().map(|unit| unit.text).collect();
-    let sending = st
-        .embeddings
-        .start(credential, inputs, Duration::from_secs(35));
-    Ok((plan, receipt, sending))
+    if credential._vault_lease.is_some() {
+        let receipt = Receipt::reserve(st, grant)?;
+        let sending = st
+            .embeddings
+            .start(credential, inputs, Duration::from_secs(35));
+        return Ok((plan, receipt, sending));
+    }
+    // Valida a chave central vigente e inicia o POST sob a mesma trava de alterações de vínculo.
+    crate::api_keys::with_semantic_key_lock(st, |fresh| {
+        let bound = fresh.ok_or(Error::Disabled)?;
+        let fresh_cred = ResolvedCredential {
+            id: bound.id,
+            updated_at: bound.updated_at,
+            secret: bound.secret,
+            _vault_lease: None,
+        };
+        st.embeddings.observed(&version(&fresh_cred));
+        if !valid(st, generation, store.project_id()?, grant) {
+            return Err(Error::Disabled);
+        }
+        let receipt = Receipt::reserve(st, grant)?;
+        let sending = st
+            .embeddings
+            .start(fresh_cred, inputs, Duration::from_secs(35));
+        Ok((plan, receipt, sending))
+    })
 }
 
 fn valid(st: &AppState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {

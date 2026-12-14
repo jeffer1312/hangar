@@ -14969,7 +14969,7 @@
   "api_keys_feature_voice_tts": "Leitura em voz alta",
   "api_keys_semantic_key_label": "Chave do OpenRouter",
   "api_keys_semantic_key_hint": "Usada pela busca por significado (Qwen3 Embedding 8B). Filtra apenas chaves OpenRouter.",
-  "api_keys_semantic_disabled": "Desativada (só texto local)",
+  "api_keys_semantic_disabled": "Sem chave central (usa Cofre legado, se houver)",
   "api_keys_saved_notice": "Chave salva.",
   "api_keys_bound_notice": "Chave vinculada a {feature}.",
   "api_keys_unbound_notice": "Vínculo removido de {feature}.",

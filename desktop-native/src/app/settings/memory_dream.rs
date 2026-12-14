@@ -1308,12 +1308,18 @@ impl Render for DreamPage {
                 )
             })
             .ok();
+        let dream_bound = self
+            .owner
+            .read_with(cx, |h, _| {
+                h.has_api_key_binding(super::super::api_keys::Feature::MemoryDream)
+            })
+            .unwrap_or(false);
         let dream_key_ctrl = div()
             .flex()
             .items_center()
             .gap_2()
             .children(dream_picker)
-            .child(self.field_control(Field::Key, 180., "dream_key"))
+            .when(!dream_bound, |el| el.child(self.field_control(Field::Key, 180., "dream_key")))
             .into_any_element();
         let settings = settings_box()
             .child(setting_row(false, IconName::Moon, t("dream_enabled"), div().child(t(if status.private_memory { "memory_beta_dream_enabled" } else { "dream_enabled_hint" })), true, enabled.into_any_element()))

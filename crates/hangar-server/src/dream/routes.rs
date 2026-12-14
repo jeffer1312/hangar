@@ -203,40 +203,54 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let mut config = match config_with_key(st) {
-        Ok(c) => c,
-        Err(e) => return failure(&e),
+    let (saved, api_key_changed) = match super::with_config_lock(|| -> Result<(Config, Option<String>), Response> {
+        let mut config = match config_with_key(st) {
+            Ok(c) => c,
+            Err(e) => return Err(failure(&e)),
+        };
+        if let Some(v) = patch.enabled {
+            config.enabled = v;
+        }
+        // A tela devolve a máscara quando não mexeu no campo.
+        let mut changed_secret: Option<String> = None;
+        if let Some(key) = patch.api_key.filter(|k| *k != crate::engines::store::mask(&config.api_key)) {
+            let trimmed = key.trim().to_string();
+            if trimmed != config.api_key {
+                changed_secret = Some(trimmed.clone());
+            }
+            config.api_key = trimmed;
+        }
+        if let Some(v) = patch.hour {
+            config.hour = v;
+        }
+        if let Some(v) = patch.project_cap_usd {
+            config.project_cap_usd = v;
+        }
+        if let Some(v) = patch.month_cap_usd {
+            config.month_cap_usd = v;
+        }
+        if let Some(v) = patch.machine {
+            config.machine = v;
+        }
+        if let Some(v) = patch.user_memory {
+            config.user_memory = v;
+        }
+        if let Err(field) = config.validate() {
+            return Err(hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, "dream_invalid_config", "valor inválido", json!({"field": field})));
+        }
+        if let Err(e) = config.save(&Paths::of(st).config()) {
+            return Err(failure(&format!("dream_io: {e}")));
+        }
+        Ok((config, changed_secret))
+    }) {
+        Ok(res) => res,
+        Err(resp) => return resp,
     };
-    if let Some(v) = patch.enabled {
-        config.enabled = v;
-    }
-    // A tela devolve a máscara quando não mexeu no campo.
-    if let Some(key) = patch.api_key.filter(|k| *k != crate::engines::store::mask(&config.api_key)) {
-        config.api_key = key.trim().to_string();
-    }
-    if let Some(v) = patch.hour {
-        config.hour = v;
-    }
-    if let Some(v) = patch.project_cap_usd {
-        config.project_cap_usd = v;
-    }
-    if let Some(v) = patch.month_cap_usd {
-        config.month_cap_usd = v;
-    }
-    if let Some(v) = patch.machine {
-        config.machine = v;
-    }
-    if let Some(v) = patch.user_memory {
-        config.user_memory = v;
-    }
-    if let Err(field) = config.validate() {
-        return hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, "dream_invalid_config", "valor inválido", json!({"field": field}));
-    }
-    if let Err(e) = config.save(&Paths::of(st).config()) {
-        return failure(&format!("dream_io: {e}"));
+    if let Some(new_secret) = api_key_changed {
+        crate::api_keys::reconcile_manual_secret(st, crate::api_keys::Feature::MemoryDream, &new_secret);
     }
     WAKE.notify_one();
-    ok(config_json(st, &config))
+    ok(config_json(st, &saved))
 }
 
 async fn status(st: &Arc<AppState>) -> Response {

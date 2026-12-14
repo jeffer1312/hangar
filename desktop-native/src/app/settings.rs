@@ -619,6 +619,12 @@ impl Hangar {
         self.vault_page = None;
         self.api_keys.notice = None;
         self.api_keys.error = None;
+        self.api_keys.error_feature = None;
+        if matches!(page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice)
+            && matches!(self.api_keys.snapshot, Some(Err(_)))
+        {
+            self.api_keys.snapshot = None;
+        }
         self.integrations_page = None;
         self.plugins_page = None;
         self.settings_ui.live = false;

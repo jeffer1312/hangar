@@ -97,13 +97,21 @@ export function useServerConfig() {
   const [env, setEnv] = useState<VariavelEnv[]>([]);
   const [draft, setDraft] = useState<Draft>({});
   const [saving, setSaving] = useState(false);
+  const [externalBusy, setExternalBusy] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [saved, setSaved] = useState(false);
   // Troca de servidor: resposta atrasada do anterior não pode cair nesta tela.
   const gen = useRef(0);
+  const saveGen = useRef(0);
+  const savingRef = useRef(false);
+  const pendingReloadRef = useRef(false);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const reload = useCallback((target: Server | null) => {
+    if (savingRef.current) {
+      pendingReloadRef.current = true;
+      return;
+    }
     const g = ++gen.current;
     setFields({});
     setRead({});
@@ -125,10 +133,13 @@ export function useServerConfig() {
   }, []);
 
   useEffect(() => {
+    saveGen.current++;
+    savingRef.current = false;
+    pendingReloadRef.current = false;
     setDraft({});
     setSaving(false);
     reload(server);
-    return () => { gen.current++; clearTimeout(savedTimer.current); };
+    return () => { gen.current++; saveGen.current++; savingRef.current = false; pendingReloadRef.current = false; clearTimeout(savedTimer.current); };
   }, [reload, server?.id, server?.baseUrl, server?.token]);
 
   const current = (key: string): unknown => (key in draft ? draft[key] : fields[key]?.valor ?? null);
@@ -147,18 +158,19 @@ export function useServerConfig() {
   const unstage = (key: string) => setDraft((d) => { const { [key]: _, ...rest } = d; return rest; });
   const discard = () => { setDraft({}); setSaveError(''); };
   // Serviço de transcrição sem chave faz o servidor recusar o Salvar inteiro: o Salvar espera a chave.
-  const saveBlocked = PROVIDERS in draft && transcriptionProvidersMissingKey(parseTranscriptionProviders(draft[PROVIDERS]));
+  const saveBlocked = externalBusy || (PROVIDERS in draft && transcriptionProvidersMissingKey(parseTranscriptionProviders(draft[PROVIDERS])));
 
   const save = () => {
-    if (!server || saving || saveBlocked || Object.keys(draft).length === 0) return;
+    if (!server || savingRef.current || saveBlocked || Object.keys(draft).length === 0) return;
     const sent = { ...draft };
-    const g = gen.current;
+    const sg = saveGen.current;
+    savingRef.current = true;
     setSaving(true);
     setSaveError('');
     setSaved(false);
     patchConfigForServer(server, sent)
       .then((r) => {
-        if (g !== gen.current) return;
+        if (sg !== saveGen.current) return;
         if (!r || typeof r.campos !== 'object' || r.campos === null) throw new Error(m.native_invalid_response());
         setFields(r.campos);
         if (r.somente_leitura) setRead(r.somente_leitura);
@@ -169,14 +181,23 @@ export function useServerConfig() {
         savedTimer.current = setTimeout(() => setSaved(false), 2500);
       })
       // Erro de validação do backend chega como veio ("stall_seconds: …").
-      .catch((e: unknown) => { if (g === gen.current) setSaveError(message(e)); })
-      .finally(() => { if (g === gen.current) setSaving(false); });
+      .catch((e: unknown) => { if (sg === saveGen.current) setSaveError(message(e)); })
+      .finally(() => {
+        if (sg !== saveGen.current) return;
+        savingRef.current = false;
+        setSaving(false);
+        if (pendingReloadRef.current) {
+          pendingReloadRef.current = false;
+          reload(server);
+        }
+      });
   };
 
   return {
     server, load, fields, read, env, draft, saving, saveError, saved, saveBlocked,
     dirty: Object.keys(draft).length > 0,
     reload: () => reload(server),
+    setExternalBusy,
     current, removing, editedInApp, filled, secretMask, keySet, stage, unstage, discard, save,
   };
 }

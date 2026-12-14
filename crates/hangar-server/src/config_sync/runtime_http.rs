@@ -57,7 +57,10 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
             let changes = Values(values.iter().filter(|(_,value)|!value.is_null()).map(|(key,value)|(key.clone(),codec::clone_value(value))).collect());
             let remove = values.iter().filter(|(_,value)|value.is_null()).map(|(key,_)|key.clone()).collect();
             match service.apply_checked(&changes,&remove) {
-                Ok(value) => codec::discard(Value::Object(value)),
+                Ok(value) => {
+                    crate::api_keys::reconcile_runtime_changes(&state, &value, &changes, &remove);
+                    codec::discard(Value::Object(value));
+                }
                 Err(error) if error.is_validation() => return crate::http_cors::json_guarded(StatusCode::BAD_REQUEST,json!({"detail":error.message})),
                 Err(_) => return crate::http_cors::internal_error(),
             }

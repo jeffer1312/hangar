@@ -52,6 +52,9 @@ const tuneValue = (cfg: ServerConfig, t: Tune) => {
 export default function Voice() {
   const cfg = useServerConfig();
   const [open, setOpen] = useState({ transcription: false, briefing: false, eleven: false, tune: false, local: false });
+  const [bound, setBound] = useState({ transcription: false, org: false, briefing: false, tts: false });
+  const setBoundFlag = (k: keyof typeof bound) => (v: boolean) =>
+    setBound((cur) => (cur[k] === v ? cur : { ...cur, [k]: v }));
   const toggle = (section: keyof typeof open) => (v: boolean) => {
     setOpen((o) => ({ ...o, [section]: v }));
     if (section === 'briefing' && !v) SECTIONS[2].forEach(cfg.unstage);
@@ -91,9 +94,20 @@ export default function Voice() {
       <BlockHead title={m.native_voice_transcribe()} help={m.native_voice_transcribe_help()} right={<Status text={transcribe} />} />
       {!transcribe ? <Muted>{m.native_voice_transcribe_no_key()}</Muted> : null}
       <Box>
-        <ApiKeyPickerRow server={cfg.server} feature="voice_transcription" onChanged={cfg.reload} />
+        <ApiKeyPickerRow
+          server={cfg.server}
+          feature="voice_transcription"
+          disabled={cfg.saving}
+          onBoundChange={setBoundFlag('transcription')}
+          onBusyChange={cfg.setExternalBusy}
+          onReturnFocus={cfg.reload}
+          onChanged={() => {
+            cfg.unstage('groq_api_key');
+            cfg.reload();
+          }}
+        />
       </Box>
-      {rows(['groq_api_key'])}
+      {!bound.transcription ? rows(['groq_api_key']) : null}
       <View style={styles.links}>
         <Pill icon="ExternalLink" label={m.native_voice_create_key()} onPress={() => { void Linking.openURL('https://console.groq.com/keys'); }} />
         <Disclosure open={open.transcription} label={m.native_voice_transcribe_other()} onChange={toggle('transcription')} />
@@ -129,16 +143,36 @@ export default function Voice() {
       {!organization || organization.v === 'external_api' ? (
         <>
           <Box>
-            <ApiKeyPickerRow server={cfg.server} feature="voice_org" onChanged={cfg.reload} />
+            <ApiKeyPickerRow
+              server={cfg.server}
+              feature="voice_org"
+              disabled={cfg.saving}
+              onBoundChange={setBoundFlag('org')}
+              onBusyChange={cfg.setExternalBusy}
+              onChanged={() => {
+                cfg.unstage('llm_api_key');
+                cfg.reload();
+              }}
+            />
           </Box>
-          {rows(SECTIONS[1])}
+          {rows(bound.org ? SECTIONS[1].filter((k) => k !== 'llm_api_key') : SECTIONS[1])}
           <Disclosure open={open.briefing} label={m.native_voice_briefing_own()} onChange={toggle('briefing')} />
           {open.briefing ? (
             <>
               <Box>
-                <ApiKeyPickerRow server={cfg.server} feature="voice_briefing" onChanged={cfg.reload} />
+                <ApiKeyPickerRow
+                  server={cfg.server}
+                  feature="voice_briefing"
+                  disabled={cfg.saving}
+                  onBoundChange={setBoundFlag('briefing')}
+                  onBusyChange={cfg.setExternalBusy}
+                  onChanged={() => {
+                    cfg.unstage('llm_briefing_api_key');
+                    cfg.reload();
+                  }}
+                />
               </Box>
-              {rows(SECTIONS[2])}
+              {rows(bound.briefing ? SECTIONS[2].filter((k) => k !== 'llm_briefing_api_key') : SECTIONS[2])}
             </>
           ) : null}
         </>
@@ -150,8 +184,18 @@ export default function Voice() {
       {open.eleven ? (
         <>
           <Box>
-            <ApiKeyPickerRow server={cfg.server} feature="voice_tts" onChanged={cfg.reload} />
-            <ConfigRow cfg={cfg} k="elevenlabs_api_key" removable />
+            <ApiKeyPickerRow
+              server={cfg.server}
+              feature="voice_tts"
+              disabled={cfg.saving}
+              onBoundChange={setBoundFlag('tts')}
+              onBusyChange={cfg.setExternalBusy}
+              onChanged={() => {
+                cfg.unstage('elevenlabs_api_key');
+                cfg.reload();
+              }}
+            />
+            {!bound.tts ? <ConfigRow cfg={cfg} k="elevenlabs_api_key" removable /> : null}
             {elevenKey ? <VoiceRow cfg={cfg} /> : null}
           </Box>
           {elevenKey ? <Disclosure open={open.tune} label={m.native_voice_tune()} onChange={toggle('tune')} /> : null}

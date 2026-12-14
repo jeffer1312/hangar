@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import {
   API_KEY_FEATURE_PROVIDERS,
@@ -43,6 +43,14 @@ export function ApiKeySheet({
   const [secret, setSecret] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const alive = useRef(true);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const defaultName = defaultNameForProvider(existing, provider);
   const isCustom = provider === 'custom';
@@ -56,10 +64,11 @@ export function ApiKeySheet({
     try {
       await work();
     } catch (e) {
+      if (!alive.current) return;
       setError(errMsg(e));
       haptic.error();
     } finally {
-      setBusy(false);
+      if (alive.current) setBusy(false);
     }
   };
 
@@ -73,11 +82,12 @@ export function ApiKeySheet({
           })
         : await createApiKey(server, {
             provider,
-            name: name.trim() || undefined,
+            name: name.trim() || defaultName,
             base_url: isCustom ? baseUrl.trim() : undefined,
             secret: secret.trim(),
             bind_feature: bindFeature,
           });
+      if (!alive.current) return;
       toast.ok(
         bindFeature
           ? m.api_keys_bound_notice({ feature: featureLabel(bindFeature) })
@@ -101,6 +111,7 @@ export function ApiKeySheet({
         onPress: () =>
           void run(async () => {
             const snap = await deleteApiKey(server, entry.id);
+            if (!alive.current) return;
             toast.ok(m.api_keys_deleted_notice());
             onChanged(snap);
             onClose();

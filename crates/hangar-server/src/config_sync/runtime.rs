@@ -110,6 +110,9 @@ impl RuntimeConfig {
     fn thinking(&self)->Option<Values> {
         main_claude_settings(&self.env.home).map(Values)
     }
+    pub(crate) fn read_strict(&self) -> Result<Map<String, Value>, RuntimeError> {
+        read_for_write(&self.path).map(Values::into_map)
+    }
     pub fn state(&self)->Result<Value,String> {
         let current=Values(self.read());
         let mut result=Values(Map::new());
@@ -208,6 +211,15 @@ impl RuntimeConfig {
                                         return Err(format!("transcription_providers: item {} mudou de tipo ou endpoint; digite a chave de novo",index+1).into());
                                     }
                                     item["api_key"]=json!(secret);
+                                    if item.get("api_key_id").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
+                                        if let Some(id) = previous.get("api_key_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                                            item["api_key_id"] = json!(id);
+                                        }
+                                    }
+                                } else if incoming.trim() != secret {
+                                    if let Some(obj) = item.as_object_mut() {
+                                        obj.remove("api_key_id");
+                                    }
                                 }
                             }
                         }

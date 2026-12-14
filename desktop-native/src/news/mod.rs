@@ -228,7 +228,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "central-widgets" => Some(central_widgets::render),
         "janela-de-plugin" => Some(plugin_float::render),
         "acoes-arvore-arquivos" => Some(tree_actions::render),
-        "chaves-api" => Some(api_keys::render),
+        "api-keys" => Some(api_keys::render),
         _ => None,
     }
 }

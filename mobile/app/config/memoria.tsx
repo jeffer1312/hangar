@@ -20,6 +20,7 @@ export default function Memoria() {
   const router = useRouter();
   const d = useDream();
   const [showDream, setShowDream] = useState(false);
+  const [dreamBound, setDreamBound] = useState(false);
   const { config, status, dreamer, servers, configs, busy } = d;
   // Servidores que não gravaram a última escolha de máquina: a escolha vale em todos.
   const [unconfirmed, setUnconfirmed] = useState<string[]>([]);
@@ -64,9 +65,9 @@ export default function Memoria() {
           options={servers.map((s) => ({ id: s.id, title: s.label, selected: !!config.machine && configs[s.id]?.this_machine === config.machine, disabled: !configs[s.id] }))}
           onPick={chooseMachine} />
         <ApiKeyPickerRow server={dreamer} feature="memory_dream" title={m.dream_key()} description={m.dream_key_hint()}
-          disabled={busy} onChanged={() => void d.reload()} />
-        <FieldRow key={config.api_key} title={m.dream_key()} description={m.dream_key_hint()} value="" placeholder={config.api_key || '—'} secureTextEntry
-          disabled={busy} onCommit={(text) => (text.trim() ? put({ api_key: text.trim() }) : true)} />
+          disabled={busy} onBoundChange={setDreamBound} onChanged={() => void d.reload()} />
+        {!dreamBound ? <FieldRow key={config.api_key} title={m.dream_key()} description={m.dream_key_hint()} value="" placeholder={config.api_key || '—'} secureTextEntry
+          disabled={busy} onCommit={(text) => (text.trim() ? put({ api_key: text.trim() }) : true)} /> : null}
         <FieldRow title={m.dream_hour()} value={config.hour} keyboardType="numbers-and-punctuation" disabled={busy}
           onCommit={(text) => { if (!validDreamHour(text.trim())) { toast.erro(m.dream_invalid_hour()); return false; } return put({ hour: text.trim() }); }} />
         <FieldRow title={m.dream_project_cap()} description={status.private_memory ? m.memory_beta_dream_cap() : m.dream_project_cap_hint()} value={String(config.project_cap_usd)} keyboardType="decimal-pad"

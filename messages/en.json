@@ -14969,7 +14969,7 @@
   "api_keys_feature_voice_tts": "Read aloud",
   "api_keys_semantic_key_label": "OpenRouter key",
   "api_keys_semantic_key_hint": "Used by semantic search (Qwen3 Embedding 8B). Lists only OpenRouter keys.",
-  "api_keys_semantic_disabled": "Off (local text only)",
+  "api_keys_semantic_disabled": "No central key (uses legacy Vault, if set)",
   "api_keys_saved_notice": "Key saved.",
   "api_keys_bound_notice": "Key linked to {feature}.",
   "api_keys_unbound_notice": "Key unlinked from {feature}.",
