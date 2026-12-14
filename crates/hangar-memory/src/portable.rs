@@ -1,4 +1,4 @@
-//! Importação por prévia. Os identificadores não dependem do caminho absoluto de origem.
+//! Importação e exportação em formato OKF v0.2. Os identificadores não dependem do caminho absoluto de origem.
 mod archive;
 
 use std::collections::BTreeSet;
@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::{
     Error, fingerprint,
-    store::{Draft, Store},
+    store::{Draft, Kind, Store, okf},
 };
 
 const BREAK: &str = "\n\n<!-- hangar-note -->\n\n";
@@ -21,6 +21,8 @@ pub struct Entry {
     pub id: String,
     pub title: String,
     pub body: String,
+    #[serde(default)]
+    pub kind: Kind,
 }
 
 #[derive(Serialize)]
@@ -29,9 +31,9 @@ pub struct Preview {
     pub digest: String,
 }
 
-/// A prévia recusa notas vazias ou grandes demais antes de qualquer gravação.
+/// A prévia aceita documentos OKF v0.2 ou Markdown simples e recusa notas vazias ou grandes demais.
 pub fn preview(markdown: &str) -> Result<Preview, Error> {
-    finish(decode(markdown, None)?)
+    finish(decode(markdown)?)
 }
 
 /// Recusa caminhos inseguros e pacotes fora dos limites do OKF 0.2.
@@ -39,53 +41,71 @@ pub fn okf(bytes: &[u8]) -> Result<Preview, Error> {
     archive::parse(bytes)
 }
 
-fn decode(markdown: &str, name: Option<&str>) -> Result<Vec<Entry>, Error> {
+/// Empacota as notas vigentes do projeto em um bundle OKF v0.2 (`.tar.gz`).
+///
+/// # Errors
+/// Falhas de leitura impedem a exportação para evitar um pacote incompleto.
+pub fn export_okf(store: &Store) -> Result<Vec<u8>, Error> {
+    archive::pack(store)
+}
+
+pub(super) fn decode_okf(markdown: &str, name: &str) -> Result<Entry, Error> {
+    let scrubbed = scrub(markdown.trim());
+    let concept = okf::parse_concept(scrubbed.as_ref(), Some(name))?;
+    build_entry(Some(name), concept.title, concept.body, concept.kind)
+}
+
+fn decode(markdown: &str) -> Result<Vec<Entry>, Error> {
     let clean = markdown.replace("\r\n", "\n");
     clean
         .split(BREAK)
         .map(|part| {
             let text = scrub(part.trim());
-            let mut content = text.as_ref();
-            let mut heading = None;
-            if let Some((meta, body)) = content
-                .strip_prefix("---\n")
-                .and_then(|s| s.split_once("\n---\n"))
-            {
-                heading = meta
-                    .lines()
-                    .find_map(|line| line.strip_prefix("title:"))
-                    .map(|s| s.trim().trim_matches(['"', '\'']));
-                content = body.trim();
+            let raw = text.as_ref();
+            if raw.contains('\0') {
+                return Err(Error::Invalid);
             }
-            let (first, rest) = content.split_once('\n').unwrap_or((content, ""));
-            let title = first
-                .strip_prefix("# ")
-                .or(heading)
-                .unwrap_or_else(|| name.unwrap_or(first))
-                .trim();
+            if okf::split_frontmatter(raw).is_some() {
+                let concept = okf::parse_concept(raw, None)?;
+                return build_entry(None, concept.title, concept.body, concept.kind);
+            }
+            let (first, rest) = raw.split_once('\n').unwrap_or((raw, ""));
+            let title = first.strip_prefix("# ").unwrap_or(first).trim();
             let body = if first.starts_with("# ") && !rest.trim().is_empty() {
                 rest.trim()
             } else {
-                content
+                raw
             };
-            if title.is_empty()
-                || title.len() > 512
-                || body.is_empty()
-                || body.len() > DOCUMENT_LIMIT
-                || text.contains('\0')
-            {
-                return Err(Error::Invalid);
-            }
-            let id = fingerprint(
-                format!("import\0{}\0{title}\0{body}", name.unwrap_or_default()).as_bytes(),
-            );
-            Ok(Entry {
-                id,
-                title: title.to_owned(),
-                body: body.to_owned(),
-            })
+            build_entry(None, title.to_owned(), body.to_owned(), Kind::Note)
         })
         .collect()
+}
+
+fn build_entry(
+    name: Option<&str>,
+    title: String,
+    body: String,
+    kind: Kind,
+) -> Result<Entry, Error> {
+    let title = title.trim().to_owned();
+    let body = body.trim().to_owned();
+    if title.is_empty()
+        || title.len() > 512
+        || body.is_empty()
+        || body.len() > DOCUMENT_LIMIT
+        || title.contains('\0')
+        || body.contains('\0')
+    {
+        return Err(Error::Invalid);
+    }
+    let id =
+        fingerprint(format!("import\0{}\0{title}\0{body}", name.unwrap_or_default()).as_bytes());
+    Ok(Entry {
+        id,
+        title,
+        body,
+        kind,
+    })
 }
 
 fn finish(mut entries: Vec<Entry>) -> Result<Preview, Error> {
@@ -139,6 +159,7 @@ pub fn import(
             id: Some(entry.id),
             title: entry.title,
             body: entry.body,
+            kind: entry.kind,
             evidence: Some(format!("Importação {batch}")),
             ..Draft::default()
         });
@@ -176,15 +197,16 @@ pub fn undo(store: &Store, batch: &str) -> Result<(), Error> {
     store.undo_import(batch, &versions)
 }
 
+/// Exporta as notas vigentes em Markdown no formato OKF v0.2.
+///
 /// # Errors
 /// Falhas de leitura impedem a exportação para evitar uma cópia incompleta.
 pub fn export(store: &Store) -> Result<String, Error> {
-    Ok(store
-        .current_notes()?
-        .into_iter()
-        .map(|n| format!("# {}\n\n{}", n.title, n.body))
-        .collect::<Vec<_>>()
-        .join(BREAK))
+    let mut docs = Vec::new();
+    for note in store.current_notes()? {
+        docs.push(okf::render_note(&note)?);
+    }
+    Ok(docs.join(BREAK))
 }
 
 #[cfg(test)]
@@ -286,7 +308,9 @@ mod tests {
                 .1,
             0
         );
-        assert!(export(&store).unwrap().contains("Usar a mesma chave."));
+        let exported = export(&store).unwrap();
+        assert!(exported.contains("type: Note"));
+        assert!(exported.contains("Usar a mesma chave."));
         let changed = store
             .save(Draft {
                 id: Some(selected[0].clone()),
@@ -310,9 +334,15 @@ mod okf_tests {
     fn bundle(links: bool) -> Vec<u8> {
         let mut archive = tar::Builder::new(Vec::new());
         for (name, body) in [
-            ("index.md", "---\nokf_version: \"0.2\"\n---\n# Índice"),
-            ("notes/a.md", "# Primeira\n[Segunda](b.md)"),
-            ("notes/b.md", "# Segunda\nO servidor mantém o estado."),
+            ("index.md", "---\nokf_version: \"0.2\"\n---\n# Índice\n"),
+            (
+                "notes/a.md",
+                "---\ntype: Decision\ntitle: Primeira\n---\nVer [Segunda](b.md).",
+            ),
+            (
+                "notes/b.md",
+                "---\ntype: Note\ntitle: Segunda\n---\nO servidor mantém o estado.",
+            ),
         ] {
             let mut header = tar::Header::new_gnu();
             header.set_size(body.len() as u64);
@@ -337,6 +367,7 @@ mod okf_tests {
         let store = Store::new(temp.path());
         assert!(okf(&bundle(true)).is_err());
         let preview = okf(&bundle(false)).unwrap();
+        assert_eq!(preview.entries[0].kind, Kind::Decision);
         let digest = preview.digest.clone();
         let ids: Vec<_> = preview
             .entries
@@ -345,8 +376,49 @@ mod okf_tests {
             .collect();
         let (batch, total) = import(&store, preview, &digest, ids.clone()).unwrap();
         assert_eq!(total, 2);
-        assert_eq!(store.get(&ids[0]).unwrap().links, vec![ids[1].clone()]);
+        let first = store.get(&ids[0]).unwrap();
+        assert_eq!(first.kind, Kind::Decision);
+        assert_eq!(first.links, vec![ids[1].clone()]);
+        assert!(first.body.contains(&format!("[Segunda](/{}.md)", ids[1])));
         undo(&store, &batch).unwrap();
         assert!(store.current_notes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn okf_export_and_reimport_round_trips_conformant_bundle() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let dst_dir = tempfile::tempdir().unwrap();
+        let src = Store::new(src_dir.path());
+        let dst = Store::new(dst_dir.path());
+        src.save(Draft {
+            id: Some("base".into()),
+            title: "Base".into(),
+            body: "Contrato principal.".into(),
+            kind: Kind::Solution,
+            ..Default::default()
+        })
+        .unwrap();
+        src.save(Draft {
+            id: Some("derivada".into()),
+            title: "Derivada".into(),
+            body: "Usa [Base](/base.md).".into(),
+            kind: Kind::Decision,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let bytes = export_okf(&src).unwrap();
+        let preview = okf(&bytes).unwrap();
+        assert_eq!(preview.entries.len(), 2);
+        let digest = preview.digest.clone();
+        let selected: Vec<_> = preview.entries.iter().map(|e| e.id.clone()).collect();
+        let (_, imported) = import(&dst, preview, &digest, selected).unwrap();
+        assert_eq!(imported, 2);
+        let notes = dst.current_notes().unwrap();
+        let derivada = notes.iter().find(|n| n.title == "Derivada").unwrap();
+        let base = notes.iter().find(|n| n.title == "Base").unwrap();
+        assert_eq!(derivada.kind, Kind::Decision);
+        assert_eq!(base.kind, Kind::Solution);
+        assert_eq!(derivada.links, vec![base.id.clone()]);
     }
 }

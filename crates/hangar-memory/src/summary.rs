@@ -356,14 +356,13 @@ impl Capture {
                 continue;
             }
             let origin = format!("{provider}/{conversation}#{}", event.source);
+            let decision_title =
+                format!("Decisão em {}", self.title.trim_start_matches("Resumo de "));
             match store.get(&id) {
                 Err(Error::NotFound) => {
                     store.save(Draft {
                         id: Some(id.clone()),
-                        title: format!(
-                            "Decisão em {}",
-                            self.title.trim_start_matches("Resumo de ")
-                        ),
+                        title: decision_title.clone(),
                         body: event.text.clone(),
                         kind: Kind::Decision,
                         evidence: Some(origin),
@@ -374,7 +373,7 @@ impl Capture {
                 Ok(_) => return Err(Error::Conflict),
                 Err(error) => return Err(error),
             }
-            body.push_str(&format!("\n\n[[{id}]]"));
+            body.push_str(&format!("\n\n[{decision_title}](/{id}.md)"));
         }
         store.save(Draft {
             id: Some(self.id.clone()),

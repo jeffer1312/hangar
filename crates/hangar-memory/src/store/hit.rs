@@ -1,7 +1,9 @@
 //! Projeção da consulta. O trecho e as relações não integram a revisão persistida.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::Serialize;
 
 use hangar_dream::secrets::scrub;
@@ -19,7 +21,7 @@ pub struct SearchHit {
     pub incoming_relations: Vec<Relation>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     Declared,
@@ -79,21 +81,25 @@ impl Note {
         }
     }
 
+    /// Extrai ligações entre conceitos no formato padrão de links Markdown do OKF (§6.1).
     pub(super) fn relations(&self) -> Vec<Relation> {
+        static LINK: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\[[^\]\n]*\]\(([^()\s\n]+)\)").expect("expressão de link OKF")
+        });
         let mut relations = BTreeSet::new();
-        for chunk in self.body.split("[[").skip(1) {
-            let Some((link, _)) = chunk.split_once("]]") else {
+        for caps in LINK.captures_iter(&self.body) {
+            let target = caps[1].split('#').next().unwrap_or("");
+            let trimmed = target
+                .strip_prefix('/')
+                .or_else(|| target.strip_prefix("./"))
+                .unwrap_or(target);
+            let Some(id) = trimmed.strip_suffix(".md") else {
                 continue;
-            };
-            let (kind, id) = match link.split_once(':') {
-                None => ("link", link),
-                Some(pair @ ("solves" | "supersedes" | "derived_from", _)) => pair,
-                _ => continue,
             };
             if id != self.id && valid_id(id) {
                 relations.insert(Relation {
                     id: id.into(),
-                    kind: kind.into(),
+                    kind: "link".into(),
                 });
             }
         }

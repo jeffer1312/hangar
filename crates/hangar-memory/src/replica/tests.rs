@@ -138,11 +138,7 @@ fn a_delete_beats_a_concurrent_edit_and_an_older_backup_even_on_a_new_channel() 
     let fresh = Store::new(&dir.path().join("fresh"));
     apply(&fresh, CHANNEL, copy).unwrap();
     assert!(fresh.is_deleted("rota").unwrap());
-    assert!(
-        store::revisions(&fresh.directory("rota").unwrap())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store::revisions(&fresh, "rota").unwrap().is_empty());
 }
 
 #[test]
@@ -178,7 +174,7 @@ fn only_current_note_fields_travel_and_the_recipient_rebuilds_relations() {
         &a,
         "rota",
         1,
-        "Ver [[origem]] em /home/exemplo/src e token=oculto",
+        "Ver [Origem](/origem.md) em /home/exemplo/src e token=oculto",
     );
     std::fs::write(a.root.join("pending.json"), b"tarefa").unwrap();
     let copy = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
@@ -187,7 +183,7 @@ fn only_current_note_fields_travel_and_the_recipient_rebuilds_relations() {
     assert_eq!(b.history("rota").unwrap().len(), 1);
     assert_eq!(
         b.get("rota").unwrap().body,
-        "Ver [[origem]] em … e token=***"
+        "Ver [Origem](/origem.md) em … e token=***"
     );
     assert_eq!(b.get("origem").unwrap().backlinks, ["rota"]);
     assert!(!b.root.join("pending.json").exists());
@@ -204,14 +200,14 @@ fn invalid_publication_destination_keeps_local_history_and_writes_no_pending_bat
     let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
     status(&b).unwrap();
     b.rebuild().unwrap();
-    let obstacle = b.root.join("note-b");
-    std::fs::write(&obstacle, "sem espaço para o diretório").unwrap();
+    let obstacle = b.root.join("b.md");
+    std::fs::create_dir(&obstacle).unwrap();
     assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
-    assert!(!b.root.join("note-a/1.md").exists());
+    assert!(!b.root.join("a.md").exists());
     assert!(!b.root.join("replica.pending").exists());
     assert_eq!(received(&b, CHANNEL).unwrap(), Cursor::default());
     assert_eq!(b.history("c").unwrap()[0].body, "Local");
-    std::fs::rename(obstacle, dir.path().join("obstacle")).unwrap();
+    std::fs::remove_dir(&obstacle).unwrap();
     assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
 }
 
@@ -259,13 +255,11 @@ fn interrupted_publication_retries_directory_sync_before_confirming_the_batch() 
     assert_eq!(b.history("c").unwrap()[0].body, "Local");
     assert!(b.history("a").is_err());
     fs::remove_dir(&obstacle).unwrap();
-    // Estado de uma queda entre a troca de nome da revisão e o fsync do diretório.
-    let target = b.root.join("note-a");
-    fs::create_dir_all(&target).unwrap();
-    fs::copy(a.root.join("note-a/1.md"), target.join("1.md")).unwrap();
+    // Estado de uma queda entre a gravação do arquivo e o commit/fsync do diretório.
+    fs::copy(a.root.join("a.md"), b.root.join("a.md")).unwrap();
     let reached = std::cell::Cell::new(false);
     let recovery = journal::recover_with(&b, None, |dir| {
-        assert_eq!(dir, target);
+        assert_eq!(dir, b.root);
         reached.set(true);
         Err(Error::Unavailable)
     });

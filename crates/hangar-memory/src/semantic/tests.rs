@@ -198,13 +198,9 @@ fn memory_embedding_refuses_changed_revision_metadata_before_sending() {
     let store = Store::new(dir.path());
     store.save(draft("a", 0, "alfa")).unwrap();
     let pending = plan(&store).unwrap();
-    let revision = dir.path().join("note-a/1.md");
+    let revision = dir.path().join("a.md");
     let markdown = std::fs::read_to_string(&revision).unwrap();
-    std::fs::write(
-        revision,
-        markdown.replace("\"revision\":1", "\"revision\":100"),
-    )
-    .unwrap();
+    std::fs::write(revision, markdown.replace("revision: 1", "revision: 100")).unwrap();
     assert!(apply(&store, &pending, vec![vector(1., 0.)]).is_err());
     assert!(plan(&store).is_err());
 }

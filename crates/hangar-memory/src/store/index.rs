@@ -51,11 +51,8 @@ pub(super) fn rebuild(store: &Store) -> Result<Connection, Error> {
     let mut db = connect(&path)?;
     let tx = db.transaction()?;
     tx.execute_batch(SCHEMA)?;
-    for entry in store.root.read_dir()? {
-        let name = entry?.file_name();
-        if let Some(id) = name.to_str().and_then(|s| s.strip_prefix("note-")) {
-            index_current(&tx, store, id)?;
-        }
+    for id in store.active_ids()? {
+        index_current(&tx, store, &id)?;
     }
     tx.commit()?;
     Ok(db)

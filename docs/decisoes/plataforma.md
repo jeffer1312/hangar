@@ -7518,17 +7518,21 @@ pelo servidor. Um cliente do dono começa com uma busca por sessão e vida e dev
 O agente apresenta a identidade local e nunca indica outro projeto. A rota `/api/memory`
 e a configuração em `/api/memory/config` ficam fora da porta dos convidados.
 
-A fonte de verdade fica em `~/.hangar/memory/private/<projeto>/note-<id>/<revisão>.md`.
-Cada revisão contém os metadados da nota e o corpo Markdown. A gravação compara
-`expected_revision` sob trava. Em conflito, o cliente recarrega a nota antes de editar.
-A marca `deleted` impede leitura e reindexação mesmo quando as revisões ainda estão no disco.
-O desfazer de uma importação usa
-`<revisão>.undone` para permitir uma reimportação explícita. O arquivo `index.sqlite3` contém
-a busca FTS5 e os vínculos. Com o servidor parado, remover
-apenas esse índice faz a próxima busca reconstruí-lo. Uma interrupção entre a invalidação e
-a publicação do Markdown deixa a releitura pendente. As relações `[[id]]`, `[[derived_from:id]]`,
-`[[solves:id]]` e `[[supersedes:id]]` preservam o destino ao trocar o título. Evidência declarada
-ainda requer conferência. A busca corrente exclui revisões inválidas, superadas e conflitantes.
+A fonte de verdade fica em `~/.hangar/memory/private/<projeto>/` como um bundle **OKF v0.2** com
+repositório Git local: um único `<id>.md` por nota ativa (frontmatter YAML OKF v0.2 com `type`,
+`title`, `description`, `status`, `generated`, `sources` e bloco de extensão `hangar:` + corpo
+Markdown), `index.md` (`okf_version: "0.2"`) e `log.md`. A gravação compara `expected_revision`
+sob trava e cria um commit no Git local, registrando refs internas (`refs/hangar/notes/<id>/rev/<n>`,
+`deleted`, `undone/<n>`) sem duplicar arquivos de revisão no diretório. Em conflito, o cliente
+recarrega a nota antes de editar. A marca de exclusão impede leitura e reindexação mesmo após
+reconstrução do índice ou `git pack-refs`. O desfazer de uma importação remove o arquivo do
+working tree mantendo a revisão no Git para permitir uma reimportação explícita. O arquivo
+`index.sqlite3` (ignorado no `.gitignore`) contém a busca FTS5 e os vínculos. Com o servidor
+parado, remover apenas esse índice faz a próxima busca reconstruí-lo. Uma interrupção entre a
+invalidação e a publicação do Markdown deixa a releitura pendente. As relações entre notas usam
+links Markdown padrão do OKF (`[Título](/<id>.md)`), preservando o destino ao trocar o título.
+Evidência declarada ainda requer conferência. A busca corrente exclui revisões inválidas,
+superadas e conflitantes.
 
 Resumos são opcionais. O modo manual dispensa modelo. A captura automática considera sessões
 gerenciadas abertas após a escolha do destino. O lote leva o resumo atual e até 96 eventos
