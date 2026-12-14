@@ -1,5 +1,4 @@
 pub mod dto;
-pub mod device_install;
 pub mod download;
 pub mod diary;
 pub mod orgs;
@@ -295,15 +294,15 @@ fn session_life_key(code: &str) -> Option<(&str, Option<&'static str>)> {
 
 /// O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
 fn owner_path(path: &[&str]) -> bool {
-    matches!(path, ["alcance", "pareamento"] | ["connect" | "device-install", ..])
+    matches!(path, ["alcance", "pareamento"] | ["connect", ..])
         || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"])
 }
 
-/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs`, `device_install/routes.rs` do servidor):
+/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs` do servidor):
 /// só isto espera a pergunta ao endereço salvo.
 fn connect_refuses(method: &Method, path: &[&str]) -> bool {
     match path {
-        ["alcance", "pareamento"] | ["device-install", ..] | ["peers", _, .., "token"] => true,
+        ["alcance", "pareamento"] | ["peers", _, .., "token"] => true,
         ["peers", "app-list"] => method == Method::PUT,
         ["connect"] => method == Method::DELETE,
         ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["connect", "peers", _, "link"] => method == Method::POST,

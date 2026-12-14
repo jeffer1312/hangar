@@ -155,7 +155,6 @@ hangar-notice-actions.workspace = true
 # Leitura das novidades e do manual (`update_notes`, `update_arrived`).
 hangar-docs.workspace = true
 hangar-pages.workspace = true
-hangar-device-install.workspace = true
 hangar-provider-hooks.workspace = true
 regex.workspace = true
 # Largura em células para cortar o pane na coluna da conversa (`plugin_screen.cell_width`).

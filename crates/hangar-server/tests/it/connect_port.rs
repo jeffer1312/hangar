@@ -142,27 +142,6 @@ async fn mcp_is_refused_through_connect() {
     assert!(refused.text().await.unwrap().contains("so na maquina do backend"));
 }
 
-/// A camada apaga o `X-Forwarded-For` que esta guarda lê; quem recusa aqui é a entrada, não o cabeçalho.
-#[tokio::test]
-async fn device_install_is_refused_through_connect() {
-    let (_python, main, connect, device) = server("127.0.0.1").await;
-    let path = "/api/device-install/progress";
-    assert_eq!(get(main, path).bearer_auth(OWNER).send().await.unwrap().status(), 404, "na porta principal passa da guarda");
-    let plain = format!("cp_token={device}");
-    let host = format!("__Host-cp_token={device}");
-    for request in [
-        get(connect, path).bearer_auth(&device),
-        get(connect, path).header("cookie", host),
-        client().post(format!("http://{connect}/api/device-install/start")).bearer_auth(&device).body(r#"{"password":"segredo"}"#),
-    ] {
-        let refused = request.send().await.unwrap();
-        assert_eq!(refused.status(), 403);
-        let body = refused.text().await.unwrap();
-        assert!(body.contains("device_install_forbidden") && !body.contains("segredo"), "{body}");
-    }
-    assert_eq!(get(connect, path).header("cookie", plain).send().await.unwrap().status(), 401, "em https o cookie sem prefixo não vale");
-}
-
 /// Entrada do Connect com um convidado de login (`GUEST`) que vê as sessões sem dono.
 pub(crate) async fn guest_server() -> (tempfile::TempDir, Arc<Fake>, SocketAddr) {
     let home = crate::physical_tempdir();

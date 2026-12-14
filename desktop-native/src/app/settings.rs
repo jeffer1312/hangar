@@ -40,12 +40,6 @@ impl Page {
     /// As seções da navegação, na ordem dela; a voz abre uma pelo `key`.
     pub(super) fn sections() -> impl Iterator<Item = Page> { Self::DEVICE.into_iter().chain(Self::SERVER) }
 
-    /// O aparelho vai no cabo do computador do servidor: a instalação só existe ligada ao servidor desta máquina.
-    pub(super) fn visible(self, api: Option<&Api>) -> bool { self != Page::Devices || api.is_some_and(Api::is_loopback) }
-
-    /// As seções que a navegação e a busca mostram com esta conexão.
-    pub(super) fn shown(api: Option<&Api>) -> impl Iterator<Item = Page> + '_ { Self::sections().filter(move |p| p.visible(api)) }
-
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
@@ -232,14 +226,14 @@ fn matching(query: &str, texts: &[(String, String)]) -> Vec<usize> {
     texts.iter().enumerate().filter(|(_, (title, desc))| fold(title).contains(&query) || fold(desc).contains(&query)).map(|(n, _)| n).collect()
 }
 
-fn find(query: &str, api: Option<&Api>) -> Vec<Found> {
+fn find(query: &str) -> Vec<Found> {
     let rows = PAGE_ROWS.iter().flat_map(|&(page, rows)| rows.iter()
         // Sem bandeja no sistema a linha não é desenhada.
         .filter(|(title, _)| crate::tray::SUPPORTED || *title != "settings_tray")
         .filter(|(title, _)| cfg!(target_os = "linux") || !matches!(*title, "settings_chrome_autofill" | "settings_full_chrome"))
         .map(move |&(title, desc)| (Found { page, row: Some(title) }, row_text(title), desc.map(row_text).unwrap_or_default())));
     // Páginas que ainda não têm linhas continuam achadas pelo nome e abrem no aviso delas.
-    let pages = Page::shown(api).map(|page| (Found { page, row: None }, page.title(), String::new()));
+    let pages = Page::sections().map(|page| (Found { page, row: None }, page.title(), String::new()));
     let all: Vec<_> = rows.chain(pages).collect();
     let texts: Vec<(String, String)> = all.iter().map(|(_, title, desc)| (title.clone(), desc.clone())).collect();
     matching(query, &texts).into_iter().map(|n| all[n].0).collect()
@@ -581,7 +575,7 @@ impl SettingsUi {
         subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
                 // Atualizações e Manual somem para o convidado; a busca também não os acha.
-                let found = find(&state.read(cx).value(), this.api.as_ref()).into_iter().filter(|f| this.guide_visible(f.page)).collect();
+                let found = find(&state.read(cx).value()).into_iter().filter(|f| this.guide_visible(f.page)).collect();
                 let ui = &mut this.settings_ui;
                 ui.found = found;
                 (ui.pick, ui.hit) = (0, None);
@@ -679,7 +673,6 @@ impl Hangar {
             self.guests_page_left();
             self.connect_page_left();
             self.webhooks_page_left();
-            self.devices_page_left();
             self.status_left();
             self.whatsapp_page_left();
             let ui = &mut self.settings_ui;
@@ -1074,7 +1067,7 @@ impl Hangar {
                     .child(group(tr("settings_group_device")))
                     .children(Page::DEVICE.into_iter().filter(|p| self.guide_visible(*p)).map(|p| nav_item(p, page, cx)))
                     .child(group(tr("settings_group_server")).child(server))
-                    .children(Page::SERVER.into_iter().filter(|p| p.visible(self.api.as_ref())).map(|p| nav_item(p, page, cx)))
+                    .children(Page::SERVER.into_iter().map(|p| nav_item(p, page, cx)))
             })
             .child(div().h(px(48.)).flex_shrink_0().mx(px(-10.)).px(px(10.)).border_t_1().border_color(theme::border()).flex().items_center()
                 .child(Button::new("settings-back").ghost().w_full().h(px(32.))
@@ -1127,7 +1120,7 @@ impl Hangar {
             Page::Company => self.render_company(window, cx),
             Page::SharedConfig => self.render_shared_config(cx),
             Page::Windows => self.render_computer(cx),
-            Page::Devices => self.render_devices(window, cx),
+            Page::Devices => self.render_devices(cx),
         };
         // Grades de cartões (máquinas, cotas, a tabela dos agentes com o painel ao lado) usam a coluna larga; o artigo do
         // Manual, a de leitura; o resto, a confortável.
