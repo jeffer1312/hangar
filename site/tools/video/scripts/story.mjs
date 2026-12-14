@@ -20,6 +20,7 @@ export function prepare(scenes, catalog, inspect) {
     const frames = Math.round(duration * fps);
     if (!Number.isFinite(duration) || frames < 1) fail('duração inválida');
     if (!lines(title) || title.length > 2 || !lines(captions)) fail('título ou legendas inválidos');
+    if (scene.style !== undefined && !lines([scene.style])) fail('estilo de voz inválido');
     const media = inspect(source.file);
     if (![source.duration, media.duration].every(Number.isFinite) ||
         Math.abs(source.duration - media.duration) > 1 / fps) fail('duração mudou, revise o catálogo');

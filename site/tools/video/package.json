@@ -8,6 +8,7 @@
   "scripts": {
     "preview": "node scripts/video.mjs preview",
     "render": "node scripts/video.mjs render",
+    "colab-login": "node scripts/colab-login.mjs",
     "test": "node --test"
   },
   "dependencies": {
