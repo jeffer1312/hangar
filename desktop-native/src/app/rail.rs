@@ -24,10 +24,14 @@ const PREVIEW_PROMPT_CHARS: usize = 160;
 const PREVIEW_REPLY_CHARS: usize = 200;
 
 fn rail_fits(list: &ListState, rows: usize) -> bool {
-    let width = f32::from(list.viewport_bounds().size.width);
+    let size = list.viewport_bounds().size;
+    let (width, height) = (f32::from(size.width), f32::from(size.height));
     // Antes do primeiro layout a lista mede zero: aí desenha, e a medida certa decide no quadro seguinte.
+    let narrow = width > 0. && width < MIN_WIDTH;
+    // As setas ficam fora da pilha: sem altura para elas, passariam por cima do cabeçalho e do campo.
+    let short = height > 0. && height < 2. * (MARGIN + RAIL_BUTTON + RAIL_BUTTON_GAP) + RAIL_SLOT;
     // Uma pergunta só não é navegação.
-    !(width > 0. && width < MIN_WIDTH) && rows >= 2
+    !narrow && !short && rows >= 2
 }
 
 /// Trechos `[início, fim)` das perguntas que cada risca representa: uma por risca enquanto couberem.
@@ -105,7 +109,10 @@ impl Hangar {
     /// desenha de novo, senão as setas ou a pílula ficam com a largura anterior até outro evento.
     pub(super) fn rail_watch(&self) -> impl IntoElement {
         let (list, rows, shown, pane) = (self.list_state.clone(), self.rail_rows.len(), self.rail_shown(), self.panes.conversation.entity_id());
-        canvas(move |_, _, cx| if rail_fits(&list, rows) != shown { App::notify(cx, pane); }, |_, _, _, _| {}).absolute().size_0()
+        canvas(move |_, window, cx| {
+            // Avisada no meio do desenho, a área só fica marcada e nenhum quadro é pedido: o aviso vai para o próximo.
+            if rail_fits(&list, rows) != shown { window.on_next_frame(move |_, cx| App::notify(cx, pane)); }
+        }, |_, _, _, _| {}).absolute().size_0()
     }
 
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

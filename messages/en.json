@@ -14839,7 +14839,7 @@
   "native_my_messages": "My messages",
   "native_my_messages_hint": "Go to your latest message. Each click goes to the previous one.",
   "native_tour_tip_my_messages_title": "Find what you sent",
-  "native_tour_tip_my_messages_body": "Click My messages, the up arrow by the conversation marks, to return to your latest message; each new click goes to the previous one.",
+  "native_tour_tip_my_messages_body": "Click My messages to return to your latest message; each new click goes to the previous one.",
   "news_my_messages_first": "Show the organization options.",
   "news_my_messages_second": "Can you explain the second option?",
   "news_my_messages_third": "What happens to completed tasks?",
