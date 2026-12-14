@@ -1473,6 +1473,25 @@ describe('CreateSessionSheet Codex', () => {
     root.unmount();
   });
 
+  it('a cópia que termina depois de a tela remontar (troca de máquina) entra na tela nova, e o Enviar espera por ela', async () => {
+    let release!: () => void;
+    vi.mocked(retainDraftAttachment).mockImplementationOnce((a) => new Promise((resolve) => { release = () => resolve(a); }));
+    const first = await renderSheet();
+    await act(async () => button(first.container, 'composer_adicionar_ao_chat')!.click());
+    await act(async () => button(first.container, 'pick-fixture')!.click());
+    await act(async () => first.root.unmount());
+    const { container, root } = await renderSheet();
+    await send(container);
+    expect(calls.create).not.toHaveBeenCalled();
+    await act(async () => release());
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    expect(container.textContent).toContain('fixture.png');
+    await send(container);
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    expect(calls.upload.mock.calls.map((call) => call[2].name)).toEqual(['fixture.png']);
+    root.unmount();
+  });
+
   it('recentes sob o título: três pastas da máquina sem a escolhida, e o toque escolhe e lembra a pasta', async () => {
     const session = (name: string, cwd: string, last_activity: number) => ({ name, cwd, last_activity, state: 'idle' });
     useSessions.setState({ byServerRecord: { [server.id]: [

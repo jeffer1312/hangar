@@ -495,6 +495,26 @@ describe('primeiro input', () => {
       `oi — 📎 ${m.board_arquivo()}: /up/pacote.zip 📎 ${m.board_imagem()}: /up/tela.png`);
   });
 
+  it('o segundo anexo só começa a subir depois do primeiro, e a mensagem espera os dois', async () => {
+    const releases: Array<() => void> = [];
+    calls.upload.mockImplementation((_server, _session, meta: { name: string }) =>
+      new Promise((resolve) => { releases.push(() => resolve({ path: `/up/${meta.name}` })); }));
+    const attachments = [
+      { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },
+      { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const },
+    ];
+    await beginAttempt('server-a', { ...input, attachments });
+    const created = attempt()!;
+    const sending = sendFirstInput('server-a', created.id);
+    await vi.waitFor(() => expect(calls.upload).toHaveBeenCalledTimes(1));
+    releases[0]();
+    await vi.waitFor(() => expect(calls.upload).toHaveBeenCalledTimes(2));
+    expect(calls.send).not.toHaveBeenCalled();
+    releases[1]();
+    await sending;
+    expect(calls.send).toHaveBeenCalledOnce();
+  });
+
   it('um anexo que falha segura a mensagem; a repetição sobe só o que faltou', async () => {
     const attachments = [
       { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },

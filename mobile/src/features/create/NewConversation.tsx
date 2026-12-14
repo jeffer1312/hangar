@@ -79,10 +79,18 @@ type Props = {
 };
 
 // O form remonta ao trocar de máquina: o que já foi digitado e anexado vai junto.
-const carried: { text: string; attachments: PickedAttachment[] } = { text: '', attachments: [] };
+// As cópias em andamento também: a que termina depois da troca entra na lista da tela nova.
+const carried = { text: '', attachments: [] as PickedAttachment[], copies: Promise.resolve(), copying: 0 };
+const carriedListeners = new Set<() => void>();
+function setCarried(next: { attachments?: PickedAttachment[]; copying?: number }): void {
+  Object.assign(carried, next);
+  for (const listener of carriedListeners) listener();
+}
 export function _resetCarriedForTests(): void {
   carried.text = '';
   carried.attachments = [];
+  carried.copies = Promise.resolve();
+  carried.copying = 0;
 }
 
 // Sem a cópia do app sobra só um arquivo órfão; nada que a pessoa escreveu se perde.
@@ -130,6 +138,7 @@ export function NewConversation({
   const busy = useNewConversation((s) => !!s.busy[serverId]);
   const [text, setText] = useState(carried.text);
   const [attachments, setAttachments] = useState<PickedAttachment[]>(carried.attachments);
+  const [copying, setCopying] = useState(carried.copying);
   const [attachError, setAttachError] = useState('');
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
@@ -177,7 +186,12 @@ export function NewConversation({
   }));
 
   useEffect(() => { carried.text = text; }, [text]);
-  useEffect(() => { carried.attachments = attachments; }, [attachments]);
+  useEffect(() => {
+    const sync = () => { setAttachments(carried.attachments); setCopying(carried.copying); };
+    carriedListeners.add(sync);
+    sync();
+    return () => { carriedListeners.delete(sync); };
+  }, []);
 
   const dictation = useHomeDictation(server, (spoken) => {
     setText((current) => (current.trim() ? `${current.trimEnd()} ${spoken}` : spoken));
@@ -233,7 +247,7 @@ export function NewConversation({
     if (saved && saved.phase !== 'sent') {
       setText((current) => current || saved.text);
       const kept = attemptAttachments(saved);
-      if (kept.length) setAttachments((current) => (current.length ? current : kept));
+      if (kept.length && !carried.attachments.length) setCarried({ attachments: kept });
     }
     setRestored(true);
   }, [serverId]);
@@ -249,10 +263,9 @@ export function NewConversation({
   const open = (name: string) => {
     const href = (`/s/${serverId}/${name}` as never) as never;
     carried.text = '';
-    carried.attachments = [];
+    setCarried({ attachments: [] });
     if (router.canGoBack?.() ?? true) return router.replace(href);
     setText('');
-    setAttachments([]);
     router.push(href);
   };
 
@@ -316,26 +329,22 @@ export function NewConversation({
     try {
       kept = await retainDraftAttachment(withoutUpload(picked));
     } catch (e) {
-      setAttachError(e instanceof Error && e.message ? e.message : m.board_falha_upload());
+      if (mounted.current) setAttachError(e instanceof Error && e.message ? e.message : m.board_falha_upload());
       return;
     }
-    if (!mounted.current) return;
-    // Vários da mesma escolha chegam juntos: a lista vem do estado, não da captura deste render.
-    setAttachments((current) => (current.some((a) => a.uri === kept.uri) ? current : [...current, { ...kept, size: picked.size }]));
+    if (!carried.attachments.some((a) => a.uri === kept.uri)) setCarried({ attachments: [...carried.attachments, { ...kept, size: picked.size }] });
   };
 
   // Uma cópia de cada vez: a lista e a primeira mensagem seguem a ordem da escolha, e o Enviar espera a última.
-  const copies = useRef<Promise<void>>(Promise.resolve());
-  const [copying, setCopying] = useState(0);
   const pick = (picked: PickedAttachment) => {
     setAttachError('');
-    setCopying((n) => n + 1);
-    copies.current = copies.current.then(() => adopt(picked)).finally(() => { if (mounted.current) setCopying((n) => n - 1); });
+    setCarried({ copying: carried.copying + 1 });
+    carried.copies = carried.copies.then(() => adopt(picked)).finally(() => setCarried({ copying: carried.copying - 1 }));
   };
 
   const removeAttachment = (uri: string) => {
     if (!heldByAttempt(uri)) dropCopy(uri);
-    setAttachments((current) => current.filter((a) => a.uri !== uri));
+    setCarried({ attachments: carried.attachments.filter((a) => a.uri !== uri) });
   };
 
   const discard = (id: string) => {
