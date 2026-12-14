@@ -1662,8 +1662,12 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 }
                 Effect::Stop { .. } => { closed.store(true,Ordering::Release); },
                 Effect::Redeliver { operation_id,text } => {
-                    let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
-                    jobs.spawn(async move { Job::Queued { wake:true,result:redeliver_input(&queue,generation,sample,&operation_id,&text).await } });
+                    let queue = queue.clone(); let receipt = receipt.clone(); let generation = target.generation; let sample = clock(start);
+                    let transcript = engine.transcript_of(&target);
+                    let conversation = receipt_conversation_str(&target,engine.conversation());
+                    jobs.spawn(async move {
+                        Job::Queued { wake:true,result:redeliver_unread(queue,receipt,transcript,conversation,generation,sample,&operation_id,&text).await }
+                    });
                 },
                 Effect::UsageLimit { limit } => {
                     if let Some(registry) = engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade) {
@@ -3378,6 +3382,16 @@ async fn transcript_turn_ended(queue:Arc<QueueActor>,receipt:Arc<std::sync::Mute
     Ok(consumed.then_some(end))
 }
 
+#[allow(clippy::too_many_arguments)]
+/// Antes de devolver, o rollout: o Codex o grava antes de fechar o turno, e o aviso da leitura pode ter se
+/// perdido numa religação. A entrada que já está lá se confirma em vez de entrar duas vezes.
+#[allow(clippy::too_many_arguments)]
+async fn redeliver_unread(queue:Arc<QueueActor>,receipt:Arc<std::sync::Mutex<ReceiptIndex>>,path:std::path::PathBuf,conversation:Option<String>,
+    generation:u64,sample:ClockSample,operation_id:&str,text:&str) -> Result<(),RuntimeError> {
+    prove_inputs(queue.clone(),receipt,path,conversation,generation,sample).await?;
+    redeliver_input(&queue,generation,sample,operation_id,text).await
+}
+
 /// A entrada que o Codex não leu volta a esperar: a linha da operação, ou uma nova com o texto.
 async fn redeliver_input(queue:&QueueActor,generation:u64,sample:ClockSample,operation_id:&str,text:&str) -> Result<(),RuntimeError> {
     let state = queue.snapshot().await.map_err(io_failure)?;
@@ -4022,6 +4036,39 @@ mod tests {
         let waiting:Vec<&str>=state.rows.iter().filter(|row|row["delivered"] == false).filter_map(|row|row["text"].as_str()).collect();
         assert_eq!(waiting,vec!["ta travado?","> Qual tema?\n\nA"],"as duas esperam a vez, sem reenvio pela pessoa");
         queue.shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn lost_steer_redelivery_confirms_what_the_rollout_already_has() {
+        // O aviso da leitura pode se perder (religação, fim lido cru): o rollout, gravado antes do fim, decide.
+        let dir=tempfile::tempdir().unwrap();let rollout=dir.path().join("rollout.jsonl");
+        let mut target=commit_target();target.provider="codex".into();target.generation=5;target.transcript="".into();
+        let view=json!({"conversation":"thread-1","headless":true,"rollout_path":rollout});
+        let store=super::super::queue::Store::open(&dir.path().join("state"),dir.path(),super::super::queue::State::new("key",5,"s",vec![])).unwrap();
+        let queue=Arc::new(QueueActor::start(store,super::super::queue::acquire_lease(&dir.path().join("lease")).unwrap()));
+        let receipt=Arc::new(std::sync::Mutex::new(ReceiptIndex::new("codex","")));
+        let mut cursor=Value::Null;
+        for (id,text) in [("read-1","já li"),("lost-1","não li")] {
+            let clock=ClockSample {monotonic_s:0.0,epoch_s:100.0};
+            queue.exec(5,&format!("append:{id}"),clock,Action::Append {text:text.into(),delivered:false,ts:Some(100.0),pre_transcript:false,entry_id:Some(id.into())}).await.unwrap();
+            queue.exec(5,&format!("claim:{id}"),clock,Action::Claim {min_ts:0.0,limit:None,entry_id:Some(id.into())}).await.unwrap();
+            queue.exec(5,&format!("prepare:{id}"),clock,Action::Prepare {id:id.into(),payload:json!({"kind":"input"}),entry_id:Some(id.into())}).await.unwrap();
+            cursor=capture_cursor(&target,&view).await.unwrap();
+            queue.exec(5,&format!("cursor:{id}"),clock,Action::BindDispatch {id:id.into(),cursor:cursor.clone()}).await.unwrap();
+            queue.exec(5,&format!("finish:{id}"),clock,Action::Finish {id:id.into(),status:Status::Accepted,result:json!({})}).await.unwrap();
+        }
+        let after_cursor=cursor["absent_since"].as_f64().unwrap() as i64 + 1;
+        let now=chrono::DateTime::from_timestamp(after_cursor,0).unwrap().to_rfc3339();
+        std::fs::write(&rollout,format!("{}\n{}\n",json!({"timestamp":now,"type":"session_meta","payload":{"id":"thread-1"}}),
+            json!({"timestamp":now,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"já li"}]}}))).unwrap();
+        let later=ClockSample {monotonic_s:0.0,epoch_s:200.0};
+        for (id,text) in [("read-1","já li"),("lost-1","não li")] {
+            redeliver_unread(queue.clone(),receipt.clone(),transcript_of(&target,&view),receipt_conversation(&target,&view),5,later,id,text).await.unwrap();
+        }
+        let state=queue.snapshot().await.unwrap();
+        let row=|id:&str|state.rows.iter().find(|row|row["id"] == id).unwrap().clone();
+        assert_eq!((row("read-1")["confirmed"].clone(),row("read-1")["delivered"].clone()),(json!(true),json!(true)),"a lida não volta: entraria duas vezes");
+        assert_eq!(row("lost-1")["delivered"],false,"a que não está no rollout volta a esperar a vez");
+        Arc::try_unwrap(queue).ok().unwrap().shutdown().await.unwrap();
     }
     #[test]
     fn metadata_commit_after_a_server_restart_with_the_same_pid_does_not_reuse_a_journaled_id() {

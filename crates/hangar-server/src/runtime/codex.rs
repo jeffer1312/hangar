@@ -261,6 +261,8 @@ pub struct Engine {
     open_items:BTreeSet<String>,
     /// O turno que o Hangar já mandou parar por ficar calado.
     stall_stopped:Option<String>,
+    /// Mensagens do usuário que o turno já leu: a leitura pode chegar antes do ok do `turn/steer`.
+    read_texts:Vec<String>,
 }
 
 fn error(message:&str) -> RuntimeError { RuntimeError::new("codex_command",message) }
@@ -561,7 +563,7 @@ impl Engine {
             running_commands:BTreeMap::new(),hook_streaks:BTreeMap::new(),notices_seen:BTreeSet::new(),hook_trust_settled:false,early_trust_unanswered:false,permission_resync:false,permission_resync_at:0.0,permission_resync_failures:0,permission_restarting:false,output_due:None,thinking:LiveBuffer::default(),was_working:metadata["in_progress"] == true,
             rpc:BTreeMap::new(),server_requests:Vec::new(),
             request_epochs:BTreeMap::new(),answering:BTreeSet::new(),lost_requests:BTreeSet::new(),wires:BTreeMap::new(),policies:BTreeMap::new(),last_format_request:None,format_gate:FormatGate::default(),reported_formats:BTreeSet::new(),async_questions,subagents:saved_agents,subagent_revision,subagent_epoch:Arc::new(subagents::FamilyEpoch::default()),reservations:Vec::new(),skill_preparations:BTreeMap::new(),skips:BTreeMap::new(),last_event:clock.monotonic_s,mode_write:None,
-            unread:Vec::new(),last_turn_event:clock.monotonic_s,open_items:BTreeSet::new(),stall_stopped:None,metadata }
+            unread:Vec::new(),last_turn_event:clock.monotonic_s,open_items:BTreeSet::new(),stall_stopped:None,read_texts:Vec::new(),metadata }
     }
 
     pub fn view(&self) -> Value {
@@ -2552,9 +2554,14 @@ impl Engine {
                 if let Some(entry) = reserved_entry(&rpc) { self.finish_reservation(&entry); }
                 if self.headless {
                     if !rpc.operation_id.is_empty() {
-                        let text = rpc.params["input"].as_array().into_iter().flatten().filter(|block|block["type"] == "text")
+                        let text:String = rpc.params["input"].as_array().into_iter().flatten().filter(|block|block["type"] == "text")
                             .filter_map(|block|block["text"].as_str()).collect();
-                        self.unread.push(Unread { operation_id:rpc.operation_id.clone(),text });
+                        if let Some(index) = self.read_texts.iter().position(|read|read.trim() == text.trim()) {
+                            self.read_texts.remove(index);
+                            effects.push(Effect::InputConsumed { operation_id: rpc.operation_id.clone() });
+                        } else {
+                            self.unread.push(Unread { operation_id:rpc.operation_id.clone(),text });
+                        }
                     }
                 } else if !rpc.operation_id.is_empty() {
                     effects.push(Effect::InputConsumed { operation_id: rpc.operation_id.clone() });
@@ -2878,7 +2885,7 @@ impl Engine {
                 self.first_response_start = self.turn_id.clone().map(|id|(id,self.clock.monotonic_s));
                 self.response_started = false; self.state.codex_buffering = false; self.clear_preview(effects);
                 self.state.problema = None; self.state.problema_detalhe = None;
-                self.open_items.clear(); self.stall_stopped = None;
+                self.open_items.clear(); self.stall_stopped = None; self.read_texts.clear();
                 // Sem limpar `running_commands`: o comando que sobra do turno só recebe `item/completed` quando sai.
                 self.lost_requests.clear();
                 self.usage_limited = false;
@@ -2921,7 +2928,7 @@ impl Engine {
                 }
                 // O fim do turno apaga o buffer: a entrada que o Codex não leu volta para a fila e sai depois.
                 for unread in std::mem::take(&mut self.unread) { effects.push(Effect::Redeliver { operation_id:unread.operation_id,text:unread.text }); }
-                self.open_items.clear(); self.stall_stopped = None;
+                self.open_items.clear(); self.stall_stopped = None; self.read_texts.clear();
                 effects.push(Effect::TurnStopped { kind:stop,line_id:stop_turn,at:self.clock.epoch_s });
                 self.changed(effects,true); effects.push(Effect::WakeQueue); return Ok(());
             }
@@ -3001,10 +3008,11 @@ impl Engine {
                     crate::telemetry_hooks::terminal::codex(&self.state.session, &self.thread_id, &line);
                 }
                 self.async_questions.observe(&self.thread_id,&n.item,&params["item"]);
-                if self.headless && current && let wire::ThreadItem::UserMessage { content,.. } = &n.item {
+                if self.headless && started && current && let wire::ThreadItem::UserMessage { content,.. } = &n.item {
                     let text = user_text(content);
-                    if let Some(index) = self.unread.iter().position(|unread|unread.text == text) {
-                        effects.push(Effect::InputConsumed { operation_id:self.unread.remove(index).operation_id });
+                    match self.unread.iter().position(|unread|unread.text.trim() == text.trim()) {
+                        Some(index) => effects.push(Effect::InputConsumed { operation_id:self.unread.remove(index).operation_id }),
+                        None => self.read_texts.push(text),
                     }
                 }
                 let kind = params["item"]["type"].as_str().unwrap_or("");

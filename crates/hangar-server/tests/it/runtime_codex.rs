@@ -3435,3 +3435,16 @@ fn lost_steer_a_silent_turn_is_stopped_by_itself() {
         "item":{"type":"commandExecution","id":"c-1","processId":"p-1","command":"sleep 900","commandActions":[]}}}),12.0);
     assert!(interrupts(&busy.apply(EngineInput::Tick,clock(1000.0)).unwrap()).is_empty(),"comando rodando calado não é turno travado");
 }
+
+#[test]
+fn lost_steer_a_steer_read_before_its_ok_is_not_sent_again() {
+    let mut engine = engine();
+    turn_running(&mut engine);
+    let steer = frames(&engine.command(op("steer-1",OperationKind::Steer,json!({"text":"ta travado?"})),clock(12.0)).unwrap())[0].clone();
+    // A notificação da leitura e a resposta do pedido saem por caminhos diferentes do Codex: a leitura pode vir antes.
+    line(&mut engine,json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1",
+        "item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"ta travado?"}]}}}),12.05);
+    let accepted = line(&mut engine,json!({"id":steer["id"],"result":{"turnId":"turn-1"}}),12.1);
+    assert!(consumed(&accepted,"steer-1"),"lida antes do ok, a entrada já está entregue");
+    assert!(redelivered(&turn_ended(&mut engine,"interrupted",200.0)).is_empty());
+}
