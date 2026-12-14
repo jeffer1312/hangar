@@ -3524,22 +3524,22 @@ limitação. A regra abaixo vale só para o convidado com login marcado à mão 
 usuário do sistema do dono numa máquina dele. Entre 09/12 e 13/12 ela valia para todo convidado, e o
 dono pediu de volta o modo da conta para os outros. Convidado de convite (8766) não tem marca.
 
-- Abertura (`resolve_open` com `OpenCaller::Guest`): sem modo pedido, o Claude nasce em `manual`, o
+- Abertura (`resolve_open` com `OpenCaller::Guest { asks_approval: true }`): sem modo pedido, o Claude nasce em `manual`, o
   Codex em `Ask for approval`, o Antigravity sem terminal em `manual` e com terminal em `plan` (a TUI
   do `agy` não tem flag para o modo que pergunta e sem flag abre em `auto`). O padrão da conta, o salvo
-  e o da criadora nunca chegam ao convidado. O plano sem terminal volta ao `manual` ao implementar
+  e o da criadora nunca chegam ao convidado marcado. O plano sem terminal volta ao `manual` ao implementar
   (`previous_non_plan`), nunca ao modo da conta.
 - Modo que age sozinho (`PermissionMode::acts_alone`): `bypassPermissions`, `Full Access`, `auto`
   (classificador do Claude, `auto` do `agy`, `Never Ask` do Kimi) e o `yolo` do Kimi (`Ask When
-  Needed`). Pedido do convidado é 403 `erro_convidado_modo_permissao` na abertura e nas rotas
+  Needed`). Pedido do convidado marcado é 403 `erro_convidado_modo_permissao` na abertura e nas rotas
   `POST /api/sessions/{name}/permission-mode` e `POST /api/sessions/{name}/codex-permissions`. Seguem
   livres `manual`, `acceptEdits`, `plan`, `dontAsk` e o `Approve for me` do Codex (sandbox
   `workspace-write`).
-- Tarefa agendada: o convidado com login não grava tarefa com modo que age sozinho (403
+- Tarefa agendada: o convidado marcado não grava tarefa com modo que age sozinho (403
   `erro_convidado_modo_permissao`); a abertura de cada rodada recusaria do mesmo jeito.
-- Seletor do Codex com terminal: o convidado só escolhe os três nomes que o servidor conhece; rótulo
+- Seletor do Codex com terminal: o convidado marcado só escolhe os três nomes que o servidor conhece; rótulo
   desconhecido é 422, porque o seletor moveria até qualquer linha que lesse.
-- Spec reaproveitado: `open_resolved` com `OpenCaller::Guest` (restauração depois do reboot, reabertura
+- Spec reaproveitado: `open_resolved` com `OpenCaller::Guest { asks_approval: true }` (restauração depois do reboot, reabertura
   da caída) passa o spec por `SessionSpec::keep_guest_mode`, que troca pelo modo que pergunta o que age
   sozinho, o ausente (cada lançador o troca pelo padrão dele) e o `manual` do `agy` com terminal.
 - Limites conhecidos: Pi e omp não têm aprovação, e o Kimi sem flag abre no padrão do config dele; a
