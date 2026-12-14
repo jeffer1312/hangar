@@ -33,8 +33,8 @@ export type NewConversationInput = {
   // Nome da reserva pré-aquecida (`body.prewarm`): sem nome digitado, é o que a adoção espera.
   reserveName?: string;
   text: string;
-  // Escolhido antes de a sessão existir: o upload é por sessão, então ele sobe depois que ela nasce.
-  attachment?: DraftAttachment | null;
+  // Escolhidos antes de a sessão existir: o upload é por sessão, então eles sobem depois que ela nasce.
+  attachments?: DraftAttachment[];
   // "Abrir na <máquina>" da regra de projeto: o pedido vai a `via` (id do app), que o encaminha à máquina `machine`
   // (o identificador que ela informa). A tentativa, a primeira mensagem e a conversa são da máquina da regra.
   forward?: { via: string; machine: string } | null;
@@ -48,11 +48,18 @@ export const attachInsert = (attach: DraftAttachment, path: string) => [
 ].join(' ');
 export const withAttach = (text: string, insert: string) => (text ? `${text} — ${insert}` : insert);
 
-// Campo extra da tentativa: as transições do core espalham o objeto e o preservam.
-export function attemptAttachment(attempt: FirstConversationAttempt): DraftAttachment | null {
-  const a = (attempt as { attachment?: Partial<DraftAttachment> | null }).attachment;
-  return a && typeof a.uri === 'string' && typeof a.name === 'string' && typeof a.mime === 'string'
-    && (a.kind === 'image' || a.kind === 'file') ? a as DraftAttachment : null;
+function isDraftAttachment(value: unknown): value is DraftAttachment {
+  const a = value as Partial<DraftAttachment> | null;
+  return !!a && typeof a.uri === 'string' && typeof a.name === 'string' && typeof a.mime === 'string'
+    && (a.kind === 'image' || a.kind === 'file');
+}
+
+// Campo extra da tentativa: as transições do core espalham o objeto e o preservam. A versão anterior
+// gravava um anexo só, em `attachment`: a tentativa dela ainda guardada no aparelho não perde o anexo.
+export function attemptAttachments(attempt: FirstConversationAttempt): DraftAttachment[] {
+  const { attachments, attachment } = attempt as { attachments?: unknown; attachment?: unknown };
+  const list: unknown[] = Array.isArray(attachments) ? attachments : attachment ? [attachment] : [];
+  return list.filter(isDraftAttachment);
 }
 
 // O upload mora no rascunho da sessão, onde o composer da conversa também o grava: caminho e, no
@@ -66,11 +73,16 @@ function uploadedCopy(attempt: FirstConversationAttempt, attach: DraftAttachment
     && done.name === attempt.sessionName ? kept : null;
 }
 
-// A primeira mensagem como ela sai: o texto digitado e, com o anexo já enviado, a citação dele.
+// A primeira mensagem como ela sai: o texto digitado e, com os anexos já enviados, a citação de todos,
+// na ordem da escolha e numa linha só, como o composer da conversa.
 export function firstInputMessage(attempt: FirstConversationAttempt): string {
-  const attach = attemptAttachment(attempt);
-  const kept = attach && uploadedCopy(attempt, attach);
-  return kept?.uploadedPath ? withAttach(attempt.text.trim(), attachInsert(kept, kept.uploadedPath)) : attempt.text;
+  const inserts: string[] = [];
+  for (const attach of attemptAttachments(attempt)) {
+    const kept = uploadedCopy(attempt, attach);
+    if (!kept?.uploadedPath) return attempt.text;
+    inserts.push(attachInsert(kept, kept.uploadedPath));
+  }
+  return inserts.length ? withAttach(attempt.text.trim(), inserts.join(' ')) : attempt.text;
 }
 
 type State = {
@@ -109,7 +121,7 @@ function persist(attempt: FirstConversationAttempt): void {
   if (attempt.sessionName && !readDraft(attempt.serverId, attempt.sessionName)) {
     writeDraft(attempt.serverId, attempt.sessionName, {
       version: 1, text: attempt.phase === 'sent' ? '' : attempt.text, revision: 1,
-      transcript: null, attachments: attempt.phase === 'sent' ? [] : [attemptAttachment(attempt)].filter((a) => a !== null), submission: null,
+      transcript: null, attachments: attempt.phase === 'sent' ? [] : attemptAttachments(attempt), submission: null,
     });
   }
   useNewConversation.setState((s) => ({ attempts: { ...s.attempts, [attempt.serverId]: attempt } }));
@@ -213,7 +225,7 @@ async function runCreate(serverId: string, input: NewConversationInput, retried 
   const draft: FirstConversationAttempt = Object.assign({
     id, serverId, text: input.text, phase: 'draft' as const, sessionName: null,
     body: input.forward ? placementElsewhereBody(body, input.forward.machine) : body,
-  }, input.attachment ? { attachment: input.attachment } : {});
+  }, input.attachments?.length ? { attachments: input.attachments } : {});
   const creating = transitionFirstConversation(draft, { type: 'begin' });
   try { persist(creating); } catch {
     setIssue(serverId, { kind: 'local', message: m.nova_conversa_salvar_erro() });
@@ -284,17 +296,15 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
     const server = serverById(serverId);
     if (!server) { setIssue(serverId, { kind: 'local', message: m.nova_conversa_servidor_ausente() }); return; }
     const sessionName = attempt.sessionName;
-    const attach = attemptAttachment(attempt);
-    const kept = attach && uploadedCopy(attempt, attach);
-    // O anexo como vai na mensagem: já subido e pronto, ou o que o upload devolver.
-    let sent = kept && !kept.uploadedMediaId ? kept : attach;
+    const attaches = attemptAttachments(attempt);
     // Grava o upload no rascunho da sessão; removido na conversa antes do upload, não volta à lista.
     // `create`: só o upload pode criar o rascunho; sem ele na chegada da mídia, o anexo foi removido.
     const keep = (uploaded: DraftAttachment, create: boolean): boolean => {
       try {
         const draft = readDraft(serverId, sessionName);
         if (!draft && !create) return true;
-        const base = draft ?? { version: 1 as const, text: attempt.text, revision: 1, transcript: null, attachments: [uploaded], submission: null };
+        // Criado aqui, o rascunho já leva todos os anexos: o upload do seguinte também acha o dele.
+        const base = draft ?? { version: 1 as const, text: attempt.text, revision: 1, transcript: null, attachments: attaches, submission: null };
         if (base.attachments.some((a) => a.uri === uploaded.uri)) {
           writeDraft(serverId, sessionName, { ...base, attachments: base.attachments.map((a) => (a.uri === uploaded.uri ? uploaded : a)) });
         }
@@ -304,41 +314,50 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
         return false;
       }
     };
-    if (attach && sent === attach) {
-      const uploadedFor = { serverId, name: sessionName, transcript: null };
+    const uploadedFor = { serverId, name: sessionName, transcript: null };
+    // Rascunho que não grava para na hora (o aviso já saiu do `keep`), sem esperar a mídia.
+    const saveFailed = new Error('draft_save_failed');
+    // Um por vez, na ordem da escolha; o que já subiu (e está pronto) não sobe de novo na repetição.
+    const inserts: string[] = [];
+    for (const attach of attaches) {
+      const kept = uploadedCopy(attempt, attach);
+      if (kept?.uploadedPath && !kept.uploadedMediaId) {
+        inserts.push(attachInsert(kept, kept.uploadedPath));
+        continue;
+      }
       const pending = kept && pendingMediaUpload(kept, uploadedFor);
-      // Rascunho que não grava para na hora (o aviso já saiu do `keep`), sem esperar a mídia.
-      const saveFailed = new Error('draft_save_failed');
       try {
         const fields = await uploadAttachment(server, sessionName, attach, (f) => {
           if (!keep({ ...withoutUpload(attach), ...f, uploadedFor }, f.uploadedFrames === undefined)) throw saveFailed;
         }, { pending });
-        sent = { ...withoutUpload(attach), ...fields, uploadedFor };
+        inserts.push(attachInsert({ ...withoutUpload(attach), ...fields }, fields.uploadedPath));
       } catch (cause) {
         if (cause === saveFailed) return;
-        // A sessão existe; o anexo segue na tentativa e no rascunho dela, para reenviar aqui ou na conversa.
+        // Um anexo que falha segura a mensagem: a sessão existe, e os anexos seguem na tentativa e no
+        // rascunho dela, para reenviar aqui ou na conversa.
         setIssue(serverId, { kind: 'local', message: m.nova_conversa_anexo_falhou({ erro: messageOf(cause) }) });
         return;
       }
     }
-    const message = sent?.uploadedPath ? withAttach(attempt.text.trim(), attachInsert(sent, sent.uploadedPath)) : attempt.text;
+    const message = inserts.length ? withAttach(attempt.text.trim(), inserts.join(' ')) : attempt.text;
     // Com anexo o texto enviado difere do rascunho; a revisão explícita deixa o ACK limpar o campo.
     let draftRevision: number | undefined;
-    if (attach) {
+    if (attaches.length) {
       try {
         const current = readDraft(serverId, sessionName);
         if (current && current.text.trim() === attempt.text.trim()) draftRevision = current.revision;
       } catch { /* sem revisão, o ACK só não limpa o campo */ }
     }
-    const releaseAttachment = () => {
-      if (!attach) return;
+    const sentUris = new Set(attaches.map((a) => a.uri));
+    const releaseAttachments = () => {
+      if (!sentUris.size) return;
       try {
         const current = readDraft(serverId, sessionName);
-        if (!current?.attachments.some((a) => a.uri === attach.uri)) return;
-        const attachments = current.attachments.filter((a) => a.uri !== attach.uri);
+        if (!current?.attachments.some((a) => sentUris.has(a.uri))) return;
+        const attachments = current.attachments.filter((a) => !sentUris.has(a.uri));
         if (!current.text && !current.submission && !attachments.length) clearDraft(serverId, sessionName);
         else writeDraft(serverId, sessionName, { ...current, attachments });
-      } catch { /* o anexo já foi; sobra só a prévia no rascunho */ }
+      } catch { /* os anexos já foram; sobra só a prévia no rascunho */ }
     };
     let sending: FirstConversationAttempt | null;
     try { sending = apply(attempt, { type: 'send_begin' }); } catch {
@@ -357,7 +376,7 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
           posted = true;
           await sendInputForServer(server, sessionName, message);
           acked = true;
-          releaseAttachment();
+          releaseAttachments();
         }, draftRevision);
     } catch (cause) {
       if (!posted) {
