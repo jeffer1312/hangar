@@ -667,7 +667,9 @@ async fn memory_http_summary_exposes_dream_and_openrouter_apis_and_model_selecti
     )
     .unwrap();
 
-    // Primeira ativação: sai do Manual sozinha quando já há API pronta.
+    // `state` já liga a Memória; sem o arquivo de configuração, esta é a primeira ativação, que
+    // sai do Manual sozinha quando já há API pronta.
+    fs::remove_file(st.hangar_dir.join("memory/settings.json")).unwrap();
     let app = super::router(Arc::new(st));
 
     let enabled = config_request(&app, Some(json!({"enabled": true})), StatusCode::OK).await;
