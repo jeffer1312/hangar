@@ -10,7 +10,7 @@ export type StatusView =
   | { kind: 'loading'; label: string }
   | { kind: 'down'; label: string; since?: number }
   | { kind: 'error'; label: string; failure: StatusFailure }
-  | { kind: 'ok'; label: string; snap: StatusSnapshot; refreshing?: boolean; failure?: StatusFailure; refreshFailed?: boolean };
+  | { kind: 'ok'; label: string; snap: StatusSnapshot; refreshing?: boolean; manualRefresh?: boolean; failure?: StatusFailure; refreshFailed?: boolean };
 
 const RETRY_MS = [1000, 2000, 5000, 10000];
 // Retrato guardado mais velho que isto não volta como atual ao reassinar: espera a leitura nova.
@@ -54,7 +54,7 @@ export function keepUnchanged(prev: StatusSnapshot | undefined, next: StatusSnap
 // O último retrato fica pela identidade da conexão (servidor, token e endereço) depois de fechar, para a volta
 // não piscar o carregando; outro token ou outro endereço esperam a primeira leitura deles.
 // `light` é o modo da leitura que trouxe o retrato; `at`, a hora da última leitura boa.
-export type FeedState = PeerState & { light?: boolean; refreshing?: boolean; refreshFailed?: boolean };
+export type FeedState = PeerState & { light?: boolean; refreshing?: boolean; manualRefresh?: boolean; refreshFailed?: boolean };
 const isStale = (s: FeedState) => Date.now() - (s.at ?? 0) > STATUS_STALE_MS;
 type Feed = { screen: number; icon: number; light: boolean; stop: () => void };
 const feeds = new Map<string, Feed>();
@@ -92,7 +92,7 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   // tentativa dela, carregando. A falha da expiração é sempre a desta, porque a leitura boa (`keep`) a apaga.
   const before = states.get(key);
   const retained = before?.snap && !isStale(before);
-  if (retained) publish(key, { snap: before.snap, light: before.light, at: before.at, refreshing: true });
+  if (retained) publish(key, { snap: before.snap, light: before.light, at: before.at, refreshing: true, manualRefresh: manual });
   else if (manual || before?.failure || before?.refreshing) publish(key, { snap: before?.snap, light: before?.light, at: before?.at });
   const unwatch = () => { if (watchdog) clearTimeout(watchdog); watchdog = null; };
   const close = () => { unwatch(); source?.close(); source = null; };
@@ -159,7 +159,7 @@ function connect(server: Server, light: boolean, manual = false): () => void {
       // tela) e mostra o erro depois. Tenta de novo com o mesmo recuo.
       close();
       const last = states.get(key);
-      publish(key, { ...last, failure, refreshing: false, refreshFailed: requested || last?.refreshFailed });
+      publish(key, { ...last, failure, refreshing: false, manualRefresh: false, refreshFailed: requested || last?.refreshFailed });
       later();
     }
   };
@@ -309,7 +309,7 @@ function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: 
   // Retrato vencido (sem leitura boa no prazo, com ou sem conexão aberta) ou leve para a tela: carregando ou o erro,
   // não o estado de antes.
   if (usable(state, mode)) return { view: { kind: 'ok', label, snap: state.snap, failure: state.failure,
-    refreshing: state.refreshing, refreshFailed: state.refreshFailed }, ...at };
+    refreshing: state.refreshing, manualRefresh: state.manualRefresh, refreshFailed: state.refreshFailed }, ...at };
   if (state?.failure) return { view: { kind: 'error', label, failure: state.failure }, ...at };
   return { view: { kind: 'loading', label }, ...at };
 }
@@ -327,7 +327,7 @@ type PeerSub = { every: number; light: boolean };
 type PeerFeed = { subs: Set<PeerSub>; fetch: (light: boolean) => Promise<StatusSnapshot>; period?: number; timer?: ReturnType<typeof setInterval> };
 const peerFeeds = new Map<string, PeerFeed>();
 const peerStates = new Map<string, FeedState>();
-const peerBusy = new Set<string>();
+const peerBusy = new Map<string, { manual: boolean; pending: boolean }>();
 // Falhas seguidas esperam cada vez mais antes de tentar de novo; a série some com leitura boa, "Tentar de novo" ou a
 // máquina saindo e voltando à lista daqui. O diário leva uma linha por série, não uma por releitura.
 const PEER_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 600_000];
@@ -346,28 +346,38 @@ const wantsFull = (feed: PeerFeed) => [...feed.subs].some((s) => !s.light);
 /** `force`: pedido da pessoa, que passa por cima da espera das falhas. */
 function loadPeer(key: string, force = false) {
   const feed = peerFeeds.get(key);
-  if (!feed || peerBusy.has(key)) return;
+  if (!feed) return;
+  const running = peerBusy.get(key);
+  if (running) {
+    if (force && !running.manual && !running.pending) {
+      running.pending = true;
+      publishPeer(key, { ...peerStates.get(key), refreshing: true, refreshFailed: false });
+    }
+    return;
+  }
   if (force) {
     peerBackoff.delete(key);
     publishPeer(key, { ...peerStates.get(key), refreshing: true, refreshFailed: false });
   } else if ((peerBackoff.get(key)?.until ?? 0) > Date.now()) return;
-  peerBusy.add(key);
+  const request = { manual: force, pending: false };
+  peerBusy.set(key, request);
   const light = !wantsFull(feed);
   feed.fetch(light).then((snap) => {
     peerBackoff.delete(key);
-    publishPeer(key, { snap: keepUnchanged(peerStates.get(key)?.snap, snap), at: Date.now(), light });
+    publishPeer(key, { snap: keepUnchanged(peerStates.get(key)?.snap, snap), at: Date.now(), light, refreshing: request.pending && peerFeeds.has(key) });
   }, (e: unknown) => {
     const failure = failureOf(e);
     const streak = (peerBackoff.get(key)?.streak ?? 0) + 1;
     if (streak === 1) registrarDiag({ evento: 'status.peer_failed', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
     peerBackoff.set(key, { streak, until: Date.now() + PEER_BACKOFF_MS[Math.min(streak, PEER_BACKOFF_MS.length) - 1] });
     const last = peerStates.get(key);
-    publishPeer(key, { ...last, failure, refreshing: false, refreshFailed: force || last?.refreshFailed });
+    publishPeer(key, { ...last, failure, refreshing: request.pending && peerFeeds.has(key), refreshFailed: force || last?.refreshFailed });
   }).finally(() => {
     peerBusy.delete(key);
     // Leitura leve que terminou com alguém já pedindo a completa: a completa sai agora, sem esperar o intervalo.
     const now = peerFeeds.get(key);
-    if (light && now && wantsFull(now)) loadPeer(key);
+    if (request.pending) loadPeer(key, true);
+    else if (light && now && wantsFull(now)) loadPeer(key);
   });
 }
 

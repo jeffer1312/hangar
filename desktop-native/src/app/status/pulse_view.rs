@@ -458,7 +458,7 @@ pub(super) fn top_block(top: &[Top], clicks: Vec<Option<HealthClick>>, all: Opti
             let color = if hot { theme::warning() } else { agents };
             let provider = super::super::orchestration::provider_name(&item.provider);
             let row = div().id(SharedString::from(format!("health-top-{i}"))).flex().items_center().gap(px(10.)).py(px(5.)).px(px(7.)).rounded(px(8.))
-                .when(hot, |el| el.bg(theme::warning().opacity(0.08)))
+                .when(hot, |el| el.bg(theme::accent_dim()))
                 .when(click.is_some(), |el| el.cursor_pointer().hover(|el| el.bg(theme::hover())).role(Role::Button).focusable().tab_stop(true)
                     .focus_visible(|el| el.border_1().border_color(theme::accent_focus())))
                 .aria_label(format!("{} · {provider} · {}", item.name, item.text))
@@ -467,7 +467,7 @@ pub(super) fn top_block(top: &[Top], clicks: Vec<Option<HealthClick>>, all: Opti
                     .child(div().text_size(px(11.5)).text_color(theme::muted()).child(provider)))
                 .child(spark(format!("health-spark-{i}"), &item.series, color))
                 .child(div().w(px(62.)).flex_shrink_0().flex().flex_col().items_end().gap(px(4.)).text_size(px(12.5))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(item.text.clone()))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(item.text.clone()))
                     .child(div().h(px(5.)).w_full().rounded_full().overflow_hidden().bg(band_track())
                         .child(div().h_full().rounded_full().bg(color).w(relative((item.cpu.clamp(0., 100.) / 100.) as f32)))));
             match click { Some(click) => row.on_click(click), None => row }
@@ -617,7 +617,7 @@ impl Hangar {
             rail_item(i, item, picked(item, pick), false).on_click(cx.listener(move |this, _, _, cx| {
                 this.status_feed.peers.selected = id.clone();
                 this.device.status.popover_scroll.scroll_to_item(i);
-                match &id { Some(id) => this.status_peer_now(id, false), None => this.status_peers_poll() }
+                match &id { Some(id) => this.status_peer_now(id, false), None => { this.status_peers_poll(); } }
                 this.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx);
             }))
         })).w_full().track_scroll(&self.device.status.popover_scroll), HEALTH_MACHINES).into_any_element()

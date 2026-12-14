@@ -32,14 +32,18 @@ pub(in crate::app) enum PeerReply {
 /// O ícone da barra: o desta máquina, o com as outras somadas e os problemas de cada outra, pelo nome.
 pub(in crate::app) struct HealthIcon { pub local: Icon, pub icon: Icon, pub remote: Vec<(String, usize)> }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestOrigin { Automatic, Manual }
+
 #[derive(Default)]
 struct Peer {
     snapshot: Option<(Box<StatusSnapshot>, Instant)>,
     /// O retrato guardado é o completo: o leve vem sem o histórico da CPU e as séries das partes.
     full: bool,
     error: Option<Failure>,
-    manual_refresh: bool,
-    busy: bool,
+    in_flight: Option<RequestOrigin>,
+    queued_refresh: bool,
+    manual_failure: bool,
     tried: Option<Instant>,
     /// Falhas seguidas: espaçam o próximo pedido (`backoff`); zeram com resposta, com o tentar de novo ou com o estado
     /// da máquina mudando na lista desta.
@@ -69,6 +73,29 @@ fn backoff(fails: u32) -> Duration {
 }
 
 impl Peer {
+    fn start(&mut self, now: Instant, every: Duration) -> bool {
+        if !self.due(now, every) { return false; }
+        self.in_flight = Some(if std::mem::take(&mut self.queued_refresh) {
+            (self.error, self.fails, self.manual_failure) = (None, 0, false);
+            RequestOrigin::Manual
+        } else { RequestOrigin::Automatic });
+        self.tried = Some(now);
+        true
+    }
+
+    fn finish(&mut self, result: Result<StatusSnapshot, Failure>, full: bool, now: Instant) {
+        self.manual_failure = self.in_flight.take() == Some(RequestOrigin::Manual) && result.is_err();
+        match result {
+            Ok(snapshot) => {
+                (self.snapshot, self.full, self.error, self.fails) = (Some((Box::new(snapshot), now)), full, None, 0);
+            }
+            Err(error) => {
+                self.fails += 1;
+                self.error = Some(error);
+            }
+        }
+    }
+
     /// O estado para a tela e, pronto, o retrato. `full`: só o completo serve (a página); o leve conta como nenhum.
     fn reading(&self, now: Instant, full: bool) -> (Reach, Option<&StatusSnapshot>) {
         let age = self.snapshot.as_ref().filter(|_| self.full || !full).map(|(_, at)| now.saturating_duration_since(*at));
@@ -77,11 +104,11 @@ impl Peer {
     }
 
     fn due(&self, now: Instant, every: Duration) -> bool {
-        match self.tried { None => !self.busy, Some(at) => self.due_after(now.saturating_duration_since(at), every) }
+        match self.tried { None => self.in_flight.is_none(), Some(at) => self.due_after(now.saturating_duration_since(at), every) }
     }
 
     /// Já passou o prazo, `since` depois do último pedido, contando a espera das falhas.
-    fn due_after(&self, since: Duration, every: Duration) -> bool { due(self.busy, Some(since), every.max(backoff(self.fails))) }
+    fn due_after(&self, since: Duration, every: Duration) -> bool { due(self.in_flight.is_some(), Some(since), every.max(backoff(self.fails))) }
 }
 
 #[derive(Default)]
@@ -109,17 +136,17 @@ impl Peers {
 
     pub(super) fn error(&self, id: &str) -> Option<&Failure> { self.map.get(id)?.error.as_ref() }
 
-    pub(super) fn busy(&self, id: &str) -> bool { self.map.get(id).is_some_and(|peer| peer.busy) }
+    pub(super) fn busy(&self, id: &str) -> bool { self.map.get(id).is_some_and(|peer| peer.in_flight.is_some()) }
 
     pub(super) fn refresh_failed(&self, id: &str) -> bool {
-        self.map.get(id).is_some_and(|peer| peer.manual_refresh && peer.error.is_some())
+        self.map.get(id).is_some_and(|peer| peer.manual_failure)
     }
 
     /// O que ainda chegar dos pedidos em curso é descartado; os retratos ficam.
     fn stop(&mut self) {
         if let Some(task) = self.ticker.take() { task.abort(); }
         self.generation = next_generation();
-        for peer in self.map.values_mut() { (peer.busy, peer.manual_refresh) = (false, false); }
+        for peer in self.map.values_mut() { (peer.in_flight, peer.queued_refresh, peer.manual_failure) = (None, false, false); }
     }
 
     /// Retrato de amostra que não envelhece, para a prévia do build de debug.
@@ -134,9 +161,12 @@ impl Peers {
     /// Pede essa máquina no próximo giro, sem esperar o prazo; `retry` também volta ao carregando.
     pub(super) fn soon(&mut self, id: &str, retry: bool) {
         let peer = self.map.entry(id.to_owned()).or_default();
-        // A máquina que vem falhando só é pedida antes da espera pelo tentar de novo da pessoa.
-        if retry { (peer.error, peer.fails, peer.manual_refresh) = (None, 0, true); }
-        if peer.fails == 0 { peer.tried = None; }
+        // Um clique atrasado aguarda a leitura automática sem mudar a origem dela.
+        if retry {
+            if peer.in_flight == Some(RequestOrigin::Manual) { return; }
+            peer.queued_refresh = true;
+        }
+        if retry || peer.fails == 0 { peer.tried = None; }
     }
 }
 
@@ -229,23 +259,25 @@ impl Hangar {
 
     /// Pede o retrato das máquinas de pé cujo prazo venceu: 5 s a da página (completo), 10 s com o popover aberto,
     /// 25 s no resto do tempo (leve). Só pelo servidor de pé: é ele quem pede às outras.
-    pub(super) fn status_peers_poll(&mut self) {
-        let Some(api) = self.api.clone() else { return };
-        if self.status_feed.peers.ticker.is_none() || self.server_down() { return; }
+    /// Retorna se o botão da máquina visível passou a indicar uma leitura em andamento.
+    pub(super) fn status_peers_poll(&mut self) -> bool {
+        let Some(api) = self.api.clone() else { return false };
+        if self.status_feed.peers.ticker.is_none() || self.server_down() { return false; }
         #[cfg(debug_assertions)]
-        if self.status_feed.peers.preview { return; }
-        let Some(local) = self.status_feed.snapshot.as_deref() else { return };
+        if self.status_feed.peers.preview { return false; }
+        let Some(local) = self.status_feed.snapshot.as_deref() else { return false };
         let page = self.status_feed.peers.page.clone().filter(|_| self.settings == Some(Page::Status));
         let open = self.health_open;
         let ids: Vec<String> = pulse::peer_ids(local).map(|m| m.id.clone()).collect();
         let now = Instant::now();
         let generation = self.status_feed.peers.generation;
+        let mut visible = false;
         for id in ids {
             let full = page.as_deref() == Some(id.as_str());
             let every = if full { PAGE_EVERY } else if open { OPEN_EVERY } else { CLOSED_EVERY };
             let peer = self.status_feed.peers.map.entry(id.clone()).or_default();
-            if !peer.due(now, every) { continue; }
-            (peer.busy, peer.tried) = (true, Some(now));
+            if !peer.start(now, every) { continue; }
+            visible |= full || (open && self.status_feed.peers.selected.as_deref() == Some(id.as_str()));
             let (api, done) = (api.clone(), self.device_send_later());
             self.runtime.spawn(async move {
                 let query: &[(&str, &str)] = if full { &[] } else { &[("light", "1")] };
@@ -253,36 +285,29 @@ impl Hangar {
                 done(DeviceReply::Status(0, Feed::Peer(generation, PeerReply::Snapshot { id, full, result }))).await;
             });
         }
+        visible
     }
 
     pub(super) fn receive_peer(&mut self, generation: u64, reply: PeerReply, cx: &mut Context<Self>) {
         if generation != self.status_feed.peers.generation { return; }
+        let mut started = false;
         let id = match reply {
-            PeerReply::Tick => { self.status_peers_poll(); None }
+            PeerReply::Tick => { started = self.status_peers_poll(); None }
             PeerReply::Snapshot { id, full, result } => {
                 // A página pede o completo; se o leve estava em curso quando ela abriu, o completo sai logo depois dele.
                 let page_wants_full = self.settings == Some(Page::Status) && self.status_feed.peers.page.as_deref() == Some(id.as_str());
                 let peer = self.status_feed.peers.map.entry(id.clone()).or_default();
-                peer.busy = false;
-                match result.and_then(|value| serde_json::from_value::<StatusSnapshot>(value).map_err(|_| Failure::local("invalid_response"))) {
-                    Ok(snapshot) => {
-                        peer.manual_refresh = false;
-                        (peer.snapshot, peer.full, peer.error, peer.fails) = (Some((Box::new(snapshot), Instant::now())), full, None, 0);
-                    }
-                    Err(error) => {
-                        peer.fails += 1;
-                        // Falha de acompanhamento: vai ao log, não à tela (o pedido HTTP já foi ao diário pela Api); só a
-                        // primeira da sequência.
-                        if peer.fails == 1 { crate::log_line(&format!("status: status_peer_failed: {id} {} {}",
-                            error.status.map_or_else(|| "-".to_owned(), |s| s.to_string()),
-                            // Sem resposta HTTP, o `detail` já é o código local; com ela, só o código do envelope (o texto fica fora).
-                            if error.status.is_none() { error.detail.as_str() } else { error.code.as_deref().unwrap_or("-") })); }
-                        peer.error = Some(error);
-                    }
+                let result = result.and_then(|value| serde_json::from_value::<StatusSnapshot>(value).map_err(|_| Failure::local("invalid_response")));
+                peer.finish(result, full, Instant::now());
+                if peer.fails == 1 && let Some(error) = &peer.error {
+                    crate::log_line(&format!("status: status_peer_failed: {id} {} {}",
+                        error.status.map_or_else(|| "-".to_owned(), |s| s.to_string()),
+                        // Sem resposta HTTP, o `detail` já é o código local; com ela, só o código do envelope (o texto fica fora).
+                        if error.status.is_none() { error.detail.as_str() } else { error.code.as_deref().unwrap_or("-") }));
                 }
-                if page_wants_full && !full {
+                if peer.queued_refresh || (page_wants_full && !full) {
                     peer.tried = None;
-                    self.status_peers_poll();
+                    started = self.status_peers_poll();
                 }
                 Some(id)
             }
@@ -295,7 +320,7 @@ impl Hangar {
         });
         if page { self.status_page_sync(cx); }
         // Uma falha nova também muda o botão de atualizar, mesmo se o trilho não mudou.
-        self.status_redraw(page || (self.health_open && id.is_some()) || (rail && (self.health_open || on_page)), cx);
+        self.status_redraw(started || page || (self.health_open && id.is_some()) || (rail && (self.health_open || on_page)), cx);
     }
 }
 
@@ -306,6 +331,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn status_refresh_keeps_the_click_after_automatic_success_or_failure() {
+        let now = Instant::now();
+        let snapshot = || serde_json::from_str(include_str!("../../../../crates/hangar-api/tests/fixtures/status.json")).expect("fixture");
+        for result in [Err(Failure::local("network_error")), Ok(snapshot())] {
+            let mut peers = Peers::default();
+            let peer = peers.map.entry("casa".to_owned()).or_default();
+            peer.snapshot = Some((Box::new(snapshot()), now));
+            assert!(peer.start(now, OPEN_EVERY));
+            assert!(peers.busy("casa"));
+            peers.soon("casa", true);
+            peers.soon("casa", true);
+            let peer = peers.map.get_mut("casa").expect("máquina");
+            assert!(!peer.start(now, OPEN_EVERY));
+            peer.finish(result, false, now);
+            assert!(!peers.refresh_failed("casa"), "a leitura automática não responde pelo clique");
+            assert!(peers.map.get_mut("casa").expect("máquina").start(now, OPEN_EVERY));
+            peers.soon("casa", true);
+            let peer = peers.map.get_mut("casa").expect("máquina");
+            peer.finish(Err(Failure::local("network_error")), false, now);
+            assert!(!peer.start(now, OPEN_EVERY), "os cliques repetidos não duplicam o pedido");
+            assert!(peers.refresh_failed("casa"), "a falha do pedido manual aparece");
+        }
+    }
+
+    #[test]
     fn cached_status_warns_only_after_manual_refresh_failure_on_the_requested_peer() {
         let mut peers = Peers::default();
         let now = Instant::now();
@@ -313,13 +363,16 @@ mod tests {
             peers.soon(id, false);
             let peer = peers.map.get_mut(id).expect("máquina");
             peer.snapshot = Some((serde_json::from_str(include_str!("../../../../crates/hangar-api/tests/fixtures/status.json")).expect("fixture"), now));
-            peer.error = Some(Failure::local("network_error"));
+            assert!(peer.start(now, OPEN_EVERY));
+            peer.finish(Err(Failure::local("network_error")), false, now);
             assert_eq!(peers.reading(id, now, false).0, Reach::Ready);
             assert!(!peers.refresh_failed(id));
         }
         peers.soon("casa", true);
         assert!(!peers.refresh_failed("casa"));
-        peers.map.get_mut("casa").expect("máquina").error = Some(Failure::local("network_error"));
+        let peer = peers.map.get_mut("casa").expect("máquina");
+        assert!(peer.start(now, OPEN_EVERY));
+        peer.finish(Err(Failure::local("network_error")), false, now);
         assert!(peers.refresh_failed("casa"));
         assert!(!peers.refresh_failed("notebook"));
         peers.stop();

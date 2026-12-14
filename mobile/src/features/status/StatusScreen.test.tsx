@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { act, createElement, useSyncExternalStore, type ReactNode } from 'react';
+import type { NativeScrollEvent, NativeSyntheticEvent, ScrollViewProps } from 'react-native';
 import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { intlLocale, type EventSourceLike, type Server, type StatusSnapshot } from '@hangar/core';
+import { healthOf, intlLocale, type EventSourceLike, type Server, type StatusSnapshot } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,6 +16,7 @@ const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 't
 type Bucket = { server: Server; error: string | null; offlineSince?: number };
 const calls = vi.hoisted(() => ({
   getStatus: vi.fn(), getPeerStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(), push: vi.fn(), setParams: vi.fn(),
+  hardwareBack: undefined as undefined | (() => boolean),
   params: {} as { jump?: string; machine?: string }, paramsListeners: new Set<() => void>(), pathname: '/',
   servers: [] as Server[], activeId: null as string | null, byServer: [] as Bucket[],
 }));
@@ -47,6 +49,28 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
+vi.mock('react-native', async (original) => {
+  const rn = await original<typeof import('react-native')>();
+  return {
+    ...rn,
+    BackHandler: {
+      ...rn.BackHandler,
+      addEventListener: (_event: string, handler: () => boolean) => {
+        calls.hardwareBack = handler;
+        return { remove: () => { if (calls.hardwareBack === handler) calls.hardwareBack = undefined; } };
+      },
+    },
+    ScrollView: (props: ScrollViewProps) => {
+      if (!props.contentOffset) return createElement(rn.ScrollView, props);
+      return createElement('div', {
+        'data-start': props.contentOffset.y,
+        onScroll: (event: React.UIEvent<HTMLDivElement>) => props.onScroll?.({
+          nativeEvent: { contentOffset: { x: 0, y: event.currentTarget.scrollTop } },
+        } as NativeSyntheticEvent<NativeScrollEvent>),
+      }, props.children);
+    },
+  };
+});
 vi.mock('react-native-svg', async (original) => ({
   ...await original<typeof import('react-native-svg')>(),
   default: ({ width, children }: { width: number; children: ReactNode }) => createElement('svg', { width }, children),
@@ -80,9 +104,9 @@ import StatusScreen from './StatusScreen';
 import { railItems } from './machines';
 import { HealthIcon } from './HealthIcon';
 import { HealthPanel } from './HealthPanel';
-import { bandsOf, bytes, memoryGroups, pct, sessionRows } from './format';
-import { dayIndex, dayStartOf, weekBounds } from './StatusBlocks';
-import { minutesBefore } from './StatusParts';
+import { BANDS, bandsOf, bytes, memoryGroups, pct, sessionRows } from './format';
+import { HealthCard, MemoryCard, dayIndex, dayStartOf, weekBounds } from './StatusBlocks';
+import { SessionLine, StatusRefresh, minutesBefore } from './StatusParts';
 import { STATUS_WATCHDOG_MS, _resetStatusFeedsForTests, keepUnchanged } from './useStatus';
 
 // Servidor de antes das faixas e da lista de sessões: a tela mostra os blocos antigos no lugar.
@@ -104,11 +128,11 @@ function fakeSource() {
 }
 
 const roots = new Set<Root>();
-async function mount() {
+async function mount(node: ReactNode = createElement(StatusScreen)) {
   const container = document.createElement('div');
   const root = createRoot(container);
   roots.add(root);
-  await act(async () => root.render(createElement(StatusScreen)));
+  await act(async () => root.render(node));
   return container;
 }
 const button = (c: HTMLElement, label: string) => c.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
@@ -137,7 +161,79 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+describe('leituras de Status', () => {
+  it('um pico de CPU sem pontos de atenção não acende o aviso do cartão', async () => {
+    const health = healthOf({ ...FIXTURE, attention: [], host: { ...FIXTURE.host!, cpu_pct: 86 } });
+    const card = await mount(<HealthCard health={health} attention={[]} onJump={vi.fn()} />);
+    expect(card.textContent).toBe(m.status_health_ok());
+    expect(card.querySelector('[data-warning]')).toBeNull();
+  });
+
+  it('mantém o aviso do cartão quando há falha atual', async () => {
+    const card = await mount(<HealthCard health={healthOf(FIXTURE)} attention={FIXTURE.attention} onJump={vi.fn()} expanded={false} />);
+    expect(card.textContent).toContain(m.status_pop_bad_one());
+    expect(card.querySelector('[data-warning]')).not.toBeNull();
+  });
+
+  it.each([
+    { total: 8, widths: ['12.5%', '12.5%', '25%'] },
+    { total: 4, widths: ['25%', '25%', '50%'] },
+    { total: 2, widths: ['25%', '25%', '50%'] },
+    { total: 0, widths: [] },
+  ])('a barra limita as faixas ao total de $total GB e deixa livre a parte não usada', async ({ total, widths }) => {
+    const gb = 1024 ** 3;
+    const groups = BANDS.map((band, i) => ({ band, bytes: [1, 1, 2][i] * gb, cells: [] }));
+    const card = await mount(<MemoryCard groups={groups} used={Math.min(total, 4) * gb} total={total * gb} />);
+    const parts = card.querySelectorAll<HTMLElement>('div[style*="overflow: hidden"] > div');
+    expect(Array.from(parts, (part) => part.style.width)).toEqual(widths);
+  });
+
+  it('não mostra Agora quando o relógio do servidor está adiantado', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at) - 120_000);
+    const card = await mount(<StatusRefresh generatedAt={FIXTURE.generated_at} onPress={vi.fn()} />);
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(card.querySelector('button')?.getAttribute('aria-valuetext')).toBe(m.status_refresh());
+  });
+
+  it('destaca o consumo da sessão no resumo sem usar fundo de aviso e mantém a curva e o valor', async () => {
+    const s = { ...FIXTURE.sessions!.items![0], cpu_pct: 51, cpu_series: [30, 51] };
+    const card = await mount(<SessionLine compact s={s} />);
+    expect(card.textContent).toContain(pct(51));
+    expect(card.querySelector('polyline')).not.toBeNull();
+    expect(card.querySelector('button')?.style.backgroundColor).toBe('#00f');
+  });
+});
+
 describe('tela Status', () => {
+  it.each(['tela', 'resumo'])('reconexão local mantém a máquina fora do ar e a ação de atualizar a lista (%s)', async (surface) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    const source = fakeSource();
+    calls.openStream.mockReturnValue(source);
+    calls.getStatus.mockResolvedValueOnce(FIXTURE).mockReturnValue(new Promise(() => {}));
+    const unavailable = m.mobile_status_machine_unreachable({ name: 'VPS' });
+    const c = document.createElement('div');
+    const root = createRoot(c);
+    roots.add(root);
+    if (surface === 'tela') calls.params = { machine: 'vps' };
+    await act(async () => root.render(createElement(surface === 'tela' ? StatusScreen : HealthIcon)));
+    if (surface === 'resumo') {
+      await tap(c, m.status_icon_label());
+      await tap(c, unavailable);
+    }
+    expect(c.textContent).toContain(unavailable);
+    await act(async () => source.onerror?.(new Event('error')));
+    expect(c.textContent).toContain(unavailable);
+    expect(c.querySelector(`[aria-label="${m.status_loading()}"]`)).toBeNull();
+    await tap(c, m.status_check_availability());
+    expect(c.textContent).toContain(unavailable);
+    expect(c.textContent).toContain(m.status_loading());
+    expect(button(c, m.status_check_availability())).toBeNull();
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, { light: true });
+    expect(calls.getPeerStatus.mock.calls.some(([, id]) => id === 'vps')).toBe(false);
+  });
+
   it.each(['tela', 'resumo'])('nova tentativa remota (%s) indica espera e consulta disponibilidade pelo servidor', async (surface) => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(FIXTURE.generated_at));
@@ -275,6 +371,32 @@ describe('tela Status', () => {
     expect(refresh()?.textContent).toContain(m.status_updated_now());
   });
 
+  it.each(['sucesso', 'falha'])('atualização manual aguarda a leitura automática da mesma máquina (%s)', async (outcome) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.params = { machine: 'casa' };
+    calls.openStream.mockReturnValue(fakeSource());
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    let finish!: () => void;
+    const remote = { ...FIXTURE, host: { ...FIXTURE.host!, cpus: 16 } };
+    const casa = vi.fn().mockResolvedValueOnce(remote)
+      .mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => outcome === 'sucesso' ? resolve(remote) : reject(new Error('offline'));
+      }))
+      .mockRejectedValueOnce(new Error('unavailable'));
+    calls.getPeerStatus.mockImplementation((_server: Server, id: string) => id === 'casa' ? casa() : Promise.resolve(FIXTURE));
+    const c = await mount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await tap(c, m.status_refresh());
+    expect(casa).toHaveBeenCalledTimes(2);
+    expect(button(c, m.status_refresh())?.disabled).toBe(true);
+    await act(async () => finish());
+    expect(casa).toHaveBeenCalledTimes(3);
+    expect(c.textContent).toContain(m.status_error_title());
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
+    expect(button(c, m.status_refresh())?.disabled).toBe(false);
+  });
+
   it('só avisa sobre a falha remota com leitura válida se a atualização foi pedida', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(FIXTURE.generated_at));
@@ -292,6 +414,57 @@ describe('tela Status', () => {
     await tap(c, m.status_refresh());
     expect(c.textContent).toContain(m.status_error_title());
     expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
+  });
+
+  it.each(['botão', 'Android'])('volta aos avisos antes de sair para Diagnóstico (%s)', async (trigger) => {
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockReturnValue(fakeSource());
+    const c = await mount();
+    const back = async () => {
+      if (trigger === 'Android') await act(async () => { expect(calls.hardwareBack?.()).toBe(true); });
+      else await tap(c, m.native_settings_back());
+    };
+    await tap(c, m.status_tab_diagnostics());
+    await tap(c, m.status_health_attention({ count: '5' }));
+    const alerts = c.querySelector<HTMLElement>('[data-start]')!;
+    await act(async () => {
+      alerts.scrollTop = 88;
+      alerts.dispatchEvent(new Event('scroll'));
+    });
+    const disk = m.status_attention_disk_full({ pct: '76' });
+    await tap(c, disk);
+    expect(c.textContent).toContain(m.status_host_disk_use());
+    await back();
+    expect(button(c, disk)).not.toBeNull();
+    expect(c.querySelector<HTMLElement>('[data-start]')!.dataset.start).toBe('88');
+    await tap(c, m.status_attention_session_dead({ name: 'hangar-3' }));
+    expect(c.textContent).toContain(m.status_sessions_dead_one({ name: 'hangar-3' }));
+    await back();
+    expect(button(c, disk)).not.toBeNull();
+    await back();
+    expect(c.textContent).toContain(m.status_days_title());
+    expect(calls.hardwareBack).toBeUndefined();
+  });
+
+  it('restaura a rolagem apenas ao montar a página e não ao receber o SSE', async () => {
+    const source = fakeSource();
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockReturnValue(source);
+    const c = await mount();
+    const pane = () => c.querySelector<HTMLElement>('[data-start]')!;
+    const first = pane();
+    expect(first.dataset.start).toBe('0');
+    await act(async () => {
+      first.scrollTop = 200;
+      first.dispatchEvent(new Event('scroll'));
+    });
+    await act(async () => source.emit('status', JSON.stringify({ ...FIXTURE, attention: [] })));
+    expect(pane()).toBe(first);
+    expect(pane().dataset.start).toBe('0');
+    await tap(c, m.status_memory_title());
+    expect(pane().dataset.start).toBe('0');
+    await tap(c, m.native_settings_back());
+    expect(pane().dataset.start).toBe('200');
   });
 
   it('abas e detalhes mantêm a máquina, o destino do aviso e o retorno', async () => {
@@ -316,6 +489,8 @@ describe('tela Status', () => {
     await tap(c, m.status_health_attention({ count: '5' }));
     await tap(c, m.status_attention_disk_full({ pct: '76' }));
     expect(c.textContent).toContain(m.status_host_disk_use());
+    await tap(c, m.native_settings_back());
+    expect(button(c, m.status_attention_disk_full({ pct: '76' }))).not.toBeNull();
     await tap(c, m.native_settings_back());
     expect(c.textContent).toContain(m.status_cpu_groups());
     await tap(c, m.status_tab_diagnostics());

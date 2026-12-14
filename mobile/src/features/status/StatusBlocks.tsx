@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import Svg, { Circle, Line, Polygon, Polyline } from 'react-native-svg';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
-import { connectStageView, intlLocale, type StatusHealth, providerName, type Provider, type StatusAttention, type StatusAttentionTarget, type StatusConnectStage, type StatusExit, type StatusExitsBlock, type StatusHostBlock,
+import { connectStageView, fitBands, intlLocale, type StatusHealth, providerName, type Provider, type StatusAttention, type StatusAttentionTarget, type StatusConnectStage, type StatusExit, type StatusExitsBlock, type StatusHostBlock,
   type StatusLeftoversBlock, type StatusMachine, type StatusOutsideBlock, type StatusPoint, type StatusServerBlock, type StatusSessionsBlock,
   type StatusSlowBlock, type StatusUpdateBlock, type StatusUsage, type StatusBandPoint, type StatusPcBlock, type StatusPart, type StatusSessionUse } from '@hangar/core';
 import type { RailItem } from './machines';
@@ -23,10 +23,10 @@ export const HealthCard = memo(function HealthCard({ attention, server, health, 
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const ok = health ? health.glow === 'ok' : !attention.length;
+  const ok = health ? !health.bad : !attention.length;
   const tone = ok ? theme.tokens.status.success : health?.bad ? theme.tokens.status.error : theme.tokens.status.warning;
   const count = attention.length === 1 ? m.status_health_attention_one() : m.status_health_attention({ count: String(attention.length) });
-  const title = health ? healthTitle(health) : ok ? m.status_health_ok() : count;
+  const title = ok ? m.status_health_ok() : health ? healthTitle(health) : count;
   const alerts = health && !health.bad ? health.warn === 1 ? m.status_pop_soft_one() : m.status_pop_soft({ count: String(health.warn) }) : count;
   const seen = new Map<string, number>();
   return <View style={{ padding: SPACE[3], gap: SPACE[2], backgroundColor: c.inset, borderRadius: RADIUS.md, borderColor: c.border, borderWidth: 1 }}>
@@ -622,14 +622,15 @@ export const MemoryCard = memo(function MemoryCard({ groups, used, total }: { gr
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const colors = useBandColors();
+  const shares = total > 0 ? fitBands(groups.map((g) => g.bytes / total)) : null;
   const row = (label: string, amount: number, color?: string) => <View accessible style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], minHeight: 28 }}>
     {color ? <View style={{ width: 9, height: 9, borderRadius: RADIUS.xs, backgroundColor: color }} /> : null}
     <Text style={{ flex: 1, fontSize: theme.base.text.xs, color: color ? c.text : c.muted, fontWeight: color ? theme.base.weight.semibold : theme.base.weight.normal }}>{label}</Text>
     <Text style={{ fontVariant: ['tabular-nums'], color: c.text, fontSize: theme.base.text.xs }}>{bytes(amount)}</Text>
   </View>;
   return <Block title={m.status_memory_title()} hint={total > 0 ? m.status_memory_hint({ used: bytes(used), total: bytes(total) }) : undefined}>
-    {total > 0 ? <View style={{ flexDirection: 'row', height: 9, overflow: 'hidden', borderRadius: RADIUS.full }}>
-      {groups.map((g) => <View key={g.band} style={{ flex: g.bytes, backgroundColor: colors[g.band] }} />)}
+    {shares ? <View style={{ flexDirection: 'row', height: 9, overflow: 'hidden', borderRadius: RADIUS.full, backgroundColor: c.border }}>
+      {groups.map((g, i) => <View key={g.band} style={{ width: `${shares[i] * 100}%`, backgroundColor: colors[g.band] }} />)}
     </View> : null}
     {groups.map((g) => <View key={g.band} style={{ paddingVertical: SPACE[1], borderBottomWidth: 1, borderBottomColor: c.border }}>
       {row(bandName(g.band), g.bytes, colors[g.band])}

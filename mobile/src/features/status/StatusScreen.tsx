@@ -63,14 +63,23 @@ export default function StatusScreen() {
   const label = remote?.label ?? local?.label ?? (view.kind === 'none' ? '' : view.label);
   const controls = useStatusControls(serverId, machine);
   const [tab, setTab] = useState<Tab>('overview');
-  const [detail, setDetail] = useState<Detail>();
+  const [details, setDetails] = useState<(Detail | 'sessions')[]>([]);
+  const detail = details.at(-1);
+  const activeTab = detail === 'sessions' ? 'sessions' : tab;
   const tabs = useTourAnchor(focused && snap ? 'status-tabs' : null);
   const rail = useTourAnchor(focused && items ? 'status-machines' : null);
   const offset = useRef(0);
-  const changeTab = (next: Tab) => { offset.current = 0; setTab(next); setDetail(undefined); };
+  const alertsOffset = useRef(0);
+  const changeTab = (next: Tab) => { offset.current = 0; setTab(next); setDetails([]); };
+  const open = (target: Detail | 'sessions') => {
+    if (target === 'sessions' && detail !== 'alerts') return changeTab('sessions');
+    if (target === 'alerts') alertsOffset.current = 0;
+    if (target !== detail) setDetails((path) => [...path, target]);
+  };
+  const back = useCallback(() => setDetails((path) => path.slice(0, -1)), []);
   const select = useCallback((id: string) => {
     offset.current = 0;
-    setDetail(undefined);
+    setDetails([]);
     router.setParams({ machine: id === localId ? undefined : id, jump: undefined });
   }, [router, localId]);
   // A máquina pode ter saído da lista entre abrir o resumo e chegar à tela.
@@ -81,16 +90,17 @@ export default function StatusScreen() {
     if (!jump || !shown) return;
     offset.current = 0;
     setTab(jump === 'sessions' ? 'sessions' : 'overview');
-    setDetail(DETAILS.find((key) => key === jump));
+    alertsOffset.current = 0;
+    setDetails(DETAILS.filter((key) => key === jump));
     router.setParams({ jump: undefined });
   }, [jump, shown, router]);
   useFocusEffect(useCallback(() => {
     if (!detail) return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setDetail(undefined); return true; });
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; });
     return () => sub.remove();
-  }, [detail]));
+  }, [detail, back]));
 
-  const busy = remote && !remote.unreachable ? remote.refreshing : view.kind === 'ok' && view.refreshing;
+  const busy = remote ? remote.refreshing : view.kind === 'ok' && view.refreshing;
   const staleRead = remote ? remote.staleRead : view.kind === 'ok' && view.failure;
   const refreshFailed = remote ? remote.refreshFailed : view.kind === 'ok' && view.refreshFailed;
   const count = shown?.sessions?.open;
@@ -104,12 +114,12 @@ export default function StatusScreen() {
       {snap ? <View ref={tabs.ref} onLayout={tabs.onLayout} collapsable={false} accessibilityRole="tablist"
         style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: c.border }}>
         {(Object.keys(options) as Tab[]).map((key) => <Pressable key={key} accessibilityRole="tab" accessibilityLabel={options[key]}
-          accessibilityState={{ selected: key === tab }} accessibilityValue={key === 'sessions' && count !== undefined ? { text: String(count) } : undefined}
+          accessibilityState={{ selected: key === activeTab }} accessibilityValue={key === 'sessions' && count !== undefined ? { text: String(count) } : undefined}
           onPress={() => { haptic.selection(); changeTab(key); }}
           style={{ flex: 1, minHeight: 44, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: SPACE[1], borderBottomWidth: 3,
-            borderBottomColor: tab === key ? c.accent : 'transparent' }}>
-          <Text style={{ flexShrink: 1, color: key === tab ? c.accentText : c.muted, fontSize: theme.base.text.xs,
-            fontWeight: key === tab ? theme.base.weight.bold : theme.base.weight.medium }}>{options[key]}</Text>
+            borderBottomColor: activeTab === key ? c.accent : 'transparent' }}>
+          <Text style={{ flexShrink: 1, color: key === activeTab ? c.accentText : c.muted, fontSize: theme.base.text.xs,
+            fontWeight: key === activeTab ? theme.base.weight.bold : theme.base.weight.medium }}>{options[key]}</Text>
           {key === 'sessions' && count !== undefined ? <Text style={{ color: c.text, fontSize: theme.base.text.xxxs, backgroundColor: c.hover,
             paddingHorizontal: SPACE[1], borderRadius: RADIUS.sm }}>{String(count)}</Text> : null}
         </Pressable>)}
@@ -121,37 +131,43 @@ export default function StatusScreen() {
         <View style={{ flex: 1, minWidth: 0 }}>
           {snap ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingHorizontal: SPACE[3], minHeight: 44 }}>
             {shown?.machines?.length ? <Pressable accessibilityRole="button" accessibilityLabel={label}
-              onPress={() => { haptic.selection(); setDetail('machines'); }}
+              onPress={() => { haptic.selection(); open('machines'); }}
               style={{ flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
               {title}<Icon name="ChevronDown" size={14} color={c.muted} />
             </Pressable> : title}
             {shown && !staleRead && !busy ? <Text style={{ color: theme.tokens.status.success, fontSize: theme.base.text.xxxs }}>{m.status_pc_live()}</Text> : null}
           </View> : null}
-          <ScrollView key={`${selected}:${detail ?? tab}`} contentInsetAdjustmentBehavior="never"
-            contentOffset={{ x: 0, y: detail ? 0 : offset.current }}
-            onScroll={detail ? undefined : (e) => { offset.current = Math.max(0, e.nativeEvent.contentOffset.y); }} scrollEventThrottle={50}
-            contentContainerStyle={{ gap: SPACE[3], paddingHorizontal: SPACE[3], paddingBottom: SPACE[8], paddingTop: snap ? 0 : SPACE[3] }}>
+          <PageScroll key={`${selected}:${detail ?? tab}`} position={detail === 'alerts' ? alertsOffset : detail ? undefined : offset} inset={!snap}>
             {view.kind === 'none' ? <InfoNotice text={m.maquinas_vazio()} />
               : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
               : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} />
-              : remote && busy && !shown ? <Loading />
-              : remote?.unreachable ? <Unreachable label={remote.label} onRetry={retry} />
+              : remote?.unreachable ? <Unreachable label={remote.label} onRetry={retry} updatingList={view.kind === 'ok' && view.manualRefresh} />
               : remote?.failed ? <Unread onRetry={() => reload(remote.id)} />
               : shown ? <>
                 {refreshFailed ? <InfoNotice text={m.status_error_title()} /> : null}
-                {detail ? <Pressable accessibilityRole="button" accessibilityLabel={m.native_settings_back()} onPress={() => setDetail(undefined)}
+                {detail ? <Pressable accessibilityRole="button" accessibilityLabel={m.native_settings_back()} onPress={back}
                   style={{ flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: SPACE[1] }}>
                   <Icon name="ChevronLeft" size={16} color={c.accentText} />
                   <Text style={{ color: c.accentText, ...theme.type.meta }}>{m.native_settings_back()}</Text>
                 </Pressable> : null}
                 <Body snap={shown} controls={controls} serverId={remote ? undefined : serverId} page={detail ?? tab} machines={items}
-                  onSelect={select} onJump={(target) => target === 'sessions' ? changeTab('sessions') : setDetail(target)} />
+                  onSelect={select} onJump={open} />
               </> : <Loading />}
-          </ScrollView>
+          </PageScroll>
         </View>
       </View>
     </View>
   </Screen>;
+}
+
+/** O iOS reaplica contentOffset se ele mudar durante a rolagem. */
+function PageScroll({ position, inset, children }: { position?: { current: number }; inset: boolean; children: ReactNode }) {
+  const [initial] = useState(() => ({ x: 0, y: position?.current ?? 0 }));
+  return <ScrollView contentInsetAdjustmentBehavior="never" contentOffset={initial}
+    onScroll={position ? (e) => { position.current = Math.max(0, e.nativeEvent.contentOffset.y); } : undefined} scrollEventThrottle={50}
+    contentContainerStyle={{ gap: SPACE[3], paddingHorizontal: SPACE[3], paddingBottom: SPACE[8], paddingTop: inset ? SPACE[3] : 0 }}>
+    {children}
+  </ScrollView>;
 }
 
 function Link({ title, hint, onPress }: { title: string; hint?: string; onPress: () => void }) {
@@ -279,10 +295,11 @@ function Failed({ label, failure, onRetry }: { label: string; failure: StatusFai
 }
 
 /** Outra máquina que a lista desta marca fora do ar: o que fazer é com ela, não com o aparelho. */
-function Unreachable({ label, onRetry }: { label: string; onRetry: () => void }) {
+function Unreachable({ label, onRetry, updatingList }: { label: string; onRetry: () => void; updatingList?: boolean }) {
   const c = useSettingsColors();
   return <StateCard tone={c.muted} icon="X" title={m.mobile_status_machine_unreachable({ name: label })} body={m.mobile_status_machine_unreachable_body({ name: label })}>
-    <ActionButton icon="RefreshCw" label={m.status_check_availability()} onPress={onRetry} />
+    {updatingList ? <Text accessibilityLiveRegion="polite" style={{ color: c.muted }}>{m.status_loading()}</Text>
+      : <ActionButton icon="RefreshCw" label={m.status_check_availability()} onPress={onRetry} />}
   </StateCard>;
 }
 

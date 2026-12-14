@@ -322,8 +322,10 @@ pub(super) fn snapshot_now(snapshot: &StatusSnapshot) -> DateTime<Utc> { parse(&
 
 /// O relógio da máquina pode estar adiantado. Uma data inválida não comprova que a leitura é nova.
 pub(super) fn reading_age(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Option<String> {
-    let seconds = (now - parse(&snapshot.generated_at)?).num_seconds();
-    if seconds <= 0 { return Some(tr_shared("status_updated_now", &[])); }
+    let generated = parse(&snapshot.generated_at)?;
+    if generated > now { return None; }
+    let seconds = (now - generated).num_seconds();
+    if seconds == 0 { return Some(tr_shared("status_updated_now", &[])); }
     let time = if seconds < 60 { tr_shared("status_updated_seconds", &[("n", &seconds.to_string())]) } else { span(seconds) };
     Some(tr_shared("status_updated_ago", &[("time", &time)]))
 }
@@ -891,6 +893,18 @@ mod tests {
             Block::CpuLive(_) => "cpu", Block::Machines(_) => "machines", Block::Memory(_) => "memory", Block::SessionTable(_) => "table",
             Block::Slow(_) => "slow", Block::Host(_) => "host", Block::Outside(_) => "outside",
         }).collect()
+    }
+
+    #[test]
+    fn status_refresh_omits_the_age_of_a_future_reading() {
+        let mut snapshot = fixture();
+        let now = parse("2026-12-14T01:00:00Z").expect("hora do cliente");
+        for timestamp in ["2026-12-14T01:02:00Z", "2026-12-14T01:00:00.001Z", "invalid"] {
+            snapshot.generated_at = timestamp.to_owned();
+            assert_eq!(reading_age(&snapshot, now), None);
+        }
+        snapshot.generated_at = "2026-12-14T01:00:00Z".to_owned();
+        assert_eq!(reading_age(&snapshot, now), Some(tr_shared("status_updated_now", &[])));
     }
 
     #[test]

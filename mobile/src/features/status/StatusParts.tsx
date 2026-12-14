@@ -346,7 +346,7 @@ export function StatusRefresh({ generatedAt, busy, onPress }: { generatedAt?: st
     return () => clearInterval(timer);
   }, [generatedAt, busy]);
   const age = Date.now() - Date.parse(generatedAt ?? '');
-  const label = busy ? m.status_loading() : !Number.isFinite(age) ? m.status_refresh() : age < 1000 ? m.status_updated_now()
+  const label = busy ? m.status_loading() : !Number.isFinite(age) || age < 0 ? m.status_refresh() : age < 1000 ? m.status_updated_now()
     : m.status_updated_ago({ time: age < 60_000 ? m.status_updated_seconds({ n: String(Math.floor(age / 1000)) }) : duration(age) });
   return <Pressable accessibilityRole="button" accessibilityLabel={m.status_refresh()} accessibilityValue={{ text: label }}
     accessibilityState={{ busy, disabled: busy }} disabled={busy} onPress={() => { haptic.selection(); onPress(); }}
@@ -422,7 +422,7 @@ export const SessionLine = memo(function SessionLine({ s, onOpen, compact }: { s
   return <Pressable disabled={!onOpen} accessibilityRole={onOpen ? 'button' : undefined} accessibilityLabel={label}
     onPress={() => { haptic.selection(); onOpen?.(s.name); }}
     style={({ pressed }) => ({ minHeight: 44, padding: SPACE[2], gap: SPACE[1], borderTopWidth: hot ? 0 : 1, borderTopColor: c.border,
-      borderRadius: hot ? RADIUS.sm : 0, backgroundColor: pressed ? c.hover : hot ? withAlpha(tone, 0.09) : 'transparent' })}>
+      borderRadius: hot ? RADIUS.sm : 0, backgroundColor: pressed ? c.hover : hot ? c.accentDim : 'transparent' })}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
       <Text style={{ flex: 1, color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{s.name}</Text>
       {onOpen ? <Icon name="ChevronRight" size={14} color={c.faint} /> : null}

@@ -13245,7 +13245,7 @@
   "status_title": "Status",
   "status_open_sessions": "Ver sessões",
   "status_day_empty": "Nenhuma parada neste dia",
-  "status_check_availability": "Conferir disponibilidade",
+  "status_check_availability": "Atualizar lista do servidor",
   "status_tab_overview": "Visão geral",
   "status_tab_diagnostics": "Diagnóstico",
   "status_cpu_now": "CPU agora",

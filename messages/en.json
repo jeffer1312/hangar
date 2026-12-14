@@ -13245,7 +13245,7 @@
   "status_title": "Status",
   "status_open_sessions": "View sessions",
   "status_day_empty": "No shutdowns on this day",
-  "status_check_availability": "Check availability",
+  "status_check_availability": "Refresh server’s machine list",
   "status_tab_overview": "Overview",
   "status_tab_diagnostics": "Diagnostics",
   "status_cpu_now": "CPU now",
