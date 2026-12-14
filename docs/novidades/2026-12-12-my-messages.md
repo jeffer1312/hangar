@@ -1,10 +1,10 @@
 ---
 titulo: Encontre suas mensagens na conversa
 tipo: novo
-onde: todos
-experimente: Toque em Minhas mensagens acima do campo de mensagem.
+onde: desktop
+experimente: Clique na seta para cima logo acima das marcas das suas mensagens, à esquerda da conversa.
 animacao: my-messages
 ancora: my-messages
 ---
 
-O botão Minhas mensagens leva ao que você mandou por último, mesmo depois de uma resposta longa. Cada novo toque sobe para a mensagem anterior. Use a seta para baixo para voltar ao fim da conversa.
+O botão Minhas mensagens leva ao que você mandou por último, mesmo depois de uma resposta longa. Cada novo clique sobe para a mensagem anterior. A seta para baixo, logo abaixo das marcas, volta ao fim da conversa.
