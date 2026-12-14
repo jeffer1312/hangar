@@ -382,6 +382,21 @@ mod other {
 
     fn as_i64(pid: Pid) -> i64 { i64::from(pid.as_u32()) }
 
+    /// Em ordem de pid, como o `psutil.process_iter`; sem pai fica sob 0, como lá. No Windows o
+    /// órfão guarda o pid do pai morto: quem nasceu antes do dono atual desse pid é de um pai antigo
+    /// (pid reaproveitado) e também fica sob 0, senão a árvore de um processo engole a do sistema.
+    fn children_map(mut procs: Vec<(i64, i64, u64)>) -> ChildrenMap {
+        procs.sort_unstable();
+        let born: HashMap<i64, u64> = procs.iter().map(|(pid, _, start)| (*pid, *start)).collect();
+        let mut map = ChildrenMap::new();
+        for (pid, ppid, start) in procs {
+            let parent_born = born.get(&ppid).copied().unwrap_or(0);
+            let reused = start > 0 && parent_born > start;
+            map.entry(if reused { 0 } else { ppid }).or_default().push(pid);
+        }
+        map
+    }
+
     impl ProcessView for SysInfo {
         fn children(&self, max_age: Duration) -> io::Result<Arc<ChildrenMap>> {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -400,15 +415,9 @@ mod other {
                 state.cache = None;
                 return Err(io::Error::other("nenhum processo listado"));
             }
-            // Em ordem de pid, como o `psutil.process_iter`; sem pai fica sob 0, como lá.
-            let mut pids: Vec<(i64, i64)> = state.system.processes().iter()
-                .map(|(pid, p)| (as_i64(*pid), p.parent().map_or(0, as_i64))).collect();
-            pids.sort_unstable();
-            let mut map = ChildrenMap::new();
-            for (pid, ppid) in pids {
-                map.entry(ppid).or_default().push(pid);
-            }
-            let map = Arc::new(map);
+            let procs = state.system.processes().iter()
+                .map(|(pid, p)| (as_i64(*pid), p.parent().map_or(0, as_i64), p.start_time())).collect();
+            let map = Arc::new(children_map(procs));
             state.cache = Some((Instant::now(), map.clone()));
             Ok(map)
         }
@@ -537,6 +546,21 @@ mod other {
             while !probe.argv(pid).last().is_some_and(|a| a == "30" || a == "127.0.0.1") && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
+        }
+
+        #[test]
+        fn process_born_before_its_parent_pid_is_not_its_child() {
+            // 592 voltou como filho do agente; csrss e wininit ainda apontam para o 592 antigo.
+            let map = children_map(vec![(66348, 101164, 2000), (592, 66348, 3000), (604, 592, 1000), (704, 592, 1000), (848, 704, 1001)]);
+            assert_eq!(crate::list::discover::descendants(66348, &map), vec![66348, 592]);
+            assert_eq!(map[&0], vec![604, 704]);
+            assert_eq!(map[&704], vec![848]);
+        }
+
+        #[test]
+        fn child_born_with_the_parent_after_it_or_without_birth_stays() {
+            let map = children_map(vec![(10, 1, 500), (13, 10, 600), (11, 10, 500), (12, 10, 0)]);
+            assert_eq!(map[&10], vec![11, 12, 13]);
         }
 
         #[test]
