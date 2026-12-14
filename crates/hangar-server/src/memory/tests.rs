@@ -667,8 +667,7 @@ async fn memory_http_summary_exposes_dream_and_openrouter_apis_and_model_selecti
     )
     .unwrap();
 
-    // Desliga e religa para conferir a ativação automática saindo do Manual quando há API pronta.
-    hangar_memory::settings::set(&st.hangar_dir, false).unwrap();
+    // Primeira ativação: sai do Manual sozinha quando já há API pronta.
     let app = super::router(Arc::new(st));
 
     let enabled = config_request(&app, Some(json!({"enabled": true})), StatusCode::OK).await;
