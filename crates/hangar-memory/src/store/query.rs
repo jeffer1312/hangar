@@ -246,7 +246,7 @@ pub(super) fn stem_pt_en(term: &str) -> Option<String> {
         && !term.ends_with("ss")
         && !term.ends_with("us")
         && !term.ends_with("is")
-        && char_len >= 4
+        && char_len >= 5
     {
         return Some(term[..term.len() - 1].to_owned());
     }
@@ -575,6 +575,8 @@ mod tests {
         assert_eq!(stem_pt_en("credenciais").as_deref(), Some("credencia"));
         assert_eq!(stem_pt_en("mensagens").as_deref(), Some("mensagem"));
         assert_eq!(stem_pt_en("quadros").as_deref(), Some("quadro"));
+        // A raiz de três letras de `docs` casaria `doctorate` por prefixo.
+        assert_eq!(stem_pt_en("docs"), None);
         assert_eq!(stem_pt_en("pss"), None);
         assert_eq!(stem_pt_en("pm2"), None);
     }

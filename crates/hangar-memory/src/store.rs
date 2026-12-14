@@ -325,7 +325,8 @@ impl Store {
         if meta.len() > MAX_META_DOC_BYTES {
             return Err(Error::Invalid);
         }
-        let body = fs::read_to_string(&path)?;
+        // Editado fora do Store, o catálogo pode trazer credencial, como uma nota comum.
+        let body = scrub(&fs::read_to_string(&path)?).into_owned();
         let updated_at = meta
             .modified()
             .ok()
@@ -1086,15 +1087,16 @@ impl Store {
                     if !valid_id(&id) {
                         continue;
                     }
-                    let child_type = child.file_type()?;
-                    if child_type.is_symlink() || !child_type.is_file() {
-                        return Err(Error::Unavailable);
-                    }
-                    // Markdown solto na inbox só é nota depois da ingestão; antes não é OKF.
+                    // Markdown solto na inbox só é nota depois da ingestão; antes não é OKF,
+                    // mesmo que nem seja arquivo.
                     if file == category_dir(Kind::Inbox)
                         && git::revisions(&self.root, &id)?.is_empty()
                     {
                         continue;
+                    }
+                    let child_type = child.file_type()?;
+                    if child_type.is_symlink() || !child_type.is_file() {
+                        return Err(Error::Unavailable);
                     }
                     ids.push(id);
                 }

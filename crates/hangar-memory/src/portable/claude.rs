@@ -11,7 +11,7 @@ use hangar_dream::project::{canonical_root, sanitize};
 use hangar_dream::secrets::scrub;
 use serde::Serialize;
 
-use super::{Entry, MAX_ENTRIES, Preview, assign_ids, build_entry, finish, import};
+use super::{Entry, MAX_ENTRIES, Preview, assign_ids, build_entry, content_sig, finish, import};
 use crate::store::{Kind, reject_symlink};
 use crate::{Error, fingerprint, project};
 
@@ -51,6 +51,7 @@ pub struct ClaudeProjectGroup {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProjectImportResult {
+    /// Vazio quando a pasta do projeto existe mas não pôde ser resolvida (`error` diz por quê).
     pub project_id: String,
     pub project_label: String,
     pub imported: usize,
@@ -99,7 +100,7 @@ pub fn list_sources(home: &Path, current_cwd: &Path) -> Result<Vec<ClaudeSource>
         }
     }
 
-    let mut sources = scan_all_sources(home, Some(&expected))?;
+    let mut sources = scan_all_sources(home, Some(&expected), false)?;
     sources.sort_by(|a, b| {
         b.matches_current
             .cmp(&a.matches_current)
@@ -120,11 +121,13 @@ pub fn list_project_groups(
     home: &Path,
     memory_root: &Path,
 ) -> Result<Vec<ClaudeProjectGroup>, Error> {
-    let sources = scan_all_sources(home, None)?;
+    let sources = scan_all_sources(home, None, false)?;
     let mut groups: BTreeMap<String, (String, Option<String>, Vec<ClaudeSource>)> =
         BTreeMap::new();
     for src in sources {
-        let (project_id, project_label) = resolve_source_target(memory_root, &src)?;
+        // A listagem só agrupa: a fonte sem destino resolvido é recusada na importação.
+        let (project_id, project_label) =
+            resolve_source_target(memory_root, &src).unwrap_or_else(|_| archive_target(&src));
         let entry = groups.entry(project_id).or_insert_with(|| {
             (
                 project_label.clone(),
@@ -174,14 +177,15 @@ pub fn list_project_groups(
 ///
 /// # Errors
 /// Retorna [Error::Invalid] para seleção vazia ou com ID malformado; ID válido cuja pasta sumiu vai
-/// em `missing_sources`, mesmo que nenhuma reste. A falha ao gravar um projeto vai no campo
-/// `error` dele, sem descartar os projetos já gravados.
+/// em `missing_sources`, mesmo que nenhuma reste; a que existe sem notas não é ausente. A falha
+/// ao resolver ou gravar um projeto vai no campo `error` dele, sem descartar os já gravados.
 pub fn import_by_project(
     home: &Path,
     memory_root: &Path,
     selected_sources: Option<&[String]>,
 ) -> Result<GlobalImportReport, Error> {
-    let all = scan_all_sources(home, None)?;
+    // Na seleção, a pasta esvaziada depois da busca ainda existe: entra sem notas, não como ausente.
+    let all = scan_all_sources(home, None, selected_sources.is_some())?;
     let (chosen, missing_sources): (Vec<ClaudeSource>, Vec<String>) = match selected_sources {
         None => (all, Vec::new()),
         Some(list) => {
@@ -210,8 +214,18 @@ pub fn import_by_project(
     // Agrupa por projeto de destino real para fazer 1 lote/commit limpo por projeto.
     let mut by_project: BTreeMap<String, (String, Option<PathBuf>, Vec<ClaudeSource>)> =
         BTreeMap::new();
+    // Pasta existente que não resolve fica fora: o ID de arquivo gravaria num acervo à parte.
+    let mut unresolved: BTreeMap<String, (String, String)> = BTreeMap::new();
     for src in chosen {
-        let (project_id, project_label) = resolve_source_target(memory_root, &src)?;
+        let (project_id, project_label) = match resolve_source_target(memory_root, &src) {
+            Ok(target) => target,
+            Err(err) => {
+                unresolved
+                    .entry(src.resolved_cwd.clone().unwrap_or_default())
+                    .or_insert_with(|| (src.project_label.clone(), err.to_string()));
+                continue;
+            }
+        };
         let cwd = src.resolved_cwd.as_deref().map(PathBuf::from);
         let entry = by_project
             .entry(project_id)
@@ -226,18 +240,39 @@ pub fn import_by_project(
     let mut projects = Vec::new();
     for (project_id, (project_label, cwd, srcs)) in by_project {
         let mut combined_entries = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut failed_sources = Vec::new();
-        let mut read_sources = Vec::new();
+        // Só as que trouxeram notas caem junto quando o projeto passa do limite.
+        let mut contributed = Vec::new();
         for src in &srcs {
             match read_entries(home, &src.source_id) {
                 Ok(entries) => {
-                    combined_entries.extend(entries);
-                    read_sources.push(src.source_id.clone());
+                    if !entries.is_empty() {
+                        contributed.push(src.source_id.clone());
+                    }
+                    for entry in entries {
+                        // Passar uma nota do limite basta para o `finish` recusar o projeto inteiro;
+                        // várias contas do mesmo projeto não acumulam todos os corpos.
+                        if combined_entries.len() > MAX_ENTRIES {
+                            break;
+                        }
+                        push_unique(&mut combined_entries, &mut seen, entry);
+                    }
                 }
                 Err(_) => failed_sources.push(src.source_id.clone()),
             }
         }
-        if combined_entries.is_empty() && failed_sources.is_empty() {
+        // Projeto lido sem nota nova fica no relatório com zero, não como falha de leitura.
+        if combined_entries.is_empty() {
+            projects.push(ProjectImportResult {
+                project_id,
+                project_label,
+                imported: 0,
+                skipped: 0,
+                batch: String::new(),
+                failed_sources,
+                error: None,
+            });
             continue;
         }
         assign_ids(&mut combined_entries);
@@ -245,7 +280,7 @@ pub fn import_by_project(
         let preview = match finish(combined_entries) {
             Ok(p) => Ok(p),
             Err(Error::Invalid) => {
-                failed_sources.extend(read_sources);
+                failed_sources.extend(contributed);
                 projects.push(ProjectImportResult {
                     project_id,
                     project_label,
@@ -290,6 +325,17 @@ pub fn import_by_project(
             batch,
             failed_sources,
             error,
+        });
+    }
+    for (project_label, error) in unresolved.into_values() {
+        projects.push(ProjectImportResult {
+            project_id: String::new(),
+            project_label,
+            imported: 0,
+            skipped: 0,
+            batch: String::new(),
+            failed_sources: Vec::new(),
+            error: Some(error),
         });
     }
 
@@ -354,12 +400,11 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
     files.sort_by(|a, b| a.0.cmp(&b.0));
     index_files.sort_by(|a, b| a.0.cmp(&b.0));
 
+    // O limite vale para notas distintas, lidas de arquivo ou do índice: a repetida sai já aqui,
+    // como sairia no `finish`. Cortar a pasta no limite deixaria as seguintes sempre de fora.
     let mut entries = Vec::new();
+    let mut seen = BTreeSet::new();
     for (name, path) in files {
-        // Cortar a pasta no limite deixaria as notas seguintes de fora em toda nova importação.
-        if entries.len() > MAX_ENTRIES {
-            return Err(Error::Invalid);
-        }
         let meta = fs::symlink_metadata(&path)?;
         if meta.is_symlink() || !meta.is_file() || meta.len() == 0 {
             continue;
@@ -377,12 +422,11 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
         let scrubbed_title = scrub(&title).into_owned();
         let scrubbed_body = scrub(&body).into_owned();
         let source_name = format!("claude:{account}/{folder}/{name}");
-        entries.push(build_entry(
-            Some(&source_name),
-            scrubbed_title,
-            scrubbed_body,
-            kind,
-        )?);
+        let entry = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind)?;
+        push_unique(&mut entries, &mut seen, entry);
+        if entries.len() > MAX_ENTRIES {
+            return Err(Error::Invalid);
+        }
     }
     for (idx_name, idx_path) in index_files {
         let meta = fs::symlink_metadata(&idx_path)?;
@@ -396,28 +440,32 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
             }
             for (idx, (title, body, kind)) in extract_memory_index_notes(&raw).into_iter().enumerate()
             {
-                if entries.len() >= MAX_ENTRIES {
-                    return Err(Error::Invalid);
-                }
                 let scrubbed_title = scrub(&title).into_owned();
                 let scrubbed_body = scrub(&body).into_owned();
                 let source_name =
                     format!("claude:{account}/{folder}/{idx_name}#{idx}:{scrubbed_title}");
-                entries.push(build_entry(
-                    Some(&source_name),
-                    scrubbed_title,
-                    scrubbed_body,
-                    kind,
-                )?);
+                let entry = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind)?;
+                push_unique(&mut entries, &mut seen, entry);
+                if entries.len() > MAX_ENTRIES {
+                    return Err(Error::Invalid);
+                }
             }
         }
     }
     Ok(entries)
 }
 
+fn push_unique(entries: &mut Vec<Entry>, seen: &mut BTreeSet<String>, entry: Entry) {
+    if seen.insert(content_sig(entry.kind, &entry.title, &entry.body)) {
+        entries.push(entry);
+    }
+}
+
+// `keep_empty` mantém a pasta `memory` existente sem notas, que a listagem esconde.
 fn scan_all_sources(
     home: &Path,
     expected: Option<&BTreeSet<String>>,
+    keep_empty: bool,
 ) -> Result<Vec<ClaudeSource>, Error> {
     let home_prefix = home.to_str().map(sanitize).unwrap_or_default();
     let mut accounts = Vec::new();
@@ -430,7 +478,8 @@ fn scan_all_sources(
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if name == ".claude" || (name.starts_with(".claude-") && !name.ends_with(".lock")) {
+        // A mesma regra do ID: conta listada que a importação recusasse derrubaria a seleção.
+        if valid_account_name(&name) && !name.ends_with(".lock") {
             accounts.push(name);
         }
     }
@@ -467,7 +516,7 @@ fn scan_all_sources(
             // Pasta que não pôde ser contada fica na lista com zero: a importação relê e põe a
             // falha em `failed_sources`, em vez de a pasta sumir como se estivesse vazia.
             let note_count = match count_notes(&mem_dir) {
-                Ok(0) => continue,
+                Ok(0) if !keep_empty || !mem_dir.is_dir() => continue,
                 Ok(count) => count,
                 Err(_) => 0,
             };
@@ -520,9 +569,7 @@ fn parse_source_spec(spec: &str) -> Result<(&str, &str), Error> {
 fn valid_account_name(account: &str) -> bool {
     (account == ".claude" || account.starts_with(".claude-"))
         && account.len() <= 128
-        && !account.contains(['/', '\\', '\0', ':', '.'])
-            .then_some(false)
-            .unwrap_or(false)
+        && !account.contains(['/', '\\', '\0', ':'])
         && {
             let mut comps = Path::new(account).components();
             matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
@@ -535,16 +582,19 @@ fn resolve_source_target(
 ) -> Result<(String, String), Error> {
     if let Some(cwd_str) = src.resolved_cwd.as_deref() {
         let cwd = Path::new(cwd_str);
-        if cwd.is_dir()
-            && let Ok(id) = project::resolve(memory_root, cwd)
-        {
-            let label = project::label_from_cwd(cwd);
-            return Ok((id, label));
+        // Pasta que existe e não resolve (vínculo em conflito, Git ilegível) é erro, não arquivo.
+        if cwd.is_dir() {
+            let id = project::resolve(memory_root, cwd)?;
+            return Ok((id, project::label_from_cwd(cwd)));
         }
     }
-    // Projeto cujo diretório original não existe mais: usa ID estável pelo nome da pasta do Claude.
+    Ok(archive_target(src))
+}
+
+/// Projeto cujo diretório original não existe mais: ID estável pelo nome da pasta do Claude.
+fn archive_target(src: &ClaudeSource) -> (String, String) {
     let id = fingerprint(format!("claude-archive:{}", src.folder).as_bytes());
-    Ok((id, src.project_label.clone()))
+    (id, src.project_label.clone())
 }
 
 fn count_existing_notes(memory_root: &Path, project_id: &str) -> usize {
@@ -656,7 +706,7 @@ fn reconstruct_existing_path(folder: &str) -> Option<PathBuf> {
             let Ok(ft) = entry.file_type() else {
                 return false;
             };
-            if !ft.is_dir() {
+            if !ft.is_dir() && !ft.is_symlink() {
                 continue;
             }
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -666,13 +716,22 @@ fn reconstruct_existing_path(folder: &str) -> Option<PathBuf> {
             if san.is_empty() {
                 continue;
             }
-            if remaining == san {
-                candidates.push((entry.path(), ""));
-            } else if let Some(tail) = remaining.strip_prefix(&san)
-                && let Some(after_dash) = tail.strip_prefix('-')
-            {
-                candidates.push((entry.path(), after_dash));
+            let tail = if remaining == san {
+                Some("")
+            } else {
+                remaining
+                    .strip_prefix(&san)
+                    .and_then(|tail| tail.strip_prefix('-'))
+            };
+            let Some(tail) = tail else {
+                continue;
+            };
+            // Symlink com o nome do ramo pode ser o caminho original: sem segui-lo, outro
+            // caminho que sobrar não prova ser o único.
+            if ft.is_symlink() {
+                return false;
             }
+            candidates.push((entry.path(), tail));
         }
         candidates
             .into_iter()
@@ -782,12 +841,19 @@ fn extract_memory_index_notes(raw: &str) -> Vec<(String, String, Kind)> {
             .drain(..)
             .filter(|line| {
                 let t = line.trim();
+                // Só link para nota local; o de site (`https://…/x.md`) não tem nota importada.
                 let is_index_link = t
                     .strip_prefix('-')
                     .or_else(|| t.strip_prefix('*'))
                     .is_some_and(|rest| {
                         let rest = rest.trim_start();
-                        rest.starts_with('[') && rest.contains("](") && rest.contains(".md)")
+                        rest.starts_with('[')
+                            && rest
+                                .split_once("](")
+                                .and_then(|(_, after)| after.split_once(')'))
+                                .is_some_and(|(target, _)| {
+                                    target.ends_with(".md") && !target.contains(':')
+                                })
                     });
                 !is_index_link
             })
@@ -1348,5 +1414,174 @@ mod tests {
         for bad in ["", "..", "../etc", "a/b", "a\\b", ".claude/../etc", "outra/proj"] {
             assert!(matches!(preview_dir(dir.path(), bad), Err(Error::Invalid)));
         }
+    }
+
+    #[test]
+    fn claude_import_rejects_account_ids_with_forbidden_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [".claude-a:b/-proj", ".claude-a\0b/-proj", ".claude-a\\b/-proj"] {
+            assert!(matches!(preview_dir(dir.path(), bad), Err(Error::Invalid)));
+        }
+    }
+
+    #[test]
+    fn claude_listing_skips_accounts_whose_id_the_import_would_reject() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let memory_root = home.join(".hangar/memory");
+        let long = format!(".claude-{}", "a".repeat(121));
+        for account in [".claude", long.as_str()] {
+            let mem = home.join(account).join("projects/-conta-longa/memory");
+            fs::create_dir_all(&mem).unwrap();
+            fs::write(mem.join("a.md"), "# Nota\n\nCorpo da nota.\n").unwrap();
+        }
+        let groups = list_project_groups(home, &memory_root).unwrap();
+        let ids: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g.sources.iter().map(|s| s.source_id.as_str()))
+            .collect();
+        assert_eq!(ids, [".claude/-conta-longa"]);
+    }
+
+    #[test]
+    fn claude_selected_import_does_not_report_an_emptied_source_as_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let memory_root = home.join(".hangar/memory");
+        fs::create_dir_all(home.join(".claude/projects/-pasta-esvaziada/memory")).unwrap();
+        let source = ".claude/-pasta-esvaziada".to_owned();
+        let report =
+            import_by_project(home, &memory_root, Some(std::slice::from_ref(&source))).unwrap();
+        assert!(report.missing_sources.is_empty());
+        assert_eq!(report.imported_notes, 0);
+        assert_eq!(report.projects.len(), 1);
+        assert!(report.projects[0].failed_sources.is_empty());
+        assert!(report.projects[0].error.is_none());
+    }
+
+    #[test]
+    fn claude_import_does_not_blame_an_empty_source_for_another_account_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let memory_root = home.join(".hangar/memory");
+        let folder = "-projeto-misto";
+        let empty = home.join(".claude/projects").join(folder).join("memory");
+        fs::create_dir_all(&empty).unwrap();
+        fs::write(empty.join("a.md"), " ").unwrap();
+        let broken = home.join(".claude-b/projects").join(folder).join("memory");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("MEMORY.md"), b"## Regra\n\xff\xfe nunca publicar\n").unwrap();
+
+        let report = import_by_project(home, &memory_root, None).unwrap();
+        assert_eq!(report.imported_notes, 0);
+        assert_eq!(report.projects.len(), 1);
+        assert_eq!(
+            report.projects[0].failed_sources,
+            vec![format!(".claude-b/{folder}")]
+        );
+    }
+
+    #[test]
+    fn claude_note_limit_counts_distinct_notes_in_files_and_index_alike() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mem = home.join(".claude/projects/-limite-indice/memory");
+        fs::create_dir_all(&mem).unwrap();
+        for i in 0..MAX_ENTRIES {
+            fs::write(
+                mem.join(format!("n{i:04}.md")),
+                format!("# Nota {i}\n\nCorpo da nota {i}.\n"),
+            )
+            .unwrap();
+        }
+        // A mesma nota repetida no índice não conta de novo.
+        fs::write(mem.join("MEMORY.md"), "## Nota 0\nCorpo da nota 0.\n").unwrap();
+        let preview = preview_dir(home, ".claude/-limite-indice").unwrap();
+        assert_eq!(preview.entries.len(), MAX_ENTRIES);
+        fs::write(mem.join("MEMORY.md"), "## Nota nova\nCorpo de uma nota a mais.\n").unwrap();
+        assert!(matches!(
+            preview_dir(home, ".claude/-limite-indice"),
+            Err(Error::Invalid)
+        ));
+    }
+
+    #[test]
+    fn claude_import_applies_the_note_limit_to_the_whole_project_across_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let memory_root = home.join(".hangar/memory");
+        let folder = "-projeto-grande";
+        let half = MAX_ENTRIES / 2 + 1;
+        for (account, range) in [(".claude", 0..half), (".claude-b", half..2 * half)] {
+            let mem = home.join(account).join("projects").join(folder).join("memory");
+            fs::create_dir_all(&mem).unwrap();
+            for i in range {
+                fs::write(mem.join(format!("n{i:04}.md")), format!("# Nota {i}\n\nCorpo {i}.\n"))
+                    .unwrap();
+            }
+        }
+        let report = import_by_project(home, &memory_root, None).unwrap();
+        assert_eq!(report.imported_notes, 0);
+        assert_eq!(report.projects.len(), 1);
+        assert_eq!(
+            report.projects[0].failed_sources,
+            vec![format!(".claude/{folder}"), format!(".claude-b/{folder}")]
+        );
+    }
+
+    #[test]
+    fn claude_import_does_not_send_an_unresolved_existing_project_to_the_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let memory_root = home.join(".hangar/memory");
+        let repo = home.join("projetos/app-vinculado");
+        fs::create_dir_all(&repo).unwrap();
+        let folder = sanitize(repo.to_str().unwrap());
+        let project_dir = home.join(".claude/projects").join(&folder);
+        let mem = project_dir.join("memory");
+        fs::create_dir_all(&mem).unwrap();
+        fs::write(
+            project_dir.join("s.jsonl"),
+            format!("{}\n", serde_json::json!({ "cwd": repo })),
+        )
+        .unwrap();
+        fs::write(mem.join("a.md"), "# Regra\n\nSempre revisar o diff.\n").unwrap();
+        // Vínculo ilegível: a pasta existe, mas o projeto dela não resolve.
+        fs::create_dir_all(&memory_root).unwrap();
+        fs::write(memory_root.join("bindings.json"), "{").unwrap();
+
+        let report = import_by_project(home, &memory_root, None).unwrap();
+        assert_eq!(report.imported_notes, 0);
+        assert_eq!(report.projects.len(), 1);
+        assert!(report.projects[0].project_id.is_empty());
+        assert_eq!(report.projects[0].project_label, "app-vinculado");
+        assert!(report.projects[0].error.is_some());
+        let private = crate::settings::private_root(&memory_root).unwrap();
+        assert!(!private.join("app-vinculado").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_path_reconstruction_gives_up_when_a_symlink_matches_the_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(base.join("real/app")).unwrap();
+        let only = base.join("work-app");
+        fs::create_dir_all(&only).unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("work")).unwrap();
+        let folder = sanitize(base.join("work/app").to_str().unwrap());
+        assert_eq!(reconstruct_existing_path(&folder), None);
+        fs::remove_file(base.join("work")).unwrap();
+        assert_eq!(reconstruct_existing_path(&folder), Some(only));
+    }
+
+    #[test]
+    fn claude_memory_index_keeps_notes_that_only_link_to_external_markdown() {
+        let notes = extract_memory_index_notes(
+            "## Deploy\n- [Manual](https://example.org/deploy.md) — mantenha o ambiente anterior até validar a reversão.\n- [Regra](regra.md) — resumo da nota local\n",
+        );
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].1.contains("example.org"));
+        assert!(!notes[0].1.contains("regra.md"));
     }
 }

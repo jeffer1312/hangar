@@ -164,14 +164,10 @@ pub fn parse_reply(
     raw: &str,
 ) -> Result<Analysis, DreamError> {
     let invalid = || DreamError::Rejected("revisão sem evidências válidas".into());
-    let trimmed = extract_json(raw);
-    let (raw_actions, findings) = if trimmed.starts_with('[') {
-        let findings: Vec<Finding> = serde_json::from_str(trimmed).map_err(|_| invalid())?;
-        (Vec::new(), findings)
-    } else {
-        let rich: RichReply = serde_json::from_str(trimmed).map_err(|_| invalid())?;
-        (rich.actions, rich.findings)
-    };
+    let (raw_actions, findings) = extract_json(raw)
+        .into_iter()
+        .find_map(parse_body)
+        .ok_or_else(invalid)?;
     if findings.len() > 32 || raw_actions.len() > 16 {
         return Err(invalid());
     }
@@ -214,8 +210,9 @@ pub fn parse_reply(
                     src.revision
                 ));
                 // A inbox não fixada sai superada pela promoção; resumo de sessão continua vigente.
-                if src.kind == "inbox" && !src.pinned {
-                    touched_absorbed.insert(source_id.clone());
+                // Retirá-la duas vezes no lote deixaria a substituição fora da checagem de cadeias.
+                if src.kind == "inbox" && !src.pinned && !touched_absorbed.insert(source_id.clone()) {
+                    return Err(invalid());
                 }
                 actions.push(ConsolidationAction::Promote {
                     source_id,
@@ -297,7 +294,7 @@ pub fn parse_reply(
                 let old = sources.get(&old_id).ok_or_else(invalid)?;
                 let newer = sources.get(&new_id).ok_or_else(invalid)?;
                 let reason = collapse_ws(&reason);
-                if reason.is_empty() || reason.chars().count() > 400 {
+                if reason.is_empty() || reason.chars().count() > 400 || reason.contains('\0') {
                     return Err(invalid());
                 }
                 if old.pinned {
@@ -331,7 +328,7 @@ pub fn parse_reply(
                 let from = sources.get(&from_id).ok_or_else(invalid)?;
                 let to = sources.get(&to_id).ok_or_else(invalid)?;
                 let reason = collapse_ws(&reason);
-                if reason.is_empty() || reason.chars().count() > 400 {
+                if reason.is_empty() || reason.chars().count() > 400 || reason.contains('\0') {
                     return Err(invalid());
                 }
                 if from.pinned {
@@ -373,6 +370,7 @@ pub fn parse_reply(
             || detail.contains("[[")
             || detail.contains("](")
             || detail.chars().count() > 700
+            || detail.contains('\0')
         {
             return Err(invalid());
         }
@@ -420,9 +418,10 @@ pub fn check_chains(
                     .is_some_and(|src| src.kind == "inbox" && !src.pinned);
                 // Mesmo slug que o aplicador usa; destino fora da leitura é nota nova, que o lote não cita.
                 let slug = if topic.is_empty() { title } else { topic };
-                if let Some(target) = promoted_to(target_kind.as_str(), slug.as_str())
-                    .filter(|id| retired && id != source_id && sources.contains_key(id))
-                {
+                // Destino já superado antes no lote não é reaproveitado: a promoção vai para ID novo.
+                if let Some(target) = promoted_to(target_kind.as_str(), slug.as_str()).filter(|id| {
+                    retired && id != source_id && sources.contains_key(id) && !successor.contains_key(id)
+                }) {
                     // Superada antes no lote, a inbox já aponta para quem a substitui.
                     successor.entry(source_id.clone()).or_insert(target);
                 }
@@ -461,10 +460,21 @@ fn collapse_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn extract_json(raw: &str) -> &str {
+fn parse_body(text: &str) -> Option<(Vec<ConsolidationAction>, Vec<Finding>)> {
+    if text.starts_with('[') {
+        let findings: Vec<Finding> = serde_json::from_str(text).ok()?;
+        Some((Vec::new(), findings))
+    } else {
+        let rich: RichReply = serde_json::from_str(text).ok()?;
+        Some((rich.actions, rich.findings))
+    }
+}
+
+/// Candidatos a JSON na resposta, do primeiro delimitador ao último.
+fn extract_json(raw: &str) -> Vec<&str> {
     let trimmed = raw.trim();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        return trimmed;
+        return vec![trimmed];
     }
     if let Some(start) = trimmed.find("```") {
         let after = &trimmed[start + 3..];
@@ -472,21 +482,21 @@ fn extract_json(raw: &str) -> &str {
         if let Some(end) = body.find("```") {
             let inner = body[..end].trim();
             if inner.starts_with('{') || inner.starts_with('[') {
-                return inner;
+                return vec![inner];
             }
         }
     }
-    if let (Some(a), Some(b)) = (trimmed.find('{'), trimmed.rfind('}'))
-        && b > a
-    {
-        return &trimmed[a..=b];
-    }
-    if let (Some(a), Some(b)) = (trimmed.find('['), trimmed.rfind(']'))
-        && b > a
-    {
-        return &trimmed[a..=b];
-    }
-    trimmed
+    // O valor externo abre primeiro: a lista legada traz objetos dentro dela.
+    let mut opens: Vec<(usize, char)> = [('{', '}'), ('[', ']')]
+        .into_iter()
+        .filter_map(|(open, close)| trimmed.find(open).map(|at| (at, close)))
+        .collect();
+    opens.sort_unstable();
+    let found: Vec<&str> = opens
+        .into_iter()
+        .filter_map(|(a, close)| trimmed.rfind(close).filter(|&b| b > a).map(|b| &trimmed[a..=b]))
+        .collect();
+    if found.is_empty() { vec![trimmed] } else { found }
 }
 
 #[cfg(test)]
@@ -671,6 +681,19 @@ mod tests {
         };
         assert!(parse(format!("[{},{}]", promote("inbox/e"), merge_into("inbox/e"))).is_err());
         assert!(parse(format!("[{},{}]", promote("sessions/resumo"), merge_into("sessions/resumo"))).is_ok());
+        // A segunda promoção da mesma inbox gravaria outra substituição fora da checagem de cadeias.
+        assert!(parse(format!("[{},{}]", promote("inbox/e"), promote("inbox/e"))).is_err());
+        assert!(parse(format!("[{},{}]", promote("sessions/resumo"), promote("sessions/resumo"))).is_ok());
+        // NUL passa pelo parser, mas o Store recusa: a rodada falharia com ações já gravadas.
+        assert!(parse(r#"[{"op":"supersede","old_id":"notes/a","new_id":"notes/b","reason":"a\u0000b"}]"#.into()).is_err());
+        assert!(parse(r#"[{"op":"link","from_id":"notes/a","to_id":"notes/b","reason":"a\u0000b"}]"#.into()).is_err());
+        assert!(
+            parse_reply(
+                &sources,
+                r#"{"actions":[],"findings":[{"kind":"duplicate","ids":["notes/a","notes/b"],"detail":"a\u0000b"}]}"#
+            )
+            .is_err()
+        );
 
         let pinned = parse(
             r#"[{"op":"merge","keep_id":"decisions/fixada","absorb_ids":["notes/a"],"title":"F","body":"Novo."},
@@ -684,6 +707,14 @@ mod tests {
 
         assert!(parse_reply(&sources, "{}").is_err());
         assert!(parse_reply(&sources, r#"{"actions":[],"findings":[]}"#).unwrap().actions.is_empty());
+        // Texto antes da lista legada: vale a lista inteira, não o primeiro objeto dela.
+        let legacy = parse_reply(
+            &sources,
+            r#"Segue: [{"kind":"decision","ids":["notes/a"],"detail":"Prazo"}]"#,
+        )
+        .unwrap();
+        assert!(legacy.summary_markdown.contains("Prazo"));
+        assert!(parse_reply(&sources, r#"Nota [1]: {"actions":[],"findings":[]}"#).is_ok());
     }
 
     #[test]
@@ -723,6 +754,9 @@ mod tests {
         assert!(check_chains(&sources, &back.actions, reuses_a).is_err());
         let ends_current = parse(format!("[{},{promote}]", supersede("notes/b", "inbox/e")));
         assert!(check_chains(&sources, &ends_current.actions, reuses_a).is_ok());
+        // Superada antes no lote, `notes/a` não é reaproveitada: a promoção vai para ID novo.
+        let forward = parse(format!("[{},{promote}]", supersede("notes/a", "inbox/e")));
+        assert!(check_chains(&sources, &forward.actions, reuses_a).is_ok());
         // Destino novo não está na leitura: nenhuma ação do lote volta a ele.
         assert!(check_chains(&sources, &back.actions, |_, _| Some("notes/a-2".to_owned())).is_ok());
     }

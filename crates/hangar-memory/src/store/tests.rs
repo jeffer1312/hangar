@@ -266,6 +266,44 @@ fn index_never_copies_a_credential_from_an_external_markdown_edit() {
 }
 
 #[test]
+fn read_meta_doc_scrubs_a_credential_added_outside_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("nota", 0, "Arquivo")).unwrap();
+    let path = dir.path().join("log.md");
+    let log = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{log}\npassword=credencialexterna\n")).unwrap();
+    let doc = store.read_meta_doc("log").unwrap().unwrap();
+    assert!(!doc.body.contains("credencialexterna"));
+    assert!(doc.body.contains("password=***"));
+}
+
+#[test]
+fn search_finds_a_term_whose_accent_only_the_index_folds() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            title: "Větve".into(),
+            ..draft("vetve", 0, "Ramos do repositório")
+        })
+        .unwrap();
+    assert_eq!(store.search("větve", 5).unwrap()[0].id, "vetve");
+}
+
+#[test]
+fn inbox_directory_named_like_a_note_does_not_block_ingestion() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(inbox.join("arquivo.md")).unwrap();
+    std::fs::write(inbox.join("rascunho.md"), "# Rascunho\n\nTexto solto.\n").unwrap();
+    let store = Store::new(dir.path());
+    assert_eq!(store.ingest_inbox().unwrap().len(), 1);
+    store.rebuild().unwrap();
+    assert_eq!(store.search("solto", 5).unwrap()[0].id, "inbox/rascunho");
+}
+
+#[test]
 fn batch_deletion_validates_every_note_and_survives_replay() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());

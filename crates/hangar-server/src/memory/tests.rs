@@ -791,6 +791,15 @@ async fn memory_http_claude_global_sources_and_import_routes_by_project() {
     let mem_b = home.join(".claude-extra/projects").join(&enc_b).join("memory");
     fs::create_dir_all(&mem_a).unwrap();
     fs::create_dir_all(&mem_b).unwrap();
+    // O `cwd` da sessão dispensa reconstruir o caminho pelo nome da pasta, que no Windows
+    // começa por `\\?\C:\` depois do `canonicalize`.
+    for (mem, cwd) in [(&mem_a, &canon_a), (&mem_b, &canon_b)] {
+        fs::write(
+            mem.parent().unwrap().join("sessao.jsonl"),
+            format!("{}\n", json!({ "cwd": cwd })),
+        )
+        .unwrap();
+    }
     fs::write(
         mem_a.join("feedback_a.md"),
         "---\nname: Regra A\ntype: feedback\n---\nRegra do projeto A.\n",

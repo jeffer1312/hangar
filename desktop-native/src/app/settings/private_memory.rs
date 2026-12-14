@@ -110,6 +110,8 @@ struct Panel {
     claude_selected: HashSet<String>,
     claude_busy: bool,
     claude_status: Option<String>,
+    // Muda com o acervo: a consulta feita no anterior não seleciona fontes para o novo.
+    claude_epoch: u64,
     notes: Option<Entity<Notebook>>,
     news: Option<NewsTarget>,
 }
@@ -183,6 +185,7 @@ impl Hangar {
                 claude_selected: HashSet::new(),
                 claude_busy: false,
                 claude_status: None,
+                claude_epoch: 0,
                 notes: None,
             };
             panel.configure(None, window, cx);
@@ -261,6 +264,9 @@ impl Panel {
                         // O rascunho aberto na pasta anterior não pode gravar na nova.
                         if !config.enabled || moved {
                             this.notes = None;
+                            this.claude_groups = None;
+                            this.claude_selected.clear();
+                            this.claude_epoch = this.claude_epoch.wrapping_add(1);
                         } else if news.is_some() && !this.beta {
                             this.open_notes(news, window, cx);
                         }
@@ -572,7 +578,14 @@ impl Panel {
             .iter()
             .find(|(id, _)| id == &current_provider)
             .map(|(_, label)| label.clone())
-            .unwrap_or_else(|| t("memory_beta_summary_fallback_none"));
+            // O plano B salvo continua valendo com o harness fora do ar; "Nenhum" o esconderia.
+            .unwrap_or_else(|| {
+                if current_provider.is_empty() {
+                    t("memory_beta_summary_fallback_none")
+                } else {
+                    tr("claude_provider_unavailable")
+                }
+            });
         let weak = cx.entity().downgrade();
         let provider_btn = Button::new("private-memory-summary-fallback")
             .small()
@@ -691,6 +704,7 @@ impl Panel {
         self.claude_busy = true;
         self.claude_status = None;
         let api = self.api.clone();
+        let epoch = self.claude_epoch;
         run(
             &self.runtime,
             async move {
@@ -700,8 +714,12 @@ impl Panel {
             },
             window,
             cx,
-            |this, result, _, cx| {
+            move |this, result, _, cx| {
                 this.claude_busy = false;
+                if this.claude_epoch != epoch {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(reply) => {
                         this.claude_selected = reply
@@ -722,7 +740,8 @@ impl Panel {
     }
 
     fn import_claude_global(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.claude_busy {
+        // Com a troca de acervo pendente, a seleção ainda pode ser a do anterior.
+        if self.claude_busy || self.saving {
             return;
         }
         let Some(groups) = &self.claude_groups else {
@@ -933,7 +952,11 @@ impl Panel {
                             Button::new("memory-claude-global-import")
                                 .small()
                                 .primary()
-                                .disabled(self.claude_busy || self.claude_selected.is_empty())
+                                .disabled(
+                                    self.claude_busy
+                                        || self.saving
+                                        || self.claude_selected.is_empty(),
+                                )
                                 .label(t("memory_beta_claude_global_import"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.import_claude_global(window, cx)

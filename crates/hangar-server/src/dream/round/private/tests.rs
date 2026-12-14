@@ -837,3 +837,221 @@ fn dream_private_keeps_the_undo_reference_when_a_failed_write_cannot_be_reread()
     assert_eq!(change.after.get("notes/a").map(String::as_str), Some("v2?"));
     assert!(change.before.contains_key("notes/a"));
 }
+
+#[tokio::test]
+async fn dream_private_empty_review_keeps_the_previous_run_undoable() {
+    struct Empty;
+    impl Model for Empty {
+        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+            Box::pin(async {
+                Ok(Reply {
+                    cost_usd: 0.1,
+                    text: r#"{"actions":[],"findings":[]}"#.into(),
+                })
+            })
+        }
+    }
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    store
+        .save(Draft {
+            id: Some("origin".into()),
+            title: "Prazo".into(),
+            body: "Dois dias.".into(),
+            pinned: true,
+            ..Draft::default()
+        })
+        .unwrap();
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    };
+    let first = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "changed-1",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let second = Ctx {
+        run_id: "empty-2",
+        ..first
+    };
+    assert_eq!(
+        review(&first, &mut saved, &project, generation, 0, &Review)
+            .await
+            .unwrap()
+            .unwrap()
+            .new,
+        1
+    );
+    store
+        .save(Draft {
+            id: Some("outra".into()),
+            title: "Outra".into(),
+            body: "Nova.".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    // A segunda rodada lê a nota nova e não muda nada: o Desfazer continua na primeira.
+    assert_eq!(
+        review(&second, &mut saved, &project, generation, 0, &Empty)
+            .await
+            .unwrap()
+            .unwrap(),
+        NoteCounts::default()
+    );
+    assert!(saved.cursors.contains_key(&cursor(&project, "outra")));
+    assert_eq!(
+        saved.projects[&project].last_run_id.as_deref(),
+        Some("changed-1")
+    );
+    saved.save(&paths.state()).unwrap();
+    let (status, result) = call(&app, "POST", "/api/dream/runs/changed-1/undo", Value::Null).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["results"][0]["ok"], true, "{result}");
+}
+
+#[test]
+fn dream_private_undo_resumes_after_restoring_an_intermediate_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let generation = settings::set(dir.path(), true).unwrap().generation;
+    let key = "b".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&dir.path().join("memory/private").join(key));
+    let run_id = "incerto-1";
+    let evidence = format!("Sonho {run_id}");
+    let original = Draft {
+        id: Some("notes/a".into()),
+        title: "A".into(),
+        body: "Antes.".into(),
+        kind: Kind::Note,
+        ..Draft::default()
+    };
+    store.save(original.clone()).unwrap();
+    // A rodada publicou v2; a gravação seguinte ficou incerta e o registro guardou `v3?`.
+    store
+        .save(Draft {
+            expected_revision: 1,
+            body: "Do Sonho.".into(),
+            evidence: Some(evidence.clone()),
+            ..original.clone()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("notes/b".into()),
+            title: "B".into(),
+            body: "Criada pelo Sonho.".into(),
+            kind: Kind::Note,
+            evidence: Some(evidence.clone()),
+            ..Draft::default()
+        })
+        .unwrap();
+    let mut change = super::super::place("local", &project, None, BTreeMap::new());
+    change.after.insert("notes/a".into(), "v3?".into());
+    change.after.insert("notes/b".into(), "v1".into());
+    change.before.insert(
+        "notes/a".into(),
+        serde_json::to_string(&UndoSnapshot {
+            expected_after_revision: 3,
+            before_revision: 1,
+        })
+        .unwrap(),
+    );
+    change.written = true;
+    let record = RunRecord {
+        run_id: run_id.into(),
+        project: project.clone(),
+        at: chrono::DateTime::UNIX_EPOCH,
+        cost_usd: 0.0,
+        places: vec![change],
+        cursors_before: Default::default(),
+        last_dream_before: None,
+        deferred_before: Default::default(),
+    };
+    let mut saved = State::default();
+    saved.projects.entry(project.clone()).or_default().last_run_id = Some(run_id.into());
+
+    // Um Desfazer interrompido já devolveu `notes/a` sobre a v2, ocupando a v3 incerta.
+    store
+        .save(Draft {
+            expected_revision: 2,
+            ..original
+        })
+        .unwrap();
+    let mut shown = record.clone();
+    show_review(dir.path(), generation, &mut shown).unwrap();
+    // A v3 é a restauração, não a gravação da rodada: o detalhe não a mostra como resultado.
+    assert!(!shown.places[0].after.contains_key("notes/a"));
+    assert!(shown.places[0].after.contains_key("notes/b"));
+
+    undo(dir.path(), generation, &record, &saved).unwrap();
+    let restored = store.get("notes/a").unwrap();
+    assert_eq!((restored.revision, restored.body.as_str()), (3, "Antes."));
+    assert!(store.get("notes/b").is_err());
+}
+
+#[test]
+fn dream_private_merge_keeps_links_added_earlier_in_the_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let note = |id: &str, title: &str| {
+        store
+            .save(Draft {
+                id: Some(id.into()),
+                title: title.into(),
+                body: "Corpo.".into(),
+                kind: Kind::Note,
+                ..Draft::default()
+            })
+            .unwrap()
+    };
+    let mut live: BTreeMap<String, Note> = [note("notes/a", "A"), note("notes/b", "Regra [2026]"), note("notes/c", "C")]
+        .into_iter()
+        .map(|n| (n.id.clone(), n))
+        .collect();
+    let mut change = super::super::place("local", "p", None, BTreeMap::new());
+    apply_actions(
+        &store,
+        &[
+            ConsolidationAction::Link {
+                from_id: "notes/a".into(),
+                to_id: "notes/b".into(),
+                reason: "Mesmo assunto".into(),
+            },
+            ConsolidationAction::Merge {
+                keep_id: "notes/a".into(),
+                absorb_ids: vec!["notes/c".into()],
+                title: "A".into(),
+                body: "A e C.".into(),
+            },
+        ],
+        &BTreeMap::new(),
+        "Sonho links",
+        &mut live,
+        &mut change,
+        &mut NoteCounts::default(),
+        &mut BTreeMap::new(),
+    )
+    .unwrap();
+    // O corpo da mesclagem não repetia o link: ele volta, com rótulo que o Store reconhece.
+    let merged = store.get("notes/a").unwrap();
+    assert!(merged.body.starts_with("A e C."));
+    assert!(merged.body.contains("Relacionado: [Regra 2026](./b.md)"));
+    assert!(merged.links.contains(&"notes/b".to_owned()));
+}

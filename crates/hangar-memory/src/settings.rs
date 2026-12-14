@@ -355,7 +355,10 @@ pub fn update_config(
                 other => (other, None),
             }
         }
+        // Só ao religar: editar a pasta ou o modelo com a API fora do ar não desfaz a escolha, e
+        // o envio confere o destino antes de mandar.
         None if value
+            && !settings.enabled
             && settings.summary == SummaryMode::Api
             && (destination.is_none() || destination != settings.api_destination) =>
         {
@@ -370,10 +373,11 @@ pub fn update_config(
         Some(Some(path)) => Some(Some(create_storage_dir(hangar_dir, &path)?)),
     };
     let mode_changed = mode != settings.summary;
-    // Ao trocar de provedor sem informar modelo, limpa o modelo do provedor anterior para usar o padrão do novo.
+    let destination_changed = destination != settings.api_destination;
+    // Ao trocar de provedor ou de API sem informar modelo, limpa o modelo anterior para usar o padrão do novo.
     let next_model = match validated_model {
         Some(updated) => updated,
-        None if mode_changed => None,
+        None if mode_changed || destination_changed => None,
         None => settings.summary_model.clone(),
     };
     let next_fallback = match validated_fallback {
@@ -389,17 +393,21 @@ pub fn update_config(
     let fallback_changed = next_fallback != settings.summary_fallback;
     if settings.enabled != value
         || mode_changed
-        || destination != settings.api_destination
+        || destination_changed
         || model_changed
         || fallback_changed
         || storage_changed
     {
+        // Repetir o mesmo resumidor (ao trocar só o modelo) não descarta o que ainda não foi resumido.
+        let restart_capture = settings.enabled != value
+            || (has_summary
+                && (mode_changed || destination_changed || settings.capture_since == 0));
         settings.summary = mode;
         settings.api_destination = destination;
         settings.summary_model = next_model;
         settings.summary_fallback = next_fallback;
         settings.storage_dir = next_storage;
-        if settings.enabled != value || has_summary {
+        if restart_capture {
             settings.capture_since = chrono::Utc::now()
                 .timestamp()
                 .try_into()
@@ -467,7 +475,8 @@ fn create_storage_dir(hangar_dir: &Path, path: &Path) -> Result<String, Error> {
     if reserved_area(hangar_dir, &canonical)? {
         return Err(Error::Invalid);
     }
-    // Criar e listar a pasta não prova que dá para gravar nela.
+    // Abrir um projeto lista a pasta, e listar não prova que dá para gravar nela.
+    std::fs::read_dir(&canonical).map_err(|_| Error::Invalid)?;
     let probe = canonical.join(format!(".hangar-write-{}", hangar_core::ids::random_hex(8)));
     std::fs::OpenOptions::new()
         .write(true)
@@ -823,6 +832,71 @@ mod tests {
                 .api_destination,
             changed
         );
+    }
+
+    #[test]
+    fn editing_the_folder_keeps_an_api_that_is_offline() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join(".hangar");
+        let api = Some("ditado".to_owned());
+        set(&home, true).unwrap();
+        update(&home, true, Some(SummaryMode::Api), api.clone()).unwrap();
+        let folder = temp.path().join("memorias").to_string_lossy().into_owned();
+        let saved = update_with_storage(&home, true, None, None, Some(Some(folder))).unwrap();
+        assert!(saved.storage_dir.is_some());
+        assert_eq!(saved.summary, SummaryMode::Api);
+        assert_eq!(saved.api_destination, api);
+    }
+
+    #[test]
+    fn a_model_edit_keeps_the_capture_start_and_a_new_api_drops_the_old_model() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        set(home, true).unwrap();
+        update(home, true, Some(SummaryMode::Api), Some("a".into())).unwrap();
+        // Recua o início da captura para notar se a edição o reinicia.
+        let path = home.join("memory/settings.json");
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        raw["capture_since"] = serde_json::json!(5);
+        std::fs::write(&path, raw.to_string()).unwrap();
+        let edited = update_config(
+            home,
+            true,
+            Some(SummaryMode::Api),
+            None,
+            Some(Some("modelo-a".into())),
+            None,
+            Some("a".into()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(edited.capture_since, 5);
+        assert_eq!(edited.summary_model.as_deref(), Some("modelo-a"));
+        let other = update(home, true, Some(SummaryMode::Api), Some("b".into())).unwrap();
+        assert!(other.capture_since > 5);
+        assert_eq!(other.summary_model, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn storage_dir_must_be_listable() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let hangar_dir = temp.path().join(".hangar");
+        set(&hangar_dir, true).unwrap();
+        let blind = temp.path().join("cega");
+        std::fs::create_dir(&blind).unwrap();
+        std::fs::set_permissions(&blind, std::fs::Permissions::from_mode(0o300)).unwrap();
+        // Quem roda como root lista qualquer pasta, e aí não há o que provar.
+        let listable = std::fs::read_dir(&blind).is_ok();
+        let path = blind.to_string_lossy().into_owned();
+        let result = update_with_storage(&hangar_dir, true, None, None, Some(Some(path)));
+        std::fs::set_permissions(&blind, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if !listable {
+            assert!(matches!(result, Err(Error::Invalid)));
+            assert!(read(&hangar_dir).unwrap().storage_dir.is_none());
+        }
     }
 
     #[test]

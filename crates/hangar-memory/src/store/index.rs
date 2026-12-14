@@ -299,6 +299,16 @@ fn populate_idf_and_fuzzy(
             df = df.max(stem_df.max(0) as usize);
         }
 
+        // O vocabulário guarda a dobra do FTS5, que tira acentos que a do Rust mantém (`ě`).
+        if df == 0 {
+            let matched: i64 = db.query_row(
+                "SELECT count(*) FROM notes WHERE notes MATCH ?",
+                [fts_clause(item)],
+                |row| row.get(0),
+            )?;
+            df = matched.max(0) as usize;
+        }
+
         if df == 0 && item.term.chars().count() >= 5 && !item.term.chars().any(|c| c.is_ascii_digit())
         {
             let max_dist = if item.term.chars().count() < 8 { 1 } else { 2 };

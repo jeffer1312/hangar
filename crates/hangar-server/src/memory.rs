@@ -831,17 +831,18 @@ async fn execute(
                         pinned: existing.note.pinned,
                         validity: note.validity.unwrap_or(existing.note.validity),
                     };
+                    // Marcar antes de gravar: falha depois da gravação esconderia uma edição já feita.
+                    privacy::disclose(&dir, check.identity())?;
                     let saved = store.save(draft)?;
                     state.embeddings.changed();
                     state.memory_sync.wake.notify_one();
-                    privacy::disclose(&dir, check.identity())?;
                     return Ok(json!({"note": saved}));
                 }
                 Action::Forget { id, expected_revision, confirm: true } if agent => {
+                    privacy::disclose(&dir, check.identity())?;
                     store.delete(&id, expected_revision)?;
                     state.embeddings.changed();
                     state.memory_sync.wake.notify_one();
-                    privacy::disclose(&dir, check.identity())?;
                     return Ok(json!({"deleted": true, "id": id}));
                 }
                 Action::ClaudeSources => {

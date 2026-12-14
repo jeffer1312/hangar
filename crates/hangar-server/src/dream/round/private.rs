@@ -514,7 +514,10 @@ async fn review(
     state.cursors.extend(cursors);
     let entry = state.projects.entry(pid.into()).or_default();
     entry.last_dream_at = Some(ctx.now);
-    entry.last_run_id = Some(ctx.run_id.into());
+    // Revisão sem alterações não tem o que desfazer: o Desfazer continua na última que gravou.
+    if record.places.iter().any(|p| p.written) {
+        entry.last_run_id = Some(ctx.run_id.into());
+    }
     entry.last_error = None;
     entry.last_cost_usd = cost;
     ctx.st.embeddings.changed();
@@ -656,6 +659,16 @@ fn fits(body: &str) -> bool {
     body.len() <= NOTE_BODY_BYTES
 }
 
+/// Rótulo que o Store ainda reconhece como link: colchete no título quebraria a relação.
+fn link_label(title: &str, id: &str) -> String {
+    let label = title
+        .replace(['\r', '\n', '[', ']'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if label.is_empty() { id.to_owned() } else { label }
+}
+
 /// Uma gravação que falhou depois de deixar a operação pendente pode ser concluída pela
 /// recuperação do Store; a releitura conclui a pendência e a gravação reconhecida entra no
 /// registro do Desfazer. Sem ela, vale o erro original. Se nem a releitura responde, a revisão
@@ -741,6 +754,8 @@ fn apply_actions(
 ) -> Result<Vec<String>, Error> {
     // Notas cuja anotação passaria do teto: a ação não é aplicada, e a revisão diz isso.
     let mut refused = Vec::new();
+    // Links que o lote acrescentou: a mesclagem que troca o corpo os leva junto.
+    let mut linked: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for action in actions {
         match action {
             ConsolidationAction::Promote {
@@ -765,13 +780,17 @@ fn apply_actions(
                 let link_back = relative_link(&target_id, source_id);
                 let mut full_body = body.clone();
                 if !full_body.contains(&link_back) {
-                    full_body.push_str(&format!("\n\nOrigem: [{}]({link_back})", src.title));
+                    full_body.push_str(&format!(
+                        "\n\nOrigem: [{}]({link_back})",
+                        link_label(&src.title, &src.id)
+                    ));
                 }
                 // Se a nota de origem veio de `inbox/` e não é fixada, marca como superada apontando para a promovida.
                 let retire = src.kind == Kind::Inbox && !src.pinned && src.id != target_id;
                 let note_body = format!(
-                    "{}\n\nPromovida para [{title}]({}) pelo Sonho.",
+                    "{}\n\nPromovida para [{}]({}) pelo Sonho.",
                     src.body,
+                    link_label(title, &target_id),
                     relative_link(&src.id, &target_id)
                 );
                 if !fits(&full_body) || (retire && !fits(&note_body)) {
@@ -844,12 +863,20 @@ fn apply_actions(
                     }
                     let href = relative_link(&old.id, keep_id);
                     let merged_body = format!(
-                        "{}\n\nMesclada em [{title}]({href}) pelo Sonho.",
-                        old.body
+                        "{}\n\nMesclada em [{}]({href}) pelo Sonho.",
+                        old.body,
+                        link_label(title, keep_id)
                     );
                     absorbed.push((old, merged_body));
                 }
-                if !fits(body) || absorbed.iter().any(|(_, merged)| !fits(merged)) {
+                let mut keep_body = body.clone();
+                for (href, line) in linked.get(keep_id).into_iter().flatten() {
+                    if !keep_body.contains(href.as_str()) {
+                        keep_body.push_str("\n\n");
+                        keep_body.push_str(line);
+                    }
+                }
+                if !fits(&keep_body) || absorbed.iter().any(|(_, merged)| !fits(merged)) {
                     refused.push(keep_id.clone());
                     continue;
                 }
@@ -861,7 +888,7 @@ fn apply_actions(
                         id: Some(keep.id.clone()),
                         expected_revision: keep.revision,
                         title: title.clone(),
-                        body: body.clone(),
+                        body: keep_body,
                         kind: keep.kind,
                         pinned: keep.pinned,
                         validity: Validity::Current,
@@ -912,7 +939,8 @@ fn apply_actions(
                 let href = relative_link(&old.id, &newer.id);
                 let next_body = format!(
                     "{}\n\nSuperada por [{}]({href}): {reason}",
-                    old.body, newer.title
+                    old.body,
+                    link_label(&newer.title, &newer.id)
                 );
                 if !fits(&next_body) {
                     refused.push(old_id.clone());
@@ -956,7 +984,8 @@ fn apply_actions(
                 if from.body.contains(&href) {
                     continue;
                 }
-                let next_body = format!("{}\n\nRelacionado: [{}]({href})", from.body, to.title);
+                let line = format!("Relacionado: [{}]({href})", link_label(&to.title, &to.id));
+                let next_body = format!("{}\n\n{line}", from.body);
                 if !fits(&next_body) {
                     refused.push(from_id.clone());
                     continue;
@@ -980,6 +1009,7 @@ fn apply_actions(
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
                 counts.changed += 1;
+                linked.entry(from.id.clone()).or_default().push((href, line));
             }
         }
     }
@@ -1019,9 +1049,12 @@ pub(in crate::dream) fn show_review(
                     after.insert(id.clone(), original.body);
                     continue;
                 }
-                let revision = recorded_revision(text).map(|(r, _)| r);
+                let (revision, unsettled) =
+                    recorded_revision(text).map_or((None, false), |(r, u)| (Some(r), u));
                 for note in history {
-                    if revision.is_none_or(|r| r == note.revision) && !after.contains_key(id) {
+                    // Revisão incerta pode ter sido ocupada por outra edição: só vale a da rodada.
+                    let ours = !unsettled || note.evidence == Some(format!("Sonho {}", record.run_id));
+                    if revision.is_none_or(|r| r == note.revision) && ours && !after.contains_key(id) {
                         after.insert(id.clone(), note.body);
                     } else if snap.as_ref().is_some_and(|s| s.before_revision == note.revision) {
                         before.insert(id.clone(), note.body);
@@ -1087,7 +1120,11 @@ pub(in crate::dream) fn undo(
                     && note.evidence.as_deref() == Some(expected_evidence.as_str())
                 {
                     to_restore.push((id.clone(), note.revision, before));
-                } else if note.revision != snap.expected_after_revision + 1
+                } else if !(note.revision == snap.expected_after_revision + 1
+                    // Restauração interrompida feita sobre uma revisão intermediária da gravação incerta.
+                    || (is_unsettled
+                        && note.revision > snap.before_revision + 1
+                        && note.revision <= snap.expected_after_revision))
                     || note.title != before.title
                     || note.body != before.body
                     || note.kind != before.kind
