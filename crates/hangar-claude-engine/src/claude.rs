@@ -1590,10 +1590,8 @@ impl ClaudeEngine {
                     self.problem_persisted = true;
                     effects.push(Effect::PersistClaude { operation_id:None,patch:json!({"problema":["headless_processo_caiu",detail]}) });
                     // Sem login o Claude cai, e com o Code Mode já na partida: a política da organização só se lê logado.
-                    if self.stderr_tail.iter().any(|line|refuses_login(line)) {
-                        effects.push(Effect::AuthFailed { code:"authentication_failed".into() });
-                    } else if self.stderr_tail.iter().any(|line|policy_unread(line)) {
-                        effects.push(Effect::AuthFailed { code:POLICY_UNREAD.into() });
+                    if let Some(refusal) = crash_refusal(&self.stderr_tail) {
+                        effects.push(Effect::AuthFailed { code:refusal.into() });
                     }
                 }
                 for (operation_id,wire) in &mut self.wires {
@@ -2286,6 +2284,12 @@ pub fn auth_error(error:Option<&str>,status:Option<u64>) -> Option<String> {
 fn says(line:&str,signs:&[&str]) -> bool {
     let line=line.to_lowercase().replace('\u{2019}',"'");
     signs.iter().any(|sign|line.contains(sign))
+}
+
+/// O código de recusa de login que o stderr de uma queda mostra.
+pub fn crash_refusal(lines:&[String]) -> Option<&'static str> {
+    if lines.iter().any(|line|refuses_login(line)) { return Some("authentication_failed"); }
+    lines.iter().any(|line|policy_unread(line)).then_some(POLICY_UNREAD)
 }
 
 /// A linha diz que o Claude ficou sem login.

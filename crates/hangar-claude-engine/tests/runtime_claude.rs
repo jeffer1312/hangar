@@ -857,6 +857,16 @@ fn a_crash_without_login_asks_the_account_watcher() {
     assert!(exit("Not logged in · Please run /login",0).is_empty(),"saída limpa não é queda");
 }
 
+/// A abertura que não acha o Claude, morto logo na partida, lê a recusa do stderr guardado pelo cano.
+#[test]
+fn the_crash_tail_tells_the_login_refusal() {
+    let tail = |lines:&[&str]| lines.iter().map(|line|(*line).to_owned()).collect::<Vec<_>>();
+    assert_eq!(hangar_claude_engine::crash_refusal(&tail(&["aviso","Not logged in · Please run /login"])),Some("authentication_failed"));
+    assert_eq!(hangar_claude_engine::crash_refusal(&tail(&["Claude Code couldn't read your organization's settings or policy"])),
+        Some(hangar_claude_engine::POLICY_UNREAD));
+    assert_eq!(hangar_claude_engine::crash_refusal(&tail(&["Error: ENOENT: no such file or directory"])),None);
+}
+
 #[test]
 fn clean_exit_is_not_a_crash() {
     for rc in [0,-15] {

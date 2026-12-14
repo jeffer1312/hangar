@@ -2503,6 +2503,11 @@ impl RuntimeRegistry {
             let (mut recipe,argv_sid)=match captured {
                 Ok(found)=>found,
                 Err(error)=>{
+                    // O Claude que morre logo na partida sai antes de ser achado: a recusa vem do stderr que o cano guardou.
+                    if let Some(super::actor::RuntimeConnection::Cano(cano))=&connection
+                        && let Some(refusal)=hangar_claude_engine::crash_refusal(&cano.snapshot.stderr_tail) {
+                        self.auth_failed(&target.name,target.metadata["config_dir"].as_str().map(PathBuf::from),refusal);
+                    }
                     if let Err(stop) = queue.shutdown().await {
                         tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois de não achar o claude do cano");
                     }
@@ -4226,7 +4231,9 @@ pub(crate) mod tests {
         let cleared = facts(json!({"accessToken":"","refreshToken":"","expiresAt":0}));
         let policy = hangar_claude_engine::POLICY_UNREAD;
         assert_eq!(refusal_code(policy,&good,now),None);
-        assert_eq!(refusal_code(policy,&cleared,now),Some("authentication_failed"));
+        // No macOS o login mora no chaveiro: o disco nunca prova que ele acabou.
+        let over = if cfg!(target_os = "macos") { None } else { Some("authentication_failed") };
+        assert_eq!(refusal_code(policy,&cleared,now),over);
         assert_eq!(refusal_code("api_401",&good,now),Some("api_401"),"recusa da API passa como veio");
     }
 
