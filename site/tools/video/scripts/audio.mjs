@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import pronunciation from '../pronunciation.json' with { type: 'json' };
 import { asset, ffmpeg, probe } from './media.mjs';
 import { fps } from './story.mjs';
-import { cueTimes } from './omnivoice.mjs';
 
 export function takeVoiceKey(mode, requested, env) {
   const key = requested ? env.ELEVENLABS_API_KEY : undefined;
@@ -68,6 +67,21 @@ export function musicLevel(below = 12) {
     throw new Error('--music-below vai de 0 a 40 dB abaixo da voz');
   }
   return -17 - below;
+}
+
+// Fim de frase pede respiro; trecho cortado no meio da frase emenda quase direto.
+export function pauseAfter(caption) {
+  return /[.!?…:;]["”')\]]*\s*$/.test(caption) ? 0.35 : 0.12;
+}
+
+export function cueTimes(captions, durations) {
+  let at = 0;
+  const starts = captions.map((caption, i) => {
+    const start = at;
+    at = Math.round((at + durations[i] + (i < captions.length - 1 ? pauseAfter(caption) : 0)) * 1000) / 1000;
+    return start;
+  });
+  return { starts, end: at };
 }
 
 // O silêncio das pontas de cada fala somaria à pausa calculada entre os trechos.

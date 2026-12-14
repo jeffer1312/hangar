@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { musicLevel, spoken } from '../scripts/audio.mjs';
-import { cueTimes, synthesize } from '../scripts/omnivoice.mjs';
+import { cueTimes, musicLevel, spoken } from '../scripts/audio.mjs';
+import { synthesize } from '../scripts/omnivoice.mjs';
 import { prepare } from '../scripts/story.mjs';
 
 function sandbox() {
@@ -16,7 +16,6 @@ function sandbox() {
     const out = join(scratch, 'out');
     mkdirSync(out);
     for (const clip of clips) writeFileSync(join(out, clip.id + '.wav'), clip.text);
-    return out;
   };
   return { cache: join(dir, 'cache'), jobs, generate, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
@@ -53,7 +52,7 @@ test('falha no meio guarda no cache as falas que ficaram prontas', async () => {
       const out = join(scratch, 'out');
       mkdirSync(out);
       writeFileSync(join(out, clips[0].id + '.wav'), clips[0].text);
-      throw Object.assign(new Error('CUDA sem memória'), { partialDir: out });
+      throw new Error('CUDA sem memória');
     };
     const requests = [{ text: 'Primeira.', style: 'animado' }, { text: 'Segunda.', style: 'animado' }];
     await assert.rejects(synthesize(requests, { ...options, generate: partial }), /CUDA/);

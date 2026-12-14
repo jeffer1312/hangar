@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 
@@ -99,35 +100,35 @@ async function stop(account, name, { run, log }) {
  * Liga uma GPU, entrega a sessão a `work` e desliga ao fim, também em erro ou sinal.
  * Passa à conta seguinte quando falta saldo ou vaga nas GPUs pedidas.
  */
-const sleep = ms => new Promise(done => setTimeout(done, ms));
-
-// colab exec cai quando o código fica muito tempo sem saída: o trabalho roda solto na VM e é consultado.
+// A conexão do colab exec cai em trabalhos longos: o trabalho roda solto na VM e é consultado aos poucos.
 export async function runRemote(session, { files, script, args = [], result, local, log = console.log,
   wait = 3000, limit = 40 * 60000, scratch }) {
   const work = '/content/hangar-voz';
   // A conexão com a VM cai às vezes; só repete o que pode rodar duas vezes sem efeito.
-  const exec = async (code, attempts = 4) => {
-    const file = join(scratch, `exec-${Math.random().toString(36).slice(2)}.py`);
-    writeFileSync(file, code);
+  const retry = async (args, timeout, attempts = 4) => {
     for (let attempt = 1; ; attempt++) {
-      const done = await session.run(['exec', '-f', file], { timeout: 120000 });
-      if (done.ok) return done.out;
-      const reason = done.out.trim().split('\n').at(-1);
-      if (attempt >= attempts) throw new Error('colab exec falhou: ' + reason);
-      log(`Colab: ${reason}; tentando de novo`);
+      const done = await session.run(args, { timeout });
+      if (done.ok || attempt >= attempts) return done;
+      log(`Colab: ${done.out.trim().split('\n').at(-1)}; tentando de novo`);
       await sleep(wait * attempt);
     }
   };
+  const scripts = new Map();
+  const exec = async (code, attempts) => {
+    if (!scripts.has(code)) {
+      scripts.set(code, join(scratch, `exec-${scripts.size}.py`));
+      writeFileSync(scripts.get(code), code);
+    }
+    const done = await retry(['exec', '-f', scripts.get(code)], 120000, attempts);
+    if (!done.ok) throw new Error('colab exec falhou: ' + done.out.trim().split('\n').at(-1));
+    return done.out;
+  };
   await exec(`import os\nos.makedirs(${JSON.stringify(work)}, exist_ok=True)\n`);
   for (const [name, path] of Object.entries(files)) {
-    let sent;
-    for (let attempt = 0; attempt < 3 && !sent?.ok; attempt++) {
-      sent = await session.run(['upload', path, `${work}/${name}`], { timeout: 300000 });
-    }
-    if (!sent.ok) throw new Error(`Falha ao enviar ${name} ao Colab`);
+    if (!(await retry(['upload', path, `${work}/${name}`], 300000)).ok) throw new Error(`Falha ao enviar ${name} ao Colab`);
   }
   // Morte sem traceback (OOM, SIGKILL) também deixa um status, senão a consulta esperaria até o limite.
-  const guard = "import json, os, subprocess, sys\nw = sys.argv[1]\ncode = subprocess.call([sys.executable] + sys.argv[2:])\nif not os.path.exists(w + '/status.json'):\n    json.dump({'ok': False, 'error': f'processo encerrado com codigo {code}'}, open(w + '/status.json', 'w'))\n";
+  const guard = "import json, os, subprocess, sys\nw = sys.argv[1]\ncode = subprocess.call([sys.executable] + sys.argv[2:])\nif not os.path.exists(w + '/status.json'):\n    json.dump({'ok': False, 'error': f'processo encerrado com codigo {code}'}, open(w + '/status.tmp', 'w'))\n    os.replace(w + '/status.tmp', w + '/status.json')\n";
   await exec([
     'import subprocess, sys',
     `w = ${JSON.stringify(work)}`,
@@ -154,16 +155,12 @@ export async function runRemote(session, { files, script, args = [], result, loc
     if (state) {
       const error = new Error('O trabalho no Colab falhou: ' + state.error + '\n' + tail.slice(-1500));
       // O que ficou pronto antes da falha volta para o cache e não é pago de novo.
-      if (state.partial) await session.run(['download', `${work}/${result}`, local], { timeout: 600000 });
+      if (state.partial) await retry(['download', `${work}/${result}`, local], 600000);
       throw error;
     }
     if (Date.now() - started > limit) throw new Error('O trabalho no Colab passou do tempo limite');
   }
-  let got;
-  for (let attempt = 0; attempt < 3 && !got?.ok; attempt++) {
-    got = await session.run(['download', `${work}/${result}`, local], { timeout: 600000 });
-  }
-  if (!got.ok) throw new Error('Falha ao baixar o resultado do Colab');
+  if (!(await retry(['download', `${work}/${result}`, local], 600000)).ok) throw new Error('Falha ao baixar o resultado do Colab');
 }
 
 export async function withGpu(work, {

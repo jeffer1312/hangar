@@ -47,16 +47,10 @@ async function remote(clips, job, scratch, log) {
       files: { 'job.py': worker, 'job.json': jobFile },
       script: 'job.py', result: 'result.tar', local: tar, scratch, log,
     }), { log });
-  } catch (error) {
+  } finally {
     // Resultado já baixado (parcial, ou completo com falha só no desligamento) ainda vai para o cache.
-    if (existsSync(tar)) {
-      execFileSync('tar', ['-xf', tar, '-C', scratch]);
-      error.partialDir = join(scratch, 'out');
-    }
-    throw error;
+    if (existsSync(tar)) execFileSync('tar', ['-xf', tar, '-C', scratch]);
   }
-  execFileSync('tar', ['-xf', tar, '-C', scratch]);
-  return join(scratch, 'out');
 }
 
 /**
@@ -82,17 +76,16 @@ export async function synthesize(requests, {
   mkdirSync(cache, { recursive: true });
   const scratch = mkdtempSync(join(tmpdir(), 'hangar-voz-'));
   try {
-    let out;
     let failure;
     try {
-      out = await generate([...clips.values()], {
+      await generate([...clips.values()], {
         package: engine, voice: { url: voice.url, sha256: voice.sha256, text: voice.text }, styles,
       }, scratch, log);
     } catch (error) {
       failure = error;
-      out = error.partialDir;
     }
-    for (const id of out ? clips.keys() : []) {
+    const out = join(scratch, 'out');
+    for (const id of clips.keys()) {
       const source = join(out, id + '.wav');
       if (!existsSync(source)) {
         if (failure) continue;
@@ -108,19 +101,4 @@ export async function synthesize(requests, {
     rmSync(scratch, { recursive: true, force: true });
   }
   return files;
-}
-
-// Fim de frase pede respiro; trecho cortado no meio da frase emenda quase direto.
-export function pauseAfter(caption) {
-  return /[.!?…:;]["”')\]]*\s*$/.test(caption) ? 0.35 : 0.12;
-}
-
-export function cueTimes(captions, durations) {
-  let at = 0;
-  const starts = captions.map((caption, i) => {
-    const start = at;
-    at = Math.round((at + durations[i] + (i < captions.length - 1 ? pauseAfter(caption) : 0)) * 1000) / 1000;
-    return start;
-  });
-  return { starts, end: at };
 }
