@@ -74,7 +74,7 @@ vi.mock('../theme/aplicarMaterial', () => ({ aplicarMaterial: () => {} }));
 vi.mock('../net/configureCore', () => ({ configureCore: () => {} }));
 vi.mock('../features/machines/importMachines', () => ({ discoverSavedMachines: () => {} }));
 vi.mock('./useQueueDelivery', () => ({ setQueueDeliveryForeground: () => {} }));
-vi.mock('../net/fatalErrors', () => ({ setFatalErrorRoute: () => {}, takeFatalErrorNotice: () => false }));
+vi.mock('../net/fatalErrors', () => ({ setFatalErrorRoute: () => {}, takeFatalErrorNotice: () => false, onFatalErrorStored: () => () => {} }));
 vi.mock('../features/push/expoPush', () => ({ installNotificationHandler: () => {}, pushRegistrationKey: () => '',
   registerExpoPush: async () => {}, retryExpoPushIfDenied: async () => {}, useNotificationNavigation: () => {} }));
 vi.mock('../features/tour/TourHost', () => ({ TourHost: () => null }));

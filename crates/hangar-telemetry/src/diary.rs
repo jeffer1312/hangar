@@ -147,7 +147,7 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
             };
             let runtime = text("runtime");
             for (key, value) in [("client", text("cliente")), ("client_version", text("versao")),
-                ("runtime", runtime.strip_prefix("native-").unwrap_or(runtime)), ("panic_at", text("panic_at"))] {
+                ("runtime", runtime.strip_prefix("native-").unwrap_or(runtime)), ("panic_at", text("panic_at")), ("exit", text("exit"))] {
                 if let Some(value) = closed(CONTEXT, key, value).filter(|_| !value.is_empty()) { ctx.insert(key.into(), value); }
             }
             device = Some(text("cli")).filter(|cli| !cli.is_empty()).map(str::to_owned);
@@ -536,6 +536,17 @@ mod tests {
             json!({"cliente": "native", "codigo": "panic", "panic_at": site}))]).records[0].ctx_first["panic_at"].clone();
         assert_eq!(crash("desktop-native.src.interaction:171"), "desktop-native.src.interaction:171");
         assert_eq!(crash("C:/Users/u/x.rs:1"), "other", "caminho fora do código do Hangar não sai");
+    }
+
+    #[test]
+    fn telemetry_ios_native_crash_says_the_signal() {
+        let crash = |exit: &str| detail_of(&[line("2026-11-27T10:00:00Z", "owner_screen", "app.crash", "erro",
+            json!({"cliente": "ios", "codigo": "native_crash", "exit": exit, "runtime": "native-8"}))]);
+        let detail = crash("sigabrt");
+        let record = &detail.records[0];
+        assert_eq!((record.event.as_str(), record.fields.get("codigo").map(String::as_str)), ("app.crash", Some("native_crash")));
+        assert_eq!((record.ctx_first["exit"].as_str(), record.ctx_first["runtime"].as_str()), ("sigabrt", "8"));
+        assert_eq!(crash("Namespace SIGNAL, Code 6").records[0].ctx_first["exit"], "other", "texto do sistema não sai");
     }
 
     #[test]

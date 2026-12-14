@@ -543,6 +543,7 @@ export const CLIENT_CODE_LABEL: Record<string, string> = {
   aborted: "o pedido foi cancelado",
   type_error: "o navegador não conseguiu fazer o pedido (erro de rede)",
   panic: "o app quebrou por um erro no código",
+  native_crash: "o app do iPhone caiu no código nativo",
   rede: "o aparelho estava sem rede",
   timeout: "o servidor demorou demais para responder",
   silencio: "o servidor ficou calado além do prazo",
@@ -742,7 +743,8 @@ export const CONTEXT_LABEL: Record<string, [label: string, values: Record<string
   panic_at: ["Onde quebrou", { dependency: "dentro de uma biblioteca" }],
   exit: ["Como o processo saiu", { code_0: "saiu normalmente (código 0)", code_1: "saiu com código 1", code_other: "saiu com outro código de erro",
     sigkill: "morto pelo sistema (SIGKILL)", sigterm: "parado por pedido (SIGTERM)", sigsegv: "quebrou por acesso inválido à memória (SIGSEGV)",
-    sigabrt: "abortou (SIGABRT)", signal_other: "encerrado por outro sinal", none: "sem informação" }],
+    sigabrt: "abortou (SIGABRT)", sigbus: "quebrou por acesso inválido à memória (SIGBUS)",
+    sigtrap: "parou numa trava do código (SIGTRAP, como erro fatal do Swift)", signal_other: "encerrado por outro sinal", none: "sem informação" }],
   psmux_version: ["Versão do psmux", { below_min: "anterior à 3.3.8", min_or_newer: "3.3.8 ou mais nova",
     unreadable: "não lida (o tmux.exe -V não respondeu ou não trouxe a versão)" }],
 };

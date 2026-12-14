@@ -5,7 +5,15 @@ const state = vi.hoisted(() => ({
   own: false, invite: false,
   changed: undefined as (() => void) | undefined,
   foreground: undefined as ((state: string) => void) | undefined,
+  unconfirmed: false,
+  routes: undefined as (() => void) | undefined,
 }));
+vi.mock('@hangar/core', async (original) => {
+  const core = await original<typeof import('@hangar/core')>();
+  return { ...core,
+    baseOf: (server: Parameters<typeof core.baseOf>[0]) => (state.unconfirmed ? core.UNCONFIRMED_BASE : core.baseOf(server)),
+    subscribeRoutes: (fn: () => void) => { state.routes = fn; return () => {}; } };
+});
 vi.mock('../stores/prefs', () => ({ prefs: { getString: (key: string) => disk.get(key), set: (key: string, value: string) => disk.set(key, value) } }));
 vi.mock('../stores/servers', () => ({ useServers: {
   getState: () => ({ servers: state.own ? [{ baseUrl: 'https://own.test', token: 'private-token' }] : [],
@@ -23,7 +31,7 @@ const report = { timestamp: '2026-10-18T10:26:00.000Z', name: 'TypeError', messa
 
 beforeEach(() => {
   vi.resetModules(); vi.useFakeTimers();
-  state.own = false; state.invite = false; state.changed = undefined; state.foreground = undefined;
+  state.own = false; state.invite = false; state.changed = undefined; state.foreground = undefined; state.unconfirmed = false; state.routes = undefined;
   disk.clear(); disk.set('diagnostics.lastFatalError', JSON.stringify({ report, pending: true }));
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -68,4 +76,35 @@ it('não envia ao convidado e conserva o pendente em falha HTTP ou ACK inválido
   expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(true);
   state.changed?.(); await vi.advanceTimersByTimeAsync(0);
   expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(false);
+}, 20000);
+
+it('a queda nativa do iPhone vai só como app.crash, com o sinal e sem texto do aparelho', async () => {
+  const native = { ...report, kind: 'native', name: 'SIGABRT', message: 'EXC_CRASH · SIGABRT', route: '', stack: 'Hangar+0x1a2b', componentStack: '',
+    metadata: { platform: 'ios', version: '0.1.0', runtime: 'native-8' },
+    native: { exceptionType: 10, signal: 6, terminationReason: 'Namespace SIGNAL, Code 6', exceptionClass: 'NSException', frames: ['Hangar+0x1a2b'] } };
+  disk.set('diagnostics.lastFatalError', JSON.stringify({ report: native, pending: true }));
+  state.own = true;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"gravadas":1}'));
+  (await import('./diag')).iniciarDiag();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledWith('https://own.test/api/diag', expect.anything());
+  const body = JSON.parse(fetch.mock.calls[0][1]!.body as string);
+  expect(body.eventos).toHaveLength(1);
+  const { cli, seq, ...crash } = body.eventos[0];
+  expect(typeof cli).toBe('string'); expect(typeof seq).toBe('number');
+  expect(crash).toEqual({ evento: 'app.crash', nivel: 'erro', ts: report.timestamp, codigo: 'native_crash', exit: 'sigabrt', cliente: 'ios', runtime: 'native-8', versao: '0.1.0' });
+  for (const text of ['Hangar+0x', 'Namespace', 'NSException', 'SIGABRT']) expect(JSON.stringify(body)).not.toContain(text);
+  expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(false);
+}, 20000);
+
+it('a queda guardada enquanto a rota não está provada vai quando a rota é confirmada', async () => {
+  state.own = true; state.unconfirmed = true;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"gravadas":2}'));
+  (await import('./diag')).iniciarDiag();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).not.toHaveBeenCalledWith('https://own.test/api/diag', expect.anything());
+  state.unconfirmed = false;
+  state.routes?.();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledWith('https://own.test/api/diag', expect.anything());
 }, 20000);

@@ -171,6 +171,13 @@ Release precisa do source map do mesmo bundle/OTA para chegar às linhas de orig
 O diário do servidor próprio recebe um resumo na reabertura e só confirma o envio após o aceite
 do servidor. O relatório completo continua no aparelho, inclusive sem rede.
 
+A queda do código nativo no iPhone (SIGABRT, erro fatal do Swift) chega pelo MetricKit na abertura
+seguinte, às vezes alguns segundos depois dela, e entra no mesmo relatório e no mesmo aviso: tipo da
+exceção, sinal, motivo do sistema e a pilha da thread que caiu como `biblioteca+0xdeslocamento`
+(para chegar às funções, use o dSYM do mesmo build). O texto da exceção não é guardado, e a
+telemetria recebe só `native_crash` com o sinal. Um fatal do JS que termina em abort fica num
+relatório só. Vale em binário a partir do `native-8` (`modules/native-crash-report`); o Android não tem.
+
 `npm run typecheck` e `npm test` (em `mobile/`) rodam sob a trava `/tmp/hangar-verificacao.lock`,
 compartilhada com as outras sessões da máquina. No repositório, testes e typecheck só rodam
 quando pedidos; não contorne a trava.
