@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const disk = vi.hoisted(() => new Map<string, string>());
 const storage = vi.hoisted(() => ({ fail: false }));
@@ -8,6 +8,7 @@ vi.mock('../stores/prefs', () => ({ prefs: {
 } }));
 
 beforeEach(() => { disk.clear(); storage.fail = false; vi.resetModules(); });
+afterEach(() => { vi.useRealTimers(); });
 
 async function boot() {
   const errors = await import('./fatalErrors');
@@ -323,21 +324,25 @@ it('queda de um binário anterior não leva o runtime do app instalado agora', a
 });
 
 it('um abort três aberturas depois do fatal do JS é queda nova, com aviso', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-13T07:00:00.000Z'));
   const app = await boot();
   app.report(new TypeError('Cannot read property of undefined'));
   expect(app.errors.takeFatalErrorNotice()).toBe(true);
   for (let i = 0; i < 3; i++) { vi.resetModules(); await boot(); }
   vi.resetModules();
   const later = await boot();
-  later.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: new Date(Date.now() + 60_000).toISOString() }), meta);
+  later.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: '2026-12-13T07:01:00.000Z' }), meta);
   expect(later.errors.readFatalError()).toMatchObject({ kind: 'native', name: 'SIGABRT' });
   expect(later.errors.takeFatalErrorNotice()).toBe(true);
 });
 
 it('o fatal do JS ainda não enviado vai à telemetria antes da queda nativa que tomou o lugar dele', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-13T07:00:00.000Z'));
   const app = await boot();
   app.report(new TypeError('Cannot read property of undefined'));
-  app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: new Date(Date.now() + 60_000).toISOString(), signal: 11, exceptionType: 1 }), meta);
+  app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: '2026-12-13T07:01:00.000Z', signal: 11, exceptionType: 1 }), meta);
   const sent: string[] = [];
   await app.errors.replayFatalError(async (report) => { sent.push(report.name); return true; });
   expect(sent).toEqual(['TypeError', 'SIGSEGV']);
@@ -347,8 +352,10 @@ it('o fatal do JS ainda não enviado vai à telemetria antes da queda nativa que
 });
 
 it('a queda nativa ainda não enviada vai à telemetria antes do fatal do JS que tomou o lugar dela', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-13T07:00:00.000Z'));
   const app = await boot();
-  app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: new Date(Date.now() - 60_000).toISOString(), signal: 11, exceptionType: 1 }), meta);
+  app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: '2026-12-13T06:59:00.000Z', signal: 11, exceptionType: 1 }), meta);
   app.report(new TypeError('Cannot read property of undefined'));
   const sent: string[] = [];
   await app.errors.replayFatalError(async (report) => { sent.push(report.name); return true; });
@@ -356,13 +363,15 @@ it('a queda nativa ainda não enviada vai à telemetria antes do fatal do JS que
 });
 
 it('a queda guardada durante um envio que falha pede outro envio', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-13T07:00:00.000Z'));
   const app = await boot();
   app.report(new TypeError('Cannot read property of undefined'));
   let fail!: (error: Error) => void;
   const listener = vi.fn(() => { void app.errors.replayFatalError(async () => true); });
   app.errors.onFatalErrorStored(listener);
   const first = app.errors.replayFatalError(() => new Promise<boolean>((_, reject) => { fail = reject; }));
-  app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: new Date(Date.now() + 60_000).toISOString(), signal: 11, exceptionType: 1 }), meta);
+  app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: '2026-12-13T07:01:00.000Z', signal: 11, exceptionType: 1 }), meta);
   listener.mockClear();
   fail(new Error('offline'));
   await expect(first).rejects.toThrow('offline');
