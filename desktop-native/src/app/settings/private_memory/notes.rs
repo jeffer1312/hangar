@@ -34,10 +34,14 @@ enum Reply {
         paused: Option<bool>,
         semantic: Option<semantic::Status>,
         search_mode: Option<String>,
+        storage_path: Option<String>,
         #[serde(default)]
         sync_supported: bool,
         #[serde(default)]
         team_supported: bool,
+    },
+    ClaudeSources {
+        sources: Vec<transfer::ClaudeSource>,
     },
     Paused {
         paused: bool,
@@ -91,6 +95,7 @@ pub(super) struct Notebook {
     include_first_prompt: bool,
     news: Option<NewsTarget>,
     search_mode: Option<String>,
+    storage_path: Option<String>,
     team_supported: bool,
     team: Option<Entity<team::Panel>>,
     transfer: transfer::Transfer,
@@ -140,6 +145,7 @@ impl Notebook {
             include_first_prompt: false,
             news,
             search_mode: None,
+            storage_path: None,
             team_supported: false,
             team: None,
             transfer: Default::default(),
@@ -213,12 +219,20 @@ impl Notebook {
         let searched = body["query"]
             .as_str()
             .is_some_and(|text| !text.trim().is_empty());
+        let timeout = if matches!(
+            body["action"].as_str(),
+            Some("import" | "undo_import" | "preview")
+        ) {
+            90
+        } else {
+            20
+        };
         let api = self.api.clone();
         run(
             &self.runtime,
             async move {
                 let result = api
-                    .server_send(reqwest::Method::POST, &["memory"], Some(body), 20)
+                    .server_send(reqwest::Method::POST, &["memory"], Some(body), timeout)
                     .await?;
                 Ok(result)
             },
@@ -240,6 +254,7 @@ impl Notebook {
                         paused,
                         semantic,
                         search_mode,
+                        storage_path,
                         sync_supported,
                         team_supported,
                     }) => {
@@ -250,6 +265,15 @@ impl Notebook {
                         this.paused = paused;
                         this.semantic = semantic;
                         this.search_mode = search_mode.filter(|_| searched);
+                        if storage_path.is_some() {
+                            this.storage_path = storage_path;
+                        }
+                    }
+                    Ok(Reply::ClaudeSources { sources }) => {
+                        this.transfer.claude_sources = Some(sources);
+                        this.transfer.claude_folder = None;
+                        this.transfer.preview = None;
+                        this.transfer.selected.clear();
                     }
                     Ok(Reply::Paused { paused, semantic }) => {
                         this.paused = Some(paused);
@@ -261,7 +285,9 @@ impl Notebook {
                     }
                     Ok(Reply::Sync(status)) if syncing => this.received_sync(status, window, cx),
                     Ok(Reply::Preview { digest, entries }) => {
-                        this.transfer.preview = Some((digest, entries))
+                        this.transfer.selected =
+                            entries.iter().map(|entry| entry.id.clone()).collect();
+                        this.transfer.preview = Some((digest, entries));
                     }
                     Ok(Reply::Imported { batch, imported }) => {
                         this.transfer = transfer::Transfer {
@@ -338,6 +364,7 @@ impl Notebook {
         self.paused = None;
         self.semantic = None;
         self.search_mode = None;
+        self.storage_path = None;
         self.editor = None;
         self.error = Some(t(key));
     }
@@ -391,6 +418,8 @@ impl Notebook {
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.editor = None;
         self.transfer.input = None;
+        self.transfer.claude_sources = None;
+        self.transfer.claude_folder = None;
         self.transfer.preview = None;
         self.transfer.selected.clear();
         self.confirming = false;
@@ -487,8 +516,11 @@ impl Render for Notebook {
         if let Some(team) = &self.team {
             return panel.child(team.clone());
         }
-        if let Some(input) = &self.transfer.input {
-            return panel.child(self.import_form(input, cx));
+        if self.transfer.input.is_some()
+            || self.transfer.claude_sources.is_some()
+            || self.transfer.preview.is_some()
+        {
+            return panel.child(self.import_form(cx));
         }
         if let Some(editor) = &self.editor {
             return panel
@@ -642,6 +674,7 @@ fn note_label(kind: &str, validity: &str, pinned: bool, version: &str) -> String
         "summary" => "memory_beta_summary_kind",
         "decision" => "memory_beta_decision",
         "solution" => "memory_beta_solution",
+        "inbox" => "memory_beta_inbox",
         _ => "memory_beta_note",
     });
     let status = t(match validity {

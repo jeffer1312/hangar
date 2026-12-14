@@ -82,6 +82,7 @@ gpui-pre-apple/-macos: só checagem de tipos para `aarch64-apple-darwin`, com o 
 | Ajuste | Onde | Por quê |
 |---|---|---|
 | `KeyDownEvent::physical_digit` | gpui-pre `interactive.rs` (e os construtores), gpui-pre-linux `platform.rs`/`wayland/client.rs`/`x11/client.rs`, gpui-pre-windows `events.rs`, gpui-pre-macos `events.rs`/`window.rs`, testes do gpui-base e do gpui-component | com Shift a tecla de número chega como símbolo, e só a tabela de layouts conhecidos o traduzia de volta; a posição física vale em qualquer layout (Ctrl+Shift+número escolhe a sessão) |
+| Limpar modificadores `depressed`/`latched` em `wl_keyboard::Event::Leave` e ressincronizar em `Enter` | gpui-pre-linux `wayland/client.rs` | atalhos globais de compositor Wayland (como captura de tela `Super+Shift+S`) roubam o foco sem entregar `KeyUp`, deixando `Super`/`Shift` presos no `xkb::State` e travando a digitação até soltar o modificador manualmente |
 
 ## Acessibilidade
 
