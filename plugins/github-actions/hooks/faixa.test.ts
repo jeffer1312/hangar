@@ -139,6 +139,8 @@ test('workflow de outro commit leva o sha no passo, e o cartão de um commit nov
   const card = JSON.parse(contratoCartao({ branch: 'x', pr: null, workflows: ws }, ws, 0))
   expect(card.title).toBe('⎇ x ccccccc')
   expect(card.steps.map((s: { title: string }) => s.title)).toEqual(['CI', 'Docs bbbbbbb'])
+  const docsFalhou = [ws[0]!, { ...ws[1]!, situacao: 'cancelado' as const }]
+  expect(JSON.parse(contratoCartao({ branch: 'x', pr: null, workflows: docsFalhou }, docsFalhou, 0)).note).toBe('Docs bbbbbbb cancelado')
   const novo = [wf(3, 'CI', 'dddddddd1')]
   const seguinte = JSON.parse(contratoCartao({ branch: 'x', pr: null, workflows: novo }, novo, 0))
   expect(seguinte.id).not.toBe(card.id)

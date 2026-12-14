@@ -222,7 +222,10 @@ export function contratoCartao(v: GhView, ws: readonly Workflow[], agora: number
   const falha = ws.find(w => w.situacao === 'falhou' || w.situacao === 'cancelado')
   const rodando = ws.filter(w => emAndamento(w.situacao))
   const jobFalho = falha?.jobs.find(j => j.situacao === 'falhou') ?? falha?.jobs.find(j => j.situacao === 'cancelado')
-  const note = falha ? `${falha.nome} ${jobFalho ? detalheJob(jobFalho) : 'falhou'}` : progresso(rodando.length ? rodando : ws, agora)
+  // Workflow de outro commit (que não rodou no mais novo) diz de qual é, no passo e na nota.
+  const titulo = (w: Workflow) => (w.sha === ws[0]?.sha ? w.nome : `${w.nome} ${w.sha.slice(0, 7)}`)
+  const parou = falha?.situacao === 'cancelado' ? 'cancelado' : 'falhou'
+  const note = falha ? `${titulo(falha)} ${jobFalho ? detalheJob(jobFalho) : parou}` : progresso(rodando.length ? rodando : ws, agora)
   const url = v.pr?.url ?? paginaDaBranch(ws[0]?.url ?? '', v.branch)
   const steps = ws.map(w => {
     const nomes = nomesJobs(w.jobs)
@@ -231,9 +234,7 @@ export function contratoCartao(v: GhView, ws: readonly Workflow[], agora: number
       return { title: nomes[i] ?? j.nome, status: PASSO_CONTRATO[j.situacao], ...(nota ? { note: nota } : {}) }
     })
     const nota = progresso([w], agora, true)
-    // Workflow de outro commit (que não rodou no mais novo) diz de qual é.
-    const title = w.sha === ws[0]?.sha ? w.nome : `${w.nome} ${w.sha.slice(0, 7)}`
-    return { id: chaveDe('wf', `${w.nome}\n${w.sha}`), title, status: PASSO_CONTRATO[w.situacao], ...(nota ? { note: nota } : {}), url: w.url, items }
+    return { id: chaveDe('wf', `${w.nome}\n${w.sha}`), title: titulo(w), status: PASSO_CONTRATO[w.situacao], ...(nota ? { note: nota } : {}), url: w.url, items }
   })
   return JSON.stringify({
     // Com o commit no id, o aberto/fechado escolhido no app vale para este build, e o próximo push volta ao padrão.
