@@ -207,6 +207,13 @@ pub struct AuthHit { pub name:String, pub account:Option<String>, pub code:Strin
 /// O acordar achou o login da conta da sessão acabado no disco e não abriu nada.
 pub const WAKE_LOGIN_NEEDED:&str = "wake_login_needed";
 
+/// O código que vai ao vigia da troca de conta; `None` não é recusa de login. A política ilegível também é a rede
+/// fora: só vale como recusa com o login acabado no disco, como na reabertura com terminal.
+fn refusal_code<'a>(code:&'a str,facts:&crate::accounts::claude_refresh::LoginFacts,now:f64) -> Option<&'a str> {
+    if code != hangar_claude_engine::POLICY_UNREAD { return Some(code); }
+    facts.needs_login(now).then_some("authentication_failed")
+}
+
 /// Intervalo mínimo entre duas reaberturas por entrega sem prova da mesma sessão: a que não resolveu
 /// não vira laço de processos mortos.
 pub(super) const HEAL_BACKOFF:Duration=Duration::from_secs(15*60);
@@ -2205,6 +2212,10 @@ impl RuntimeRegistry {
     pub fn auth_failed(&self,name:&str,config_dir:Option<std::path::PathBuf>,code:&str) {
         let dir=config_dir.filter(|dir|!dir.as_os_str().is_empty()).unwrap_or_else(||self.codex_environment().claude_base.clone());
         let facts=crate::accounts::claude_refresh::login_facts(&dir);
+        let Some(code)=refusal_code(code,&facts,crate::state::monitor::wall_now()) else {
+            self.diag.report("rust.claude_policy_unread",name,code,"o Claude caiu sem ler a política da organização, sem prova de login acabado no disco");
+            return;
+        };
         let mut fields=facts.fields();
         fields["conta_id"]=crate::accounts::claude_config::account_id(&dir).into();
         self.diag.report_with("rust.claude_auth_failed",name,code,"a API recusou o login da conta",fields);
@@ -2492,10 +2503,26 @@ impl RuntimeRegistry {
             let (mut recipe,argv_sid)=match captured {
                 Ok(found)=>found,
                 Err(error)=>{
+                    let held=match &connection { Some(super::actor::RuntimeConnection::Cano(cano))=>Some((cano.snapshot.saiu.is_some(),cano.snapshot.stderr_tail.clone())), _=>None };
                     if let Err(stop) = queue.shutdown().await {
                         tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois de não achar o claude do cano");
                     }
                     drop(connection);
+                    // O Claude que morre logo na partida sai antes de ser achado: a recusa vem do stderr que o cano guardou,
+                    // num retrato novo se a queda veio depois da conexão. Só com a saída registrada: o cano vivo adotado
+                    // guarda linhas de logins antigos.
+                    if let Some((exited,tail))=held {
+                        let tail=if exited { Some(tail) } else {
+                            match tokio::time::timeout(Duration::from_secs(2),cano::connect(&target.binding)).await {
+                                Ok(Ok(fresh))=>fresh.snapshot.saiu.is_some().then(||fresh.snapshot.stderr_tail.clone()),
+                                Ok(Err(fail))=>{ tracing::debug!(key=%target.key,code=%fail.code,"retrato novo do cano indisponível; a recusa de login não é lida"); None },
+                                Err(_)=>{ tracing::debug!(key=%target.key,"retrato novo do cano sem resposta; a recusa de login não é lida"); None },
+                            }
+                        };
+                        if let Some(refusal)=tail.as_deref().and_then(hangar_claude_engine::crash_refusal) {
+                            self.auth_failed(&target.name,target.metadata["config_dir"].as_str().map(PathBuf::from),refusal);
+                        }
+                    }
                     if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched_cano,launch) { discard(&target,&cano,sidecar_dir).await; }
                     return Err(error);
                 },
@@ -4201,6 +4228,25 @@ pub(crate) mod tests {
     use super::*;
     use crate::runtime::queue::acquire_lease;
     use hangar_api::session::HandoffState;
+
+    /// A política ilegível com o login bom é a rede: não troca de conta. Com o login apagado pela CLI, é recusa.
+    #[test]
+    fn an_unread_policy_is_a_login_refusal_only_with_the_login_over_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let facts = |auth:serde_json::Value| {
+            std::fs::write(home.path().join(".credentials.json"),json!({"claudeAiOauth":auth}).to_string()).unwrap();
+            crate::accounts::claude_refresh::login_facts(home.path())
+        };
+        let now = 1_800_000_000.0;
+        let good = facts(json!({"accessToken":"a","refreshToken":"r","expiresAt":(now + 3600.0) * 1000.0}));
+        let cleared = facts(json!({"accessToken":"","refreshToken":"","expiresAt":0}));
+        let policy = hangar_claude_engine::POLICY_UNREAD;
+        assert_eq!(refusal_code(policy,&good,now),None);
+        // No macOS o login mora no chaveiro: o disco nunca prova que ele acabou.
+        let over = if cfg!(target_os = "macos") { None } else { Some("authentication_failed") };
+        assert_eq!(refusal_code(policy,&cleared,now),over);
+        assert_eq!(refusal_code("api_401",&good,now),Some("api_401"),"recusa da API passa como veio");
+    }
 
     fn handoff_view() -> hangar_api::session::Handoff {
         hangar_api::session::Handoff { state: HandoffState::Waiting, provider: "codex".into(), model: Some("gpt-6.2-sol".into()),
