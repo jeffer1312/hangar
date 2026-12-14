@@ -48,9 +48,10 @@ let nativeInstalled = false;
 let capturing = false;
 let route = '/startup';
 let replaying = false;
+let replayAgain = false;
 const storedListeners = new Set<() => void>();
-// O fatal do JS termina em abort, e o iOS manda essa mesma queda na abertura seguinte.
-const SAME_CRASH_MS = 10 * 60_000;
+// O fatal do JS termina em abort, e o iOS manda essa mesma queda numa abertura seguinte, com a hora da entrega e não a da queda.
+const SAME_CRASH_MS = 24 * 3_600_000;
 const SIGNALS: Record<number, string> = { 4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 8: 'SIGFPE', 9: 'SIGKILL', 10: 'SIGBUS', 11: 'SIGSEGV', 13: 'SIGPIPE', 15: 'SIGTERM' };
 const EXCEPTIONS: Record<number, string> = { 1: 'EXC_BAD_ACCESS', 2: 'EXC_BAD_INSTRUCTION', 3: 'EXC_ARITHMETIC', 5: 'EXC_SOFTWARE', 6: 'EXC_BREAKPOINT', 10: 'EXC_CRASH', 11: 'EXC_RESOURCE', 12: 'EXC_GUARD' };
 // Os valores de `exit` que a telemetria aceita (events.rs, CONTEXT).
@@ -227,8 +228,9 @@ export function storeNativeCrash(summary: unknown, metadata: FatalErrorMetadata)
   if (current) {
     const delta = Date.parse(report.timestamp) - Date.parse(current.report.timestamp);
     // O fatal do JS termina em abort (RCTFatal): é a mesma queda, já avisada e contada; só ganha o lado nativo.
-    const sameCrash = !current.report.kind && !current.report.native && delta >= -60_000
-      && (delta <= SAME_CRASH_MS || (report.native.exceptionName?.startsWith('RCTFatal') === true && delta <= 86_400_000));
+    // O nome RCTFatal só vem do iOS 17; no 16 o abort (SIGABRT) é o que liga as duas pontas.
+    const sameCrash = !current.report.kind && !current.report.native && delta >= -60_000 && delta <= SAME_CRASH_MS
+      && (report.native.signal === 6 || report.native.exceptionName?.startsWith('RCTFatal') === true);
     if (sameCrash) {
       prefs.set(KEY, JSON.stringify({ ...current, report: { ...current.report, native: report.native } } satisfies StoredError));
       return;
@@ -271,7 +273,7 @@ export function fatalTelemetryEvent(report: FatalErrorReport):
 }
 
 export async function replayFatalError(send: (report: FatalErrorReport) => Promise<boolean>): Promise<void> {
-  if (replaying) return;
+  if (replaying) { replayAgain = true; return; }
   replaying = true;
   try {
     const stored = readStored();
@@ -283,4 +285,9 @@ export async function replayFatalError(send: (report: FatalErrorReport) => Promi
       if (current && sent(current.report) === sent(stored.report)) prefs.set(KEY, JSON.stringify({ ...current, pending: false }));
     }
   } finally { replaying = false; }
+  // Queda guardada durante o envio: quem ouve decide de novo (consentimento, espera) e manda.
+  if (replayAgain) {
+    replayAgain = false;
+    for (const listener of storedListeners) listener();
+  }
 }

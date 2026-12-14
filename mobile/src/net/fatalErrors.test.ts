@@ -278,6 +278,42 @@ it('o abort que segue um fatal do JS completa o mesmo relatório, sem novo aviso
   } finally { vi.useRealTimers(); }
 });
 
+it('no iOS 16, sem o nome RCTFatal, o abort horas depois ainda é a mesma queda; outro sinal é queda nova', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-13T07:00:00.000Z'));
+  try {
+    const app = await boot();
+    app.report(new TypeError('Cannot read property of undefined'));
+    expect(app.errors.takeFatalErrorNotice()).toBe(true);
+    const { exceptionName: _ios17Only, ...ios16 } = crash;
+    const native = fakeNative(ios16);
+    app.errors.installNativeCrashCapture(native, meta);
+    expect(app.errors.readFatalError()).toMatchObject({ name: 'TypeError', native: { signal: 6 } });
+    expect(app.errors.takeFatalErrorNotice()).toBe(false);
+    native.deliver({ ...ios16, timestamp: '2026-12-13T11:00:00.000Z', signal: 11, exceptionType: 1 });
+    expect(app.errors.readFatalError()).toMatchObject({ kind: 'native', name: 'SIGSEGV' });
+    expect(app.errors.takeFatalErrorNotice()).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it('a queda nativa guardada durante um envio pede outro envio quando ele termina', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-13T07:00:00.000Z'));
+  try {
+    const app = await boot();
+    app.report(new TypeError('Cannot read property of undefined'));
+    const sent: string[] = [];
+    let done!: (ok: boolean) => void;
+    const send = vi.fn((report: { name: string }) => { sent.push(report.name); return sent.length === 1 ? new Promise<boolean>((resolve) => { done = resolve; }) : Promise.resolve(true); });
+    app.errors.onFatalErrorStored(() => { void app.errors.replayFatalError(send); });
+    const first = app.errors.replayFatalError(send);
+    app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: '2026-12-13T10:00:00.000Z', signal: 11, exceptionType: 1 }), meta);
+    done(true); await first;
+    await Promise.resolve();
+    expect(sent).toEqual(['TypeError', 'SIGSEGV']);
+  } finally { vi.useRealTimers(); }
+});
+
 it('a queda nativa vai à telemetria só com códigos fechados', async () => {
   const errors = await import('./fatalErrors');
   const event = (summary: object) => errors.fatalTelemetryEvent(errors.nativeCrashReport(summary, meta)!);
