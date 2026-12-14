@@ -80,9 +80,9 @@ type Props = {
 
 // O form remonta ao trocar de máquina: o que já foi digitado e anexado vai junto.
 // As cópias em andamento também: a que termina depois da troca entra na lista da tela nova.
-const carried = { text: '', attachments: [] as PickedAttachment[], copies: Promise.resolve(), copying: 0 };
+const carried = { text: '', attachments: [] as PickedAttachment[], copies: Promise.resolve(), copying: 0, error: '' };
 const carriedListeners = new Set<() => void>();
-function setCarried(next: { attachments?: PickedAttachment[]; copying?: number }): void {
+function setCarried(next: { attachments?: PickedAttachment[]; copying?: number; error?: string }): void {
   Object.assign(carried, next);
   for (const listener of carriedListeners) listener();
 }
@@ -91,6 +91,7 @@ export function _resetCarriedForTests(): void {
   carried.attachments = [];
   carried.copies = Promise.resolve();
   carried.copying = 0;
+  carried.error = '';
 }
 
 // Sem a cópia do app sobra só um arquivo órfão; nada que a pessoa escreveu se perde.
@@ -187,7 +188,11 @@ export function NewConversation({
 
   useEffect(() => { carried.text = text; }, [text]);
   useEffect(() => {
-    const sync = () => { setAttachments(carried.attachments); setCopying(carried.copying); };
+    const sync = () => {
+      setAttachments(carried.attachments);
+      setCopying(carried.copying);
+      if (carried.error) { setAttachError(carried.error); carried.error = ''; }
+    };
     carriedListeners.add(sync);
     sync();
     return () => { carriedListeners.delete(sync); };
@@ -329,7 +334,7 @@ export function NewConversation({
     try {
       kept = await retainDraftAttachment(withoutUpload(picked));
     } catch (e) {
-      if (mounted.current) setAttachError(e instanceof Error && e.message ? e.message : m.board_falha_upload());
+      setCarried({ error: e instanceof Error && e.message ? e.message : m.board_falha_upload() });
       return;
     }
     if (!carried.attachments.some((a) => a.uri === kept.uri)) setCarried({ attachments: [...carried.attachments, { ...kept, size: picked.size }] });
@@ -339,7 +344,7 @@ export function NewConversation({
   const pick = (picked: PickedAttachment) => {
     setAttachError('');
     setCarried({ copying: carried.copying + 1 });
-    carried.copies = carried.copies.then(() => adopt(picked)).finally(() => setCarried({ copying: carried.copying - 1 }));
+    carried.copies = carried.copies.then(() => adopt(picked)).finally(() => setCarried({ copying: Math.max(0, carried.copying - 1) }));
   };
 
   const removeAttachment = (uri: string) => {
