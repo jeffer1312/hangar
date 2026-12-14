@@ -153,17 +153,19 @@ impl Link {
                 })
                 .ok_or(Error::Disabled)?;
             let scope = live.local.scope();
-            let private = root.join("private");
+            let private = settings::private_root(root)?;
+            let dir = hangar_memory::project::project_dir(root, scope, None)?;
             if scope.len() != 64
                 || !scope.bytes().all(|b| b.is_ascii_hexdigit())
                 || settings::paused(root, scope)
                 || private.is_symlink()
-                || private.join(scope).is_symlink()
+                || dir.is_symlink()
             {
                 return Err(Error::Disabled);
             }
             let before = encode(live)?;
-            let result = work(&Store::new(&private.join(scope)), live)?;
+            let store = hangar_memory::project::open_store(root, scope, None)?;
+            let result = work(&store, live)?;
             if before != encode(live)? {
                 book.save(root)?
             }

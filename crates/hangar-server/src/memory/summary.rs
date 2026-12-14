@@ -12,13 +12,28 @@ use hangar_memory::{
     Error, project,
     settings::{self, Settings, SummaryMode},
     store::Store,
-    summary::{self, Capture, Role},
+    summary::{self, Capture, CommitOutcome, Role},
 };
+use serde_json::{Value, json};
 
 use super::{Scope, scope};
 use crate::dictation::{self, rename_suggestion};
 use crate::routes::AppState;
 use crate::transcript::history;
+
+pub(super) const DEFAULT_ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
+pub(super) const DEFAULT_OPENROUTER_MODEL: &str = "anthropic/claude-haiku-5.5";
+pub(super) const DEFAULT_CLAUDE_ACCOUNT_MODEL: &str = "haiku";
+pub(super) const DEFAULT_CODEX_ACCOUNT_MODEL: &str = "gpt-5.4-mini";
+
+pub(super) struct AvailableApis {
+    pub dream_api: bool,
+    pub openrouter: bool,
+    pub dictation: Option<(String, String)>,
+    pub dictation_model: Option<String>,
+    pub claude_harness: bool,
+    pub codex_harness: bool,
+}
 
 fn destination(config: &dictation::model::OrganizationConfig) -> Option<(String, String)> {
     let endpoint = config.llm_base_url.trim().trim_end_matches('/');
@@ -38,8 +53,125 @@ fn destination(config: &dictation::model::OrganizationConfig) -> Option<(String,
     ))
 }
 
-pub(super) async fn api_destination(st: &AppState) -> Option<(String, String)> {
-    destination(&dictation::routes::configuration(st).await.ok()?)
+pub(super) async fn available_apis(st: &Arc<AppState>) -> AvailableApis {
+    let dictation_cfg = dictation::routes::configuration(st).await.ok();
+    let dictation = dictation_cfg.as_ref().and_then(destination);
+    let dictation_model = dictation_cfg
+        .as_ref()
+        .map(|cfg| cfg.llm_model.trim().to_owned())
+        .filter(|m| !m.is_empty());
+    let state = st.clone();
+    let (dream_api, openrouter, claude_harness, codex_harness) = tokio::task::spawn_blocking(move || {
+        let claude_ok = state.accounts.claude_command().is_some()
+            && state
+                .accounts
+                .claude_accounts()
+                .is_ok_and(|list| !list.is_empty());
+        let codex_ok = state.accounts.codex_command().is_some()
+            && state
+                .accounts
+                .visible_codex_accounts()
+                .is_ok_and(|list| !list.is_empty());
+        (
+            crate::dream::routes::anthropic_api_key(&state).is_some(),
+            crate::api_keys::openrouter_key(&state).is_some(),
+            claude_ok,
+            codex_ok,
+        )
+    })
+    .await
+    .unwrap_or((false, false, false, false));
+    AvailableApis {
+        dream_api,
+        openrouter,
+        dictation,
+        dictation_model,
+        claude_harness,
+        codex_harness,
+    }
+}
+
+pub(super) fn default_summary_mode(apis: &AvailableApis) -> Option<SummaryMode> {
+    if apis.dream_api {
+        Some(SummaryMode::DreamApi)
+    } else if apis.openrouter {
+        Some(SummaryMode::OpenRouter)
+    } else if apis.dictation.is_some() {
+        Some(SummaryMode::Api)
+    } else if apis.claude_harness {
+        Some(SummaryMode::Harness {
+            provider: "claude".into(),
+        })
+    } else if apis.codex_harness {
+        Some(SummaryMode::Harness {
+            provider: "codex".into(),
+        })
+    } else {
+        None
+    }
+}
+
+pub(super) fn effective_model(
+    mode: &SummaryMode,
+    configured: Option<&str>,
+    dictation_model: Option<&str>,
+) -> Option<String> {
+    if let Some(custom) = configured.map(str::trim).filter(|m| !m.is_empty()) {
+        return Some(custom.to_owned());
+    }
+    match mode {
+        SummaryMode::Manual => None,
+        SummaryMode::DreamApi => Some(DEFAULT_ANTHROPIC_MODEL.to_owned()),
+        SummaryMode::OpenRouter => Some(DEFAULT_OPENROUTER_MODEL.to_owned()),
+        SummaryMode::Api => dictation_model.map(str::to_owned),
+        SummaryMode::Session => Some(DEFAULT_CLAUDE_ACCOUNT_MODEL.to_owned()),
+        SummaryMode::Harness { provider } | SummaryMode::Account { provider, .. } => {
+            Some(effective_harness_model(provider, None))
+        }
+    }
+}
+
+pub(super) fn effective_harness_model(provider: &str, configured: Option<&str>) -> String {
+    if let Some(custom) = configured.map(str::trim).filter(|m| !m.is_empty()) {
+        return custom.to_owned();
+    }
+    if provider == "codex" {
+        DEFAULT_CODEX_ACCOUNT_MODEL.to_owned()
+    } else {
+        DEFAULT_CLAUDE_ACCOUNT_MODEL.to_owned()
+    }
+}
+
+pub(super) fn model_options(dictation_model: Option<&str>) -> Value {
+    let api_options = dictation_model
+        .map(|m| vec![json!({"id": m, "label": format!("{m} (padrão do Ditado)")})])
+        .unwrap_or_default();
+    json!({
+        "dream_api": [
+            {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5 (rápido e econômico)"},
+            {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (equilíbrio)"},
+            {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (máxima precisão)"},
+            {"id": "claude-haiku-4-5-20251001", "label": "Claude Haiku 4.5"},
+        ],
+        "openrouter": [
+            {"id": "anthropic/claude-haiku-5.5", "label": "Claude Haiku 5.5 (rápido e econômico)"},
+            {"id": "anthropic/claude-sonnet-5.5", "label": "Claude Sonnet 5.5 (equilíbrio)"},
+            {"id": "anthropic/claude-opus-5.5", "label": "Claude Opus 5.5 (máxima precisão)"},
+            {"id": "google/gemini-3.8-flash", "label": "Gemini 3.8 Flash"},
+            {"id": "openai/gpt-5.6-luna", "label": "GPT-5.6 Luna"},
+            {"id": "anthropic/claude-haiku-4.5", "label": "Claude Haiku 4.5"},
+        ],
+        "claude": [
+            {"id": "haiku", "label": "Haiku (rápido e econômico)"},
+            {"id": "sonnet", "label": "Sonnet (equilíbrio)"},
+            {"id": "opus", "label": "Opus (máxima precisão)"},
+        ],
+        "codex": [
+            {"id": "gpt-5.4-mini", "label": "GPT-5.4 mini (rápido e econômico)"},
+            {"id": "gpt-5.4", "label": "GPT-5.4"},
+        ],
+        "api": api_options,
+    })
 }
 
 const TICK: Duration = Duration::from_secs(30);
@@ -289,6 +421,8 @@ async fn process(
         if summary::excluded(&directory, &format!("k:{key}")) {
             return Err(Error::UnknownProject);
         }
+        // Sessões que já estavam abertas quando a captura foi ligada fixam a origem no primeiro contato.
+        remember_project(&directory, &key, &authorized.cwd);
         let (project, mut batch) = in_scope(&directory, &authorized, None, |store| {
             Capture::begin(store, &key, &initial.name)
         })?;
@@ -344,10 +478,10 @@ async fn process(
             &authorized,
             Some(&project),
             |store| match output
-                .and_then(|text| batch.commit(store, &provider, &conversation, &text))
+                .and_then(|text| batch.commit_outcome(store, &provider, &conversation, &text))
             {
-                Ok(()) => Ok(false),
-                Err(Error::Invalid) => {
+                Ok(CommitOutcome::Saved) => Ok(false),
+                Ok(CommitOutcome::Skipped) | Err(Error::Invalid) => {
                     batch.reject(&directory)?;
                     Ok(true)
                 }
@@ -377,7 +511,7 @@ fn in_scope<T>(
             scope.key.as_deref().ok_or(Error::UnknownProject)?,
             &id,
         )?;
-        let private = root.join("private");
+        let private = settings::private_root(root)?;
         if private.is_symlink()
             || project.resumed == u64::MAX
             || expected.is_some_and(|previous| previous != &project)
@@ -386,7 +520,8 @@ fn in_scope<T>(
         {
             return Err(Error::UnknownProject);
         }
-        let value = action(&Store::new(&private.join(id)))?;
+        let store = project::open_store(root, &id, Some(&scope.cwd))?;
+        let value = action(&store)?;
         Ok((project, value))
     })
 }
@@ -397,11 +532,11 @@ fn creation(home: &Path, key: &str, provider: &str, since: u64) -> Result<f64, E
         || spec.provider.name() != provider
         || spec.read_only
         || !spec.created_at.is_finite()
-        || spec.created_at.floor() <= since as f64
     {
         return Err(Error::UnknownProject);
     }
-    Ok(spec.created_at.floor())
+    // Permite capturar eventos novos (>= capture_since) mesmo de sessões que já estavam abertas.
+    Ok(spec.created_at.floor().max(since as f64))
 }
 
 async fn revalidate(
@@ -434,7 +569,7 @@ async fn revalidate(
 }
 
 async fn generate(
-    st: &AppState,
+    st: &Arc<AppState>,
     row: &SessionRow,
     settings: &Settings,
     authorized: &Scope,
@@ -451,26 +586,57 @@ async fn generate(
         .map_err(|_| Error::Unavailable)?;
     let context = match &settings.summary {
         SummaryMode::Manual => return Err(Error::Disabled),
-        SummaryMode::Api => {
-            if settings.api_destination.is_none()
-                || settings.api_destination != destination(&config).map(|(id, _)| id)
-            {
-                return Err(Error::Disabled);
-            }
-            revalidate(st, row, authorized, pending).await?;
-            if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
-            {
-                return Err(Error::Disabled);
-            }
-            return dictation::service::run_external_prompt(
+        SummaryMode::DreamApi | SummaryMode::OpenRouter | SummaryMode::Api => {
+            let api_result = generate_via_api(
                 st,
+                row,
+                settings,
+                authorized,
+                project,
                 &config,
-                summary::PROMPT,
                 input,
-                TIMEOUT,
+                pending,
             )
-            .await
-            .map_err(provider_error);
+            .await;
+            match api_result {
+                Ok(text) => return Ok(text),
+                Err(Error::Unavailable | Error::Disabled)
+                    if settings.summary_fallback.is_some() =>
+                {
+                    let fb = settings.summary_fallback.as_ref().unwrap();
+                    tracing::info!(
+                        provider = fb.provider.as_str(),
+                        "API de resumo indisponível; usando plano B local pela conta de maior folga"
+                    );
+                    return run_best_harness_account(
+                        st,
+                        row,
+                        authorized,
+                        project,
+                        &config,
+                        &fb.provider,
+                        fb.model.as_deref(),
+                        input,
+                        pending,
+                    )
+                    .await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        SummaryMode::Harness { provider } => {
+            return run_best_harness_account(
+                st,
+                row,
+                authorized,
+                project,
+                &config,
+                provider,
+                settings.summary_model.as_deref(),
+                input,
+                pending,
+            )
+            .await;
         }
         SummaryMode::Session => {
             if !matches!(row.provider.as_str(), "claude" | "codex") || row.limited {
@@ -501,7 +667,7 @@ async fn generate(
         }
     };
     // O catálogo pode aguardar uma vaga. A autorização precisa valer na hora do envio.
-    let model = rename_suggestion::harness_model(st, &config, &context)
+    let model = choose_harness_model(st, &config, &context, settings.summary_model.as_deref())
         .await
         .map_err(|_| Error::Unavailable)?;
     revalidate(st, row, authorized, pending).await?;
@@ -511,6 +677,590 @@ async fn generate(
     dictation::harness::run_prompt(st, &context, &model, summary::PROMPT, input, TIMEOUT)
         .await
         .map_err(provider_error)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn generate_via_api(
+    st: &Arc<AppState>,
+    row: &SessionRow,
+    settings: &Settings,
+    authorized: &Scope,
+    project: &Project,
+    config: &dictation::model::OrganizationConfig,
+    input: &str,
+    pending: Option<&pending::Job>,
+) -> Result<String, Error> {
+    match &settings.summary {
+        SummaryMode::DreamApi => {
+            let state = st.clone();
+            let api_key = tokio::task::spawn_blocking(move || {
+                crate::dream::routes::anthropic_api_key(&state)
+            })
+            .await
+            .map_err(|_| Error::Unavailable)?
+            .ok_or(Error::Disabled)?;
+            revalidate(st, row, authorized, pending).await?;
+            if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
+            {
+                return Err(Error::Disabled);
+            }
+            let model = settings
+                .summary_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or(DEFAULT_ANTHROPIC_MODEL);
+            run_anthropic_messages(&api_key, model, summary::PROMPT, input, TIMEOUT).await
+        }
+        SummaryMode::OpenRouter => {
+            let state = st.clone();
+            let api_key =
+                tokio::task::spawn_blocking(move || crate::api_keys::openrouter_key(&state))
+                    .await
+                    .map_err(|_| Error::Unavailable)?
+                    .ok_or(Error::Disabled)?;
+            revalidate(st, row, authorized, pending).await?;
+            if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
+            {
+                return Err(Error::Disabled);
+            }
+            let model = settings
+                .summary_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or(DEFAULT_OPENROUTER_MODEL);
+            run_openrouter_chat(&api_key, model, summary::PROMPT, input, TIMEOUT).await
+        }
+        SummaryMode::Api => {
+            if settings.api_destination.is_none()
+                || settings.api_destination != destination(config).map(|(id, _)| id)
+            {
+                return Err(Error::Disabled);
+            }
+            revalidate(st, row, authorized, pending).await?;
+            if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
+            {
+                return Err(Error::Disabled);
+            }
+            let mut api_cfg = config.clone();
+            if let Some(custom) = settings
+                .summary_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+            {
+                api_cfg.llm_model = custom.to_owned();
+            }
+            dictation::service::run_external_prompt(st, &api_cfg, summary::PROMPT, input, TIMEOUT)
+                .await
+                .map_err(provider_error)
+        }
+        _ => Err(Error::Disabled),
+    }
+}
+
+/// Ordena as contas do harness escolhido (`claude` ou `codex`) da maior folga de cota para a menor,
+/// descartando contas esgotadas (>= 100%) e sem atrelar a uma única conta fixa.
+pub(super) async fn ordered_harness_homes(
+    st: &Arc<AppState>,
+    provider: &str,
+) -> Vec<std::path::PathBuf> {
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    let now = crate::accounts::quotas::now();
+    if let Ok(rows) = st.accounts.quotas(None, false, true).await {
+        let prefix = format!("{provider}:");
+        if provider == "claude" {
+            let mut ranked: Vec<(
+                Option<hangar_quota_priority::Priority>,
+                bool,
+                std::path::PathBuf,
+            )> = Vec::new();
+            for row in rows.as_array().into_iter().flatten() {
+                if row["provedor"].as_str() != Some("claude")
+                    || row["estado"].as_str() != Some("lida")
+                    || crate::claude_p::exhausted(row)
+                {
+                    continue;
+                }
+                let Some(raw_path) = row["id"].as_str().and_then(|id| id.strip_prefix(&prefix))
+                else {
+                    continue;
+                };
+                if raw_path.is_empty() {
+                    continue;
+                }
+                let prio = row["janelas"]
+                    .as_array()
+                    .and_then(|w| hangar_quota_priority::claude_priority(w, now));
+                ranked.push((prio, row["ativa"] == true, std::path::PathBuf::from(raw_path)));
+            }
+            ranked.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            for (_, _, path) in ranked {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        } else {
+            let mut ranked: Vec<(f64, bool, std::path::PathBuf)> = Vec::new();
+            for row in rows.as_array().into_iter().flatten() {
+                if row["provedor"].as_str() != Some(provider)
+                    || row["estado"].as_str() != Some("lida")
+                    || crate::claude_p::exhausted(row)
+                {
+                    continue;
+                }
+                let Some(raw_path) = row["id"].as_str().and_then(|id| id.strip_prefix(&prefix))
+                else {
+                    continue;
+                };
+                if raw_path.is_empty() {
+                    continue;
+                }
+                let max_pct = row["janelas"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|j| j["por_modelo"] != true)
+                    .filter_map(|j| j["pct"].as_f64())
+                    .fold(0.0_f64, f64::max);
+                ranked.push((
+                    (100.0 - max_pct).max(0.0),
+                    row["ativa"] == true,
+                    std::path::PathBuf::from(raw_path),
+                ));
+            }
+            ranked.sort_by(|a, b| {
+                b.0.total_cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            for (_, _, path) in ranked {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    // Completa com contas válidas ainda sem leitura em cache para nunca ficar sem destino.
+    let state = st.clone();
+    let provider_owned = provider.to_owned();
+    let fallback_homes = tokio::task::spawn_blocking(move || -> Vec<std::path::PathBuf> {
+        if provider_owned == "claude" {
+            state
+                .accounts
+                .claude_accounts()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, a)| a.home)
+                .collect()
+        } else if provider_owned == "codex" {
+            state
+                .accounts
+                .visible_codex_accounts()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|a| a.home)
+                .collect()
+        } else {
+            Vec::new()
+        }
+    })
+    .await
+    .unwrap_or_default();
+    for home in fallback_homes {
+        if !paths.contains(&home) {
+            paths.push(home);
+        }
+    }
+    paths
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_best_harness_account(
+    st: &Arc<AppState>,
+    row: &SessionRow,
+    authorized: &Scope,
+    project: &Project,
+    config: &dictation::model::OrganizationConfig,
+    provider: &str,
+    preferred_model: Option<&str>,
+    input: &str,
+    pending: Option<&pending::Job>,
+) -> Result<String, Error> {
+    if !matches!(provider, "claude" | "codex") {
+        return Err(Error::Invalid);
+    }
+    let homes = ordered_harness_homes(st, provider).await;
+    if homes.is_empty() {
+        return Err(Error::Unavailable);
+    }
+    let mut last_err = Error::Unavailable;
+    for home in homes.into_iter().take(3) {
+        let Ok(context) = dictation::context::account(provider, &home, &st.accounts.env) else {
+            continue;
+        };
+        let Ok(model) = choose_harness_model(st, config, &context, preferred_model).await else {
+            continue;
+        };
+        revalidate(st, row, authorized, pending).await?;
+        if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
+            return Err(Error::Disabled);
+        }
+        match dictation::harness::run_prompt(st, &context, &model, summary::PROMPT, input, TIMEOUT)
+            .await
+        {
+            Ok(text) => return Ok(text),
+            Err(code) => {
+                last_err = provider_error(code);
+                if matches!(
+                    code,
+                    "dictation_catalog_rate_limited"
+                        | "dictation_account_busy"
+                        | "dictation_organization_failed"
+                        | "dictation_context_unavailable"
+                ) {
+                    continue;
+                }
+                return Err(last_err);
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Executa um prompt (como a consolidação do Sonho) usando o mesmo provedor, modelo e plano B
+/// configurados na Memória (`OpenRouter`, `DreamApi`, `Api` ou `Harness` por maior folga de cota).
+/// Retorna `None` quando a Memória está em modo `Manual` ou `Session`.
+pub(crate) async fn run_configured_prompt(
+    st: &Arc<AppState>,
+    system_prompt: &str,
+    input: &str,
+) -> Option<Result<String, Error>> {
+    let settings = settings::read(&st.hangar_dir).ok()?;
+    let config = match dictation::routes::configuration(st).await {
+        Ok(cfg) => cfg,
+        Err(_) => return Some(Err(Error::Unavailable)),
+    };
+    let primary = match &settings.summary {
+        SummaryMode::Manual | SummaryMode::Session => return None,
+        SummaryMode::DreamApi => {
+            let state = st.clone();
+            let api_key = match tokio::task::spawn_blocking(move || {
+                crate::dream::routes::anthropic_api_key(&state)
+            })
+            .await
+            {
+                Ok(Some(key)) => key,
+                _ => return Some(Err(Error::Disabled)),
+            };
+            let model = settings
+                .summary_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or(DEFAULT_ANTHROPIC_MODEL);
+            run_anthropic_messages(&api_key, model, system_prompt, input, TIMEOUT).await
+        }
+        SummaryMode::OpenRouter => {
+            let state = st.clone();
+            let api_key = match tokio::task::spawn_blocking(move || {
+                crate::api_keys::openrouter_key(&state)
+            })
+            .await
+            {
+                Ok(Some(key)) => key,
+                _ => return Some(Err(Error::Disabled)),
+            };
+            let model = settings
+                .summary_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or(DEFAULT_OPENROUTER_MODEL);
+            run_openrouter_chat(&api_key, model, system_prompt, input, TIMEOUT).await
+        }
+        SummaryMode::Api => {
+            if settings.api_destination.is_none()
+                || settings.api_destination != destination(&config).map(|(id, _)| id)
+            {
+                return Some(Err(Error::Disabled));
+            }
+            let mut api_cfg = config.clone();
+            if let Some(custom) = settings
+                .summary_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+            {
+                api_cfg.llm_model = custom.to_owned();
+            }
+            dictation::service::run_external_prompt(st, &api_cfg, system_prompt, input, TIMEOUT)
+                .await
+                .map_err(provider_error)
+        }
+        SummaryMode::Harness { provider } => {
+            return Some(
+                run_best_harness_prompt(
+                    st,
+                    &config,
+                    provider,
+                    settings.summary_model.as_deref(),
+                    system_prompt,
+                    input,
+                )
+                .await,
+            );
+        }
+        SummaryMode::Account { provider, account } => {
+            let target = match provider.as_str() {
+                "claude" => crate::accounts::Provider::Claude,
+                "codex" => crate::accounts::Provider::Codex,
+                _ => return Some(Err(Error::Invalid)),
+            };
+            let Ok(chosen) = st.accounts.resolve(target, account) else {
+                return Some(Err(Error::Unavailable));
+            };
+            let Ok(context) = dictation::context::account(provider, &chosen.home, &st.accounts.env)
+            else {
+                return Some(Err(Error::Unavailable));
+            };
+            let Ok(model) =
+                choose_harness_model(st, &config, &context, settings.summary_model.as_deref())
+                    .await
+            else {
+                return Some(Err(Error::Unavailable));
+            };
+            return Some(
+                dictation::harness::run_prompt(st, &context, &model, system_prompt, input, TIMEOUT)
+                    .await
+                    .map_err(provider_error),
+            );
+        }
+    };
+    if primary.is_ok() {
+        return Some(primary);
+    }
+    if let Some(fb) = settings.summary_fallback.as_ref() {
+        return Some(
+            run_best_harness_prompt(
+                st,
+                &config,
+                &fb.provider,
+                fb.model.as_deref(),
+                system_prompt,
+                input,
+            )
+            .await,
+        );
+    }
+    Some(primary)
+}
+
+async fn run_best_harness_prompt(
+    st: &Arc<AppState>,
+    config: &dictation::model::OrganizationConfig,
+    provider: &str,
+    preferred_model: Option<&str>,
+    system_prompt: &str,
+    input: &str,
+) -> Result<String, Error> {
+    if !matches!(provider, "claude" | "codex") {
+        return Err(Error::Invalid);
+    }
+    let homes = ordered_harness_homes(st, provider).await;
+    if homes.is_empty() {
+        return Err(Error::Unavailable);
+    }
+    let mut last_err = Error::Unavailable;
+    for home in homes.into_iter().take(3) {
+        let Ok(context) = dictation::context::account(provider, &home, &st.accounts.env) else {
+            continue;
+        };
+        let Ok(model) = choose_harness_model(st, config, &context, preferred_model).await else {
+            continue;
+        };
+        match dictation::harness::run_prompt(st, &context, &model, system_prompt, input, TIMEOUT)
+            .await
+        {
+            Ok(text) => return Ok(text),
+            Err(code) => {
+                last_err = provider_error(code);
+                if matches!(
+                    code,
+                    "dictation_catalog_rate_limited"
+                        | "dictation_account_busy"
+                        | "dictation_organization_failed"
+                        | "dictation_context_unavailable"
+                ) {
+                    continue;
+                }
+                return Err(last_err);
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn choose_harness_model(
+    st: &AppState,
+    config: &dictation::model::OrganizationConfig,
+    context: &dictation::context::Context,
+    preferred: Option<&str>,
+) -> Result<String, &'static str> {
+    let preferred = preferred.map(str::trim).filter(|m| !m.is_empty());
+    if let Ok((models, _)) = st
+        .dictation_models
+        .get_context(&st.accounts, &st.dictation_slots, context, false)
+        .await
+    {
+        if let Some(pref) = preferred {
+            if let Some(exact) = models
+                .iter()
+                .find_map(|m| m["id"].as_str().filter(|id| *id == pref))
+            {
+                return Ok(exact.to_owned());
+            }
+            let lower = pref.to_ascii_lowercase();
+            if let Some(matched) = models.iter().find_map(|m| {
+                m["id"]
+                    .as_str()
+                    .filter(|id| id.to_ascii_lowercase().contains(&lower))
+            }) {
+                return Ok(matched.to_owned());
+            }
+            // O CLI do Claude aceita aliases curtos (`haiku`, `sonnet`, `opus`) diretamente.
+            if context.provider == "claude" {
+                return Ok(pref.to_owned());
+            }
+        } else {
+            // Sem modelo escolhido, prioriza variante leve para não consumir cota de Opus à toa.
+            let needle = if context.provider == "claude" {
+                "haiku"
+            } else {
+                "mini"
+            };
+            if let Some(light) = models.iter().find_map(|m| {
+                m["id"]
+                    .as_str()
+                    .filter(|id| id.to_ascii_lowercase().contains(needle))
+            }) {
+                return Ok(light.to_owned());
+            }
+        }
+    } else if let Some(pref) = preferred {
+        return Ok(pref.to_owned());
+    }
+    rename_suggestion::harness_model(st, config, context).await
+}
+
+pub(super) async fn run_anthropic_messages(
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    input: &str,
+    timeout: Duration,
+) -> Result<String, Error> {
+    let client = crate::http_client()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .map_err(|_| Error::Unavailable)?;
+    let body = json!({
+        "model": model,
+        "max_tokens": 4096,
+        "temperature": 0,
+        "system": system_prompt,
+        "messages": [{"role": "user", "content": input}],
+    });
+    let response = client
+        .post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", api_key)
+        .header("anthropic-version", "2023-06-01")
+        .header("content-type", "application/json")
+        .header("user-agent", "hangar/1.0")
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    let status = response.status().as_u16();
+    if !(200..=299).contains(&status) {
+        tracing::warn!(status, model, "API Anthropic de resumo respondeu com erro");
+        return Err(Error::Unavailable);
+    }
+    let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+    let text = parsed["content"]
+        .as_array()
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok(text)
+}
+
+pub(super) async fn run_openrouter_chat(
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    input: &str,
+    timeout: Duration,
+) -> Result<String, Error> {
+    let client = crate::http_client()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .map_err(|_| Error::Unavailable)?;
+    let mut body = json!({
+        "model": model,
+        "max_tokens": 4096,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": input}
+        ],
+    });
+    if !model.contains(':') {
+        body["provider"] = json!({"sort": "throughput"});
+    }
+    let response = client
+        .post("https://openrouter.ai/api/v1/chat/completions")
+        .bearer_auth(api_key)
+        .header("content-type", "application/json")
+        .header("user-agent", "hangar/1.0")
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    let status = response.status().as_u16();
+    if !(200..=299).contains(&status) {
+        tracing::warn!(status, model, "API OpenRouter de resumo respondeu com erro");
+        return Err(Error::Unavailable);
+    }
+    let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
+    let text = parsed
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if text.trim().is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok(text)
 }
 
 fn provider_error(code: &str) -> Error {

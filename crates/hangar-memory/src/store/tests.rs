@@ -85,7 +85,12 @@ fn private_markdown_rejects_invalid_paths_and_scrubs_credentials() {
         "fora\\arquivo",
         "C:arquivo",
         "a.b",
-        "a/b",
+        "a/b/c",
+        "/a",
+        "a/",
+        "decisions/index",
+        "decisions/log",
+        "decisions/rev",
         "index",
         "log",
         "con",
@@ -129,7 +134,7 @@ fn memory_scope_and_recovery_preserves_deletion_even_without_the_index() {
     assert_eq!(store.get("rota").unwrap().body, original.body);
     store.delete("rota", original.revision).unwrap();
 
-    let db = dir.path().join("index.sqlite3");
+    let db = dir.path().join(".hangar/index.sqlite3");
     std::fs::write(&db, b"interrompido").unwrap();
     let recovered = Store::new(dir.path());
     let hits = recovered.search("ajuste", 10).unwrap();
@@ -212,7 +217,7 @@ fn index_recovers_from_a_missing_search_table() {
     store.save(draft("escolha", 0, "Decisão")).unwrap();
     store.rebuild().unwrap();
 
-    let db = rusqlite::Connection::open(dir.path().join("index.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join(".hangar/index.sqlite3")).unwrap();
     db.execute_batch("DROP TABLE notes").unwrap();
     drop(db);
 
@@ -248,7 +253,7 @@ fn index_never_copies_a_credential_from_an_external_markdown_edit() {
     let hits = store.search_hits("arquivo", 1).unwrap();
     assert_eq!(hits[0].note.id, "nota");
     assert!(!hits[0].snippet.contains("credencialexterna"));
-    let index = std::fs::read(dir.path().join("index.sqlite3")).unwrap();
+    let index = std::fs::read(dir.path().join(".hangar/index.sqlite3")).unwrap();
     let secret = b"credencialexterna";
     assert!(!index.windows(secret.len()).any(|bytes| bytes == secret));
     assert_eq!(store.get("nota").unwrap().body, "Arquivo\npassword=***");
@@ -458,18 +463,191 @@ fn git_recovery_completes_interrupted_writes_deletes_and_ignores_ref_locks() {
     let rendered = super::okf::render_note(&second).unwrap();
     std::fs::write(dir.path().join("nota.md"), rendered).unwrap();
     let pending = serde_json::json!({ "Write": { "note": second, "is_create": false } });
-    std::fs::write(dir.path().join("git.pending"), pending.to_string()).unwrap();
+    std::fs::write(dir.path().join(".hangar/git.pending"), pending.to_string()).unwrap();
 
     let recovered = Store::new(dir.path());
     assert_eq!(recovered.get("nota").unwrap().revision, 2);
     assert_eq!(recovered.get("nota").unwrap().body, "Versão 2");
-    assert!(!dir.path().join("git.pending").exists());
+    assert!(!dir.path().join(".hangar/git.pending").exists());
     assert_eq!(recovered.history("nota").unwrap().len(), 2);
 
     // Simula queda após remover nota.md durante delete, antes de gravar a ref deleted.
     std::fs::remove_file(dir.path().join("nota.md")).unwrap();
     let pending_del = serde_json::json!({ "Delete": { "id": "nota", "expected_revision": 2 } });
-    std::fs::write(dir.path().join("git.pending"), pending_del.to_string()).unwrap();
+    std::fs::write(
+        dir.path().join(".hangar/git.pending"),
+        pending_del.to_string(),
+    )
+    .unwrap();
     assert!(recovered.is_deleted("nota").unwrap());
-    assert!(!dir.path().join("git.pending").exists());
+    assert!(!dir.path().join(".hangar/git.pending").exists());
+}
+
+#[test]
+fn local_search_handles_natural_phrases_plurals_typos_and_confidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("pbuilder".into()),
+            title: "PBuilder: publicação de build no Backblaze".into(),
+            body: "O pBuilder.exe em .NET envia os artefatos da build para o bucket B2.".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("authentik".into()),
+            title: "Authentik: formato de redirect_uris no OAuth2Provider".into(),
+            body: "Usar lista com url e matching_mode ao configurar redirect_uris no Authentik."
+                .into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("cert".into()),
+            title: "Decisões do certificado do servidor PSS".into(),
+            body: "Regra do certificado TLS instalado no servidor do cliente.".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    // Nota fixada genérica com a palavra "build" não deve vencer relevância real de "pbuilder".
+    store
+        .save(Draft {
+            id: Some("pinned-ruido".into()),
+            title: "Resumo geral".into(),
+            body: "Anotação fixa citando build de passagem.".into(),
+            pinned: true,
+            ..Draft::default()
+        })
+        .unwrap();
+
+    // Frase natural com stopwords e sem acento -> deve achar em #1 com alta confiança.
+    let phrase = store
+        .search_local("como funciona a publicacao de build no pbuilder", 5)
+        .unwrap();
+    assert_eq!(phrase.hits[0].note.id, "pbuilder");
+    assert!(phrase.confident);
+
+    // Plurais PT-BR ("certificados servidores pss") -> stemming resolve em #1 com alta confiança.
+    let plural = store.search_local("certificados servidores pss", 5).unwrap();
+    assert_eq!(plural.hits[0].note.id, "cert");
+    assert!(plural.confident);
+
+    // Typo ("authetik redirect") -> correção Damerau-Levenshtein via fts5vocab resolve em #1.
+    let typo = store.search_local("authetik redirect", 5).unwrap();
+    assert_eq!(typo.hits[0].note.id, "authentik");
+    assert!(typo.confident);
+
+    // Consulta puramente conceitual/sem termos literais -> baixa confiança para escalar ao Qwen.
+    let semantic_only = store
+        .search_local("onde armazenar copias de seguranca da nuvem", 5)
+        .unwrap();
+    assert!(!semantic_only.confident);
+}
+
+#[test]
+fn import_batch_commits_once_and_undo_batch_reverts_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let drafts = (1..=10)
+        .map(|i| Draft {
+            id: Some(format!("lote-{i:02}")),
+            title: format!("Nota importada {i}"),
+            body: format!("Conteúdo técnico número {i} do lote."),
+            evidence: Some("Importação batch001".into()),
+            ..Draft::default()
+        })
+        .collect();
+    let saved = store.import_batch("batch001", drafts).unwrap();
+    assert_eq!(saved.len(), 10);
+
+    // Confere que o lote gerou um único commit Git e todas as 10 notas estão pesquisáveis.
+    let log = std::process::Command::new("git")
+        .current_dir(dir.path())
+        .args(["rev-list", "--count", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "1");
+    assert_eq!(store.search("número 7", 5).unwrap()[0].id, "lote-07");
+
+    let versions: Vec<(String, u64)> = saved.into_iter().map(|n| (n.id, n.revision)).collect();
+    store.undo_import("batch001", &versions).unwrap();
+    assert!(store.current_notes().unwrap().is_empty());
+    let log_after = std::process::Command::new("git")
+        .current_dir(dir.path())
+        .args(["rev-list", "--count", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&log_after.stdout).trim(), "2");
+}
+
+#[test]
+fn okf_subfolders_relative_links_hidden_runtime_and_inbox_ingest() {
+    use super::Kind;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+
+    // Salvar sem ID explícito gera `<categoria>/<slug>.md`
+    let dec = store
+        .save(Draft {
+            title: "Não abrir PR automático".into(),
+            body: "Só abrir PR quando o dono autorizar.".into(),
+            kind: Kind::Decision,
+            pinned: true,
+            ..Draft::default()
+        })
+        .unwrap();
+    assert_eq!(dec.id, "decisions/nao-abrir-pr-automatico");
+    assert!(
+        dir.path()
+            .join("decisions/nao-abrir-pr-automatico.md")
+            .is_file()
+    );
+    assert!(dir.path().join("decisions/index.md").is_file());
+    assert!(dir.path().join(".hangar/store.lock").is_file());
+    assert!(!dir.path().join("store.lock").exists());
+    assert!(!dir.path().join("index.sqlite3").exists());
+
+    // Link relativo entre subpastas (`sessions/` -> `../decisions/...md`)
+    let link = super::relative_link("sessions/resumo-1", &dec.id);
+    assert_eq!(link, "../decisions/nao-abrir-pr-automatico.md");
+    let sess = store
+        .save(Draft {
+            id: Some("sessions/resumo-1".into()),
+            title: "Resumo da sessão".into(),
+            body: format!("Decisão registrada: [PR]({link})."),
+            kind: Kind::Summary,
+            ..Draft::default()
+        })
+        .unwrap();
+    assert_eq!(sess.links, vec![dec.id.clone()]);
+    assert_eq!(
+        store.get(&dec.id).unwrap().backlinks,
+        vec!["sessions/resumo-1".to_owned()]
+    );
+
+    // Arquivo solto colocado manualmente em inbox/ é ingerido com scrub e commit Git
+    std::fs::create_dir_all(dir.path().join("inbox")).unwrap();
+    std::fs::write(
+        dir.path().join("inbox/Rascunho Livre!.md"),
+        "# Ideia de cache\n\nUsar cache local sem token=segredo123.\n",
+    )
+    .unwrap();
+    let ingested = store.ingest_inbox().unwrap();
+    assert_eq!(ingested.len(), 1);
+    assert_eq!(ingested[0].kind, Kind::Inbox);
+    assert!(ingested[0].id.starts_with("inbox/"));
+    assert!(!ingested[0].body.contains("segredo123"));
+    assert!(!dir.path().join("inbox/Rascunho Livre!.md").exists());
+    // Segunda chamada é idempotente
+    assert!(store.ingest_inbox().unwrap().is_empty());
+
+    // Índice da raiz lista categorias e notas fixadas
+    let root_index = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
+    assert!(root_index.contains("okf_version: \"0.2\""));
+    assert!(root_index.contains("decisions/index.md"));
+    assert!(root_index.contains("inbox/index.md"));
+    assert!(root_index.contains("sessions/index.md"));
 }

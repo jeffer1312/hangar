@@ -406,3 +406,157 @@ fn dream_private_uses_only_bounded_review_metadata_and_drops_it_on_manual_edit()
             .contains(&source.id)
     );
 }
+
+#[tokio::test]
+async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoes() {
+    struct ConsolidateModel;
+    impl Model for ConsolidateModel {
+        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+            Box::pin(async {
+                Ok(Reply {
+                    cost_usd: 0.12,
+                    text: json!({
+                        "actions": [
+                            {
+                                "op": "promote",
+                                "source_id": "inbox/ideia-cache",
+                                "target_kind": "decision",
+                                "topic": "cache-local",
+                                "title": "Usar cache local",
+                                "body": "Manter cache local com invalidação por mtime."
+                            },
+                            {
+                                "op": "merge",
+                                "keep_id": "solutions/probe-k8s",
+                                "absorb_ids": ["notes/probe-duplicada"],
+                                "title": "StartupProbe de 90s no Kubernetes",
+                                "body": "Configurar startupProbe com 90s para o worker PDF."
+                            },
+                            {
+                                "op": "link",
+                                "from_id": "solutions/probe-k8s",
+                                "to_id": "decisions/fixada",
+                                "reason": "Regra operacional relacionada"
+                            }
+                        ],
+                        "findings": []
+                    })
+                    .to_string(),
+                })
+            })
+        }
+    }
+
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    }
+    .save(&paths.config())
+    .unwrap();
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+
+    let repo = temp.path().join("hangar-dev");
+    std::fs::create_dir_all(&repo).unwrap();
+    let memory_root = app.hangar_dir.join("memory");
+    let key = hangar_memory::project::resolve(&memory_root, &repo).unwrap();
+    let project = format!("memory:{key}");
+    let store = hangar_memory::project::open_store(&memory_root, &key, Some(&repo)).unwrap();
+
+    store
+        .save(Draft {
+            id: Some("decisions/fixada".into()),
+            title: "Nunca mexer em prod".into(),
+            body: "Não alterar produção sem pedido.".into(),
+            kind: Kind::Decision,
+            pinned: true,
+            ..Draft::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("solutions/probe-k8s".into()),
+            title: "Probe k8s".into(),
+            body: "Aumentar startupProbe.".into(),
+            kind: Kind::Solution,
+            ..Draft::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("notes/probe-duplicada".into()),
+            title: "Probe duplicada".into(),
+            body: "Worker PDF precisa de 90s.".into(),
+            kind: Kind::Note,
+            ..Draft::default()
+        })
+        .unwrap();
+    // Arquivo solto em inbox/ é ingerido automaticamente pelo Sonho antes da consolidação.
+    std::fs::create_dir_all(store.path().join("inbox")).unwrap();
+    std::fs::write(
+        store.path().join("inbox/ideia-cache.md"),
+        "# Ideia cache\n\nUsar cache local por mtime.\n",
+    )
+    .unwrap();
+
+    // Status do Sonho exibe o nome real do projeto (`hangar-dev`) em vez de `Projeto <hash>`.
+    let (status_code, status_json) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(status_code, 200);
+    assert_eq!(status_json["projects"][0]["name"], "hangar-dev");
+
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "consolidate-1",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let counts = review(&ctx, &mut saved, &project, generation, 0, &ConsolidateModel)
+        .await
+        .unwrap()
+        .unwrap();
+    saved.save(&paths.state()).unwrap();
+    // 2 novas (decisions/cache-local + sessions/dream-...) e 4 edições (inbox superada, merge keep, merge absorb, link).
+    assert_eq!(counts.new, 2);
+    assert!(counts.changed >= 3);
+
+    // Verifica resultado consolidado no OKF.
+    let promoted = store.get("decisions/cache-local").unwrap();
+    assert_eq!(promoted.kind, Kind::Decision);
+    assert_eq!(store.get("inbox/ideia-cache").unwrap().validity, Validity::Superseded);
+    assert_eq!(store.get("notes/probe-duplicada").unwrap().validity, Validity::Superseded);
+    let merged = store.get("solutions/probe-k8s").unwrap();
+    assert!(merged.body.contains("90s"));
+    assert!(merged.links.contains(&"decisions/fixada".to_owned()));
+
+    // Undo reverte todas as ações e restaura notas anteriores intactas.
+    let (undo_status, undo_json) = call(
+        &app,
+        "POST",
+        "/api/dream/runs/consolidate-1/undo",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(undo_status, 200, "{undo_json}");
+    assert_eq!(undo_json["results"][0]["ok"], true);
+    assert!(store.get("decisions/cache-local").is_err());
+    assert_eq!(store.get("inbox/ideia-cache").unwrap().validity, Validity::Current);
+    assert_eq!(store.get("notes/probe-duplicada").unwrap().validity, Validity::Current);
+    assert_eq!(store.get("solutions/probe-k8s").unwrap().body, "Aumentar startupProbe.");
+}

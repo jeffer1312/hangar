@@ -1,5 +1,6 @@
 //! Índice descartável. Todas as operações rodam com a trava do projeto.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -7,27 +8,48 @@ use rusqlite::{Connection, OpenFlags, params};
 
 use hangar_core::fs::atomic_write;
 
-use super::{Relation, Store, Validity, reject_symlink};
+use super::query::{
+    CandidateScore, ParsedQuery, QueryTerm, damerau_levenshtein, fts_clause, is_confident,
+    parse_query, prefix_upper_bound, score_candidate,
+};
+use super::{Note, Relation, Store, Validity};
 use crate::Error;
 
 const FILE: &str = "index.sqlite3";
+const SCHEMA_VERSION: i32 = 3;
 const SCHEMA: &str = "
     CREATE VIRTUAL TABLE notes USING fts5(
         id, title, body, evidence, pinned UNINDEXED, updated UNINDEXED,
         tokenize='unicode61 remove_diacritics 2'
     );
+    CREATE VIRTUAL TABLE notes_vocab USING fts5vocab(notes, row);
     CREATE TABLE links(source TEXT, target TEXT, kind TEXT, PRIMARY KEY(source, target, kind));
     CREATE INDEX incoming ON links(target, source, kind);
     CREATE TABLE pending(id TEXT PRIMARY KEY);
-    PRAGMA user_version=2;
+    PRAGMA user_version=3;
 ";
+
+pub(super) struct SearchOutcome {
+    pub(super) rows: Vec<(String, String)>,
+    pub(super) confident: bool,
+    pub(super) identifier: bool,
+}
+
+struct RawCandidate {
+    id: String,
+    title: String,
+    body: String,
+    evidence: Option<String>,
+    pinned: bool,
+    bm25_pos: f64,
+    snippet: String,
+}
 
 pub(super) fn with_connection<T>(
     store: &Store,
     operation: impl Fn(&mut Connection) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let path = store.root.join(FILE);
-    reject_symlink(&path)?;
+    let path = store.runtime_path(FILE)?;
     // Uma tabela FTS avariada pode falhar só na consulta. Tenta uma vez com índice novo.
     if path.try_exists()?
         && let Ok(result) = recover(store, &path).and_then(|mut db| operation(&mut db))
@@ -38,11 +60,11 @@ pub(super) fn with_connection<T>(
 }
 
 pub(super) fn rebuild(store: &Store) -> Result<Connection, Error> {
-    let path = store.root.join(FILE);
-    reject_symlink(&path)?;
+    let path = store.runtime_path(FILE)?;
+    let runtime = store.runtime_dir();
     // Impede que o diário do índice anterior restaure páginas sobre o novo.
     for suffix in ["-journal", "-wal", "-shm"] {
-        let sidecar = store.root.join(format!("{FILE}{suffix}"));
+        let sidecar = runtime.join(format!("{FILE}{suffix}"));
         if sidecar.try_exists()? {
             fs::remove_file(sidecar)?;
         }
@@ -72,6 +94,43 @@ pub(super) fn invalidate(store: &Store, id: &str) -> Result<Vec<Relation>, Error
     })
 }
 
+/// Remove várias notas do índice em uma única transação antes de alterá-las no disco.
+pub(super) fn invalidate_batch(store: &Store, ids: &[String]) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    with_connection(store, |db| {
+        let tx = db.transaction()?;
+        for id in ids {
+            tx.execute("INSERT OR IGNORE INTO pending VALUES (?)", [id])?;
+            tx.execute("DELETE FROM notes WHERE id=?", [id])?;
+            tx.execute("DELETE FROM links WHERE source=?", [id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// Indexa um lote recém-publicado em uma única transação SQLite.
+pub(super) fn index_batch(store: &Store, notes: &[Note]) -> Result<(), Error> {
+    if notes.is_empty() {
+        return Ok(());
+    }
+    with_connection(store, |db| {
+        let tx = db.transaction()?;
+        for note in notes {
+            tx.execute("DELETE FROM pending WHERE id=?", [&note.id])?;
+            tx.execute("DELETE FROM notes WHERE id=?", [&note.id])?;
+            tx.execute("DELETE FROM links WHERE source=?", [&note.id])?;
+            if note.validity == Validity::Current {
+                insert_note(&tx, note)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    })
+}
+
 pub(super) fn backlinks(db: &Connection, id: &str) -> Result<Vec<Relation>, Error> {
     let mut rows =
         db.prepare("SELECT source, kind FROM links WHERE target=? ORDER BY source, kind")?;
@@ -87,35 +146,212 @@ pub(super) fn backlinks(db: &Connection, id: &str) -> Result<Vec<Relation>, Erro
 
 pub(super) fn search(
     db: &Connection,
-    query: &str,
+    query_str: &str,
     limit: usize,
-) -> Result<Vec<(String, String)>, Error> {
-    if query.is_empty() {
+) -> Result<SearchOutcome, Error> {
+    if query_str.is_empty() {
         let mut rows =
             db.prepare("SELECT id FROM notes ORDER BY pinned DESC, updated DESC, id LIMIT ?")?;
-        return Ok(rows
+        let items = rows
             .query_map([limit as i64], |row| Ok((row.get(0)?, String::new())))?
-            .collect::<Result<_, _>>()?);
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(SearchOutcome {
+            rows: items,
+            confident: true,
+            identifier: false,
+        });
     }
-    // Trata operadores e pontuação como separadores, sem interpretar sintaxe FTS do agente.
-    let terms = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .map(|term| format!("\"{term}\""))
+
+    let mut parsed = parse_query(query_str);
+    if parsed.terms.is_empty() {
+        return Ok(SearchOutcome {
+            rows: Vec::new(),
+            confident: false,
+            identifier: false,
+        });
+    }
+
+    let total_docs: usize = db.query_row("SELECT count(*) FROM notes", [], |row| {
+        row.get::<_, i64>(0)
+    })? as usize;
+    if total_docs == 0 {
+        return Ok(SearchOutcome {
+            rows: Vec::new(),
+            confident: false,
+            identifier: parsed.whole_identifier,
+        });
+    }
+
+    populate_idf_and_fuzzy(db, total_docs, &mut parsed)?;
+
+    let searchable: Vec<&QueryTerm> = parsed.terms.iter().filter(|t| t.df > 0).collect();
+    if searchable.is_empty() {
+        return Ok(SearchOutcome {
+            rows: Vec::new(),
+            confident: false,
+            identifier: parsed.whole_identifier,
+        });
+    }
+
+    let mut candidates = HashMap::<String, RawCandidate>::new();
+
+    // Camada 1: todos os termos encontrados no índice (AND)
+    let and_match = searchable
+        .iter()
+        .map(|t| fts_clause(t))
         .collect::<Vec<_>>()
-        .join(" ");
-    if terms.is_empty() {
-        return Ok(Vec::new());
+        .join(" AND ");
+    collect_candidates(db, &and_match, 40, &mut candidates)?;
+
+    // Camada 2: quorum relaxado (OR) quando o AND não cobre bem a consulta ou há termos ausentes
+    let want_relaxed = candidates.len() < limit.saturating_mul(3).max(20)
+        || searchable.len() < parsed.terms.len();
+    if want_relaxed && searchable.len() > 1 {
+        let or_match = searchable
+            .iter()
+            .map(|t| fts_clause(t))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        collect_candidates(db, &or_match, 60, &mut candidates)?;
     }
-    let mut rows = db.prepare(
-        "SELECT id, snippet(notes, -1, '', '', ' … ', 26) FROM notes WHERE notes MATCH ?
-        ORDER BY id=? DESC, pinned DESC, bm25(notes, 8, 4, 1, 1), updated DESC, id LIMIT ?",
+
+    if candidates.is_empty() {
+        return Ok(SearchOutcome {
+            rows: Vec::new(),
+            confident: false,
+            identifier: parsed.whole_identifier,
+        });
+    }
+
+    let mut ranked: Vec<CandidateScore> = candidates
+        .into_values()
+        .map(|cand| {
+            score_candidate(
+                &parsed,
+                cand.id,
+                &cand.title,
+                &cand.body,
+                cand.evidence.as_deref(),
+                cand.pinned,
+                cand.bm25_pos,
+                cand.snippet,
+            )
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+
+    let confident = is_confident(&parsed, &ranked);
+    let identifier = parsed.whole_identifier
+        || ranked.first().is_some_and(|top| top.exact_id);
+    let rows = ranked
+        .into_iter()
+        .take(limit)
+        .map(|c| (c.id, c.snippet))
+        .collect();
+
+    Ok(SearchOutcome {
+        rows,
+        confident,
+        identifier,
+    })
+}
+
+fn populate_idf_and_fuzzy(
+    db: &Connection,
+    total_docs: usize,
+    parsed: &mut ParsedQuery,
+) -> Result<(), Error> {
+    let mut exact_stmt = db.prepare("SELECT doc FROM notes_vocab WHERE term = ?")?;
+    let mut prefix_stmt = db.prepare(
+        "SELECT COALESCE(MAX(doc), 0) FROM notes_vocab WHERE term >= ? AND term < ?",
     )?;
-    Ok(rows
-        .query_map(params![terms, query, limit as i64], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
-        .collect::<Result<_, _>>()?)
+    let mut range_stmt =
+        db.prepare("SELECT term, doc FROM notes_vocab WHERE term >= ? AND term < ?")?;
+
+    let n = total_docs as f64;
+    for item in &mut parsed.terms {
+        let mut df: usize = match exact_stmt.query_row([&item.term], |row| row.get::<_, i64>(0)) {
+            Ok(v) => v.max(0) as usize,
+            Err(rusqlite::Error::QueryReturnedNoRows) => 0,
+            Err(err) => return Err(err.into()),
+        };
+
+        if let Some(stem) = &item.stem
+            && let Some(hi) = prefix_upper_bound(stem)
+        {
+            let stem_df: i64 =
+                prefix_stmt.query_row(params![stem, hi], |row| row.get::<_, i64>(0))?;
+            df = df.max(stem_df.max(0) as usize);
+        }
+
+        if df == 0 && item.term.chars().count() >= 5 && !item.term.chars().any(|c| c.is_ascii_digit())
+        {
+            let max_dist = if item.term.chars().count() < 8 { 1 } else { 2 };
+            let prefix: String = item.term.chars().take(2).collect();
+            if let Some(hi) = prefix_upper_bound(&prefix) {
+                let mut matches: Vec<(usize, usize, String)> = Vec::new();
+                let mut rows = range_stmt.query(params![prefix, hi])?;
+                while let Some(row) = rows.next()? {
+                    let cand: String = row.get(0)?;
+                    let cand_df = row.get::<_, i64>(1)?.max(0) as usize;
+                    if cand.chars().count().abs_diff(item.term.chars().count()) > max_dist {
+                        continue;
+                    }
+                    let d = damerau_levenshtein(&item.term, &cand, max_dist);
+                    if (1..=max_dist).contains(&d) {
+                        matches.push((d, cand_df, cand));
+                    }
+                }
+                matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+                for (_, cand_df, cand) in matches.into_iter().take(3) {
+                    df = df.max(cand_df);
+                    item.fuzzy.push(cand);
+                }
+            }
+        }
+
+        item.df = df;
+        item.idf = ((n + 1.0) / (df as f64 + 0.5)).ln() + 1.0;
+    }
+    Ok(())
+}
+
+fn collect_candidates(
+    db: &Connection,
+    fts_expr: &str,
+    cap: usize,
+    out: &mut HashMap<String, RawCandidate>,
+) -> Result<(), Error> {
+    let mut stmt = db.prepare(
+        "SELECT id, title, body, evidence, pinned, -bm25(notes, 10, 6, 1.5, 1),
+                snippet(notes, -1, '', '', ' … ', 26)
+         FROM notes WHERE notes MATCH ?
+         ORDER BY bm25(notes, 10, 6, 1.5, 1), updated DESC, id
+         LIMIT ?",
+    )?;
+    let mut rows = stmt.query(params![fts_expr, cap as i64])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let bm25_pos = row.get::<_, f64>(5)?.max(0.0);
+        let replace = out
+            .get(&id)
+            .is_none_or(|existing| bm25_pos > existing.bm25_pos);
+        if replace {
+            out.insert(
+                id.clone(),
+                RawCandidate {
+                    id,
+                    title: row.get(1)?,
+                    body: row.get(2)?,
+                    evidence: row.get(3)?,
+                    pinned: row.get::<_, bool>(4)?,
+                    bm25_pos,
+                    snippet: row.get(6)?,
+                },
+            );
+        }
+    }
+    Ok(())
 }
 
 fn connect(path: &Path) -> Result<Connection, Error> {
@@ -127,7 +363,7 @@ fn connect(path: &Path) -> Result<Connection, Error> {
 
 fn recover(store: &Store, path: &Path) -> Result<Connection, Error> {
     let mut db = connect(path)?;
-    if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))? != 2 {
+    if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))? != SCHEMA_VERSION {
         return Err(Error::Unavailable);
     }
     let ids = db
@@ -151,6 +387,10 @@ fn index_current(db: &Connection, store: &Store, id: &str) -> Result<(), Error> 
         Ok(_) | Err(Error::NotFound) => return Ok(()),
         Err(error) => return Err(error),
     };
+    insert_note(db, &note)
+}
+
+fn insert_note(db: &Connection, note: &Note) -> Result<(), Error> {
     db.execute(
         "INSERT INTO notes VALUES (?, ?, ?, ?, ?, ?)",
         params![

@@ -146,6 +146,25 @@ fn aux_key(st: &AppState) -> Option<String> {
     (url.contains("api.anthropic.com") && !key.is_empty()).then(|| key.to_string())
 }
 
+/// Chave Anthropic ativa do Sonho (catálogo central, `dream/config.json` ou auxiliar Anthropic).
+pub(crate) fn anthropic_api_key(st: &AppState) -> Option<String> {
+    if let Some(key) = crate::api_keys::anthropic_key(st) {
+        return Some(key.to_string());
+    }
+    if let Ok(cfg) = load_config(st) {
+        let trimmed = cfg.api_key.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+        if !cfg.key_cleared
+            && let Some(key) = aux_key(st)
+        {
+            return Some(key);
+        }
+    }
+    None
+}
+
 /// Primeira leitura com a chave vazia: vem a do modelo auxiliar, gravada no campo próprio (depois
 /// trocar o auxiliar não tira a chave do sonho).
 fn config_with_key(st: &AppState) -> Result<Config, String> {

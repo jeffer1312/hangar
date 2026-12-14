@@ -464,3 +464,361 @@ async fn memory_first_prompt_does_not_repeat_an_opening_note() {
     assert!(!text.contains("Confirmar o pacote."));
     assert!(text.contains(saved["note"]["id"].as_str().unwrap()));
 }
+
+async fn config_request(app: &Router, body: Option<Value>, expected: StatusCode) -> Value {
+    let req = match body {
+        Some(payload) => Request::put("/api/memory/config")
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap(),
+        None => Request::get("/api/memory/config")
+            .body(Body::empty())
+            .unwrap(),
+    };
+    let response = app.clone().oneshot(req).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, expected, "{}", parsed["code"]);
+    parsed
+}
+
+#[tokio::test]
+async fn memory_http_custom_storage_dir_moves_active_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless(home, "alpha");
+    let app = app(home);
+
+    let initial = config_request(&app, None, StatusCode::OK).await;
+    assert_eq!(initial["storage_dir"], Value::Null);
+    assert!(
+        initial["effective_storage_dir"]
+            .as_str()
+            .unwrap()
+            .ends_with(".hangar/memory/private")
+    );
+
+    // Caminho relativo é recusado sem perder a configuração anterior.
+    config_request(
+        &app,
+        Some(json!({"enabled": true, "storage_dir": "relativa/memorias"})),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    // Caminho com ~/ expande para o HOME da conta e redireciona notas novas.
+    let updated = config_request(
+        &app,
+        Some(json!({"enabled": true, "storage_dir": "~/minhas-memorias"})),
+        StatusCode::OK,
+    )
+    .await;
+    let custom_root = home.join("minhas-memorias");
+    assert_eq!(
+        updated["effective_storage_dir"].as_str().unwrap(),
+        custom_root.to_string_lossy()
+    );
+
+    let listed = post(&app, json!({"action": "search"}), None, StatusCode::OK).await;
+    let scope_id = listed["scope_id"].as_str().unwrap();
+    assert!(
+        listed["storage_path"]
+            .as_str()
+            .unwrap()
+            .starts_with(custom_root.to_string_lossy().as_ref())
+    );
+    post(
+        &app,
+        json!({
+            "action": "save",
+            "scope_id": scope_id,
+            "note": {"title": "Pasta própria", "body": "Salva fora de ~/.hangar."}
+        }),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(custom_root.join("alpha").join("index.md").is_file());
+
+    // String vazia restaura o caminho padrão.
+    let restored = config_request(
+        &app,
+        Some(json!({"enabled": true, "storage_dir": ""})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(restored["storage_dir"], Value::Null);
+    assert!(
+        restored["effective_storage_dir"]
+            .as_str()
+            .unwrap()
+            .ends_with(".hangar/memory/private")
+    );
+}
+
+#[tokio::test]
+async fn memory_http_claude_import_lists_previews_imports_and_undoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless(home, "alpha");
+    let app = app(home);
+
+    let alpha_cwd = home.join("alpha").canonicalize().unwrap();
+    let encoded_alpha: String = alpha_cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let claude_alpha = home
+        .join(".claude/projects")
+        .join(&encoded_alpha)
+        .join("memory");
+    fs::create_dir_all(&claude_alpha).unwrap();
+    fs::write(
+        claude_alpha.join("MEMORY.md"),
+        "# Índice\n- [regra](regra.md)\n",
+    )
+    .unwrap();
+    fs::write(
+        claude_alpha.join("regra.md"),
+        "---\nname: Regra do deploy\ndescription: Sempre validar migrações antes.\ntype: feedback\n---\n\nRodar o check de schema antes do rollout.\n",
+    )
+    .unwrap();
+
+    let initial = post(&app, json!({"action": "search"}), None, StatusCode::OK).await;
+    let scope_id = initial["scope_id"].as_str().unwrap();
+
+    let sources = post(
+        &app,
+        json!({"action": "claude_sources", "scope_id": scope_id}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let list = sources["sources"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["folder"], encoded_alpha);
+    assert_eq!(list[0]["note_count"], 1);
+    assert_eq!(list[0]["matches_current"], true);
+
+    let preview = post(
+        &app,
+        json!({
+            "action": "preview",
+            "scope_id": scope_id,
+            "claude_project": encoded_alpha
+        }),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let digest = preview["digest"].as_str().unwrap();
+    let entry_id = preview["entries"][0]["id"].as_str().unwrap();
+    assert_eq!(preview["entries"][0]["title"], "Regra do deploy");
+
+    let imported = post(
+        &app,
+        json!({
+            "action": "import",
+            "scope_id": scope_id,
+            "claude_project": encoded_alpha,
+            "digest": digest,
+            "selected": [entry_id]
+        }),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(imported["imported"], 1);
+    let batch = imported["batch"].as_str().unwrap();
+
+    let found = post(
+        &app,
+        json!({"action": "search", "scope_id": scope_id, "query": "rollout schema"}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(found["notes"][0]["title"], "Regra do deploy");
+
+    let undone = post(
+        &app,
+        json!({"action": "undo_import", "scope_id": scope_id, "batch": batch}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(undone["undone"], true);
+
+    let after = post(
+        &app,
+        json!({"action": "search", "scope_id": scope_id}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(after["notes"], json!([]));
+}
+
+#[tokio::test]
+async fn memory_http_summary_exposes_dream_and_openrouter_apis_and_model_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless(home, "alpha");
+    let st = state(home);
+
+    // Configura chave Anthropic do Sonho em dream/config.json.
+    let dream_dir = st.hangar_dir.join("dream");
+    fs::create_dir_all(&dream_dir).unwrap();
+    fs::write(
+        dream_dir.join("config.json"),
+        json!({"enabled": true, "api_key": "chave-sintetica-teste"}).to_string(),
+    )
+    .unwrap();
+
+    // Desliga e religa para conferir a ativação automática saindo do Manual quando há API pronta.
+    hangar_memory::settings::set(&st.hangar_dir, false).unwrap();
+    let app = super::router(Arc::new(st));
+
+    let enabled = config_request(&app, Some(json!({"enabled": true})), StatusCode::OK).await;
+    assert_eq!(enabled["dream_api_available"], true);
+    assert_eq!(enabled["summary"], "dream_api");
+    assert_eq!(enabled["effective_summary_model"], "claude-haiku-5-5");
+    assert!(enabled["summary_models"]["dream_api"].is_array());
+
+    // Trocar explicitamente para Sonnet 5.5 + fallback local para Claude Haiku (conta de maior folga).
+    let sonnet = config_request(
+        &app,
+        Some(json!({
+            "enabled": true,
+            "summary": "dream_api",
+            "summary_model": "claude-sonnet-5-5",
+            "summary_fallback": {"provider": "claude", "model": "haiku"}
+        })),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(sonnet["summary_model"], "claude-sonnet-5-5");
+    assert_eq!(sonnet["effective_summary_model"], "claude-sonnet-5-5");
+    assert_eq!(sonnet["summary_fallback"]["provider"], "claude");
+    assert_eq!(sonnet["effective_summary_fallback_model"], "haiku");
+
+    // Escolher harness local diretamente (sem atrelar a uma única conta).
+    let harness = config_request(
+        &app,
+        Some(json!({
+            "enabled": true,
+            "summary": {"harness": {"provider": "claude"}},
+            "summary_model": "haiku"
+        })),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(harness["summary"], json!({"harness": {"provider": "claude"}}));
+    assert_eq!(harness["effective_summary_model"], "haiku");
+
+    // Limpar fallback com provider vazio.
+    let cleared = config_request(
+        &app,
+        Some(json!({
+            "enabled": true,
+            "summary_fallback": {"provider": ""}
+        })),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cleared["summary_fallback"], Value::Null);
+
+    // Escolher OpenRouter sem chave configurada é recusado com 409.
+    config_request(
+        &app,
+        Some(json!({"enabled": true, "summary": "openrouter"})),
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    // Escolher Manual explicitamente continua permitido.
+    let manual = config_request(
+        &app,
+        Some(json!({"enabled": true, "summary": "manual"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(manual["summary"], "manual");
+    assert_eq!(manual["effective_summary_model"], Value::Null);
+}
+
+#[tokio::test]
+async fn memory_http_claude_global_sources_and_import_routes_by_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let app = app(home);
+
+    let repo_a = home.join("projetos/repo-a");
+    let repo_b = home.join("projetos/repo-b");
+    fs::create_dir_all(&repo_a).unwrap();
+    fs::create_dir_all(&repo_b).unwrap();
+    let canon_a = repo_a.canonicalize().unwrap();
+    let canon_b = repo_b.canonicalize().unwrap();
+    let encode = |p: &Path| -> String {
+        p.to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect()
+    };
+    let enc_a = encode(&canon_a);
+    let enc_b = encode(&canon_b);
+    let mem_a = home.join(".claude/projects").join(&enc_a).join("memory");
+    let mem_b = home.join(".claude-extra/projects").join(&enc_b).join("memory");
+    fs::create_dir_all(&mem_a).unwrap();
+    fs::create_dir_all(&mem_b).unwrap();
+    fs::write(
+        mem_a.join("feedback_a.md"),
+        "---\nname: Regra A\ntype: feedback\n---\nRegra do projeto A.\n",
+    )
+    .unwrap();
+    fs::write(
+        mem_b.join("fix_b.md"),
+        "# Solução B\n\nCorreção do projeto B.\n",
+    )
+    .unwrap();
+
+    // GET /api/memory/claude/sources lista os dois projetos descobertos nas duas contas.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/memory/claude/sources")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(res.into_body(), 128 * 1024).await.unwrap()).unwrap();
+    let groups = body["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+
+    // POST /api/memory/claude/import importa todos para as respectivas pastas legíveis.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/api/memory/claude/import")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"all": true}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let report: Value =
+        serde_json::from_slice(&to_bytes(res.into_body(), 128 * 1024).await.unwrap()).unwrap();
+    assert_eq!(report["imported_notes"], 2);
+    assert_eq!(report["projects"].as_array().unwrap().len(), 2);
+
+    let private = home.join(".hangar/memory/private");
+    assert!(private.join("repo-a/decisions/regra-a.md").is_file());
+    assert!(private.join("repo-b/solutions/solucao-b.md").is_file());
+    assert!(private.join("index.md").is_file());
+}

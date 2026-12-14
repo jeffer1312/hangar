@@ -13,11 +13,8 @@ pub fn in_project<T>(
 ) -> Result<T, Error> {
     settings::with_enabled(hangar_dir, generation, |root| {
         let project = project::resolve(root, cwd)?;
-        let private = root.join("private");
-        if private.is_symlink() {
-            return Err(Error::Unavailable);
-        }
-        action(&Store::new(&private.join(project)))
+        let store = project::open_store(root, &project, Some(cwd))?;
+        action(&store)
     })
 }
 

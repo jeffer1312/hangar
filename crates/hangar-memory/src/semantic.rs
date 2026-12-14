@@ -209,7 +209,7 @@ pub(crate) fn scores(
 /// # Errors
 /// Retorna [Error::Unavailable] se o índice não puder ser atualizado.
 pub fn clear_pending(store: &Store) -> Result<(), Error> {
-    if !store.root.join(storage::FILE).try_exists()? {
+    if !store.runtime_dir().join(storage::FILE).try_exists()? {
         return Ok(());
     }
     let _lock = store.lock()?;

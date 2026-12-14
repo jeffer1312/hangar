@@ -1,6 +1,6 @@
 //! Opção exclusiva do dono. Consultar a beta desligada não cria o diretório da memória.
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hangar_core::fs::{atomic_write, lock_file, read_replaced};
 use serde::{Deserialize, Serialize};
@@ -15,11 +15,25 @@ pub enum SummaryMode {
     #[default]
     Manual,
     Session,
+    Harness {
+        provider: String,
+    },
     Account {
         provider: String,
         account: String,
     },
     Api,
+    DreamApi,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryFallback {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -55,6 +69,47 @@ pub struct Settings {
     pub capture_since: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_fallback: Option<SummaryFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_dir: Option<String>,
+}
+
+/// Pasta raiz onde ficam os acervos privados por projeto (`<storage_dir>/<project_id>` ou
+/// `<memory_root>/private/<project_id>` por padrão).
+///
+/// # Errors
+/// Retorna [Error::Unavailable] se a configuração estiver corrompida ou a pasta for symlink.
+pub fn private_root(memory_root: &Path) -> Result<PathBuf, Error> {
+    let settings = match read_replaced(&memory_root.join("settings.json")) {
+        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes).map_err(|_| Error::Unavailable)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        Err(e) => return Err(e.into()),
+    };
+    let path = match settings.storage_dir.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let custom = PathBuf::from(raw);
+            if !custom.is_absolute() || raw.contains('\0') {
+                return Err(Error::Unavailable);
+            }
+            custom
+        }
+        _ => memory_root.join("private"),
+    };
+    if path.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    Ok(path)
+}
+
+/// Caminho efetivo de armazenamento exibido ao dono na tela de configuração.
+pub fn effective_storage_dir(hangar_dir: &Path, settings: &Settings) -> PathBuf {
+    match settings.storage_dir.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => PathBuf::from(raw),
+        _ => hangar_dir.join("memory").join("private"),
+    }
 }
 
 /// Um arquivo inválido nunca ativa a memória no lançamento de um agente.
@@ -144,12 +199,134 @@ pub fn update(
     summary: Option<SummaryMode>,
     destination: Option<String>,
 ) -> Result<Settings, Error> {
-    if let Some(SummaryMode::Account { provider, account }) = &summary
-        && (!matches!(provider.as_str(), "claude" | "codex")
-            || !hangar_core::ids::valid_config_name(account))
-    {
-        return Err(Error::Invalid);
+    update_with_storage(hangar_dir, value, summary, destination, None)
+}
+
+/// Atualiza a configuração da Memória Beta incluindo opcionalmente a pasta base das memórias.
+/// `storage_dir = Some(None)` restaura o caminho padrão (`<hangar_dir>/memory/private`).
+///
+/// # Errors
+/// Recusa caminho relativo, symlink, diretório ilegível ou configuração inválida.
+pub fn update_with_storage(
+    hangar_dir: &Path,
+    value: bool,
+    summary: Option<SummaryMode>,
+    destination: Option<String>,
+    storage_dir: Option<Option<String>>,
+) -> Result<Settings, Error> {
+    update_config(
+        hangar_dir,
+        value,
+        summary,
+        None,
+        None,
+        None,
+        destination,
+        storage_dir,
+    )
+}
+
+/// Atualiza a configuração completa da Memória Beta (estado, destino de resumos, modelo explícito,
+/// plano B por harness local e pasta base das memórias).
+/// `default_on_enable` é usado apenas ao ligar a memória pela primeira vez quando ainda está em
+/// `Manual` e `summary` foi omitido, evitando deixar a captura desligada quando já existe API pronta.
+///
+/// # Errors
+/// Recusa conta inválida, modelo inválido, caminho relativo/symlink ou conflito de estado.
+#[allow(clippy::too_many_arguments)]
+pub fn update_config(
+    hangar_dir: &Path,
+    value: bool,
+    summary: Option<SummaryMode>,
+    default_on_enable: Option<SummaryMode>,
+    summary_model: Option<Option<String>>,
+    summary_fallback: Option<Option<SummaryFallback>>,
+    destination: Option<String>,
+    storage_dir: Option<Option<String>>,
+) -> Result<Settings, Error> {
+    match &summary {
+        Some(SummaryMode::Account { provider, account })
+            if !matches!(provider.as_str(), "claude" | "codex")
+                || !hangar_core::ids::valid_config_name(account) =>
+        {
+            return Err(Error::Invalid);
+        }
+        Some(SummaryMode::Harness { provider })
+            if !matches!(provider.as_str(), "claude" | "codex") =>
+        {
+            return Err(Error::Invalid);
+        }
+        _ => {}
     }
+    let sanitize_model = |raw: &str| -> Result<Option<String>, Error> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Ok(None)
+        } else if trimmed.len() > 128 || !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+            Err(Error::Invalid)
+        } else {
+            Ok(Some(trimmed.to_owned()))
+        }
+    };
+    let validated_model = match summary_model {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw)) => Some(sanitize_model(&raw)?),
+    };
+    let validated_fallback = match summary_fallback {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(fb)) => {
+            let provider = fb.provider.trim().to_ascii_lowercase();
+            if provider.is_empty() {
+                Some(None)
+            } else if !matches!(provider.as_str(), "claude" | "codex") {
+                return Err(Error::Invalid);
+            } else {
+                let model = match fb.model {
+                    Some(m) => sanitize_model(&m)?,
+                    None => None,
+                };
+                Some(Some(SummaryFallback { provider, model }))
+            }
+        }
+    };
+    let validated_storage = match storage_dir {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Some(None)
+            } else {
+                if trimmed.contains('\0') || trimmed.len() > 1024 {
+                    return Err(Error::Invalid);
+                }
+                let path = PathBuf::from(trimmed);
+                if !path.is_absolute() || path.is_symlink() {
+                    return Err(Error::Invalid);
+                }
+                if let Ok(meta) = std::fs::symlink_metadata(&path)
+                    && (!meta.is_dir() || meta.is_symlink())
+                {
+                    return Err(Error::Invalid);
+                }
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.recursive(true).create(&path)?;
+                if path.is_symlink() {
+                    return Err(Error::Invalid);
+                }
+                let canonical = path.canonicalize().map_err(|_| Error::Invalid)?;
+                let text = canonical.to_str().ok_or(Error::Invalid)?.to_owned();
+                Some(Some(text))
+            }
+        }
+    };
     let root = hangar_dir.join("memory");
     let _dream = dream_guard(hangar_dir)?;
     if root.is_symlink() {
@@ -164,14 +341,25 @@ pub fn update(
     builder.recursive(true).create(&root)?;
     let _guard = lock_file(&root.join("access.lock"))?;
     let mut settings = read(hangar_dir)?;
+    let has_summary = summary.is_some();
     // O seletor de resumos reflete o estado que a tela leu antes da edição.
-    if summary.is_some() && settings.enabled != value {
+    if has_summary && settings.enabled != value {
         return Err(Error::Conflict);
     }
     // Ligar a beta não consente com uma API trocada durante a pausa.
     let (mode, destination) = match summary {
         Some(SummaryMode::Api) => (SummaryMode::Api, Some(destination.ok_or(Error::Invalid)?)),
         Some(mode) => (mode, None),
+        None if value
+            && !settings.enabled
+            && settings.summary == SummaryMode::Manual
+            && default_on_enable.is_some() =>
+        {
+            match default_on_enable.unwrap() {
+                SummaryMode::Api => (SummaryMode::Api, Some(destination.ok_or(Error::Invalid)?)),
+                other => (other, None),
+            }
+        }
         None if value
             && settings.summary == SummaryMode::Api
             && (destination.is_none() || destination != settings.api_destination) =>
@@ -180,26 +368,57 @@ pub fn update(
         }
         None => (settings.summary.clone(), settings.api_destination.clone()),
     };
+    let mode_changed = mode != settings.summary;
+    // Ao trocar de provedor sem informar modelo, limpa o modelo do provedor anterior para usar o padrão do novo.
+    let next_model = match validated_model {
+        Some(updated) => updated,
+        None if mode_changed => None,
+        None => settings.summary_model.clone(),
+    };
+    let next_fallback = match validated_fallback {
+        Some(updated) => updated,
+        None => settings.summary_fallback.clone(),
+    };
+    let next_storage = match validated_storage {
+        Some(updated) => updated,
+        None => settings.storage_dir.clone(),
+    };
+    let storage_changed = next_storage != settings.storage_dir;
+    let model_changed = next_model != settings.summary_model;
+    let fallback_changed = next_fallback != settings.summary_fallback;
     if settings.enabled != value
-        || mode != settings.summary
+        || mode_changed
         || destination != settings.api_destination
+        || model_changed
+        || fallback_changed
+        || storage_changed
     {
         settings.summary = mode;
         settings.api_destination = destination;
-        settings.capture_since = chrono::Utc::now()
-            .timestamp()
-            .try_into()
-            .map_err(|_| Error::Unavailable)?;
+        settings.summary_model = next_model;
+        settings.summary_fallback = next_fallback;
+        settings.storage_dir = next_storage;
+        let state_changed = settings.enabled != value || storage_changed;
+        if settings.enabled != value || has_summary {
+            settings.capture_since = chrono::Utc::now()
+                .timestamp()
+                .try_into()
+                .map_err(|_| Error::Unavailable)?;
+        }
         if !value {
             settings.semantic_projects.clear();
             settings.semantic_revision = 0;
         }
         let toggled = settings.enabled != value;
         settings.enabled = value;
-        settings.generation = settings
-            .generation
-            .checked_add(1)
-            .ok_or(Error::Unavailable)?;
+        if toggled || has_summary || !state_changed {
+            settings.generation = settings
+                .generation
+                .checked_add(1)
+                .ok_or(Error::Unavailable)?;
+        } else if settings.generation == 0 {
+            settings.generation = 1;
+        }
         // Se o arquivo principal foi restaurado, não alcance por acaso a geração
         // de uma autorização órfã.
         if value
@@ -642,5 +861,50 @@ mod pause_tests {
         pause(path, &alpha, false).unwrap();
         assert!(!paused(path, &alpha));
         assert!(resume_since(path, &alpha) > 0);
+    }
+
+    #[test]
+    fn custom_storage_dir_redirects_private_notes_and_validates_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let hangar_dir = temp.path().join(".hangar");
+        let custom = temp.path().join("minhas-memorias");
+        let repo = temp.path().join("projeto");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        // Caminho relativo é recusado.
+        assert!(matches!(
+            update_with_storage(&hangar_dir, true, None, None, Some(Some("relativo".into()))),
+            Err(Error::Invalid)
+        ));
+
+        // Caminho absoluto cria e passa a armazenar as notas nele.
+        let cfg = update_with_storage(
+            &hangar_dir,
+            true,
+            None,
+            None,
+            Some(Some(custom.to_string_lossy().into_owned())),
+        )
+        .unwrap();
+        assert!(cfg.storage_dir.is_some());
+        let saved = crate::access::in_project(&hangar_dir, cfg.generation, &repo, |store| {
+            assert!(store.path().starts_with(custom.canonicalize().unwrap()));
+            store.save(crate::store::Draft {
+                title: "Na pasta nova".into(),
+                body: "Conteúdo fora do padrão.".into(),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+        assert_eq!(saved.revision, 1);
+
+        // Limpar storage_dir volta para o padrão `<hangar_dir>/memory/private`.
+        let reset = update_with_storage(&hangar_dir, true, None, None, Some(Some(String::new())))
+            .unwrap();
+        assert!(reset.storage_dir.is_none());
+        assert_eq!(
+            effective_storage_dir(&hangar_dir, &reset),
+            hangar_dir.join("memory/private")
+        );
     }
 }

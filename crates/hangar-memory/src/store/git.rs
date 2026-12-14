@@ -1,50 +1,38 @@
 //! Repositório Git local do bundle OKF. Mantém histórico de revisões, exclusões e desfazimentos
 //! sem duplicar arquivos Markdown fora do bundle.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use chrono::Utc;
 use hangar_core::fs::atomic_write;
 use serde::{Deserialize, Serialize};
 
-use super::{Note, Store, okf, reject_symlink, valid_id};
+use super::{Note, RUNTIME_DIR, Store, okf, private_directory, reject_symlink, valid_id};
 use crate::Error;
 
 const MAX_BLOB_BYTES: usize = 128 * 1024;
 const PENDING: &str = "git.pending";
 const GITIGNORE: &str = "\
-store.lock
-git.pending
-index.sqlite3
-index.sqlite3-journal
-index.sqlite3-wal
-index.sqlite3-shm
-vectors.sqlite3
-vectors.sqlite3-journal
-vectors.sqlite3-wal
-vectors.sqlite3-shm
-replica.json
-replica.pending
-replica.dirty
-import-*.json
+.hangar/
 *.tmp*
 ";
 
 #[derive(Deserialize, Serialize)]
 enum PendingOp {
     Write { note: Note, is_create: bool },
+    WriteBatch { batch: String, notes: Vec<Note> },
     Delete { id: String, expected_revision: u64 },
     Undo { id: String, revision: u64 },
+    UndoBatch { batch: String, items: Vec<(String, u64)> },
 }
 
 /// Conclui uma operação interrompida entre a gravação do working tree e a atualização da ref Git.
 pub(crate) fn recover(store: &Store) -> Result<(), Error> {
-    let path = store.root.join(PENDING);
-    reject_symlink(&path)?;
+    let path = pending_path(&store.root)?;
     if !path.try_exists()? {
         return Ok(());
     }
@@ -57,6 +45,15 @@ pub(crate) fn recover(store: &Store) -> Result<(), Error> {
                 &format!("refs/hangar/notes/{}/rev/{}", note.id, note.revision),
             )?;
         }
+        PendingOp::WriteBatch { notes, .. } => {
+            clear_stale_git_locks(&store.root, "refs/heads/main")?;
+            for note in notes {
+                clear_stale_git_locks(
+                    &store.root,
+                    &format!("refs/hangar/notes/{}/rev/{}", note.id, note.revision),
+                )?;
+            }
+        }
         PendingOp::Delete { id, .. } => {
             clear_stale_git_locks(&store.root, &format!("refs/hangar/notes/{id}/deleted"))?;
         }
@@ -66,22 +63,40 @@ pub(crate) fn recover(store: &Store) -> Result<(), Error> {
                 &format!("refs/hangar/notes/{id}/undone/{revision}"),
             )?;
         }
+        PendingOp::UndoBatch { items, .. } => {
+            clear_stale_git_locks(&store.root, "refs/heads/main")?;
+            for (id, revision) in items {
+                clear_stale_git_locks(
+                    &store.root,
+                    &format!("refs/hangar/notes/{id}/undone/{revision}"),
+                )?;
+            }
+        }
     }
     match pending {
         PendingOp::Write { note, is_create } => {
-            let index_md = store.build_index(Some(&note), None)?;
-            apply_write(&store.root, &note, is_create, &index_md)?;
+            let indexes = store.build_indexes(Some(&note), None)?;
+            apply_write(&store.root, &note, is_create, &indexes)?;
+        }
+        PendingOp::WriteBatch { batch, notes } => {
+            let indexes = store.build_indexes_batch(&notes, &[])?;
+            apply_write_batch(&store.root, &batch, &notes, &indexes)?;
         }
         PendingOp::Delete {
             id,
             expected_revision,
         } => {
-            let index_md = store.build_index(None, Some(&id))?;
-            apply_delete(&store.root, &id, expected_revision, &index_md)?;
+            let indexes = store.build_indexes(None, Some(&id))?;
+            apply_delete(&store.root, &id, expected_revision, &indexes)?;
         }
         PendingOp::Undo { id, revision } => {
-            let index_md = store.build_index(None, Some(&id))?;
-            apply_undo(&store.root, &id, revision, &index_md)?;
+            let indexes = store.build_indexes(None, Some(&id))?;
+            apply_undo(&store.root, &id, revision, &indexes)?;
+        }
+        PendingOp::UndoBatch { batch, items } => {
+            let remove_ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+            let indexes = store.build_indexes_batch(&[], &remove_ids)?;
+            apply_undo_batch(&store.root, &batch, &items, &indexes)?;
         }
     }
     fs::remove_file(&path)?;
@@ -93,7 +108,7 @@ pub(crate) fn commit_write(
     root: &Path,
     note: &Note,
     is_create: bool,
-    index_md: &str,
+    indexes: &okf::RenderedIndexes,
 ) -> Result<(), Error> {
     write_pending(
         root,
@@ -102,7 +117,49 @@ pub(crate) fn commit_write(
             is_create,
         },
     )?;
-    apply_write(root, note, is_create, index_md)?;
+    apply_write(root, note, is_create, indexes)?;
+    clear_pending(root)
+}
+
+/// Publica um lote inteiro de notas importadas em um único commit Git e atualização em bloco das refs.
+pub(crate) fn commit_batch(
+    root: &Path,
+    batch: &str,
+    notes: &[Note],
+    indexes: &okf::RenderedIndexes,
+) -> Result<(), Error> {
+    if notes.is_empty() {
+        return Ok(());
+    }
+    write_pending(
+        root,
+        &PendingOp::WriteBatch {
+            batch: batch.to_owned(),
+            notes: notes.to_vec(),
+        },
+    )?;
+    apply_write_batch(root, batch, notes, indexes)?;
+    clear_pending(root)
+}
+
+/// Oculta um lote importado do working tree em um único commit Git sem perder o histórico.
+pub(crate) fn commit_undo_batch(
+    root: &Path,
+    batch: &str,
+    items: &[(String, u64)],
+    indexes: &okf::RenderedIndexes,
+) -> Result<(), Error> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    write_pending(
+        root,
+        &PendingOp::UndoBatch {
+            batch: batch.to_owned(),
+            items: items.to_vec(),
+        },
+    )?;
+    apply_undo_batch(root, batch, items, indexes)?;
     clear_pending(root)
 }
 
@@ -111,7 +168,7 @@ pub(crate) fn commit_delete(
     root: &Path,
     id: &str,
     expected_revision: u64,
-    index_md: &str,
+    indexes: &okf::RenderedIndexes,
 ) -> Result<(), Error> {
     write_pending(
         root,
@@ -120,7 +177,7 @@ pub(crate) fn commit_delete(
             expected_revision,
         },
     )?;
-    apply_delete(root, id, expected_revision, index_md)?;
+    apply_delete(root, id, expected_revision, indexes)?;
     clear_pending(root)
 }
 
@@ -129,7 +186,7 @@ pub(crate) fn commit_undo(
     root: &Path,
     id: &str,
     revision: u64,
-    index_md: &str,
+    indexes: &okf::RenderedIndexes,
 ) -> Result<(), Error> {
     write_pending(
         root,
@@ -138,7 +195,7 @@ pub(crate) fn commit_undo(
             revision,
         },
     )?;
-    apply_undo(root, id, revision, index_md)?;
+    apply_undo(root, id, revision, indexes)?;
     clear_pending(root)
 }
 
@@ -199,20 +256,113 @@ pub(crate) fn revisions(root: &Path, id: &str) -> Result<Vec<u64>, Error> {
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
-    if packed_refs_exists(root)? {
+    for (refname, _) in read_packed_refs(root)? {
         let prefix = format!("refs/hangar/notes/{id}/rev/");
-        let out = run_str(root, &["for-each-ref", "--format=%(refname)", &prefix])?;
-        for line in out.lines() {
-            if let Some(rev) = line
-                .strip_prefix(&prefix)
-                .and_then(|s| s.parse::<u64>().ok())
-                .filter(|&r| r > 0)
-            {
-                versions.insert(rev);
-            }
+        if let Some(rev) = refname
+            .strip_prefix(&prefix)
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&r| r > 0)
+        {
+            versions.insert(rev);
         }
     }
     Ok(versions.into_iter().rev().collect())
+}
+
+enum ParsedNoteRef<'a> {
+    Deleted(&'a str),
+    Rev(&'a str, u64),
+    Undone(&'a str, u64),
+}
+
+fn parse_note_ref(refname: &str) -> Option<ParsedNoteRef<'_>> {
+    let rest = refname.strip_prefix("refs/hangar/notes/")?;
+    if let Some(id) = rest.strip_suffix("/deleted") {
+        return valid_id(id).then_some(ParsedNoteRef::Deleted(id));
+    }
+    if let Some((id, rev_str)) = rest.rsplit_once("/rev/") {
+        let rev = rev_str.parse::<u64>().ok().filter(|&r| r > 0)?;
+        return valid_id(id).then_some(ParsedNoteRef::Rev(id, rev));
+    }
+    if let Some((id, rev_str)) = rest.rsplit_once("/undone/") {
+        let rev = rev_str.parse::<u64>().ok().filter(|&r| r > 0)?;
+        return valid_id(id).then_some(ParsedNoteRef::Undone(id, rev));
+    }
+    None
+}
+
+fn collect_loose_note_refs(root: &Path) -> Result<Vec<String>, Error> {
+    fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) -> Result<(), Error> {
+        if depth > 6 {
+            return Ok(());
+        }
+        reject_symlink(dir)?;
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.ends_with(".lock") {
+                continue;
+            }
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                continue;
+            }
+            let next = format!("{prefix}/{name}");
+            if ft.is_dir() {
+                walk(&entry.path(), &next, depth + 1, out)?;
+            } else if ft.is_file() {
+                out.push(next);
+            }
+        }
+        Ok(())
+    }
+    let mut refs = Vec::new();
+    let loose_root = root.join(".git/refs/hangar/notes");
+    walk(&loose_root, "refs/hangar/notes", 0, &mut refs)?;
+    Ok(refs)
+}
+
+/// Mapa em memória das revisões vigentes (não deletadas e não desfeitas) sem abrir subprocessos Git.
+pub(crate) fn current_revisions_snapshot(root: &Path) -> Result<BTreeMap<String, u64>, Error> {
+    if !git_dir_exists(root)? {
+        return Ok(BTreeMap::new());
+    }
+    let mut deleted_ids = BTreeSet::new();
+    let mut undone = BTreeSet::<(String, u64)>::new();
+    let mut latest_rev = BTreeMap::<String, u64>::new();
+
+    let mut observe = |refname: &str| match parse_note_ref(refname) {
+        Some(ParsedNoteRef::Deleted(id)) => {
+            deleted_ids.insert(id.to_owned());
+        }
+        Some(ParsedNoteRef::Rev(id, rev)) => {
+            latest_rev
+                .entry(id.to_owned())
+                .and_modify(|cur| *cur = (*cur).max(rev))
+                .or_insert(rev);
+        }
+        Some(ParsedNoteRef::Undone(id, rev)) => {
+            undone.insert((id.to_owned(), rev));
+        }
+        None => {}
+    };
+
+    for (refname, _) in read_packed_refs(root)? {
+        observe(&refname);
+    }
+    for refname in collect_loose_note_refs(root)? {
+        observe(&refname);
+    }
+
+    latest_rev.retain(|id, rev| !deleted_ids.contains(id) && !undone.contains(&(id.clone(), *rev)));
+    Ok(latest_rev)
 }
 
 /// Todos os IDs conhecidos pelo histórico Git (incluindo notas deletadas ou desfeitas).
@@ -221,33 +371,21 @@ pub(crate) fn tracked_ids(root: &Path) -> Result<Vec<String>, Error> {
         return Ok(Vec::new());
     }
     let mut ids = BTreeSet::new();
-    let loose_dir = root.join(".git/refs/hangar/notes");
-    reject_symlink(&loose_dir)?;
-    match fs::read_dir(&loose_dir) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry?;
-                if let Some(id) = entry.file_name().to_str()
-                    && valid_id(id)
-                {
-                    ids.insert(id.to_owned());
-                }
-            }
+    let mut observe = |refname: &str| {
+        if let Some(parsed) = parse_note_ref(refname) {
+            let id = match parsed {
+                ParsedNoteRef::Deleted(id)
+                | ParsedNoteRef::Rev(id, _)
+                | ParsedNoteRef::Undone(id, _) => id,
+            };
+            ids.insert(id.to_owned());
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
+    };
+    for refname in collect_loose_note_refs(root)? {
+        observe(&refname);
     }
-    if packed_refs_exists(root)? {
-        let prefix = "refs/hangar/notes/";
-        let out = run_str(root, &["for-each-ref", "--format=%(refname)", prefix])?;
-        for line in out.lines() {
-            if let Some(rest) = line.strip_prefix(prefix)
-                && let Some((id, _)) = rest.split_once('/')
-                && valid_id(id)
-            {
-                ids.insert(id.to_owned());
-            }
-        }
+    for (refname, _) in read_packed_refs(root)? {
+        observe(&refname);
     }
     Ok(ids.into_iter().collect())
 }
@@ -264,14 +402,24 @@ pub(crate) fn read_blob(root: &Path, id: &str, revision: u64) -> Result<String, 
     String::from_utf8(bytes).map_err(|_| Error::Unavailable)
 }
 
-fn apply_write(root: &Path, note: &Note, is_create: bool, index_md: &str) -> Result<(), Error> {
+fn apply_write(
+    root: &Path,
+    note: &Note,
+    is_create: bool,
+    indexes: &okf::RenderedIndexes,
+) -> Result<(), Error> {
     ensure_repo(root)?;
     let file_name = format!("{}.md", note.id);
     let path = root.join(&file_name);
+    if let Some(parent) = path.parent()
+        && parent != root
+    {
+        private_directory(parent)?;
+    }
     reject_symlink(&path)?;
     let markdown = okf::render_note(note)?;
     atomic_write(&path, markdown.as_bytes())?;
-    write_index(root, index_md)?;
+    let index_paths = write_indexes(root, indexes)?;
     let verb = if is_create { "Creation" } else { "Update" };
     let detail = if is_create {
         format!("Created {}.", okf::log_link(note))
@@ -279,9 +427,15 @@ fn apply_write(root: &Path, note: &Note, is_create: bool, index_md: &str) -> Res
         format!("Updated {} (rev {}).", okf::log_link(note), note.revision)
     };
     write_log(root, verb, &detail)?;
-    run(
+    let mut pathspec = format!(".gitignore\nindex.md\nlog.md\n{file_name}\n");
+    for p in index_paths {
+        pathspec.push_str(&p);
+        pathspec.push('\n');
+    }
+    run_with_stdin(
         root,
-        &["add", "--", ".gitignore", "index.md", "log.md", &file_name],
+        &["add", "-A", "--pathspec-from-file=-"],
+        pathspec.as_bytes(),
     )?;
     let message = format!("memory(write): {} r{}", note.id, note.revision);
     run(
@@ -293,11 +447,113 @@ fn apply_write(root: &Path, note: &Note, is_create: bool, index_md: &str) -> Res
     Ok(())
 }
 
+fn apply_write_batch(
+    root: &Path,
+    batch: &str,
+    notes: &[Note],
+    indexes: &okf::RenderedIndexes,
+) -> Result<(), Error> {
+    ensure_repo(root)?;
+    let mut pathspec = String::from(".gitignore\nindex.md\nlog.md\n");
+    for note in notes {
+        let file_name = format!("{}.md", note.id);
+        let path = root.join(&file_name);
+        if let Some(parent) = path.parent()
+            && parent != root
+        {
+            private_directory(parent)?;
+        }
+        reject_symlink(&path)?;
+        let markdown = okf::render_note(note)?;
+        atomic_write(&path, markdown.as_bytes())?;
+        pathspec.push_str(&file_name);
+        pathspec.push('\n');
+    }
+    for p in write_indexes(root, indexes)? {
+        pathspec.push_str(&p);
+        pathspec.push('\n');
+    }
+    write_log(
+        root,
+        "Import",
+        &format!("Imported {} note(s) (batch `{batch}`).", notes.len()),
+    )?;
+    run_with_stdin(
+        root,
+        &["add", "-A", "--pathspec-from-file=-"],
+        pathspec.as_bytes(),
+    )?;
+    let message = format!("memory(import): batch {batch} ({} notes)", notes.len());
+    run(
+        root,
+        &["commit", "--no-verify", "--allow-empty", "-m", &message],
+    )?;
+    let mut refs_input = String::new();
+    for note in notes {
+        refs_input.push_str(&format!(
+            "update refs/hangar/notes/{}/rev/{} HEAD\n",
+            note.id, note.revision
+        ));
+    }
+    run_with_stdin(root, &["update-ref", "--stdin"], refs_input.as_bytes())?;
+    Ok(())
+}
+
+fn apply_undo_batch(
+    root: &Path,
+    batch: &str,
+    items: &[(String, u64)],
+    indexes: &okf::RenderedIndexes,
+) -> Result<(), Error> {
+    ensure_repo(root)?;
+    let mut rm_paths = String::new();
+    for (id, _) in items {
+        let file_name = format!("{id}.md");
+        let path = root.join(&file_name);
+        reject_symlink(&path)?;
+        if path.try_exists()? {
+            fs::remove_file(&path)?;
+        }
+        rm_paths.push_str(&file_name);
+        rm_paths.push('\n');
+    }
+    let index_paths = write_indexes(root, indexes)?;
+    write_log(
+        root,
+        "Undo",
+        &format!("Reverted import batch `{batch}` ({} note(s)).", items.len()),
+    )?;
+    let mut add_paths = String::from(".gitignore\nindex.md\nlog.md\n");
+    add_paths.push_str(&rm_paths);
+    for p in index_paths {
+        add_paths.push_str(&p);
+        add_paths.push('\n');
+    }
+    run_with_stdin(
+        root,
+        &["add", "-A", "--pathspec-from-file=-"],
+        add_paths.as_bytes(),
+    )?;
+    let message = format!("memory(undo-batch): {batch} ({} notes)", items.len());
+    run(
+        root,
+        &["commit", "--no-verify", "--allow-empty", "-m", &message],
+    )?;
+    let mut refs_input = String::new();
+    for (id, revision) in items {
+        refs_input.push_str(&format!(
+            "update refs/hangar/notes/{id}/undone/{revision} HEAD\n"
+        ));
+    }
+    run_with_stdin(root, &["update-ref", "--stdin"], refs_input.as_bytes())?;
+    Ok(())
+}
+
 fn apply_delete(
     root: &Path,
     id: &str,
     expected_revision: u64,
-    index_md: &str,
+    indexes: &okf::RenderedIndexes,
 ) -> Result<(), Error> {
     ensure_repo(root)?;
     let file_name = format!("{id}.md");
@@ -307,9 +563,18 @@ fn apply_delete(
     if path.try_exists()? {
         fs::remove_file(&path)?;
     }
-    write_index(root, index_md)?;
+    let index_paths = write_indexes(root, indexes)?;
     write_log(root, "Deletion", &format!("Removed `{id}`."))?;
-    run(root, &["add", "--", ".gitignore", "index.md", "log.md"])?;
+    let mut add_paths = String::from(".gitignore\nindex.md\nlog.md\n");
+    for p in index_paths {
+        add_paths.push_str(&p);
+        add_paths.push('\n');
+    }
+    run_with_stdin(
+        root,
+        &["add", "-A", "--pathspec-from-file=-"],
+        add_paths.as_bytes(),
+    )?;
     let message = format!("memory(delete): {id} r{expected_revision}");
     run(
         root,
@@ -320,7 +585,12 @@ fn apply_delete(
     Ok(())
 }
 
-fn apply_undo(root: &Path, id: &str, revision: u64, index_md: &str) -> Result<(), Error> {
+fn apply_undo(
+    root: &Path,
+    id: &str,
+    revision: u64,
+    indexes: &okf::RenderedIndexes,
+) -> Result<(), Error> {
     ensure_repo(root)?;
     let file_name = format!("{id}.md");
     let path = root.join(&file_name);
@@ -329,13 +599,22 @@ fn apply_undo(root: &Path, id: &str, revision: u64, index_md: &str) -> Result<()
     if path.try_exists()? {
         fs::remove_file(&path)?;
     }
-    write_index(root, index_md)?;
+    let index_paths = write_indexes(root, indexes)?;
     write_log(
         root,
         "Undo",
         &format!("Reverted import of `{id}` (rev {revision})."),
     )?;
-    run(root, &["add", "--", ".gitignore", "index.md", "log.md"])?;
+    let mut add_paths = String::from(".gitignore\nindex.md\nlog.md\n");
+    for p in index_paths {
+        add_paths.push_str(&p);
+        add_paths.push('\n');
+    }
+    run_with_stdin(
+        root,
+        &["add", "-A", "--pathspec-from-file=-"],
+        add_paths.as_bytes(),
+    )?;
     let message = format!("memory(undo): {id} r{revision}");
     run(
         root,
@@ -346,16 +625,23 @@ fn apply_undo(root: &Path, id: &str, revision: u64, index_md: &str) -> Result<()
     Ok(())
 }
 
-fn write_pending(root: &Path, op: &PendingOp) -> Result<(), Error> {
-    let path = root.join(PENDING);
+fn pending_path(root: &Path) -> Result<std::path::PathBuf, Error> {
+    let dir = root.join(RUNTIME_DIR);
+    reject_symlink(&dir)?;
+    let path = dir.join(PENDING);
     reject_symlink(&path)?;
+    Ok(path)
+}
+
+fn write_pending(root: &Path, op: &PendingOp) -> Result<(), Error> {
+    private_directory(&root.join(RUNTIME_DIR))?;
+    let path = pending_path(root)?;
     let data = serde_json::to_vec(op).map_err(|_| Error::Unavailable)?;
     Ok(atomic_write(&path, &data)?)
 }
 
 fn clear_pending(root: &Path) -> Result<(), Error> {
-    let path = root.join(PENDING);
-    reject_symlink(&path)?;
+    let path = pending_path(root)?;
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
@@ -433,6 +719,23 @@ fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     Ok(output.stdout)
 }
 
+fn run_with_stdin(root: &Path, args: &[&str], stdin_bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut child = command(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(stdin_bytes)?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(Error::Unavailable);
+    }
+    Ok(output.stdout)
+}
+
 fn run_str(root: &Path, args: &[&str]) -> Result<String, Error> {
     let bytes = run(root, args)?;
     String::from_utf8(bytes).map_err(|_| Error::Unavailable)
@@ -454,16 +757,38 @@ fn ensure_repo(root: &Path) -> Result<(), Error> {
     }
     let ignore = root.join(".gitignore");
     reject_symlink(&ignore)?;
-    if !ignore.try_exists()? {
+    let needs_write = match fs::read_to_string(&ignore) {
+        Ok(existing) => existing != GITIGNORE,
+        Err(err) if err.kind() == ErrorKind::NotFound => true,
+        Err(err) => return Err(err.into()),
+    };
+    if needs_write {
         atomic_write(&ignore, GITIGNORE.as_bytes())?;
     }
     Ok(())
 }
 
-fn packed_refs_exists(root: &Path) -> Result<bool, Error> {
+fn read_packed_refs(root: &Path) -> Result<Vec<(String, String)>, Error> {
     let path = root.join(".git/packed-refs");
     reject_symlink(&path)?;
-    Ok(path.try_exists()?)
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with(['#', '^']) {
+            continue;
+        }
+        let Some((sha, refname)) = line.split_once(' ') else {
+            continue;
+        };
+        if is_valid_sha(sha) && !refname.is_empty() {
+            out.push((refname.to_owned(), sha.to_owned()));
+        }
+    }
+    Ok(out)
 }
 
 fn is_valid_sha(sha: &str) -> bool {
@@ -487,23 +812,12 @@ fn read_ref(root: &Path, refname: &str) -> Result<Option<String>, Error> {
         Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => return Err(err.into()),
     }
-    if !packed_refs_exists(root)? {
-        return Ok(None);
+    for (name, sha) in read_packed_refs(root)? {
+        if name == refname {
+            return Ok(Some(sha));
+        }
     }
-    let output = command(root)
-        .args(["rev-parse", "--verify", "--quiet", refname])
-        .output()?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let sha = String::from_utf8(output.stdout)
-        .map_err(|_| Error::Unavailable)?
-        .trim()
-        .to_owned();
-    if !is_valid_sha(&sha) {
-        return Err(Error::Unavailable);
-    }
-    Ok(Some(sha))
+    Ok(None)
 }
 
 fn write_log(root: &Path, verb: &str, message: &str) -> Result<(), Error> {
@@ -519,8 +833,42 @@ fn write_log(root: &Path, verb: &str, message: &str) -> Result<(), Error> {
     Ok(atomic_write(&log_path, updated.as_bytes())?)
 }
 
-fn write_index(root: &Path, index_md: &str) -> Result<(), Error> {
+fn write_indexes(root: &Path, indexes: &okf::RenderedIndexes) -> Result<Vec<String>, Error> {
     let index_path = root.join("index.md");
     reject_symlink(&index_path)?;
-    Ok(atomic_write(&index_path, index_md.as_bytes())?)
+    atomic_write(&index_path, indexes.root.as_bytes())?;
+    let mut touched = Vec::new();
+    for (dir, content) in &indexes.categories {
+        let dir_path = root.join(dir);
+        private_directory(&dir_path)?;
+        let cat_index = dir_path.join("index.md");
+        reject_symlink(&cat_index)?;
+        atomic_write(&cat_index, content.as_bytes())?;
+        touched.push(format!("{dir}/index.md"));
+    }
+    // Remove `index.md` de subpastas que ficaram sem notas vigentes.
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with('.') || indexes.categories.contains_key(&name) {
+                continue;
+            }
+            let stale = entry.path().join("index.md");
+            if stale.try_exists()? {
+                reject_symlink(&stale)?;
+                fs::remove_file(&stale)?;
+                touched.push(format!("{name}/index.md"));
+                let _ = fs::remove_dir(entry.path());
+            }
+        }
+    }
+    Ok(touched)
 }

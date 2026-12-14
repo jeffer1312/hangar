@@ -79,8 +79,8 @@ pub(super) async fn embed(
     timeout: Duration,
 ) -> Result<Vec<Vec<f32>>, Failure> {
     if inputs.is_empty()
-        || inputs.len() > 8
-        || inputs.iter().map(|s| s.len()).sum::<usize>() > 24 * 1024
+        || inputs.len() > 32
+        || inputs.iter().map(|s| s.len()).sum::<usize>() > 96 * 1024
         || inputs
             .iter()
             .any(|s| s.trim().is_empty() || s.contains(key))

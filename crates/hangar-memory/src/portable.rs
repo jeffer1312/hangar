@@ -1,5 +1,13 @@
 //! Importação e exportação em formato OKF v0.2. Os identificadores não dependem do caminho absoluto de origem.
 mod archive;
+mod claude;
+
+pub use claude::{
+    ClaudeProjectGroup, ClaudeSource, GlobalImportReport, ProjectImportResult,
+    import_by_project as import_claude_by_project,
+    list_project_groups as list_claude_project_groups,
+    list_sources as list_claude_sources, preview_dir as preview_claude,
+};
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -10,7 +18,7 @@ use serde::Serialize;
 
 use crate::{
     Error, fingerprint,
-    store::{Draft, Kind, Store, okf},
+    store::{Draft, Kind, Store, okf, slug_id},
 };
 
 const BREAK: &str = "\n\n<!-- hangar-note -->\n\n";
@@ -83,7 +91,7 @@ fn decode(markdown: &str) -> Result<Vec<Entry>, Error> {
 }
 
 fn build_entry(
-    name: Option<&str>,
+    _name: Option<&str>,
     title: String,
     body: String,
     kind: Kind,
@@ -99,14 +107,7 @@ fn build_entry(
     {
         return Err(Error::Invalid);
     }
-    let kind_name = okf::kind_to_type(kind);
-    let id = fingerprint(
-        format!(
-            "import\0{}\0{kind_name}\0{title}\0{body}",
-            name.unwrap_or_default()
-        )
-        .as_bytes(),
-    );
+    let id = slug_id(kind, &title, None);
     Ok(Entry {
         id,
         title,
@@ -115,17 +116,53 @@ fn build_entry(
     })
 }
 
-fn finish(mut entries: Vec<Entry>) -> Result<Preview, Error> {
-    let mut ids = BTreeSet::new();
-    entries.retain(|e| ids.insert(e.id.clone()));
-    if entries.is_empty()
-        || entries.len() > MAX_ENTRIES
-        || entries.iter().any(|e| e.body.len() > DOCUMENT_LIMIT)
+fn finish(entries: Vec<Entry>) -> Result<Preview, Error> {
+    let mut seen_content = BTreeSet::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for mut entry in entries {
+        let content_sig = fingerprint(
+            format!(
+                "{}\0{}\0{}",
+                okf::kind_to_type(entry.kind),
+                entry.title,
+                entry.body
+            )
+            .as_bytes(),
+        );
+        if !seen_content.insert(content_sig.clone()) {
+            continue;
+        }
+        if !seen_ids.insert(entry.id.clone()) {
+            let short = &content_sig[..6];
+            let disambiguated = slug_id(entry.kind, &entry.title, Some(short));
+            if seen_ids.insert(disambiguated.clone()) {
+                entry.id = disambiguated;
+            } else {
+                let mut n = 2usize;
+                loop {
+                    let cand = slug_id(entry.kind, &entry.title, Some(&format!("{short}-{n}")));
+                    if seen_ids.insert(cand.clone()) {
+                        entry.id = cand;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+        }
+        out.push(entry);
+    }
+    if out.is_empty()
+        || out.len() > MAX_ENTRIES
+        || out.iter().any(|e| e.body.len() > DOCUMENT_LIMIT)
     {
         return Err(Error::Invalid);
     }
-    let digest = fingerprint(&serde_json::to_vec(&entries).map_err(|_| Error::Invalid)?);
-    Ok(Preview { entries, digest })
+    let digest = fingerprint(&serde_json::to_vec(&out).map_err(|_| Error::Invalid)?);
+    Ok(Preview {
+        entries: out,
+        digest,
+    })
 }
 
 /// Importa só as notas marcadas. A mesma origem e o mesmo texto geram a mesma identidade.
@@ -160,25 +197,20 @@ pub fn import(
         return Ok((String::new(), 0));
     }
     let batch = hangar_core::ids::random_hex(16);
-    let mut versions = Vec::new();
-    for entry in add {
-        let saved = store.import_note(Draft {
+    let drafts: Vec<Draft> = add
+        .into_iter()
+        .map(|entry| Draft {
             id: Some(entry.id),
             title: entry.title,
             body: entry.body,
             kind: entry.kind,
             evidence: Some(format!("Importação {batch}")),
             ..Draft::default()
-        });
-        match saved {
-            Ok(note) => versions.push((note.id, note.revision)),
-            Err(e) => {
-                store.undo_import(&batch, &versions)?;
-                return Err(e);
-            }
-        }
-    }
-    let file = store.root.join(format!("import-{batch}.json"));
+        })
+        .collect();
+    let saved = store.import_batch(&batch, drafts)?;
+    let versions: Vec<(String, u64)> = saved.into_iter().map(|n| (n.id, n.revision)).collect();
+    let file = store.runtime_path(&format!("import-{batch}.json"))?;
     let data = serde_json::to_vec(&versions).map_err(|_| Error::Unavailable)?;
     if let Err(e) = atomic_write(&file, &data) {
         store.undo_import(&batch, &versions)?;
@@ -195,7 +227,7 @@ pub fn undo(store: &Store, batch: &str) -> Result<(), Error> {
     if batch.len() != 32 || !batch.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::Invalid);
     }
-    let file = store.root.join(format!("import-{batch}.json"));
+    let file = store.runtime_path(&format!("import-{batch}.json"))?;
     if file.is_symlink() {
         return Err(Error::Invalid);
     }
@@ -283,7 +315,8 @@ mod tests {
         assert!(store.current_notes().unwrap().is_empty());
         let (batch, count) = apply(&store, preview(&md).unwrap()).unwrap();
         assert_eq!(count, 2);
-        assert_eq!(store.get(&first).unwrap().revision, 2);
+        // A validação em lote rejeita entradas inválidas antes da escrita, preservando revisão 1.
+        assert_eq!(store.get(&first).unwrap().revision, 1);
         undo(&store, &batch).unwrap();
         assert!(store.current_notes().unwrap().is_empty());
     }

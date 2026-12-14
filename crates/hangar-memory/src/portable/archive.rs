@@ -94,8 +94,18 @@ pub(super) fn pack(store: &Store) -> Result<Vec<u8>, Error> {
         return Err(Error::Invalid);
     }
     let mut archive = tar::Builder::new(Vec::new());
-    let index_md = okf::render_index_bounded(&notes, MAX_FILE_BYTES as usize);
+    let indexes = okf::render_indexes(&notes);
+    let index_md = if indexes.root.len() <= MAX_FILE_BYTES as usize {
+        indexes.root
+    } else {
+        okf::render_index_bounded(&notes, MAX_FILE_BYTES as usize)
+    };
     append_file(&mut archive, "index.md", index_md.as_bytes())?;
+    for (dir, cat_md) in &indexes.categories {
+        if cat_md.len() as u64 <= MAX_FILE_BYTES {
+            append_file(&mut archive, &format!("{dir}/index.md"), cat_md.as_bytes())?;
+        }
+    }
     let log_path = store.root.join("log.md");
     reject_symlink(&log_path)?;
     match fs::read(&log_path) {

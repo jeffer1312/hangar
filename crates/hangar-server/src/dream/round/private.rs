@@ -2,11 +2,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use hangar_dream::run::{Model, review::Source};
-use hangar_memory::{
-    Error, replica, settings,
-    store::{Draft, Kind, Note, REVIEW_SOURCES, Store},
+use hangar_dream::run::{
+    Model,
+    review::{Analysis, ConsolidationAction, Source},
 };
+use hangar_memory::{
+    Error, project, replica, settings,
+    store::{Draft, Kind, Note, REVIEW_SOURCES, Store, Validity, relative_link, slug_id},
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -15,11 +19,27 @@ use super::{
 
 const PREFIX: &str = "memory:";
 const NOTE_PREFIX: &str = "dream-";
+const SESSION_DREAM_PREFIX: &str = "sessions/dream-";
 const INPUT_BYTES: usize = 192 * 1024;
+
+#[derive(Deserialize, Serialize)]
+struct UndoSnapshot {
+    expected_after_revision: u64,
+    title: String,
+    body: String,
+    kind: Kind,
+    pinned: bool,
+    validity: Validity,
+    evidence: Option<String>,
+}
 
 struct Inputs {
     notes: Vec<Note>,
     pending: BTreeSet<String>,
+}
+
+fn is_dream_note(id: &str) -> bool {
+    id.starts_with(NOTE_PREFIX) || id.starts_with(SESSION_DREAM_PREFIX)
 }
 
 fn failure(error: Error) -> String {
@@ -37,14 +57,16 @@ pub(in crate::dream) fn project_id(value: &str) -> Option<&str> {
         .filter(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn name(id: &str) -> String {
-    let short = project_id(id).map(|key| &key[..8]).unwrap_or_default();
-    format!("Projeto {short}")
+fn name(dir: &Path, id: &str) -> String {
+    if let Some(key) = project_id(id) {
+        return project::label(&dir.join("memory"), key);
+    }
+    "Projeto".to_owned()
 }
 
-fn projects(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
+fn projects(dir: &Path, generation: u64) -> Result<Vec<(String, String)>, String> {
     settings::with_enabled(dir, generation, |root| {
-        let private = root.join("private");
+        let private = settings::private_root(root)?;
         if private.is_symlink() {
             return Err(Error::Unavailable);
         }
@@ -52,16 +74,13 @@ fn projects(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
             return Ok(Vec::new());
         }
         let mut projects = Vec::new();
-        for item in std::fs::read_dir(private)? {
-            let item = item?;
-            let pid = format!("{PREFIX}{}", item.file_name().to_string_lossy());
-            if item.file_type()?.is_dir()
-                && project_id(&pid).is_some_and(|key| !settings::paused(root, key))
-            {
-                projects.push(pid);
+        for info in project::list_projects(root)? {
+            let pid = format!("{PREFIX}{}", info.id);
+            if project_id(&pid).is_some_and(|key| !settings::paused(root, key)) {
+                projects.push((pid, info.label));
             }
         }
-        projects.sort();
+        projects.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
         Ok(projects)
     })
     .map_err(failure)
@@ -75,16 +94,17 @@ fn with_store<T>(
     action: impl FnOnce(&Store) -> Result<T, Error>,
 ) -> Result<T, String> {
     settings::with_enabled(dir, generation, |root| {
-        let private = root.join("private");
+        let private = settings::private_root(root)?;
         let key = project_id(pid).ok_or(Error::UnknownProject)?;
         if !allow_paused && settings::paused(root, key) {
             return Err(Error::Disabled);
         }
-        let path = private.join(key);
+        let path = project::project_dir(root, key, None)?;
         if private.is_symlink() || path.is_symlink() || !path.is_dir() {
             return Err(Error::UnknownProject);
         }
-        action(&Store::new(&path))
+        let store = project::open_store(root, key, None)?;
+        action(&store)
     })
     .map_err(failure)
 }
@@ -96,7 +116,7 @@ pub(in crate::dream) fn status(
     machine: &str,
 ) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
-    for id in projects(dir, generation)? {
+    for (id, label) in projects(dir, generation)? {
         let saved = state.projects.get(&id);
         let enabled = saved.is_some_and(|p| p.enabled);
         let info = saved.cloned().unwrap_or_default();
@@ -107,9 +127,19 @@ pub(in crate::dream) fn status(
                 })
             })
             .transpose()?;
-        result.push(json!({"id":id, "name":name(&id), "machines":[machine], "enabled":enabled, "mode":info.mode,
-            "new_sessions":pending, "last_dream_at":info.last_dream_at,"last_cost_usd":info.last_cost_usd,
-            "last_run_id":info.last_run_id,"last_error":info.last_error,"needs_confirm":false}));
+        result.push(json!({
+            "id": id,
+            "name": label,
+            "machines": [machine],
+            "enabled": enabled,
+            "mode": info.mode,
+            "new_sessions": pending,
+            "last_dream_at": info.last_dream_at,
+            "last_cost_usd": info.last_cost_usd,
+            "last_run_id": info.last_run_id,
+            "last_error": info.last_error,
+            "needs_confirm": false,
+        }));
     }
     Ok(result)
 }
@@ -118,7 +148,7 @@ fn inputs(store: &Store, state: &State, pid: &str) -> Result<Inputs, Error> {
     let mut notes = store.current_notes()?;
     let mut reviewed = BTreeSet::new();
     notes.retain(|note| {
-        if note.id.starts_with(NOTE_PREFIX)
+        if is_dream_note(&note.id)
             && note.kind == Kind::Summary
             && note
                 .evidence
@@ -147,6 +177,16 @@ fn cursor(pid: &str, id: &str) -> String {
     format!("{pid}/{id}")
 }
 
+fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Note => "note",
+        Kind::Summary => "summary",
+        Kind::Decision => "decision",
+        Kind::Solution => "solution",
+        Kind::Inbox => "inbox",
+    }
+}
+
 fn select(inputs: Inputs) -> (BTreeMap<String, Source>, BTreeSet<String>) {
     let Inputs {
         mut notes,
@@ -155,8 +195,15 @@ fn select(inputs: Inputs) -> (BTreeMap<String, Source>, BTreeSet<String>) {
     if pending.is_empty() {
         return (BTreeMap::new(), pending);
     }
-    // As mudanças antigas saem primeiro. A folga contextualiza o lote com as notas fixadas.
-    notes.sort_by_key(|n| (!pending.contains(&n.id), !n.pinned, n.updated_at));
+    // Notas em inbox e pendentes saem primeiro; a folga contextualiza com notas fixadas.
+    notes.sort_by_key(|n| {
+        (
+            !pending.contains(&n.id),
+            n.kind != Kind::Inbox,
+            !n.pinned,
+            n.updated_at,
+        )
+    });
     let mut available = INPUT_BYTES;
     let mut sources = BTreeMap::new();
     for note in notes {
@@ -174,6 +221,7 @@ fn select(inputs: Inputs) -> (BTreeMap<String, Source>, BTreeSet<String>) {
             Source {
                 revision: note.revision,
                 pinned: note.pinned,
+                kind: kind_label(note.kind).to_owned(),
                 title: note.title,
                 body: note.body,
                 evidence: note.evidence,
@@ -192,22 +240,19 @@ pub(super) async fn execute(
     generation: u64,
 ) -> Result<(), String> {
     let st = ctx.st;
-    let mut ids = projects(&st.hangar_dir, generation)?;
-    ids.retain(|id| {
+    let mut list = projects(&st.hangar_dir, generation)?;
+    list.retain(|(id, _)| {
         opts.project.as_ref().is_none_or(|p| p == id)
             && state.projects.get(id).is_some_and(|p| p.enabled)
     });
-    progress::begin(
-        ctx.run_id,
-        ids.iter().map(|id| (id.clone(), name(id))).collect(),
-    );
+    progress::begin(ctx.run_id, list.clone());
     let model = ctx.model();
-    let initial = if ids.is_empty() {
+    let initial = if list.is_empty() {
         Vec::new()
     } else {
         super::weekly(st).await
     };
-    for (idx, id) in ids.into_iter().enumerate() {
+    for (idx, (id, _)) in list.into_iter().enumerate() {
         if progress::stopping() {
             break;
         }
@@ -264,11 +309,167 @@ async fn review(
     };
     let dir = &ctx.st.hangar_dir;
     let (sources, pending) = with_store(dir, generation, pid, false, |store| {
+        // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
+        let _ = store.ingest_inbox();
         inputs(store, state, pid).map(select)
     })?;
     if sources.is_empty() {
         return Ok(None);
     }
+
+    progress::project(idx, |p| p.calls_total = 1);
+    with_store(dir, generation, pid, false, |_| Ok(()))?;
+    if progress::stopping() {
+        return Err("dream_stopped".into());
+    }
+
+    // Tenta primeiro o provedor unificado configurado na Memória (OpenRouter / DreamApi / Harness + fallback).
+    let (analysis, cost) = if let Ok(payload) = serde_json::to_string(&sources)
+        && let Some(unified) =
+            crate::memory::summary::run_configured_prompt(ctx.st, run::review::INLINE_PROMPT, &payload)
+                .await
+    {
+        match unified {
+            Ok(raw) => {
+                let parsed = run::review::parse_reply(&sources, &raw).map_err(|e| e.to_string())?;
+                (parsed, 0.0)
+            }
+            Err(_) => run_via_dream_payer(ctx, state, pid, idx, &ps, &sources, model).await?,
+        }
+    } else {
+        run_via_dream_payer(ctx, state, pid, idx, &ps, &sources, model).await?
+    };
+
+    let mut cursors: BTreeMap<_, _> = sources
+        .iter()
+        .filter(|(id, _)| pending.contains(*id))
+        .map(|(id, n)| {
+            Ok((
+                cursor(pid, id),
+                usize::try_from(n.revision).map_err(|_| "dream_io")?,
+            ))
+        })
+        .collect::<Result<_, &str>>()?;
+    let mut record = RunRecord {
+        run_id: ctx.run_id.into(),
+        project: pid.into(),
+        at: ctx.now,
+        cost_usd: cost,
+        places: Vec::new(),
+        cursors_before: cursors
+            .keys()
+            .map(|k| (k.clone(), state.cursors.get(k).copied()))
+            .collect(),
+        last_dream_before: ps.last_dream_at,
+        deferred_before: Default::default(),
+    };
+    progress::project(idx, |p| p.status = Status::Writing);
+    let (counts, updated_revisions) = with_store(dir, generation, pid, false, |store| {
+        if progress::stopping() {
+            return Err(Error::Disabled);
+        }
+        let current = inputs(store, state, pid)?;
+        // Outra máquina pode ter concluído a mesma revisão enquanto o modelo trabalhava.
+        if !pending.is_subset(&current.pending) {
+            return Err(Error::Conflict);
+        }
+        let mut live: BTreeMap<String, Note> = current
+            .notes
+            .into_iter()
+            .map(|n| (n.id.clone(), n))
+            .collect();
+        for (id, read) in &sources {
+            let note = live.get(id).ok_or(Error::Conflict)?;
+            if note.revision != read.revision
+                || note.title != read.title
+                || note.body != read.body
+                || note.pinned != read.pinned
+                || note.evidence != read.evidence
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        let versions = pending
+            .iter()
+            .map(|id| replica::version_hash(&live[id]))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut counts = NoteCounts::default();
+        let mut updated_revisions: BTreeMap<String, u64> = BTreeMap::new();
+        let mut change = super::place(ctx.me, pid, None, BTreeMap::new());
+        let evidence_tag = format!("Sonho {}", ctx.run_id);
+
+        if !analysis.summary_markdown.is_empty() || !analysis.actions.is_empty() {
+            let review_id = format!("{SESSION_DREAM_PREFIX}{}", hangar_core::ids::random_hex(12));
+            change.after.insert(review_id.clone(), "v1".into());
+            change.written = true;
+
+            // Pré-grava o registro antes das mutações para garantir referência de desfazer.
+            record.places.push(change.clone());
+            super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
+
+            apply_actions(
+                store,
+                &analysis.actions,
+                &evidence_tag,
+                &mut live,
+                &mut change,
+                &mut counts,
+                &mut updated_revisions,
+            )?;
+
+            let body = if analysis.summary_markdown.is_empty() {
+                "Consolidação aplicada pelo Sonho.".to_owned()
+            } else {
+                analysis.summary_markdown.clone()
+            };
+            store.save_review(
+                Draft {
+                    id: Some(review_id),
+                    title: format!("Revisão do Sonho — {}", name(dir, pid)),
+                    body,
+                    kind: Kind::Summary,
+                    evidence: Some(evidence_tag),
+                    ..Draft::default()
+                },
+                versions,
+            )?;
+            counts.new += 1;
+
+            // Atualiza o registro final com todos os snapshots de desfazer das ações aplicadas.
+            record.places = vec![change];
+            super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
+        } else {
+            super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
+        }
+        Ok((counts, updated_revisions))
+    })?;
+
+    for (id, rev) in updated_revisions {
+        if let Ok(r) = usize::try_from(rev) {
+            cursors.insert(cursor(pid, &id), r);
+        }
+    }
+    state.cursors.extend(cursors);
+    let entry = state.projects.entry(pid.into()).or_default();
+    entry.last_dream_at = Some(ctx.now);
+    entry.last_run_id = Some(ctx.run_id.into());
+    entry.last_error = None;
+    entry.last_cost_usd = cost;
+    ctx.st.embeddings.changed();
+    ctx.st.memory_sync.wake.notify_one();
+    Ok(Some(counts))
+}
+
+async fn run_via_dream_payer(
+    ctx: &Ctx<'_>,
+    state: &mut State,
+    pid: &str,
+    idx: usize,
+    ps: &hangar_dream::state::ProjectState,
+    sources: &BTreeMap<String, Source>,
+    model: &dyn Model,
+) -> Result<(Analysis, f64), String> {
     let limits = Limits {
         project_cap_usd: ctx.config.project_cap_usd,
         month_cap_usd: ctx.config.month_cap_usd,
@@ -295,105 +496,284 @@ async fn review(
     )
     .private();
     let payer = run::Payer::new(auth, &fallback).observed(&recorder);
-    progress::project(idx, |p| p.calls_total = 1);
-    with_store(dir, generation, pid, false, |_| Ok(()))?;
-    if progress::stopping() {
-        return Err("dream_stopped".into());
-    }
-    let result = run::review::analyze(&sources, tmp.path(), &payer, cap, model).await;
+    let result = run::review::analyze_full(sources, tmp.path(), &payer, cap, model).await;
     let spent = payer.spent();
     super::charge(ctx, state, &spent);
-    let text = result.map_err(|e| e.to_string())?;
+    let analysis = result.map_err(|e| e.to_string())?;
     let cost = spent.account_usd + spent.key_usd;
-    let cursors: BTreeMap<_, _> = sources
-        .iter()
-        .filter(|(id, _)| pending.contains(*id))
-        .map(|(id, n)| {
-            Ok((
-                cursor(pid, id),
-                usize::try_from(n.revision).map_err(|_| "dream_io")?,
-            ))
-        })
-        .collect::<Result<_, &str>>()?;
-    let mut record = RunRecord {
-        run_id: ctx.run_id.into(),
-        project: pid.into(),
-        at: ctx.now,
-        cost_usd: cost,
-        places: Vec::new(),
-        cursors_before: cursors
-            .keys()
-            .map(|k| (k.clone(), state.cursors.get(k).copied()))
-            .collect(),
-        last_dream_before: ps.last_dream_at,
-        deferred_before: Default::default(),
-    };
-    progress::project(idx, |p| p.status = Status::Writing);
-    let counts = with_store(dir, generation, pid, false, |store| {
-        if progress::stopping() {
-            return Err(Error::Disabled);
-        }
-        let current = inputs(store, state, pid)?;
-        // Outra máquina pode ter concluído a mesma revisão enquanto o modelo trabalhava.
-        if !pending.is_subset(&current.pending) {
-            return Err(Error::Conflict);
-        }
-        let current: BTreeMap<_, _> = current
-            .notes
-            .into_iter()
-            .map(|n| (n.id.clone(), n))
-            .collect();
-        for (id, read) in &sources {
-            let note = current.get(id).ok_or(Error::Conflict)?;
-            if note.revision != read.revision
-                || note.title != read.title
-                || note.body != read.body
-                || note.pinned != read.pinned
-                || note.evidence != read.evidence
-            {
-                return Err(Error::Conflict);
-            }
-        }
-        let mut counts = NoteCounts::default();
-        if !text.is_empty() {
-            let versions = pending
-                .iter()
-                .map(|id| replica::version_hash(&current[id]))
-                .collect::<Result<Vec<_>, _>>()?;
-            let id = format!("{NOTE_PREFIX}{}", hangar_core::ids::random_hex(16));
-            let mut change = super::place(ctx.me, pid, None, BTreeMap::new());
-            change.after.insert(id.clone(), "v1".into());
-            change.written = true;
-            record.places.push(change);
-            // A referência de desfazer precisa existir antes da gravação irreversível no acervo.
-            super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
-            store.save_review(
-                Draft {
-                    id: Some(id),
-                    title: "Revisão do Sonho".into(),
-                    body: text,
-                    kind: Kind::Summary,
-                    evidence: Some(format!("Sonho {}", ctx.run_id)),
-                    ..Draft::default()
-                },
-                versions,
-            )?;
-            counts.new = 1;
-        } else {
-            super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
-        }
-        Ok(counts)
-    })?;
-    state.cursors.extend(cursors);
-    let entry = state.projects.entry(pid.into()).or_default();
-    entry.last_dream_at = Some(ctx.now);
-    entry.last_run_id = Some(ctx.run_id.into());
-    entry.last_error = None;
-    entry.last_cost_usd = cost;
-    Ok(Some(counts))
+    Ok((analysis, cost))
 }
 
-/// O registro guarda só o ID, para o Desfazer ou Esquecer também remover o conteúdo daqui.
+fn record_before_snapshot(
+    change: &mut super::PlaceChange,
+    note: &Note,
+    after_revision: u64,
+) {
+    if change.before.contains_key(&note.id) {
+        // Mantém o estado original da primeira modificação, mas atualiza a revisão final esperada.
+        if let Some(raw) = change.before.get(&note.id)
+            && let Ok(mut snap) = serde_json::from_str::<UndoSnapshot>(raw)
+        {
+            snap.expected_after_revision = after_revision;
+            if let Ok(text) = serde_json::to_string(&snap) {
+                change.before.insert(note.id.clone(), text);
+            }
+        }
+        return;
+    }
+    let snap = UndoSnapshot {
+        expected_after_revision: after_revision,
+        title: note.title.clone(),
+        body: note.body.clone(),
+        kind: note.kind,
+        pinned: note.pinned,
+        validity: note.validity,
+        evidence: note.evidence.clone(),
+    };
+    if let Ok(text) = serde_json::to_string(&snap) {
+        change.before.insert(note.id.clone(), text);
+    }
+}
+
+fn apply_actions(
+    store: &Store,
+    actions: &[ConsolidationAction],
+    evidence_tag: &str,
+    live: &mut BTreeMap<String, Note>,
+    change: &mut super::PlaceChange,
+    counts: &mut NoteCounts,
+    updated_revisions: &mut BTreeMap<String, u64>,
+) -> Result<(), Error> {
+    for action in actions {
+        match action {
+            ConsolidationAction::Promote {
+                source_id,
+                target_kind,
+                topic,
+                title,
+                body,
+            } => {
+                let Some(src) = live.get(source_id).cloned() else {
+                    continue;
+                };
+                let kind = match target_kind.as_str() {
+                    "decision" => Kind::Decision,
+                    "solution" => Kind::Solution,
+                    _ => Kind::Note,
+                };
+                let target_slug = if topic.is_empty() { title } else { topic };
+                let target_id = slug_id(kind, target_slug, None);
+                if store.is_deleted(&target_id)? {
+                    continue;
+                }
+                let link_back = relative_link(&target_id, source_id);
+                let mut full_body = body.clone();
+                if !full_body.contains(&link_back) {
+                    full_body.push_str(&format!("\n\nOrigem: [{}]({link_back})", src.title));
+                }
+                match store.get(&target_id) {
+                    Err(Error::NotFound) => {
+                        let saved = store.save(Draft {
+                            id: Some(target_id.clone()),
+                            title: title.clone(),
+                            body: full_body,
+                            kind,
+                            evidence: Some(evidence_tag.to_owned()),
+                            ..Draft::default()
+                        })?;
+                        change
+                            .after
+                            .insert(saved.id.clone(), format!("v{}", saved.revision));
+                        updated_revisions.insert(saved.id.clone(), saved.revision);
+                        live.insert(saved.id.clone(), saved);
+                        counts.new += 1;
+                    }
+                    Ok(existing) if !existing.pinned => {
+                        let saved = store.save(Draft {
+                            id: Some(existing.id.clone()),
+                            expected_revision: existing.revision,
+                            title: title.clone(),
+                            body: full_body,
+                            kind,
+                            pinned: existing.pinned,
+                            evidence: Some(evidence_tag.to_owned()),
+                            ..Draft::default()
+                        })?;
+                        record_before_snapshot(change, &existing, saved.revision);
+                        change
+                            .after
+                            .insert(saved.id.clone(), format!("v{}", saved.revision));
+                        updated_revisions.insert(saved.id.clone(), saved.revision);
+                        live.insert(saved.id.clone(), saved);
+                        counts.changed += 1;
+                    }
+                    Ok(_) => continue,
+                    Err(err) => return Err(err),
+                }
+                // Se a nota de origem veio de `inbox/` e não é fixada, marca como superada apontando para a promovida.
+                if src.kind == Kind::Inbox && !src.pinned && src.id != target_id {
+                    let href = relative_link(&src.id, &target_id);
+                    let note_body = format!(
+                        "{}\n\nPromovida para [{title}]({href}) pelo Sonho.",
+                        src.body
+                    );
+                    let saved = store.save(Draft {
+                        id: Some(src.id.clone()),
+                        expected_revision: src.revision,
+                        title: src.title.clone(),
+                        body: note_body,
+                        kind: src.kind,
+                        pinned: src.pinned,
+                        validity: Validity::Superseded,
+                        evidence: Some(evidence_tag.to_owned()),
+                    })?;
+                    record_before_snapshot(change, &src, saved.revision);
+                    change
+                        .after
+                        .insert(saved.id.clone(), format!("v{}", saved.revision));
+                    updated_revisions.insert(saved.id.clone(), saved.revision);
+                    live.insert(saved.id.clone(), saved);
+                    counts.changed += 1;
+                }
+            }
+            ConsolidationAction::Merge {
+                keep_id,
+                absorb_ids,
+                title,
+                body,
+            } => {
+                let Some(keep) = live.get(keep_id).cloned() else {
+                    continue;
+                };
+                let saved_keep = store.save(Draft {
+                    id: Some(keep.id.clone()),
+                    expected_revision: keep.revision,
+                    title: title.clone(),
+                    body: body.clone(),
+                    kind: keep.kind,
+                    pinned: keep.pinned,
+                    validity: Validity::Current,
+                    evidence: Some(evidence_tag.to_owned()),
+                })?;
+                record_before_snapshot(change, &keep, saved_keep.revision);
+                change
+                    .after
+                    .insert(saved_keep.id.clone(), format!("v{}", saved_keep.revision));
+                updated_revisions.insert(saved_keep.id.clone(), saved_keep.revision);
+                live.insert(saved_keep.id.clone(), saved_keep);
+                counts.changed += 1;
+
+                for aid in absorb_ids {
+                    let Some(old) = live.get(aid).cloned() else {
+                        continue;
+                    };
+                    if old.pinned || old.validity != Validity::Current {
+                        continue;
+                    }
+                    let href = relative_link(&old.id, keep_id);
+                    let merged_body = format!(
+                        "{}\n\nMesclada em [{title}]({href}) pelo Sonho.",
+                        old.body
+                    );
+                    let saved_old = store.save(Draft {
+                        id: Some(old.id.clone()),
+                        expected_revision: old.revision,
+                        title: old.title.clone(),
+                        body: merged_body,
+                        kind: old.kind,
+                        pinned: old.pinned,
+                        validity: Validity::Superseded,
+                        evidence: Some(evidence_tag.to_owned()),
+                    })?;
+                    record_before_snapshot(change, &old, saved_old.revision);
+                    change
+                        .after
+                        .insert(saved_old.id.clone(), format!("v{}", saved_old.revision));
+                    updated_revisions.insert(saved_old.id.clone(), saved_old.revision);
+                    live.insert(saved_old.id.clone(), saved_old);
+                    counts.changed += 1;
+                }
+            }
+            ConsolidationAction::Supersede {
+                old_id,
+                new_id,
+                reason,
+            } => {
+                let Some(old) = live.get(old_id).cloned() else {
+                    continue;
+                };
+                let Some(newer) = live.get(new_id).cloned() else {
+                    continue;
+                };
+                if old.pinned || old.validity != Validity::Current {
+                    continue;
+                }
+                let href = relative_link(&old.id, &newer.id);
+                let next_body = format!(
+                    "{}\n\nSuperada por [{}]({href}): {reason}",
+                    old.body, newer.title
+                );
+                let saved = store.save(Draft {
+                    id: Some(old.id.clone()),
+                    expected_revision: old.revision,
+                    title: old.title.clone(),
+                    body: next_body,
+                    kind: old.kind,
+                    pinned: old.pinned,
+                    validity: Validity::Superseded,
+                    evidence: Some(evidence_tag.to_owned()),
+                })?;
+                record_before_snapshot(change, &old, saved.revision);
+                change
+                    .after
+                    .insert(saved.id.clone(), format!("v{}", saved.revision));
+                updated_revisions.insert(saved.id.clone(), saved.revision);
+                live.insert(saved.id.clone(), saved);
+                counts.changed += 1;
+            }
+            ConsolidationAction::Link {
+                from_id,
+                to_id,
+                reason: _,
+            } => {
+                let Some(from) = live.get(from_id).cloned() else {
+                    continue;
+                };
+                let Some(to) = live.get(to_id).cloned() else {
+                    continue;
+                };
+                if from.validity != Validity::Current || from.links.contains(&to.id) {
+                    continue;
+                }
+                let href = relative_link(&from.id, &to.id);
+                if from.body.contains(&href) {
+                    continue;
+                }
+                let next_body = format!("{}\n\nRelacionado: [{}]({href})", from.body, to.title);
+                let saved = store.save(Draft {
+                    id: Some(from.id.clone()),
+                    expected_revision: from.revision,
+                    title: from.title.clone(),
+                    body: next_body,
+                    kind: from.kind,
+                    pinned: from.pinned,
+                    validity: from.validity,
+                    evidence: Some(evidence_tag.to_owned()),
+                })?;
+                record_before_snapshot(change, &from, saved.revision);
+                change
+                    .after
+                    .insert(saved.id.clone(), format!("v{}", saved.revision));
+                updated_revisions.insert(saved.id.clone(), saved.revision);
+                live.insert(saved.id.clone(), saved);
+                counts.changed += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// O registro guarda só os IDs e revisões, para o Desfazer ou Esquecer não deixar conteúdo privado órfão.
 pub(in crate::dream) fn show_review(
     dir: &Path,
     generation: u64,
@@ -410,14 +790,20 @@ pub(in crate::dream) fn show_review(
                     }
                     Err(error) => return Err(error),
                 };
-                let original = history
-                    .into_iter()
-                    .find(|note| {
-                        note.revision == 1
-                            && note.evidence == Some(format!("Sonho {}", record.run_id))
-                    })
-                    .ok_or(Error::Conflict)?;
-                *text = original.body;
+                if is_dream_note(id) {
+                    let original = history
+                        .into_iter()
+                        .find(|note| {
+                            note.revision == 1
+                                && note.evidence == Some(format!("Sonho {}", record.run_id))
+                        })
+                        .ok_or(Error::Conflict)?;
+                    *text = original.body;
+                } else if let Some(latest) = history.into_iter().next() {
+                    *text = latest.body;
+                } else {
+                    text.clear();
+                }
             }
             place.after.retain(|_, text| !text.is_empty());
         }
@@ -442,18 +828,52 @@ pub(in crate::dream) fn undo(
     let [change] = record.places.as_slice() else {
         return Err("dream_run_not_found".into());
     };
-    let id = change
-        .after
-        .keys()
-        .next()
-        .filter(|id| id.starts_with(NOTE_PREFIX))
-        .ok_or("dream_run_not_found")?;
+    if change.after.is_empty() {
+        return Err("dream_run_not_found".into());
+    }
+    let expected_evidence = format!("Sonho {}", record.run_id);
     with_store(dir, generation, &record.project, true, |store| {
-        let note = store.get(id)?;
-        if note.evidence != Some(format!("Sonho {}", record.run_id)) {
-            return Err(Error::Conflict);
+        // 1) Valida primeiro que nenhuma nota tocada pelo Sonho foi alterada manualmente depois.
+        let mut to_delete = Vec::new();
+        let mut to_restore: Vec<(String, UndoSnapshot)> = Vec::new();
+        for id in change.after.keys() {
+            if let Some(raw_before) = change.before.get(id) {
+                let snap: UndoSnapshot =
+                    serde_json::from_str(raw_before).map_err(|_| Error::Unavailable)?;
+                let note = store.get(id)?;
+                if note.revision != snap.expected_after_revision
+                    || note.evidence.as_deref() != Some(expected_evidence.as_str())
+                {
+                    return Err(Error::Conflict);
+                }
+                to_restore.push((id.clone(), snap));
+            } else {
+                let note = store.get(id)?;
+                if note.revision != 1
+                    || note.evidence.as_deref() != Some(expected_evidence.as_str())
+                {
+                    return Err(Error::Conflict);
+                }
+                to_delete.push(id.clone());
+            }
         }
-        store.delete(id, 1)
+        // 2) Reverte restaurações e apaga notas criadas pelo Sonho.
+        for (id, snap) in to_restore {
+            store.save(Draft {
+                id: Some(id),
+                expected_revision: snap.expected_after_revision,
+                title: snap.title,
+                body: snap.body,
+                kind: snap.kind,
+                pinned: snap.pinned,
+                validity: snap.validity,
+                evidence: snap.evidence,
+            })?;
+        }
+        for id in to_delete {
+            store.delete(&id, 1)?;
+        }
+        Ok(())
     })
 }
 

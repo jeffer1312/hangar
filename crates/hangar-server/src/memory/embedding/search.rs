@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hangar_memory::settings::SemanticGrant;
-use hangar_memory::store::{SearchHit, Store};
+use hangar_memory::store::{LocalSearch, SearchHit, Store};
 use hangar_memory::{Error, access, privacy, semantic};
 use serde_json::{Value, json};
 
@@ -87,12 +87,13 @@ async fn run(
             if !plan.ready || plan.total == 0 {
                 return Ok(None);
             }
+            let timeout = if attempt.is_some() {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(8)
+            };
             if credential._vault_lease.is_some() {
-                let start = || {
-                    state
-                        .embeddings
-                        .start(credential, vec![input], Duration::from_secs(5))
-                };
+                let start = || state.embeddings.start(credential, vec![input], timeout);
                 return Ok(match attempt {
                     Some(attempt) => attempt.admit(start),
                     None => Some(start()),
@@ -111,11 +112,7 @@ async fn run(
                 if !valid(&state, checked.generation, &checked.project, &expected) {
                     return None;
                 }
-                let start = || {
-                    state
-                        .embeddings
-                        .start(fresh_cred, vec![input], Duration::from_secs(5))
-                };
+                let start = || state.embeddings.start(fresh_cred, vec![input], timeout);
                 match attempt {
                     Some(attempt) => attempt.admit(start),
                     None => Some(start()),
@@ -152,36 +149,57 @@ async fn run(
     }
 }
 
-pub(in crate::memory) fn results(
+pub(in crate::memory) fn local_results(
+    mut local: LocalSearch,
+    text: &str,
+    limit: Option<usize>,
+) -> Value {
+    let limit = limit.unwrap_or(10).clamp(1, 30);
+    let trimmed = text.trim();
+    let mode = if !local.hits.is_empty()
+        && (local.identifier
+            || openrouter::identifier(trimmed)
+            || local.hits[0].note.id == trimmed)
+    {
+        "identifier"
+    } else {
+        "text"
+    };
+    local.hits.truncate(limit);
+    json!({"notes": local.hits, "search_mode": mode})
+}
+
+pub(in crate::memory) fn results_with_local(
     st: &AppState,
     store: &Store,
     text: &str,
     limit: Option<usize>,
+    mut local: LocalSearch,
     query: Option<Query>,
 ) -> Result<Value, Error> {
     let limit = limit.unwrap_or(10).clamp(1, 30);
-    let candidates = if query.is_some() {
-        limit.max(30)
-    } else {
-        limit
-    };
-    let mut notes = store.search_hits(text, candidates)?;
+    let candidates = limit.max(30);
     let mut mode = "text";
+    // Quando a busca local não teve confiança e escalou para o vetor, dá peso maior ao cosseno
+    // para que ruído lexical não vença o Top-1 semântico no desempate.
+    let vector_weight = if local.confident { 1.0 } else { 2.5 };
     if let Some(query) = query
         && permission(st, store.project_id()?).as_ref() == Some(&query.grant)
         && let Ok(ids) = semantic::rank(store, &query.vector, candidates)
         && !ids.is_empty()
-        && let Ok(merged) = fuse(store, &mut notes, ids, limit)
+        && let Ok(merged) = fuse(store, &mut local.hits, ids, limit, vector_weight)
     {
-        notes = merged;
+        local.hits = merged;
         mode = "hybrid";
-    } else if !notes.is_empty()
-        && (openrouter::identifier(text.trim()) || notes[0].note.id == text.trim())
+    } else if !local.hits.is_empty()
+        && (local.identifier
+            || openrouter::identifier(text.trim())
+            || local.hits[0].note.id == text.trim())
     {
         mode = "identifier";
     }
-    notes.truncate(limit);
-    Ok(json!({"notes":notes,"search_mode":mode}))
+    local.hits.truncate(limit);
+    Ok(json!({"notes": local.hits, "search_mode": mode}))
 }
 
 // FTS e cosseno têm escalas diferentes. Em empate, a posição por palavras decide.
@@ -190,13 +208,14 @@ fn fuse(
     text: &mut Vec<SearchHit>,
     vector: Vec<String>,
     limit: usize,
+    vector_weight: f64,
 ) -> Result<Vec<SearchHit>, Error> {
     let mut scores = BTreeMap::<String, (f64, usize)>::new();
     for (i, hit) in text.iter().enumerate() {
         scores.insert(hit.note.id.clone(), (1.0 / (61 + i) as f64, i));
     }
     for (i, id) in vector.into_iter().enumerate() {
-        scores.entry(id).or_insert((0.0, usize::MAX)).0 += 1.0 / (61 + i) as f64;
+        scores.entry(id).or_insert((0.0, usize::MAX)).0 += vector_weight / (61 + i) as f64;
     }
     let mut ranked: Vec<_> = scores.into_iter().collect();
     ranked.sort_by(|(_, a), (_, b)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -242,9 +261,9 @@ mod tests {
         let b = add("B");
         let c = add("C");
         let mut text = vec![store.read_hit(&a).unwrap(), store.read_hit(&b).unwrap()];
-        assert!(fuse(&store, &mut text, vec!["missing".into()], 3).is_err());
+        assert!(fuse(&store, &mut text, vec!["missing".into()], 3, 1.0).is_err());
         assert_eq!(text.len(), 2);
-        let merged = fuse(&store, &mut text, vec![c.clone(), b.clone()], 3).unwrap();
+        let merged = fuse(&store, &mut text, vec![c.clone(), b.clone()], 3, 1.0).unwrap();
         assert_eq!(
             merged
                 .into_iter()

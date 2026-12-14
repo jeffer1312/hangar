@@ -51,7 +51,7 @@ fn memory_embedding_sends_distinct_current_text_without_secrets_or_evidence() {
         .unwrap();
     let (count, bytes, fingerprint) = estimate(&store).unwrap();
     assert_eq!((count, bytes), (1, "# Nota\ntoken=***".len()));
-    assert!(!dir.path().join("vectors.sqlite3").exists());
+    assert!(!dir.path().join(".hangar/vectors.sqlite3").exists());
     let work = plan(&store).unwrap();
     assert_eq!(work.fingerprint, fingerprint);
     assert_eq!(work.batch.len(), 1);
@@ -111,25 +111,25 @@ fn memory_embedding_stages_bounded_batches_without_replacing_active_vectors() {
     assert_eq!(initial.batch.len(), 1);
     apply(&store, &initial, vec![vector(10., 10.)]).unwrap();
     assert!(plan(&store).unwrap().ready);
-    for id in 0..9 {
+    for id in 0..33 {
         store
-            .save(draft(&format!("n{id}"), 0, &format!("corpo {id}")))
+            .save(draft(&format!("n{id:02}"), 0, &format!("corpo {id:02}")))
             .unwrap();
     }
     let pending = plan(&store).unwrap();
-    assert_eq!(pending.batch.len(), 8);
-    let mut invalid = vec![vector(0., 1.); 8];
-    invalid[7].clear();
+    assert_eq!(pending.batch.len(), 32);
+    let mut invalid = vec![vector(0., 1.); 32];
+    invalid[31].clear();
     assert!(apply(&store, &pending, invalid).is_err());
     assert_eq!(plan(&store).unwrap().indexed, 1);
-    apply(&store, &pending, vec![vector(0., 1.); 8]).unwrap();
-    assert_eq!(plan(&store).unwrap().indexed, 9);
+    apply(&store, &pending, vec![vector(0., 1.); 32]).unwrap();
+    assert_eq!(plan(&store).unwrap().indexed, 33);
     clear_pending(&store).unwrap();
     assert_eq!(plan(&store).unwrap().indexed, 1);
     let work = plan(&store).unwrap();
-    apply(&store, &work, vec![vector(0., 1.); 8]).unwrap();
+    apply(&store, &work, vec![vector(0., 1.); 32]).unwrap();
     let last = plan(&store).unwrap();
-    let best = last.batch[0].text.chars().last().unwrap();
+    let best = last.batch[0].text.rsplit_once(' ').unwrap().1.to_owned();
     apply(&store, &last, vec![vector(1., 0.)]).unwrap();
     assert!(plan(&store).unwrap().ready);
     assert_eq!(
@@ -146,13 +146,11 @@ fn memory_embedding_keeps_tail_and_utf8_boundaries_in_long_notes() {
         .save(draft("longa", 0, &format!("{}fim", "ação".repeat(4500))))
         .unwrap();
     let first = plan(&store).unwrap();
-    assert_eq!((first.total, first.batch.len()), (2, 1));
+    assert_eq!((first.total, first.batch.len()), (2, 2));
     assert!((21_990..=22_000).contains(&first.batch[0].text.len()));
-    apply(&store, &first, vec![vector(-1., 0.)]).unwrap();
-    let tail = plan(&store).unwrap();
-    assert!(tail.batch[0].text.ends_with("fim"));
-    assert!(first.batch[0].text.len() + tail.batch[0].text.len() > 27010);
-    apply(&store, &tail, vec![vector(1., 0.)]).unwrap();
+    assert!(first.batch[1].text.ends_with("fim"));
+    assert!(first.batch[0].text.len() + first.batch[1].text.len() > 27010);
+    apply(&store, &first, vec![vector(-1., 0.), vector(1., 0.)]).unwrap();
     assert!(plan(&store).unwrap().ready);
     assert_eq!(rank(&store, &vector(1., 0.), 5).unwrap(), ["longa"]);
 }
@@ -168,7 +166,7 @@ fn memory_embedding_rejects_another_profile_and_rebuilds_only_damaged_vectors() 
     apply(&store, &initial, vec![query.clone(), vector(0., 1.)]).unwrap();
     assert!(plan(&store).unwrap().ready);
 
-    let db = rusqlite::Connection::open(dir.path().join("vectors.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join(".hangar/vectors.sqlite3")).unwrap();
     db.execute(
         "UPDATE vectors SET profile='outro' WHERE hash=?",
         [&initial.batch[0].hash],
@@ -214,7 +212,7 @@ fn memory_embedding_refuses_redirected_vector_database() {
     store.save(draft("a", 0, "alfa")).unwrap();
     let target = other.path().join("externo");
     std::fs::write(&target, []).unwrap();
-    std::os::unix::fs::symlink(&target, dir.path().join("vectors.sqlite3")).unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join(".hangar/vectors.sqlite3")).unwrap();
     assert!(plan(&store).is_err());
     assert_eq!(std::fs::metadata(target).unwrap().len(), 0);
 }

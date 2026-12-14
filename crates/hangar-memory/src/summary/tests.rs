@@ -249,6 +249,123 @@ fn memory_summary_rejection_survives_restart_until_new_events() {
 }
 
 #[test]
+fn memory_summary_extracts_categorized_entries_deduplicates_topics_and_skips_trivial() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+
+    // 1) Conversa trivial não cria nota vazia e devolve Skipped.
+    let mut trivial = Capture::begin(&store, "trivial-life", "oi").unwrap();
+    trivial.observe("m1", Role::User, "oi, tudo bem?");
+    trivial.observe("m2", Role::Assistant, "Tudo certo!");
+    let outcome = trivial
+        .commit_outcome(
+            &store,
+            "claude",
+            "conv-trivial",
+            r#"```json
+{"skip":true,"summary":"","sources":[1],"entries":[]}
+```"#,
+        )
+        .unwrap();
+    assert_eq!(outcome, CommitOutcome::Skipped);
+    assert!(store.current_notes().unwrap().is_empty());
+
+    // 2) Conversa real gera resumo + notas categorizadas (decision, solution, note) sem precisar de "Decidi ".
+    let mut real = Capture::begin(&store, "real-life", "deploy").unwrap();
+    real.observe(
+        "m1",
+        Role::User,
+        "No cluster de produção, o startupProbe precisa ter 60s senão mata o pod antes de subir.",
+    );
+    real.observe(
+        "m2",
+        Role::Assistant,
+        "Anotado! Ajustei o chart e confirmei que nunca mexemos em prod sem pedido.",
+    );
+    let reply = r#"```json
+{
+  "skip": false,
+  "summary": "Ajustado startupProbe do chart e reforçada regra de produção.",
+  "sources": [1, 2],
+  "entries": [
+    {
+      "kind": "solution",
+      "topic": "k8s-startup-probe",
+      "title": "startupProbe curto derruba pod antes de subir",
+      "body": "Aumentar o startupProbe do chart para 60s evita reinício prematuro.",
+      "sources": [1],
+      "related": ["producao-so-com-pedido"]
+    },
+    {
+      "kind": "decision",
+      "topic": "producao-so-com-pedido",
+      "title": "Nunca alterar cluster de produção sem pedido",
+      "body": "Mudanças no cluster de produção exigem pedido explícito antes de aplicar.",
+      "sources": [2]
+    }
+  ]
+}
+```"#;
+    assert_eq!(
+        real.commit_outcome(&store, "claude", "conv-real", reply)
+            .unwrap(),
+        CommitOutcome::Saved
+    );
+    let notes = store.current_notes().unwrap();
+    assert_eq!(notes.len(), 3);
+    let sol_first = notes
+        .iter()
+        .find(|n| n.kind == Kind::Solution && n.title.contains("startupProbe"))
+        .unwrap();
+    let dec_first = notes
+        .iter()
+        .find(|n| n.kind == Kind::Decision && n.title.contains("produção"))
+        .unwrap();
+    assert_eq!(sol_first.revision, 1);
+    assert_eq!(dec_first.revision, 1);
+    let expected_link = crate::store::relative_link(&sol_first.id, &dec_first.id);
+    assert!(sol_first.body.contains(&format!(
+        "[Nunca alterar cluster de produção sem pedido]({expected_link})"
+    )));
+    let dec_hit = store.read_hit(&dec_first.id).unwrap();
+    assert!(dec_hit.note.backlinks.contains(&sol_first.id));
+    let summary_note = notes.iter().find(|n| n.kind == Kind::Summary).unwrap();
+    assert!(summary_note.body.contains("startupProbe curto"));
+    assert!(summary_note.body.contains("Nunca alterar cluster"));
+
+    // 3) Outra sessão sobre o mesmo tópico atualiza a nota existente (revisão 2) em vez de duplicar!
+    let mut second = Capture::begin(&store, "second-life", "deploy-2").unwrap();
+    assert!(second.input().contains("existing_notes"));
+    second.observe("n1", Role::User, "Na verdade 90s ficou ainda melhor pro startupProbe.");
+    let reply2 = r#"{
+      "skip": false,
+      "summary": "Ajuste fino do startupProbe para 90s.",
+      "sources": [1],
+      "entries": [
+        {
+          "kind": "solution",
+          "topic": "k8s-startup-probe",
+          "title": "startupProbe curto derruba pod antes de subir",
+          "body": "Aumentar o startupProbe do chart para 90s evita reinício prematuro.",
+          "sources": [1]
+        }
+      ]
+    }"#;
+    second
+        .commit_outcome(&store, "claude", "conv-real-2", reply2)
+        .unwrap();
+    let updated = store.current_notes().unwrap();
+    // 2 resumos (real-life e second-life) + 2 notas categorizadas (não 3!).
+    assert_eq!(updated.len(), 4);
+    let sol = updated
+        .iter()
+        .find(|n| n.kind == Kind::Solution && n.title.contains("startupProbe"))
+        .unwrap();
+    assert_eq!(sol.revision, 2);
+    assert!(sol.body.contains("90s"));
+}
+
+#[test]
 fn memory_summary_distinguishes_reused_ids_across_antigravity_conversations() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());

@@ -1,0 +1,842 @@
+//! Descoberta e conversão das memórias antigas do Claude Code
+//! (`~/.claude/projects/*/memory/*.md` e `~/.claude-*/projects/*/memory/*.md`)
+//! para prévia e importação no formato OKF v0.2, por sessão ou em lote por projeto.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind};
+use std::path::{Component, Path, PathBuf};
+
+use hangar_dream::project::{canonical_root, sanitize};
+use hangar_dream::secrets::scrub;
+use serde::Serialize;
+
+use super::{MAX_ENTRIES, Preview, build_entry, finish, import};
+use crate::store::{Kind, reject_symlink};
+use crate::{Error, fingerprint, project};
+
+const MAX_FILE_BYTES: u64 = 256 * 1024;
+const MAX_JSONL_SCAN_FILES: usize = 3;
+const MAX_JSONL_SCAN_LINES: usize = 25;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ClaudeSource {
+    /// Identificador estável da origem (`<conta>/<pasta>`, ex.: `.claude/-home-user-app`).
+    pub source_id: String,
+    /// Diretório da conta Claude no `$HOME` (ex.: `.claude`, `.claude-jr-2`).
+    pub account: String,
+    /// Nome da pasta dentro de `<conta>/projects/`.
+    pub folder: String,
+    /// Rótulo legível da pasta (sem prefixo do `$HOME`).
+    pub label: String,
+    /// Nome curto do projeto de destino (ex.: `hangar-dev`).
+    pub project_label: String,
+    /// Caminho real descoberto no disco, quando ainda existe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_cwd: Option<String>,
+    pub note_count: usize,
+    pub matches_current: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ClaudeProjectGroup {
+    pub project_id: String,
+    pub project_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_cwd: Option<String>,
+    pub total_notes: usize,
+    pub existing_notes: usize,
+    pub sources: Vec<ClaudeSource>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ProjectImportResult {
+    pub project_id: String,
+    pub project_label: String,
+    pub imported: usize,
+    pub skipped: usize,
+    pub batch: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct GlobalImportReport {
+    pub imported_notes: usize,
+    pub projects: Vec<ProjectImportResult>,
+}
+
+/// Lista pastas com memórias do Claude Code em `<home>/.claude*/projects/*/memory/`.
+pub fn list_sources(home: &Path, current_cwd: &Path) -> Vec<ClaudeSource> {
+    let mut expected = BTreeSet::new();
+    if let Some(s) = current_cwd.to_str() {
+        expected.insert(sanitize(s));
+    }
+    if let Ok(canon) = current_cwd.canonicalize()
+        && let Some(s) = canon.to_str()
+    {
+        expected.insert(sanitize(s));
+    }
+    if let Some(root) = canonical_root(current_cwd) {
+        if let Some(s) = root.to_str() {
+            expected.insert(sanitize(s));
+        }
+        if let Ok(canon) = root.canonicalize()
+            && let Some(s) = canon.to_str()
+        {
+            expected.insert(sanitize(s));
+        }
+    }
+
+    let mut sources = scan_all_sources(home, Some(&expected));
+    sources.sort_by(|a, b| {
+        b.matches_current
+            .cmp(&a.matches_current)
+            .then_with(|| b.note_count.cmp(&a.note_count))
+            .then_with(|| a.project_label.to_lowercase().cmp(&b.project_label.to_lowercase()))
+            .then_with(|| a.source_id.cmp(&b.source_id))
+    });
+    sources
+}
+
+/// Descobre todas as memórias do Claude em todas as contas (`~/.claude*`) e agrupa por
+/// projeto de destino real no Hangar (unificando worktrees e contas diferentes do mesmo repo).
+///
+/// # Errors
+/// Retorna erro apenas se a raiz de memória estiver inacessível.
+pub fn list_project_groups(
+    home: &Path,
+    memory_root: &Path,
+) -> Result<Vec<ClaudeProjectGroup>, Error> {
+    let sources = scan_all_sources(home, None);
+    let mut groups: BTreeMap<String, (String, Option<String>, Vec<ClaudeSource>)> =
+        BTreeMap::new();
+    for src in sources {
+        let (project_id, project_label) = resolve_source_target(memory_root, &src)?;
+        let entry = groups.entry(project_id).or_insert_with(|| {
+            (
+                project_label.clone(),
+                src.resolved_cwd.clone(),
+                Vec::new(),
+            )
+        });
+        if entry.1.is_none() && src.resolved_cwd.is_some() {
+            entry.1 = src.resolved_cwd.clone();
+        }
+        entry.2.push(src);
+    }
+
+    let mut out = Vec::with_capacity(groups.len());
+    for (project_id, (project_label, resolved_cwd, mut srcs)) in groups {
+        srcs.sort_by(|a, b| {
+            b.note_count
+                .cmp(&a.note_count)
+                .then_with(|| a.source_id.cmp(&b.source_id))
+        });
+        let total_notes: usize = srcs.iter().map(|s| s.note_count).sum();
+        let existing_notes = count_existing_notes(memory_root, &project_id);
+        out.push(ClaudeProjectGroup {
+            project_id,
+            project_label,
+            resolved_cwd,
+            total_notes,
+            existing_notes,
+            sources: srcs,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.total_notes
+            .cmp(&a.total_notes)
+            .then_with(|| {
+                a.project_label
+                    .to_lowercase()
+                    .cmp(&b.project_label.to_lowercase())
+            })
+            .then_with(|| a.project_id.cmp(&b.project_id))
+    });
+    Ok(out)
+}
+
+/// Importa automaticamente os projetos/pastas selecionados do Claude para a pasta OKF certa de
+/// cada projeto em `memory_root`. Se `selected_sources` for `None`, importa todos os encontrados.
+///
+/// # Errors
+/// Retorna [Error::Invalid] para seleção inválida/vazia ou erro de escrita no bundle.
+pub fn import_by_project(
+    home: &Path,
+    memory_root: &Path,
+    selected_sources: Option<&[String]>,
+) -> Result<GlobalImportReport, Error> {
+    let all = scan_all_sources(home, None);
+    let chosen: Vec<ClaudeSource> = match selected_sources {
+        None => all,
+        Some(list) => {
+            if list.is_empty() {
+                return Err(Error::Invalid);
+            }
+            let wanted: BTreeSet<&str> = list.iter().map(String::as_str).collect();
+            let filtered: Vec<ClaudeSource> = all
+                .into_iter()
+                .filter(|s| wanted.contains(s.source_id.as_str()) || wanted.contains(s.folder.as_str()))
+                .collect();
+            if filtered.is_empty() {
+                return Err(Error::Invalid);
+            }
+            filtered
+        }
+    };
+
+    // Agrupa por projeto de destino real para fazer 1 lote/commit limpo por projeto.
+    let mut by_project: BTreeMap<String, (String, Option<PathBuf>, Vec<ClaudeSource>)> =
+        BTreeMap::new();
+    for src in chosen {
+        let (project_id, project_label) = resolve_source_target(memory_root, &src)?;
+        let cwd = src.resolved_cwd.as_deref().map(PathBuf::from);
+        let entry = by_project
+            .entry(project_id)
+            .or_insert_with(|| (project_label, cwd.clone(), Vec::new()));
+        if entry.1.is_none() && cwd.is_some() {
+            entry.1 = cwd;
+        }
+        entry.2.push(src);
+    }
+
+    let mut total_imported = 0usize;
+    let mut projects = Vec::new();
+    for (project_id, (project_label, cwd, srcs)) in by_project {
+        let mut combined_entries = Vec::new();
+        for src in &srcs {
+            if let Ok(preview) = preview_dir(home, &src.source_id) {
+                combined_entries.extend(preview.entries);
+            }
+        }
+        if combined_entries.is_empty() {
+            continue;
+        }
+        let preview = match finish(combined_entries) {
+            Ok(p) => p,
+            Err(Error::Invalid) => continue,
+            Err(err) => return Err(err),
+        };
+        let total_candidates = preview.entries.len();
+        let selected: Vec<String> = preview.entries.iter().map(|e| e.id.clone()).collect();
+        let digest = preview.digest.clone();
+        let store = match cwd.as_deref() {
+            Some(path) => project::open_store(memory_root, &project_id, Some(path))?,
+            None => project::open_store_with_label(memory_root, &project_id, Some(&project_label))?,
+        };
+        let (batch, imported) = import(&store, preview, &digest, selected)?;
+        let skipped = total_candidates.saturating_sub(imported);
+        total_imported += imported;
+        projects.push(ProjectImportResult {
+            project_id,
+            project_label,
+            imported,
+            skipped,
+            batch,
+        });
+    }
+
+    Ok(GlobalImportReport {
+        imported_notes: total_imported,
+        projects,
+    })
+}
+
+/// Lê os arquivos `.md` de `<home>/<conta>/projects/<folder>/memory/` e devolve a prévia OKF.
+/// Aceita tanto `<conta>/<folder>` (ex.: `.claude/-home-user-repo`) quanto apenas `<folder>`
+/// (assumindo `.claude`).
+///
+/// # Errors
+/// Retorna [Error::Invalid] para pasta inválida ou sem notas aproveitáveis,
+/// e [Error::NotFound] quando o diretório não existe.
+pub fn preview_dir(home: &Path, spec: &str) -> Result<Preview, Error> {
+    let (account, folder) = parse_source_spec(spec)?;
+    let claude = home.join(account);
+    let projects = claude.join("projects");
+    let project_dir = projects.join(folder);
+    let mem_dir = project_dir.join("memory");
+    for path in [&claude, &projects, &project_dir, &mem_dir] {
+        reject_symlink(path)?;
+    }
+    let read_dir = match fs::read_dir(&mem_dir) {
+        Ok(dir) => dir,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Err(Error::NotFound),
+        Err(err) => return Err(err.into()),
+    };
+
+    let mut files = Vec::new();
+    for entry in read_dir {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() || !ft.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_note_file(&name) {
+            continue;
+        }
+        files.push((name, entry.path()));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut entries = Vec::new();
+    for (name, path) in files {
+        if entries.len() >= MAX_ENTRIES {
+            break;
+        }
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_symlink() || !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if raw.contains('\0') {
+            continue;
+        }
+        let Some((title, body, kind)) = convert_claude_note(&name, &raw) else {
+            continue;
+        };
+        let scrubbed_title = scrub(&title).into_owned();
+        let scrubbed_body = scrub(&body).into_owned();
+        let source_name = format!("claude:{account}/{folder}/{name}");
+        if let Ok(entry) = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind) {
+            entries.push(entry);
+        }
+    }
+
+    finish(entries)
+}
+
+fn scan_all_sources(home: &Path, expected: Option<&BTreeSet<String>>) -> Vec<ClaudeSource> {
+    let home_prefix = home.to_str().map(sanitize).unwrap_or_default();
+    let mut accounts = Vec::new();
+    if let Ok(entries) = fs::read_dir(home) {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name == ".claude" || (name.starts_with(".claude-") && !name.ends_with(".lock")) {
+                accounts.push(name);
+            }
+        }
+    }
+    accounts.sort();
+
+    let mut sources = Vec::new();
+    for account in accounts {
+        let projects_dir = home.join(&account).join("projects");
+        if reject_symlink(&projects_dir).is_err() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&projects_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            let Some(folder) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !valid_folder_name(&folder) {
+                continue;
+            }
+            let mem_dir = entry.path().join("memory");
+            if reject_symlink(&mem_dir).is_err() {
+                continue;
+            }
+            let note_count = count_notes(&mem_dir);
+            if note_count == 0 {
+                continue;
+            }
+            let resolved = discover_real_cwd(&entry.path(), &folder);
+            let label = format_label(&folder, &home_prefix);
+            let project_label = resolved
+                .as_deref()
+                .map(project::label_from_cwd)
+                .unwrap_or_else(|| derive_short_label(&label));
+            let matches_current = expected.is_some_and(|exp| {
+                exp.contains(&folder)
+                    || resolved
+                        .as_deref()
+                        .and_then(|p| p.to_str())
+                        .is_some_and(|s| exp.contains(&sanitize(s)))
+            });
+            let source_id = format!("{account}/{folder}");
+            sources.push(ClaudeSource {
+                source_id,
+                account: account.clone(),
+                folder,
+                label,
+                project_label,
+                resolved_cwd: resolved.and_then(|p| p.to_str().map(str::to_owned)),
+                note_count,
+                matches_current,
+            });
+        }
+    }
+    sources
+}
+
+fn parse_source_spec(spec: &str) -> Result<(&str, &str), Error> {
+    if let Some((account, folder)) = spec.split_once('/') {
+        if !valid_account_name(account) || !valid_folder_name(folder) {
+            return Err(Error::Invalid);
+        }
+        Ok((account, folder))
+    } else if valid_folder_name(spec) {
+        Ok((".claude", spec))
+    } else {
+        Err(Error::Invalid)
+    }
+}
+
+fn valid_account_name(account: &str) -> bool {
+    (account == ".claude" || account.starts_with(".claude-"))
+        && account.len() <= 128
+        && !account.contains(['/', '\\', '\0', ':', '.'])
+            .then_some(false)
+            .unwrap_or(false)
+        && {
+            let mut comps = Path::new(account).components();
+            matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+        }
+}
+
+fn resolve_source_target(
+    memory_root: &Path,
+    src: &ClaudeSource,
+) -> Result<(String, String), Error> {
+    if let Some(cwd_str) = src.resolved_cwd.as_deref() {
+        let cwd = Path::new(cwd_str);
+        if cwd.is_dir()
+            && let Ok(id) = project::resolve(memory_root, cwd)
+        {
+            let label = project::label_from_cwd(cwd);
+            return Ok((id, label));
+        }
+    }
+    // Projeto cujo diretório original não existe mais: usa ID estável pelo nome da pasta do Claude.
+    let id = fingerprint(format!("claude-archive:{}", src.folder).as_bytes());
+    Ok((id, src.project_label.clone()))
+}
+
+fn count_existing_notes(memory_root: &Path, project_id: &str) -> usize {
+    let Ok(store) = project::open_store(memory_root, project_id, None) else {
+        return 0;
+    };
+    if !store.path().is_dir() {
+        return 0;
+    }
+    store.current_notes().map(|v| v.len()).unwrap_or(0)
+}
+
+/// Descobre o `cwd` real da pasta do Claude olhando o campo `"cwd"` dos `.jsonl` ou
+/// reconstruindo o caminho a partir do filesystem existente.
+fn discover_real_cwd(project_dir: &Path, folder: &str) -> Option<PathBuf> {
+    if let Some(cwd) = read_cwd_from_jsonl(project_dir)
+        && cwd.is_dir()
+    {
+        return Some(cwd);
+    }
+    reconstruct_existing_path(folder)
+}
+
+fn read_cwd_from_jsonl(project_dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(project_dir).ok()?;
+    let mut jsonls: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() || ft.is_symlink() {
+            continue;
+        }
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.ends_with(".jsonl"))
+        {
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            jsonls.push((mtime, entry.path()));
+        }
+    }
+    jsonls.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in jsonls.into_iter().take(MAX_JSONL_SCAN_FILES) {
+        let Ok(file) = fs::File::open(&path) else {
+            continue;
+        };
+        let reader = BufReader::new(file);
+        for line in reader.lines().take(MAX_JSONL_SCAN_LINES).flatten() {
+            if !line.contains("\"cwd\"") {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line)
+                && let Some(cwd) = val.get("cwd").and_then(|v| v.as_str())
+            {
+                let path = PathBuf::from(cwd);
+                if path.is_absolute() && path.is_dir() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Reconstrói um diretório real em `/` cujo `sanitize(path)` coincide com `folder`.
+fn reconstruct_existing_path(folder: &str) -> Option<PathBuf> {
+    let rest = folder.strip_prefix('-')?;
+    let mut steps = 0usize;
+    fn walk(current: &Path, remaining: &str, steps: &mut usize) -> Option<PathBuf> {
+        if *steps > 200 {
+            return None;
+        }
+        *steps += 1;
+        if remaining.is_empty() {
+            return current.is_dir().then(|| current.to_path_buf());
+        }
+        let entries = fs::read_dir(current).ok()?;
+        let mut candidates: Vec<(usize, PathBuf, &str)> = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let san = sanitize(&name);
+            if san.is_empty() {
+                continue;
+            }
+            if remaining == san {
+                candidates.push((san.len(), entry.path(), ""));
+            } else if let Some(tail) = remaining.strip_prefix(&san)
+                && let Some(after_dash) = tail.strip_prefix('-')
+            {
+                candidates.push((san.len(), entry.path(), after_dash));
+            }
+        }
+        // Prefere o casamento mais longo (ex.: `hangar-dev` antes de `hangar`).
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, next_path, next_rem) in candidates {
+            if let Some(found) = walk(&next_path, next_rem, steps) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    walk(Path::new("/"), rest, &mut steps)
+}
+
+fn derive_short_label(label: &str) -> String {
+    let trimmed = label.trim_matches('-');
+    if trimmed.is_empty() {
+        return "projeto".to_owned();
+    }
+    trimmed.to_owned()
+}
+
+fn valid_folder_name(folder: &str) -> bool {
+    if folder.is_empty() || folder.len() > 255 || folder.contains(['/', '\\', '\0', ':']) {
+        return false;
+    }
+    let mut comps = Path::new(folder).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+fn is_note_file(name: &str) -> bool {
+    name.ends_with(".md")
+        && !name.starts_with('.')
+        && !name.eq_ignore_ascii_case("memory.md")
+}
+
+fn count_notes(mem_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(mem_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|ft| ft.is_file() && !ft.is_symlink())
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(is_note_file)
+                && entry.metadata().is_ok_and(|m| m.len() > 0 && m.len() <= MAX_FILE_BYTES)
+        })
+        .count()
+}
+
+fn format_label(folder: &str, home_prefix: &str) -> String {
+    let stripped = if !home_prefix.is_empty() {
+        folder
+            .strip_prefix(home_prefix)
+            .map(|s| s.trim_start_matches('-'))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(folder)
+    } else {
+        folder
+    };
+    stripped.trim_start_matches('-').to_owned()
+}
+
+fn convert_claude_note(file_name: &str, raw: &str) -> Option<(String, String, Kind)> {
+    let clean = raw.replace("\r\n", "\n");
+    let text = clean.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (meta, body_raw, has_frontmatter) = parse_claude_frontmatter(text);
+    let mut body = body_raw.trim().to_owned();
+    let mut h1 = None;
+    if let Some(first_line) = body.lines().next()
+        && let Some(stripped) = first_line.strip_prefix("# ")
+    {
+        let heading = stripped.trim();
+        if !heading.is_empty() {
+            h1 = Some(heading.to_owned());
+            let rest = body[first_line.len()..].trim();
+            if !rest.is_empty() {
+                body = rest.to_owned();
+            }
+        }
+    }
+
+    let stem = file_name
+        .strip_suffix(".md")
+        .unwrap_or(file_name)
+        .replace(['_', '-'], " ");
+    let title = meta
+        .name
+        .filter(|s| !s.trim().is_empty())
+        .or(h1.clone())
+        .unwrap_or(stem);
+    let title = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if title.is_empty() || body.is_empty() {
+        return None;
+    }
+
+    if let Some(desc) = meta.description.filter(|s| !s.trim().is_empty()) {
+        let head: String = body.chars().take(240).collect();
+        if !head.to_lowercase().contains(&desc.to_lowercase()) {
+            body = format!("{desc}\n\n{body}");
+        }
+    }
+
+    let lower_stem = file_name.to_lowercase();
+    let kind = match meta.kind.as_deref().map(str::to_lowercase).as_deref() {
+        Some("feedback" | "rule" | "decision") => Kind::Decision,
+        Some("solution" | "resolution" | "fix") => Kind::Solution,
+        Some("project" | "user" | "reference" | "note") => Kind::Note,
+        _ if ["fix", "erro", "bug", "gotcha", "solucao"]
+            .iter()
+            .any(|kw| lower_stem.contains(kw)) =>
+        {
+            Kind::Solution
+        }
+        _ if ["feedback", "regra", "decisao", "decision"]
+            .iter()
+            .any(|kw| lower_stem.contains(kw)) =>
+        {
+            Kind::Decision
+        }
+        _ if has_frontmatter || h1.is_some() => Kind::Note,
+        // Arquivo solto sem frontmatter nem heading vai para `inbox/` para o Sonho organizar.
+        _ => Kind::Inbox,
+    };
+
+    Some((title, body, kind))
+}
+
+#[derive(Default)]
+struct ClaudeFrontmatter {
+    name: Option<String>,
+    description: Option<String>,
+    kind: Option<String>,
+}
+
+fn parse_claude_frontmatter(text: &str) -> (ClaudeFrontmatter, &str, bool) {
+    let Some(rest) = text.strip_prefix("---\n") else {
+        return (ClaudeFrontmatter::default(), text, false);
+    };
+    let Some(end) = rest.find("\n---") else {
+        return (ClaudeFrontmatter::default(), text, false);
+    };
+    let block = &rest[..end];
+    let after = &rest[end + 4..];
+    let body = after.strip_prefix('\n').unwrap_or(after);
+    let mut fm = ClaudeFrontmatter::default();
+    for line in block.lines() {
+        if line.starts_with([' ', '\t', '-']) {
+            continue;
+        }
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let val = val
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .trim()
+            .to_owned();
+        if val.is_empty() {
+            continue;
+        }
+        match key.trim().to_ascii_lowercase().as_str() {
+            "name" | "title" => fm.name = Some(val),
+            "description" => fm.description = Some(val),
+            "type" => fm.kind = Some(val),
+            _ => {}
+        }
+    }
+    (fm, body, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_import_discovers_matching_project_and_converts_frontmatter_to_okf_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let repo = home.join("projetos/meu-app");
+        fs::create_dir_all(&repo).unwrap();
+        let folder = sanitize(repo.to_str().unwrap());
+        let mem = home.join(".claude/projects").join(&folder).join("memory");
+        fs::create_dir_all(&mem).unwrap();
+        fs::write(mem.join("MEMORY.md"), "# Index\n- [a](a.md)\n").unwrap();
+        fs::write(
+            mem.join("feedback_branch.md"),
+            "---\nname: Regra de branch\ndescription: MRs vão sempre para main\ntype: feedback\n---\nSempre abrir MR para main, nunca develop.\n",
+        )
+        .unwrap();
+        fs::write(
+            mem.join("fix_erro_nuget.md"),
+            "# Erro 401 no NuGet\n\nCarregar variáveis pelo zsh interativo.\n",
+        )
+        .unwrap();
+        fs::write(
+            mem.join("rascunho.md"),
+            "Anotação solta sem cabeçalho nem frontmatter.\n",
+        )
+        .unwrap();
+
+        let sources = list_sources(home, &repo);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].folder, folder);
+        assert_eq!(sources[0].source_id, format!(".claude/{folder}"));
+        assert_eq!(sources[0].project_label, "meu-app");
+        assert_eq!(sources[0].note_count, 3);
+        assert!(sources[0].matches_current);
+
+        let preview = preview_dir(home, &sources[0].source_id).unwrap();
+        assert_eq!(preview.entries.len(), 3);
+        let fb = preview
+            .entries
+            .iter()
+            .find(|e| e.title == "Regra de branch")
+            .unwrap();
+        assert_eq!(fb.kind, Kind::Decision);
+        assert_eq!(fb.id, "decisions/regra-de-branch");
+        assert!(fb.body.contains("MRs vão sempre para main"));
+        let fix = preview
+            .entries
+            .iter()
+            .find(|e| e.title == "Erro 401 no NuGet")
+            .unwrap();
+        assert_eq!(fix.kind, Kind::Solution);
+        assert_eq!(fix.id, "solutions/erro-401-no-nuget");
+        let raw = preview
+            .entries
+            .iter()
+            .find(|e| e.title == "rascunho")
+            .unwrap();
+        assert_eq!(raw.kind, Kind::Inbox);
+        assert_eq!(raw.id, "inbox/rascunho");
+    }
+
+    #[test]
+    fn claude_global_import_scans_multiple_accounts_and_routes_each_project_to_readable_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let memory_root = home.join(".hangar/memory");
+        let app_a = home.join("projetos/app-alfa");
+        let app_b = home.join("projetos/app-beta");
+        fs::create_dir_all(&app_a).unwrap();
+        fs::create_dir_all(&app_b).unwrap();
+
+        let folder_a = sanitize(app_a.to_str().unwrap());
+        let folder_b = sanitize(app_b.to_str().unwrap());
+        let mem_a = home.join(".claude/projects").join(&folder_a).join("memory");
+        let mem_b = home
+            .join(".claude-conta-2/projects")
+            .join(&folder_b)
+            .join("memory");
+        fs::create_dir_all(&mem_a).unwrap();
+        fs::create_dir_all(&mem_b).unwrap();
+
+        fs::write(
+            home.join(".claude/projects")
+                .join(&folder_a)
+                .join("sess.jsonl"),
+            format!("{{\"cwd\":\"{}\"}}\n", app_a.display()),
+        )
+        .unwrap();
+        fs::write(
+            mem_a.join("feedback_a.md"),
+            "---\nname: Regra Alfa\ntype: feedback\n---\nSempre validar entrada.\n",
+        )
+        .unwrap();
+        fs::write(
+            mem_b.join("fix_b.md"),
+            "# Correção Beta\n\nReiniciar serviço após troca.\n",
+        )
+        .unwrap();
+
+        let groups = list_project_groups(home, &memory_root).unwrap();
+        assert_eq!(groups.len(), 2);
+        let report = import_by_project(home, &memory_root, None).unwrap();
+        assert_eq!(report.imported_notes, 2);
+        assert_eq!(report.projects.len(), 2);
+
+        let private = crate::settings::private_root(&memory_root).unwrap();
+        assert!(private.join("app-alfa/decisions/regra-alfa.md").is_file());
+        assert!(private.join("app-beta/solutions/correcao-beta.md").is_file());
+        assert!(private.join("index.md").is_file());
+
+        // Segunda execução é idempotente (0 novas notas).
+        let second = import_by_project(home, &memory_root, None).unwrap();
+        assert_eq!(second.imported_notes, 0);
+    }
+
+    #[test]
+    fn claude_import_rejects_traversal_folder_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["", "..", "../etc", "a/b", "a\\b", ".claude/../etc", "outra/proj"] {
+            assert!(matches!(preview_dir(dir.path(), bad), Err(Error::Invalid)));
+        }
+    }
+}
