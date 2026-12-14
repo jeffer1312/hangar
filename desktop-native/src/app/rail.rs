@@ -23,7 +23,8 @@ const MAX_TICKS: usize = 12;
 const PREVIEW_PROMPT_CHARS: usize = 160;
 const PREVIEW_REPLY_CHARS: usize = 200;
 
-fn rail_fits(list: &ListState, rows: usize) -> bool {
+/// Quantas riscas o marcador desenha na lista medida, ou `None` quando ele não aparece.
+fn rail_layout(list: &ListState, rows: usize) -> Option<usize> {
     let size = list.viewport_bounds().size;
     let (width, height) = (f32::from(size.width), f32::from(size.height));
     // Antes do primeiro layout a lista mede zero: aí desenha, e a medida certa decide no quadro seguinte.
@@ -31,7 +32,9 @@ fn rail_fits(list: &ListState, rows: usize) -> bool {
     // As setas ficam fora da pilha: sem altura para elas, passariam por cima do cabeçalho e do campo.
     let short = height > 0. && height < 2. * (MARGIN + RAIL_BUTTON + RAIL_BUTTON_GAP) + RAIL_SLOT;
     // Uma pergunta só não é navegação.
-    !narrow && !short && rows >= 2
+    if narrow || short || rows < 2 { return None; }
+    let usable = (if height > 0. { height } else { 600. } - 2. * (MARGIN + RAIL_BUTTON + RAIL_BUTTON_GAP)).max(RAIL_SLOT);
+    Some((((usable + RAIL_TICK_GAP) / (RAIL_SLOT + RAIL_TICK_GAP)).floor() as usize).min(MAX_TICKS))
 }
 
 /// Trechos `[início, fim)` das perguntas que cada risca representa: uma por risca enquanto couberem.
@@ -103,28 +106,26 @@ impl Hangar {
         }
     }
 
-    pub(super) fn rail_shown(&self) -> bool { rail_fits(&self.list_state, self.rail_rows.len()) }
+    pub(super) fn rail_shown(&self) -> bool { rail_layout(&self.list_state, self.rail_rows.len()).is_some() }
 
-    /// A lista grava a largura nova no prepaint dela, depois deste desenho: se ela muda a decisão do marcador, a conversa
-    /// desenha de novo, senão as setas ou a pílula ficam com a largura anterior até outro evento.
+    /// A lista grava o tamanho novo no prepaint dela, depois deste desenho: se ele muda o marcador (aparecer ou quantas
+    /// riscas cabem), a conversa desenha de novo, senão as setas, as riscas ou a pílula ficam com a medida anterior.
     pub(super) fn rail_watch(&self) -> impl IntoElement {
-        let (list, rows, shown, pane) = (self.list_state.clone(), self.rail_rows.len(), self.rail_shown(), self.panes.conversation.entity_id());
+        let (list, rows, pane) = (self.list_state.clone(), self.rail_rows.len(), self.panes.conversation.entity_id());
+        let drawn = rail_layout(&list, rows);
         canvas(move |_, window, cx| {
             // Avisada no meio do desenho, a área só fica marcada e nenhum quadro é pedido: o aviso vai para o próximo.
-            if rail_fits(&list, rows) != shown { window.on_next_frame(move |_, cx| App::notify(cx, pane)); }
+            if rail_layout(&list, rows) != drawn { window.on_next_frame(move |_, cx| App::notify(cx, pane)); }
         }, |_, _, _, _| {}).absolute().size_0()
     }
 
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.rail_shown() { return None; }
-        let height = f32::from(self.list_state.viewport_bounds().size.height);
+        let capacity = rail_layout(&self.list_state, self.rail_rows.len())?;
         let events = &self.chat.events;
         let rows = &self.rail_rows;
         // Colada no fim, o topo lógico passa do último item e acende a última pergunta.
         let top = self.list_state.logical_scroll_top().item_ix;
         let active = rows.partition_point(|&(row, _)| row <= top).saturating_sub(1);
-        let usable = (if height > 0. { height } else { 600. } - 2. * (MARGIN + RAIL_BUTTON + RAIL_BUTTON_GAP)).max(RAIL_SLOT);
-        let capacity = (((usable + RAIL_TICK_GAP) / (RAIL_SLOT + RAIL_TICK_GAP)).floor() as usize).min(MAX_TICKS);
         let hover = self.rail_hover;
         // Com três perguntas o marcador vira atalho de verdade: a primeira risca leva a âncora da dica.
         let anchored_tip = rows.len() >= 3 && self.tour.tip_pending("rail");
