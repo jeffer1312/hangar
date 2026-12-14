@@ -328,7 +328,16 @@ pub fn list_projects(memory_root: &Path) -> Result<Vec<ProjectInfo>, Error> {
         let (id, label) = if let Some((id, label)) = by_dir.get(dir_name.as_str()) {
             ((*id).to_owned(), (*label).to_owned())
         } else if let Some((id, label)) = read_dir_project_meta(&dir) {
-            (id, label.unwrap_or_else(|| dir_name.clone()))
+            let clean = label
+                .filter(|l| !is_hex64(l))
+                .unwrap_or_else(|| {
+                    if is_hex64(&dir_name) {
+                        format!("Projeto {}", &id[..id.len().min(8)])
+                    } else {
+                        dir_name.clone()
+                    }
+                });
+            (id, clean)
         } else if is_hex64(&dir_name) {
             let short = &dir_name[..8];
             (dir_name.clone(), format!("Projeto {short}"))

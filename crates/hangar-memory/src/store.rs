@@ -228,13 +228,17 @@ impl Store {
             let meta_path = dir.join("project.json");
             if !meta_path.try_exists()? {
                 reject_symlink(&meta_path)?;
-                let label = self.label.as_deref().unwrap_or_else(|| {
-                    self.root
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(id)
-                });
-                let data = serde_json::json!({"id": id, "label": label}).to_string();
+                let fallback_name = self
+                    .root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|name| {
+                        !(name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+                    });
+                let data = match self.label.as_deref().or(fallback_name) {
+                    Some(label) => serde_json::json!({"id": id, "label": label}).to_string(),
+                    None => serde_json::json!({"id": id}).to_string(),
+                };
                 let _ = hangar_core::fs::atomic_write(&meta_path, data.as_bytes());
             }
         }
