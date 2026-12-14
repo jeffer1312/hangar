@@ -3,32 +3,27 @@ import { Pressable, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedProps, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Defs, G, Line, Polygon, Polyline, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
+import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { GrowFill, Panel } from '../usage/CostsVisuals';
+import { GrowFill } from '../usage/CostsVisuals';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import { hexParaRgb, type StatusGlow, type StatusPoint } from '@hangar/core';
+import { hexParaRgb, providerName, type Provider, type StatusSessionUse, type StatusPcBlock, type StatusHostBlock, type StatusGlow, type StatusPoint } from '@hangar/core';
 import { HangarMark } from '../../ui/HangarMark';
 import { INK, MONO, RADIUS, SPACE } from '../../theme/scale';
-import { BANDS, bytes, num } from './format';
+import { BANDS, bandName, bandsOf, bytes, duration, isHot, num, pct, since, stateText } from './format';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** Cartão de um bloco: título, a linha de resumo embaixo dele (como no celular do mock) e o realce de quem veio da lista de atenção. */
-export function Block({ title, hint, dot, right, flash, onLayout, children }: {
-  title: string; hint?: string; dot?: string; right?: ReactNode; flash?: boolean; onLayout?: (y: number) => void; children: ReactNode;
-}) {
+export function Block({ title, hint, right, children }: { title: string; hint?: string; right?: ReactNode; children: ReactNode }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  return <View onLayout={(e) => onLayout?.(e.nativeEvent.layout.y)}
-    style={{ borderRadius: RADIUS.lg, borderWidth: 1, borderColor: flash ? withAlpha(c.accent, 0.7) : 'transparent' }}>
-    <Panel title={title}>
-      {hint ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5], marginTop: -SPACE[2] }}>
-        {dot ? <View style={{ width: 7, height: 7, flexShrink: 0, borderRadius: RADIUS.full, backgroundColor: dot }} /> : null}
-        <Text style={{ flex: 1, color: c.muted, fontSize: theme.base.text.xs }}>{hint}</Text>
-      </View> : null}
+  return <View style={{ paddingTop: SPACE[2], gap: SPACE[2], borderTopColor: c.border, borderTopWidth: 1 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: SPACE[1] }}>
+      <Text accessibilityRole="header" style={{ color: c.text, ...theme.type.control }}>{title}</Text>
       {right}
-      {children}
-    </Panel>
+    </View>
+    {hint ? <Text style={{ color: c.muted, ...theme.type.caption }}>{hint}</Text> : null}
+    {children}
   </View>;
 }
 
@@ -287,14 +282,6 @@ export function useSeriesColors(): { accent: string; green: string; amber: strin
   return { accent: c.accent, ...(c.dark ? SERIES.dark : SERIES.light), muted: c.muted };
 }
 
-/** A cor misturada com preto (`color-mix(… k, #000)` do mock), opaca: os blocos do mapa de memória escurecem um a um. */
-export function shade(color: string, k: number): string {
-  const rgb = rgbOf(color);
-  if (!rgb) return color;
-  const f = Math.max(0, Math.min(1, k));
-  return `rgb(${rgb.map((v) => Math.round(v * f)).join(',')})`;
-}
-
 /** As faixas na ordem dos anéis, prontas para o `RingArcs`; sem valor, a faixa fica vazia. */
 export const bandParts = (values: readonly number[] | undefined, colors: ReturnType<typeof useBandColors>) =>
   BANDS.map((b, i) => ({ value: values?.[i] ?? 0, color: colors[b] }));
@@ -335,16 +322,129 @@ export function RingArcs({ cx, r, width, parts }: { cx: number; r: number; width
 }
 
 /** Minigráfico sem toque, de uma série crua (CPU por rodada). */
-export const MiniSpark = memo(function MiniSpark({ values, color, width, height, max }: { values: number[]; color: string; width: number; height: number; max?: number }) {
-  if (values.length < 2) return <View style={{ width, height }} />;
+export const MiniSpark = memo(function MiniSpark({ values, color, width, height, max, stretch }: { values: number[]; color: string; width: number; height: number; max?: number; stretch?: boolean }) {
+  if (values.length < 2) return <View style={{ height }} />;
   const top = max ?? (Math.max(...values) * 1.15 || 1);
   const x = (i: number) => i / (values.length - 1) * width;
   const y = (v: number) => height - Math.min(1, v / top) * (height - 2) - 1;
   const line = values.map((v, i) => `${x(i)},${y(v)}`).join(' ');
-  return <Svg width={width} height={height}>
+  return <Svg width={stretch ? '100%' : width} height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
+    {[0.25, 0.5, 0.75].map((f) => <Line key={f} x1={0} x2={width} y1={f * height} y2={f * height} stroke={color} strokeOpacity={0.18} strokeDasharray="2 3" />)}
     <Polygon points={`0,${height} ${line} ${width},${height}`} fill={color} fillOpacity={0.18} />
     <Polyline points={line} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" />
   </Svg>;
+});
+
+/** O relógio atualiza só o botão, sem reler o servidor nem redesenhar as sessões. */
+export function StatusRefresh({ generatedAt, busy, onPress }: { generatedAt?: string; busy?: boolean; onPress: () => void }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!generatedAt || busy) return;
+    const timer = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [generatedAt, busy]);
+  const age = Date.now() - Date.parse(generatedAt ?? '');
+  const label = busy ? m.status_loading() : !Number.isFinite(age) ? m.status_refresh() : age < 1000 ? m.status_updated_now()
+    : m.status_updated_ago({ time: age < 60_000 ? m.status_updated_seconds({ n: String(Math.floor(age / 1000)) }) : duration(age) });
+  return <Pressable accessibilityRole="button" accessibilityLabel={m.status_refresh()} accessibilityValue={{ text: label }}
+    accessibilityState={{ busy, disabled: busy }} disabled={busy} onPress={() => { haptic.selection(); onPress(); }}
+    style={{ minHeight: 44, minWidth: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: SPACE[1] }}>
+    <Icon name="RefreshCw" size={15} color={c.muted} />
+    <Text style={{ color: c.muted, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>{label}</Text>
+  </Pressable>;
+}
+
+export function Track({ value, color, height = 6 }: { value: number; color: string; height?: number }) {
+  const c = useSettingsColors();
+  return <View style={{ height, borderRadius: RADIUS.full, overflow: 'hidden', backgroundColor: withAlpha(c.text, 0.1) }}>
+    <View style={{ height, width: `${Math.max(0, Math.min(100, value))}%`, minWidth: value > 0 ? 2 : 0, borderRadius: RADIUS.full, backgroundColor: color }} />
+  </View>;
+}
+
+/** A mesma legenda serve às barras do resumo e aos anéis da visão geral. */
+export function GroupTable({ host, pc, compact }: { host: StatusHostBlock; pc: StatusPcBlock; compact?: boolean }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const [expanded, setExpanded] = useState(false);
+  const colors = useBandColors();
+  const bands = bandsOf({ host, pc });
+  const number = (value: string, color = c.text) => <Text adjustsFontSizeToFit minimumFontScale={0.8} numberOfLines={1}
+    style={{ flex: 1, color, textAlign: 'right', fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] }}>{value}</Text>;
+  const bar = (parts: number[]) => <View style={{ flex: 1, paddingLeft: SPACE[2] }}>
+    <View style={{ flexDirection: 'row', height: 5, overflow: 'hidden', backgroundColor: c.border, borderRadius: RADIUS.full }}>
+      {BANDS.map((b, i) => <View key={b} style={{ backgroundColor: colors[b], width: `${parts[i] * 100}%` }} />)}
+    </View>
+  </View>;
+  return <View>
+    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+      <Pressable accessibilityLabel={m.status_group_label()} accessibilityRole="button" accessibilityState={{ expanded }}
+        onPress={() => { haptic.selection(); setExpanded(!expanded); }}
+        style={{ width: '38%', minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
+        <Text style={{ flexShrink: 1, color: c.muted, fontSize: theme.base.text.xxs }}>{m.status_group_label()}</Text>
+        <Icon name="Info" size={14} color={c.muted} />
+      </Pressable>
+      {number(m.status_server_memory(), c.muted)}{number(m.status_server_cpu(), c.muted)}
+    </View>
+    {compact && bands ? <View style={{ flexDirection: 'row', marginTop: -SPACE[1], marginBottom: SPACE[1] }}>
+      <View style={{ width: '38%' }} />{bar(bands.mem)}{bar(bands.cpu)}
+    </View> : null}
+    {BANDS.map((b) => <View accessible key={b} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 26 }}>
+      <View style={{ width: '38%', flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
+        <View style={{ width: 9, height: 9, borderRadius: 3, backgroundColor: colors[b] }} />
+        <Text style={{ flexShrink: 1, color: c.text, fontSize: theme.base.text.xxs }}>{bandName(b)}</Text>
+      </View>
+      {number(bytes(pc[b].rss_bytes))}{number(pct(pc[b].cpu_pct))}
+    </View>)}
+    {!compact ? <View accessible style={{ flexDirection: 'row', alignItems: 'center', minHeight: 30, borderTopWidth: 1, borderTopColor: c.border }}>
+      <Text style={{ width: '38%', fontSize: theme.base.text.xxs, color: c.muted }}>{m.status_usage_free_now()}</Text>
+      {number(bytes(host.mem_available), c.muted)}{number(host.cpu_pct === undefined ? '—' : pct(Math.max(0, 100 - host.cpu_pct)), c.muted)}
+    </View> : null}
+    {expanded ? <Text style={{ ...theme.type.caption, padding: SPACE[2], backgroundColor: c.hover, color: c.muted, borderRadius: RADIUS.sm }}>
+      {m.status_usage_hint()} {m.status_pc_rings()}
+    </Text> : null}
+  </View>;
+}
+
+export const SessionLine = memo(function SessionLine({ s, onOpen, compact }: { s: StatusSessionUse; onOpen?: (name: string) => void; compact?: boolean }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const hot = compact ? (s.cpu_pct ?? 0) > 50 : isHot(s);
+  const tone = hot ? theme.tokens.status.warning : c.dark ? '#5cd6cc' : '#007c85';
+  const provider = providerName(s.provider as Provider);
+  const kind = s.headless ? m.status_kind_headless() : m.status_kind_terminal();
+  const state = stateText(s);
+  const age = since(s.created_at);
+  const cpu = pct(s.cpu_pct);
+  const memory = bytes(s.rss_bytes);
+  const label = compact ? `${s.name}, ${provider}, ${cpu}` : m.status_table_row({ name: s.name, kind: `${provider} · ${kind}`, state, cpu, memory, age });
+  return <Pressable disabled={!onOpen} accessibilityRole={onOpen ? 'button' : undefined} accessibilityLabel={label}
+    onPress={() => { haptic.selection(); onOpen?.(s.name); }}
+    style={({ pressed }) => ({ minHeight: 44, padding: SPACE[2], gap: SPACE[1], borderTopWidth: hot ? 0 : 1, borderTopColor: c.border,
+      borderRadius: hot ? RADIUS.sm : 0, backgroundColor: pressed ? c.hover : hot ? withAlpha(tone, 0.09) : 'transparent' })}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
+      <Text style={{ flex: 1, color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{s.name}</Text>
+      {onOpen ? <Icon name="ChevronRight" size={14} color={c.faint} /> : null}
+    </View>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1], maxWidth: '38%', minWidth: 60 }}>
+        <ProviderGlyph provider={s.provider} size={14} inline />
+        <Text style={{ flexShrink: 1, fontSize: theme.base.text.xxs, color: c.muted }}>{provider}</Text>
+      </View>
+      <View style={{ flex: 1 }}>
+        <MiniSpark values={s.cpu_series} color={tone} width={120} height={23} stretch />
+      </View>
+      <View style={{ minWidth: 60, gap: SPACE[0.5] }}>
+        <Text style={{ color: hot ? tone : c.text, textAlign: 'right', fontSize: theme.base.text.sm, fontVariant: ['tabular-nums'], fontWeight: theme.base.weight.bold }}>{cpu}</Text>
+        <Track value={s.cpu_pct ?? 0} color={tone} height={3} />
+      </View>
+    </View>
+    {!compact ? <View style={{ flexDirection: 'row', gap: SPACE[2], alignItems: 'center' }}>
+      <Text style={{ flex: 1, color: c.muted, fontSize: theme.base.text.xxxs }}>{`${state} · ${kind} · ${m.status_table_open_for({ time: age })}`}</Text>
+      <Text style={{ color: c.text, fontSize: theme.base.text.xxs }}>{memory}</Text>
+    </View> : null}
+  </Pressable>;
 });
 
 /** O brilho do mock (um disco borrado a 55 %): gradiente radial que some na borda, sem contorno. */

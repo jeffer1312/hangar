@@ -11940,6 +11940,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
         if note.anchor == crate::tour::anchors::THEMES_GALLERY { self.open_settings(settings::Page::Appearance, window, cx); }
+        if note.anchor == crate::tour::anchors::STATUS_TABS { self.open_settings(settings::Page::Status, window, cx); }
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
@@ -12147,7 +12148,10 @@ impl Hangar {
                     surface.anchor = anchor;
                     break (surface, bounds);
                 }
-                None if surface.kind == crate::tour::Kind::News && surface.anchor == crate::tour::anchors::MEMORY_SEMANTIC => {
+                None if surface.kind == crate::tour::Kind::News && crate::tour::anchors::dismiss_missing_news(
+                    &surface.anchor, self.settings == Some(settings::Page::Status) && self.api.is_some()
+                        && !self.active_invite() && self.device.status.has_tabs(),
+                ) => {
                     self.tour.choose(&surface.id, crate::tour::Choice::Close);
                     return None;
                 }

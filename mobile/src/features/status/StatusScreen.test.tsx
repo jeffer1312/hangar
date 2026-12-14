@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, useEffect, useSyncExternalStore, type ReactNode } from 'react';
+import { act, createElement, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,23 +14,10 @@ const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 't
 
 type Bucket = { server: Server; error: string | null; offlineSince?: number };
 const calls = vi.hoisted(() => ({
-  getStatus: vi.fn(), getPeerStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(), push: vi.fn(), setParams: vi.fn(), scrollTo: vi.fn(),
+  getStatus: vi.fn(), getPeerStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(), push: vi.fn(), setParams: vi.fn(),
   params: {} as { jump?: string }, paramsListeners: new Set<() => void>(), pathname: '/',
-  // Com valor, todo View informa essa posição ao montar (o mock do react-native não mede nada).
-  layoutY: undefined as number | undefined,
   servers: [] as Server[], activeId: null as string | null, byServer: [] as Bucket[],
 }));
-
-vi.mock('react-native', async (original) => {
-  const rn = await original<Record<string, unknown> & { View: (props: Record<string, unknown>) => ReactNode }>();
-  const View = (props: { onLayout?: (e: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void }) => {
-    useEffect(() => {
-      if (calls.layoutY !== undefined) props.onLayout?.({ nativeEvent: { layout: { x: 0, y: calls.layoutY, width: 320, height: 100 } } });
-    }, []);
-    return createElement(rn.View, props);
-  };
-  return { ...rn, View };
-});
 
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
@@ -55,24 +42,28 @@ vi.mock('expo-router', async () => {
     setParams: (p: { jump?: string }) => { calls.setParams(p); calls.params = { ...calls.params, ...p }; calls.paramsListeners.forEach((l) => l()); },
   };
   const subscribe = (l: () => void) => { calls.paramsListeners.add(l); return () => { calls.paramsListeners.delete(l); }; };
-  return { Stack: { Screen: () => null }, useFocusEffect: (cb: () => void | (() => void)) => { useEffect(() => cb(), [cb]); },
+  return { Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => options.headerRight?.() ?? null }, useFocusEffect: (cb: () => void | (() => void)) => { useEffect(() => cb(), [cb]); },
     useRouter: () => router, usePathname: () => calls.pathname, useLocalSearchParams: () => useSyncExternalStore(subscribe, () => calls.params) };
 });
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
-vi.mock('../config/Pagina', () => ({
-  Pagina: ({ children, scrollRef }: { children: ReactNode; scrollRef?: { current: unknown } }) => {
-    if (scrollRef) scrollRef.current = { scrollTo: calls.scrollTo };
-    return createElement('main', null, children);
-  },
+vi.mock('react-native-svg', async (original) => ({
+  ...await original<typeof import('react-native-svg')>(),
+  default: ({ width, children }: { width: number; children: ReactNode }) => createElement('svg', { width }, children),
+  Polygon: ({ points }: { points: string }) => createElement('polygon', { points }),
 }));
+vi.mock('expo-blur', async () => ({ BlurTargetView: (await import('react-native')).View }));
+vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
+vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: {} }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
+  getString: () => undefined, getNumber: () => undefined, getBoolean: () => undefined, set: vi.fn(), remove: vi.fn(),
+}) }));
 vi.mock('../config/InfoNotice', () => ({ InfoNotice: ({ text }: { text: string }) => createElement('p', null, text) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/AnchoredPanel', () => ({ AnchoredPanel: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? createElement('div', null, children) : null) }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: () => {}, erro: () => {} } }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: () => {}, success: () => {}, error: () => {} } }));
 vi.mock('../usage/CostsVisuals', () => ({
-  Panel: ({ title, children }: { title: string; children: ReactNode }) => createElement('section', { 'aria-label': title }, createElement('h3', null, title), children),
   GrowFill: () => null,
   Segmented: ({ options, onChange }: { options: { key: string; label: string }[]; onChange: (k: string) => void }) =>
     createElement('div', null, options.map((o) => createElement('button', { key: o.key, 'aria-label': o.label, onClick: () => onChange(o.key) }, o.label))),
@@ -83,9 +74,9 @@ vi.mock('../usage/ReportUI', () => ({
 }));
 
 import StatusScreen from './StatusScreen';
+import { railItems } from './machines';
 import { HealthIcon } from './HealthIcon';
 import { HealthPanel } from './HealthPanel';
-import { SPACE } from '../../theme/scale';
 import { bandsOf, bytes, memoryGroups, pct, sessionRows } from './format';
 import { dayIndex, dayStartOf, weekBounds } from './StatusBlocks';
 import { minutesBefore } from './StatusParts';
@@ -119,6 +110,12 @@ async function mount() {
 }
 const button = (c: HTMLElement, label: string) => c.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 
+async function tap(c: HTMLElement, label: string) {
+  const target = button(c, label);
+  expect(target, label).not.toBeNull();
+  await act(async () => target!.click());
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   calls.servers = [a];
@@ -129,7 +126,6 @@ beforeEach(() => {
   calls.getPeerStatus.mockReturnValue(new Promise(() => {}));
   calls.params = {};
   calls.pathname = '/';
-  calls.layoutY = undefined;
   _resetStatusFeedsForTests();
 });
 afterEach(async () => {
@@ -139,6 +135,184 @@ afterEach(async () => {
 });
 
 describe('tela Status', () => {
+  it.each(['tela', 'resumo'])('nova tentativa remota (%s) indica espera e consulta disponibilidade pelo servidor', async (surface) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.openStream.mockImplementation(() => fakeSource());
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    let pending = false;
+    let finish!: (value: StatusSnapshot) => void;
+    calls.getPeerStatus.mockImplementation((_server: Server, id: string, { light }: { light: boolean }) => {
+      if (id !== 'casa' || (surface === 'tela' && light)) return Promise.resolve(FIXTURE);
+      if (!pending) return Promise.reject(new Error('offline'));
+      return new Promise<StatusSnapshot>((resolve) => { finish = resolve; });
+    });
+    const c = document.createElement('div');
+    const root = createRoot(c);
+    roots.add(root);
+    await act(async () => root.render(createElement(surface === 'tela' ? StatusScreen : HealthIcon)));
+    if (surface === 'resumo') await tap(c, m.status_icon_label());
+    await tap(c, surface === 'tela' ? `Casa, ${m.status_pop_bad_one()}` : `Casa, ${m.status_error_title()}`);
+    expect(c.textContent).toContain(m.status_error_title());
+    pending = true;
+    await tap(c, m.status_retry());
+    expect(button(c, m.status_retry())).toBeNull();
+    expect(c.textContent).not.toContain(m.status_error_title());
+    if (surface === 'tela') expect(c.querySelector(`[aria-label="${m.status_loading()}"]`)).not.toBeNull();
+    else expect(c.textContent).toContain(m.status_loading());
+    await act(async () => finish({ ...FIXTURE, host: { ...FIXTURE.host!, cpus: 16 } }));
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
+    await tap(c, m.mobile_status_machine_unreachable({ name: 'VPS' }));
+    calls.getStatus.mockReturnValue(new Promise(() => {}));
+    await tap(c, m.status_check_availability());
+    expect(button(c, m.status_check_availability())).toBeNull();
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, { light: true });
+    expect(calls.getPeerStatus.mock.calls.some(([, id]) => id === 'vps')).toBe(false);
+  });
+
+  it('preserva período, filtro e ordem entre detalhes e abas da mesma máquina', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockImplementation(() => fakeSource());
+    calls.getPeerStatus.mockResolvedValue({ ...FIXTURE, attention: [] });
+    const c = await mount();
+    await tap(c, m.status_cpu_1h());
+    await tap(c, m.status_memory_title());
+    await tap(c, m.native_settings_back());
+    expect(c.textContent).toContain(m.status_axis_hour_ago());
+    await tap(c, m.status_sessions_title());
+    await tap(c, m.status_table_filter());
+    await tap(c, m.status_table_without_terminal());
+    await tap(c, m.status_table_sort());
+    await tap(c, m.status_table_sort_age());
+    await tap(c, m.status_tab_overview());
+    expect(c.textContent).toContain(m.status_axis_hour_ago());
+    await tap(c, m.status_sessions_title());
+    expect(button(c, m.status_table_filter())?.textContent).toContain(m.status_table_without_terminal());
+    expect(button(c, m.status_table_sort())?.textContent).toContain(m.status_table_sort_age());
+    await tap(c, 'Casa');
+    expect(button(c, m.status_table_filter())?.textContent).toContain(m.status_table_all());
+    expect(button(c, m.status_table_sort())?.textContent).toContain(m.status_server_cpu());
+  });
+
+  it('histórico parcial ocupa apenas o intervalo medido e deixa falhas em branco', async () => {
+    const at = Date.parse(FIXTURE.generated_at);
+    const history = [615, 600, 30, 15].map((seconds) => ({
+      ts: new Date(at - seconds * 1000).toISOString(), hangar: 1, agents: 2, rest: 3,
+    }));
+    calls.getStatus.mockResolvedValue({ ...FIXTURE, pc: { ...FIXTURE.pc!, cpu_history: history } });
+    calls.openStream.mockReturnValue(fakeSource());
+    const c = await mount();
+    const coverage = () => {
+      const chart = c.querySelector('[role="image"] polygon[points]')!.closest('svg')!;
+      const width = Number(chart.getAttribute('width'));
+      return [...chart.querySelectorAll('polygon')].map((polygon) => {
+        const positions = polygon.getAttribute('points')!.split(' ').map((p) => Number(p.split(',')[0]) / width);
+        return [Math.min(...positions), Math.max(...positions)];
+      });
+    };
+    expect(coverage().some(([start, end]) => Math.abs(start - 0.9) < 0.0001 && Math.abs(end - 0.95) < 0.0001)).toBe(true);
+    await tap(c, m.status_cpu_1h());
+    const hour = coverage();
+    expect(hour.some(([x]) => Math.abs(x - 0.82917) < 0.0001)).toBe(true);
+    expect(hour.some(([, x]) => Math.abs(x - 0.99583) < 0.0001)).toBe(true);
+    expect(hour.every(([start, end]) => end - start < 0.005)).toBe(true);
+  });
+
+  it('releitura descarta o SSE antigo e se recupera se a nova conexão falhar', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    const first = fakeSource();
+    const recovered = fakeSource();
+    const next = { ...FIXTURE, host: { ...FIXTURE.host!, cpus: 16 }, generated_at: '2026-11-17T14:24:00Z' };
+    calls.getStatus.mockResolvedValueOnce(FIXTURE).mockResolvedValueOnce(next).mockResolvedValue({
+      ...FIXTURE, generated_at: '2026-11-17T14:00:00Z', server: { ...FIXTURE.server!, started_at: '2026-11-17T13:59:00Z' },
+    });
+    calls.openStream.mockReturnValueOnce(first).mockImplementationOnce(() => { throw new Error('disconnected'); }).mockReturnValue(recovered);
+    const c = await mount();
+    await tap(c, m.status_refresh());
+    await act(async () => first.emit('status', JSON.stringify(FIXTURE)));
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
+    expect(c.textContent).toContain(m.status_error_title());
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(c.textContent).not.toContain(m.status_error_title());
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '8' }));
+    await act(async () => recovered.emit('status', JSON.stringify({ ...next, generated_at: 'invalid' })));
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
+    expect(button(c, m.status_refresh())?.textContent).toContain(m.status_refresh());
+  });
+
+  it('atualização conserva a leitura válida e mostra falha até a próxima leitura', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    let reject!: (error: Error) => void;
+    calls.getStatus.mockResolvedValueOnce(FIXTURE)
+      .mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }))
+      .mockResolvedValue({ ...FIXTURE, host: { ...FIXTURE.host!, cpus: 32 }, generated_at: new Date(Date.now() + 4000).toISOString() });
+    calls.openStream.mockImplementation(() => fakeSource());
+    const c = await mount();
+    const refresh = () => button(c, m.status_refresh());
+    expect(refresh()).not.toBeNull();
+    expect(refresh()?.textContent).toContain(m.status_updated_now());
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(refresh()?.textContent).toContain(m.status_updated_ago({ time: m.status_updated_seconds({ n: '3' }) }));
+    await tap(c, m.status_refresh());
+    expect(refresh()?.disabled).toBe(true);
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '8' }));
+    await act(async () => reject(new Error('offline')));
+    expect(c.textContent).toContain(m.status_error_title());
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '8' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(c.textContent).not.toContain(m.status_error_title());
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '32' }));
+    expect(refresh()?.textContent).toContain(m.status_updated_now());
+  });
+
+  it('abas e detalhes mantêm a máquina, o destino do aviso e o retorno', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    const source = fakeSource();
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockReturnValue(source);
+    calls.getPeerStatus.mockResolvedValue({ ...FIXTURE, attention: [], host: { ...FIXTURE.host!, cpus: 16 } });
+    const c = await mount();
+    expect(button(c, m.status_tab_overview())).not.toBeNull();
+    expect(c.textContent).toContain(m.status_cpu_groups());
+    expect(c.textContent).not.toContain(m.status_days_title());
+    const hourAxis = () => [...c.querySelectorAll('span')].some((el) => el.textContent === m.status_axis_hour_ago());
+    await tap(c, m.status_cpu_1h());
+    expect(hourAxis()).toBe(true);
+    await tap(c, m.status_cpu_5min());
+    expect(hourAxis()).toBe(false);
+    await tap(c, m.status_memory_title());
+    expect(c.textContent).toContain('chrome');
+    await tap(c, m.native_settings_back());
+    await tap(c, m.status_health_attention({ count: '5' }));
+    await tap(c, m.status_attention_disk_full({ pct: '76' }));
+    expect(c.textContent).toContain(m.status_host_disk_use());
+    await tap(c, m.native_settings_back());
+    expect(c.textContent).toContain(m.status_cpu_groups());
+    await tap(c, m.status_tab_diagnostics());
+    expect(c.textContent).toContain(m.status_days_title());
+    await tap(c, m.status_slow_title());
+    expect(c.textContent).toContain('GET /api/costs');
+    await tap(c, m.native_settings_back());
+    expect(c.textContent).toContain(m.status_days_title());
+    await tap(c, m.status_sessions_title());
+    expect(c.querySelector<HTMLButtonElement>('button[aria-label^="hangar-status, "]')?.disabled).toBe(false);
+    await tap(c, 'Casa');
+    expect(button(c, m.status_tab_overview())).not.toBeNull();
+    expect(calls.getPeerStatus).toHaveBeenCalledWith(a, 'casa', FULL);
+    expect(c.textContent).toContain('hangar-status');
+    expect(c.querySelector<HTMLButtonElement>('button[aria-label^="hangar-status, "]')?.disabled).toBe(true);
+    await tap(c, m.status_tab_overview());
+    expect(c.textContent).toContain(m.status_host_hint_cpus({ cpus: '16' }));
+    await tap(c, m.mobile_status_machine_unreachable({ name: 'VPS' }));
+    expect(c.textContent).toContain(m.mobile_status_machine_unreachable_body({ name: 'VPS' }));
+    expect(c.textContent).not.toContain(m.status_host_hint_cpus({ cpus: '16' }));
+  });
+
   it('sucesso: desenha os blocos da fixture, a lista de atenção e segue o SSE', async () => {
     const source = fakeSource();
     calls.getStatus.mockResolvedValue(FIXTURE);
@@ -149,22 +323,22 @@ describe('tela Status', () => {
     expect(calls.openStream).toHaveBeenCalledTimes(1);
     expect(calls.openStream).toHaveBeenCalledWith(a, undefined, FULL);
     expect(text).toContain(m.status_health_attention({ count: '5' }));
+    expect(text).toContain(m.status_cpu_groups());
+    await tap(c, m.status_health_attention({ count: '5' }));
     expect(button(c, m.status_attention_disk_full({ pct: '76' }))).not.toBeNull();
-    expect(button(c, m.status_attention_machine_outdated({ name: 'Casa', version: '0.1.0.10790' }))).not.toBeNull();
-    expect(text).toContain(m.status_days_title());
-    expect(text).toContain('DELPHI-02');
-    expect(text).toContain(m.status_machines_outdated());
-    expect(text).toContain(m.status_sessions_dead_one({ name: 'hangar-3' }));
-    expect(text).toContain(m.status_pc_title());
-    expect(text).toContain(m.status_parts_title());
-    expect(text).toContain(m.status_part_server());
-    expect(text).toContain(m.status_memory_title());
-    expect(text).toContain('chrome');
-    expect(text).toContain('GET /api/costs');
-    expect(text).toContain(m.status_host_title());
-    expect(text).toContain(m.status_leftover_tmux({ count: '2', names: 'cx-antigo, teste-voz' }));
-    expect(text).toContain(m.status_update_available({ version: '0.1.0.10833' }));
-
+    await tap(c, m.status_attention_machine_outdated({ name: 'Casa', version: '0.1.0.10790' }));
+    expect(c.textContent).toContain('DELPHI-02');
+    expect(c.textContent).toContain(m.status_machines_outdated());
+    await tap(c, m.status_sessions_title());
+    expect(c.textContent).toContain(m.status_sessions_dead_one({ name: 'hangar-3' }));
+    await tap(c, m.status_tab_diagnostics());
+    expect(c.textContent).toContain(m.status_update_available({ version: '0.1.0.10833' }));
+    await tap(c, m.status_outside_title());
+    expect(c.textContent).toContain(m.status_leftover_tmux({ count: '2', names: 'cx-antigo, teste-voz' }));
+    await tap(c, m.status_tab_overview());
+    await tap(c, m.status_parts_title());
+    expect(c.textContent).toContain(m.status_part_server());
+    await tap(c, m.native_settings_back());
     await act(async () => source.emit('status', JSON.stringify({ ...FIXTURE, attention: [] })));
     expect(c.textContent).toContain(m.status_health_ok());
   });
@@ -178,16 +352,20 @@ describe('tela Status', () => {
       sessions: { open: 0, by_provider: [], by_process: [], dead: [], asleep: 0, queued: 0 },
     } satisfies StatusSnapshot);
     calls.openStream.mockReturnValue(fakeSource());
-    const text = (await mount()).textContent ?? '';
-    expect(text).toContain(m.status_health_ok());
-    expect(text).toContain(m.status_days_none());
-    expect(text).toContain(m.status_machines_only_this());
-    expect(text).toContain(m.status_sessions_none());
+    const c = await mount();
+    expect(c.textContent).toContain(m.status_health_ok());
+    await tap(c, m.status_tab_diagnostics());
+    expect(c.textContent).toContain(m.status_days_none());
+    await tap(c, m.status_machines_title());
+    expect(c.textContent).toContain(m.status_machines_only_this());
+    await tap(c, m.status_sessions_title());
+    expect(c.textContent).toContain(m.status_sessions_none());
   });
 
   it('Connect ligando: a linha do passo e, no download, a barra com os MB', async () => {
     const MIB = 1024 * 1024;
     const stage = { step: 'downloading_caddy', done_bytes: 12 * MIB, total_bytes: 40 * MIB };
+    calls.params = { jump: 'outside' };
     calls.getStatus.mockResolvedValue({ ...FIXTURE, outside: { connect: { enabled: true, running: false, stage } } } satisfies StatusSnapshot);
     const source = fakeSource();
     calls.openStream.mockReturnValue(source);
@@ -206,6 +384,7 @@ describe('tela Status', () => {
 
   it('Connect que parou: o erro traduzido e o passo em que parou, vindo do servidor', async () => {
     const stage = { step: 'failed', code: 'connect_tunnel_down', at: 'certificate' };
+    calls.params = { jump: 'outside' };
     calls.getStatus.mockResolvedValue({ ...FIXTURE, outside: { connect: { enabled: true, running: false, error: 'caiu', stage } } } satisfies StatusSnapshot);
     calls.openStream.mockReturnValue(fakeSource());
     const text = (await mount()).textContent ?? '';
@@ -217,6 +396,7 @@ describe('tela Status', () => {
 
   it('Connect que parou na conferência de fora com os dois processos de pé: o cartão diz falha, não ligado', async () => {
     const stage = { step: 'failed', code: 'connect_outside_unreachable', at: 'checking_outside' };
+    calls.params = { jump: 'outside' };
     calls.getStatus.mockResolvedValue({ ...FIXTURE, outside: { connect: { enabled: true, running: true, stage } } } satisfies StatusSnapshot);
     calls.openStream.mockReturnValue(fakeSource());
     const c = await mount();
@@ -228,6 +408,7 @@ describe('tela Status', () => {
   });
 
   it('passo da ligação é anunciado pelo leitor de tela quando muda', async () => {
+    calls.params = { jump: 'outside' };
     calls.getStatus.mockResolvedValue({ ...FIXTURE, outside: { connect: { enabled: true, running: false, stage: { step: 'certificate' } } } } satisfies StatusSnapshot);
     calls.openStream.mockReturnValue(fakeSource());
     const c = await mount();
@@ -237,6 +418,7 @@ describe('tela Status', () => {
 
   it('Connect que parou num servidor sem o passo: só o erro, sem "parou em"', async () => {
     const stage = { step: 'failed', code: 'connect_tunnel_down' };
+    calls.params = { jump: 'outside' };
     calls.getStatus.mockResolvedValue({ ...FIXTURE, outside: { connect: { enabled: true, running: false, error: 'caiu', stage } } } satisfies StatusSnapshot);
     calls.openStream.mockReturnValue(fakeSource());
     const text = (await mount()).textContent ?? '';
@@ -262,7 +444,7 @@ describe('tela Status', () => {
     calls.openStream.mockReturnValue(fakeSource());
     await act(async () => button(c, m.status_retry())!.click());
     expect(calls.getStatus).toHaveBeenCalledTimes(2);
-    expect(c.textContent).toContain(m.status_host_title());
+    expect(c.textContent).toContain(m.status_cpu_groups());
   });
 
   it('parado: só informa e manda abrir o computador; nada sai do aparelho', async () => {
@@ -305,6 +487,7 @@ describe('tela Status', () => {
     calls.getStatus.mockResolvedValue({ ...FIXTURE, generated_at: new Date(fixedNow).toISOString(), exits: { items: [crash(base, 'out_of_memory'), crash(base + 600_000, 'watchdog')] } });
     calls.openStream.mockReturnValue(fakeSource());
     const c = await mount();
+    await tap(c, m.status_tab_diagnostics());
     const marks = [...c.querySelectorAll<HTMLButtonElement>('button[aria-label]')]
       .filter((b) => b.getAttribute('aria-label')!.startsWith(`${m.status_exit_crash()} · `));
     expect(marks).toHaveLength(1);
@@ -327,6 +510,7 @@ describe('tela Status', () => {
     calls.getStatus.mockResolvedValue({ ...FIXTURE, generated_at: now, exits: { items: [upd(3), oom] } });
     calls.openStream.mockReturnValue(source);
     const c = await mount();
+    await tap(c, m.status_tab_diagnostics());
     const mark = c.querySelector<HTMLButtonElement>(`button[aria-label^="${m.status_exit_crash()} · "]`)!;
     await act(async () => mark.click());
     expect(c.textContent).toContain(m.status_exit_cause_out_of_memory());
@@ -351,6 +535,8 @@ describe('tela Status', () => {
     await act(async () => source.emit('status', JSON.stringify({ ...OLD, server: { ...FIXTURE.server!, rss_series: next } })));
     expect(c.textContent).toContain(m.status_point_ago({ value: bytes(lastV), n: '1' }));
 
+    await tap(c, m.status_tab_diagnostics());
+    await tap(c, m.status_slow_title());
     const hours = FIXTURE.slow!.hours;
     const lastHour = hours[hours.length - 1];
     const columns = c.querySelector<HTMLElement>(`[role="adjustable"][aria-label="${m.status_slow_chart()}"]`)!;
@@ -367,6 +553,7 @@ describe('tela Status', () => {
     calls.getStatus.mockResolvedValue(FIXTURE);
     calls.openStream.mockReturnValue(source);
     const c = await mount();
+    await tap(c, m.status_tab_diagnostics());
     const oldest = new Date(dayStartOf(FIXTURE.generated_at) - 6 * 86_400_000).toISOString();
     const tomorrow = new Date(Date.parse(FIXTURE.generated_at) + 86_400_000).toISOString();
     expect(c.textContent).toContain(label(oldest));
@@ -403,14 +590,14 @@ describe('tela Status', () => {
     roots.add(root);
     const render = () => act(async () => root.render(createElement(StatusScreen)));
     await render();
-    expect(container.textContent).toContain(m.status_host_title());
+    expect(container.textContent).toContain(m.status_cpu_groups());
     calls.servers = [{ ...a, label: 'Outro nome' }];
     await render();
-    expect(container.textContent, 'só o rótulo mudou: o retrato fica').toContain(m.status_host_title());
+    expect(container.textContent, 'só o rótulo mudou: o retrato fica').toContain(m.status_cpu_groups());
     calls.servers = [{ ...a, token: 'tb' }];
     calls.getStatus.mockReturnValue(new Promise(() => {}));
     await render();
-    expect(container.textContent).not.toContain(m.status_host_title());
+    expect(container.textContent).not.toContain(m.status_cpu_groups());
     expect(container.textContent, 'carregando, sem erro').not.toContain(m.status_error_title());
   });
 
@@ -446,6 +633,7 @@ describe('tela Status', () => {
     calls.getStatus.mockResolvedValue({ ...FIXTURE, exits: { items: [{ ts: before, kind: 'crash', error_lines: [] }] } });
     calls.openStream.mockReturnValue(source);
     const c = await mount();
+    await tap(c, m.status_tab_diagnostics());
     expect(c.textContent).toContain(m.status_days_none());
   });
 
@@ -459,9 +647,11 @@ describe('tela Status', () => {
     calls.getStatus.mockResolvedValue(OLD);
     calls.openStream.mockReturnValue(fakeSource());
     const c = await mount();
-    expect(c.textContent).not.toContain(m.status_pc_title());
+    expect(c.textContent).not.toContain(m.status_cpu_groups());
     expect(c.textContent).not.toContain(m.status_memory_title());
+    await tap(c, m.status_tab_diagnostics());
     expect(c.textContent).toContain(m.status_days_title());
+    await tap(c, m.status_sessions_title());
     // Fatia grande (Claude, ~62%) leva o valor dentro; a pequena (Pi, ~5%) fica sem rótulo.
     const bar = () => c.querySelector<HTMLElement>(`[role="image"][aria-label^="${m.status_sessions_title()}:"]`)!;
     const providers = FIXTURE.sessions!.by_provider;
@@ -477,17 +667,24 @@ describe('tela Status', () => {
     calls.getStatus.mockResolvedValue(FIXTURE);
     calls.openStream.mockReturnValue(fakeSource());
     const c = await mount();
+    await tap(c, m.status_sessions_title());
     const rows = () => [...c.querySelectorAll<HTMLButtonElement>('button[aria-label]')]
       .map((b) => b.getAttribute('aria-label')!).filter((l) => FIXTURE.sessions!.items!.some((s) => l.startsWith(`${s.name}, `)))
       .map((l) => l.split(',')[0]);
     // 3,2 > 0,4 = 0,4 (ordem estável) > dormindo sem leitura, por último.
     expect(rows()).toEqual(['hangar-status', 'cx-revisao', 'pi-notas', 'antiga']);
-    await act(async () => button(c, m.status_table_without_terminal())!.click());
+    await tap(c, m.status_table_filter());
+    await tap(c, m.status_table_without_terminal());
     expect(rows()).toEqual(['cx-revisao', 'antiga']);
-    await act(async () => button(c, m.status_table_all())!.click());
-    await act(async () => button(c, m.status_server_memory())!.click());
+    expect(c.textContent).toContain(m.status_count_of({ shown: '2', total: '4' }));
+    await tap(c, m.status_table_sort());
+    await tap(c, m.status_server_memory());
+    expect(rows()).toEqual(['cx-revisao', 'antiga']);
+    await tap(c, m.status_table_filter());
+    await tap(c, m.status_table_all());
     expect(rows()).toEqual(['hangar-status', 'cx-revisao', 'pi-notas', 'antiga']);
-    await act(async () => button(c, m.status_table_sort_age())!.click());
+    await tap(c, m.status_table_sort());
+    await tap(c, m.status_table_sort_age());
     expect(rows()).toEqual(['antiga', 'pi-notas', 'hangar-status', 'cx-revisao']);
     const row = c.querySelector<HTMLButtonElement>('button[aria-label^="pi-notas, "]')!;
     await act(async () => row.click());
@@ -590,6 +787,33 @@ describe('tela Status', () => {
     expect(sources[2].close).toHaveBeenCalled();
   });
 
+  it('resumo por máquina mostra o consumo, atualiza a selecionada e abre seus avisos', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at) + 3000);
+    const onReload = vi.fn();
+    const remote = { ...FIXTURE, attention: FIXTURE.attention.slice(-1), generated_at: new Date(Date.now() - 8000).toISOString() };
+    const items = railItems(FIXTURE, { casa: { snap: remote, at: Date.now() } });
+    const c = document.createElement('div');
+    const root = createRoot(c);
+    roots.add(root);
+    await act(async () => root.render(createElement(HealthPanel, {
+      open: true, anchor: null, view: { kind: 'ok', label: a.label, snap: FIXTURE }, serverId: 'a', items,
+      onRetry: vi.fn(), onReload, onClose: vi.fn(),
+    })));
+    expect(c.textContent).toContain(m.status_one_core_hint());
+    expect(c.textContent).toContain(m.status_updated_ago({ time: m.status_updated_seconds({ n: '3' }) }));
+    await act(async () => button(c, m.status_group_label())!.click());
+    expect(c.textContent).toContain(m.status_usage_hint());
+    await act(async () => button(c, 'Casa')!.click());
+    expect(c.textContent).toContain(m.status_updated_ago({ time: m.status_updated_seconds({ n: '8' }) }));
+    expect(c.textContent).not.toContain(m.status_usage_hint());
+    expect(c.querySelector<HTMLButtonElement>('button[aria-label^="hangar-status, "]')?.disabled).toBe(true);
+    await act(async () => button(c, m.status_refresh())!.click());
+    expect(onReload).toHaveBeenCalledExactlyOnceWith('casa');
+    await act(async () => button(c, m.status_pop_soft_one())!.click());
+    expect(calls.push).toHaveBeenCalledWith('/config/status?machine=casa&jump=alerts');
+  });
+
   it('painel: sessões abertas contam as dormindo, como no nativo', async () => {
     const container = document.createElement('div');
     const root = createRoot(container);
@@ -627,19 +851,26 @@ describe('tela Status', () => {
   it('os valores da tabela das faixas saem do retrato', async () => {
     calls.getStatus.mockResolvedValue(FIXTURE);
     calls.openStream.mockReturnValue(fakeSource());
-    const text = (await mount()).textContent ?? '';
+    const c = await mount();
+    const text = c.textContent ?? '';
     expect(text).toContain(bytes(FIXTURE.pc!.rest.rss_bytes));
     expect(text).toContain(pct(FIXTURE.pc!.rest.cpu_pct));
     const server = FIXTURE.pc!.hangar_parts.find((p) => p.key === 'server')!;
-    expect(text).toContain(m.status_part_cpu({ value: pct(server.cpu_pct) }));
+    await tap(c, m.status_parts_title());
+    expect(c.textContent).toContain(m.status_part_cpu({ value: pct(server.cpu_pct) }));
   });
 
   it('memória total zero: sem faixas, a tela usa os blocos de antes', async () => {
     calls.getStatus.mockResolvedValue({ ...FIXTURE, host: { ...FIXTURE.host!, mem_total: 0, mem_available: 0 } });
     calls.openStream.mockReturnValue(fakeSource());
-    const text = (await mount()).textContent ?? '';
-    expect(text).not.toContain(m.status_pc_title());
-    expect(text).toContain(m.status_days_title());
+    const c = await mount();
+    expect(c.textContent).not.toContain(m.status_group_label());
+    await tap(c, m.status_memory_title());
+    expect(c.textContent).toContain('chrome');
+    expect(c.textContent).toContain(bytes(FIXTURE.pc!.agents.rss_bytes));
+    expect(c.textContent).not.toContain(m.status_memory_hint({ used: bytes(0), total: bytes(0) }));
+    await tap(c, m.status_tab_diagnostics());
+    expect(c.textContent).toContain(m.status_days_title());
   });
 
   it('painel na gaveta: abrir o Status, ver um aviso ou uma sessão também fecha a gaveta', async () => {
@@ -729,22 +960,18 @@ describe('tela Status', () => {
       expect(calls.openStream).toHaveBeenCalledTimes(2);
     });
 
-    it('"Ver no Status" rola até o bloco, realça e só então limpa o pedido', async () => {
-      calls.layoutY = 400;
+    it('"Ver no Status" abre diretamente o detalhe e consome o pedido uma vez', async () => {
       calls.params = { jump: 'machines' };
       calls.getStatus.mockResolvedValue(FIXTURE);
-      calls.openStream.mockReturnValue(fakeSource());
+      const source = fakeSource();
+      calls.openStream.mockReturnValue(source);
       const c = await mount();
-      const frame = () => c.querySelector<HTMLElement>(`section[aria-label="${m.status_machines_title()}"]`)!.parentElement!;
-      expect(calls.setParams).not.toHaveBeenCalled();
-      await tick(350);
-      // Celular (390 de largura no mock): uma coluna, a posição do bloco é a da rolagem.
-      expect(calls.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 400 - SPACE[3], animated: true });
-      expect(frame().style.borderColor).not.toBe('transparent');
+      expect(c.textContent).toContain(m.status_machines_outdated());
       expect(calls.setParams).toHaveBeenCalledExactlyOnceWith({ jump: undefined });
-      await tick(1200);
-      expect(frame().style.borderColor).toBe('transparent');
-      expect(calls.scrollTo).toHaveBeenCalledOnce();
+      await tap(c, m.native_settings_back());
+      await act(async () => source.emit('status', JSON.stringify(FIXTURE)));
+      expect(c.textContent).toContain(m.status_cpu_groups());
+      expect(c.textContent).not.toContain(m.status_machines_outdated());
     });
 
     it('primeira leitura em falha: mostra o erro e tenta de novo sozinha, com o mesmo recuo', async () => {
@@ -760,7 +987,7 @@ describe('tela Status', () => {
       expect(calls.getStatus).toHaveBeenCalledTimes(2);
       await tick(1);
       expect(calls.getStatus).toHaveBeenCalledTimes(3);
-      expect(c.textContent).toContain(m.status_host_title());
+      expect(c.textContent).toContain(m.status_cpu_groups());
     });
 
     it('troca do leve para o completo com a releitura em falha: a tela não usa o retrato leve e tenta de novo', async () => {
@@ -775,13 +1002,13 @@ describe('tela Status', () => {
       await render(false);
       await render(true);
       expect(calls.getStatus).toHaveBeenCalledTimes(2);
-      expect(container.textContent).not.toContain(m.status_host_title());
+      expect(container.textContent).not.toContain(m.status_cpu_groups());
       expect(container.textContent).toContain(m.status_error_title());
       expect(container.querySelector(`button[aria-label="${m.status_icon_label()}"]`)?.textContent, 'o ícone segue com o retrato leve').toBe('1');
       await tick(1000);
       expect(calls.getStatus).toHaveBeenCalledTimes(3);
       expect(calls.getStatus).toHaveBeenLastCalledWith(a, FULL);
-      expect(container.textContent).toContain(m.status_host_title());
+      expect(container.textContent).toContain(m.status_cpu_groups());
     });
 
     it('sem leitura boa por 30 s com a conexão aberta, o retrato sai e o erro aparece', async () => {
@@ -793,9 +1020,9 @@ describe('tela Status', () => {
       await act(async () => source.onerror?.(new Event('error')));
       await tick(29_000);
       expect(calls.getStatus.mock.calls.length).toBeGreaterThan(2);
-      expect(c.textContent).toContain(m.status_host_title());
+      expect(c.textContent).toContain(m.status_cpu_groups());
       await tick(2_000);
-      expect(c.textContent).not.toContain(m.status_host_title());
+      expect(c.textContent).not.toContain(m.status_cpu_groups());
       expect(c.textContent).toContain(m.status_error_title());
     });
 

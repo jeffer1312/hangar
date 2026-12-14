@@ -108,6 +108,8 @@ impl Peers {
 
     pub(super) fn error(&self, id: &str) -> Option<&Failure> { self.map.get(id)?.error.as_ref() }
 
+    pub(super) fn busy(&self, id: &str) -> bool { self.map.get(id).is_some_and(|peer| peer.busy) }
+
     /// O que ainda chegar dos pedidos em curso é descartado; os retratos ficam.
     fn stop(&mut self) {
         if let Some(task) = self.ticker.take() { task.abort(); }
@@ -280,9 +282,11 @@ impl Hangar {
         // O relógio também conta: um retrato que envelheceu muda o trilho e tira o número do ícone sem resposta nova.
         let rail = self.status_rail_refresh();
         let on_page = self.settings == Some(Page::Status);
-        let page = id.is_some() && on_page && self.status_feed.peers.page == id;
+        let page = on_page && self.status_feed.peers.page.as_ref().is_some_and(|shown| {
+            id.as_ref() == Some(shown) || (rail && self.status_peer_reading(shown, true).1.is_none())
+        });
         if page { self.status_page_sync(cx); }
-        // O trilho está à vista no popover aberto e nos chips da página.
+        // Uma falha nova também muda o botão de atualizar, mesmo se o trilho não mudou.
         self.status_redraw(page || (self.health_open && id.is_some()) || (rail && (self.health_open || on_page)), cx);
     }
 }

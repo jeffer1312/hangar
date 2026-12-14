@@ -714,6 +714,7 @@ impl Hangar {
             self.plugins_page = None;
             self.settings_opened(found.page, cx);
         }
+        if found.page == Page::Status && let Some(row) = found.row { self.status_search_result(row); }
         cx.notify();
     }
 
@@ -1110,7 +1111,7 @@ impl Hangar {
         let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Webhooks)
             || (page == Page::Harnesses && self.harness.detail_open());
         let column = move || match article { Some(width) => reading_column(div(), width), None if grid => wide_column(div()), None => page_column(div()) };
-        let SettingsPage { header, body, footer } = view;
+        let SettingsPage { header, body, footer, sidebar } = view;
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
         let header = div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
             .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header));
@@ -1118,7 +1119,7 @@ impl Hangar {
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
             .child(motion::fade_quick(column().pt(px(20.)).pb(px(36.)), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
-        let middle = div().flex_1().min_h_0().flex().child(scroll)
+        let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
                 .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))));
         // Teto do rodapé, como o do cabeçalho: falhas acumuladas (uma por máquina) não tiram a altura do corpo.
@@ -1335,12 +1336,16 @@ pub(crate) struct SettingsPage {
     header: PageHeader,
     body: AnyElement,
     footer: Option<AnyElement>,
+    sidebar: Option<AnyElement>,
 }
 
 impl SettingsPage {
     pub(crate) fn new(header: PageHeader, body: impl IntoElement) -> Self {
-        Self { header, body: body.into_any_element(), footer: None }
+        Self { header, body: body.into_any_element(), footer: None, sidebar: None }
     }
+
+    /// A lista de máquinas do Status rola independente do corpo.
+    pub(super) fn sidebar(mut self, rail: AnyElement) -> Self { self.sidebar = Some(rail); self }
 
     /// O rodapé fixo, fora da rolagem; o conteúdo dele costuma ser um `settings_footer`.
     pub(crate) fn footer(mut self, footer: impl IntoElement) -> Self { self.footer = Some(footer.into_any_element()); self }
