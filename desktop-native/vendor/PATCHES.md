@@ -7,8 +7,9 @@ original extraído).
 
 ## Atualizar para uma versão nova
 
-1. `vendor/rebase.sh bump <crate> <versão-atual> <versão-nova>` para cada crate. O script baixa os dois originais,
-   cria a cópia nova e funde cada ajuste por 3 vias. Arquivo que o upstream não tocou entra limpo; onde os dois mexeram
+1. `vendor/rebase.sh bump <crate> <versão-atual> <versão-nova> [<crate-novo>...]` para cada crate. O script baixa os
+   dois originais, cria a cópia nova e funde cada ajuste por 3 vias. Crate renomeado ou dividido recebe os nomes novos;
+   arquivo que mudou de lugar vai pelo `vendor/renomeados.txt`. Arquivo que o upstream não tocou entra limpo; onde os dois mexeram
    ficam marcadores `<<<<<<< upstream` / `>>>>>>> ours`.
 2. Resolver os conflitos portando a intenção do ajuste para a estrutura nova, não escolhendo um lado. Conferir também os
    arquivos que entraram limpos contra o que o upstream mudou em volta deles.
@@ -18,6 +19,32 @@ original extraído).
 
 Depois de qualquer mudança à mão num crate vendorizado, rodar `vendor/rebase.sh export`: o `.patch` é o registro do que
 fizemos, e só vale se acompanhar a cópia.
+
+## Estado na atualização 0.9.1 → 1.0.0 (gpui-pre 0.3.12 → gpui 0.3.0 oficial)
+
+O kit 1.0 troca o motor pelo `gpui` oficial, com os crates renomeados: `gpui-pre` → `gpui`, `-linux` →
+`gpui_platform_linux`, `-wgpu` → `gpui_renderer_wgpu`, `-macos` → `gpui_platform_macos`, `-apple` →
+`gpui_platform_apple`, e `-windows` dividido em `gpui_platform_windows` (janela, eventos) e `gpui_renderer_d3d11`
+(renderer). Na fusão, 57 arquivos entraram limpos e 25 ficaram em conflito; o detalhe de cada ajuste está no
+`MODIFICADO.md` de cada cópia.
+
+| Ajuste | Onde | Estado | Por quê |
+|---|---|---|---|
+| Desfoque de fundo × passe prévio de opacos | renderers Metal, wgpu e d3d11 | adaptado | o upstream pinta os quads opacos antes de tudo, com profundidade; o passe prévio agora para no primeiro desfoque (`opaque_prepass_end`) e os opacos seguintes vão no lote normal, senão o conteúdo opaco do vidro sairia desfocado |
+| Desfoque no renderer d3d11 | gpui_renderer_d3d11 `directx_renderer.rs`, `backdrop.rs` | reescrito | o upstream trocou o MSAA por ladrilhos, ganhou profundidade e pré-compila os shaders; o arquivo foi refeito a partir do original novo |
+| Cópia do `scene.rs` dentro do -apple | gpui_platform_apple `vendor/gpui` | descartado | o `build.rs` novo acha o crate `gpui`; procura primeiro a cópia vizinha `../gpui-<versão>` |
+| Ordem do desfoque na cena | gpui `scene.rs` | adaptado | a camada só ganha ordem quando fecha; o desfoque entra nela como primitivo; `first_order` trata `NativeViews` |
+| Dano de sprite animado | gpui `window.rs` | novo | as animações de cena do upstream mudam o sprite sem novo quadro; o dano soma onde ele estava e onde fica |
+| `open_dialog_with_id`, `DialogId`, `close_dialog_by_id`, `Button::aria_selected` | gpui-component | descartado | o kit 1.0 tem os mesmos |
+| `Role::Dialog` no invólucro do diálogo | gpui-component `dialog.rs` | descartado | o host do gpui-base já é o nó de diálogo, com o título como nome |
+| Fim da seleção num movimento sem botão | gpui-base `text_selection.rs` | descartado | o kit faz o mesmo na captura |
+| Nota de rodapé no streaming | gpui-base `text/state.rs`, `markdown.rs` | adaptado | o kit marca o documento em `ParsedDocument::footnotes`; o caminho incremental usa isso |
+| `impl IntoElement` próprios | gpui-base `block_column.rs` | descartado | o `gpui` implementa para todo `Element` |
+| `physical_digit` | testes novos do kit e do gpui | ampliado | os `KeyDownEvent` dos testes novos ganharam o campo |
+| `set_hidden` no Windows | gpui_platform_windows `window.rs` | adaptado | a janela guarda o estado em `self.inner` |
+| Texto do parágrafo do markdown por `a11y_text` | gpui-base `text/inline_flow.rs` | descartado | o `TextView` do kit é um nó de documento que entrega o texto em `TextRun`; o leitor ouviria duas vezes |
+| Menu longo rolando com teto de metade da janela | gpui-component `menu/popup_menu.rs` (`PopupMenuAppearance::fit_window`) | novo | a 1.0 rola todo menu acima de 20 itens; os menus do app (`menu_style`) voltam a abrir inteiros quando cabem na janela |
+| Texto como `Label` sob documento sem nome | gpui `window/a11y.rs` (`text_belongs_to_parent`) | novo | os rótulos de texto do `TextView` repetiriam os `TextRun` do kit; o diff, documento com nome, mantém os rótulos |
 
 ## Estado na atualização 0.9.0 → 0.9.1 (gpui-pre 0.3.11 → 0.3.12)
 

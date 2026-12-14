@@ -1,0 +1,1708 @@
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_renderer_d3d11-0.3.0/build.rs gpui_renderer_d3d11-0.3.0/build.rs
+--- gpui_renderer_d3d11-0.3.0/build.rs
++++ gpui_renderer_d3d11-0.3.0/build.rs
+@@ -5,7 +5,9 @@
+     path::{Path, PathBuf},
+ };
+ 
+-const SHADER_MODULES: [&str; 8] = [
++const SHADER_MODULES: [&str; 10] = [
++    "backdrop_pass",
++    "backdrop_composite",
+     "quad",
+     "opaque_quad",
+     "shadow",
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_renderer_d3d11-0.3.0/MODIFICADO.md gpui_renderer_d3d11-0.3.0/MODIFICADO.md
+--- gpui_renderer_d3d11-0.3.0/MODIFICADO.md
++++ gpui_renderer_d3d11-0.3.0/MODIFICADO.md
+@@ -0,0 +1,54 @@
++# Cópia do gpui_renderer_d3d11 0.3.0
++
++Origem: crate `gpui_renderer_d3d11` 0.3.0 do crates.io, checksum `45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447`, licença Apache-2.0.
++É o renderer DirectX que até a 0.3.12 morava no `gpui-pre-windows` (`directx_*.rs`, `shaders.hlsl`, `build.rs`); a janela e os
++eventos foram para o `gpui_platform_windows`, com o `MODIFICADO.md` dele.
++
++Desfoque de fundo portado de `zeronsh/zui` na revisão `18a89af`. Arquivos alterados:
++
++- `build.rs`: `backdrop_pass` e `backdrop_composite` em `SHADER_MODULES`. O upstream passou a pré-compilar todo shader com o
++  `fxc.exe` (também no debug, que antes compilava em tempo de execução), então a lista vale para os dois perfis.
++- `src/directx_renderer.rs`: intercala o desfoque pela ordem da cena, registra seus shaders (`ShaderModule::BackdropPass`/
++  `BackdropComposite` em `shader_bytes`) e libera recursos ociosos ou após resize.
++- `src/shaders.hlsl`: adiciona as passadas de desfoque e composição.
++- `src/directx_renderer/backdrop.rs`: prepara texturas, shaders e buffers DirectX sob demanda, desenha e recompõe a região
++  desfocada. Ao terminar, devolve o alvo principal junto com o buffer de profundidade novo do upstream.
++
++O desfoque usa o registrador b2 porque b0 e b1 pertencem a `GlobalParams` e `BatchParams`; ao restaurar o estado, preserva b1.
++`NOTICE` preserva o aviso de atribuição do zui.
++
++Passe opaco adiantado e desfoque: a 0.3.0 desenha antes de tudo, com profundidade, os retângulos opacos da cena
++(`OpaqueQuadPipeline`), e o passe comum de quads os descarta. O desfoque copia o alvo na ordem da cena, então a cópia já
++teria os opacos que vêm depois dele e o conteúdo opaco do painel de vidro sairia desfocado por baixo. O passe adiantado
++para no primeiro desfoque: `render_scene` calcula `opaque_prepass_end` (quantos quads vêm antes do primeiro desfoque),
++`draw_opaque_quads` cobre só esses, e o campo novo `opaque_prepass_end` de `GlobalParams` (no lugar de metade do
++`global_pad`) faz o `quad_vertex` pintar no passe comum os opacos daí em diante. Sem desfoque na cena, é o upstream.
++
++Navegador embutido: o alvo do DirectComposition com `CreateTargetForHwnd(hwnd, false)` é do upstream desde a 0.3.12.
++
++Redesenho parcial (`src/directx_renderer.rs`, `src/directx_renderer/backdrop.rs`; a janela chama `draw_with_damage`, agora
++`pub` porque atravessa o crate):
++
++- O quadro é desenhado numa textura persistente (`render_target` passou a ser ela) e copiado para o back buffer, que
++  fica num campo próprio. Sem dano visível desde o último present, nada é copiado nem apresentado.
++- `draw_with_damage` acumula o dano pendente; o plano junta tudo num só retângulo de tesoura, crescido até cobrir a
++  área que cada desfoque de fundo amostra (`blur_footprint`, mesma folga do wgpu). Acima de 70% da janela, ou com a
++  textura inválida (criação, resize, device lost, erro), o quadro é inteiro.
++- Só a região é limpa (`ClearView` pelo `device_context1` do upstream, quando o dispositivo declara suporte: campo
++  `clear_view`; sem ele, todo quadro é inteiro). A profundidade continua limpa inteira, porque fora da tesoura nada a lê.
++  Desfoque fora da região é pulado. A tesoura vale só dentro do `render`, porque o rasterizador de emoji colorido usa o
++  mesmo contexto.
++- `Present1` leva a região como retângulo sujo, o que deixa o DWM e o RDP mandarem só ela.
++- `GPUI_DX_PARTIAL_RENDER=0` força o quadro inteiro, para comparar.
++- Descartado na 0.3.0: limpar só a região da textura MSAA dos caminhos. O upstream trocou a rasterização MSAA intermediária
++  por ladrilhos (`PathTile`) desenhados direto no alvo, que a tesoura já limita.
++
++Superfície externa (página da conversa): `SurfaceTexture` (`src/directx_devices.rs`, exportada na raiz
++`src/gpui_renderer_d3d11.rs`; até a 0.3.12 era `gpui_windows::SurfaceTexture`) é uma textura RGBA no device em que o GPUI
++desenha, criada de qualquer thread (`new`) e escrita na thread da janela (`write`, pelo contexto imediato).
++`DirectXDevices::new` guarda o device atual para isso, trocado na perda do device; `is_current` avisa o dono para criar
++outra. `draw_surfaces` (`src/directx_renderer.rs`) desenha cada `PaintSurface` como um sprite policromático cuja peça é a
++textura inteira, num pipeline próprio (`surface_sprites`), e pula a textura de um device perdido. Com o passe opaco
++adiantado, a profundidade da superfície é a do lote, como a dos sprites do upstream.
++
++Compilada e conferida em Windows até a 0.3.12 (VM sem GPU, D3D11 no WARP, via RDP). A versão 0.3.0 ainda não foi compilada.
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_renderer_d3d11-0.3.0/NOTICE gpui_renderer_d3d11-0.3.0/NOTICE
+--- gpui_renderer_d3d11-0.3.0/NOTICE
++++ gpui_renderer_d3d11-0.3.0/NOTICE
+@@ -0,0 +1,6 @@
++
++The macOS GPUIOverlayView event-registration pattern and deferred scene-plane
++architecture in this change were adapted from the Apache-2.0 GPUI crates in
++https://github.com/egoist/zed at 57bd4fe181639797d395978d5de17bc9e10a6219.
++The overlay input policy, Metal integration and lifecycle adaptations are Zeron
++changes.
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_renderer_d3d11-0.3.0/src/directx_devices.rs gpui_renderer_d3d11-0.3.0/src/directx_devices.rs
+--- gpui_renderer_d3d11-0.3.0/src/directx_devices.rs
++++ gpui_renderer_d3d11-0.3.0/src/directx_devices.rs
+@@ -35,6 +35,79 @@
+         .context("Failed to recover from lost DirectX device after multiple attempts")
+ }
+ 
++/// Hangar: the device GPUI draws with, for textures painted with `Window::paint_surface`. Replaced on device loss.
++static SHARED_DEVICE: std::sync::Mutex<Option<SharedDevice>> = std::sync::Mutex::new(None);
++
++#[derive(Clone)]
++struct SharedDevice(ID3D11Device);
++// SAFETY: `ID3D11Device` is free-threaded; only resource creation goes through it here.
++unsafe impl Send for SharedDevice {}
++unsafe impl Sync for SharedDevice {}
++
++fn shared_device() -> Option<ID3D11Device> {
++    SHARED_DEVICE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|d| d.0.clone())
++}
++
++/// Hangar: an external texture for `Window::paint_surface`, straight-alpha RGBA on the device GPUI draws with. One made
++/// on a device that was since lost is skipped by the renderer, and `is_current` tells the owner to make a new one.
++pub struct SurfaceTexture {
++    pub(crate) view: windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView,
++    texture: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
++    pub(crate) device: ID3D11Device,
++    pub(crate) width: u32,
++    pub(crate) height: u32,
++}
++// SAFETY: the texture is only written through `write`, on the thread that draws, like every other use of the context.
++unsafe impl Send for SurfaceTexture {}
++unsafe impl Sync for SurfaceTexture {}
++
++impl SurfaceTexture {
++    /// An RGBA texture of this size on the device GPUI draws with, filled with `write`.
++    pub fn new(width: u32, height: u32) -> Result<Self> {
++        use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*};
++        anyhow::ensure!(width > 0 && height > 0, "empty surface");
++        let device = shared_device().context("no DirectX device yet")?;
++        let desc = D3D11_TEXTURE2D_DESC {
++            Width: width,
++            Height: height,
++            MipLevels: 1,
++            ArraySize: 1,
++            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
++            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++            Usage: D3D11_USAGE_DEFAULT,
++            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
++            CPUAccessFlags: 0,
++            MiscFlags: 0,
++        };
++        let mut texture = None;
++        // SAFETY: plain descriptor, no initial data.
++        unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }.context("creating surface texture")?;
++        let texture = texture.context("surface texture missing")?;
++        let mut view = None;
++        // SAFETY: `texture` was just created on `device` with a shader-resource binding.
++        unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view)) }.context("creating surface view")?;
++        Ok(Self { view: view.context("surface view missing")?, texture, device, width, height })
++    }
++
++    /// Replaces the contents with `pixels` (RGBA, `width * 4` bytes per row). Only on the thread that draws the windows:
++    /// it goes through the device's immediate context, which the renderer also uses.
++    pub fn write(&self, pixels: &[u8]) -> Result<()> {
++        let needed = (self.width as usize).checked_mul(self.height as usize).and_then(|n| n.checked_mul(4)).context("surface too large")?;
++        anyhow::ensure!(pixels.len() >= needed, "surface pixels too short");
++        // SAFETY: the immediate context of the device that owns the texture.
++        let context = unsafe { self.device.GetImmediateContext() }.context("no immediate context")?;
++        // SAFETY: `pixels` holds `height` rows of `width * 4` bytes and outlives the call.
++        unsafe { context.UpdateSubresource(&self.texture, 0, None, pixels.as_ptr().cast(), self.width * 4, 0) };
++        Ok(())
++    }
++
++    pub fn width(&self) -> u32 { self.width }
++    pub fn height(&self) -> u32 { self.height }
++
++    /// Made on the device GPUI draws with now (false after a device loss).
++    pub fn is_current(&self) -> bool { shared_device().is_some_and(|d| d == self.device) }
++}
++
+ #[derive(Clone)]
+ pub(crate) struct DirectXDevices {
+     pub(crate) adapter: IDXGIAdapter1,
+@@ -63,6 +136,7 @@
+             _ => unreachable!(),
+         }
+ 
++        *SHARED_DEVICE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(SharedDevice(device.clone()));
+         Ok(Self {
+             adapter,
+             dxgi_factory,
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_renderer_d3d11-0.3.0/src/directx_renderer/backdrop.rs gpui_renderer_d3d11-0.3.0/src/directx_renderer/backdrop.rs
+--- gpui_renderer_d3d11-0.3.0/src/directx_renderer/backdrop.rs
++++ gpui_renderer_d3d11-0.3.0/src/directx_renderer/backdrop.rs
+@@ -0,0 +1,461 @@
++//! Within-window backdrop snapshots. All GPU state is lazy and device-local.
++use super::*;
++use windows::Win32::Graphics::Direct3D11::D3D11_BOX;
++
++const IDLE_FRAMES: u32 = 120;
++const KERNEL_VECTORS: usize = 33;
++// Bound shader work even when callers supply extreme finite radii. Keep in sync
++// with backdrop_pass_fragment; this is sigma in device pixels (192-tap radius).
++const MAX_SIGMA: f32 = 64.;
++
++// b2 in shaders.hlsl. Every field starts on a 16-byte HLSL register boundary.
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct Params {
++    bounds: [f32; 4],
++    corners: [f32; 4],
++    clip: [f32; 4],
++    source: [f32; 4],
++    // xy = native-source UV step, z = sigma, w = 1 only for texel-aligned paired taps.
++    kernel: [f32; 4],
++    weights: [[f32; 4]; KERNEL_VECTORS],
++}
++
++struct Texture {
++    texture: ID3D11Texture2D,
++    srv: Option<ID3D11ShaderResourceView>,
++    rtv: Option<ID3D11RenderTargetView>,
++}
++
++impl Texture {
++    fn new(device: &ID3D11Device, width: u32, height: u32, renderable: bool) -> Result<Self> {
++        let desc = D3D11_TEXTURE2D_DESC {
++            Width: width,
++            Height: height,
++            MipLevels: 1,
++            ArraySize: 1,
++            Format: RENDER_TARGET_FORMAT,
++            SampleDesc: DXGI_SAMPLE_DESC {
++                Count: 1,
++                Quality: 0,
++            },
++            Usage: D3D11_USAGE_DEFAULT,
++            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0
++                | if renderable {
++                    D3D11_BIND_RENDER_TARGET.0
++                } else {
++                    0
++                }) as u32,
++            ..Default::default()
++        };
++        unsafe {
++            let mut texture = None;
++            device.CreateTexture2D(&desc, None, Some(&mut texture))?;
++            let texture = texture.unwrap();
++            let mut srv = None;
++            device.CreateShaderResourceView(&texture, None, Some(&mut srv))?;
++            let mut rtv = None;
++            if renderable {
++                device.CreateRenderTargetView(&texture, None, Some(&mut rtv))?;
++            }
++            Ok(Self { texture, srv, rtv })
++        }
++    }
++}
++
++struct Scratch {
++    width: u32,
++    height: u32,
++    downsample: u32,
++    snapshot: Texture,
++    horizontal: Texture,
++    vertical: Texture,
++}
++
++struct Shaders {
++    vertex: ID3D11VertexShader,
++    fragment: ID3D11PixelShader,
++}
++
++impl Shaders {
++    fn new(device: &ID3D11Device, module: ShaderModule) -> Result<Self> {
++        Ok(Self {
++            vertex: create_vertex_shader(device, shader_bytes(module, ShaderStage::Vertex)?)?,
++            fragment: create_fragment_shader(device, shader_bytes(module, ShaderStage::Fragment)?)?,
++        })
++    }
++}
++
++pub(super) struct BackdropResources {
++    pass: Shaders,
++    composite: Shaders,
++    params: Option<ID3D11Buffer>,
++    sampler: Option<ID3D11SamplerState>,
++    scratch: Option<Scratch>,
++    idle_frames: u32,
++}
++
++impl BackdropResources {
++    fn new(device: &ID3D11Device) -> Result<Self> {
++        let pass = Shaders::new(device, ShaderModule::BackdropPass)?;
++        let composite = Shaders::new(device, ShaderModule::BackdropComposite)?;
++        unsafe {
++            let mut params = None;
++            device.CreateBuffer(
++                &D3D11_BUFFER_DESC {
++                    ByteWidth: std::mem::size_of::<Params>() as u32,
++                    Usage: D3D11_USAGE_DYNAMIC,
++                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
++                    CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
++                    ..Default::default()
++                },
++                None,
++                Some(&mut params),
++            )?;
++            let mut sampler = None;
++            device.CreateSamplerState(
++                &D3D11_SAMPLER_DESC {
++                    Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
++                    AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
++                    AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
++                    AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
++                    MaxLOD: D3D11_FLOAT32_MAX,
++                    MaxAnisotropy: 1,
++                    ComparisonFunc: D3D11_COMPARISON_ALWAYS,
++                    ..Default::default()
++                },
++                Some(&mut sampler),
++            )?;
++            Ok(Self {
++                pass,
++                composite,
++                params,
++                sampler,
++                scratch: None,
++                idle_frames: 0,
++            })
++        }
++    }
++
++    pub(super) fn expire(&mut self) -> bool {
++        self.idle_frames += 1;
++        self.idle_frames >= IDLE_FRAMES
++    }
++
++    fn ensure_scratch(
++        &mut self,
++        device: &ID3D11Device,
++        width: u32,
++        height: u32,
++        downsample: u32,
++        viewport: [u32; 2],
++    ) -> Result<()> {
++        self.idle_frames = 0;
++        if self
++            .scratch
++            .as_ref()
++            .is_some_and(|s| s.width >= width && s.height >= height && s.downsample == downsample)
++        {
++            return Ok(());
++        }
++        // Grow in tiles to avoid allocations while resizing/animating a popover.
++        // Clamp to the drawable so every cached texel is filled with real pixels.
++        let previous = self.scratch.as_ref();
++        let width = width
++            .max(previous.map_or(0, |s| s.width))
++            .div_ceil(64)
++            .saturating_mul(64)
++            .min(viewport[0]);
++        let height = height
++            .max(previous.map_or(0, |s| s.height))
++            .div_ceil(64)
++            .saturating_mul(64)
++            .min(viewport[1]);
++        self.scratch = Some(Scratch {
++            width,
++            height,
++            downsample,
++            snapshot: Texture::new(device, width, height, false)?,
++            horizontal: Texture::new(device, width.div_ceil(downsample), height, true)?,
++            vertical: Texture::new(
++                device,
++                width.div_ceil(downsample),
++                height.div_ceil(downsample),
++                true,
++            )?,
++        });
++        Ok(())
++    }
++
++    fn draw_pass(
++        &self,
++        context: &ID3D11DeviceContext,
++        shaders: &Shaders,
++        source: &Texture,
++        target: &Option<ID3D11RenderTargetView>,
++        viewport: D3D11_VIEWPORT,
++        scissor: RECT,
++        params: Params,
++    ) -> Result<()> {
++        // WRITE_DISCARD lets the immediate context rename storage between draws;
++        // previously submitted passes keep their own constants, including nested blurs.
++        update_buffer(context, self.params.as_ref().unwrap(), &[params])?;
++        unsafe {
++            context.PSSetShaderResources(0, Some(&[None]));
++            context.OMSetRenderTargets(Some(slice::from_ref(target)), None);
++            context.PSSetShaderResources(0, Some(slice::from_ref(&source.srv)));
++            context.VSSetConstantBuffers(2, Some(slice::from_ref(&self.params)));
++            context.PSSetConstantBuffers(2, Some(slice::from_ref(&self.params)));
++            context.PSSetSamplers(0, Some(slice::from_ref(&self.sampler)));
++            context.RSSetViewports(Some(&[viewport]));
++            context.RSSetScissorRects(Some(&[scissor]));
++            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
++            context.VSSetShader(&shaders.vertex, None);
++            context.PSSetShader(&shaders.fragment, None);
++            // Default D3D11 blend state disables blending: snapshot RGBA is
++            // already premultiplied and must replace, not source-over, itself.
++            context.OMSetBlendState(None, None, u32::MAX);
++            context.Draw(4, 0);
++        }
++        Ok(())
++    }
++}
++
++impl D3D11Renderer {
++    pub(super) fn draw_backdrop_blur(&mut self, blur: &BackdropBlur) -> Result<()> {
++        if !blur.blur_radius.0.is_finite()
++            || !valid_bounds(blur.bounds)
++            || !valid_bounds(blur.content_mask.bounds)
++            || ![
++                blur.corner_radii.top_left.0,
++                blur.corner_radii.top_right.0,
++                blur.corner_radii.bottom_right.0,
++                blur.corner_radii.bottom_left.0,
++            ]
++            .iter()
++            .all(|value| value.is_finite() && *value >= 0.)
++        {
++            return Ok(());
++        }
++        let visible = blur
++            .bounds
++            .intersect(&blur.content_mask.bounds)
++            .intersect(&Bounds::new(
++                point(ScaledPixels(0.), ScaledPixels(0.)),
++                size(
++                    ScaledPixels(self.width as f32),
++                    ScaledPixels(self.height as f32),
++                ),
++            ));
++        if visible.size.width.0 <= 0. || visible.size.height.0 <= 0. {
++            return Ok(());
++        }
++        let sigma = blur.blur_radius.0.clamp(1., MAX_SIGMA);
++        let padding = (sigma * 3.).ceil() + 2.;
++        let x0 = (visible.origin.x.0 - padding).floor().max(0.) as u32;
++        let y0 = (visible.origin.y.0 - padding).floor().max(0.) as u32;
++        let x1 = (visible.origin.x.0 + visible.size.width.0 + padding)
++            .ceil()
++            .min(self.width as f32) as u32;
++        let y1 = (visible.origin.y.0 + visible.size.height.0 + padding)
++            .ceil()
++            .min(self.height as f32) as u32;
++        if x1 <= x0 || y1 <= y0 {
++            return Ok(());
++        }
++        let downsample = ((sigma / 8.) as u32).clamp(1, 4);
++        let frame_scissor = self.frame_scissor();
++        let devices = self.devices.as_ref().context("devices missing")?;
++        let resources = self.resources.as_mut().context("resources missing")?;
++        if resources.backdrop.is_none() {
++            resources.backdrop = Some(BackdropResources::new(&devices.device)?);
++        }
++        let backdrop = resources.backdrop.as_mut().unwrap();
++        backdrop.ensure_scratch(
++            &devices.device,
++            x1 - x0,
++            y1 - y0,
++            downsample,
++            [self.width, self.height],
++        )?;
++        let scratch = backdrop.scratch.as_ref().unwrap();
++        let copy_x = x0.min(self.width - scratch.width);
++        let copy_y = y0.min(self.height - scratch.height);
++        let render_target = resources
++            .render_target
++            .as_ref()
++            .context("missing render target")?;
++        let context = &devices.device_context;
++        unsafe {
++            // A blur can be the first (or only) operation of the frame.
++            context
++                .VSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
++            context
++                .PSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
++            // Unbind before copying or changing a texture from RTV to SRV.
++            // D3D11 otherwise silently nulls conflicting SRV bindings.
++            context.VSSetShaderResources(0, Some(&[None]));
++            context.PSSetShaderResources(0, Some(&[None]));
++            context.OMSetRenderTargets(None, None);
++            context.CopySubresourceRegion(
++                &scratch.snapshot.texture,
++                0,
++                0,
++                0,
++                0,
++                render_target,
++                0,
++                Some(&D3D11_BOX {
++                    left: copy_x,
++                    top: copy_y,
++                    front: 0,
++                    right: copy_x + scratch.width,
++                    bottom: copy_y + scratch.height,
++                    back: 1,
++                }),
++            );
++        }
++        // Filter native pixels before reducing either axis to avoid aliasing fine detail.
++        let sigma_texels = sigma;
++        let mut params = Params {
++            bounds: rect(blur.bounds),
++            corners: [
++                blur.corner_radii.top_left.0,
++                blur.corner_radii.top_right.0,
++                blur.corner_radii.bottom_right.0,
++                blur.corner_radii.bottom_left.0,
++            ],
++            clip: rect(blur.content_mask.bounds),
++            source: [
++                copy_x as f32,
++                copy_y as f32,
++                scratch.width as f32,
++                scratch.height as f32,
++            ],
++            kernel: [
++                1. / scratch.width as f32,
++                0.,
++                sigma_texels,
++                downsample as f32,
++            ],
++            weights: gaussian_weights(sigma_texels),
++        };
++        let viewport = D3D11_VIEWPORT {
++            Width: scratch.width.div_ceil(downsample) as f32,
++            Height: scratch.height as f32,
++            MaxDepth: 1.,
++            ..Default::default()
++        };
++        // Scratch passes fill their whole target; the frame scissor only bounds the composite.
++        let whole = |viewport: D3D11_VIEWPORT| RECT {
++            left: 0,
++            top: 0,
++            right: viewport.Width as i32,
++            bottom: viewport.Height as i32,
++        };
++        // Always restore the main target and unbind owned resources, also on
++        // Map failure. The context must not retain cache resources after expiry.
++        let result = (|| {
++            backdrop.draw_pass(
++                context,
++                &backdrop.pass,
++                &scratch.snapshot,
++                &scratch.horizontal.rtv,
++                viewport,
++                whole(viewport),
++                params,
++            )?;
++            params.kernel = [0., 1. / viewport.Height, sigma_texels, downsample as f32];
++            let viewport = D3D11_VIEWPORT {
++                Height: scratch.height.div_ceil(downsample) as f32,
++                ..viewport
++            };
++            backdrop.draw_pass(
++                context,
++                &backdrop.pass,
++                &scratch.horizontal,
++                &scratch.vertical.rtv,
++                viewport,
++                whole(viewport),
++                params,
++            )?;
++            backdrop.draw_pass(
++                context,
++                &backdrop.composite,
++                &scratch.vertical,
++                &resources.render_target_view,
++                resources.viewport,
++                frame_scissor,
++                params,
++            )
++        })();
++        unsafe {
++            context.PSSetShaderResources(0, Some(&[None]));
++            context.VSSetConstantBuffers(2, Some(&[None]));
++            context.PSSetConstantBuffers(2, Some(&[None]));
++            context.PSSetSamplers(0, Some(&[None]));
++            context.VSSetShader(None, None);
++            context.PSSetShader(None, None);
++            context.OMSetRenderTargets(
++                Some(slice::from_ref(&resources.render_target_view)),
++                resources.depth_stencil_view.as_ref(),
++            );
++            context.RSSetViewports(Some(&[resources.viewport]));
++            context.RSSetScissorRects(Some(&[frame_scissor]));
++        }
++        result.context("Drawing backdrop blur")
++    }
++}
++
++/// Hangar: every target pixel `draw_backdrop_blur` may read or write for `blur`, for partial rendering. The visible
++/// bounds widened by the copy padding (3 sigma + 2) plus the bilinear taps of the downsampled passes (up to one
++/// downsampled texel in each of the vertical pass and the composite), with a `downsample` texel of slack.
++pub(super) fn blur_footprint(blur: &BackdropBlur, width: u32, height: u32) -> Option<PixelRect> {
++    if !blur.blur_radius.0.is_finite() || !valid_bounds(blur.bounds) || !valid_bounds(blur.content_mask.bounds) {
++        return None;
++    }
++    let sigma = blur.blur_radius.0.clamp(1., MAX_SIGMA);
++    let downsample = ((sigma / 8.) as u32).clamp(1, 4) as f32;
++    let padding = (sigma * 3.).ceil() + 2. + 3. * downsample;
++    let visible = blur.bounds.intersect(&blur.content_mask.bounds);
++    if visible.size.width.0 <= 0. || visible.size.height.0 <= 0. {
++        return None;
++    }
++    PixelRect::from_bounds(&visible.dilate(ScaledPixels(padding)), width, height)
++}
++
++fn rect(bounds: Bounds<ScaledPixels>) -> [f32; 4] {
++    [
++        bounds.origin.x.0,
++        bounds.origin.y.0,
++        bounds.size.width.0,
++        bounds.size.height.0,
++    ]
++}
++
++fn valid_bounds(bounds: Bounds<ScaledPixels>) -> bool {
++    rect(bounds).iter().all(|value| value.is_finite())
++        && bounds.size.width.0 >= 0.
++        && bounds.size.height.0 >= 0.
++        && bounds.right().0.is_finite()
++        && bounds.bottom().0.is_finite()
++}
++
++fn gaussian_weights(sigma: f32) -> [[f32; 4]; KERNEL_VECTORS] {
++    let mut weights = [[0.; 4]; KERNEL_VECTORS];
++    let radius = (sigma * 3.).ceil() as usize;
++    if radius > 128 {
++        return weights;
++    }
++    let mut total = 0.;
++    for k in -(radius as i32)..=radius as i32 {
++        let weight = (-(k as f32) * k as f32 / (2. * sigma * sigma)).exp();
++        total += weight;
++        let k = k.unsigned_abs() as usize;
++        weights[k / 4][k % 4] = weight;
++    }
++    for weight in weights.iter_mut().flatten() {
++        *weight /= total;
++    }
++    weights
++}
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_renderer_d3d11-0.3.0/src/directx_renderer.rs gpui_renderer_d3d11-0.3.0/src/directx_renderer.rs
+--- gpui_renderer_d3d11-0.3.0/src/directx_renderer.rs
++++ gpui_renderer_d3d11-0.3.0/src/directx_renderer.rs
+@@ -2,16 +2,18 @@
+     ops::Range,
+     slice,
+     sync::{
+-        Arc,
++        Arc, OnceLock,
+         atomic::{AtomicBool, Ordering},
+     },
+ };
+ 
+ use anyhow::{Context, Result};
+ use gpui::{
+-    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
+-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
+-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
++    AtlasTextureId, AtlasTextureKind, AtlasTile, BackdropBlur, Bounds, Corners, DevicePixels,
++    GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve, PathPaint, PathTile,
++    PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, SceneDamage,
++    Shadow, Size, SubpixelSprite, TileId, Underline, WindowBackgroundAppearance, point,
++    quad_depth, quad_depth_scale, size,
+ };
+ use gpui_util::ResultExt;
+ #[cfg(feature = "test-support")]
+@@ -22,11 +24,12 @@
+ use windows::Win32::Graphics::Direct3D11::{D3D11_RLDO_DETAIL, ID3D11Debug};
+ use windows::{
+     Win32::{
+-        Foundation::HWND,
++        Foundation::{HWND, RECT},
+         Graphics::{
+             Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP},
+             Direct3D11::{
+-                D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_SHADER_RESOURCE,
++                D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_RENDER_TARGET,
++                D3D11_BIND_SHADER_RESOURCE,
+                 D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC1_COLOR,
+                 D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC1_COLOR,
+                 D3D11_BLEND_ZERO, D3D11_BUFFER_DESC, D3D11_CLEAR_DEPTH,
+@@ -34,14 +37,16 @@
+                 D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_GREATER, D3D11_CPU_ACCESS_WRITE,
+                 D3D11_CULL_NONE, D3D11_DEFAULT_STENCIL_READ_MASK, D3D11_DEFAULT_STENCIL_WRITE_MASK,
+                 D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_STENCILOP_DESC, D3D11_DEPTH_WRITE_MASK,
+-                D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID,
++                D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO,
++                D3D11_FEATURE_D3D11_OPTIONS, D3D11_FEATURE_DATA_D3D11_OPTIONS, D3D11_FILL_SOLID,
+                 D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_MAP_WRITE_DISCARD,
+                 D3D11_RASTERIZER_DESC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC,
+                 D3D11_STENCIL_OP_KEEP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC,
+                 D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState,
+                 ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
+                 ID3D11DeviceContext, ID3D11DeviceContext1, ID3D11PixelShader,
+-                ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
++                ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
++                ID3D11ShaderResourceView,
+                 ID3D11Texture2D, ID3D11VertexShader, ID3DUserDefinedAnnotation,
+             },
+             DirectComposition::{
+@@ -53,7 +58,8 @@
+                     DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT,
+                     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_SAMPLE_DESC,
+                 },
+-                DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH,
++                DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS, DXGI_SCALING_NONE,
++                DXGI_SCALING_STRETCH,
+                 DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                 DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
+                 IDXGISwapChain1,
+@@ -65,12 +71,15 @@
+ 
+ use crate::FontRenderingParams;
+ use crate::directx_atlas::DirectXAtlas;
+-use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
++use crate::directx_devices::{DirectXDevices, SurfaceTexture, try_to_recover_from_device_lost};
+ use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+ 
+ const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+ const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
+ 
++mod backdrop;
++use backdrop::BackdropResources;
++
+ /// Renders GPUI scenes into a window using Direct3D 11.
+ pub struct D3D11Renderer {
+     hwnd: HWND,
+@@ -91,6 +100,14 @@
+     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
+     /// meaning we lost all the allocated gpu textures and scene resources.
+     skip_draws: bool,
++
++    /// Hangar: whether the persistent frame texture holds the last drawn scene. Partial frames need it; it is cleared
++    /// on (re)creation, resize, device loss and failed draws, which forces the next frame to be drawn in full.
++    frame_valid: bool,
++    /// Damage not yet presented, accumulated so frames skipped or failed don't lose theirs.
++    pending_damage: SceneDamage,
++    /// The region the frame being rendered redraws; `None` is the whole target.
++    render_region: Option<PixelRect>,
+ }
+ 
+ /// Direct3D objects
+@@ -101,13 +118,21 @@
+     pub(crate) device: ID3D11Device,
+     pub(crate) device_context: ID3D11DeviceContext,
+     device_context1: Option<ID3D11DeviceContext1>,
++    /// Hangar: `device_context1` também limpa só a região do quadro parcial (`ClearView`); sem isso todo quadro é inteiro.
++    clear_view: bool,
+     dxgi_device: Option<IDXGIDevice>,
+     annotation: Option<ID3DUserDefinedAnnotation>,
+ }
+ 
+ struct DirectXResources {
++    backdrop: Option<BackdropResources>,
+     // Direct3D rendering objects
+     swap_chain: IDXGISwapChain1,
++    /// Hangar: the swap chain's buffer 0, only ever a copy destination. In D3D11 buffer 0 always names the current
++    /// back buffer, also with flip-model rotation.
++    back_buffer: Option<ID3D11Texture2D>,
++    /// Hangar: a persistent texture the size of the back buffer, copied to it on present. Its contents survive across
++    /// frames, so a frame redraws only its damaged region.
+     render_target: Option<ID3D11Texture2D>,
+     render_target_view: Option<ID3D11RenderTargetView>,
+     depth_stencil_texture: ID3D11Texture2D,
+@@ -128,12 +153,17 @@
+     mono_sprites: PipelineState<MonochromeSprite>,
+     subpixel_sprites: PipelineState<SubpixelSprite>,
+     poly_sprites: PipelineState<PolychromeSprite>,
++    /// Hangar: one polychrome sprite per `PaintSurface`, sampling the surface's own texture.
++    surface_sprites: PipelineState<PolychromeSprite>,
+ }
+ 
+ struct DirectXGlobalElements {
+     global_params_buffer: Option<ID3D11Buffer>,
+     batch_params_buffer: Option<ID3D11Buffer>,
+     sampler: Option<ID3D11SamplerState>,
++    /// The context's rasterizer state outside `render` (the color-emoji rasterizer shares the context unscissored).
++    rasterizer_state: ID3D11RasterizerState,
++    scissor_rasterizer_state: ID3D11RasterizerState,
+ }
+ 
+ struct Annotation<'a>(&'a ID3DUserDefinedAnnotation);
+@@ -174,7 +204,8 @@
+             Some(device.cast().context("Creating DXGI device")?)
+         };
+         let annotation = device_context.cast().ok();
+-        let device_context1 = device_context.cast().ok();
++        let device_context1: Option<ID3D11DeviceContext1> = device_context.cast().ok();
++        let clear_view = device_context1.is_some() && clear_view_supported(device);
+ 
+         Ok(Self {
+             adapter: adapter.clone(),
+@@ -182,10 +213,16 @@
+             device: device.clone(),
+             device_context: device_context.clone(),
+             device_context1,
++            clear_view,
+             dxgi_device,
+             annotation,
+         })
+     }
++
++    /// O contexto que limpa só a região do quadro parcial; `None` deixa todo quadro inteiro.
++    fn clear_view_context(&self) -> Option<&ID3D11DeviceContext1> {
++        self.device_context1.as_ref().filter(|_| self.clear_view)
++    }
+ }
+ 
+ impl D3D11Renderer {
+@@ -235,6 +272,9 @@
+             width: 1,
+             height: 1,
+             skip_draws: false,
++            frame_valid: false,
++            pending_damage: SceneDamage::Full,
++            render_region: None,
+         })
+     }
+ 
+@@ -243,13 +283,15 @@
+         self.atlas.clone()
+     }
+ 
+-    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
++    fn pre_draw(
++        &self,
++        clear_color: &[f32; 4],
++        depth_scale: f32,
++        opaque_prepass_end: usize,
++    ) -> Result<()> {
+         let resources = self.resources.as_ref().expect("resources missing");
+-        let device_context = &self
+-            .devices
+-            .as_ref()
+-            .expect("devices missing")
+-            .device_context;
++        let devices = self.devices.as_ref().expect("devices missing");
++        let device_context = &devices.device_context;
+         let FontRenderingParams {
+             gamma_ratios,
+             grayscale_enhanced_contrast,
+@@ -266,17 +308,24 @@
+                 subpixel_enhanced_contrast,
+                 is_bgr: is_bgr as u32,
+                 depth_scale,
+-                _pad: [0; 2],
++                opaque_prepass_end: opaque_prepass_end as u32,
++                _pad: 0,
+             }],
+         )?;
++        let render_target_view = resources
++            .render_target_view
++            .as_ref()
++            .context("missing render target view")?;
+         unsafe {
+-            device_context.ClearRenderTargetView(
+-                resources
+-                    .render_target_view
+-                    .as_ref()
+-                    .context("missing render target view")?,
+-                clear_color,
+-            );
++            device_context.RSSetState(&self.globals.scissor_rasterizer_state);
++            device_context.RSSetScissorRects(Some(&[self.frame_scissor()]));
++            match (self.render_region, devices.clear_view_context()) {
++                (Some(region), Some(context1)) => {
++                    context1.ClearView(render_target_view, clear_color, Some(&[region.to_rect()]))
++                }
++                _ => device_context.ClearRenderTargetView(render_target_view, clear_color),
++            }
++            // A profundidade é refeita a cada quadro; fora da tesoura nada a lê.
+             device_context.ClearDepthStencilView(
+                 resources
+                     .depth_stencil_view
+@@ -308,14 +357,44 @@
+         Some(())
+     }
+ 
+-    #[inline]
+-    fn present(&mut self) -> Result<()> {
++    /// The scissor rectangle of the frame being rendered: its region, or the whole target.
++    fn frame_scissor(&self) -> RECT {
++        self.render_region.map_or(
++            RECT {
++                left: 0,
++                top: 0,
++                right: self.width as i32,
++                bottom: self.height as i32,
++            },
++            PixelRect::to_rect,
++        )
++    }
++
++    /// Copies the frame texture to the back buffer and presents it. `dirty` tells the compositor that only that
++    /// region changed since the previous present; `None` means everything may have.
++    fn present(&mut self, dirty: Option<PixelRect>) -> Result<()> {
++        let devices = self.devices.as_ref().context("devices missing")?;
++        let resources = self.resources.as_ref().context("resources missing")?;
++        let back_buffer = resources.back_buffer.as_ref().context("missing back buffer")?;
++        let render_target = resources
++            .render_target
++            .as_ref()
++            .context("missing render target")?;
++        let mut dirty_rect = dirty.map(PixelRect::to_rect);
++        let parameters = DXGI_PRESENT_PARAMETERS {
++            DirtyRectsCount: dirty_rect.is_some() as u32,
++            pDirtyRects: dirty_rect
++                .as_mut()
++                .map_or(std::ptr::null_mut(), |rect| rect as *mut RECT),
++            pScrollRect: std::ptr::null_mut(),
++            pScrollOffset: std::ptr::null_mut(),
++        };
+         let result = unsafe {
+-            self.resources
+-                .as_ref()
+-                .expect("resources missing")
++            devices.device_context.OMSetRenderTargets(None, None);
++            devices.device_context.CopyResource(back_buffer, render_target);
++            resources
+                 .swap_chain
+-                .Present(0, DXGI_PRESENT(0))
++                .Present1(0, DXGI_PRESENT(0), &parameters)
+         };
+         result.ok().context("Presenting swap chain failed")
+     }
+@@ -392,6 +471,7 @@
+         self.pipelines = pipelines;
+         self.direct_composition = direct_composition;
+         self.skip_draws = true;
++        self.frame_valid = false;
+         Ok(())
+     }
+ 
+@@ -401,13 +481,80 @@
+         scene: &Scene,
+         background_appearance: WindowBackgroundAppearance,
+     ) -> Result<()> {
++        self.draw_with_damage(scene, background_appearance, &SceneDamage::Full)
++    }
++
++    /// Like [`Self::draw`], redrawing only the region `damage` covers (with what earlier frames left pending) into
++    /// the persistent frame texture, then presenting it with that region as the dirty rect.
++    pub fn draw_with_damage(
++        &mut self,
++        scene: &Scene,
++        background_appearance: WindowBackgroundAppearance,
++        damage: &SceneDamage,
++    ) -> Result<()> {
++        let pending = std::mem::replace(&mut self.pending_damage, SceneDamage::Unchanged);
++        self.pending_damage = pending.union(damage.clone());
+         if self.skip_draws {
+             // skip drawing this frame, we just recovered from a device lost event
+             // and so likely do not have the textures anymore that are required for drawing
+             return Ok(());
+         }
+-        self.render(scene, background_appearance)?;
+-        self.present()
++        let plan = self.plan_frame(scene);
++        if log::log_enabled!(log::Level::Trace) {
++            let target_area = (self.width as u64 * self.height as u64).max(1);
++            match plan {
++                RenderPlan::None => log::trace!("partial render: no regions (present only)"),
++                RenderPlan::Full => log::trace!("partial render: full"),
++                RenderPlan::Partial(region) => log::trace!(
++                    "partial render: 1 region covering {:.1}% ({:?})",
++                    100.0 * region.area() as f64 / target_area as f64,
++                    region,
++                ),
++            }
++        }
++        let (region, dirty) = match plan {
++            RenderPlan::None => {
++                // The screen already shows the persistent texture: copying and presenting it again would make
++                // DXGI treat the whole window as dirty (zero dirty rects), which RDP then resends.
++                self.pending_damage = SceneDamage::Unchanged;
++                return Ok(());
++            }
++            RenderPlan::Full => (None, None),
++            RenderPlan::Partial(region) => (Some(region), Some(region)),
++        };
++        if let Err(error) = self.render(scene, background_appearance, region) {
++            self.frame_valid = false;
++            return Err(error);
++        }
++        self.frame_valid = true;
++        self.present(dirty)?;
++        self.pending_damage = SceneDamage::Unchanged;
++        Ok(())
++    }
++
++    /// What this frame redraws, from the pending damage.
++    fn plan_frame(&self, scene: &Scene) -> RenderPlan {
++        if !self.frame_valid
++            || !partial_render_enabled()
++            || self
++                .devices
++                .as_ref()
++                .is_none_or(|devices| devices.clear_view_context().is_none())
++        {
++            return RenderPlan::Full;
++        }
++        match &self.pending_damage {
++            SceneDamage::Unchanged => RenderPlan::None,
++            SceneDamage::Full => RenderPlan::Full,
++            SceneDamage::Rects(rects) => {
++                let footprints: Vec<PixelRect> = scene
++                    .backdrop_blurs
++                    .iter()
++                    .filter_map(|blur| backdrop::blur_footprint(blur, self.width, self.height))
++                    .collect();
++                plan_render_region(rects.as_slice(), &footprints, self.width, self.height)
++            }
++        }
+     }
+ 
+     /// Clear the render target for `background_appearance` and encode every
+@@ -419,36 +566,79 @@
+         &mut self,
+         scene: &Scene,
+         background_appearance: WindowBackgroundAppearance,
++        region: Option<PixelRect>,
++    ) -> Result<()> {
++        self.render_region = region;
++        let result = self.render_scene(scene, background_appearance);
++        if let Some(devices) = &self.devices {
++            unsafe {
++                devices
++                    .device_context
++                    .RSSetState(&self.globals.rasterizer_state)
++            };
++        }
++        result
++    }
++
++    fn render_scene(
++        &mut self,
++        scene: &Scene,
++        background_appearance: WindowBackgroundAppearance,
+     ) -> Result<()> {
+         let depth_scale = quad_depth_scale(scene.quads.len());
++        // Hangar: o desfoque copia o alvo na ordem da cena; se o passe opaco adiantado pintasse os quads que vêm
++        // depois dele, a cópia já os teria e eles sairiam desfocados. O passe para no primeiro desfoque e o resto
++        // dos opacos volta ao passe comum.
++        let opaque_prepass_end = scene.backdrop_blurs.first().map_or(scene.quads.len(), |blur| {
++            scene.quads.partition_point(|quad| quad.order < blur.order)
++        });
+         self.pre_draw(
+             &match background_appearance {
+                 WindowBackgroundAppearance::Opaque => [1.0f32; 4],
+                 _ => [0.0f32; 4],
+             },
+             depth_scale,
++            opaque_prepass_end,
+         )?;
+         self.upload_scene_buffers(scene)?;
+ 
++        {
++            let resources = self.resources.as_mut().context("resources missing")?;
++            if resources
++                .backdrop
++                .as_mut()
++                .is_some_and(|backdrop| backdrop.expire())
++            {
++                resources.backdrop = None;
++            }
++        }
++        let mut blurs = scene.backdrop_blurs.iter().peekable();
++
+         let annotation = self
+             .devices
+             .as_ref()
+             .and_then(|devices| devices.annotation.clone())
+             .filter(|annotation| unsafe { annotation.GetStatus().as_bool() });
+ 
+-        if !scene.quads.is_empty() {
++        if opaque_prepass_end > 0 {
+             let _annotation = annotation.as_ref().map(|annotation| {
+                 Annotation::new(
+                     annotation,
+-                    HSTRING::from(format!("opaque quads ({})", scene.quads.len())),
++                    HSTRING::from(format!("opaque quads ({opaque_prepass_end})")),
+                 )
+             });
+-            self.draw_opaque_quads(scene.quads.len())?;
++            self.draw_opaque_quads(opaque_prepass_end)?;
+         }
+ 
+         let mut quad_cursor: u32 = 0;
+         let mut path_tile_cursor = 0;
+         for batch in scene.batches() {
++            if blurs.peek().is_some() {
++                let order = batch.first_order(scene);
++                while blurs.peek().is_some_and(|blur| blur.order <= order) {
++                    self.draw_backdrop_blur_in_region(blurs.next().unwrap())?;
++                }
++            }
+             let _annotation = annotation
+                 .as_ref()
+                 .map(|annotation| Annotation::new(annotation, HSTRING::from(batch.label())));
+@@ -505,10 +695,24 @@
+                 )
+             })?;
+         }
++        for blur in blurs {
++            self.draw_backdrop_blur_in_region(blur)?;
++        }
+         self.discard_depth_buffer();
+         Ok(())
+     }
+ 
++    /// A blur whose footprint misses the frame's region can't change a pixel the scissor lets through.
++    fn draw_backdrop_blur_in_region(&mut self, blur: &BackdropBlur) -> Result<()> {
++        if let Some(region) = self.render_region
++            && !backdrop::blur_footprint(blur, self.width, self.height)
++                .is_some_and(|footprint| footprint.intersects(&region))
++        {
++            return Ok(());
++        }
++        self.draw_backdrop_blur(blur)
++    }
++
+     /// Render `scene` to an offscreen CPU image **without presenting** so
+     /// the window need never be shown or visible (the macOS headless path
+     /// goes through MetalRenderer; this is the Windows analogue). Draws into
+@@ -527,7 +731,9 @@
+             !self.skip_draws,
+             "render_to_image unavailable while recovering from a lost device"
+         );
+-        self.render(scene, background_appearance)?;
++        // The frame texture stops matching the last presented scene.
++        self.frame_valid = false;
++        self.render(scene, background_appearance, None)?;
+ 
+         let devices = self.devices.as_ref().context("devices missing")?;
+         let device = &devices.device;
+@@ -634,11 +840,14 @@
+         }
+         self.width = width;
+         self.height = height;
++        self.frame_valid = false;
+ 
+         // Clear the render target before resizing
+         let devices = self.devices.as_ref().context("devices missing")?;
+         unsafe { devices.device_context.OMSetRenderTargets(None, None) };
+         let resources = self.resources.as_mut().context("resources missing")?;
++        resources.backdrop = None;
++        resources.back_buffer.take();
+         resources.render_target.take();
+         resources.render_target_view.take();
+ 
+@@ -900,9 +1109,58 @@
+         )
+     }
+ 
++    /// Hangar: each surface is a polychrome sprite whose tile is the whole external texture.
+     fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
+-        if surfaces.is_empty() {
+-            return Ok(());
++        let devices = self.devices.as_ref().context("devices missing")?;
++        let batch_params = self
++            .globals
++            .batch_params_buffer
++            .as_ref()
++            .context("batch params buffer missing")?;
++        for surface in surfaces {
++            let Some(texture) = surface.texture.downcast_ref::<SurfaceTexture>() else {
++                continue;
++            };
++            if texture.device != devices.device {
++                continue;
++            }
++            let sprite = PolychromeSprite {
++                order: surface.order,
++                pad: 0,
++                grayscale: false.into(),
++                opacity: 1.0,
++                bounds: surface.bounds,
++                content_mask: surface.content_mask.clone(),
++                corner_radii: Corners::default(),
++                tile: AtlasTile {
++                    texture_id: AtlasTextureId {
++                        index: 0,
++                        kind: AtlasTextureKind::Polychrome,
++                    },
++                    tile_id: TileId(0),
++                    padding: 0,
++                    bounds: Bounds {
++                        origin: point(DevicePixels(0), DevicePixels(0)),
++                        size: size(
++                            DevicePixels(texture.width as i32),
++                            DevicePixels(texture.height as i32),
++                        ),
++                    },
++                },
++            };
++            self.pipelines.surface_sprites.update_buffer(
++                &devices.device,
++                &devices.device_context,
++                slice::from_ref(&sprite),
++            )?;
++            self.pipelines.surface_sprites.draw_range_with_texture(
++                &devices.device_context,
++                slice::from_ref(&Some(texture.view.clone())),
++                batch_params,
++                slice::from_ref(&self.globals.sampler),
++                0,
++                1,
++            )?;
+         }
+         Ok(())
+     }
+@@ -968,6 +1226,7 @@
+         };
+ 
+         let (
++            back_buffer,
+             render_target,
+             render_target_view,
+             depth_stencil_texture,
+@@ -977,7 +1236,9 @@
+         set_rasterizer_state(&devices.device, &devices.device_context)?;
+ 
+         Ok(Self {
++            backdrop: None,
+             swap_chain,
++            back_buffer: Some(back_buffer),
+             render_target: Some(render_target),
+             render_target_view,
+             depth_stencil_texture,
+@@ -994,12 +1255,14 @@
+         height: u32,
+     ) -> Result<()> {
+         let (
++            back_buffer,
+             render_target,
+             render_target_view,
+             depth_stencil_texture,
+             depth_stencil_view,
+             viewport,
+         ) = create_resources(devices, &self.swap_chain, width, height)?;
++        self.back_buffer = Some(back_buffer);
+         self.render_target = Some(render_target);
+         self.render_target_view = render_target_view;
+         self.depth_stencil_texture = depth_stencil_texture;
+@@ -1063,6 +1326,13 @@
+             create_blend_state(device)?,
+         )?;
+         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
++        let surface_sprites = PipelineState::new(
++            device,
++            "surface_sprite_pipeline",
++            ShaderModule::PolychromeSprite,
++            4,
++            create_blend_state(device)?,
++        )?;
+ 
+         Ok(Self {
+             shadow_pipeline,
+@@ -1075,6 +1345,7 @@
+             mono_sprites,
+             subpixel_sprites,
+             poly_sprites,
++            surface_sprites,
+         })
+     }
+ }
+@@ -1129,6 +1400,8 @@
+             global_params_buffer,
+             batch_params_buffer,
+             sampler,
++            rasterizer_state: create_rasterizer_state(device, false)?,
++            scissor_rasterizer_state: create_rasterizer_state(device, true)?,
+         })
+     }
+ }
+@@ -1142,7 +1415,9 @@
+     subpixel_enhanced_contrast: f32,
+     is_bgr: u32,
+     depth_scale: f32,
+-    _pad: [u32; 2],
++    /// Hangar: quantos quads o passe opaco adiantado cobre; os opacos daí em diante vão no passe comum.
++    opaque_prepass_end: u32,
++    _pad: u32,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Default)]
+@@ -1452,17 +1727,19 @@
+     height: u32,
+ ) -> Result<(
+     ID3D11Texture2D,
++    ID3D11Texture2D,
+     Option<ID3D11RenderTargetView>,
+     ID3D11Texture2D,
+     Option<ID3D11DepthStencilView>,
+     D3D11_VIEWPORT,
+ )> {
+-    let (render_target, render_target_view) =
++    let (back_buffer, render_target, render_target_view) =
+         create_render_target_and_its_view(swap_chain, &devices.device)?;
+     let (depth_stencil_texture, depth_stencil_view) =
+         create_depth_stencil_texture_and_view(&devices.device, width, height)?;
+     let viewport = set_viewport(&devices.device_context, width as f32, height as f32);
+     Ok((
++        back_buffer,
+         render_target,
+         render_target_view,
+         depth_stencil_texture,
+@@ -1471,15 +1748,40 @@
+     ))
+ }
+ 
++/// The back buffer, and the persistent frame texture the renderer draws into instead, with its view.
+ #[inline]
+ fn create_render_target_and_its_view(
+     swap_chain: &IDXGISwapChain1,
+     device: &ID3D11Device,
+-) -> Result<(ID3D11Texture2D, Option<ID3D11RenderTargetView>)> {
+-    let render_target: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0) }?;
++) -> Result<(
++    ID3D11Texture2D,
++    ID3D11Texture2D,
++    Option<ID3D11RenderTargetView>,
++)> {
++    let back_buffer: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0) }?;
++    let mut back_buffer_desc = D3D11_TEXTURE2D_DESC::default();
++    unsafe { back_buffer.GetDesc(&mut back_buffer_desc) };
++    let desc = D3D11_TEXTURE2D_DESC {
++        Width: back_buffer_desc.Width,
++        Height: back_buffer_desc.Height,
++        MipLevels: 1,
++        ArraySize: 1,
++        Format: RENDER_TARGET_FORMAT,
++        SampleDesc: DXGI_SAMPLE_DESC {
++            Count: 1,
++            Quality: 0,
++        },
++        Usage: D3D11_USAGE_DEFAULT,
++        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
++        CPUAccessFlags: 0,
++        MiscFlags: 0,
++    };
++    let mut render_target = None;
++    unsafe { device.CreateTexture2D(&desc, None, Some(&mut render_target))? };
++    let render_target = render_target.context("creating frame texture")?;
+     let mut render_target_view = None;
+     unsafe { device.CreateRenderTargetView(&render_target, None, Some(&mut render_target_view))? };
+-    Ok((render_target, render_target_view))
++    Ok((back_buffer, render_target, render_target_view))
+ }
+ 
+ #[inline]
+@@ -1529,6 +1831,13 @@
+ 
+ #[inline]
+ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Result<()> {
++    let rasterizer_state = create_rasterizer_state(device, false)?;
++    unsafe { device_context.RSSetState(&rasterizer_state) };
++    Ok(())
++}
++
++/// D3D11 hands back the same object for an identical description, so creating one again is cheap.
++fn create_rasterizer_state(device: &ID3D11Device, scissor: bool) -> Result<ID3D11RasterizerState> {
+     let desc = D3D11_RASTERIZER_DESC {
+         FillMode: D3D11_FILL_SOLID,
+         CullMode: D3D11_CULL_NONE,
+@@ -1537,17 +1846,191 @@
+         DepthBiasClamp: 0.0,
+         SlopeScaledDepthBias: 0.0,
+         DepthClipEnable: true.into(),
+-        ScissorEnable: false.into(),
++        ScissorEnable: scissor.into(),
+         MultisampleEnable: true.into(),
+         AntialiasedLineEnable: false.into(),
+     };
+-    let rasterizer_state = unsafe {
++    unsafe {
+         let mut state = None;
+         device.CreateRasterizerState(&desc, Some(&mut state))?;
+-        state.unwrap()
++        state.context("creating rasterizer state")
++    }
++}
++
++/// Whether the device implements `ID3D11DeviceContext1::ClearView`, which partial frames clear their region with.
++fn clear_view_supported(device: &ID3D11Device) -> bool {
++    let mut options = D3D11_FEATURE_DATA_D3D11_OPTIONS::default();
++    unsafe {
++        device.CheckFeatureSupport(
++            D3D11_FEATURE_D3D11_OPTIONS,
++            &mut options as *mut _ as *mut _,
++            std::mem::size_of_val(&options) as u32,
++        )
++    }
++    .is_ok_and(|()| options.ClearView.as_bool())
++}
++
++/// Hangar: `GPUI_DX_PARTIAL_RENDER=0` draws every frame in full, for A/B measurement.
++fn partial_render_enabled() -> bool {
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    *ENABLED.get_or_init(|| std::env::var("GPUI_DX_PARTIAL_RENDER").map_or(true, |value| value != "0"))
++}
++
++/// A pixel-aligned rectangle within the render target, right/bottom exclusive.
++#[derive(Clone, Copy, Debug, PartialEq)]
++struct PixelRect {
++    left: u32,
++    top: u32,
++    right: u32,
++    bottom: u32,
++}
++
++impl PixelRect {
++    /// `bounds` aligned outward to whole pixels and clamped to the target; `None` when it covers no target pixel.
++    fn from_bounds(bounds: &Bounds<ScaledPixels>, width: u32, height: u32) -> Option<Self> {
++        let edges = [
++            bounds.origin.x.0,
++            bounds.origin.y.0,
++            bounds.origin.x.0 + bounds.size.width.0,
++            bounds.origin.y.0 + bounds.size.height.0,
++        ];
++        if !edges.iter().all(|edge| edge.is_finite()) {
++            return None;
++        }
++        let rect = Self {
++            left: (edges[0].floor().max(0.) as u32).min(width),
++            top: (edges[1].floor().max(0.) as u32).min(height),
++            right: (edges[2].ceil().max(0.) as u32).min(width),
++            bottom: (edges[3].ceil().max(0.) as u32).min(height),
++        };
++        (rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
++    }
++
++    fn area(&self) -> u64 {
++        (self.right - self.left) as u64 * (self.bottom - self.top) as u64
++    }
++
++    fn union(self, other: Self) -> Self {
++        Self {
++            left: self.left.min(other.left),
++            top: self.top.min(other.top),
++            right: self.right.max(other.right),
++            bottom: self.bottom.max(other.bottom),
++        }
++    }
++
++    fn intersects(&self, other: &Self) -> bool {
++        self.left < other.right
++            && other.left < self.right
++            && self.top < other.bottom
++            && other.top < self.bottom
++    }
++
++    fn contains(&self, other: &Self) -> bool {
++        self.left <= other.left
++            && self.top <= other.top
++            && other.right <= self.right
++            && other.bottom <= self.bottom
++    }
++
++    fn to_rect(self) -> RECT {
++        RECT {
++            left: self.left as i32,
++            top: self.top as i32,
++            right: self.right as i32,
++            bottom: self.bottom as i32,
++        }
++    }
++}
++
++/// What a frame redraws into the frame texture before presenting it.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum RenderPlan {
++    /// Nothing; the frame texture already holds the scene.
++    None,
++    Full,
++    Partial(PixelRect),
++}
++
++/// One region bounding all damage, grown until every backdrop blur footprint it touches lies wholly inside it (the
++/// preserved pixels there are already composited, so a blur's input must be redrawn raw in full). A region close to
++/// the whole target is drawn as a full frame.
++// ponytail: one bounding rect, so two distant changes redraw everything between them; per-region draws (as wgpu does)
++// if that shows up in measurements.
++fn plan_render_region(
++    damage: &[Bounds<ScaledPixels>],
++    blur_footprints: &[PixelRect],
++    width: u32,
++    height: u32,
++) -> RenderPlan {
++    let Some(mut region) = damage
++        .iter()
++        .filter_map(|rect| PixelRect::from_bounds(rect, width, height))
++        .reduce(PixelRect::union)
++    else {
++        return RenderPlan::None;
+     };
+-    unsafe { device_context.RSSetState(&rasterizer_state) };
+-    Ok(())
++    while let Some(footprint) = blur_footprints
++        .iter()
++        .find(|footprint| region.intersects(footprint) && !region.contains(footprint))
++    {
++        region = region.union(*footprint);
++    }
++    if region.area() * 10 >= width as u64 * height as u64 * 7 {
++        RenderPlan::Full
++    } else {
++        RenderPlan::Partial(region)
++    }
++}
++
++#[cfg(test)]
++mod partial_render_tests {
++    // Not a glob: `gpui::*` would bring gpui's own `test` attribute in.
++    use super::{PixelRect, RenderPlan, plan_render_region};
++    use gpui::{Bounds, ScaledPixels, point, size};
++
++    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
++        Bounds::new(point(ScaledPixels(x), ScaledPixels(y)), size(ScaledPixels(w), ScaledPixels(h)))
++    }
++
++    fn rect(left: u32, top: u32, right: u32, bottom: u32) -> PixelRect {
++        PixelRect { left, top, right, bottom }
++    }
++
++    #[test]
++    fn plans_the_pixel_aligned_bounding_box_of_the_damage() {
++        let plan = plan_render_region(
++            &[bounds(10.5, 20.2, 16., 16.), bounds(40., 30., 4., 4.)],
++            &[],
++            1000,
++            800,
++        );
++        assert_eq!(plan, RenderPlan::Partial(rect(10, 20, 44, 37)));
++    }
++
++    #[test]
++    fn grows_over_blur_footprints_to_a_fixpoint_and_ignores_distant_ones() {
++        // The damage touches the first footprint, which in turn touches the second; the third is never reached.
++        let footprints = [rect(0, 0, 50, 50), rect(45, 45, 100, 100), rect(500, 500, 600, 600)];
++        let plan = plan_render_region(&[bounds(40., 40., 5., 5.)], &footprints, 1000, 800);
++        assert_eq!(plan, RenderPlan::Partial(rect(0, 0, 100, 100)));
++    }
++
++    #[test]
++    fn large_or_off_target_damage() {
++        assert_eq!(
++            plan_render_region(&[bounds(0., 0., 900., 700.)], &[], 1000, 800),
++            RenderPlan::Full
++        );
++        assert_eq!(
++            plan_render_region(&[bounds(-50., -50., 10., 10.), bounds(f32::NAN, 0., 1., 1.)], &[], 1000, 800),
++            RenderPlan::None
++        );
++        assert_eq!(
++            plan_render_region(&[bounds(990., 790., 50., 50.)], &[], 1000, 800),
++            RenderPlan::Partial(rect(990, 790, 1000, 800))
++        );
++    }
+ }
+ 
+ // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
+@@ -1772,6 +2255,8 @@
+ 
+     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+     pub(crate) enum ShaderModule {
++        BackdropPass,
++        BackdropComposite,
+         Quad,
+         OpaqueQuad,
+         Shadow,
+@@ -1796,6 +2281,16 @@
+ 
+     pub(crate) fn shader_bytes(module: ShaderModule, stage: ShaderStage) -> Result<&'static [u8]> {
+         let bytes: &'static [u8] = match (module, stage) {
++            (ShaderModule::BackdropPass, ShaderStage::Vertex) => compiled_shader!("backdrop_pass_vs"),
++            (ShaderModule::BackdropPass, ShaderStage::Fragment) => {
++                compiled_shader!("backdrop_pass_ps")
++            }
++            (ShaderModule::BackdropComposite, ShaderStage::Vertex) => {
++                compiled_shader!("backdrop_composite_vs")
++            }
++            (ShaderModule::BackdropComposite, ShaderStage::Fragment) => {
++                compiled_shader!("backdrop_composite_ps")
++            }
+             (ShaderModule::Quad, ShaderStage::Vertex) => compiled_shader!("quad_vs"),
+             (ShaderModule::Quad, ShaderStage::Fragment) => compiled_shader!("quad_ps"),
+             (ShaderModule::OpaqueQuad, ShaderStage::Vertex) => compiled_shader!("opaque_quad_vs"),
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_renderer_d3d11-0.3.0/src/gpui_renderer_d3d11.rs gpui_renderer_d3d11-0.3.0/src/gpui_renderer_d3d11.rs
+--- gpui_renderer_d3d11-0.3.0/src/gpui_renderer_d3d11.rs
++++ gpui_renderer_d3d11-0.3.0/src/gpui_renderer_d3d11.rs
+@@ -14,6 +14,7 @@
+ use windows::Win32::Foundation::HWND;
+ 
+ use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
++pub use directx_devices::SurfaceTexture;
+ pub use directx_renderer::D3D11Renderer;
+ 
+ /// Text rendering preferences used by the D3D11 glyph shaders.
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_renderer_d3d11-0.3.0/src/shaders.hlsl gpui_renderer_d3d11-0.3.0/src/shaders.hlsl
+--- gpui_renderer_d3d11-0.3.0/src/shaders.hlsl
++++ gpui_renderer_d3d11-0.3.0/src/shaders.hlsl
+@@ -5,7 +5,9 @@
+     float subpixel_enhanced_contrast;
+     uint is_bgr;
+     float depth_scale;
+-    uint2 global_pad;
++    // Hangar: quads a partir daqui (depois do primeiro desfoque de fundo) não entram no passe opaco adiantado.
++    uint opaque_prepass_end;
++    uint global_pad;
+ };
+ 
+ cbuffer BatchParams: register(b1) {
+@@ -532,7 +534,7 @@
+     uint quad_id = batch_start_index + instance_id;
+     Quad quad = quads[quad_id];
+ 
+-    if (is_opaque_rectangle(quad)) {
++    if (quad_id < opaque_prepass_end && is_opaque_rectangle(quad)) {
+         QuadFragmentInput culled = (QuadFragmentInput)0;
+         culled.position = CULLED_POSITION;
+         return culled;
+@@ -1418,3 +1420,87 @@
+     color.a *= input.opacity * saturate(0.5 - distance);
+     return color;
+ }
++
++// Lazy within-window backdrop passes. b2 mirrors directx_renderer/backdrop.rs.
++cbuffer BackdropParams: register(b2) {
++    Bounds backdrop_bounds;
++    Corners backdrop_corners;
++    Bounds backdrop_clip;
++    float4 backdrop_source;
++    float4 backdrop_kernel;
++    float4 backdrop_weights[33];
++};
++
++struct BackdropVertex {
++    float4 position: SV_Position;
++    float2 uv: TEXCOORD0;
++};
++
++BackdropVertex backdrop_pass_vertex(uint vertex_id: SV_VertexID) {
++    float2 uv = float2(vertex_id & 1u, (vertex_id >> 1u) & 1u);
++    BackdropVertex output;
++    output.position = float4(uv * float2(2., -2.) + float2(-1., 1.), 0., 1.);
++    output.uv = uv;
++    return output;
++}
++
++float4 backdrop_pass_fragment(BackdropVertex input): SV_Target {
++    // Defense in depth: bound the dynamic loop before converting to int.
++    // Matches MAX_SIGMA in directx_renderer/backdrop.rs.
++    float sigma = clamp(backdrop_kernel.z, 1., 64.);
++    int radius = min(int(ceil(3. * sigma)), 192);
++    float2 step_uv = backdrop_kernel.xy;
++    float4 sum = 0.;
++    if (radius <= 128) {
++        if (backdrop_kernel.w == 1.) {
++            // Combine neighboring taps using linear filtering at unit stride.
++            sum = t_sprite.SampleLevel(s_sprite, input.uv, 0.) * backdrop_weights[0].x;
++            [loop] for (int k = 1; k <= radius; k += 2) {
++                uint index = uint(k);
++                float a = backdrop_weights[index >> 2u][index & 3u];
++                float b = backdrop_weights[(index + 1u) >> 2u][(index + 1u) & 3u];
++                float weight = a + b;
++                float2 offset = (float(k) + b / weight) * step_uv;
++                sum += t_sprite.SampleLevel(s_sprite, input.uv + offset, 0.) * weight;
++                sum += t_sprite.SampleLevel(s_sprite, input.uv - offset, 0.) * weight;
++            }
++        } else {
++            [loop] for (int k = -radius; k <= radius; ++k) {
++                uint index = uint(abs(k));
++                float weight = backdrop_weights[index >> 2u][index & 3u];
++                sum += t_sprite.SampleLevel(s_sprite, input.uv + float(k) * step_uv, 0.) * weight;
++            }
++        }
++        return sum;
++    }
++    // Compute uncached weights, with a hard maximum of 385 samples per pixel.
++    float total_weight = 0.;
++    [loop] for (int k = -radius; k <= radius; ++k) {
++        float weight = exp(-float(k) * float(k) / (2. * sigma * sigma));
++        sum += t_sprite.SampleLevel(s_sprite, input.uv + float(k) * step_uv, 0.) * weight;
++        total_weight += weight;
++    }
++    return sum / total_weight;
++}
++
++BackdropVertex backdrop_composite_vertex(uint vertex_id: SV_VertexID) {
++    float2 uv = float2(vertex_id & 1u, (vertex_id >> 1u) & 1u);
++    BackdropVertex output;
++    float2 position = backdrop_bounds.origin + uv * backdrop_bounds.size;
++    output.position = float4(position / global_viewport_size * float2(2., -2.) + float2(-1., 1.), 0., 1.);
++    output.uv = uv;
++    return output;
++}
++
++float4 backdrop_composite_fragment(BackdropVertex input): SV_Target {
++    float2 position = input.position.xy;
++    // Blending is disabled. Discard outside the mask/rounded bounds instead
++    // of returning transparent black, which would erase the existing frame.
++    if (any(position < backdrop_clip.origin) || any(position >= backdrop_clip.origin + backdrop_clip.size)
++        || quad_sdf(position, backdrop_bounds, backdrop_corners) > 0.) {
++        discard;
++    }
++    float2 uv = (position - backdrop_source.xy) / backdrop_source.zw;
++    // The entire sampled RGBA is premultiplied; do not multiply alpha again.
++    return t_sprite.SampleLevel(s_sprite, uv, 0.);
++}

@@ -562,11 +562,6 @@ impl OnTop {
     }
 }
 
-impl IntoElement for OnTop {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
-
 impl Element for OnTop {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -593,11 +588,6 @@ impl Element for OnTop {
 
 /// Roda o prepaint e a pintura do filho dentro da máscara do lugar: o hitbox nasce recortado, como o desenho.
 struct Clip { child: AnyElement, mask: Rc<std::cell::Cell<Option<ContentMask<Pixels>>>> }
-
-impl IntoElement for Clip {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
 
 impl Element for Clip {
     type RequestLayoutState = ();

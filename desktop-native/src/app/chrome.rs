@@ -348,7 +348,7 @@ fn paint_mark(bounds: Bounds<Pixels>, frame: MarkFrame, color: Hsla, window: &mu
     let width = MARK_STROKE * unit * frame.scale;
     // Os três arcos num path só, com as pontas redondas do próprio traço (o `stroke-linecap="round"` do web): um lote de
     // path por quadro. Cada lote rasteriza numa textura do tamanho da janela.
-    let options = StrokeOptions::default().with_line_width(width).with_line_cap(LineCap::Round);
+    let options = StrokeOptions { line_width: width, line_cap: LineCap::Round, ..Default::default() };
     let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(options));
     let mut any = false;
     for (&(radius, gap, _, _), &(drawn, turn)) in MARK_ARCS.iter().zip(&frame.arcs) {
@@ -880,18 +880,13 @@ pub(super) const GLASS_BLUR: Pixels = px(16.);
 
 /// O cartão pinta o desfoque antes do seu conteúdo, sobre o que já foi desenhado atrás dele.
 pub fn paint_glass(bounds: Bounds<Pixels>, radius: Pixels, window: &mut Window) {
-    window.paint_layer(bounds, |window| window.paint_backdrop_blur(bounds, Corners::all(radius), GLASS_BLUR));
+    window.paint_layer(|window| window.paint_backdrop_blur(bounds, Corners::all(radius), GLASS_BLUR));
 }
 
 pub struct Glass { child: AnyElement, radius: Pixels }
 
 impl Glass {
     pub fn new(child: impl IntoElement, radius: Pixels) -> Self { Self { child: child.into_any_element(), radius } }
-}
-
-impl IntoElement for Glass {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
 }
 
 impl Element for Glass {
@@ -910,7 +905,7 @@ impl Element for Glass {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             window.paint_backdrop_blur(bounds, Corners::all(self.radius), GLASS_BLUR);
             self.child.paint(window, cx);
         });
@@ -1191,7 +1186,7 @@ pub(crate) fn paint_ring_on(bounds: Bounds<Pixels>, diameter: f32, stroke: f32, 
         return;
     }
     if radius <= 0. { return; }
-    let options = StrokeOptions::default().with_line_width(stroke).with_line_cap(LineCap::Round);
+    let options = StrokeOptions { line_width: stroke, line_cap: LineCap::Round, ..Default::default() };
     for &(start, share, color) in arcs.iter().filter(|(_, share, _)| *share > 0.) {
         let share = share.min(1.);
         if share >= 0.999 {

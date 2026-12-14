@@ -248,6 +248,8 @@ impl Hangar {
             self.focus_detached_browser(key, remote, main_window, cx);
             return;
         }
+        // A janela abre depois deste quadro: um segundo clique até lá abriria outra janela para a mesma página.
+        if self.side.popouts_opening.contains(&map_key) { return; }
         let content = if remote {
             let Some(view) = self.side.remote_browsers.get(key).cloned() else { return };
             DetachedContent::Remote(view)
@@ -266,7 +268,7 @@ impl Hangar {
         let key_owned = key.to_owned();
         let content_for_window = content.clone();
         let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
-        let opened = cx.open_window(WindowOptions {
+        let opening = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("com.hangar.native".into()),
             titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
@@ -318,19 +320,26 @@ impl Hangar {
             }).detach();
             cx.new(|cx| Root::new(view, popout_window, cx))
         });
-        match opened {
-            Ok(window_handle) => {
-                self.side.detached_browsers.insert(map_key, DetachedWindow {
-                    handle: window_handle.into(),
-                    content,
-                });
-                cx.notify();
-            }
-            Err(error) => {
-                eprintln!("[nav] não foi possível abrir janela destacada: {error}");
-                main_window.push_notification(Notification::error(tr("browser_popout_failed")), cx);
-            }
-        }
+        self.side.popouts_opening.insert(map_key.clone());
+        cx.spawn_in(main_window, async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update_in(cx, |this, main_window, cx| {
+                this.side.popouts_opening.remove(&map_key);
+                match opened {
+                    Ok(window_handle) => {
+                        this.side.detached_browsers.insert(map_key, DetachedWindow {
+                            handle: window_handle.into(),
+                            content,
+                        });
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        eprintln!("[nav] não foi possível abrir janela destacada: {error}");
+                        main_window.push_notification(Notification::error(tr("browser_popout_failed")), cx);
+                    }
+                }
+            });
+        }).detach();
     }
 
     pub(super) fn focus_detached_browser(&mut self, key: &str, remote: bool, main_window: &mut Window, cx: &mut Context<Self>) {

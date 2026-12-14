@@ -48,7 +48,7 @@ mod voice;
 #[cfg(test)]
 mod a11y_snapshot_tests {
     use gpui_kit::accesskit;
-    include!("../vendor/gpui-pre-0.3.12/src/window/a11y/snapshot.rs");
+    include!("../vendor/gpui-0.3.0/src/window/a11y/snapshot.rs");
 }
 #[cfg(test)]
 mod markdown_streaming_tests;
@@ -368,7 +368,7 @@ fn main() {
         system_accent::start();
         theme::sync_kit(None, cx);
         update::start(runtime.clone(), cx);
-        cx.open_window(WindowOptions {
+        let opening = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size(), cx))),
             app_id: Some("com.hangar.native".into()),
             // No Windows a barra do app faz as vezes da do sistema, com os botões dela (`topbar::window_buttons`).
@@ -378,12 +378,16 @@ fn main() {
             // Fora de foco limita a 30 fps: mantém streaming suave no outro monitor sem queimar 60–144 fps ocioso.
             inactive_frame_interval: Some(std::time::Duration::from_millis(33)),
             ..Default::default()
-        }, |window, cx| {
+        }, move |window, cx| {
             ui_map::install(window);
             let view = cx.new(|cx| app::Hangar::new(runtime.clone(), appearance_error.clone(), crash.clone(), links.clone(), window, cx));
             cx.new(|cx| Root::new(view, window, cx).bg(rgba(0x00000000)))
-        }).expect("open native window");
-        update::report_alive();
+        });
+        // O atualizador só dá o app por vivo depois que a janela abriu.
+        cx.spawn(async move |_| {
+            opening.await.expect("open native window");
+            update::report_alive();
+        }).detach();
         cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { cx.quit(); } }).detach();
         cx.activate(true);
     });

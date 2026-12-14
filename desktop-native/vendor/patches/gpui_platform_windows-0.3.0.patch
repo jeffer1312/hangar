@@ -1,0 +1,126 @@
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_platform_windows-0.3.0/MODIFICADO.md gpui_platform_windows-0.3.0/MODIFICADO.md
+--- gpui_platform_windows-0.3.0/MODIFICADO.md
++++ gpui_platform_windows-0.3.0/MODIFICADO.md
+@@ -0,0 +1,18 @@
++# Cópia do gpui_platform_windows 0.3.0
++
++Origem: crate `gpui_platform_windows` 0.3.0 do crates.io, checksum `95287a8a84146797f782a341fabb59650cb433cb24c5b02711406c3a5b30b700`, licença Apache-2.0.
++É a janela, os eventos e a plataforma que até a 0.3.12 moravam no `gpui-pre-windows`; o renderer DirectX foi para o
++`gpui_renderer_d3d11`, com o `MODIFICADO.md` dele (desfoque, redesenho parcial, `SurfaceTexture`).
++
++Redesenho parcial: `PlatformWindow::draw_with_damage` (`src/window.rs`) repassa o dano ao renderer, que agora é o
++`GraphicsRenderer` de `src/graphics.rs` (o `D3D11Renderer` com a feature `d3d11`). O substituto sem `d3d11` ganhou o
++mesmo método.
++
++Bandeja: `PlatformWindow::set_hidden` em `src/window.rs`, com `ShowWindowAsync` (`SW_HIDE`/`SW_SHOW`). A janela passou a
++guardar o estado em `self.inner`.
++
++Tecla física: `physical_digit(lparam)` (`src/events.rs`) mapeia os códigos de varredura 0x02 a 0x0B (sem o bit de
++tecla estendida) para `KeyDownEvent::physical_digit`.
++
++IMM: `retrieve_composition_cursor_position` e `should_use_ime_cursor_position` (`src/events.rs`) não convertem o
++tamanho negativo de erro de `ImmGetCompositionStringW` em `usize`; virava um `vec!` impossível e o app abortava.
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_platform_windows-0.3.0/src/events.rs gpui_platform_windows-0.3.0/src/events.rs
+--- gpui_platform_windows-0.3.0/src/events.rs
++++ gpui_platform_windows-0.3.0/src/events.rs
+@@ -437,6 +437,7 @@
+                     keystroke,
+                     is_held: lparam.0 & (0x1 << 30) > 0,
+                     prefer_character_input,
++                    physical_digit: physical_digit(lparam),
+                 })
+             },
+         ) else {
+@@ -1641,6 +1642,16 @@
+     )
+ }
+ 
++/// Hangar: a fileira de números tem os códigos de varredura 0x02 a 0x0B em qualquer layout; tecla estendida (bit 8)
++/// não é dela. Ver `KeyDownEvent::physical_digit`.
++fn physical_digit(lparam: LPARAM) -> Option<char> {
++    match lparam.hiword() & 0x1FF {
++        code @ 0x02..=0x0A => char::from_digit(code as u32 - 1, 10),
++        0x0B => Some('0'),
++        _ => None,
++    }
++}
++
+ fn parse_normal_key(
+     vkey: VIRTUAL_KEY,
+     lparam: LPARAM,
+@@ -1763,11 +1774,14 @@
+ 
+ #[inline]
+ fn retrieve_composition_cursor_position(ctx: HIMC) -> usize {
+-    unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) as usize }
++    unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) }.max(0) as usize
+ }
+ 
+ fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
+-    let attrs_size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) } as usize;
++    // O IMM devolve erro negativo (IMM_ERROR_NODATA); como `usize` ele vira um `vec!` impossível e o app aborta.
++    let Ok(attrs_size) = usize::try_from(unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) }) else {
++        return false;
++    };
+     if attrs_size == 0 {
+         return false;
+     }
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_platform_windows-0.3.0/src/graphics.rs gpui_platform_windows-0.3.0/src/graphics.rs
+--- gpui_platform_windows-0.3.0/src/graphics.rs
++++ gpui_platform_windows-0.3.0/src/graphics.rs
+@@ -11,7 +11,9 @@
+     use std::sync::Arc;
+ 
+     use anyhow::Result;
+-    use gpui::{DevicePixels, GpuSpecs, PlatformAtlas, Scene, Size, WindowBackgroundAppearance};
++    use gpui::{
++        DevicePixels, GpuSpecs, PlatformAtlas, Scene, SceneDamage, Size, WindowBackgroundAppearance,
++    };
+     use windows::Win32::Foundation::HWND;
+ 
+     #[derive(Clone, Copy)]
+@@ -60,6 +62,15 @@
+         ) -> Result<()> {
+             match *self {}
+         }
++
++        pub(crate) fn draw_with_damage(
++            &mut self,
++            _scene: &Scene,
++            _background_appearance: WindowBackgroundAppearance,
++            _damage: &SceneDamage,
++        ) -> Result<()> {
++            match *self {}
++        }
+ 
+         #[cfg(feature = "test-support")]
+         pub(crate) fn render_to_image(
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_platform_windows-0.3.0/src/window.rs gpui_platform_windows-0.3.0/src/window.rs
+--- gpui_platform_windows-0.3.0/src/window.rs
++++ gpui_platform_windows-0.3.0/src/window.rs
+@@ -965,6 +965,10 @@
+         unsafe { ShowWindowAsync(self.inner.hwnd, SW_MINIMIZE).ok().log_err() };
+     }
+ 
++    fn set_hidden(&self, hidden: bool) {
++        unsafe { ShowWindowAsync(self.inner.hwnd, if hidden { SW_HIDE } else { SW_SHOW }).ok().log_err() };
++    }
++
+     fn zoom(&self) {
+         unsafe {
+             if IsWindowVisible(self.inner.hwnd).as_bool() {
+@@ -1069,6 +1073,14 @@
+             .log_err();
+     }
+ 
++    fn draw_with_damage(&self, scene: &Scene, damage: &SceneDamage) {
++        self.state
++            .renderer
++            .borrow_mut()
++            .draw_with_damage(scene, self.state.background_appearance.get(), damage)
++            .log_err();
++    }
++
+     #[cfg(feature = "test-support")]
+     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+         self.state

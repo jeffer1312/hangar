@@ -16,7 +16,7 @@ use std::{
 use base64::Engine as _;
 use futures::future::{Either, select};
 use gpui_kit::*;
-use gpui_wgpu::wgpu;
+use gpui_renderer_wgpu::wgpu;
 use serde_json::{Value, json};
 
 use super::{
@@ -366,7 +366,7 @@ impl Surface {
         bytes.clear();
         base64::engine::general_purpose::STANDARD.decode_vec(data, bytes).map_err(|e| e.to_string())?;
         let (width, height) = decode_png_into(bytes, pixels)?;
-        let (device, queue) = gpui_wgpu::WgpuContext::shared_device().ok_or("a GPUI não expôs o device wgpu")?;
+        let (device, queue) = gpui_renderer_wgpu::WgpuContext::shared_device().ok_or("a GPUI não expôs o device wgpu")?;
         let mut shown = lock(&self.shown);
         // Mesma textura enquanto o tamanho e o device não mudam: a fila do wgpu ordena a escrita depois do último desenho.
         let reuse = shown.as_ref().filter(|s| s.device == device && s.texture.width() == width && s.texture.height() == height);
@@ -382,6 +382,7 @@ impl Surface {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             }),
         };
         queue.write_texture(
@@ -1348,7 +1349,7 @@ impl Engine {
         }
         // Antes de ler: um quadro que chegue no meio ainda avisa a tela.
         self.surface.seen();
-        let device = gpui_wgpu::WgpuContext::shared_device().map(|(device, _)| device);
+        let device = gpui_renderer_wgpu::WgpuContext::shared_device().map(|(device, _)| device);
         let shown = {
             let mut latest = lock(&self.surface.shown);
             if latest.as_ref().is_some_and(|s| Some(&s.device) != device.as_ref()) { *latest = None; }
