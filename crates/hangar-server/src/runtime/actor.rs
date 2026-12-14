@@ -1661,6 +1661,10 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     if let Some(policy) = &engine.policy { policy.diag.report(event.event(),&target.name,&code,event.reason()); }
                 }
                 Effect::Stop { .. } => { closed.store(true,Ordering::Release); },
+                Effect::Redeliver { operation_id,text } => {
+                    let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
+                    jobs.spawn(async move { Job::Queued { wake:true,result:redeliver_input(&queue,generation,sample,&operation_id,&text).await } });
+                },
                 Effect::UsageLimit { limit } => {
                     if let Some(registry) = engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade) {
                         let account = match target.provider.as_str() {
@@ -3374,13 +3378,29 @@ async fn transcript_turn_ended(queue:Arc<QueueActor>,receipt:Arc<std::sync::Mute
     Ok(consumed.then_some(end))
 }
 
+/// A entrada que o Codex não leu volta a esperar: a linha da operação, ou uma nova com o texto.
+async fn redeliver_input(queue:&QueueActor,generation:u64,sample:ClockSample,operation_id:&str,text:&str) -> Result<(),RuntimeError> {
+    let state = queue.snapshot().await.map_err(io_failure)?;
+    let call = format!("redeliver:{}",unique());
+    let action = match state.operations.get(operation_id).and_then(|op|op.entry_id.clone()) {
+        Some(entry_id) => Action::Requeue { entry_id },
+        None => Action::Append { text:text.into(),delivered:false,ts:Some(sample.epoch_s),pre_transcript:false,entry_id:None },
+    };
+    queue.exec(generation,&call,sample,action).await.map(|_|()).map_err(io_failure)
+}
+
 /// Entradas despachadas (com cursor) ainda sem a linha delas provada no transcript.
 fn unproved_inputs(state:&super::queue::State) -> Vec<(String,String,super::receipt::DispatchCursor)> {
     let confirmed_rows:BTreeSet<&str> = state.rows.iter().filter(|r|r["confirmed"] == true).filter_map(|r|r["id"].as_str()).collect();
-    state.operations.iter()
+    let sent_at = |entry:&str| state.rows.iter().find(|r|r["id"] == entry)
+        .and_then(|r|["attempt_ts","dispatched_ts","claimed_ts","ts"].iter().find_map(|key|r[*key].as_f64())).unwrap_or(0.0);
+    let mut unproved:Vec<_> = state.operations.iter()
         .filter(|(_,op)|op.status != Status::Confirmed && matches!(op.payload["kind"].as_str(),Some("input" | "steer" | "dispatch_async_answer")))
         .filter_map(|(id,op)|Some((id.clone(),op.entry_id.clone()?,serde_json::from_value(op.dispatch_cursor.clone()).ok()?)))
-        .filter(|(_,entry,_)|!confirmed_rows.contains(entry.as_str())).collect()
+        .filter(|(_,entry,_)|!confirmed_rows.contains(entry.as_str())).collect();
+    // Textos iguais: a linha do transcript é da entrega mais recente que a precede (o reenvio da que se perdeu).
+    unproved.sort_by(|a,b|sent_at(&b.1).total_cmp(&sent_at(&a.1)));
+    unproved
 }
 
 /// Marcador desta vista e se ele muda o arquivo: entrar ou sair da espera, a queda (`dead`) e a saída dela
@@ -3954,6 +3974,54 @@ mod tests {
         assert_eq!(outcome.confirmed,vec!["msg".to_owned()],"a fala no rollout da thread não confirmou a entrada");
         assert!(!outcome.pending_confirmation);
         Arc::try_unwrap(queue).ok().unwrap().shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn lost_steer_proof_of_two_equal_texts_goes_to_the_latest_dispatch() {
+        // Caso real: a primeira se perdeu no turno travado e a pessoa mandou o mesmo texto de novo, que chegou.
+        let dir=tempfile::tempdir().unwrap();let rollout=dir.path().join("rollout.jsonl");
+        let mut target=commit_target();target.provider="codex".into();target.generation=5;target.transcript="".into();
+        let view=json!({"conversation":"thread-1","headless":true,"rollout_path":rollout});
+        let store=super::super::queue::Store::open(&dir.path().join("state"),dir.path(),super::super::queue::State::new("key",5,"s",vec![])).unwrap();
+        let queue=Arc::new(QueueActor::start(store,super::super::queue::acquire_lease(&dir.path().join("lease")).unwrap()));
+        let receipt=Arc::new(std::sync::Mutex::new(ReceiptIndex::new("codex","")));
+        let mut cursor=Value::Null;
+        // Como no caso real, a perdida vem antes na ordem das operações: essa ordem não pode decidir quem leva a prova.
+        for (id,at) in [("a-lost",100.0),("z-resent",200.0)] {
+            let clock=ClockSample {monotonic_s:0.0,epoch_s:at};
+            queue.exec(5,&format!("append:{id}"),clock,Action::Append {text:"Olá".into(),delivered:true,ts:Some(at),pre_transcript:false,entry_id:Some(id.into())}).await.unwrap();
+            queue.exec(5,&format!("prepare:{id}"),clock,Action::Prepare {id:id.into(),payload:json!({"kind":"input"}),entry_id:Some(id.into())}).await.unwrap();
+            cursor=capture_cursor(&target,&view).await.unwrap();
+            queue.exec(5,&format!("cursor:{id}"),clock,Action::BindDispatch {id:id.into(),cursor:cursor.clone()}).await.unwrap();
+        }
+        let after_cursor=cursor["absent_since"].as_f64().unwrap() as i64 + 1;
+        let now=chrono::DateTime::from_timestamp(after_cursor,0).unwrap().to_rfc3339();
+        std::fs::write(&rollout,format!("{}\n{}\n",json!({"timestamp":now,"type":"session_meta","payload":{"id":"thread-1"}}),
+            json!({"timestamp":now,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Olá"}]}}))).unwrap();
+        let clock=ClockSample {monotonic_s:0.0,epoch_s:300.0};
+        let outcome=confirm_inputs(queue.clone(),receipt,transcript_of(&target,&view),receipt_conversation(&target,&view),5,clock,None).await.unwrap();
+        assert_eq!(outcome.confirmed,vec!["z-resent".to_owned()],"a fala no rollout é a do reenvio, não a da que se perdeu");
+        Arc::try_unwrap(queue).ok().unwrap().shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lost_steer_redelivery_puts_the_row_back_or_queues_the_answer_text() {
+        let dir=tempfile::tempdir().unwrap();
+        let store=super::super::queue::Store::open(&dir.path().join("state"),dir.path(),super::super::queue::State::new("key",5,"s",vec![])).unwrap();
+        let queue=QueueActor::start(store,super::super::queue::acquire_lease(&dir.path().join("lease")).unwrap());
+        let clock=ClockSample {monotonic_s:0.0,epoch_s:100.0};
+        queue.exec(5,"append",clock,Action::Append {text:"ta travado?".into(),delivered:false,ts:Some(100.0),pre_transcript:false,entry_id:Some("steer-1".into())}).await.unwrap();
+        queue.exec(5,"claim",clock,Action::Claim {min_ts:0.0,limit:None,entry_id:Some("steer-1".into())}).await.unwrap();
+        queue.exec(5,"prepare",clock,Action::Prepare {id:"steer-1".into(),payload:json!({"kind":"steer"}),entry_id:Some("steer-1".into())}).await.unwrap();
+        queue.exec(5,"finish",clock,Action::Finish {id:"steer-1".into(),status:Status::Accepted,result:json!({})}).await.unwrap();
+        queue.exec(5,"steered",clock,Action::SetDelivered {entry_id:"steer-1".into(),value:true,steered:true}).await.unwrap();
+
+        let later=ClockSample {monotonic_s:0.0,epoch_s:200.0};
+        redeliver_input(&queue,5,later,"steer-1","ta travado?").await.unwrap();
+        redeliver_input(&queue,5,later,"answer-1","> Qual tema?\n\nA").await.unwrap();
+        let state=queue.snapshot().await.unwrap();
+        let waiting:Vec<&str>=state.rows.iter().filter(|row|row["delivered"] == false).filter_map(|row|row["text"].as_str()).collect();
+        assert_eq!(waiting,vec!["ta travado?","> Qual tema?\n\nA"],"as duas esperam a vez, sem reenvio pela pessoa");
+        queue.shutdown().await.unwrap();
     }
     #[test]
     fn metadata_commit_after_a_server_restart_with_the_same_pid_does_not_reuse_a_journaled_id() {
