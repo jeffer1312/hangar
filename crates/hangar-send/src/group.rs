@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use crate::http::Endpoint;
 use crate::{Ctx, fields, identity, list, missing, msys_drive_path, parse, path_segment, read_text_universal, text, truthy, unreadable};
 
-const PAIR_USAGE: &str = "uso: hangar-send --pair <sessao|servidor::sessao> [tarefa...] [--substituir-tarefa] [--orq] | --pair --orq [tarefa...]";
+const PAIR_USAGE: &str = "uso: hangar-send --pair <sessao|servidor::sessao> [tarefa...] [--substituir-tarefa] [--orq] [--link [--prompt <tarefa da filha>]] | --pair --orq [tarefa...]";
 const ACCEPT_USAGE: &str = "uso: hangar-send --aceitar-par <link https://….ts.net:8443/par/… ou https://…--guest.….hangar.dev.br/par/…>";
 const CLOSE_USAGE: &str = "uso: hangar-send --close <sessao|servidor::sessao>";
 const CONTRACT_USAGE: &str = "uso: hangar-send --contrato [--gravar <arquivo> [--mtime <valor da leitura>]]";
@@ -38,19 +38,29 @@ pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
         Some(peer) if !peer.is_empty() => (peer, &args[1..]),
         _ => return usage(err, PAIR_USAGE),
     };
-    let (mut replace, mut orq, mut task) = (false, false, Vec::new());
-    for arg in rest {
+    let (mut replace, mut orq, mut link, mut prompt, mut task) = (false, false, false, None, Vec::new());
+    let mut words = rest.iter();
+    while let Some(arg) = words.next() {
         match arg.as_str() {
             "--substituir-tarefa" => replace = true,
             "--orq" => orq = true,
+            "--link" => link = true,
+            "--prompt" => match words.next().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+                Some(p) => prompt = Some(p),
+                None => return usage(err, PAIR_USAGE),
+            },
             _ => task.push(arg.as_str()),
         }
+    }
+    if (peer.is_empty() && link) || (prompt.is_some() && !link) {
+        return usage(err, PAIR_USAGE);
     }
     let mut body = Map::new();
     body.insert("peer".into(), peer.into());
     body.insert("task".into(), task.join(" ").into());
     body.insert("replace_task".into(), replace.into());
     body.insert("orq".into(), orq.into());
+    body.insert("link".into(), link.into());
     let (me, attached) = identity::sender(cx, false, err);
     let source = identity::message_source(cx, &me, attached);
     let path = format!("/api/sessions/{}/pair", path_segment(&me));
@@ -64,6 +74,13 @@ pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
         let _ = writeln!(out, "grupo de orquestração criado: {me}, sozinha, gid {gid} (ninguém recebe aviso; o time entra depois)");
     } else if orq {
         let _ = writeln!(out, "pareado: {me} <-> {peer} (grupo de orquestração: ninguém recebe aviso; o kick-off traz o protocolo)");
+    } else if link {
+        let _ = writeln!(out, "ligada: {peer} é filha de {me} (a resposta final de turno pedido por você volta sozinha)");
+        // A sessão já aberta não recebeu a linha de filha da abertura: vai no começo da tarefa.
+        if let Some(prompt) = prompt {
+            let text = format!("{} {prompt}", hangar_delegation::guidance::child_prefix(&me));
+            return crate::message::run(cx, &[peer.to_owned(), text], out, err);
+        }
     } else {
         let _ = writeln!(out, "pareado: {me} <-> {peer} (registrado no app; quem estava sem grupo recebe o protocolo)");
     }

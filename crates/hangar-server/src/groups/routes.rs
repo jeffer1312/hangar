@@ -225,7 +225,7 @@ struct PairBody {
     // Sem efeito, como no Python: o corpo estrito ainda o aceita.
     #[serde(default, rename = "notify_members")] _notify_members: bool,
     #[serde(default)] orq: bool,
-    /// Os `peers` são filhas que esta sessão acabou de criar (só a abertura manda).
+    /// Os `peers` viram filhas ligadas desta sessão: as que ela acabou de criar ou uma já aberta (`pair` com `link`).
     #[serde(default)] link: bool,
 }
 
