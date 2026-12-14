@@ -132,6 +132,19 @@ test('cartão de commit pronto aponta para o PR e resume o tempo de todos os wor
   expect(card.note).toBe('2/2 jobs · 2m 00s')
 })
 
+test('workflow de outro commit leva o sha no passo, e o cartão de um commit novo tem outro id', () => {
+  const wf = (id: number, nome: string, sha: string): Workflow =>
+    ({ id, nome, sha, situacao: 'ok', url: `https://github.com/a/b/actions/runs/${id}`, inicio: null, fim: null, jobs: [] })
+  const ws = [wf(1, 'CI', 'cccccccc1'), wf(2, 'Docs', 'bbbbbbbb1')]
+  const card = JSON.parse(contratoCartao({ branch: 'x', pr: null, workflows: ws }, ws, 0))
+  expect(card.title).toBe('⎇ x ccccccc')
+  expect(card.steps.map((s: { title: string }) => s.title)).toEqual(['CI', 'Docs bbbbbbb'])
+  const novo = [wf(3, 'CI', 'dddddddd1')]
+  const seguinte = JSON.parse(contratoCartao({ branch: 'x', pr: null, workflows: novo }, novo, 0))
+  expect(seguinte.id).not.toBe(card.id)
+  expect(seguinte.steps[0].id).not.toBe(card.steps[0].id)
+})
+
 test('a faixa põe todos os workflows num bloco só com o marcador do cartão, fora o cabeçalho', async ($, on) => {
   mock.clock(on, { now: 1_000 })
   mock.store(on, { 'commits:sid': { em: 1, commits: [{ sha: 'cccccccc', branch: 'feat/x' }] } })

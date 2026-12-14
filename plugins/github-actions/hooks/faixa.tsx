@@ -170,8 +170,8 @@ export function duracao(d: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
 }
 
-/** `3/7 jobs · 4m 12s`: jobs terminados, e o tempo do run mais longo (até agora, se ainda roda). */
-export function progresso(ws: readonly Workflow[], agora: number): string {
+/** `3/7 jobs · 4m 12s`: jobs terminados, e o tempo do run mais longo (até agora, se ainda roda); `curto` tira o "jobs". */
+export function progresso(ws: readonly Workflow[], agora: number, curto = false): string {
   const js = ws.flatMap(w => w.jobs)
   const feitos = js.filter(j => j.situacao !== 'rodando' && j.situacao !== 'esperando').length
   // Só o que ainda roda conta até agora; terminado sem data de fim fica sem tempo.
@@ -180,7 +180,7 @@ export function progresso(ws: readonly Workflow[], agora: number): string {
     return w.inicio && fim !== null ? [fim - w.inicio] : []
   })
   const tempo = tempos.length ? ` · ${duracao(Math.max(...tempos))}` : ''
-  return js.length ? `${feitos}/${js.length} jobs${tempo}` : tempo.slice(3)
+  return js.length ? `${feitos}/${js.length}${curto ? '' : ' jobs'}${tempo}` : tempo.slice(3)
 }
 
 /** Rótulo de cada run de commit anterior, único na faixa: o Hangar acha o botão pelo texto. */
@@ -205,22 +205,14 @@ const PASSO_CONTRATO: Record<Situacao, string> = {
 }
 
 /** Onde o job parou ou o que faz agora; vazio quando não há o que dizer. */
-function detalheJob(j: Job): string {
+export function detalheJob(j: Job): string {
   if (j.situacao === 'cancelado') return 'cancelado'
   if (j.situacao === 'falhou') return j.passo ? `falhou em “${passoCurto(j.passo)}”` : 'falhou'
   return j.situacao === 'rodando' && j.passo ? passoCurto(j.passo) : ''
 }
 
-/** `2/4 · 39m 22s`: jobs terminados e o tempo do run, curto para caber ao lado do nome do workflow. */
-function notaCurta(w: Workflow, agora: number): string {
-  const feitos = w.jobs.filter(j => !emAndamento(j.situacao)).length
-  const fim = w.fim ?? (emAndamento(w.situacao) ? agora : null)
-  const tempo = w.inicio && fim !== null ? duracao(fim - w.inicio) : ''
-  return [w.jobs.length ? `${feitos}/${w.jobs.length}` : '', tempo].filter(Boolean).join(' · ')
-}
-
 /** A página de runs da branch, tirada do endereço de um run (`…/actions/runs/N`). */
-export function paginaDaBranch(url: string, branch: string): string | null {
+function paginaDaBranch(url: string, branch: string): string | null {
   const m = /^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/actions\/runs\//.exec(url)
   return m && branch ? `${m[1]}/actions?query=${encodeURIComponent(`branch:${branch}`)}` : null
 }
@@ -238,11 +230,14 @@ export function contratoCartao(v: GhView, ws: readonly Workflow[], agora: number
       const nota = detalheJob(j)
       return { title: nomes[i] ?? j.nome, status: PASSO_CONTRATO[j.situacao], ...(nota ? { note: nota } : {}) }
     })
-    const nota = notaCurta(w, agora)
-    return { id: chaveDe('wf', w.nome), title: w.nome, status: PASSO_CONTRATO[w.situacao], ...(nota ? { note: nota } : {}), url: w.url, items }
+    const nota = progresso([w], agora, true)
+    // Workflow de outro commit (que não rodou no mais novo) diz de qual é.
+    const title = w.sha === ws[0]?.sha ? w.nome : `${w.nome} ${w.sha.slice(0, 7)}`
+    return { id: chaveDe('wf', `${w.nome}\n${w.sha}`), title, status: PASSO_CONTRATO[w.situacao], ...(nota ? { note: nota } : {}), url: w.url, items }
   })
   return JSON.stringify({
-    id: chaveDe('wf', `cartao\n${v.branch}`),
+    // Com o commit no id, o aberto/fechado escolhido no app vale para este build, e o próximo push volta ao padrão.
+    id: chaveDe('wf', `cartao\n${v.branch}\n${ws[0]?.sha ?? ''}`),
     title: `⎇ ${v.branch || 'GitHub'} ${ws[0]?.sha.slice(0, 7) ?? ''}`.trim(),
     status: falha ? 'error' : rodando.length ? 'in_progress' : 'completed',
     ...(note ? { note } : {}),
@@ -359,9 +354,7 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
         const nome = nomes[i] ?? j.nome
         const jobAberto = o.abertos.includes(chaveJob)
         const passos = j.passos ?? []
-        const falhou = j.situacao === 'falhou' || j.situacao === 'cancelado'
-        const detalhe = falhou && j.passo ? `falhou em “${passoCurto(j.passo)}”`
-          : j.situacao === 'rodando' && j.passo ? passoCurto(j.passo) : ''
+        const detalhe = detalheJob(j)
         linhas.push(
           <Box key={`j-${w.id}-${i}`} flexDirection="row" paddingLeft={2} width={largura} columnGap={1}>
             {pinta(j.situacao, ICONE[j.situacao])}
@@ -389,9 +382,8 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
     w.jobs.forEach((j, i) => {
       const falhou = j.situacao === 'falhou' || j.situacao === 'cancelado'
       if (!falhou && j.situacao !== 'rodando') return
-      const detalhe = j.situacao === 'cancelado' ? ' cancelado'
-        : falhou ? (j.passo ? ` falhou em “${passoCurto(j.passo)}”` : ' falhou')
-          : j.passo ? ` · ${passoCurto(j.passo)}` : ''
+      const texto = detalheJob(j)
+      const detalhe = falhou ? ` ${texto}` : texto ? ` · ${texto}` : ''
       linhas.push(
         <Box key={`j-${w.id}-${i}`} flexDirection="row" paddingLeft={2} width={largura}>
           {pinta(j.situacao, `${ICONE[j.situacao]} ${nomes[i] ?? j.nome}`)}
@@ -403,7 +395,7 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
   if (atual.length) {
     corpo.push(
       <Box key="wfs" flexDirection="column">
-        <Box key={`${PREFIXO_CARTAO}${contratoCartao(v, atual, o.agora)}`} display="none" />
+        {o.superficie !== 'terminal' ? <Box key={`${PREFIXO_CARTAO}${contratoCartao(v, atual, o.agora)}`} display="none" /> : null}
         {linhas}
       </Box>,
     )

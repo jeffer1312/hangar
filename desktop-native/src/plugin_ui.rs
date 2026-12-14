@@ -44,14 +44,14 @@ pub struct PluginTaskList {
 }
 
 impl PluginTaskList {
-    pub fn is_error(&self) -> bool {
-        matches!(self.status.as_deref(), Some("error" | "failed"))
-    }
+    pub fn is_error(&self) -> bool { status_is_error(self.status.as_deref()) }
 
-    pub fn is_alert(&self) -> bool {
-        matches!(self.status.as_deref(), Some("error" | "failed" | "waiting"))
-    }
+    pub fn is_alert(&self) -> bool { status_is_alert(self.status.as_deref()) }
 }
+
+fn status_is_error(status: Option<&str>) -> bool { matches!(status, Some("error" | "failed")) }
+
+fn status_is_alert(status: Option<&str>) -> bool { matches!(status, Some("error" | "failed" | "waiting")) }
 
 fn parse_task_status(raw: Option<&str>) -> TaskStatus {
     match raw {
@@ -1174,7 +1174,10 @@ fn box_background(p: &Value, place: Hsla) -> Option<Hsla> {
 /// `Box` do Ink em flexbox do gpui. O padrão do Ink é linha, não coluna.
 fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if p["display"] == "none" { return div().into_any_element(); }
-    if let Some(card) = task_card::in_host(v) { return task_card::render(&card, c.view); }
+    // Com a lista de tarefas oculta na Aparência, o mod fica com as linhas dele, como no `hangar:tasks:v1`.
+    if c.site == BAND_SITE && crate::appearance::get().task_list && let Some(card) = task_card::in_host(v) {
+        return task_card::render(&card, c.view);
+    }
     if c.site == BAND_SITE && let Some(spec) = strip::parse_direct(v) {
         return match strip::yield_to_cards(spec, &c.view.replaced_strips) {
             Some(spec) => strip::render(&spec, v, c.view, &c.spot(at)),

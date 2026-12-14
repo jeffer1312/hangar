@@ -2,7 +2,7 @@
 //! cartão nativo em qualquer estado (rodando, pronto ou com falha), sem subir para a barra do rodapé como o
 //! `hangar:tasks:v1:`. Cada passo pode trazer subitens, que abrem com um clique, e um link.
 use super::*;
-use crate::app::{chrome, rows};
+use crate::app::{chrome, counted, steps_progress_ring, task_columns, task_glyph, task_grid, task_state_label, task_title_color};
 use gpui_kit::component::button::*;
 
 pub const CARD_PREFIX: &str = "hangar:card:v1:";
@@ -34,13 +34,26 @@ pub struct CardItem {
     pub note: Option<String>,
 }
 
+/// Quantos passos terminaram bem, quantos ainda andam ou esperam e quantos falharam.
+#[derive(Debug, PartialEq)]
+struct Counts { done: usize, left: usize, failed: usize }
+
 impl Card {
-    fn is_error(&self) -> bool { matches!(self.status.as_deref(), Some("error" | "failed")) }
-    fn is_alert(&self) -> bool { matches!(self.status.as_deref(), Some("error" | "failed" | "waiting")) }
+    fn is_error(&self) -> bool { status_is_error(self.status.as_deref()) }
+
+    fn counts(&self) -> Counts {
+        let of = |wanted: &[TaskStatus]| self.steps.iter().filter(|s| wanted.contains(&s.status)).count();
+        Counts {
+            done: of(&[TaskStatus::Completed, TaskStatus::Skipped]),
+            left: of(&[TaskStatus::Pending, TaskStatus::InProgress]),
+            failed: of(&[TaskStatus::Failed]),
+        }
+    }
 
     /// Sem nada a acompanhar e sem falha, o cartão nasce recolhido numa linha.
     fn minimized_by_default(&self) -> bool {
-        !self.is_error() && self.steps.iter().all(|s| matches!(s.status, TaskStatus::Completed | TaskStatus::Skipped))
+        let counts = self.counts();
+        !self.is_error() && counts.left == 0 && counts.failed == 0
     }
 }
 
@@ -78,28 +91,17 @@ pub fn parse(node: &Value) -> Option<Card> {
 /// O bloco que leva o marcador entre os filhos diretos é trocado pelo cartão.
 pub fn in_host(v: &Value) -> Option<Card> { children(v).iter().find_map(parse) }
 
-/// Chave do estado aberto/fechado, guardada no app; o valor conta como "mudado em relação ao padrão".
-fn toggle_key(card: &Card, step: Option<&CardStep>) -> String {
-    match step { Some(step) => format!("card:{}:{}", card.id, step.key), None => format!("card:{}", card.id) }
+/// Aberto ou fechado como a pessoa escolheu (guardado no app); sem escolha, vale o padrão do estado. A escolha fica
+/// gravada como tal, não como inversão do padrão: quando o padrão muda (o build termina), ela continua valendo igual.
+fn chosen(view: &View, key: &str) -> Option<bool> {
+    if view.open_steps.contains(&format!("{key}=open")) { Some(true) }
+    else if view.open_steps.contains(&format!("{key}=closed")) { Some(false) }
+    else { None }
 }
 
-fn glyph(id: String, status: TaskStatus, size: f32) -> AnyElement {
-    match status {
-        TaskStatus::Pending => chrome::small_icon(IconName::CircleDashed, size, theme::faint()).into_any_element(),
-        TaskStatus::InProgress => chrome::Spinner::new(SharedString::from(id), IconName::LoaderCircle, px(size), theme::accent()).into_any_element(),
-        TaskStatus::Completed => chrome::small_icon(IconName::CircleCheck, size, theme::success()).into_any_element(),
-        TaskStatus::Skipped => chrome::small_icon(IconName::Minus, size, theme::faint()).into_any_element(),
-        TaskStatus::Failed => chrome::small_icon(IconName::CircleX, size, theme::warning()).into_any_element(),
-    }
-}
-
-fn title_color(status: TaskStatus) -> Hsla {
-    match status {
-        TaskStatus::Completed | TaskStatus::Skipped => theme::muted(),
-        TaskStatus::InProgress => theme::accent_text(),
-        TaskStatus::Failed => theme::warning(),
-        TaskStatus::Pending => theme::text(),
-    }
+fn choose(toggle: &Hover, key: &str, open: bool, window: &mut Window, cx: &mut App) {
+    toggle(&format!("{key}=open"), open, window, cx);
+    toggle(&format!("{key}=closed"), !open, window, cx);
 }
 
 fn open_link(id: String, url: String) -> AnyElement {
@@ -110,35 +112,40 @@ fn open_link(id: String, url: String) -> AnyElement {
         .into_any_element()
 }
 
+fn count_label(counts: &Counts) -> String {
+    if counts.left > 0 { counted("tasks_left", counts.left) }
+    else if counts.failed > 0 { counted("card_failed", counts.failed) }
+    else { crate::i18n::tr("tasks_all_done") }
+}
+
 pub fn render(card: &Card, view: &View) -> AnyElement {
     let base = format!("plg-card-{}", card.id);
-    let done = card.steps.iter().filter(|s| matches!(s.status, TaskStatus::Completed | TaskStatus::Skipped)).count();
-    let left = card.steps.len() - done;
-    let count = if left == 0 { crate::i18n::tr("tasks_all_done") } else { rows::counted("tasks_left", left) };
-    let failed = card.is_error() || card.steps.iter().any(|s| s.status == TaskStatus::Failed);
-    let ring = if failed { theme::warning() } else if left == 0 { theme::success() } else { theme::accent() };
-    let min_key = toggle_key(card, None);
-    let min_toggled = view.open_steps.contains(&min_key);
-    let minimized = card.minimized_by_default() != min_toggled;
+    let counts = card.counts();
+    let ring = if card.is_error() || counts.failed > 0 { theme::warning() } else if counts.left == 0 { theme::success() } else { theme::accent() };
+    let min_key = format!("card:{}", card.id);
+    let expanded = chosen(view, &min_key).unwrap_or(!card.minimized_by_default());
     let heading = div().flex_1().min_w_0().flex().items_center().gap(px(8.))
         .when(!card.title.is_empty(), |el| el.child(div().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM)
             .text_color(theme::text()).child(card.title.clone())))
-        .child(div().flex_shrink_0().text_size(px(12.5)).text_color(theme::muted()).child(format!("· {count}")))
+        .child(div().flex_shrink_0().text_size(px(12.5)).text_color(theme::muted()).child(format!("· {}", count_label(&counts))))
         .children(card.note.clone().map(|note| div().min_w_0().truncate().text_size(px(12.5))
-            .text_color(if card.is_alert() { theme::warning() } else { theme::muted() }).child(format!("· {note}"))));
+            .text_color(if status_is_alert(card.status.as_deref()) { theme::warning() } else { theme::muted() }).child(format!("· {note}"))));
     let minimize = view.toggle_steps.clone().map(|toggle| {
-        let tip = crate::i18n::tr(if minimized { "tasks_expand" } else { "tasks_minimize" });
+        let tip = crate::i18n::tr(if expanded { "tasks_minimize" } else { "tasks_expand" });
         Button::new(SharedString::from(format!("{base}-min"))).ghost().xsmall()
-            .icon(chrome::small_icon(if minimized { IconName::ChevronDown } else { IconName::Minus }, 14., theme::muted()))
+            .icon(chrome::small_icon(if expanded { IconName::Minus } else { IconName::ChevronDown }, 14., theme::muted()))
             .tooltip(tip.clone()).accessibility_label(tip)
-            .on_click(move |_, window, cx| toggle(&min_key, !min_toggled, window, cx))
+            .on_click(move |_, window, cx| choose(&toggle, &min_key, !expanded, window, cx))
     });
     let header = div().flex().items_center().gap(px(10.))
-        .child(rows::steps_progress_ring(format!("{base}-ring"), 16., ring, done, card.steps.len()))
+        .child(steps_progress_ring(format!("{base}-ring"), 16., ring, counts.done, card.steps.len()))
         .child(heading)
         .children(card.url.clone().map(|url| open_link(format!("{base}-open"), url)))
         .children(minimize);
-    let body = (!minimized).then(|| steps_grid(card, view, &base));
+    let body = expanded.then(|| {
+        let cells = card.steps.iter().map(|step| step_cell(card, step, view, &base)).collect();
+        task_grid(cells, task_columns(view.columns.map_or(0., |c| c as f32 * CELL_W), card.steps.len()))
+    });
     div().w_full().min_w_0().flex().flex_col().gap(px(6.)).px(px(12.)).py(px(10.)).rounded(px(12.))
         .border_1().border_color(theme::border()).bg(theme::boxed())
         .child(header)
@@ -157,50 +164,33 @@ fn visible_items(step: &CardStep) -> (Vec<&CardItem>, usize) {
     (step.items.iter().filter(|item| !done(item)).collect(), folded)
 }
 
-fn steps_grid(card: &Card, view: &View, base: &str) -> AnyElement {
-    let cells: Vec<AnyElement> = card.steps.iter().map(|step| step_cell(card, step, view, base)).collect();
-    let width = view.columns.map_or(0., |c| c as f32 * CELL_W);
-    let cols = rows::task_columns(width, cells.len());
-    let mut iter = cells.into_iter();
-    let mut lines = Vec::new();
-    loop {
-        let chunk: Vec<AnyElement> = iter.by_ref().take(cols).collect();
-        if chunk.is_empty() { break; }
-        let pad = cols - chunk.len();
-        lines.push(div().w_full().flex().items_start().gap(px(8.))
-            .children(chunk.into_iter().map(|cell| div().flex_1().min_w_0().child(cell)))
-            .children((0..pad).map(|_| div().flex_1().min_w_0())));
-    }
-    div().w_full().flex().flex_col().gap(px(2.)).children(lines).into_any_element()
-}
-
 fn step_cell(card: &Card, step: &CardStep, view: &View, base: &str) -> AnyElement {
     let id = format!("{base}-step-{}", step.key);
-    let key = toggle_key(card, Some(step));
-    let toggled = view.open_steps.contains(&key);
+    let key = format!("card:{}:{}", card.id, step.key);
     let opens = !step.items.is_empty() || step.url.is_some();
-    let open = opens && step.open_by_default() != toggled;
+    let open = opens && chosen(view, &key).unwrap_or(step.open_by_default());
     let active = step.status == TaskStatus::InProgress;
     let row = div().id(SharedString::from(id.clone())).w_full().h(px(28.)).px(px(6.)).rounded(px(6.))
         .flex().items_center().gap(px(8.)).text_size(px(13.))
+        .aria_label(format!("{}: {}", step.title, task_state_label(step.status)))
         .when(active, |el| el.bg(theme::accent_dim()))
-        .child(glyph(format!("{id}-spin"), step.status, 14.))
-        .child(div().flex_1().min_w_0().truncate().text_color(title_color(step.status))
+        .child(task_glyph(format!("{id}-spin"), step.status, 14.))
+        .child(div().flex_1().min_w_0().truncate().text_color(task_title_color(step.status))
             .when(step.status == TaskStatus::Skipped, |el| el.line_through()).child(step.title.clone()))
         .children(step.note.clone().map(|note| div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(note)));
     let row = match view.toggle_steps.clone().filter(|_| opens) {
         Some(toggle) => row.cursor_pointer().hover(|el| el.bg(theme::hover()))
-            .on_click(move |_, window, cx| toggle(&key, !toggled, window, cx)).into_any_element(),
+            .on_click(move |_, window, cx| choose(&toggle, &key, !open, window, cx)).into_any_element(),
         None => row.into_any_element(),
     };
     let (items, folded) = visible_items(step);
     let detail = open.then(|| div().pl(px(28.)).pr(px(6.)).pb(px(4.)).flex().flex_col().gap(px(1.))
         .when(folded > 0, |el| el.child(div().h(px(22.)).flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
             .child(chrome::small_icon(IconName::CircleCheck, 12., theme::success()))
-            .child(rows::counted("card_items_done", folded))))
+            .child(counted("card_items_done", folded))))
         .children(items.into_iter().enumerate().map(|(i, item)| div().h(px(22.)).flex().items_center().gap(px(8.)).text_size(px(12.5))
-            .child(glyph(format!("{id}-item-{i}"), item.status, 12.))
-            .child(div().min_w_0().truncate().text_color(title_color(item.status))
+            .child(task_glyph(format!("{id}-item-{i}"), item.status, 12.))
+            .child(div().min_w_0().truncate().text_color(task_title_color(item.status))
                 .when(item.status == TaskStatus::Skipped, |el| el.line_through()).child(item.title.clone()))
             .children(item.note.clone().map(|note| div().flex_1().min_w_0().truncate().text_color(theme::muted()).child(format!("· {note}"))))))
         .children(step.url.clone().map(|url| div().pt(px(2.)).child(open_link(format!("{id}-open"), url)))));
@@ -269,6 +259,14 @@ mod tests {
         assert_eq!(super::visible_items(&step(TaskStatus::Completed, jobs)).1, 0, "workflow pronto aberto mostra todos");
         let few = vec![item(TaskStatus::Completed), item(TaskStatus::InProgress)];
         assert_eq!(super::visible_items(&step(TaskStatus::InProgress, few)).0.len(), 2, "poucos jobs ficam todos");
+    }
+
+    #[test]
+    fn finished_card_with_a_failure_counts_it_as_failed_not_as_left() {
+        let step = |status| CardStep { key: "k".into(), title: "t".into(), status, note: None, url: None, items: Vec::new() };
+        let card = Card { id: "c".into(), title: String::new(), status: Some("error".into()), note: None, url: None,
+            steps: vec![step(TaskStatus::Completed), step(TaskStatus::Failed), step(TaskStatus::Skipped)] };
+        assert_eq!(card.counts(), super::Counts { done: 2, left: 0, failed: 1 });
     }
 
     #[test]

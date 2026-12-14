@@ -7714,6 +7714,8 @@
   "native_tasks_minimize": "Minimize task list",
   "native_tasks_expand": "Show task list",
   "native_card_open": "open",
+  "native_card_failed_1": "1 failed",
+  "native_card_failed": "{n} failed",
   "native_card_items_done_1": "1 done",
   "native_card_items_done": "{n} done",
   "native_tasks_untitled": "(untitled)",

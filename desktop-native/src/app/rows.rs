@@ -510,25 +510,12 @@ impl Hangar {
             // Prefixo `step:` evita colisão com `{row}#min` caso um mod use `"id": "min"`.
             let key = format!("{row}#step:{}", task.key);
             let open = self.expanded.contains(&key);
-            // Em andamento gira, parado quando o sistema pede movimento reduzido.
-            let glyph = match task.status {
-                TaskStatus::Pending => chrome::small_icon(IconName::CircleDashed, 14., theme::faint()).into_any_element(),
-                TaskStatus::InProgress => chrome::Spinner::new(SharedString::from(format!("{key}-spin")), IconName::LoaderCircle, px(14.), theme::accent()).into_any_element(),
-                TaskStatus::Completed => chrome::small_icon(IconName::CircleCheck, 14., theme::success()).into_any_element(),
-                TaskStatus::Skipped => chrome::small_icon(IconName::Minus, 14., theme::faint()).into_any_element(),
-                TaskStatus::Failed => chrome::small_icon(IconName::CircleX, 14., theme::warning()).into_any_element(),
-            };
+            let glyph = task_glyph(format!("{key}-spin"), task.status, 14.);
             let active = task.status == TaskStatus::InProgress;
             let subject = if task.subject.is_empty() { tr("tasks_untitled") } else { task.subject.clone() };
             let shown = if active && !task.active_form.is_empty() { task.active_form.clone() } else { subject.clone() };
             let has_description = !task.description.is_empty();
-            let state = tr(match task.status {
-                TaskStatus::Pending => "tasks_pending",
-                TaskStatus::InProgress => "tasks_in_progress",
-                TaskStatus::Completed => "tasks_completed",
-                TaskStatus::Skipped => "tasks_skipped",
-                TaskStatus::Failed => "tasks_failed",
-            });
+            let state = task_state_label(task.status);
             let toggle = key.clone();
             div().flex().flex_col()
                 .child(Button::new(SharedString::from(format!("{row}-step-{}", task.key)))
@@ -539,12 +526,7 @@ impl Hangar {
                     .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(13.))
                         .child(glyph)
                         .child(div().flex_1().min_w_0().truncate()
-                            .text_color(match task.status {
-                                TaskStatus::Completed | TaskStatus::Skipped => theme::muted(),
-                                TaskStatus::InProgress => theme::accent_text(),
-                                TaskStatus::Failed => theme::warning(),
-                                TaskStatus::Pending => theme::text(),
-                            })
+                            .text_color(task_title_color(task.status))
                             .when(task.status == TaskStatus::Skipped, |el| el.line_through())
                             .child(shown)))
                     .when(has_description, |el| el.on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)))))
@@ -553,23 +535,7 @@ impl Hangar {
                 .into_any_element()
         }).collect();
         let cols = task_columns(self.task_list_width(window), steps.len());
-        if cols <= 1 {
-            div().w_full().flex().flex_col().gap(px(2.)).children(steps).into_any_element()
-        } else {
-            let mut iter = steps.into_iter();
-            let mut rows = Vec::new();
-            loop {
-                let chunk: Vec<AnyElement> = iter.by_ref().take(cols).collect();
-                if chunk.is_empty() { break; }
-                let pad = cols - chunk.len();
-                rows.push(
-                    div().w_full().flex().items_start().gap(px(8.))
-                        .children(chunk.into_iter().map(|step| div().flex_1().min_w_0().child(step)))
-                        .children((0..pad).map(|_| div().flex_1().min_w_0())),
-                );
-            }
-            div().w_full().flex().flex_col().gap(px(2.)).children(rows).into_any_element()
-        }
+        task_grid(steps, cols)
     }
 
     /// Resposta com tabela numérica: o texto em trechos e, em cada tabela, o botão Gráfico/Tabela e, com o
@@ -795,6 +761,53 @@ pub(crate) fn steps_progress_ring(id: impl Into<SharedString>, size: f32, color:
         .value(100. * done as f32 / total.max(1) as f32)
         .accessibility_label(format!("{done}/{total}"))
         .into_any_element()
+}
+
+/// Ícone do passo pelo estado; o em andamento gira, parado quando o sistema pede movimento reduzido.
+pub(crate) fn task_glyph(spin_id: String, status: TaskStatus, size: f32) -> AnyElement {
+    match status {
+        TaskStatus::Pending => chrome::small_icon(IconName::CircleDashed, size, theme::faint()).into_any_element(),
+        TaskStatus::InProgress => chrome::Spinner::new(SharedString::from(spin_id), IconName::LoaderCircle, px(size), theme::accent()).into_any_element(),
+        TaskStatus::Completed => chrome::small_icon(IconName::CircleCheck, size, theme::success()).into_any_element(),
+        TaskStatus::Skipped => chrome::small_icon(IconName::Minus, size, theme::faint()).into_any_element(),
+        TaskStatus::Failed => chrome::small_icon(IconName::CircleX, size, theme::warning()).into_any_element(),
+    }
+}
+
+pub(crate) fn task_title_color(status: TaskStatus) -> Hsla {
+    match status {
+        TaskStatus::Completed | TaskStatus::Skipped => theme::muted(),
+        TaskStatus::InProgress => theme::accent_text(),
+        TaskStatus::Failed => theme::warning(),
+        TaskStatus::Pending => theme::text(),
+    }
+}
+
+/// O estado do passo como o leitor de tela o diz.
+pub(crate) fn task_state_label(status: TaskStatus) -> String {
+    tr(match status {
+        TaskStatus::Pending => "tasks_pending",
+        TaskStatus::InProgress => "tasks_in_progress",
+        TaskStatus::Completed => "tasks_completed",
+        TaskStatus::Skipped => "tasks_skipped",
+        TaskStatus::Failed => "tasks_failed",
+    })
+}
+
+/// Os passos em `cols` colunas; a última linha completa com células vazias para as colunas não esticarem.
+pub(crate) fn task_grid(cells: Vec<AnyElement>, cols: usize) -> AnyElement {
+    if cols <= 1 { return div().w_full().flex().flex_col().gap(px(2.)).children(cells).into_any_element(); }
+    let mut iter = cells.into_iter();
+    let mut lines = Vec::new();
+    loop {
+        let chunk: Vec<AnyElement> = iter.by_ref().take(cols).collect();
+        if chunk.is_empty() { break; }
+        let pad = cols - chunk.len();
+        lines.push(div().w_full().flex().items_start().gap(px(8.))
+            .children(chunk.into_iter().map(|cell| div().flex_1().min_w_0().child(cell)))
+            .children((0..pad).map(|_| div().flex_1().min_w_0())));
+    }
+    div().w_full().flex().flex_col().gap(px(2.)).children(lines).into_any_element()
 }
 
 /// Quantas colunas de passos cabem na largura útil da conversa sem espremer os títulos.

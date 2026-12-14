@@ -7714,6 +7714,8 @@
   "native_tasks_minimize": "Minimizar lista de tarefas",
   "native_tasks_expand": "Mostrar lista de tarefas",
   "native_card_open": "abrir",
+  "native_card_failed_1": "1 falhou",
+  "native_card_failed": "{n} falharam",
   "native_card_items_done_1": "1 pronto",
   "native_card_items_done": "{n} prontos",
   "native_tasks_untitled": "(sem título)",
