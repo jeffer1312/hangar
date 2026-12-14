@@ -321,6 +321,10 @@ impl Store {
         if meta.is_symlink() || !meta.is_file() {
             return Err(Error::Unavailable);
         }
+        const MAX_META_DOC_BYTES: u64 = 256 * 1024;
+        if meta.len() > MAX_META_DOC_BYTES {
+            return Err(Error::Invalid);
+        }
         let body = fs::read_to_string(&path)?;
         let updated_at = meta
             .modified()

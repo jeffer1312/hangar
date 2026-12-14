@@ -475,7 +475,9 @@ async fn review(
             if let Err(error) = applied {
                 // O que já foi gravado fica no registro para o Desfazer alcançar a rodada que falhou;
                 // a síntese só sai dele quando a releitura mostra que ela não foi publicada.
-                if !unsettled {
+                if unsettled {
+                    change.after.insert(review_id.clone(), "v1?".into());
+                } else {
                     change.after.remove(&review_id);
                 }
                 change.written = !change.after.is_empty();
@@ -701,7 +703,12 @@ fn save_recorded(
         if let Some(note) = before {
             record_before_snapshot(change, note, written);
         }
-        change.after.insert(id, format!("v{written}"));
+        let tag = if unsettled {
+            format!("v{written}?")
+        } else {
+            format!("v{written}")
+        };
+        change.after.insert(id, tag);
     }
     saved
 }
@@ -714,8 +721,12 @@ fn promoted_kind(target_kind: &str) -> Kind {
     }
 }
 
-fn recorded_revision(text: &str) -> Option<u64> {
-    text.strip_prefix('v')?.parse().ok()
+fn recorded_revision(text: &str) -> Option<(u64, bool)> {
+    let (body, unsettled) = match text.strip_suffix('?') {
+        Some(stripped) => (stripped, true),
+        None => (text, false),
+    };
+    Some((body.strip_prefix('v')?.parse().ok()?, unsettled))
 }
 
 fn apply_actions(
@@ -1008,7 +1019,7 @@ pub(in crate::dream) fn show_review(
                     after.insert(id.clone(), original.body);
                     continue;
                 }
-                let revision = recorded_revision(text);
+                let revision = recorded_revision(text).map(|(r, _)| r);
                 for note in history {
                     if revision.is_none_or(|r| r == note.revision) && !after.contains_key(id) {
                         after.insert(id.clone(), note.body);
@@ -1054,6 +1065,7 @@ pub(in crate::dream) fn undo(
         let mut to_delete = Vec::new();
         let mut to_restore: Vec<(String, u64, Note)> = Vec::new();
         for (id, text) in &change.after {
+            let (expected_rev, is_unsettled) = recorded_revision(text).unwrap_or((1, false));
             if let Some(raw_before) = change.before.get(id) {
                 let snap: UndoSnapshot =
                     serde_json::from_str(raw_before).map_err(|_| Error::Unavailable)?;
@@ -1067,6 +1079,14 @@ pub(in crate::dream) fn undo(
                     && note.evidence.as_deref() == Some(expected_evidence.as_str())
                 {
                     to_restore.push((id.clone(), snap.expected_after_revision, before));
+                } else if is_unsettled && note.revision == snap.before_revision {
+                    continue;
+                } else if is_unsettled
+                    && note.revision > snap.before_revision
+                    && note.revision < snap.expected_after_revision
+                    && note.evidence.as_deref() == Some(expected_evidence.as_str())
+                {
+                    to_restore.push((id.clone(), note.revision, before));
                 } else if note.revision != snap.expected_after_revision + 1
                     || note.title != before.title
                     || note.body != before.body
@@ -1078,23 +1098,22 @@ pub(in crate::dream) fn undo(
                     return Err(Error::Conflict);
                 }
             } else {
-                let expected = recorded_revision(text).unwrap_or(1);
                 let note = match store.get(id) {
                     Ok(note) => note,
                     Err(Error::NotFound) => {
-                        if store.is_deleted(id)? {
+                        if store.is_deleted(id)? || is_unsettled {
                             continue;
                         }
                         return Err(Error::NotFound);
                     }
                     Err(error) => return Err(error),
                 };
-                if note.revision != expected
+                if note.revision != expected_rev
                     || note.evidence.as_deref() != Some(expected_evidence.as_str())
                 {
                     return Err(Error::Conflict);
                 }
-                to_delete.push((id.clone(), expected));
+                to_delete.push((id.clone(), expected_rev));
             }
         }
         // 2) Reverte restaurações e apaga notas criadas pelo Sonho.

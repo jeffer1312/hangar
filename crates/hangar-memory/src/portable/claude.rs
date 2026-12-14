@@ -748,7 +748,11 @@ fn count_notes(mem_dir: &Path) -> Result<usize, Error> {
             return Err(Error::Invalid);
         }
         if is_index {
-            count += extract_memory_index_notes(&fs::read_to_string(entry.path())?).len();
+            let raw = fs::read_to_string(entry.path())?;
+            if raw.contains('\0') {
+                return Err(Error::Invalid);
+            }
+            count += extract_memory_index_notes(&raw).len();
         } else {
             count += 1;
         }

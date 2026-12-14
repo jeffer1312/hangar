@@ -194,11 +194,15 @@ async fn memory_http_owner_scope_and_agent_confirmation() {
     let note = post(&app, read.clone(), Some(SID), StatusCode::OK).await;
     assert_eq!(note["note"]["body"], "Preservar a ordem de chegada.");
 
-    // Edição sem expected_revision > 0 continua recusada.
+    // Edição sem expected_revision > 0 ou tentando converter para summary continua recusada.
     let invalid_edit = json!({"action":"save","note":{
         "id":id, "expected_revision":0, "title":"Fila", "body":"Sem revisão."
     }});
     post(&app, invalid_edit, Some(SID), StatusCode::FORBIDDEN).await;
+    let forge_summary = json!({"action":"save","note":{
+        "id":id, "expected_revision":1, "kind":"summary", "title":"Fila", "body":"Forjado."
+    }});
+    post(&app, forge_summary, Some(SID), StatusCode::FORBIDDEN).await;
 
     // Agente edita nota existente passando id + expected_revision, preservando pinned e kind omitidos.
     let edit = json!({"action":"save","note":{
@@ -220,7 +224,9 @@ async fn memory_http_owner_scope_and_agent_confirmation() {
     let history = post(&app, json!({"action":"history","id":id}), Some(SID), StatusCode::OK).await;
     assert_eq!(history["notes"].as_array().unwrap().len(), 2);
 
-    // Agente pode excluir diretamente com expected_revision atual.
+    // Forget com confirm: false é rejeitado sem apagar; confirm: true exclui diretamente.
+    let unconfirmed_forget = json!({"action":"forget","id":id,"expected_revision":2,"confirm":false});
+    post(&app, unconfirmed_forget, Some(SID), StatusCode::BAD_REQUEST).await;
     let forget = json!({"action":"forget","id":id,"expected_revision":2,"confirm":true});
     let deleted = post(&app, forget, Some(SID), StatusCode::OK).await;
     assert_eq!(deleted["deleted"], true);

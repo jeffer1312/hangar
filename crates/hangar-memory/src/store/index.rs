@@ -16,17 +16,17 @@ use super::{Note, Relation, Store, Validity, valid_id};
 use crate::Error;
 
 const FILE: &str = "index.sqlite3";
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 const SCHEMA: &str = "
     CREATE VIRTUAL TABLE notes USING fts5(
-        id, title, body, evidence, pinned UNINDEXED, updated UNINDEXED,
+        id, title, body, evidence, pinned UNINDEXED, updated UNINDEXED, kind UNINDEXED,
         tokenize='unicode61 remove_diacritics 2'
     );
     CREATE VIRTUAL TABLE notes_vocab USING fts5vocab(notes, row);
     CREATE TABLE links(source TEXT, target TEXT, kind TEXT, PRIMARY KEY(source, target, kind));
     CREATE INDEX incoming ON links(target, source, kind);
     CREATE TABLE pending(id TEXT PRIMARY KEY);
-    PRAGMA user_version=3;
+    PRAGMA user_version=4;
 ";
 
 pub(super) struct SearchOutcome {
@@ -42,6 +42,7 @@ struct RawCandidate {
     evidence: Option<String>,
     pinned: bool,
     updated: Option<String>,
+    kind: Option<String>,
     backlinks: usize,
     bm25_pos: f64,
     snippet: String,
@@ -243,6 +244,7 @@ pub(super) fn search(
                 &cand.body,
                 cand.evidence.as_deref(),
                 cand.pinned,
+                cand.kind.as_deref(),
                 cand.updated.as_deref(),
                 cand.backlinks,
                 now_ts,
@@ -337,7 +339,7 @@ fn collect_candidates(
     out: &mut HashMap<String, RawCandidate>,
 ) -> Result<(), Error> {
     let mut stmt = db.prepare(
-        "SELECT id, title, body, evidence, pinned, updated,
+        "SELECT id, title, body, evidence, pinned, updated, kind,
                 (SELECT COUNT(*) FROM links WHERE target = notes.id),
                 -bm25(notes, 10, 6, 1.5, 1),
                 snippet(notes, -1, '', '', ' … ', 26)
@@ -348,7 +350,7 @@ fn collect_candidates(
     let mut rows = stmt.query(params![fts_expr, cap as i64, exact_id])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
-        let bm25_pos = row.get::<_, f64>(7)?.max(0.0);
+        let bm25_pos = row.get::<_, f64>(8)?.max(0.0);
         let replace = out
             .get(&id)
             .is_none_or(|existing| bm25_pos > existing.bm25_pos);
@@ -362,9 +364,10 @@ fn collect_candidates(
                     evidence: row.get(3)?,
                     pinned: row.get::<_, bool>(4)?,
                     updated: row.get(5)?,
-                    backlinks: row.get::<_, i64>(6)?.max(0) as usize,
+                    kind: row.get(6)?,
+                    backlinks: row.get::<_, i64>(7)?.max(0) as usize,
                     bm25_pos,
-                    snippet: row.get(8)?,
+                    snippet: row.get(9)?,
                 },
             );
         }
@@ -409,15 +412,23 @@ fn index_current(db: &Connection, store: &Store, id: &str) -> Result<(), Error> 
 }
 
 fn insert_note(db: &Connection, note: &Note) -> Result<(), Error> {
+    let kind = match note.kind {
+        super::Kind::Decision => "decision",
+        super::Kind::Solution => "solution",
+        super::Kind::Note => "note",
+        super::Kind::Summary => "summary",
+        super::Kind::Inbox => "inbox",
+    };
     db.execute(
-        "INSERT INTO notes VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO notes VALUES (?, ?, ?, ?, ?, ?, ?)",
         params![
             note.id,
             note.title,
             note.body,
             note.evidence,
             note.pinned,
-            note.updated_at.to_rfc3339()
+            note.updated_at.to_rfc3339(),
+            kind
         ],
     )?;
     for relation in note.relations() {

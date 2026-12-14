@@ -312,6 +312,7 @@ pub(super) fn score_candidate(
     body: &str,
     evidence: Option<&str>,
     pinned: bool,
+    kind: Option<&str>,
     updated_at: Option<&str>,
     backlinks: usize,
     now_ts: i64,
@@ -364,14 +365,15 @@ pub(super) fn score_candidate(
         .max(0.7 * proximity_score(&parsed.terms, &body_words));
     let exact_id = id == parsed.raw_trimmed;
     let pin_bonus = if pinned { 0.03 } else { 0.0 };
-    let (tier_bonus, half_life_days) = if id.starts_with("decisions/") {
-        (0.025, 180.0)
-    } else if id.starts_with("solutions/") {
-        (0.015, 90.0)
-    } else if id.starts_with("sessions/") || id.starts_with("inbox/") {
-        (-0.020, 30.0)
-    } else {
-        (0.0, 90.0)
+    let (tier_bonus, half_life_days) = match kind {
+        Some("decision") => (0.025, 180.0),
+        Some("solution") => (0.015, 90.0),
+        Some("summary" | "inbox") => (-0.020, 30.0),
+        Some("note") => (0.0, 90.0),
+        _ if id.starts_with("decisions/") => (0.025, 180.0),
+        _ if id.starts_with("solutions/") => (0.015, 90.0),
+        _ if id.starts_with("sessions/") || id.starts_with("inbox/") => (-0.020, 30.0),
+        _ => (0.0, 90.0),
     };
     let recency_bonus = updated_at
         .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())

@@ -834,6 +834,6 @@ fn dream_private_keeps_the_undo_reference_when_a_failed_write_cannot_be_reread()
         "Sonho incerto",
     );
     assert!(saved.is_err());
-    assert_eq!(change.after.get("notes/a").map(String::as_str), Some("v2"));
+    assert_eq!(change.after.get("notes/a").map(String::as_str), Some("v2?"));
     assert!(change.before.contains_key("notes/a"));
 }

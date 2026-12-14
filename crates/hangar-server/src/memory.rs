@@ -647,7 +647,7 @@ pub(crate) async fn for_agent(
         let editing = note.id.is_some() && note.expected_revision > 0;
         if (!creating && !editing)
             || note.pinned.unwrap_or(false)
-            || (creating && note.kind == Some(hangar_memory::store::Kind::Summary))
+            || note.kind == Some(hangar_memory::store::Kind::Summary)
             || note.validity == Some(hangar_memory::store::Validity::Conflicted)
         {
             return Err(Error::UnknownProject);
@@ -816,13 +816,18 @@ async fn execute(
                     if existing.note.revision != note.expected_revision {
                         return Err(Error::Conflict);
                     }
+                    let evidence = if existing.note.kind == hangar_memory::store::Kind::Summary {
+                        existing.note.evidence
+                    } else {
+                        note.evidence.or(existing.note.evidence)
+                    };
                     let draft = Draft {
                         id: note.id,
                         expected_revision: note.expected_revision,
                         title: note.title,
                         body: note.body,
                         kind: note.kind.unwrap_or(existing.note.kind),
-                        evidence: note.evidence.or(existing.note.evidence),
+                        evidence,
                         pinned: existing.note.pinned,
                         validity: note.validity.unwrap_or(existing.note.validity),
                     };
@@ -832,7 +837,7 @@ async fn execute(
                     privacy::disclose(&dir, check.identity())?;
                     return Ok(json!({"note": saved}));
                 }
-                Action::Forget { id, expected_revision, .. } if agent => {
+                Action::Forget { id, expected_revision, confirm: true } if agent => {
                     store.delete(&id, expected_revision)?;
                     state.embeddings.changed();
                     state.memory_sync.wake.notify_one();
@@ -1100,7 +1105,7 @@ pub(crate) async fn tool(
             "forget"
         }
         "memory_save" => {
-            if raw.get("id").is_none() && raw.get("kind").is_some_and(|v| v == "summary") {
+            if raw.get("kind").is_some_and(|v| v == "summary") {
                 return Err(invalid());
             }
             raw = serde_json::Map::from_iter([("note".into(), Value::Object(raw))]);
