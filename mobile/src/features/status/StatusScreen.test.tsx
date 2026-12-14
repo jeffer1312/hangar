@@ -947,17 +947,21 @@ describe('tela Status', () => {
       const first = fakeSource();
       calls.getStatus.mockResolvedValue(FIXTURE);
       calls.openStream.mockReturnValueOnce(first).mockReturnValue(fakeSource());
-      await mount();
+      const c = await mount();
+      expect(c.textContent).toContain(m.status_pc_live());
       await tick(STATUS_WATCHDOG_MS - 1000);
       await act(async () => first.emit('ping', ''));
       await tick(STATUS_WATCHDOG_MS - 1000);
       expect(first.close).not.toHaveBeenCalled();
       await tick(1000);
       expect(first.close).toHaveBeenCalled();
+      expect(c.textContent).not.toContain(m.status_pc_live());
+      expect(c.textContent).toContain(m.status_cpu_groups());
       expect(calls.getStatus).toHaveBeenCalledTimes(1);
       await tick(1000);
       expect(calls.getStatus).toHaveBeenCalledTimes(2);
       expect(calls.openStream).toHaveBeenCalledTimes(2);
+      expect(c.textContent).toContain(m.status_pc_live());
     });
 
     it('"Ver no Status" abre diretamente o detalhe e consome o pedido uma vez', async () => {

@@ -118,25 +118,31 @@ function connect(server: Server, light: boolean, manual = false): () => void {
     timer = setTimeout(() => { timer = null; if (alive && !stopIfParked()) void load(); }, RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]);
   };
   // Caiu ou ficou mudo (rede, servidor reiniciando): relê o retrato e reabre com espera crescente.
-  const drop = () => { close(); later(); };
+  const drop = () => {
+    if (!alive || !source) return;
+    close();
+    publish(key, { ...states.get(key), refreshing: true });
+    later();
+  };
   const arm = () => {
     unwatch();
     watchdog = setTimeout(() => { watchdog = null; drop(); }, STATUS_WATCHDOG_MS);
   };
   const open = () => {
     if (stopIfParked()) return;
-    source = openStatusStream(server, undefined, { light });
+    const stream = openStatusStream(server, undefined, { light });
+    source = stream;
     arm();
-    source.addEventListener('ping', () => { if (alive && !stopIfParked()) arm(); });
-    source.addEventListener(STATUS_EVENT, (ev) => {
-      if (!alive || stopIfParked()) return;
+    stream.addEventListener('ping', () => { if (alive && source === stream && !stopIfParked()) arm(); });
+    stream.addEventListener(STATUS_EVENT, (ev) => {
+      if (!alive || source !== stream || stopIfParked()) return;
       arm();
       const snap = parseStatusEvent(ev.data);
       if (!snap) return;
       tries = 0;
       keep(snap);
     });
-    source.onerror = drop;
+    stream.onerror = () => { if (source === stream) drop(); };
   };
   const load = async () => {
     try {

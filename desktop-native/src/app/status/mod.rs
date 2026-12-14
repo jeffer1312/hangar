@@ -329,6 +329,8 @@ impl StatusPage {
     }
 
     fn change_machine(&mut self, selected: &mut Option<String>, next: Option<String>) {
+        // A máquina local abre a lista, inclusive quando a remota sai sem um clique.
+        if next.is_none() { self.rail_scroll = ScrollHandle::default(); }
         if *selected == next { return; }
         *selected = next;
         self.clear_session_search();
@@ -746,10 +748,13 @@ mod tests {
         page.show_snapshot(&snapshot());
         page.filter = model::Filter::Terminal;
         let mut machine = Some("casa".to_owned());
+        page.rail_scroll.set_offset(point(px(0.), px(-360.)));
         page.change_machine(&mut machine, Some("casa".to_owned()));
+        assert_eq!(page.rail_scroll.offset().y, px(-360.));
         assert!(page.view.value.is_some());
         assert_eq!(page.filter, model::Filter::Terminal);
         page.change_machine(&mut machine, None);
+        assert_eq!(page.rail_scroll.offset().y, px(0.));
         assert!(page.view.value.is_none() && machine.is_none());
         assert_eq!(page.filter, model::Filter::All);
     }

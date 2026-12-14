@@ -124,7 +124,7 @@ export default function StatusScreen() {
               style={{ flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
               {title}<Icon name="ChevronDown" size={14} color={c.muted} />
             </Pressable> : title}
-            {shown && !staleRead ? <Text style={{ color: theme.tokens.status.success, fontSize: theme.base.text.xxxs }}>{m.status_pc_live()}</Text> : null}
+            {shown && !staleRead && !busy ? <Text style={{ color: theme.tokens.status.success, fontSize: theme.base.text.xxxs }}>{m.status_pc_live()}</Text> : null}
           </View> : null}
           <ScrollView key={`${selected}:${detail ?? tab}`} contentInsetAdjustmentBehavior="never"
             contentOffset={{ x: 0, y: detail ? 0 : offset.current }}
