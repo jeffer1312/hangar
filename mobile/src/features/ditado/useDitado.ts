@@ -25,6 +25,8 @@ import { toBase64 } from '../../ui/base64';
 import { pieceWav, startLivePieces, type GrowingFile, type LivePieces, type PiecesHandle } from './livePieces';
 
 const STOP_STATUS_TIMEOUT_MS = 5_000;
+// O microfone não espera mais que isto pelo tocador mudo do iPhone; passado o prazo, grava sem ele.
+const HOLD_READY_TIMEOUT_MS = 1_000;
 // Servidor lento não segura o microfone: passado isto vale o último teto conhecido.
 const CEILING_REFRESH_TIMEOUT_MS = 1_000;
 // O nativo termina pelo `forDuration` um pouco antes do relógio JS: dentro desta folga ainda é o teto.
@@ -51,19 +53,23 @@ const wavOptions = (): RecordingOptions => ({
 
 // iPhone: o expo-audio desliga a sessão de áudio 100 ms depois que qualquer tocador do app pausa ou acaba, e isso
 // para o gravador. Ele não desliga enquanto algum tocador toca: este toca silêncio até a gravação acabar.
-function holdAudioSession(): ManagedPlayer | undefined {
+// `playing`: verdadeiro quando ele passa a tocar; só aí conta para o expo-audio.
+function holdAudioSession(): { player: ManagedPlayer; playing: Promise<boolean> } | undefined {
   try {
     // Meio segundo de silêncio; o laço do expo-audio emenda as cópias sem parar.
     const silence = `data:audio/wav;base64,${toBase64(pieceWav(new Uint8Array(16_000)))}`;
     const player = createAudioPlayer(silence, { keepAudioSessionActive: true }) as ManagedPlayer;
-    // Falha de carga não lança: sem este aviso, o ditado voltaria a sair vazio sem rastro.
-    player.addListener('playbackStatusUpdate', (status) => {
-      if (status.error) registrarDiag({ evento: 'dictation.recording_failed', nivel: 'aviso', codigo: 'session_hold_failed', detalhe: status.error });
+    const playing = new Promise<boolean>((resolve) => {
+      player.addListener('playbackStatusUpdate', (status) => {
+        // Falha de carga não lança: sem este aviso, o ditado voltaria a sair vazio sem rastro.
+        if (status.error) registrarDiag({ evento: 'dictation.recording_failed', nivel: 'aviso', codigo: 'session_hold_failed', detalhe: status.error });
+        if (status.playing || status.error) resolve(status.playing);
+      });
     });
     player.loop = true;
     player.volume = 0;
     player.play();
-    return player;
+    return { player, playing };
   } catch (e) {
     registrarDiag({ evento: 'dictation.recording_failed', nivel: 'aviso', codigo: 'session_hold_failed',
       detalhe: e instanceof Error ? e.message : undefined });
@@ -259,7 +265,8 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, allowsBackgroundRecording: background });
       if (recording.interrupted) return;
       // Antes de preparar o gravador: o tocador leva um instante carregando até contar como tocando.
-      if (Platform.OS === 'ios') recording.sessionHold = holdAudioSession();
+      const hold = Platform.OS === 'ios' ? holdAudioSession() : undefined;
+      recording.sessionHold = hold?.player;
 
       const onStatus = (status: RecordingStatus) => {
         if (status.hasError || status.mediaServicesDidReset) {
@@ -318,13 +325,21 @@ export function useDitado({ onFim, onErroParada, server, pieces: piecesWanted = 
         styleStore.getState().refreshCeiling().then(() => true),
         new Promise<false>((resolve) => { refreshTimer = setTimeout(() => resolve(false), CEILING_REFRESH_TIMEOUT_MS); }),
       ]);
+      let holdTimer: ReturnType<typeof setTimeout> | undefined;
+      const holdPlaying = hold ? Promise.race([
+        hold.playing,
+        new Promise<false>((resolve) => { holdTimer = setTimeout(() => resolve(false), HOLD_READY_TIMEOUT_MS); }),
+      ]) : Promise.resolve(true);
       let recorder: ManagedRecorder;
       try {
         let fresh: boolean;
-        [recorder, fresh] = await Promise.all([prepare(), refreshed]);
+        let held: boolean;
+        [recorder, fresh, held] = await Promise.all([prepare(), refreshed, holdPlaying]);
         if (!fresh) registrarDiag({ evento: 'dictation.ceiling_stale', nivel: 'aviso', codigo: 'ceiling_refresh_timeout' });
+        if (!held) registrarDiag({ evento: 'dictation.recording_failed', nivel: 'aviso', codigo: 'session_hold_not_playing' });
       } finally {
         clearTimeout(refreshTimer);
+        clearTimeout(holdTimer);
       }
       if (recording.interrupted) return;
       const ceilingMs = styleStore.getState().ceilingMs;

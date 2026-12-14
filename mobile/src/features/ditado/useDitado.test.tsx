@@ -45,6 +45,7 @@ const { fakeRec, createRecorder, requestPermission, setAudioMode, appState, reco
 });
 
 const sessionHold = vi.hoisted(() => ({
+  startsPlaying: true,
   created: [] as { source: unknown; options: unknown; player: { loop: boolean; volume: number; play: () => void; release: () => void } }[],
 }));
 
@@ -92,7 +93,13 @@ vi.mock('expo-audio', () => ({
   requestNotificationPermissionsAsync: vi.fn(async () => ({ granted: true })),
   setAudioModeAsync: setAudioMode,
   createAudioPlayer: (source: unknown, options: unknown) => {
-    const player = { loop: false, volume: 1, play: vi.fn(), release: vi.fn(), addListener: vi.fn() };
+    const player = {
+      loop: false, volume: 1, play: vi.fn(), release: vi.fn(),
+      addListener: vi.fn((_event: string, listener: (status: { playing: boolean; error: string | null }) => void) => {
+        if (sessionHold.startsPlaying) queueMicrotask(() => listener({ playing: true, error: null }));
+        return { remove: () => {} };
+      }),
+    };
     sessionHold.created.push({ source, options, player });
     return player;
   },
@@ -177,6 +184,7 @@ beforeEach(() => {
   recorderStatus.listener = null;
   removeStatusListener.mockClear();
   sessionHold.created.length = 0;
+  sessionHold.startsPlaying = true;
   fakeRec.uri = 'file://fake.m4a';
   fakeRec.stop = vi.fn(async () => { emitRecordingStatus(); });
   fakeRec.prepareToRecordAsync = vi.fn(async () => {});
@@ -1077,6 +1085,24 @@ describe('useDitado — sessão de áudio do iPhone', () => {
     expect(player.release).not.toHaveBeenCalled();
     await act(async () => { await h.getHook().parar('botao'); });
     expect(player.release).toHaveBeenCalledTimes(1);
+    await h.unmount();
+  });
+
+  it('tocador mudo que não começa a tocar não segura o microfone além do prazo e fica no diário', async () => {
+    environment.os = 'ios';
+    sessionHold.startsPlaying = false;
+    const onFim = vi.fn();
+    const h = mountHook({ onFim });
+    await h.mount({ onFim });
+    let started = false;
+    await act(async () => { void h.getHook().iniciar().then(() => { started = true; }); });
+    expect(fakeRec.record).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(started).toBe(true);
+    expect(fakeRec.record).toHaveBeenCalledTimes(1);
+    expect(recordDiagnostic).toHaveBeenCalledWith({ evento: 'dictation.recording_failed', nivel: 'aviso',
+      codigo: 'session_hold_not_playing' }, undefined);
+    await act(async () => { await h.getHook().parar('botao'); });
     await h.unmount();
   });
 
