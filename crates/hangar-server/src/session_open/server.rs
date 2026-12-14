@@ -81,7 +81,7 @@ pub fn claim_guest(claude_base: &Path, session: &str, guest: &str, life: Option<
 fn guest_in(raw: &Value, id: &str) -> Option<LoginGuest> {
     let guest = raw["guests"].as_array()?.iter().find(|g| g["id"] == id)?;
     Some(LoginGuest { id: id.into(), name: guest["name"].as_str()?.into(), root: guest["root"].as_str()?.into(),
-        asks_approval: guest["asks_approval"].as_bool().unwrap_or(false) })
+        asks_approval: crate::login_guests::store::truth(guest.get("asks_approval"), false) })
 }
 
 /// O `guests.json`, `None` sem arquivo; ilegível é erro, nunca "sem convidados".

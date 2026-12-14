@@ -411,7 +411,7 @@ impl Store {
 fn missing() -> Failure {
     Failure::code(404, "erro_convidado_inexistente", "convidado não existe")
 }
-fn truth(v: Option<&Value>, default: bool) -> bool {
+pub(crate) fn truth(v: Option<&Value>, default: bool) -> bool {
     match v {
         None => default,
         Some(Value::Null) => false,
