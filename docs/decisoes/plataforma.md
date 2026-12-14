@@ -80,7 +80,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   As outras rotas sem entrada no Rust levam o 404 do Rust. Entrada doente é 503
   `runtime_unhealthy`, corpo fora de forma é 422 `erro_corpo_invalido`, nunca repasse. Sessão sem
   terminal religando ao mesmo cano vivo não é entrada doente: a escrita vai ao ator e espera na
-  fila até religar. Cada sessão
+  fila até religar. Na sessão sem terminal doente, o painel da fila (tirar, editar, mover) vai ao
+  ator mesmo assim: a fila é dele e não depende do agente de pé. Cada sessão
   tem uma porta de entrada no Rust: o Python a fecha antes de congelar ou transferir a sessão
   (renomear, trocar de conta) e a reabre depois; fechada pela troca de conversa, recusa na hora
   (409), fechada por congelamento curto, a escrita espera. A saúde diz o que o Rust atende em
@@ -4936,6 +4937,12 @@ Ver [fronteira](#perguntas-permissões-e-ciclo-de-vida-no-rust-fronteira-com-o-p
 
 Roteiro de medição (sem números ainda, vêm do uso real):
 [medicao-5-0.md](../migracao-rust/parte5-claude/medicao-5-0.md).
+
+**Painel da fila na sessão sem terminal doente (14/12/2026).** Um Codex sem terminal preso no laço de
+reabertura (corrigido no PR #985) ficou 8 h com "como estamos aqui?" na fila: o X do painel e o
+Descartar respondiam 503 `runtime_unhealthy`, e cada tentativa pedia outra reabertura. A fila é do
+ator (`runtime/actor.rs`, `Message::Queue`), que a atende com o cano caído; tirar, editar e mover
+passam a ir ao ator. Entrega (`/input`, `/steer`) e o resto continuam 503.
 
 ## Grupos: o Rust grava
 

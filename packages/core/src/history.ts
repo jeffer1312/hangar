@@ -143,13 +143,16 @@ export function mergeHistoryWithLive(
     removedIds?: ReadonlySet<string>;
     cachedEvents?: ReadonlySet<ChatEvent>;
     retireQueuedFromCurrent?: boolean;
+    staleQueued?: ReadonlySet<ChatEvent>;
   } = {},
 ): ChatEvent[] {
   return mergeHistoryWithLiveRetiring(history, current, options).events;
 }
 
 /** Igual ao `mergeHistoryWithLive`, devolvendo também as bolhas da fila aposentadas: quem chama as
- *  soma ao que já retirou, para a reconexão do SSE não devolvê-las. */
+ *  soma ao que já retirou, para a reconexão do SSE não devolvê-las. `staleQueued`: o que estava na
+ *  tela antes da leitura. Na costura, a bolha da fila dali que o servidor não devolve mais sai (a fila
+ *  mudou com a tela fora do ar), e a que ele devolve vem com os campos dele. */
 export function mergeHistoryWithLiveRetiring(
   history: ChatEvent[],
   current: ChatEvent[],
@@ -158,6 +161,7 @@ export function mergeHistoryWithLiveRetiring(
     removedIds?: ReadonlySet<string>;
     cachedEvents?: ReadonlySet<ChatEvent>;
     retireQueuedFromCurrent?: boolean;
+    staleQueued?: ReadonlySet<ChatEvent>;
   } = {},
 ): { events: ChatEvent[]; retired: string[] } {
   const removed = options.removedIds ?? new Set<string>();
@@ -167,6 +171,7 @@ export function mergeHistoryWithLiveRetiring(
   const fresh = new Set(clean.filter(e => !onScreen.has(e.id)).map(e => e.id));
   current = current.filter(e => !removed.has(e.id));
   let merged: ChatEvent[];
+  const dropped: string[] = [];
   if (!hasSeam(clean, current)) {
     const live = options.preserveNoSeam
       ? current
@@ -176,6 +181,8 @@ export function mergeHistoryWithLiveRetiring(
     merged = [...clean, ...live];
   } else {
     const historyIds = new Set(clean.map(e => e.id));
+    const stale = options.staleQueued;
+    const gone = (e: ChatEvent) => !!stale?.has(e) && e.id.startsWith('queued-') && !historyIds.has(e.id);
     const positions = new Map(current.map((e, i) => [e.id, i]));
     const first = current.findIndex(e => historyIds.has(e.id));
     // A fila também chega por SSE; um eco novo não é parte do histórico anterior à cauda.
@@ -187,16 +194,25 @@ export function mergeHistoryWithLiveRetiring(
       const position = positions.get(event.id);
       if (position !== undefined) {
         while (cursor < position) {
-          const preceding = current[cursor++];
-          if (!historyIds.has(preceding.id) && !precedingIds.has(preceding.id)) merged.push(preceding);
+          const index = cursor++;
+          const preceding = current[index];
+          // Antes da costura a cauda do servidor não cobre: a bolha dali fica.
+          if (index > first && gone(preceding)) dropped.push(preceding.id);
+          else if (!historyIds.has(preceding.id) && !precedingIds.has(preceding.id)) merged.push(preceding);
         }
         cursor = Math.max(cursor, position + 1);
       }
-      merged.push(position === undefined ? event : current[position]);
+      const changed = position !== undefined && stale && event.id.startsWith('queued-')
+        && JSON.stringify(event) !== JSON.stringify(current[position]);
+      merged.push(position === undefined || changed ? event : current[position]);
     }
-    merged.push(...current.slice(cursor).filter(e => !historyIds.has(e.id)));
+    for (const e of current.slice(cursor)) {
+      if (gone(e)) dropped.push(e.id);
+      else if (!historyIds.has(e.id)) merged.push(e);
+    }
   }
   const events = merged.filter(e => !removed.has(e.id));
   // Filas que vieram no próprio REST podem ser posteriores às mensagens reais dele.
-  return retireQueuedCoveredBy(events, fresh, retiredBefore, options.retireQueuedFromCurrent ? onScreen : undefined);
+  const covered = retireQueuedCoveredBy(events, fresh, retiredBefore, options.retireQueuedFromCurrent ? onScreen : undefined);
+  return dropped.length ? { events: covered.events, retired: [...dropped, ...covered.retired] } : covered;
 }

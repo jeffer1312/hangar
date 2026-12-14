@@ -369,6 +369,39 @@ async fn permissions_of_a_dead_headless_codex_answer_from_the_session_file_not_5
     assert_eq!(models.status().as_u16(), 503);
 }
 
+#[tokio::test]
+async fn the_queue_panel_of_a_dead_headless_codex_removes_the_waiting_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(registry(dir.path()));
+    let mut events = registry.subscribe();
+    let metadata = json!({"name": "s", "headless": true, "thread_id": "thread-1", "initialized": true, "ready": true, "cwd": "/tmp/projeto"});
+    registry.open_managed(RuntimeTarget { key: "k".into(), generation: 1, name: "s".into(), provider: "codex".into(), metadata,
+        binding: CanoBinding { pid: 42, escuta: dying_cano().await, token: "secret-test".into(), versao: 2 },
+        lease_path: dir.path().join("k.lock"), state_path: dir.path().join("k.queue-state.json"), projection_dir: dir.path().join("k-projection"),
+        transcript: dir.path().join("k.jsonl"), created: 0.0 }, dir.path().into()).await.unwrap();
+    let handle = registry.handle("k", 1).await.unwrap();
+    // Cada evento publicado pelo ator é a deixa para conferir se o cano já caiu.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while handle.view().await.unwrap()["alive"] != false {
+            if let Err(tokio::sync::broadcast::error::RecvError::Closed) = events.recv().await { panic!("o registro fechou"); }
+        }
+    }).await.expect("o cano caiu");
+    handle.queue("append".into(), hangar_server::runtime::queue::Action::Append { text: "como estamos aqui?".into(), delivered: false, ts: None,
+        pre_transcript: false, entry_id: Some("e1".into()) }).await.unwrap();
+    let server = serve(registry.clone(), dir.path()).await;
+    let remove = |server| async move { client().delete(format!("http://{server}/api/sessions/s/queue/e1?only_waiting=true"))
+        .header("authorization", format!("Bearer {OWNER}")).send().await.unwrap() };
+    let removed = remove(server).await;
+    assert_eq!(removed.status().as_u16(), 200, "{}", removed.text().await.unwrap());
+    let again = remove(server).await;
+    assert_eq!(again.status().as_u16(), 409);
+    assert_eq!(serde_json::from_str::<Value>(&again.text().await.unwrap()).unwrap()["detail"]["code"], "queue_entry_gone", "a linha saiu da fila");
+    // Entregar continua pedindo o agente de pé.
+    let input = client().post(format!("http://{server}/api/sessions/s/input")).header("authorization", format!("Bearer {OWNER}"))
+        .header("content-type", "application/json").body(json!({"text": "oi"}).to_string()).send().await.unwrap();
+    assert_eq!(input.status().as_u16(), 503);
+}
+
 /// Pedido cru a uma rota de `s`: método, rota e corpo, com o token do dono.
 async fn raw(server: std::net::SocketAddr, method: &str, route: &str, body: Value) -> (u16, Value) {
     call(server, &json!({"name": route, "method": method, "route": route, "body": body}), OWNER).await

@@ -470,8 +470,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     }
   }
 
-  // Volta do fundo: só o que é novo entra, pelo mesmo caminho do SSE (dedup de fila e pending);
-  // sem costura a cauda vira a verdade, e o antigo volta pelo loadOlder.
+  // Volta do fundo: com costura a cauda do servidor acerta a ordem e a fila; sem costura ela vira a
+  // verdade, e o antigo volta pelo loadOlder.
   async function syncTail(): Promise<void> {
     const { g, signal } = novaLeitura();
     const cachedEvents = new Set(useChatStore.getState().events);
@@ -505,7 +505,16 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         useChatStore.setState({ olderFailed: '' });
         return;
       }
-      for (const ev of r.eventos) if (!idIndex.has(ev.id)) ingest(ev);
+      // A costura põe na ordem do servidor o que faltou no meio e acerta a fila que mudou com o app no fundo;
+      // a tela só atrasada recebe o novo pelo caminho do SSE, como antes.
+      const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
+        { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, staleQueued: cachedEvents });
+      for (const id of merged.retired) retiredQueuedIds.add(id);
+      if (atual.every((event, i) => merged.events[i] === event)) {
+        for (const ev of merged.events.slice(atual.length)) ingest(ev);
+        return;
+      }
+      aplicarEvents(merged.events);
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
       // A conversa na tela continua válida e o SSE reabre com o cursor; a falha fica no diário.

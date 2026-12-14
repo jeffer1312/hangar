@@ -258,3 +258,31 @@ describe('mergeHistoryWithLiveRetiring: real que chega pelo /history', () => {
     expect(r.retired).toEqual(['queued-x']);
   });
 });
+
+describe('mergeHistoryWithLiveRetiring: fila que mudou com a tela fora (staleQueued)', () => {
+  const said = (id: string) => ({ kind: 'assistant_msg', id, text: id }) as ChatEvent;
+  it('tira a bolha que estava na tela e o servidor não devolve mais, e põe o que faltou no meio', () => {
+    const current = [ev('a'), ev('queued-velha'), said('b')];
+    const r = mergeHistoryWithLiveRetiring([ev('a'), said('m'), said('b')], current, { staleQueued: new Set(current) });
+    expect(ids(r.events)).toEqual(['a', 'm', 'b']);
+    expect(r.retired).toEqual(['queued-velha']);
+  });
+  it('a bolha que chegou ao vivo durante a leitura fica', () => {
+    const before = [ev('a')];
+    const r = mergeHistoryWithLiveRetiring([ev('a')], [...before, ev('queued-nova')], { staleQueued: new Set(before) });
+    expect(ids(r.events)).toEqual(['a', 'queued-nova']);
+    expect(r.retired).toEqual([]);
+  });
+  it('antes da costura a bolha fica: a cauda do servidor não cobre ali', () => {
+    const current = [ev('queued-antiga'), ev('a')];
+    const r = mergeHistoryWithLiveRetiring([ev('a')], current, { staleQueued: new Set(current), cachedEvents: new Set(current) });
+    expect(ids(r.events)).toEqual(['queued-antiga', 'a']);
+  });
+  it('a bolha devolvida vem com os campos do servidor; sem mudança, fica a da tela', () => {
+    const waiting = { ...ev('queued-q'), queued_delivered: false };
+    const current = [ev('a'), waiting];
+    const givenUp = { ...waiting, desistiu: true };
+    expect(mergeHistoryWithLiveRetiring([ev('a'), givenUp], current, { staleQueued: new Set(current) }).events[1]).toBe(givenUp);
+    expect(mergeHistoryWithLiveRetiring([ev('a'), { ...waiting }], current, { staleQueued: new Set(current) }).events[1]).toBe(waiting);
+  });
+});

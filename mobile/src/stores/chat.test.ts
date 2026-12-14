@@ -328,6 +328,30 @@ test('cauda que troca a conversa na volta do fundo esquece a posição aplicada'
   }
 });
 
+test('volta do fundo põe na ordem do servidor o que faltou e tira a bolha da fila que saiu', async () => {
+  vi.useFakeTimers();
+  try {
+    const said = (id: string) => ev({ id, kind: 'assistant_msg', text: id });
+    historyResponses = [
+      [ev({ id: 'u1' }), said('a1'), ev({ id: 'queued-q1', text: 'como estamos aqui?', ts: null, queued_delivered: false })],
+      [ev({ id: 'u1' }), said('a1'), said('a2'), said('a3')],
+    ];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    // a3 chegou ao vivo; a2 se perdeu, e a fila foi esvaziada no servidor com o app no fundo.
+    created[0].trigger('message', JSON.stringify(said('a3')), 'stem:900');
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u1', 'a1', 'queued-q1', 'a3']);
+    setChatsForeground(false);
+    setChatsForeground(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u1', 'a1', 'a2', 'a3']);
+    chat.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('máquina sem identidade provada não derruba o chat e o SSE abre quando ela prova', async () => {
   vi.useFakeTimers();
   const target = { id: 'srv-rota', label: 'rota', baseUrl: 'http://10.0.0.3:8765', token: 'tok3',
