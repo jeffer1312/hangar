@@ -784,7 +784,7 @@ async fn execute(
                         "instruction":"Peça ao dono para buscar o ID na página Memória e confirmar em Esquecer."}));
                 }
                 Action::ClaudeSources => {
-                    let sources = portable::list_claude_sources(&home, &path);
+                    let sources = portable::list_claude_sources(&home, &path)?;
                     return Ok(json!({"sources": sources}));
                 }
                 other => other,

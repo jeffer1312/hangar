@@ -342,10 +342,11 @@ pub fn update_config(
     let (mode, destination) = match summary {
         Some(SummaryMode::Api) => (SummaryMode::Api, Some(destination.ok_or(Error::Invalid)?)),
         Some(mode) => (mode, None),
-        // Geração zero: a configuração nunca foi gravada, então Manual ainda não foi uma escolha.
+        // Nunca ligada nem com resumo escolhido: Manual ainda não foi uma escolha. Salvar a pasta
+        // ou o modelo com a Memória desligada não conta, e por isso a geração não serve aqui.
         None if value
             && !settings.enabled
-            && settings.generation == 0
+            && settings.capture_since == 0
             && settings.summary == SummaryMode::Manual
             && default_on_enable.is_some() =>
         {
@@ -882,6 +883,19 @@ mod tests {
         };
         let fresh = tempfile::tempdir().unwrap();
         assert_eq!(enable(fresh.path()), SummaryMode::OpenRouter);
+
+        // Escolher a pasta antes de ligar não é escolher o resumo.
+        let edited = tempfile::tempdir().unwrap();
+        let folder = edited.path().join("memorias");
+        update_with_storage(
+            edited.path(),
+            false,
+            None,
+            None,
+            Some(Some(folder.to_string_lossy().into_owned())),
+        )
+        .unwrap();
+        assert_eq!(enable(edited.path()), SummaryMode::OpenRouter);
 
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();

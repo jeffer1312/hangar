@@ -784,12 +784,13 @@ impl Panel {
                                     ("projects", &touched.to_string()),
                                 ],
                             ));
-                        } else if unread.is_empty() && failed.is_empty() {
+                        } else if unread.is_empty()
+                            && failed.is_empty()
+                            // Com pasta sumida fica só o aviso dela: a seleção não veio inteira.
+                            && reply.missing_sources.is_empty()
+                        {
                             // Servidor anterior omite o projeto que falhou na leitura: não é duplicata.
-                            // Projeto cujas pastas sumiram também falta na resposta, com aviso próprio.
-                            parts.push(if reply.projects.len() < expected
-                                && reply.missing_sources.is_empty()
-                            {
+                            parts.push(if reply.projects.len() < expected {
                                 t("memory_beta_claude_global_unreadable")
                             } else {
                                 t("memory_beta_claude_global_none_new")

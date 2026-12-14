@@ -171,8 +171,6 @@ pub fn parse_reply(
     let mut actions = Vec::new();
     let mut lines = Vec::new();
     let mut touched_absorbed = BTreeSet::new();
-    // Nota superada ou absorvida → nota que a substitui, para recusar ciclos antes de gravar.
-    let mut successor: BTreeMap<String, String> = BTreeMap::new();
 
     for action in raw_actions {
         match action {
@@ -273,9 +271,6 @@ pub fn parse_reply(
                     continue;
                 }
                 lines.push(format!("- Mesclagem — {title} ({})", refs.join(", ")));
-                for aid in &clean_absorb {
-                    successor.insert(aid.clone(), keep_id.clone());
-                }
                 actions.push(ConsolidationAction::Merge {
                     keep_id,
                     absorb_ids: clean_absorb,
@@ -310,7 +305,6 @@ pub fn parse_reply(
                         "- Superada — {reason} ([{old_id}](/{old_id}.md) v{} → [{new_id}](/{new_id}.md) v{})",
                         old.revision, newer.revision
                     ));
-                    successor.insert(old_id.clone(), new_id.clone());
                     actions.push(ConsolidationAction::Supersede {
                         old_id,
                         new_id,
@@ -353,17 +347,7 @@ pub fn parse_reply(
         }
     }
 
-    // A→B e B→A deixariam as duas superadas e nenhuma vigente; cadeia que termina numa vigente passa.
-    for start in successor.keys() {
-        let mut seen = BTreeSet::new();
-        let mut at = start;
-        while let Some(next) = successor.get(at) {
-            if !seen.insert(at) {
-                return Err(invalid());
-            }
-            at = next;
-        }
-    }
+    check_chains(sources, &actions, |_, _| None)?;
 
     for finding in findings {
         let label = match finding.kind.as_str() {
@@ -400,6 +384,69 @@ pub fn parse_reply(
         summary_markdown: lines.join("\n"),
         actions,
     })
+}
+
+/// A→B e B→A deixariam as duas superadas e nenhuma vigente; cadeia que termina numa vigente passa.
+/// `promoted_to(target_kind, slug)` dá o ID já existente que a promoção pode reaproveitar, que só
+/// quem conhece o Store calcula: a inbox promovida sai superada por ele.
+///
+/// # Errors
+/// Recusa o lote cuja cadeia de substituição volta a uma nota já superada nele.
+pub fn check_chains(
+    sources: &BTreeMap<String, Source>,
+    actions: &[ConsolidationAction],
+    promoted_to: impl Fn(&str, &str) -> Option<String>,
+) -> Result<(), DreamError> {
+    let mut successor: BTreeMap<String, String> = BTreeMap::new();
+    for action in actions {
+        match action {
+            ConsolidationAction::Promote {
+                source_id,
+                target_kind,
+                topic,
+                title,
+                ..
+            } => {
+                let retired = sources
+                    .get(source_id)
+                    .is_some_and(|src| src.kind == "inbox" && !src.pinned);
+                // Mesmo slug que o aplicador usa; destino fora da leitura é nota nova, que o lote não cita.
+                let slug = if topic.is_empty() { title } else { topic };
+                if let Some(target) = promoted_to(target_kind.as_str(), slug.as_str())
+                    .filter(|id| retired && id != source_id && sources.contains_key(id))
+                {
+                    // Superada antes no lote, a inbox já aponta para quem a substitui.
+                    successor.entry(source_id.clone()).or_insert(target);
+                }
+            }
+            ConsolidationAction::Merge {
+                keep_id,
+                absorb_ids,
+                ..
+            } => {
+                for aid in absorb_ids {
+                    successor.insert(aid.clone(), keep_id.clone());
+                }
+            }
+            ConsolidationAction::Supersede { old_id, new_id, .. } => {
+                successor.insert(old_id.clone(), new_id.clone());
+            }
+            ConsolidationAction::Link { .. } => {}
+        }
+    }
+    for start in successor.keys() {
+        let mut seen = BTreeSet::new();
+        let mut at = start;
+        while let Some(next) = successor.get(at) {
+            if !seen.insert(at) {
+                return Err(DreamError::Rejected(
+                    "revisão sem evidências válidas".into(),
+                ));
+            }
+            at = next;
+        }
+    }
+    Ok(())
 }
 
 fn collapse_ws(text: &str) -> String {
@@ -624,5 +671,45 @@ mod tests {
 
         assert!(parse_reply(&sources, "{}").is_err());
         assert!(parse_reply(&sources, r#"{"actions":[],"findings":[]}"#).unwrap().actions.is_empty());
+    }
+
+    #[test]
+    fn dream_private_chain_check_follows_a_promotion_into_a_note_it_reuses() {
+        let note = |kind: &str| Source {
+            revision: 1,
+            pinned: false,
+            kind: kind.into(),
+            title: "Título".into(),
+            body: "Corpo.".into(),
+            evidence: None,
+        };
+        let sources: BTreeMap<String, Source> = [
+            ("notes/a".into(), note("note")),
+            ("notes/b".into(), note("note")),
+            ("inbox/e".into(), note("inbox")),
+        ]
+        .into();
+        let promote = r#"{"op":"promote","source_id":"inbox/e","target_kind":"note","topic":"a","title":"A","body":"A."}"#;
+        let supersede = |old: &str, new: &str| {
+            format!(
+                r#"{{"op":"supersede","old_id":"{old}","new_id":"{new}","reason":"Mais recente"}}"#
+            )
+        };
+        let parse = |actions: String| {
+            parse_reply(
+                &sources,
+                &format!(r#"{{"actions":{actions},"findings":[]}}"#),
+            )
+            .unwrap()
+        };
+        // O aplicador reaproveitaria `notes/a` como destino da promoção.
+        let reuses_a = |_: &str, _: &str| Some("notes/a".to_owned());
+
+        let back = parse(format!("[{promote},{}]", supersede("notes/a", "inbox/e")));
+        assert!(check_chains(&sources, &back.actions, reuses_a).is_err());
+        let ends_current = parse(format!("[{},{promote}]", supersede("notes/b", "inbox/e")));
+        assert!(check_chains(&sources, &ends_current.actions, reuses_a).is_ok());
+        // Destino novo não está na leitura: nenhuma ação do lote volta a ele.
+        assert!(check_chains(&sources, &back.actions, |_, _| Some("notes/a-2".to_owned())).is_ok());
     }
 }

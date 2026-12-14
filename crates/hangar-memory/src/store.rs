@@ -624,7 +624,11 @@ impl Store {
                 return Ok(false);
             }
             match self.latest(&id) {
-                Ok(note) if note.evidence.as_deref() == Some(evidence) && note.body == body => {
+                Ok(note)
+                    if note.title == title
+                        && note.evidence.as_deref() == Some(evidence)
+                        && note.body == body =>
+                {
                     return Ok(true);
                 }
                 Ok(_) | Err(Error::NotFound) => {}

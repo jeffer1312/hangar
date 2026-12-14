@@ -698,6 +698,27 @@ fn inbox_source_with_a_secret_in_its_name_is_recognized_after_a_failed_removal()
 }
 
 #[test]
+fn inbox_sources_with_the_same_hidden_name_and_body_but_other_titles_are_both_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    // Os dois nomes viram a mesma evidência e os dois títulos, o mesmo ID legível.
+    for (name, title) in [("token=segredo123.md", "Avó"), ("token=segredo456.md", "Avô")] {
+        std::fs::write(inbox.join(name), format!("# {title}\n\nMesma referência.\n")).unwrap();
+    }
+    let store = Store::new(dir.path());
+    assert_eq!(store.ingest_inbox().unwrap().len(), 2);
+    let mut titles: Vec<String> = store
+        .current_notes()
+        .unwrap()
+        .into_iter()
+        .map(|note| note.title)
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["Avó", "Avô"]);
+}
+
+#[test]
 fn inbox_draft_with_a_valid_name_is_ingested_without_a_previous_index() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("inbox")).unwrap();

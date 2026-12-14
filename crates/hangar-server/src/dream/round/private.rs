@@ -349,6 +349,11 @@ async fn review(
         }
         Some(Err(_)) | None => run_via_dream_payer(ctx, state, pid, idx, &ps, &sources, model).await?,
     };
+    // Só aqui se sabe que a promoção pode reaproveitar uma nota lida, que entra nas cadeias.
+    run::review::check_chains(&sources, &analysis.actions, |target_kind, slug| {
+        Some(slug_id(promoted_kind(target_kind), slug, None))
+    })
+    .map_err(|e| e.to_string())?;
 
     let mut cursors: BTreeMap<_, _> = sources
         .iter()
@@ -418,6 +423,7 @@ async fn review(
             record.places.push(change.clone());
             super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
 
+            let mut unsettled = false;
             let applied = apply_actions(
                 store,
                 &analysis.actions,
@@ -428,12 +434,19 @@ async fn review(
                 &mut counts,
                 &mut updated_revisions,
             )
-            .and_then(|()| {
-                let body = if analysis.summary_markdown.is_empty() {
+            .and_then(|refused| {
+                let mut body = if analysis.summary_markdown.is_empty() {
                     "Consolidação aplicada pelo Sonho.".to_owned()
                 } else {
                     analysis.summary_markdown.clone()
                 };
+                if !refused.is_empty() {
+                    // A síntese lista o que o modelo propôs; o que o teto barrou não pode parecer feito.
+                    body.push_str("\n\nNão aplicadas (a nota passaria do tamanho máximo):");
+                    for id in &refused {
+                        body.push_str(&format!("\n- [{id}](/{id}.md)"));
+                    }
+                }
                 let saved = store.save_review(
                     Draft {
                         id: Some(review_id.clone()),
@@ -445,11 +458,17 @@ async fn review(
                     },
                     versions,
                 );
-                reconciled(store, &review_id, 1, &evidence_tag, saved).map(|_| ())
+                reconciled(store, &review_id, 1, &evidence_tag, saved, || {
+                    unsettled = true;
+                })
+                .map(|_| ())
             });
             if let Err(error) = applied {
-                // O que já foi gravado fica no registro para o Desfazer alcançar a rodada que falhou.
-                change.after.remove(&review_id);
+                // O que já foi gravado fica no registro para o Desfazer alcançar a rodada que falhou;
+                // a síntese só sai dele quando a releitura mostra que ela não foi publicada.
+                if !unsettled {
+                    change.after.remove(&review_id);
+                }
                 change.written = !change.after.is_empty();
                 let written = change.written;
                 record.places = vec![change];
@@ -604,31 +623,62 @@ fn fits(body: &str) -> bool {
 
 /// Uma gravação que falhou depois de deixar a operação pendente pode ser concluída pela
 /// recuperação do Store; a releitura conclui a pendência e a gravação reconhecida entra no
-/// registro do Desfazer. Sem ela, vale o erro original.
+/// registro do Desfazer. Sem ela, vale o erro original. Se nem a releitura responde, a revisão
+/// pode sair na próxima recuperação: `unsettled` avisa para a referência ficar no registro.
 fn reconciled(
     store: &Store,
     id: &str,
     revision: u64,
     evidence: &str,
     saved: Result<Note, Error>,
+    unsettled: impl FnOnce(),
 ) -> Result<Note, Error> {
-    saved.or_else(|error| {
-        store
-            .history(id)
-            .ok()
-            .and_then(|history| {
-                history.into_iter().find(|note| {
-                    note.revision == revision && note.evidence.as_deref() == Some(evidence)
-                })
-            })
-            .ok_or(error)
+    saved.or_else(|error| match store.history(id) {
+        Ok(history) => history
+            .into_iter()
+            .find(|note| note.revision == revision && note.evidence.as_deref() == Some(evidence))
+            .ok_or(error),
+        Err(Error::NotFound | Error::Invalid) => Err(error),
+        Err(_) => {
+            unsettled();
+            Err(error)
+        }
     })
 }
 
-fn save_reconciled(store: &Store, draft: Draft, evidence: &str) -> Result<Note, Error> {
+/// Grava e põe a revisão no registro do Desfazer, também quando a falha deixa incerto se ela saiu.
+fn save_recorded(
+    store: &Store,
+    change: &mut super::PlaceChange,
+    before: Option<&Note>,
+    draft: Draft,
+    evidence: &str,
+) -> Result<Note, Error> {
     let id = draft.id.clone().ok_or(Error::Invalid)?;
     let revision = draft.expected_revision.saturating_add(1);
-    reconciled(store, &id, revision, evidence, store.save(draft))
+    let mut unsettled = false;
+    let saved = reconciled(store, &id, revision, evidence, store.save(draft), || {
+        unsettled = true;
+    });
+    let written = match &saved {
+        Ok(note) => Some(note.revision),
+        Err(_) => unsettled.then_some(revision),
+    };
+    if let Some(written) = written {
+        if let Some(note) = before {
+            record_before_snapshot(change, note, written);
+        }
+        change.after.insert(id, format!("v{written}"));
+    }
+    saved
+}
+
+fn promoted_kind(target_kind: &str) -> Kind {
+    match target_kind {
+        "decision" => Kind::Decision,
+        "solution" => Kind::Solution,
+        _ => Kind::Note,
+    }
 }
 
 fn recorded_revision(text: &str) -> Option<u64> {
@@ -644,7 +694,9 @@ fn apply_actions(
     change: &mut super::PlaceChange,
     counts: &mut NoteCounts,
     updated_revisions: &mut BTreeMap<String, u64>,
-) -> Result<(), Error> {
+) -> Result<Vec<String>, Error> {
+    // Notas cuja anotação passaria do teto: a ação não é aplicada, e a revisão diz isso.
+    let mut refused = Vec::new();
     for action in actions {
         match action {
             ConsolidationAction::Promote {
@@ -657,11 +709,7 @@ fn apply_actions(
                 let Some(src) = live.get(source_id).cloned() else {
                     continue;
                 };
-                let kind = match target_kind.as_str() {
-                    "decision" => Kind::Decision,
-                    "solution" => Kind::Solution,
-                    _ => Kind::Note,
-                };
+                let kind = promoted_kind(target_kind);
                 let target_slug = if topic.is_empty() { title } else { topic };
                 // Promover o mesmo tema de novo atualiza a nota que o Sonho criou, sem acumular
                 // cópias com sufixo; nota fixada ou escrita por outra pessoa nunca é sobrescrita.
@@ -700,10 +748,13 @@ fn apply_actions(
                     relative_link(&src.id, &target_id)
                 );
                 if !fits(&full_body) || (retire && !fits(&note_body)) {
+                    refused.push(source_id.clone());
                     continue;
                 }
-                let saved = save_reconciled(
+                let saved = save_recorded(
                     store,
+                    change,
+                    reuse.as_ref(),
                     Draft {
                         id: Some(target_id.clone()),
                         expected_revision: reuse.as_ref().map_or(0, |note| note.revision),
@@ -715,20 +766,18 @@ fn apply_actions(
                     },
                     evidence_tag,
                 )?;
-                if let Some(note) = &reuse {
-                    record_before_snapshot(change, note, saved.revision);
+                if reuse.is_some() {
                     counts.changed += 1;
                 } else {
                     counts.new += 1;
                 }
-                change
-                    .after
-                    .insert(saved.id.clone(), format!("v{}", saved.revision));
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
                 if retire {
-                    let saved = save_reconciled(
+                    let saved = save_recorded(
                         store,
+                        change,
+                        Some(&src),
                         Draft {
                             id: Some(src.id.clone()),
                             expected_revision: src.revision,
@@ -741,10 +790,6 @@ fn apply_actions(
                         },
                         evidence_tag,
                     )?;
-                    record_before_snapshot(change, &src, saved.revision);
-                    change
-                        .after
-                        .insert(saved.id.clone(), format!("v{}", saved.revision));
                     updated_revisions.insert(saved.id.clone(), saved.revision);
                     live.insert(saved.id.clone(), saved);
                     counts.changed += 1;
@@ -778,10 +823,13 @@ fn apply_actions(
                     absorbed.push((old, merged_body));
                 }
                 if !fits(body) || absorbed.iter().any(|(_, merged)| !fits(merged)) {
+                    refused.push(keep_id.clone());
                     continue;
                 }
-                let saved_keep = save_reconciled(
+                let saved_keep = save_recorded(
                     store,
+                    change,
+                    Some(&keep),
                     Draft {
                         id: Some(keep.id.clone()),
                         expected_revision: keep.revision,
@@ -794,17 +842,15 @@ fn apply_actions(
                     },
                     evidence_tag,
                 )?;
-                record_before_snapshot(change, &keep, saved_keep.revision);
-                change
-                    .after
-                    .insert(saved_keep.id.clone(), format!("v{}", saved_keep.revision));
                 updated_revisions.insert(saved_keep.id.clone(), saved_keep.revision);
                 live.insert(saved_keep.id.clone(), saved_keep);
                 counts.changed += 1;
 
                 for (old, merged_body) in absorbed {
-                    let saved_old = save_reconciled(
+                    let saved_old = save_recorded(
                         store,
+                        change,
+                        Some(&old),
                         Draft {
                             id: Some(old.id.clone()),
                             expected_revision: old.revision,
@@ -817,10 +863,6 @@ fn apply_actions(
                         },
                         evidence_tag,
                     )?;
-                    record_before_snapshot(change, &old, saved_old.revision);
-                    change
-                        .after
-                        .insert(saved_old.id.clone(), format!("v{}", saved_old.revision));
                     updated_revisions.insert(saved_old.id.clone(), saved_old.revision);
                     live.insert(saved_old.id.clone(), saved_old);
                     counts.changed += 1;
@@ -846,10 +888,13 @@ fn apply_actions(
                     old.body, newer.title
                 );
                 if !fits(&next_body) {
+                    refused.push(old_id.clone());
                     continue;
                 }
-                let saved = save_reconciled(
+                let saved = save_recorded(
                     store,
+                    change,
+                    Some(&old),
                     Draft {
                         id: Some(old.id.clone()),
                         expected_revision: old.revision,
@@ -862,10 +907,6 @@ fn apply_actions(
                     },
                     evidence_tag,
                 )?;
-                record_before_snapshot(change, &old, saved.revision);
-                change
-                    .after
-                    .insert(saved.id.clone(), format!("v{}", saved.revision));
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
                 counts.changed += 1;
@@ -890,10 +931,13 @@ fn apply_actions(
                 }
                 let next_body = format!("{}\n\nRelacionado: [{}]({href})", from.body, to.title);
                 if !fits(&next_body) {
+                    refused.push(from_id.clone());
                     continue;
                 }
-                let saved = save_reconciled(
+                let saved = save_recorded(
                     store,
+                    change,
+                    Some(&from),
                     Draft {
                         id: Some(from.id.clone()),
                         expected_revision: from.revision,
@@ -906,17 +950,13 @@ fn apply_actions(
                     },
                     evidence_tag,
                 )?;
-                record_before_snapshot(change, &from, saved.revision);
-                change
-                    .after
-                    .insert(saved.id.clone(), format!("v{}", saved.revision));
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
                 counts.changed += 1;
             }
         }
     }
-    Ok(())
+    Ok(refused)
 }
 
 /// O registro guarda só os IDs e revisões, para o Desfazer ou Esquecer não deixar conteúdo privado órfão.

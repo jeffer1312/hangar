@@ -765,7 +765,7 @@ fn dream_private_refuses_an_action_whose_note_would_outgrow_the_store() {
     let mut live = BTreeMap::from([(inbox.id.clone(), inbox.clone())]);
     let mut change = super::super::place("local", "p", None, BTreeMap::new());
     let mut counts = NoteCounts::default();
-    apply_actions(
+    let refused = apply_actions(
         &store,
         &[ConsolidationAction::Promote {
             source_id: inbox.id.clone(),
@@ -783,8 +783,53 @@ fn dream_private_refuses_an_action_whose_note_would_outgrow_the_store() {
     )
     .unwrap();
     // Sem anotação cabendo na fonte, nada é gravado: nem a promovida, nem a fonte truncada.
+    // A recusa volta para a revisão da rodada dizer que a promoção não foi feita.
+    assert_eq!(refused, vec!["inbox/longa".to_owned()]);
     assert!(change.after.is_empty());
     assert_eq!(counts, NoteCounts::default());
     assert!(store.get(&slug_id(Kind::Note, "longa", None)).is_err());
     assert_eq!(store.get("inbox/longa").unwrap().body, inbox.body);
+}
+
+#[test]
+fn dream_private_keeps_the_undo_reference_when_a_failed_write_cannot_be_reread() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let note = store
+        .save(Draft {
+            id: Some("notes/a".into()),
+            title: "A".into(),
+            body: "Antes.".into(),
+            kind: Kind::Note,
+            ..Draft::default()
+        })
+        .unwrap();
+    let draft = |expected_revision| Draft {
+        id: Some(note.id.clone()),
+        expected_revision,
+        title: "A".into(),
+        body: "Depois.".into(),
+        kind: Kind::Note,
+        evidence: Some("Sonho incerto".into()),
+        ..Draft::default()
+    };
+    let mut change = super::super::place("local", "p", None, BTreeMap::new());
+    // A releitura mostra que a revisão não saiu: nada entra no registro.
+    assert!(save_recorded(&store, &mut change, Some(&note), draft(5), "Sonho incerto").is_err());
+    assert!(change.after.is_empty() && change.before.is_empty());
+
+    // Sem releitura possível, a revisão pode sair na recuperação: o Desfazer precisa alcançá-la.
+    let blocked = dir.path().join("arquivo");
+    std::fs::write(&blocked, "").unwrap();
+    let unreadable = Store::new(&blocked);
+    let saved = save_recorded(
+        &unreadable,
+        &mut change,
+        Some(&note),
+        draft(note.revision),
+        "Sonho incerto",
+    );
+    assert!(saved.is_err());
+    assert_eq!(change.after.get("notes/a").map(String::as_str), Some("v2"));
+    assert!(change.before.contains_key("notes/a"));
 }
