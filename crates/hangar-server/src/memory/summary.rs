@@ -426,6 +426,7 @@ async fn process(
         let (project, mut batch) = in_scope(&directory, &authorized, None, |store| {
             Capture::begin(store, &key, &initial.name)
         })?;
+        batch.resume_skipped(&directory, since)?;
         if authorized.transfer.is_none()
             && let Some(sid) = authorized.sid.as_deref()
         {
@@ -481,7 +482,12 @@ async fn process(
                 .and_then(|text| batch.commit_outcome(store, &provider, &conversation, &text))
             {
                 Ok(CommitOutcome::Saved) => Ok(false),
-                Ok(CommitOutcome::Skipped) | Err(Error::Invalid) => {
+                // O próximo ciclo segue depois do lote trivial em vez de oferecê-lo de novo.
+                Ok(CommitOutcome::Skipped) => {
+                    batch.skip(&directory, since, &provider, &conversation)?;
+                    Ok(false)
+                }
+                Err(Error::Invalid) => {
                     batch.reject(&directory)?;
                     Ok(true)
                 }
@@ -535,8 +541,9 @@ fn creation(home: &Path, key: &str, provider: &str, since: u64) -> Result<f64, E
     {
         return Err(Error::UnknownProject);
     }
-    // Permite capturar eventos novos (>= capture_since) mesmo de sessões que já estavam abertas.
-    Ok(spec.created_at.floor().max(since as f64))
+    // Sessões já abertas entram a partir da ativação. O segundo dela é descartado inteiro porque
+    // `capture_since` não guarda a fração e uma fala de antes da ativação cairia nele.
+    Ok(spec.created_at.floor().max(since as f64 + 1.0))
 }
 
 async fn revalidate(
@@ -666,8 +673,13 @@ async fn generate(
                 .map_err(|_| Error::Unavailable)?
         }
     };
+    // O modelo do modo sessão sai da lista do Claude e não serve a uma sessão do Codex.
+    let preferred = match &settings.summary {
+        SummaryMode::Session if context.provider != "claude" => None,
+        _ => settings.summary_model.as_deref(),
+    };
     // O catálogo pode aguardar uma vaga. A autorização precisa valer na hora do envio.
-    let model = choose_harness_model(st, &config, &context, settings.summary_model.as_deref())
+    let model = choose_harness_model(st, &config, &context, preferred)
         .await
         .map_err(|_| Error::Unavailable)?;
     revalidate(st, row, authorized, pending).await?;
@@ -767,6 +779,8 @@ pub(super) async fn ordered_harness_homes(
     provider: &str,
 ) -> Vec<std::path::PathBuf> {
     let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    // Conta lida como esgotada não volta pelo complemento das contas sem leitura.
+    let mut exhausted_paths: Vec<std::path::PathBuf> = Vec::new();
     let now = crate::accounts::quotas::now();
     if let Ok(rows) = st.accounts.quotas(None, false, true).await {
         let prefix = format!("{provider}:");
@@ -779,7 +793,6 @@ pub(super) async fn ordered_harness_homes(
             for row in rows.as_array().into_iter().flatten() {
                 if row["provedor"].as_str() != Some("claude")
                     || row["estado"].as_str() != Some("lida")
-                    || crate::claude_p::exhausted(row)
                 {
                     continue;
                 }
@@ -788,6 +801,10 @@ pub(super) async fn ordered_harness_homes(
                     continue;
                 };
                 if raw_path.is_empty() {
+                    continue;
+                }
+                if crate::claude_p::exhausted(row) {
+                    exhausted_paths.push(std::path::PathBuf::from(raw_path));
                     continue;
                 }
                 let prio = row["janelas"]
@@ -811,7 +828,6 @@ pub(super) async fn ordered_harness_homes(
             for row in rows.as_array().into_iter().flatten() {
                 if row["provedor"].as_str() != Some(provider)
                     || row["estado"].as_str() != Some("lida")
-                    || crate::claude_p::exhausted(row)
                 {
                     continue;
                 }
@@ -820,6 +836,10 @@ pub(super) async fn ordered_harness_homes(
                     continue;
                 };
                 if raw_path.is_empty() {
+                    continue;
+                }
+                if crate::claude_p::exhausted(row) {
+                    exhausted_paths.push(std::path::PathBuf::from(raw_path));
                     continue;
                 }
                 let max_pct = row["janelas"]
@@ -874,7 +894,7 @@ pub(super) async fn ordered_harness_homes(
     .await
     .unwrap_or_default();
     for home in fallback_homes {
-        if !paths.contains(&home) {
+        if !paths.contains(&home) && !exhausted_paths.contains(&home) {
             paths.push(home);
         }
     }
@@ -951,46 +971,48 @@ pub(crate) async fn run_configured_prompt(
         SummaryMode::Manual | SummaryMode::Session => return None,
         SummaryMode::DreamApi => {
             let state = st.clone();
-            let api_key = match tokio::task::spawn_blocking(move || {
+            // Sem chave o plano B ainda roda: o resultado primário vira só a falha.
+            match tokio::task::spawn_blocking(move || {
                 crate::dream::routes::anthropic_api_key(&state)
             })
             .await
             {
-                Ok(Some(key)) => key,
-                _ => return Some(Err(Error::Disabled)),
-            };
-            let model = settings
-                .summary_model
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .unwrap_or(DEFAULT_ANTHROPIC_MODEL);
-            run_anthropic_messages(&api_key, model, system_prompt, input, TIMEOUT).await
+                Ok(Some(api_key)) => {
+                    let model = settings
+                        .summary_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or(DEFAULT_ANTHROPIC_MODEL);
+                    run_anthropic_messages(&api_key, model, system_prompt, input, TIMEOUT).await
+                }
+                _ => Err(Error::Disabled),
+            }
         }
         SummaryMode::OpenRouter => {
             let state = st.clone();
-            let api_key = match tokio::task::spawn_blocking(move || {
-                crate::api_keys::openrouter_key(&state)
-            })
-            .await
+            match tokio::task::spawn_blocking(move || crate::api_keys::openrouter_key(&state)).await
             {
-                Ok(Some(key)) => key,
-                _ => return Some(Err(Error::Disabled)),
-            };
-            let model = settings
-                .summary_model
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .unwrap_or(DEFAULT_OPENROUTER_MODEL);
-            run_openrouter_chat(&api_key, model, system_prompt, input, TIMEOUT).await
+                Ok(Some(api_key)) => {
+                    let model = settings
+                        .summary_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or(DEFAULT_OPENROUTER_MODEL);
+                    run_openrouter_chat(&api_key, model, system_prompt, input, TIMEOUT).await
+                }
+                _ => Err(Error::Disabled),
+            }
+        }
+        // Destino trocado não recebe o texto; o plano B local continua valendo.
+        SummaryMode::Api
+            if settings.api_destination.is_none()
+                || settings.api_destination != destination(&config).map(|(id, _)| id) =>
+        {
+            Err(Error::Disabled)
         }
         SummaryMode::Api => {
-            if settings.api_destination.is_none()
-                || settings.api_destination != destination(&config).map(|(id, _)| id)
-            {
-                return Some(Err(Error::Disabled));
-            }
             let mut api_cfg = config.clone();
             if let Some(custom) = settings
                 .summary_model
@@ -1138,6 +1160,8 @@ async fn choose_harness_model(
             if context.provider == "claude" {
                 return Ok(pref.to_owned());
             }
+            // Modelo escolhido fora do catálogo desta conta: outra conta tenta, sem trocar o modelo.
+            return Err("dictation_model_unavailable");
         } else {
             // Sem modelo escolhido, prioriza variante leve para não consumir cota de Opus à toa.
             let needle = if context.provider == "claude" {

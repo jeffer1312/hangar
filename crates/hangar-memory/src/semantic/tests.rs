@@ -314,3 +314,24 @@ fn memory_embedding_only_discards_obsolete_items_from_an_inflight_batch() {
     assert!(plan(&store).unwrap().ready);
     assert_eq!(rank(&store, &vector(1., 0.), 3).unwrap(), ["a", "b"]);
 }
+
+#[test]
+fn memory_embedding_clears_pending_generation_still_in_legacy_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "alfa")).unwrap();
+    let first = plan(&store).unwrap();
+    apply(&store, &first, vec![vector(1., 0.)]).unwrap();
+    assert!(plan(&store).unwrap().ready);
+    store.save(draft("b", 0, "beta")).unwrap();
+    let pending = plan(&store).unwrap();
+    apply(&store, &pending, vec![vector(0., 1.)]).unwrap();
+    std::fs::rename(
+        dir.path().join(".hangar/vectors.sqlite3"),
+        dir.path().join("vectors.sqlite3"),
+    )
+    .unwrap();
+    clear_pending(&store).unwrap();
+    assert!(!dir.path().join("vectors.sqlite3").exists());
+    assert_eq!(plan(&store).unwrap().indexed, 1);
+}

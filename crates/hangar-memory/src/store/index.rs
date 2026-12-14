@@ -12,7 +12,7 @@ use super::query::{
     CandidateScore, ParsedQuery, QueryTerm, damerau_levenshtein, fts_clause, is_confident,
     parse_query, prefix_upper_bound, score_candidate,
 };
-use super::{Note, Relation, Store, Validity};
+use super::{Note, Relation, Store, Validity, valid_id};
 use crate::Error;
 
 const FILE: &str = "index.sqlite3";
@@ -201,7 +201,8 @@ pub(super) fn search(
         .map(|t| fts_clause(t))
         .collect::<Vec<_>>()
         .join(" AND ");
-    collect_candidates(db, &and_match, 40, &mut candidates)?;
+    // O teto fixo não pode cortar abaixo do que o chamador pediu.
+    collect_candidates(db, &and_match, limit.max(40), None, &mut candidates)?;
 
     // Camada 2: quorum relaxado (OR) quando o AND não cobre bem a consulta ou há termos ausentes
     let want_relaxed = candidates.len() < limit.saturating_mul(3).max(20)
@@ -212,7 +213,13 @@ pub(super) fn search(
             .map(|t| fts_clause(t))
             .collect::<Vec<_>>()
             .join(" OR ");
-        collect_candidates(db, &or_match, 60, &mut candidates)?;
+        collect_candidates(db, &or_match, limit.max(60), None, &mut candidates)?;
+    }
+
+    // O bônus de ID exato só alcança quem passou pelo LIMIT do BM25.
+    let exact = parsed.raw_trimmed.as_str();
+    if valid_id(exact) && !candidates.contains_key(exact) {
+        collect_candidates(db, &and_match, 1, Some(exact), &mut candidates)?;
     }
 
     if candidates.is_empty() {
@@ -320,16 +327,17 @@ fn collect_candidates(
     db: &Connection,
     fts_expr: &str,
     cap: usize,
+    exact_id: Option<&str>,
     out: &mut HashMap<String, RawCandidate>,
 ) -> Result<(), Error> {
     let mut stmt = db.prepare(
         "SELECT id, title, body, evidence, pinned, -bm25(notes, 10, 6, 1.5, 1),
                 snippet(notes, -1, '', '', ' … ', 26)
-         FROM notes WHERE notes MATCH ?
+         FROM notes WHERE notes MATCH ?1 AND (?3 IS NULL OR id = ?3)
          ORDER BY bm25(notes, 10, 6, 1.5, 1), updated DESC, id
-         LIMIT ?",
+         LIMIT ?2",
     )?;
-    let mut rows = stmt.query(params![fts_expr, cap as i64])?;
+    let mut rows = stmt.query(params![fts_expr, cap as i64, exact_id])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
         let bm25_pos = row.get::<_, f64>(5)?.max(0.0);

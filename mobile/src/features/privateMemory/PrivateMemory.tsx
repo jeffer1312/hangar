@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { getCodexAccountsForServer, listClaudeConfigsForServer, memoryScope, memorySettings, memorySummaryChoices,
-  type MemoryConfig, type Server, type SummaryMode } from '@hangar/core';
+  sameSummaryMode, type MemoryConfig, type Server, type SummaryMode } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
@@ -68,8 +68,7 @@ function Controls({server,onChanged}: {server: Server; onChanged: () => Promise<
   if (!config) return <MachineGroup><PlainRow title={m.memory_beta_mobile()} description={m.comum_carregando()} /></MachineGroup>;
 
   const choices = catalog?.choices ?? [];
-  const chosen = choices.findIndex(({mode}) => typeof mode === 'string' ? mode === config.summary
-    : typeof config.summary === 'object' && mode.account.provider === config.summary.account.provider && mode.account.account === config.summary.account.account);
+  const chosen = choices.findIndex(({mode}) => sameSummaryMode(mode, config.summary));
   return <>
     <MachineGroup>
       <SwitchRow title={m.memory_beta_mobile()} value={config.enabled} description={m.memory_beta_server({server:server.label})}

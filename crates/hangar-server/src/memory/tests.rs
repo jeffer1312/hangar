@@ -490,14 +490,14 @@ async fn memory_http_custom_storage_dir_moves_active_root() {
     headless(home, "alpha");
     let app = app(home);
 
+    // Por componentes: o Windows separa com barra invertida e o servidor devolve o caminho canônico.
+    let default_dir = |value: &Value| {
+        Path::new(value.as_str().unwrap()).ends_with(".hangar/memory/private")
+    };
     let initial = config_request(&app, None, StatusCode::OK).await;
     assert_eq!(initial["storage_dir"], Value::Null);
-    assert!(
-        initial["effective_storage_dir"]
-            .as_str()
-            .unwrap()
-            .ends_with(".hangar/memory/private")
-    );
+    assert!(default_dir(&initial["effective_storage_dir"]));
+    config_request(&app, Some(json!({"enabled": true})), StatusCode::OK).await;
 
     // Caminho relativo é recusado sem perder a configuração anterior.
     config_request(
@@ -514,20 +514,15 @@ async fn memory_http_custom_storage_dir_moves_active_root() {
         StatusCode::OK,
     )
     .await;
-    let custom_root = home.join("minhas-memorias");
+    let custom_root = home.join("minhas-memorias").canonicalize().unwrap();
     assert_eq!(
-        updated["effective_storage_dir"].as_str().unwrap(),
-        custom_root.to_string_lossy()
+        Path::new(updated["effective_storage_dir"].as_str().unwrap()),
+        custom_root.as_path()
     );
 
     let listed = post(&app, json!({"action": "search"}), None, StatusCode::OK).await;
     let scope_id = listed["scope_id"].as_str().unwrap();
-    assert!(
-        listed["storage_path"]
-            .as_str()
-            .unwrap()
-            .starts_with(custom_root.to_string_lossy().as_ref())
-    );
+    assert!(Path::new(listed["storage_path"].as_str().unwrap()).starts_with(&custom_root));
     post(
         &app,
         json!({
@@ -549,12 +544,7 @@ async fn memory_http_custom_storage_dir_moves_active_root() {
     )
     .await;
     assert_eq!(restored["storage_dir"], Value::Null);
-    assert!(
-        restored["effective_storage_dir"]
-            .as_str()
-            .unwrap()
-            .ends_with(".hangar/memory/private")
-    );
+    assert!(default_dir(&restored["effective_storage_dir"]));
 }
 
 #[tokio::test]

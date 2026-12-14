@@ -174,7 +174,7 @@ pub(in crate::memory) fn results_with_local(
     store: &Store,
     text: &str,
     limit: Option<usize>,
-    mut local: LocalSearch,
+    local: LocalSearch,
     query: Option<Query>,
 ) -> Result<Value, Error> {
     let limit = limit.unwrap_or(10).clamp(1, 30);
@@ -183,6 +183,8 @@ pub(in crate::memory) fn results_with_local(
     // Quando a busca local não teve confiança e escalou para o vetor, dá peso maior ao cosseno
     // para que ruído lexical não vença o Top-1 semântico no desempate.
     let vector_weight = if local.confident { 1.0 } else { 2.5 };
+    // A espera pela rede ocorreu fora da trava: uma nota apagada nesse intervalo não pode voltar.
+    let mut local = store.search_local_bounded(text, limit, candidates)?;
     if let Some(query) = query
         && permission(st, store.project_id()?).as_ref() == Some(&query.grant)
         && let Ok(ids) = semantic::rank(store, &query.vector, candidates)

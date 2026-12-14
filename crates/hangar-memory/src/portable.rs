@@ -9,7 +9,7 @@ pub use claude::{
     list_sources as list_claude_sources, preview_dir as preview_claude,
 };
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use hangar_core::fs::atomic_write;
@@ -32,6 +32,9 @@ pub struct Entry {
     pub body: String,
     #[serde(default)]
     pub kind: Kind,
+    // Identidade das importações anteriores ao nome legível: repetir a mesma origem não duplica a nota.
+    #[serde(skip)]
+    legacy_id: String,
 }
 
 #[derive(Serialize)]
@@ -42,7 +45,9 @@ pub struct Preview {
 
 /// A prévia aceita documentos OKF v0.2 ou Markdown simples e recusa notas vazias ou grandes demais.
 pub fn preview(markdown: &str) -> Result<Preview, Error> {
-    finish(decode(markdown)?)
+    let mut entries = decode(markdown)?;
+    assign_ids(&mut entries);
+    finish(entries)
 }
 
 /// Recusa caminhos inseguros e pacotes fora dos limites do OKF 0.2.
@@ -91,7 +96,7 @@ fn decode(markdown: &str) -> Result<Vec<Entry>, Error> {
 }
 
 fn build_entry(
-    _name: Option<&str>,
+    name: Option<&str>,
     title: String,
     body: String,
     kind: Kind,
@@ -107,13 +112,51 @@ fn build_entry(
     {
         return Err(Error::Invalid);
     }
-    let id = slug_id(kind, &title, None);
+    let legacy_id = fingerprint(
+        format!(
+            "import\0{}\0{}\0{title}\0{body}",
+            name.unwrap_or_default(),
+            okf::kind_to_type(kind)
+        )
+        .as_bytes(),
+    );
     Ok(Entry {
-        id,
+        id: slug_id(kind, &title, None),
         title,
         body,
         kind,
+        legacy_id,
     })
+}
+
+fn content_sig(kind: Kind, title: &str, body: &str) -> String {
+    fingerprint(format!("{}\0{title}\0{body}", okf::kind_to_type(kind)).as_bytes())
+}
+
+fn content_id(entry: &Entry) -> String {
+    let sig = content_sig(entry.kind, &entry.title, &entry.body);
+    slug_id(entry.kind, &entry.title, Some(&sig[..6]))
+}
+
+/// Homônimos de conteúdos diferentes levam todos o sufixo do conteúdo, então a identidade
+/// não depende da ordem dos arquivos nem de qual deles foi importado primeiro.
+fn assign_ids<'a>(entries: impl IntoIterator<Item = &'a mut Entry>) {
+    let mut entries: Vec<&mut Entry> = entries.into_iter().collect();
+    let mut contents: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in &entries {
+        contents
+            .entry(slug_id(entry.kind, &entry.title, None))
+            .or_default()
+            .insert(content_sig(entry.kind, &entry.title, &entry.body));
+    }
+    for entry in &mut entries {
+        let plain = slug_id(entry.kind, &entry.title, None);
+        entry.id = if contents.get(&plain).is_some_and(|sigs| sigs.len() > 1) {
+            content_id(&**entry)
+        } else {
+            plain
+        };
+    }
 }
 
 fn finish(entries: Vec<Entry>) -> Result<Preview, Error> {
@@ -121,20 +164,12 @@ fn finish(entries: Vec<Entry>) -> Result<Preview, Error> {
     let mut seen_ids = BTreeSet::new();
     let mut out = Vec::with_capacity(entries.len());
     for mut entry in entries {
-        let content_sig = fingerprint(
-            format!(
-                "{}\0{}\0{}",
-                okf::kind_to_type(entry.kind),
-                entry.title,
-                entry.body
-            )
-            .as_bytes(),
-        );
-        if !seen_content.insert(content_sig.clone()) {
+        let sig = content_sig(entry.kind, &entry.title, &entry.body);
+        if !seen_content.insert(sig.clone()) {
             continue;
         }
         if !seen_ids.insert(entry.id.clone()) {
-            let short = &content_sig[..6];
+            let short = &sig[..6];
             let disambiguated = slug_id(entry.kind, &entry.title, Some(short));
             if seen_ids.insert(disambiguated.clone()) {
                 entry.id = disambiguated;
@@ -179,16 +214,27 @@ pub fn import(
     if preview.digest != digest || ids.is_empty() {
         return Err(Error::Invalid);
     }
+    // O mesmo conteúdo já presente, com qualquer identidade, conta como importado.
+    let present: BTreeSet<String> = store
+        .current_notes()?
+        .iter()
+        .map(|note| content_sig(note.kind, &note.title, &note.body))
+        .collect();
+    let mut taken = BTreeSet::new();
     let mut add = Vec::new();
-    for entry in preview.entries {
-        if !ids.remove(&entry.id) || store.is_deleted(&entry.id)? {
+    for mut entry in preview.entries {
+        if !ids.remove(&entry.id)
+            || present.contains(&content_sig(entry.kind, &entry.title, &entry.body))
+            || imported_before(store, &entry.legacy_id)?
+        {
             continue;
         }
-        match store.get(&entry.id) {
-            Ok(_) => {}
-            Err(Error::NotFound) => add.push(entry),
-            Err(e) => return Err(e),
-        }
+        let Some(id) = free_id(store, &entry, &taken)? else {
+            continue;
+        };
+        taken.insert(id.clone());
+        entry.id = id;
+        add.push(entry);
     }
     if !ids.is_empty() {
         return Err(Error::Invalid);
@@ -219,6 +265,61 @@ pub fn import(
     Ok((batch, versions.len()))
 }
 
+fn imported_before(store: &Store, legacy_id: &str) -> Result<bool, Error> {
+    if legacy_id.is_empty() {
+        return Ok(false);
+    }
+    if store.is_deleted(legacy_id)? {
+        return Ok(true);
+    }
+    match store.get(legacy_id) {
+        Ok(_) => Ok(true),
+        Err(Error::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Escolhe onde gravar a entrada. `None` quando ela já foi importada (mesmo editada depois) ou
+/// quando a exclusão do mesmo ID deve prevalecer. O nome legível ocupado por outro conteúdo
+/// cede lugar ao sufixo do conteúdo, em vez de descartar a nota.
+fn free_id(
+    store: &Store,
+    entry: &Entry,
+    taken: &BTreeSet<String>,
+) -> Result<Option<String>, Error> {
+    let mut candidates = vec![entry.id.clone()];
+    for id in [slug_id(entry.kind, &entry.title, None), content_id(entry)] {
+        if !candidates.contains(&id) {
+            candidates.push(id);
+        }
+    }
+    let mut free = None;
+    for id in candidates {
+        if store.is_deleted(&id)? {
+            if id == entry.id {
+                return Ok(None);
+            }
+            continue;
+        }
+        match store.history(&id) {
+            Ok(versions) => {
+                if versions.iter().any(|note| {
+                    note.kind == entry.kind && note.title == entry.title && note.body == entry.body
+                }) {
+                    return Ok(None);
+                }
+            }
+            Err(Error::NotFound) => {
+                if free.is_none() && !taken.contains(&id) {
+                    free = Some(id);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    free.map(Some).ok_or(Error::Conflict)
+}
+
 /// Desfaz o lote inteiro apenas se nenhuma nota tiver sido editada.
 ///
 /// # Errors
@@ -227,7 +328,12 @@ pub fn undo(store: &Store, batch: &str) -> Result<(), Error> {
     if batch.len() != 32 || !batch.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::Invalid);
     }
-    let file = store.runtime_path(&format!("import-{batch}.json"))?;
+    let name = format!("import-{batch}.json");
+    let mut file = store.runtime_path(&name)?;
+    // Recibo da versão anterior só passa para `.hangar/` quando o Store pega a trava.
+    if !file.is_symlink() && !file.try_exists()? {
+        file = store.path().join(&name);
+    }
     if file.is_symlink() {
         return Err(Error::Invalid);
     }
@@ -257,6 +363,19 @@ mod tests {
         let digest = data.digest.clone();
         let selected = data.entries.iter().map(|entry| entry.id.clone()).collect();
         import(store, data, &digest, selected)
+    }
+
+    #[test]
+    fn undo_reads_a_receipt_left_in_the_project_root_by_the_previous_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let data = preview("# Projeto\n\nRecibo antigo.").unwrap();
+        let (batch, _) = apply(&store, data).unwrap();
+        let name = format!("import-{batch}.json");
+        fs::rename(store.runtime_path(&name).unwrap(), store.path().join(&name)).unwrap();
+        undo(&store, &batch).unwrap();
+        store.rebuild().unwrap();
+        assert!(store.current_notes().unwrap().is_empty());
     }
 
     #[test]
@@ -319,6 +438,48 @@ mod tests {
         assert_eq!(store.get(&first).unwrap().revision, 1);
         undo(&store, &batch).unwrap();
         assert!(store.current_notes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn homonyms_with_different_bodies_are_both_imported_in_any_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let a = "# Regra\n\nCorpo A.";
+        let b = "# Regra\n\nCorpo B.";
+        assert_eq!(apply(&store, preview(a).unwrap()).unwrap().1, 1);
+        assert_eq!(apply(&store, preview(b).unwrap()).unwrap().1, 1);
+        assert_eq!(store.current_notes().unwrap().len(), 2);
+        let together = format!("{b}{BREAK}{a}");
+        assert_eq!(apply(&store, preview(&together).unwrap()).unwrap().1, 0);
+        assert_eq!(apply(&store, preview(b).unwrap()).unwrap().1, 0);
+        assert_eq!(store.current_notes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn reimport_recognizes_a_note_from_the_previous_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let legacy = fingerprint("import\0\0Note\0Projeto\0Corpo antigo.".as_bytes());
+        store
+            .save(Draft {
+                id: Some(legacy.clone()),
+                title: "Projeto".into(),
+                body: "Corpo antigo.".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+        store
+            .save(Draft {
+                id: Some(legacy),
+                expected_revision: 1,
+                title: "Projeto".into(),
+                body: "Corpo editado.".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+        let md = "# Projeto\n\nCorpo antigo.";
+        assert_eq!(apply(&store, preview(md).unwrap()).unwrap().1, 0);
+        assert_eq!(store.current_notes().unwrap().len(), 1);
     }
 
     #[test]
@@ -399,6 +560,38 @@ mod okf_tests {
         let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
         gz.write_all(&archive.into_inner().unwrap()).unwrap();
         gz.finish().unwrap()
+    }
+
+    fn pack_files(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut archive = tar::Builder::new(Vec::new());
+        for (name, body) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o600);
+            header.set_cksum();
+            archive
+                .append_data(&mut header, name, body.as_bytes())
+                .unwrap();
+        }
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&archive.into_inner().unwrap()).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn okf_links_follow_the_final_id_of_a_homonym() {
+        let bytes = pack_files(&[
+            ("index.md", "---\nokf_version: \"0.2\"\n---\n# Índice\n"),
+            ("notes/a.md", "---\ntype: Note\ntitle: Mesmo\n---\nCorpo A."),
+            ("notes/b.md", "---\ntype: Note\ntitle: Mesmo\n---\nCorpo B."),
+            ("notes/c.md", "---\ntype: Note\ntitle: Ponte\n---\nVer [B](b.md)."),
+        ]);
+        let data = okf(&bytes).unwrap();
+        let b = data.entries.iter().find(|e| e.body == "Corpo B.").unwrap();
+        let c = data.entries.iter().find(|e| e.title == "Ponte").unwrap();
+        assert!(c.body.contains(&format!("[B](/{}.md)", b.id)));
+        let a = data.entries.iter().find(|e| e.body == "Corpo A.").unwrap();
+        assert_ne!(a.id, b.id);
     }
 
     #[test]

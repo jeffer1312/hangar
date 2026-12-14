@@ -214,6 +214,7 @@ impl Notebook {
         let saved = body["action"] == "save";
         let syncing = body["action"] == "sync";
         let semantic_request = body["action"] == "semantic" || body["action"] == "semantic_status";
+        let previewing = body["action"] == "preview";
         let review = body["action"] == "semantic_status"
             && self.semantic.as_ref().is_some_and(|status| !status.enabled);
         let searched = body["query"]
@@ -340,6 +341,11 @@ impl Notebook {
                         if error.status == Some(409) || error.detail == "memory_scope_changed" =>
                     {
                         this.fail("memory_beta_scope_changed")
+                    }
+                    // A fonte pode sumir depois da listagem: o caderno e o lote de desfazer ficam.
+                    Err(_) if previewing => {
+                        this.transfer.claude_folder = None;
+                        this.error = Some(t("memory_beta_preview_failed"));
                     }
                     _ if semantic_request => {
                         this.error = Some(t("memory_semantic_failure"));

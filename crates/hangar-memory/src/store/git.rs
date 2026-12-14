@@ -517,6 +517,12 @@ fn apply_undo_batch(
         rm_paths.push_str(&file_name);
         rm_paths.push('\n');
     }
+    // Na recuperação o arquivo pode já ter saído do índice Git, e `add` recusaria o pathspec.
+    run_with_stdin(
+        root,
+        &["rm", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-"],
+        rm_paths.as_bytes(),
+    )?;
     let index_paths = write_indexes(root, indexes)?;
     write_log(
         root,
@@ -524,7 +530,6 @@ fn apply_undo_batch(
         &format!("Reverted import batch `{batch}` ({} note(s)).", items.len()),
     )?;
     let mut add_paths = String::from(".gitignore\nindex.md\nlog.md\n");
-    add_paths.push_str(&rm_paths);
     for p in index_paths {
         add_paths.push_str(&p);
         add_paths.push('\n');
@@ -847,27 +852,24 @@ fn write_indexes(root: &Path, indexes: &okf::RenderedIndexes) -> Result<Vec<Stri
         touched.push(format!("{dir}/index.md"));
     }
     // Remove `index.md` de subpastas que ficaram sem notas vigentes.
-    if let Ok(entries) = fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if !ft.is_dir() || ft.is_symlink() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if name.starts_with('.') || indexes.categories.contains_key(&name) {
-                continue;
-            }
-            let stale = entry.path().join("index.md");
-            if stale.try_exists()? {
-                reject_symlink(&stale)?;
-                fs::remove_file(&stale)?;
-                touched.push(format!("{name}/index.md"));
-                let _ = fs::remove_dir(entry.path());
-            }
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if !ft.is_dir() || ft.is_symlink() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') || indexes.categories.contains_key(&name) {
+            continue;
+        }
+        let stale = entry.path().join("index.md");
+        if stale.try_exists()? {
+            reject_symlink(&stale)?;
+            fs::remove_file(&stale)?;
+            touched.push(format!("{name}/index.md"));
+            let _ = fs::remove_dir(entry.path());
         }
     }
     Ok(touched)

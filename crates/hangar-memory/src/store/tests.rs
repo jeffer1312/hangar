@@ -65,6 +65,7 @@ fn private_markdown_rejects_invalid_paths_and_scrubs_credentials() {
         ..Default::default()
     };
     let note = store.save(draft_with_evidence).unwrap();
+    assert!(!note.id.contains("segredo"));
     let stored = &store.history(&note.id).unwrap()[0];
     assert_eq!(stored.title, "Rota com password=***");
     assert_eq!(stored.body, "Passo com token=***");
@@ -99,6 +100,11 @@ fn private_markdown_rejects_invalid_paths_and_scrubs_credentials() {
             store.save(draft(id, 0, "Texto")),
             Err(Error::Invalid)
         ));
+    }
+    // IDs planos aceitos antes das pastas continuam válidos.
+    for id in ["rev", "undone", "deleted"] {
+        store.save(draft(id, 0, "Texto")).unwrap();
+        assert_eq!(store.get(id).unwrap().body, "Texto");
     }
     assert!(matches!(
         store.save(draft("grande", 0, &"á".repeat(32769))),
@@ -581,6 +587,12 @@ fn import_batch_commits_once_and_undo_batch_reverts_cleanly() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&log_after.stdout).trim(), "2");
+
+    // Queda depois do commit do Undo: a recuperação repete a remoção sem travar o projeto.
+    let pending = serde_json::json!({ "UndoBatch": { "batch": "batch001", "items": versions } });
+    std::fs::write(dir.path().join(".hangar/git.pending"), pending.to_string()).unwrap();
+    assert!(store.current_notes().unwrap().is_empty());
+    assert!(!dir.path().join(".hangar/git.pending").exists());
 }
 
 #[test]
@@ -643,6 +655,14 @@ fn okf_subfolders_relative_links_hidden_runtime_and_inbox_ingest() {
     assert!(!dir.path().join("inbox/Rascunho Livre!.md").exists());
     // Segunda chamada é idempotente
     assert!(store.ingest_inbox().unwrap().is_empty());
+    // Origem que ficou na inbox porque a remoção falhou não vira uma segunda nota.
+    std::fs::write(
+        dir.path().join("inbox/Rascunho Livre!.md"),
+        "# Ideia de cache\n\nUsar cache local sem token=segredo123.\n",
+    )
+    .unwrap();
+    assert!(store.ingest_inbox().unwrap().is_empty());
+    assert!(!dir.path().join("inbox/Rascunho Livre!.md").exists());
 
     // Índice da raiz lista categorias e notas fixadas
     let root_index = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
@@ -650,4 +670,67 @@ fn okf_subfolders_relative_links_hidden_runtime_and_inbox_ingest() {
     assert!(root_index.contains("decisions/index.md"));
     assert!(root_index.contains("inbox/index.md"));
     assert!(root_index.contains("sessions/index.md"));
+
+    // Recibo de importação da versão anterior, na raiz, vai para `.hangar/` com a trava.
+    let receipt = format!("import-{}.json", "a".repeat(32));
+    std::fs::write(dir.path().join(&receipt), b"[]").unwrap();
+    store.search("", 5).unwrap();
+    assert!(dir.path().join(".hangar").join(&receipt).is_file());
+    assert!(!dir.path().join(&receipt).exists());
+}
+
+#[test]
+fn inbox_draft_with_a_valid_name_is_ingested_without_a_previous_index() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("inbox")).unwrap();
+    std::fs::write(
+        dir.path().join("inbox/rascunho.md"),
+        "# Rascunho\n\nParágrafo solto sem frontmatter.\n",
+    )
+    .unwrap();
+    let store = Store::new(dir.path());
+    let ingested = store.ingest_inbox().unwrap();
+    assert_eq!(ingested.len(), 1);
+    assert_eq!(ingested[0].id, "inbox/rascunho");
+    assert_eq!(store.search("parágrafo solto", 5).unwrap()[0].id, "inbox/rascunho");
+    assert!(store.ingest_inbox().unwrap().is_empty());
+}
+
+#[test]
+fn okf_note_without_git_history_is_searched_and_exported_like_a_direct_read() {
+    let source = tempfile::tempdir().unwrap();
+    Store::new(source.path())
+        .save(draft("solta", 0, "Nota copiada sem histórico"))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(source.path().join("solta.md"), dir.path().join("solta.md")).unwrap();
+    let store = Store::new(dir.path());
+    assert_eq!(store.get("solta").unwrap().body, "Nota copiada sem histórico");
+    assert_eq!(store.search("copiada", 5).unwrap()[0].id, "solta");
+    assert_eq!(store.current_notes().unwrap().len(), 1);
+}
+
+#[test]
+fn search_keeps_exact_id_and_reaches_limits_above_candidate_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut drafts: Vec<Draft> = (0..61)
+        .map(|i| Draft {
+            id: Some(format!("notes/cache-{i}")),
+            title: "cache".into(),
+            body: "cache".into(),
+            ..Draft::default()
+        })
+        .collect();
+    drafts.push(Draft {
+        id: Some("cache".into()),
+        title: "Anotação extensa".into(),
+        body: format!("cache {}", "palavra ".repeat(200)),
+        ..Draft::default()
+    });
+    store.import_batch("lote-cache", drafts).unwrap();
+
+    let local = store.search_local("cache", 5).unwrap();
+    assert_eq!(local.hits[0].note.id, "cache");
+    assert_eq!(store.search("cache", 100).unwrap().len(), 62);
 }

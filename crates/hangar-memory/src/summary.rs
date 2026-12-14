@@ -94,6 +94,13 @@ struct Reply {
     entries: Vec<ExtractedEntry>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SkippedCursor {
+    since: u64,
+    cursor: Evidence,
+}
+
 // A transferência normaliza a origem para o UUID do histórico composto.
 // A posição dentro de uma mensagem longa continua sendo a do texto original.
 struct Cursor {
@@ -319,6 +326,67 @@ impl Capture {
         Ok(())
     }
 
+    fn skipped_path(&self, dir: &Path) -> Result<std::path::PathBuf, Error> {
+        let folder = dir.join("memory/skipped");
+        let path = folder.join(&self.key_hash);
+        if folder.is_symlink() || path.is_symlink() {
+            return Err(Error::Unavailable);
+        }
+        Ok(path)
+    }
+
+    /// Lote trivial antes do primeiro resumo não cria nota, mas a posição avança fora do acervo
+    /// para que os eventos seguintes não fiquem atrás dele.
+    ///
+    /// # Errors
+    /// Propaga falhas de persistência do marcador.
+    pub fn skip(
+        &self,
+        dir: &Path,
+        since: u64,
+        provider: &str,
+        conversation: &str,
+    ) -> Result<(), Error> {
+        let (Some(first), Some(last)) = (self.events.first(), self.events.last()) else {
+            return Ok(());
+        };
+        let path = self.skipped_path(dir)?;
+        let data = SkippedCursor {
+            since,
+            cursor: Evidence {
+                provider: provider.into(),
+                conversation: conversation.into(),
+                first: first.id.clone(),
+                last: last.id.clone(),
+                sources: Vec::new(),
+            },
+        };
+        std::fs::create_dir_all(dir.join("memory/skipped"))?;
+        atomic_write(&path, &serde_json::to_vec(&data).map_err(|_| Error::Invalid)?)?;
+        Ok(())
+    }
+
+    /// Retoma a posição de um lote trivial descartado. Se o início da captura mudou, os eventos
+    /// anteriores a ele não são mais lidos e a posição antiga nunca seria encontrada.
+    ///
+    /// # Errors
+    /// Marcador ilegível bloqueia em vez de reenviar o lote já descartado.
+    pub fn resume_skipped(&mut self, dir: &Path, since: u64) -> Result<(), Error> {
+        if self.revision > 0 || self.cursor.is_some() {
+            return Ok(());
+        }
+        let bytes = match std::fs::read(self.skipped_path(dir)?) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        let skipped: SkippedCursor = serde_json::from_slice(&bytes).map_err(|_| Error::Conflict)?;
+        if skipped.since == since {
+            self.cursor = Some(skipped.cursor.into());
+        }
+        Ok(())
+    }
+
     /// Registra apenas o ID observado. A última posição resumida acompanha a revisão em Markdown.
     ///
     /// # Errors
@@ -455,6 +523,11 @@ impl Capture {
         for number in &reply.sources {
             evidence.sources.push(source(number)?.source.clone());
         }
+        let evidence = serde_json::to_string(&evidence).map_err(|_| Error::Invalid)?;
+        // Mesmos tetos do Store::save: um resumo recusado não deixa notas do lote gravadas.
+        if evidence.len() > 4096 || self.title.len() > 512 {
+            return Err(Error::Invalid);
+        }
         let mut decisions = Vec::new();
         for number in &reply.decisions {
             let event = source(number)?;
@@ -543,12 +616,17 @@ impl Capture {
                     src_refs.push(ev.source.clone());
                 }
             }
-            let origin = if src_refs.is_empty() {
-                format!("{provider}/{conversation}#{}", first.source)
+            // Sem fonte citada que exista no lote, a entrada não tem evidência própria.
+            if src_refs.is_empty() {
+                continue;
+            }
+            let origin = format!("{provider}/{conversation}#{}", src_refs.join(","));
+            // O slug do ID corta em 48 caracteres; temas longos distintos não podem colidir.
+            let entry_id = if slug.len() > 48 {
+                slug_id(kind, &slug, Some(&fingerprint(slug.as_bytes())[..8]))
             } else {
-                format!("{provider}/{conversation}#{}", src_refs.join(","))
+                slug_id(kind, &slug, None)
             };
-            let entry_id = slug_id(kind, &slug, None);
             if store.is_deleted(&entry_id)? {
                 continue;
             }
@@ -612,9 +690,15 @@ impl Capture {
                     })?;
                 }
                 Ok(existing) if existing.kind != Kind::Summary => {
-                    if existing.title != title
-                        || existing.body != entry_body
-                        || existing.kind != kind
+                    // Superada ou inválida só volta a valer por transição explícita.
+                    if existing.validity != Validity::Current {
+                        continue;
+                    }
+                    // Nota fixada é conteúdo revisado pelo dono: o resumo só aponta para ela.
+                    if !existing.pinned
+                        && (existing.title != title
+                            || existing.body != entry_body
+                            || existing.kind != kind)
                     {
                         store.save(Draft {
                             id: Some(entry_id.clone()),
@@ -654,7 +738,7 @@ impl Capture {
             body,
             pinned: self.pinned,
             kind: Kind::Summary,
-            evidence: Some(serde_json::to_string(&evidence).map_err(|_| Error::Invalid)?),
+            evidence: Some(evidence),
             ..Default::default()
         })?;
         Ok(CommitOutcome::Saved)

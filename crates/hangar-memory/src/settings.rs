@@ -291,7 +291,7 @@ pub fn update_config(
             }
         }
     };
-    let validated_storage = match storage_dir {
+    let requested_storage = match storage_dir {
         None => None,
         Some(None) => Some(None),
         Some(Some(raw)) => {
@@ -311,19 +311,7 @@ pub fn update_config(
                 {
                     return Err(Error::Invalid);
                 }
-                let mut builder = std::fs::DirBuilder::new();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::DirBuilderExt;
-                    builder.mode(0o700);
-                }
-                builder.recursive(true).create(&path)?;
-                if path.is_symlink() {
-                    return Err(Error::Invalid);
-                }
-                let canonical = path.canonicalize().map_err(|_| Error::Invalid)?;
-                let text = canonical.to_str().ok_or(Error::Invalid)?.to_owned();
-                Some(Some(text))
+                Some(Some(path))
             }
         }
     };
@@ -342,8 +330,12 @@ pub fn update_config(
     let _guard = lock_file(&root.join("access.lock"))?;
     let mut settings = read(hangar_dir)?;
     let has_summary = summary.is_some();
-    // O seletor de resumos reflete o estado que a tela leu antes da edição.
-    if has_summary && settings.enabled != value {
+    // O resumo, o modelo, o plano B e a pasta refletem o estado que a tela leu antes da edição.
+    let edits_config = has_summary
+        || validated_model.is_some()
+        || validated_fallback.is_some()
+        || requested_storage.is_some();
+    if edits_config && settings.enabled != value {
         return Err(Error::Conflict);
     }
     // Ligar a beta não consente com uma API trocada durante a pausa.
@@ -367,6 +359,12 @@ pub fn update_config(
             (SummaryMode::Manual, None)
         }
         None => (settings.summary.clone(), settings.api_destination.clone()),
+    };
+    // A pasta só nasce depois que o estado e o modo foram aceitos.
+    let validated_storage = match requested_storage {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(path)) => Some(Some(create_storage_dir(&path)?)),
     };
     let mode_changed = mode != settings.summary;
     // Ao trocar de provedor sem informar modelo, limpa o modelo do provedor anterior para usar o padrão do novo.
@@ -398,7 +396,6 @@ pub fn update_config(
         settings.summary_model = next_model;
         settings.summary_fallback = next_fallback;
         settings.storage_dir = next_storage;
-        let state_changed = settings.enabled != value || storage_changed;
         if settings.enabled != value || has_summary {
             settings.capture_since = chrono::Utc::now()
                 .timestamp()
@@ -411,14 +408,11 @@ pub fn update_config(
         }
         let toggled = settings.enabled != value;
         settings.enabled = value;
-        if toggled || has_summary || !state_changed {
-            settings.generation = settings
-                .generation
-                .checked_add(1)
-                .ok_or(Error::Unavailable)?;
-        } else if settings.generation == 0 {
-            settings.generation = 1;
-        }
+        // Trocar a pasta também invalida o lote preparado na pasta anterior.
+        settings.generation = settings
+            .generation
+            .checked_add(1)
+            .ok_or(Error::Unavailable)?;
         // Se o arquivo principal foi restaurado, não alcance por acaso a geração
         // de uma autorização órfã.
         if value
@@ -449,6 +443,21 @@ pub fn update_config(
         reset_sync(&root)?;
     }
     Ok(settings)
+}
+
+fn create_storage_dir(path: &Path) -> Result<String, Error> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)?;
+    if path.is_symlink() {
+        return Err(Error::Invalid);
+    }
+    let canonical = path.canonicalize().map_err(|_| Error::Invalid)?;
+    Ok(canonical.to_str().ok_or(Error::Invalid)?.to_owned())
 }
 
 // Trocar o resumidor interrompe a rodada, mas só desligar a beta desfaz os vínculos.
@@ -877,6 +886,9 @@ mod pause_tests {
             Err(Error::Invalid)
         ));
 
+        // A pasta só muda com o estado que a tela leu: ligada.
+        set(&hangar_dir, true).unwrap();
+
         // Caminho absoluto cria e passa a armazenar as notas nele.
         let cfg = update_with_storage(
             &hangar_dir,
@@ -887,6 +899,58 @@ mod pause_tests {
         )
         .unwrap();
         assert!(cfg.storage_dir.is_some());
+
+        // A troca de pasta invalida o trabalho preparado na geração anterior.
+        let other = temp.path().join("outra-pasta");
+        let moved = update_with_storage(
+            &hangar_dir,
+            true,
+            None,
+            None,
+            Some(Some(other.to_string_lossy().into_owned())),
+        )
+        .unwrap();
+        assert!(moved.generation > cfg.generation);
+        assert!(matches!(
+            with_enabled(&hangar_dir, cfg.generation, |_| Ok(())),
+            Err(Error::Disabled)
+        ));
+        let cfg = update_with_storage(
+            &hangar_dir,
+            true,
+            None,
+            None,
+            Some(Some(custom.to_string_lossy().into_owned())),
+        )
+        .unwrap();
+
+        // Um conflito de estado é recusado sem criar a pasta pedida nem desligar a memória.
+        let refused = temp.path().join("recusada");
+        assert!(matches!(
+            update_with_storage(
+                &hangar_dir,
+                false,
+                None,
+                None,
+                Some(Some(refused.to_string_lossy().into_owned())),
+            ),
+            Err(Error::Conflict)
+        ));
+        assert!(!refused.exists());
+        assert!(matches!(
+            update_config(
+                &hangar_dir,
+                false,
+                None,
+                None,
+                Some(Some("haiku".into())),
+                None,
+                None,
+                None,
+            ),
+            Err(Error::Conflict)
+        ));
+        assert!(read(&hangar_dir).unwrap().enabled);
         let saved = crate::access::in_project(&hangar_dir, cfg.generation, &repo, |store| {
             assert!(store.path().starts_with(custom.canonicalize().unwrap()));
             store.save(crate::store::Draft {

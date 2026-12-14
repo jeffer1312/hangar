@@ -62,7 +62,8 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
         return denied();
     }
     let change = if req.method() == Method::PUT {
-        let Ok(raw) = to_bytes(req.into_body(), 1024).await else {
+        // Cabe a pasta no teto dela mesmo com barras escapadas no JSON e os demais campos.
+        let Ok(raw) = to_bytes(req.into_body(), 8 * 1024).await else {
             return failure(Error::Invalid);
         };
         let Ok(change) = serde_json::from_slice::<Change>(&raw) else {
@@ -269,7 +270,8 @@ async fn claude_import_global(State(st): State<Arc<AppState>>, req: Request) -> 
     .await
     {
         Ok(Ok(report)) => {
-            if report.imported_notes > 0 {
+            // Um projeto que falhou no meio pode ter deixado notas gravadas.
+            if report.imported_notes > 0 || report.projects.iter().any(|p| p.error.is_some()) {
                 state_ref.embeddings.changed();
                 state_ref.memory_sync.wake.notify_one();
             }

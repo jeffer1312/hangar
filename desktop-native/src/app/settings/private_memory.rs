@@ -74,9 +74,19 @@ struct ClaudeGlobalSourcesReply {
 }
 
 #[derive(Deserialize)]
+struct ClaudeGlobalProjectResult {
+    project_label: String,
+    imported: usize,
+    #[serde(default)]
+    failed_sources: Vec<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ClaudeGlobalImportReply {
     imported_notes: usize,
-    projects: Vec<Value>,
+    projects: Vec<ClaudeGlobalProjectResult>,
 }
 
 struct Panel {
@@ -220,6 +230,8 @@ impl Panel {
             .as_ref()
             .and_then(|v| v.get("storage_dir"))
             .is_some();
+        // Trocar modelo ou plano B não apaga a pasta digitada e ainda não salva.
+        let refresh_storage = body.is_none() || storage_update;
         let news = self.news.take();
         run(
             &self.runtime,
@@ -259,9 +271,11 @@ impl Panel {
                                 cx.notify();
                             });
                         }
-                        let next_storage = config.storage_dir.clone().unwrap_or_default();
-                        this.storage_input
-                            .update(cx, |input, cx| input.set_value(next_storage, window, cx));
+                        if refresh_storage {
+                            let next_storage = config.storage_dir.clone().unwrap_or_default();
+                            this.storage_input
+                                .update(cx, |input, cx| input.set_value(next_storage, window, cx));
+                        }
                         this.config = Some(config);
                         if load_accounts {
                             this.load_accounts(window, cx);
@@ -715,6 +729,10 @@ impl Panel {
         if sources.is_empty() {
             return;
         }
+        let expected = groups
+            .iter()
+            .filter(|g| self.claude_selected.contains(&g.project_id))
+            .count();
         self.claude_busy = true;
         self.claude_status = None;
         let api = self.api.clone();
@@ -734,26 +752,58 @@ impl Panel {
             },
             window,
             cx,
-            |this, result, _, cx| {
+            move |this, result, _, cx| {
                 this.claude_busy = false;
                 match result {
                     Ok(reply) => {
-                        this.claude_status = Some(if reply.imported_notes == 0 {
-                            t("memory_beta_claude_global_none_new")
-                        } else {
-                            let touched = reply
-                                .projects
-                                .iter()
-                                .filter(|p| p["imported"].as_u64().unwrap_or(0) > 0)
-                                .count();
-                            tr_shared(
+                        let unread: Vec<&ClaudeGlobalProjectResult> = reply
+                            .projects
+                            .iter()
+                            .filter(|p| !p.failed_sources.is_empty())
+                            .collect();
+                        let failed: Vec<&str> = reply
+                            .projects
+                            .iter()
+                            .filter(|p| p.error.is_some())
+                            .map(|p| p.project_label.as_str())
+                            .collect();
+                        let mut parts = Vec::new();
+                        if reply.imported_notes > 0 {
+                            let touched = reply.projects.iter().filter(|p| p.imported > 0).count();
+                            parts.push(tr_shared(
                                 "memory_beta_claude_global_done",
                                 &[
                                     ("notes", &reply.imported_notes.to_string()),
                                     ("projects", &touched.to_string()),
                                 ],
-                            )
-                        });
+                            ));
+                        } else if unread.is_empty() && failed.is_empty() {
+                            // Servidor anterior omite o projeto que falhou na leitura: não é duplicata.
+                            parts.push(if reply.projects.len() < expected {
+                                t("memory_beta_claude_global_unreadable")
+                            } else {
+                                t("memory_beta_claude_global_none_new")
+                            });
+                        }
+                        if !unread.is_empty() {
+                            let count: usize = unread.iter().map(|p| p.failed_sources.len()).sum();
+                            let labels: Vec<&str> =
+                                unread.iter().map(|p| p.project_label.as_str()).collect();
+                            parts.push(tr_shared(
+                                "memory_beta_claude_global_failed_sources",
+                                &[
+                                    ("count", &count.to_string()),
+                                    ("projects", &labels.join(", ")),
+                                ],
+                            ));
+                        }
+                        if !failed.is_empty() {
+                            parts.push(tr_shared(
+                                "memory_beta_claude_global_failed_projects",
+                                &[("projects", &failed.join(", "))],
+                            ));
+                        }
+                        this.claude_status = Some(parts.join(" "));
                         this.claude_groups = None;
                         this.claude_selected.clear();
                     }

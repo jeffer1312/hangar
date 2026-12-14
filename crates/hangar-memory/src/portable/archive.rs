@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use regex::{Captures, Regex};
 
-use super::{Entry, Preview, decode_okf, finish};
+use super::{Entry, Preview, assign_ids, decode_okf, finish};
 use crate::Error;
 use crate::store::{Store, okf, reject_symlink};
 
@@ -74,6 +74,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Preview, Error> {
     if !manifest {
         return Err(Error::Invalid);
     }
+    // Os links passam a apontar para o ID final; desambiguar depois os desviaria para o homônimo.
+    assign_ids(pages.values_mut());
     let mut entries = Vec::new();
     for (file, entry) in &pages {
         let body = rewrite_links(file, &entry.body, &pages);
@@ -82,6 +84,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Preview, Error> {
             title: entry.title.clone(),
             body,
             kind: entry.kind,
+            legacy_id: entry.legacy_id.clone(),
         });
     }
     finish(entries)
@@ -95,7 +98,12 @@ pub(super) fn pack(store: &Store) -> Result<Vec<u8>, Error> {
     }
     let mut archive = tar::Builder::new(Vec::new());
     let indexes = okf::render_indexes(&notes);
-    let index_md = if indexes.root.len() <= MAX_FILE_BYTES as usize {
+    let categories_fit = indexes
+        .categories
+        .values()
+        .all(|cat_md| cat_md.len() as u64 <= MAX_FILE_BYTES);
+    // Sem o índice de alguma categoria, a raiz aponta direto para as notas e não deixa link quebrado.
+    let index_md = if categories_fit && indexes.root.len() <= MAX_FILE_BYTES as usize {
         indexes.root
     } else {
         okf::render_index_bounded(&notes, MAX_FILE_BYTES as usize)

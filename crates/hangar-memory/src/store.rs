@@ -383,20 +383,26 @@ impl Store {
             };
             let snapshot = git::current_revisions_snapshot(&self.root)?;
             let mut hits = Vec::new();
-            for (id, snippet) in outcome.rows.into_iter().take(take) {
-                let Some(&revision) = snapshot.get(&id) else {
-                    continue;
+            let mut top_delivered = false;
+            for (rank, (id, snippet)) in outcome.rows.into_iter().take(take).enumerate() {
+                // Fora do snapshot fica a nota sem histórico Git, que `get` lê; excluída ou desfeita sai.
+                let read = match snapshot.get(&id) {
+                    Some(&revision) => {
+                        read_working_file(&self.note_path(&id)?, &id, Some(revision))
+                    }
+                    None => self.latest(&id),
                 };
-                let path = self.note_path(&id)?;
-                let note = match read_working_file(&path, &id, Some(revision)) {
+                let note = match read {
                     Ok(note) if note.validity == Validity::Current => note,
                     Ok(_) | Err(Error::NotFound) => continue,
                     Err(error) => return Err(error),
                 };
+                top_delivered |= rank == 0;
                 hits.push(SearchHit::new(note, snippet, index::backlinks(db, &id)?));
             }
             Ok(LocalSearch {
-                confident: outcome.confident && (query.is_empty() || !hits.is_empty()),
+                // A confiança é do primeiro candidato: descartado, a cascata precisa escalar.
+                confident: outcome.confident && (query.is_empty() || top_delivered),
                 identifier: outcome.identifier && !hits.is_empty(),
                 hits,
             })
@@ -482,7 +488,9 @@ impl Store {
         index::invalidate_batch(self, &ids)?;
         let indexes = self.build_indexes_batch(&notes, &[])?;
         git::commit_batch(&self.root, batch, &notes, &indexes)?;
-        index::index_batch(self, &notes)?;
+        // O lote já está publicado e o recibo depende deste retorno; os IDs seguem em `pending`
+        // e a próxima consulta reindexa se o FTS falhar aqui.
+        let _ = index::index_batch(self, &notes);
         Ok(notes)
     }
 
@@ -578,12 +586,18 @@ impl Store {
             } else {
                 None
             };
+            let evidence = format!("Inbox: {file_name}");
+            if desired_id.is_none() && self.ingested_copy(&title, &body, &evidence)? {
+                // Rodada anterior salvou a nota e não conseguiu apagar a origem: só falta a limpeza.
+                let _ = fs::remove_file(&path);
+                continue;
+            }
             let saved = match self.save(Draft {
                 id: desired_id,
                 title,
                 body,
                 kind: Kind::Inbox,
-                evidence: Some(format!("Inbox: {file_name}")),
+                evidence: Some(evidence),
                 ..Draft::default()
             }) {
                 Ok(note) => note,
@@ -597,6 +611,26 @@ impl Store {
             ingested.push(saved);
         }
         Ok(ingested)
+    }
+
+    /// Procura, nos IDs que [Self::allocate_slug_id] tentaria, a nota já salva deste arquivo da inbox.
+    fn ingested_copy(&self, title: &str, body: &str, evidence: &str) -> Result<bool, Error> {
+        let _lock = self.lock()?;
+        for n in 1..=99u32 {
+            let suffix = (n > 1).then(|| n.to_string());
+            let id = slug_id(Kind::Inbox, title, suffix.as_deref());
+            if !valid_id(&id) || self.id_is_free(&id)? {
+                return Ok(false);
+            }
+            match self.latest(&id) {
+                Ok(note) if note.evidence.as_deref() == Some(evidence) && note.body == body => {
+                    return Ok(true);
+                }
+                Ok(_) | Err(Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
     }
 
     fn allocate_slug_id(&self, kind: Kind, title: &str) -> Result<String, Error> {
@@ -632,7 +666,8 @@ impl Store {
         let _lock = self.lock()?;
         let id = match draft.id {
             Some(id) => id,
-            None => self.allocate_slug_id(draft.kind, &draft.title)?,
+            // O slug vira nome de arquivo e ref Git: segredo no título não pode chegar lá.
+            None => self.allocate_slug_id(draft.kind, &scrub(&draft.title))?,
         };
         let _ = self.note_path(&id)?;
         if git::deleted(&self.root, &id)? {
@@ -805,14 +840,17 @@ impl Store {
     fn lock_for(&self, history: Option<&str>) -> Result<fs::File, Error> {
         let path = self.runtime_path("store.lock")?;
         let lock = lock_file(&path)?;
-        self.migrate_legacy_runtime_files();
+        self.migrate_legacy_runtime_files()?;
         git::recover(self)?;
         crate::replica::recover(self, history)?;
         Ok(lock)
     }
 
-    /// Move arquivos internos antigos da raiz do projeto para `.hangar/` (migração silenciosa).
-    fn migrate_legacy_runtime_files(&self) {
+    /// Move arquivos internos antigos da raiz do projeto para `.hangar/`.
+    fn migrate_legacy_runtime_files(&self) -> Result<(), Error> {
+        fn plain_file(path: &Path) -> bool {
+            fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.is_symlink())
+        }
         let runtime = self.runtime_dir();
         for removable in [
             "store.lock",
@@ -831,14 +869,10 @@ impl Store {
             "vectors.sqlite3-journal",
             "vectors.sqlite3-wal",
             "vectors.sqlite3-shm",
-            "replica.json",
-            "replica.pending",
-            "replica.dirty",
-            "git.pending",
         ] {
             let old = self.root.join(movable);
             let dst = runtime.join(movable);
-            if fs::symlink_metadata(&old).is_ok_and(|m| m.is_file() && !m.is_symlink()) {
+            if plain_file(&old) {
                 if !dst.exists() {
                     let _ = fs::rename(&old, &dst);
                 } else {
@@ -846,6 +880,36 @@ impl Store {
                 }
             }
         }
+        // Sem estes arquivos a recuperação seguiria sem a operação pendente. Com o destino ocupado,
+        // a origem não é apagada: um diário pendente passa numa trava seguinte, depois que a
+        // recuperação limpar o destino.
+        for state in ["replica.json", "replica.pending", "replica.dirty", "git.pending"] {
+            let old = self.root.join(state);
+            let dst = runtime.join(state);
+            if plain_file(&old) && !dst.try_exists()? {
+                fs::rename(&old, &dst)?;
+            }
+        }
+        // Recibos `import-<lote>.json` da versão anterior: sem eles o Undo do lote falha.
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(file) = name.to_str() else {
+                continue;
+            };
+            let receipt = file
+                .strip_prefix("import-")
+                .and_then(|rest| rest.strip_suffix(".json"))
+                .is_some_and(|batch| {
+                    batch.len() == 32 && batch.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+            let old = entry.path();
+            let dst = runtime.join(file);
+            if receipt && plain_file(&old) && !dst.try_exists()? {
+                let _ = fs::rename(&old, &dst);
+            }
+        }
+        Ok(())
     }
 
     // A réplica já conferiu a causalidade e mantém a trava até confirmar o cursor.
@@ -942,6 +1006,12 @@ impl Store {
                     if child_type.is_symlink() || !child_type.is_file() {
                         return Err(Error::Unavailable);
                     }
+                    // Markdown solto na inbox só é nota depois da ingestão; antes não é OKF.
+                    if file == category_dir(Kind::Inbox)
+                        && git::revisions(&self.root, &id)?.is_empty()
+                    {
+                        continue;
+                    }
                     ids.push(id);
                 }
             }
@@ -983,13 +1053,16 @@ impl Store {
             if skip.contains(id.as_str()) {
                 continue;
             }
-            let Some(&revision) = snapshot.get(&id) else {
-                continue;
+            let read = match snapshot.get(&id) {
+                Some(&revision) => {
+                    let Ok(path) = self.note_path(&id) else {
+                        continue;
+                    };
+                    read_working_file(&path, &id, Some(revision))
+                }
+                None => self.latest(&id),
             };
-            let Ok(path) = self.note_path(&id) else {
-                continue;
-            };
-            if let Ok(note) = read_working_file(&path, &id, Some(revision))
+            if let Ok(note) = read
                 && note.validity == Validity::Current
             {
                 notes.push(note);
@@ -1109,7 +1182,12 @@ pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
     Ok(())
 }
 
+// Dentro de pasta, `rev`, `undone` e `deleted` colidiriam com as refs da nota plana de mesmo nome.
 fn valid_segment(seg: &str) -> bool {
+    valid_name(seg) && !matches!(seg, "rev" | "undone" | "deleted")
+}
+
+fn valid_name(seg: &str) -> bool {
     (1..=64).contains(&seg.len())
         && seg
             .bytes()
@@ -1118,9 +1196,6 @@ fn valid_segment(seg: &str) -> bool {
             seg,
             "index"
                 | "log"
-                | "rev"
-                | "undone"
-                | "deleted"
                 | "con"
                 | "prn"
                 | "aux"
@@ -1154,15 +1229,14 @@ pub(crate) fn valid_id(id: &str) -> bool {
     let Some(first) = parts.next() else {
         return false;
     };
-    if !valid_segment(first) {
-        return false;
-    }
-    if let Some(second) = parts.next() {
-        if !valid_segment(second) || parts.next().is_some() {
-            return false;
+    let valid = match parts.next() {
+        // IDs planos gravados antes das pastas podem usar `rev`, `undone` e `deleted`.
+        None => valid_name(first),
+        Some(second) => {
+            valid_segment(first) && valid_segment(second) && parts.next().is_none()
         }
-    }
-    scrub(id) == id
+    };
+    valid && scrub(id) == id
 }
 
 fn read_working_file(path: &Path, id: &str, expected_revision: Option<u64>) -> Result<Note, Error> {

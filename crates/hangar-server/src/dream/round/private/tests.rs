@@ -534,7 +534,7 @@ async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoe
     saved.save(&paths.state()).unwrap();
     // 2 novas (decisions/cache-local + sessions/dream-...) e 4 edições (inbox superada, merge keep, merge absorb, link).
     assert_eq!(counts.new, 2);
-    assert!(counts.changed >= 3);
+    assert_eq!(counts.changed, 4);
 
     // Verifica resultado consolidado no OKF.
     let promoted = store.get("decisions/cache-local").unwrap();
@@ -559,4 +559,95 @@ async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoe
     assert_eq!(store.get("inbox/ideia-cache").unwrap().validity, Validity::Current);
     assert_eq!(store.get("notes/probe-duplicada").unwrap().validity, Validity::Current);
     assert_eq!(store.get("solutions/probe-k8s").unwrap().body, "Aumentar startupProbe.");
+}
+
+#[tokio::test]
+async fn dream_private_promotion_never_overwrites_and_detail_hides_forgotten_notes() {
+    struct PromoteModel;
+    impl Model for PromoteModel {
+        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+            Box::pin(async {
+                Ok(Reply {
+                    cost_usd: 0.1,
+                    text: json!({
+                        "actions": [{
+                            "op": "promote",
+                            "source_id": "inbox/ideia-cache",
+                            "target_kind": "decision",
+                            "topic": "cache-local",
+                            "title": "Usar cache local",
+                            "body": "Manter cache local com invalidação por mtime."
+                        }],
+                        "findings": []
+                    })
+                    .to_string(),
+                })
+            })
+        }
+    }
+
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    store
+        .save(Draft {
+            id: Some("decisions/cache-local".into()),
+            title: "Cache antigo".into(),
+            body: "Sem cache.".into(),
+            kind: Kind::Decision,
+            ..Draft::default()
+        })
+        .unwrap();
+    std::fs::create_dir_all(store.path().join("inbox")).unwrap();
+    std::fs::write(
+        store.path().join("inbox/ideia-cache.md"),
+        "# Ideia cache\n\nSegredo da inbox.\n",
+    )
+    .unwrap();
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "promote-1",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let counts = review(&ctx, &mut saved, &project, generation, 0, &PromoteModel)
+        .await
+        .unwrap()
+        .unwrap();
+    saved.save(&paths.state()).unwrap();
+    assert_eq!(counts.new, 2);
+    // O ID ocupado ganha sufixo: a decisão que já existia continua intacta.
+    assert_eq!(store.get("decisions/cache-local").unwrap().body, "Sem cache.");
+    assert!(
+        store
+            .get("decisions/cache-local-2")
+            .unwrap()
+            .body
+            .contains("invalidação por mtime")
+    );
+
+    let inbox = store.get("inbox/ideia-cache").unwrap();
+    store.delete("inbox/ideia-cache", inbox.revision).unwrap();
+    let (status, detail) = call(&app, "GET", "/api/dream/runs/promote-1", Value::Null).await;
+    assert_eq!(status, 200, "{detail}");
+    assert!(detail.to_string().contains("invalidação por mtime"));
+    assert!(!detail.to_string().contains("Segredo da inbox"));
 }

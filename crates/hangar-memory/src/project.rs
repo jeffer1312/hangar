@@ -332,7 +332,8 @@ pub fn list_projects(memory_root: &Path) -> Result<Vec<ProjectInfo>, Error> {
                 .filter(|l| !is_hex64(l))
                 .unwrap_or_else(|| {
                     if is_hex64(&dir_name) {
-                        format!("Projeto {}", &id[..id.len().min(8)])
+                        let short: String = id.chars().take(8).collect();
+                        format!("Projeto {short}")
                     } else {
                         dir_name.clone()
                     }
@@ -388,7 +389,7 @@ fn read_registry(private: &Path) -> Result<BTreeMap<String, ProjectRecord>, Erro
     }
 }
 
-fn write_registry_and_root_index(
+fn write_registry(
     private: &Path,
     registry: &BTreeMap<String, ProjectRecord>,
 ) -> Result<(), Error> {
@@ -397,7 +398,13 @@ fn write_registry_and_root_index(
     reject_symlink(&path)?;
     let data = serde_json::to_vec_pretty(registry).map_err(|_| Error::Unavailable)?;
     atomic_write(&path, &data)?;
+    Ok(())
+}
 
+fn write_root_index(
+    private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
+) -> Result<(), Error> {
     // Mantém `index.md` global da raiz de memórias conforme OKF v0.2 (§2 e §8).
     let mut rows: Vec<(&String, &ProjectRecord)> = registry
         .iter()
@@ -425,6 +432,39 @@ fn write_registry_and_root_index(
     Ok(())
 }
 
+fn root_index_lists(private: &Path, dir: &str) -> bool {
+    let path = private.join("index.md");
+    reject_symlink(&path).is_ok()
+        && fs::read_to_string(&path).is_ok_and(|md| md.contains(&format!("]({dir}/index.md)")))
+}
+
+// Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
+fn bundle_by_meta(private: &Path, project_id: &str) -> Option<(String, Option<String>)> {
+    let mut found = None;
+    for entry in fs::read_dir(private).ok()? {
+        let entry = entry.ok()?;
+        let ft = entry.file_type().ok()?;
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') || name == project_id {
+            continue;
+        }
+        if let Some((id, label)) = read_dir_project_meta(&entry.path())
+            && id == project_id
+        {
+            if found.is_some() {
+                return None;
+            }
+            found = Some((name, label.filter(|l| !is_hex64(l))));
+        }
+    }
+    found
+}
+
 fn resolve_project_location(
     private: &Path,
     project_id: &str,
@@ -439,11 +479,33 @@ fn resolve_project_location(
             && !dir.try_exists()?
             && legacy.is_dir()
             && reject_symlink(&legacy).is_ok()
+            && fs::rename(&legacy, &dir).is_err()
         {
-            let _ = fs::rename(&legacy, &dir);
-            let _ = write_registry_and_root_index(private, &registry);
+            // Abrir o destino criaria um acervo vazio que impediria a migração depois.
+            return Ok((legacy, Some(existing.label)));
+        }
+        // O registro nasce antes da pasta; o índice global a inclui quando ela passa a existir.
+        if dir.is_dir() && !root_index_lists(private, &existing.dir) {
+            let _ = write_root_index(private, &registry);
         }
         return Ok((dir, Some(existing.label)));
+    }
+
+    if let Some((dir_name, meta_label)) = bundle_by_meta(private, project_id) {
+        let label = meta_label
+            .or_else(|| hint_label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+            .unwrap_or_else(|| dir_name.clone());
+        registry.insert(
+            project_id.to_owned(),
+            ProjectRecord {
+                dir: dir_name.clone(),
+                label: label.clone(),
+            },
+        );
+        if write_registry(private, &registry).is_ok() {
+            let _ = write_root_index(private, &registry);
+        }
+        return Ok((private.join(dir_name), Some(label)));
     }
 
     let legacy = private.join(project_id);
@@ -457,6 +519,7 @@ fn resolve_project_location(
     let target = private.join(&dir_name);
 
     // Se já existia pasta legada `<private>/<64-hex>/`, renomeia para o nome legível.
+    let mut renamed = false;
     if dir_name != project_id
         && legacy.is_dir()
         && !target.try_exists()?
@@ -471,9 +534,12 @@ fn resolve_project_location(
                     label: raw_label.to_owned(),
                 },
             );
-            let _ = write_registry_and_root_index(private, &registry);
+            if write_registry(private, &registry).is_ok() {
+                let _ = write_root_index(private, &registry);
+            }
             return Ok((legacy, Some(raw_label.to_owned())));
         }
+        renamed = true;
     }
 
     registry.insert(
@@ -483,7 +549,14 @@ fn resolve_project_location(
             label: raw_label.to_owned(),
         },
     );
-    let _ = write_registry_and_root_index(private, &registry);
+    // Sem o vínculo gravado, a próxima abertura alocaria outra pasta para o mesmo projeto.
+    if let Err(err) = write_registry(private, &registry) {
+        if renamed {
+            let _ = fs::rename(&target, &legacy);
+        }
+        return Err(err);
+    }
+    let _ = write_root_index(private, &registry);
     Ok((target, Some(raw_label.to_owned())))
 }
 

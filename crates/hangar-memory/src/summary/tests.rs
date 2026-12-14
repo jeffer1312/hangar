@@ -393,3 +393,85 @@ fn memory_summary_distinguishes_reused_ids_across_antigravity_conversations() {
         .count();
     assert_eq!(decisions, 2);
 }
+
+#[test]
+fn memory_summary_trivial_first_batch_advances_without_creating_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let mut first = Capture::begin(&store, "life", "tema").unwrap();
+    first.observe("a", Role::User, "saudacao-trivial");
+    let outcome = first
+        .commit_outcome(&store, "claude", "conv", r#"{"skip":true}"#)
+        .unwrap();
+    assert_eq!(outcome, CommitOutcome::Skipped);
+    first.skip(dir.path(), 1, "claude", "conv").unwrap();
+    assert!(store.current_notes().unwrap().is_empty());
+
+    let prepare = |since| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.resume_skipped(dir.path(), since).unwrap();
+        batch.observe("a", Role::User, "saudacao-trivial");
+        batch.observe("b", Role::User, "pedido-relevante");
+        batch
+    };
+    let next = prepare(1);
+    assert!(next.ready(true).unwrap());
+    assert!(next.input().contains("pedido-relevante"));
+    assert!(!next.input().contains("saudacao-trivial"));
+    // Outro início de captura não reaproveita a posição antiga.
+    assert!(prepare(2).input().contains("saudacao-trivial"));
+}
+
+#[test]
+fn memory_summary_entries_keep_pinned_and_superseded_notes_and_need_a_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("solutions/probe".into()),
+            title: "Probe fixada".into(),
+            body: "texto revisado".into(),
+            kind: Kind::Solution,
+            pinned: true,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("notes/antiga".into()),
+            title: "Antiga".into(),
+            body: "texto superado".into(),
+            kind: Kind::Note,
+            validity: Validity::Superseded,
+            ..Default::default()
+        })
+        .unwrap();
+    let long = "a".repeat(50);
+    let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+    batch.observe("m1", Role::User, "contexto do lote");
+    let reply = serde_json::json!({
+        "summary": "Resumo do lote",
+        "sources": [1],
+        "entries": [
+            {"kind":"solution","topic":"probe","title":"Probe","body":"novo texto","sources":[1]},
+            {"kind":"note","topic":"antiga","title":"Antiga","body":"reativada","sources":[1]},
+            {"kind":"note","topic":"sem-fonte","title":"Sem fonte","body":"x","sources":[9]},
+            {"kind":"note","topic":format!("{long}-um"),"title":"Longa um","body":"um","sources":[1]},
+            {"kind":"note","topic":format!("{long}-dois"),"title":"Longa dois","body":"dois","sources":[1]}
+        ]
+    });
+    batch
+        .commit_outcome(&store, "claude", "conv", &reply.to_string())
+        .unwrap();
+    let pinned = store.get("solutions/probe").unwrap();
+    assert_eq!((pinned.revision, pinned.body.as_str()), (1, "texto revisado"));
+    let old = store.get("notes/antiga").unwrap();
+    assert_eq!(old.revision, 1);
+    assert_eq!(old.validity, Validity::Superseded);
+    let notes = store.current_notes().unwrap();
+    assert!(!notes.iter().any(|n| n.title == "Sem fonte"));
+    assert!(notes.iter().any(|n| n.title == "Longa um"));
+    assert!(notes.iter().any(|n| n.title == "Longa dois"));
+    let summary = notes.iter().find(|n| n.kind == Kind::Summary).unwrap();
+    assert!(summary.body.contains("solutions/probe"));
+}

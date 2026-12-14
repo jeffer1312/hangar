@@ -11,7 +11,7 @@ use hangar_dream::project::{canonical_root, sanitize};
 use hangar_dream::secrets::scrub;
 use serde::Serialize;
 
-use super::{MAX_ENTRIES, Preview, build_entry, finish, import};
+use super::{MAX_ENTRIES, Preview, assign_ids, build_entry, finish, import};
 use crate::store::{Kind, reject_symlink};
 use crate::{Error, fingerprint, project};
 
@@ -56,6 +56,12 @@ pub struct ProjectImportResult {
     pub imported: usize,
     pub skipped: usize,
     pub batch: String,
+    /// Origens que não puderam ser lidas ou passaram do limite de notas; nada delas foi importado.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_sources: Vec<String>,
+    /// Falha ao gravar o projeto; os demais seguem e o relatório não se perde.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -159,7 +165,8 @@ pub fn list_project_groups(
 /// cada projeto em `memory_root`. Se `selected_sources` for `None`, importa todos os encontrados.
 ///
 /// # Errors
-/// Retorna [Error::Invalid] para seleção inválida/vazia ou erro de escrita no bundle.
+/// Retorna [Error::Invalid] para seleção inválida/vazia. A falha ao gravar um projeto vai no
+/// campo `error` dele, sem descartar os projetos já gravados.
 pub fn import_by_project(
     home: &Path,
     memory_root: &Path,
@@ -203,28 +210,58 @@ pub fn import_by_project(
     let mut projects = Vec::new();
     for (project_id, (project_label, cwd, srcs)) in by_project {
         let mut combined_entries = Vec::new();
+        let mut failed_sources = Vec::new();
+        let mut read_sources = Vec::new();
         for src in &srcs {
-            if let Ok(preview) = preview_dir(home, &src.source_id) {
-                combined_entries.extend(preview.entries);
+            match preview_dir(home, &src.source_id) {
+                Ok(preview) => {
+                    combined_entries.extend(preview.entries);
+                    read_sources.push(src.source_id.clone());
+                }
+                Err(_) => failed_sources.push(src.source_id.clone()),
             }
         }
-        if combined_entries.is_empty() {
-            continue;
-        }
+        assign_ids(&mut combined_entries);
+        // A falha fica no relatório: sumir com o projeto pareceria uma importação sem novidades.
         let preview = match finish(combined_entries) {
-            Ok(p) => p,
-            Err(Error::Invalid) => continue,
-            Err(err) => return Err(err),
+            Ok(p) => Ok(p),
+            Err(Error::Invalid) => {
+                failed_sources.extend(read_sources);
+                projects.push(ProjectImportResult {
+                    project_id,
+                    project_label,
+                    imported: 0,
+                    skipped: 0,
+                    batch: String::new(),
+                    failed_sources,
+                    error: None,
+                });
+                continue;
+            }
+            Err(err) => Err(err),
         };
-        let total_candidates = preview.entries.len();
-        let selected: Vec<String> = preview.entries.iter().map(|e| e.id.clone()).collect();
-        let digest = preview.digest.clone();
-        let store = match cwd.as_deref() {
-            Some(path) => project::open_store(memory_root, &project_id, Some(path))?,
-            None => project::open_store_with_label(memory_root, &project_id, Some(&project_label))?,
+        let total_candidates = preview.as_ref().map_or(0, |p| p.entries.len());
+        // Projetos já gravados ficam no relatório mesmo se um seguinte falhar.
+        let outcome = preview.and_then(|preview| -> Result<(String, usize), Error> {
+            let selected: Vec<String> = preview.entries.iter().map(|e| e.id.clone()).collect();
+            let digest = preview.digest.clone();
+            let store = match cwd.as_deref() {
+                Some(path) => project::open_store(memory_root, &project_id, Some(path))?,
+                None => {
+                    project::open_store_with_label(memory_root, &project_id, Some(&project_label))?
+                }
+            };
+            import(&store, preview, &digest, selected)
+        });
+        let (batch, imported, skipped, error) = match outcome {
+            Ok((batch, imported)) => (
+                batch,
+                imported,
+                total_candidates.saturating_sub(imported),
+                None,
+            ),
+            Err(err) => (String::new(), 0, 0, Some(err.to_string())),
         };
-        let (batch, imported) = import(&store, preview, &digest, selected)?;
-        let skipped = total_candidates.saturating_sub(imported);
         total_imported += imported;
         projects.push(ProjectImportResult {
             project_id,
@@ -232,6 +269,8 @@ pub fn import_by_project(
             imported,
             skipped,
             batch,
+            failed_sources,
+            error,
         });
     }
 
@@ -282,8 +321,9 @@ pub fn preview_dir(home: &Path, spec: &str) -> Result<Preview, Error> {
 
     let mut entries = Vec::new();
     for (name, path) in files {
-        if entries.len() >= MAX_ENTRIES {
-            break;
+        // Cortar a pasta no limite deixaria as notas seguintes de fora em toda nova importação.
+        if entries.len() > MAX_ENTRIES {
+            return Err(Error::Invalid);
         }
         let meta = fs::symlink_metadata(&path)?;
         if meta.is_symlink() || !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE_BYTES {
@@ -306,6 +346,7 @@ pub fn preview_dir(home: &Path, spec: &str) -> Result<Preview, Error> {
         }
     }
 
+    assign_ids(&mut entries);
     finish(entries)
 }
 
@@ -500,19 +541,32 @@ fn read_cwd_from_jsonl(project_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Reconstrói um diretório real em `/` cujo `sanitize(path)` coincide com `folder`.
+/// O nome sanitizado não distingue `/` de `-`: com mais de um caminho possível, nenhum é escolhido.
 fn reconstruct_existing_path(folder: &str) -> Option<PathBuf> {
     let rest = folder.strip_prefix('-')?;
     let mut steps = 0usize;
-    fn walk(current: &Path, remaining: &str, steps: &mut usize) -> Option<PathBuf> {
+    let mut found = Vec::new();
+    // `false` quando a busca parou antes de provar que o caminho é único.
+    fn walk(
+        current: &Path,
+        remaining: &str,
+        steps: &mut usize,
+        found: &mut Vec<PathBuf>,
+    ) -> bool {
         if *steps > 200 {
-            return None;
+            return false;
         }
         *steps += 1;
         if remaining.is_empty() {
-            return current.is_dir().then(|| current.to_path_buf());
+            if current.is_dir() {
+                found.push(current.to_path_buf());
+            }
+            return found.len() <= 1;
         }
-        let entries = fs::read_dir(current).ok()?;
-        let mut candidates: Vec<(usize, PathBuf, &str)> = Vec::new();
+        let Ok(entries) = fs::read_dir(current) else {
+            return true;
+        };
+        let mut candidates: Vec<(PathBuf, &str)> = Vec::new();
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else {
                 continue;
@@ -528,23 +582,22 @@ fn reconstruct_existing_path(folder: &str) -> Option<PathBuf> {
                 continue;
             }
             if remaining == san {
-                candidates.push((san.len(), entry.path(), ""));
+                candidates.push((entry.path(), ""));
             } else if let Some(tail) = remaining.strip_prefix(&san)
                 && let Some(after_dash) = tail.strip_prefix('-')
             {
-                candidates.push((san.len(), entry.path(), after_dash));
+                candidates.push((entry.path(), after_dash));
             }
         }
-        // Prefere o casamento mais longo (ex.: `hangar-dev` antes de `hangar`).
-        candidates.sort_by(|a, b| b.0.cmp(&a.0));
-        for (_, next_path, next_rem) in candidates {
-            if let Some(found) = walk(&next_path, next_rem, steps) {
-                return Some(found);
-            }
-        }
+        candidates
+            .into_iter()
+            .all(|(next_path, next_rem)| walk(&next_path, next_rem, steps, found))
+    }
+    if walk(Path::new("/"), rest, &mut steps, &mut found) && found.len() == 1 {
+        found.pop()
+    } else {
         None
     }
-    walk(Path::new("/"), rest, &mut steps)
 }
 
 fn derive_short_label(label: &str) -> String {
@@ -830,6 +883,39 @@ mod tests {
         // Segunda execução é idempotente (0 novas notas).
         let second = import_by_project(home, &memory_root, None).unwrap();
         assert_eq!(second.imported_notes, 0);
+    }
+
+    #[test]
+    fn claude_import_reports_a_source_over_the_note_limit_instead_of_truncating_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let memory_root = home.join(".hangar/memory");
+        let folder = "-arquivo-grande";
+        let mem = home.join(".claude/projects").join(folder).join("memory");
+        fs::create_dir_all(&mem).unwrap();
+        for i in 0..=MAX_ENTRIES {
+            fs::write(mem.join(format!("n{i:04}.md")), format!("# Nota {i}\n\nCorpo {i}.\n"))
+                .unwrap();
+        }
+        let source = format!(".claude/{folder}");
+        assert!(matches!(preview_dir(home, &source), Err(Error::Invalid)));
+        let report = import_by_project(home, &memory_root, None).unwrap();
+        assert_eq!(report.imported_notes, 0);
+        assert_eq!(report.projects.len(), 1);
+        assert_eq!(report.projects[0].failed_sources, vec![source]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_path_reconstruction_does_not_guess_between_homonym_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let nested = base.join("work/app");
+        fs::create_dir_all(&nested).unwrap();
+        let folder = sanitize(nested.to_str().unwrap());
+        assert_eq!(reconstruct_existing_path(&folder), Some(nested));
+        fs::create_dir_all(base.join("work-app")).unwrap();
+        assert_eq!(reconstruct_existing_path(&folder), None);
     }
 
     #[test]

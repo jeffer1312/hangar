@@ -57,7 +57,9 @@ pub(super) struct CandidateScore {
 /// Remove acentos comuns (PT-BR e latinos) e converte para minúsculas.
 pub(super) fn normalize_fold(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
+    // Na forma decomposta (NFD) o acento vem como marca combinante; o FTS5 a descarta sem
+    // quebrar a palavra, então aqui ela também some em vez de virar separador.
+    for ch in input.chars().filter(|c| !('\u{0300}'..='\u{036F}').contains(c)) {
         for lower in ch.to_lowercase() {
             out.push(fold_char(lower));
         }
@@ -498,6 +500,14 @@ mod tests {
         let ident = parse_query("CONVERT_IMPLICIT");
         assert!(ident.whole_identifier);
         assert_eq!(ident.terms.len(), 2);
+    }
+
+    #[test]
+    fn decomposed_accents_fold_like_precomposed_ones() {
+        let decomposed = "a\u{0063}\u{0327}a\u{0303}o";
+        assert_eq!(tokenize_alnum(decomposed), vec!["acao"]);
+        assert_eq!(tokenize_alnum("ação"), vec!["acao"]);
+        assert_eq!(tokenize_alnum("chave_api"), vec!["chave", "api"]);
     }
 
     #[test]
