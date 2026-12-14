@@ -126,7 +126,7 @@ describe('ações de áudio durante voz ao vivo', () => {
     if (!ended) act(() => setLiveVoiceAudioActive(false));
     h.synth.mockResolvedValueOnce({ url: '/api/tts/audio/2.mp3' });
     await act(async () => button(container, 'bubble_ouvir').click());
-    expect(h.player).toHaveBeenCalledExactlyOnceWith('https://a.test/api/tts/audio/2.mp3?token=token-a');
+    expect(h.player).toHaveBeenCalledExactlyOnceWith('https://a.test/api/tts/audio/2.mp3?token=token-a', { keepAudioSessionActive: true });
     expect(h.play).toHaveBeenCalledTimes(1);
   });
 });
@@ -143,7 +143,7 @@ describe('ações da conversa usam o servidor da rota', () => {
     servers.activeId = 's1';
     servers.servers = [{ ...source, baseUrl: 'https://new-a.test', token: 'new-token-a' }, servers.servers[1]];
     await act(async () => finish({ url: '/api/tts/audio/1.mp3', chars: 8, cached: false, provider: 'local' }));
-    expect(h.player).toHaveBeenCalledExactlyOnceWith('https://a.test/api/tts/audio/1.mp3?token=token-a');
+    expect(h.player).toHaveBeenCalledExactlyOnceWith('https://a.test/api/tts/audio/1.mp3?token=token-a', { keepAudioSessionActive: true });
     expect(h.play).toHaveBeenCalledTimes(1);
   });
 

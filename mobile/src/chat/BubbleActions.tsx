@@ -88,7 +88,8 @@ export function BubbleActions({ text, ts, serverId, ouvir = true, defaultOpen = 
       const r = await sintetizarTts({ text }, server);
       if (!vivo.current || generation !== audioGeneration || useVoiceAudioState.getState().voiceActive) return;
       pararTocando();
-      const p = createAudioPlayer(ttsAudioUrl(r.url, server));
+      // Sem isto, o fim da leitura no iOS desliga o áudio do app e corta um ditado em andamento.
+      const p = createAudioPlayer(ttsAudioUrl(r.url, server), { keepAudioSessionActive: true });
       tocando = p;
       // A URL pode responder 404, ou o áudio não decodificar: sem olhar o `error` do status, a
       // pessoa toca "Ouvir" e não acontece som nenhum, sem aviso.

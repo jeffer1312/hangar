@@ -24,23 +24,22 @@ export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta
   hideShare?: boolean;
 }) {
   const { theme } = useUnistyles();
-  const player = useAudioPlayer(null);
+  // No iOS, pausar ou acabar um tocador sem isto desliga o áudio do app 100 ms depois e corta a gravação do ditado.
+  const player = useAudioPlayer(null, { keepAudioSessionActive: true });
   const status = useAudioPlayerStatus(player);
   const [carregado, setCarregado] = useState(false);
   const voiceActive = useVoiceAudioState((state) => state.voiceActive);
   const fim = status.duration > 0 && status.currentTime >= status.duration - 0.1;
-  // No iOS o pause desliga a sessão de áudio do app 100 ms depois e corta o microfone que acabou de abrir.
-  const pauseIfPlaying = () => { if (player.playing) player.pause(); };
 
   useEffect(() => {
-    if (useVoiceAudioState.getState().voiceActive) pauseIfPlaying();
+    if (useVoiceAudioState.getState().voiceActive) player.pause();
     return useVoiceAudioState.subscribe((state, previous) => {
-      if (state.voiceActive && !previous.voiceActive) pauseIfPlaying();
+      if (state.voiceActive && !previous.voiceActive) player.pause();
     });
   }, [player]);
 
   useEffect(() => {
-    if (disabled) pauseIfPlaying();
+    if (disabled) player.pause();
   }, [disabled, player]);
 
   const alternar = () => {
@@ -83,7 +82,7 @@ export function AudioChip({ uri, headers, name, onRemove, disabled = false, meta
       </View>
       {onRemove || hideShare ? null : <AudioShare uri={uri} headers={headers} name={name} />}
       {onRemove ? (
-        <Pressable onPress={() => { pauseIfPlaying(); onRemove(); }} disabled={disabled} style={styles.btn}
+        <Pressable onPress={() => { player.pause(); onRemove(); }} disabled={disabled} style={styles.btn}
           accessibilityRole="button" accessibilityLabel={`${m.board_remover_anexo()}: ${name}`}
           accessibilityState={{ disabled }}>
           <Icon name="X" size={16} color={theme.tokens.text.secondary} />
