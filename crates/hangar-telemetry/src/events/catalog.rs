@@ -85,7 +85,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_jev_aux_proxy_senha", "erro_jev_aux_url", "erro_jev_aux_uso_ilegivel", "erro_liberar_conta",
     "erro_liberar_sessao", "erro_limits_so_codex", "erro_limpeza_fechamento_falhou", "erro_link_ciclo", "erro_link_convidado",
     "erro_link_grupo", "erro_link_ja_tem_pai", "erro_link_orq", "erro_link_registro", "erro_link_remoto",
-    "erro_link_remoto_existente", "erro_link_sem_criador", "erro_link_tarefa_nao_entregue",
+    "erro_link_remoto_existente", "erro_link_sem_alvo", "erro_link_sem_criador", "erro_link_tarefa_nao_entregue",
     "erro_lista_indisponivel", "erro_login_browser_failed", "erro_login_credencial_ilegivel",
     "erro_login_delivery_failed", "erro_login_ja_em_curso", "erro_login_link_missing", "erro_login_link_refused",
     "erro_login_machine_unreachable", "erro_login_nao_confirmado", "erro_login_nao_iniciou", "erro_login_port_busy",

@@ -256,6 +256,9 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     if !prompt.is_empty() && !body.link {
         return asked.refuse(StatusCode::BAD_REQUEST, "erro_tarefa_sem_link", "a tarefa só vai com a ligação (link)", json!({}));
     }
+    if body.link && others.is_empty() {
+        return asked.refuse(StatusCode::BAD_REQUEST, "erro_link_sem_alvo", "a ligação precisa da sessão que vira filha", json!({}));
+    }
     let everyone: Vec<String> = std::iter::once(name.clone()).chain(others.iter().cloned()).collect();
     if let Some(refused) = asked.orchestrator(&everyone).await { return refused; }
     let mut federated = others.iter().any(|o| is_remote(o));
@@ -286,8 +289,12 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     }
     let adopting = body.link && !body.just_opened;
     if adopting && federated {
-        return asked.refuse(StatusCode::BAD_REQUEST, "erro_link_remoto_existente",
-            "só sessão desta máquina, já aberta, vira filha ligada; a de outra máquina, abra ligada por new_session", json!({}));
+        let msg = if others.iter().any(|o| is_remote(o)) {
+            "só sessão desta máquina, já aberta, vira filha ligada; a de outra máquina, abra ligada por new_session"
+        } else {
+            "o grupo desta sessão ou da filha junta máquinas: ligar sessão já aberta só vale fora dele"
+        };
+        return asked.refuse(StatusCode::BAD_REQUEST, "erro_link_remoto_existente", msg, json!({}));
     }
     if adopting && let Some(refused) = adoption_refusal(&asked, &others).await { return refused; }
     if federated {
@@ -357,7 +364,8 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         envelope("erro_pareamento_aviso_parcial", format!("aviso falhou em: {}", failures_text(&errs)), json!({"avisos": errs, "acesso": denied}))
     };
     let warning = if undelivered.is_empty() { warning } else {
-        envelope("erro_link_tarefa_nao_entregue", format!("ligada, mas a tarefa não chegou: {}", failures_text(&undelivered)), json!({"avisos": undelivered}))
+        envelope("erro_link_tarefa_nao_entregue", format!("ligada, mas a tarefa não chegou: {}", failures_text(&undelivered)),
+            json!({"avisos": undelivered, "anterior": warning}))
     };
     asked.reply(StatusCode::OK, json!({"ok": true, "members": members, "gid": gid, "warning": warning}))
 }
