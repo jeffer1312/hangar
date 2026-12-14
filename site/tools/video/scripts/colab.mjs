@@ -125,8 +125,9 @@ export async function runRemote(session, { files, script, args = [], result, loc
   for (const [name, path] of Object.entries(files)) {
     if (!(await retry(['upload', path, `${work}/${name}`], 300000)).ok) throw new Error(`Falha ao enviar ${name} ao Colab`);
   }
-  // Morte sem traceback (OOM, SIGKILL) também deixa um status, senão a consulta esperaria até o limite.
-  const guard = "import json, os, subprocess, sys\nw = sys.argv[1]\ncode = subprocess.call([sys.executable] + sys.argv[2:])\nif not os.path.exists(w + '/status.json'):\n    json.dump({'ok': False, 'error': f'processo encerrado com codigo {code}'}, open(w + '/status.tmp', 'w'))\n    os.replace(w + '/status.tmp', w + '/status.json')\n";
+  // Morte sem traceback (OOM, SIGKILL) também deixa um status, com as falas já prontas, senão a consulta
+  // esperaria até o limite e o que foi pago se perderia.
+  const guard = "import glob, json, os, subprocess, sys, tarfile\nw = sys.argv[1]\ncode = subprocess.call([sys.executable] + sys.argv[2:])\nif not os.path.exists(w + '/status.json'):\n    done = glob.glob(w + '/out/*.wav')\n    if done:\n        with tarfile.open(w + '/result.tar', 'w') as tar:\n            for path in done:\n                tar.add(path, arcname='out/' + os.path.basename(path))\n    json.dump({'ok': False, 'partial': bool(done), 'error': f'processo encerrado com codigo {code}'}, open(w + '/status.tmp', 'w'))\n    os.replace(w + '/status.tmp', w + '/status.json')\n";
   await exec([
     'import subprocess, sys',
     `w = ${JSON.stringify(work)}`,
@@ -197,12 +198,14 @@ export async function withGpu(work, {
       for (const gpu of gpus) {
         const name = `${prefix}${process.pid}-${Math.random().toString(36).slice(2, 8)}-${host}`;
         active = { account, name };
+        // Sem resposta do new, a CLI não guarda o nome: a máquina aparece como [?] e só o endpoint a identifica.
+        const before = new Set(parseSessions((await run(account, ['sessions'])).out).map(s => s.endpoint));
         log(`Ligando ${gpu} na conta ${account.name} (${units} unidades)`);
         const created = await run(account, ['new', '-s', name, '--gpu', gpu], { timeout: 600000 });
         if (!created.ok) {
           // Um tempo esgotado pode ter alocado a máquina mesmo assim, inclusive depois desta resposta.
           await run(account, ['stop', '-s', name]);
-          if (created.timedOut) doubtful.push({ account, name });
+          if (created.timedOut) doubtful.push({ account, name, gpu, before });
           active = null;
           reasons.push(`${account.name}/${gpu}: ${created.out.trim().split('\n').at(-1)}`);
           continue;
@@ -211,7 +214,7 @@ export async function withGpu(work, {
         let result;
         let failure;
         try {
-          result = await work({ account, name, gpu, run: (args, options) => run(account, args, options) });
+          result = await work({ account, name, gpu, run: (args, options) => run(account, [...args, '-s', name], options) });
         } catch (error) {
           failure = error;
         }
@@ -228,13 +231,17 @@ export async function withGpu(work, {
       }
     }
   } finally {
-    for (const { account, name } of doubtful) {
+    for (const { account, name, gpu, before } of doubtful) {
       let clear = false;
       for (let check = 0; check < 3 && !clear; check++) {
         if (check) await sleep(settle);
         const listed = await run(account, ['sessions']);
-        if (listed.ok && parseSessions(listed.out).some(s => s.name === name)) {
-          clear = (await run(account, ['stop', '-s', name])).ok;
+        if (!listed.ok) continue;
+        // Só é desta execução o nome dela ou um [?] com a GPU pedida que não existia antes do new.
+        const ours = parseSessions(listed.out).filter(s => s.name === name ||
+          (s.name === '?' && s.hardware === gpu && !before.has(s.endpoint)));
+        for (const session of ours) {
+          if ((await run(account, ['stop', '-s', session.name === '?' ? session.endpoint : session.name])).ok) clear = true;
         }
       }
       if (!clear) log(`Aviso: a alocação de ${name} (conta ${account.name}) não respondeu a tempo. Confira com colab sessions e rode colab stop -s ${name}`);

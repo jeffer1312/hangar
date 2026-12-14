@@ -144,6 +144,42 @@ test('interrupção depois de um new que estourou o tempo também desliga a aloc
   assert.ok(stopped.includes(late));
 });
 
+test('alocação interrompida que a CLI mostra como [?] é desligada pelo endpoint, sem tocar nas alheias', async () => {
+  const stops = [];
+  let timedOut = false;
+  const listing = () => [
+    '[?] m-s-alheia | Hardware: L4 | Shape: Standard',
+    ...(timedOut ? ['[?] m-s-nossa | Hardware: L4 | Shape: Standard'] : []),
+  ].filter(line => !stops.some(id => line.includes(id))).join('\n');
+  const run = async (account, args) => {
+    if (args[0] === 'usage') return { ok: true, out: 'Current balance: 50 compute units' };
+    if (args[0] === 'sessions') return { ok: true, out: listing() };
+    if (args[0] === 'new') {
+      if (account.name === 'padrão' && !timedOut) {
+        timedOut = true;
+        return { ok: false, timedOut: true, out: 'tempo esgotado' };
+      }
+      return { ok: false, out: 'HTTP 503' };
+    }
+    if (args[0] === 'stop') stops.push(args[2]);
+    return { ok: true, out: '' };
+  };
+  await assert.rejects(withGpu(async () => {}, { ...quiet, run, settle: 0 }), /Nenhuma conta/);
+  assert.ok(stops.includes('m-s-nossa'));
+  assert.ok(!stops.includes('m-s-alheia'));
+});
+
+test('todo comando da narração vai para a sessão criada', async () => {
+  const colab = fakeColab();
+  let seen;
+  await withGpu(async session => {
+    const calls = [];
+    await session.run(['exec', '-f', 'x.py']).then(() => calls.push(colab.calls.at(-1)));
+    seen = { name: session.name, call: calls[0] };
+  }, { ...quiet, run: colab.run });
+  assert.deepEqual(seen.call.slice(-2), ['-s', seen.name]);
+});
+
 test('a conta padrão vem primeiro e cada conta extra precisa de credencial própria', () => {
   const home = mkdtempSync(join(tmpdir(), 'colab-contas-'));
   try {

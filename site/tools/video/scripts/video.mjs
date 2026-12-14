@@ -19,10 +19,14 @@ const { values } = parseArgs({
 });
 const key = takeVoiceKey(mode, values.voice, process.env);
 if (!['preview', 'render'].includes(mode)) throw new Error('Use preview ou render');
-if (values.omnivoice && mode !== 'render') throw new Error('preview não gera voz');
-if (values.style && !values.omnivoice) throw new Error('--style só vale com --omnivoice');
+for (const option of ['omnivoice', 'style', 'narration', 'music']) {
+  if (values[option] !== undefined && !values[option].trim()) throw new Error(`--${option} precisa de um valor`);
+}
+if (values.omnivoice !== undefined && mode !== 'render') throw new Error('preview não gera voz');
+if (values.style !== undefined && values.omnivoice === undefined) throw new Error('--style só vale com --omnivoice');
 const style = values.style ?? 'calmo';
 if (values.omnivoice) styleSpec(voiceSpec(values.omnivoice), style);
+if (!/^\s*\d+(\.\d+)?\s*$/.test(values['music-below'])) throw new Error('--music-below vai de 0 a 40 dB abaixo da voz');
 const musicBelow = Number(values['music-below']);
 musicLevel(musicBelow);
 const preview = mode === 'preview';
