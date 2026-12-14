@@ -2213,7 +2213,7 @@ impl RuntimeRegistry {
         let dir=config_dir.filter(|dir|!dir.as_os_str().is_empty()).unwrap_or_else(||self.codex_environment().claude_base.clone());
         let facts=crate::accounts::claude_refresh::login_facts(&dir);
         let Some(code)=refusal_code(code,&facts,crate::state::monitor::wall_now()) else {
-            self.diag.report("rust.claude_policy_unread",name,code,"o Claude caiu sem ler a política da organização, com o login do disco bom");
+            self.diag.report("rust.claude_policy_unread",name,code,"o Claude caiu sem ler a política da organização, sem prova de login acabado no disco");
             return;
         };
         let mut fields=facts.fields();

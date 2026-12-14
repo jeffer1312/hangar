@@ -6328,7 +6328,8 @@ motor não muda de conta.
 Sem terminal, o Claude que cai sem login também chega ao vigia, pelo stderr da queda: com o Code Mode ele
 cai já na partida, sem turno, com a linha da política da organização. Essa linha também aparece com a
 rede fora, então só vale como recusa com o login acabado no disco (`needs_login`), como na reabertura
-com terminal; com o login bom o diário registra `rust.claude_policy_unread` e a conta não muda.
+com terminal. Sem essa prova (login válido, arquivo ausente ou ilegível) o diário registra
+`rust.claude_policy_unread`, a conta não muda e a sessão fica parada até a próxima mensagem.
 
 ## Relatório automático quando a atualização falha (30/10/2026)
 
