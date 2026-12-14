@@ -35,16 +35,28 @@ Para uma animação HTML com HyperFrames, use um projeto isolado em `site/tools/
 
 ## Voz e trilha
 
+Há duas vozes sintetizadas. Escolha uma por execução, só depois de autorizar a síntese do roteiro:
+
+| Opção | Quando usar | Custo e requisitos |
+|---|---|---|
+| `--voice` (ElevenLabs, Ana Alice) | Peça já aprovada nessa voz, ou quando a legenda precisa seguir cada palavra | Cobra por caractere na conta ElevenLabs; exige `ELEVENLABS_API_KEY` |
+| `--omnivoice thalia` (OmniVoice no Google Colab) | Tutoriais e séries longas, revisões frequentes, sem chave paga | GPU do Colab por alguns minutos; exige a CLI `colab` logada |
+
 - Voz opcional da ElevenLabs: execute `npm --prefix site/tools/video run render -- --voice` só depois de autorizar a síntese do roteiro. A [API com alinhamento](https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps) recebe o texto de cada cena. A mesma faixa serve aos dois formatos. Uma nova execução com essa opção pode cobrar de novo. Não repita automaticamente após erro.
 - Cada pessoa disponibiliza a própria `ELEVENLABS_API_KEY` no ambiente do processo pela gestão de segredos local. Nunca solicite o valor pelo chat, imprima o ambiente ou grave credenciais no projeto. Não inclua a chave em argumentos, arquivos de exemplo, saída ou pacote. Para limitar a chave ao processo de voz, instale as dependências sem ela e injete-a só no comando final. Uma prévia com `--voice` é recusada.
 - Referência de voz Ana Alice, modelo `eleven_multilingual_v2`, idioma pt. Acesso varia por conta. Permita `VIDEO_VOICE_ID` e `VIDEO_VOICE_MODEL` compatíveis. Valide uma nova pronúncia em trecho curto antes da série. Se faltar alinhamento ou a duração exceder a cena, a execução falha. Revise os MP3 já gerados em `out/` antes de decidir refazer. Para reaproveitá-los, monte uma única faixa local com os silêncios do roteiro e use `--narration`.
+- Voz OmniVoice: `npm --prefix site/tools/video run render -- --story local/meu-video.json --omnivoice thalia --style calmo`. A voz e os estilos estão em [voices.json](../../../../site/tools/video/voices.json). `--style` vale para as cenas sem `style` próprio; uma cena pode trazer `"style": "animado"` no roteiro. Use `calmo` em tutorial e passo a passo, e `animado` em apresentação e novidade. O clone copia a entonação da referência, que é entusiasmada; o OmniVoice não tem controle de emoção, então o `calmo` pede tom grave (`instruct`) e troca as exclamações por ponto na entrada da voz. Para mudar o tom, edite o estilo e valide num trecho curto antes da série.
+- Cada trecho de `captions` vira uma fala separada, com a pronúncia aprovada aplicada. A legenda troca quando a fala anterior termina, com uma pausa maior depois de ponto. Corte as legendas em fim de frase ou de oração: uma frase partida no meio perde a entonação contínua. Se alguma fala exceder a cena, a execução lista todas as cenas a alongar. As falas ficam em `site/tools/video/out/voice-cache/`, chaveadas pelo texto e pelo estilo: repetir depois de ajustar durações não liga a GPU, e só o texto alterado é sintetizado de novo.
+- A GPU liga só quando falta alguma fala no cache e é desligada no fim, inclusive em erro ou Ctrl+C. Antes de ligar, a ferramenta desliga a sobra de uma execução interrompida nesta máquina e avisa sobre outras sessões com GPU. Tenta L4, G4 e T4 na conta padrão do `colab` e passa à conta seguinte quando falta vaga ou saldo (mínimo de 2 unidades). Na referência medida, 30 falas curtas custaram 0,14 unidade numa L4; a espera vai de 3 a 10 minutos, quase toda na alocação da máquina e na instalação. Confira depois com `colab sessions`. Se uma execução for morta à força, rode `colab stop -s <nome>` com o nome `hangar-voz-…` impresso.
+- Conta extra do Colab: rode `npm --prefix site/tools/video run colab-login -- <nome>` e aprove no navegador com a outra conta Google. A credencial fica em `~/.config/hangar/video/colab/<nome>/` (ou sob `XDG_CONFIG_HOME`), fora do checkout, e as contas extras entram em ordem alfabética depois da padrão. Nunca copie essa pasta para o projeto nem imprima o conteúdo.
+- Crédito obrigatório da voz Thalia (CC BY 4.0): coloque na descrição ou nos créditos da publicação o texto do campo `credit` em [voices.json](../../../../site/tools/video/voices.json), que o render também imprime. A licença do modelo OmniVoice foi aceita para vídeos de apresentação e tutoriais do projeto.
 - Para áudio próprio, coloque os arquivos autorizados em `site/tools/video/local/`. Os caminhos de mídia partem da raiz. As opções de música e locução local funcionam separadas e juntas. A locução local é uma faixa contínua a partir de zero e substitui a síntese.
 
 ```sh
 npm --prefix site/tools/video run render -- --narration site/tools/video/local/voz.wav --music site/tools/video/local/trilha.mp3
 ```
 
-Use música instrumental com espaço para a voz. Referência da série: [Cat Walk, de Arulo](https://mixkit.co/free-stock-music/), faixa 371. Confirme a [licença](https://mixkit.co/license/) para o canal, guarde a origem e não redistribua o MP3 no Git. O modelo repete a trilha curta, suaviza as pontas e reduz o volume durante a fala. Confira a emenda e a inteligibilidade.
+Use música instrumental com espaço para a voz. Sob a voz, a trilha fica 12 dB abaixo por padrão; ajuste com `--music-below 8` (mais alta) ou `--music-below 18` (mais baixa), de 0 a 40. Referência da série: [Cat Walk, de Arulo](https://mixkit.co/free-stock-music/), faixa 371. Confirme a [licença](https://mixkit.co/license/) para o canal, guarde a origem e não redistribua o MP3 no Git. O modelo repete a trilha curta, suaviza as pontas e reduz o volume durante a fala. Confira a emenda e a inteligibilidade.
 
 ## Entrega
 

@@ -277,6 +277,8 @@ pub(super) struct Side {
     pub(super) remote_browsers: HashMap<String, Entity<super::remote_browser::RemoteBrowser>>,
     /// Navegadores destacados em janela própria do sistema, pela chave `(servidor::sessão, remoto)`.
     pub(super) detached_browsers: HashMap<(String, bool), super::browser_window::DetachedWindow>,
+    /// Janelas destacadas pedidas que ainda não abriram.
+    pub(super) popouts_opening: HashSet<(String, bool)>,
     /// Sessões (chave de `browser_key`) com a aba Navegador na fileira. Fechar só esconde a página.
     pub(super) browser_open: HashSet<String>,
     /// Sessões com a aba Portas na fileira, aberta pelo "+" e fechada no × dela.
@@ -292,7 +294,7 @@ impl Default for Side {
     fn default() -> Self {
         let saved = appearance::get();
         Self { open: true, menu: false, width: saved.side_width, browser_width: saved.side_browser_width, drag: None, shortcuts: None, project: ProjectShortcuts::default(), cost: None, cost_task: None, cost_gen: 0, orq: Default::default(),
-            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, files_partial: None, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, run_task: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), detached_browsers: HashMap::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
+            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, files_partial: None, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, run_task: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), detached_browsers: HashMap::new(), popouts_opening: HashSet::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
             #[cfg(target_os = "linux")] warm: None,
             shortcut_terms: HashMap::new(), shortcut_focus: HashMap::new(), shortcut_running: HashMap::new(), shortcut_recheck: HashMap::new() }
     }

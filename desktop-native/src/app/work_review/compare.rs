@@ -4,7 +4,7 @@
 //! ←/→ trocam. O Esc é do diálogo, que devolve o foco a quem abriu.
 use super::*;
 use crate::app::visual::model::{self as visual, Shot};
-use gpui_kit::component::{DialogId, slider::{Slider, SliderEvent, SliderState}};
+use gpui_kit::component::{dialog::DialogId, slider::{Slider, SliderEvent, SliderState}};
 
 /// Folga do diálogo às bordas da janela e o que ele gasta além do palco (respiro e borda), como no visor.
 const EDGE: f32 = 24.;
@@ -661,7 +661,7 @@ pub(in crate::app) fn open(images: Images, pairs: Vec<Pair>, index: usize, label
 /// O foco vem de quem chama: a cortina pode estar no meio de um `update`, que não deixa ser lida.
 fn show(compare: Entity<Compare>, focus: FocusHandle, window: &mut Window, cx: &mut App) -> DialogId {
     let shown = compare.clone();
-    let id = window.open_dialog_with_id(cx, move |dialog, window, cx| {
+    let id = window.open_dialog(cx, move |dialog, window, cx| {
         let (w, h) = shown.update(cx, |compare, cx| compare.stage(window, cx));
         let top = ((dialog_view(window).1 - h - CHROME_H) / 2.).max(EDGE);
         dialog.w(px(w + CHROME_W)).margin_top(px(top)).close_button(false).child(shown.clone())

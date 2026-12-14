@@ -1,5 +1,6 @@
 use super::*;
-use chrono::{NaiveDate, NaiveTime, TimeZone};
+use chrono::{NaiveDate, TimeZone};
+use jiff::civil;
 use gpui_kit::component::{
     date_picker::{DatePicker, DatePickerState},
     time_field::{TimeField, TimeFieldState},
@@ -114,7 +115,7 @@ impl Editor {
             .unwrap_or_else(|| vec![1, 2, 3, 4, 5]);
         let date = cx.new(|cx| {
             let mut state = DatePickerState::new(window, cx).date_format("%d/%m/%Y");
-            if let Ok(date) = NaiveDate::parse_from_str(&date, "%Y-%m-%d") {
+            if let Ok(date) = civil::Date::strptime("%Y-%m-%d", &date) {
                 state.set_date(date, window, cx);
             }
             state
@@ -122,7 +123,7 @@ impl Editor {
         let time = cx.new(|cx| {
             let mut state = TimeFieldState::new(window, cx);
             state.set_time(
-                NaiveTime::parse_from_str(&time, "%H:%M").unwrap_or(NaiveTime::MIN),
+                civil::Time::strptime("%H:%M", &time).unwrap_or(civil::Time::midnight()),
                 window,
                 cx,
             );
@@ -217,16 +218,19 @@ impl Editor {
                     .timezone
                     .parse::<chrono_tz::Tz>()
                     .map_err(|_| t("scheduled_invalid_date"))?;
+                let local = NaiveDate::from_ymd_opt(date.year().into(), date.month() as u32, date.day() as u32)
+                    .and_then(|date| date.and_hms_opt(time.hour() as u32, time.minute() as u32, 0))
+                    .ok_or_else(|| t("scheduled_invalid_date"))?;
                 // Horário inexistente ou repetido pelo horário de verão exige outra escolha, nunca um offset adivinhado.
                 let at = zone
-                    .from_local_datetime(&date.and_time(time))
+                    .from_local_datetime(&local)
                     .single()
                     .ok_or_else(|| t("scheduled_invalid_date"))?;
                 // O servidor valida o futuro com o relógio dele; o relógio deste aparelho pode estar adiantado.
                 json!({"kind":"once", "at":at.to_rfc3339()})
             }
             _ => {
-                json!({"kind":"weekly", "time":time.format("%H:%M").to_string(), "weekdays":self.weekdays})
+                json!({"kind":"weekly", "time":time.strftime("%H:%M").to_string(), "weekdays":self.weekdays})
             }
         };
         let mut body = json!({"name":name, "prompt":prompt, "enabled":self.enabled,"schedule":schedule});
