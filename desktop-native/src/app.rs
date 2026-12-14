@@ -502,12 +502,6 @@ fn jump_fade(el: Div, id: &'static str, cx: &App) -> AnyElement {
 /// Quais botões de navegação aparecem.
 pub(super) struct JumpButtons { own: bool, own_disabled: bool, latest: bool }
 
-fn own_messages_pill(cx: &App) -> Button {
-    floating_pill("my-messages", theme::border_strong(), cx).pl(px(11.))
-        .icon(Icon::new(IconName::ArrowUp).size(px(13.)).text_color(theme::faint()))
-        .label(tr("my_messages")).accessibility_label(tr("my_messages")).tooltip(tr("my_messages_hint"))
-}
-
 /// `in_column` que cede altura quando falta espaço: o conteúdo precisa encolher ou rolar por conta própria.
 fn in_column_with(el: impl IntoElement, shrink: bool) -> Div {
     div().w_full().when(shrink, |row| row.flex_shrink(1.).min_h_0()).when(!shrink, |row| row.flex_shrink_0())
@@ -7083,20 +7077,12 @@ impl Hangar {
     }
 
     fn render_jump_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // Com o marcador de mensagens na tela, os dois botões ficam nele.
-        if self.rail_shown() { return None; }
-        let show = self.jump_buttons();
-        if !show.latest && !show.own { return None; }
+        // Com o marcador de mensagens na tela, os dois botões ficam nele; sem ele, Minhas mensagens não aparece.
+        if self.rail_shown() || !self.jump_buttons().latest { return None; }
         let wrap = div().flex_shrink_0().w_full().py_2().flex().flex_wrap().gap_2().justify_center()
-            .when(show.own, |el| {
-                let pill = own_messages_pill(cx)
-                    .disabled(show.own_disabled)
-                    .on_click(cx.listener(|this, _, _, cx| this.jump_to_previous_message(cx)));
-                el.child(popup::anchor(div().relative().child(floating_material(pill, 15.)), crate::tour::anchors::MY_MESSAGES))
-            })
-            .when(show.latest, |el| el.child(floating_material(floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
+            .child(floating_material(floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
                 .icon(Icon::new(IconName::ArrowDown).size(px(13.)).text_color(theme::faint())).label(tr("latest"))
-                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))), 15.)));
+                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))), 15.));
         Some(jump_fade(wrap, "jump-latest-in", cx))
     }
 
