@@ -59,7 +59,10 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
   getString: () => undefined, getNumber: () => undefined, getBoolean: () => undefined, set: vi.fn(), remove: vi.fn(),
 }) }));
 vi.mock('../config/InfoNotice', () => ({ InfoNotice: ({ text }: { text: string }) => createElement('p', null, text) }));
-vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('lucide-react-native', async (original) => ({
+  ...await original<typeof import('lucide-react-native')>(),
+  TriangleAlert: () => createElement('i', { 'data-warning': true }),
+}));
 vi.mock('../../ui/AnchoredPanel', () => ({ AnchoredPanel: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? createElement('div', null, children) : null) }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: () => {}, erro: () => {} } }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: () => {}, success: () => {}, error: () => {} } }));
@@ -154,6 +157,9 @@ describe('tela Status', () => {
     if (surface === 'resumo') await tap(c, m.status_icon_label());
     await tap(c, surface === 'tela' ? `Casa, ${m.status_pop_bad_one()}` : `Casa, ${m.status_error_title()}`);
     expect(c.textContent).toContain(m.status_error_title());
+    const machine = button(c, `Casa, ${m.status_error_title()}`);
+    expect(machine).not.toBeNull();
+    expect(machine?.querySelector('[data-warning]')).toBeNull();
     pending = true;
     await tap(c, m.status_retry());
     expect(button(c, m.status_retry())).toBeNull();

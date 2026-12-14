@@ -28,8 +28,8 @@ function MiniRings({ item }: { item: RailItem }) {
   const c = useSettingsColors();
   return <View style={{ width: RING, height: RING, opacity: item.unreachable ? 0.45 : 1 }}>
     <HealthGlyph dims={DIMS} glow={null} bands={item.bands} badge={item.bad > 0 ? String(item.bad) : null} mark={false} />
-    {item.failed || item.unreachable ? <View style={{ position: 'absolute', bottom: 0, right: -3 }}>
-      <Icon name={item.unreachable ? 'X' : 'TriangleAlert'} size={12} color={c.text} />
+    {item.unreachable ? <View style={{ position: 'absolute', bottom: 0, right: -3 }}>
+      <Icon name="X" size={12} color={c.text} />
     </View> : null}
   </View>;
 }

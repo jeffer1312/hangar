@@ -349,7 +349,7 @@ pub(crate) fn rail_item(i: usize, item: &RailItem, on: bool, wide: bool) -> Stat
     let text = machine_text(item);
     let (color, state) = match item.reach {
         Reach::Unreachable => (theme::warning(), tr("status_peer_down")),
-        Reach::Failed => (theme::warning(), tr("status_machine_unknown")),
+        Reach::Failed => (theme::muted(), tr("status_machine_unknown")),
         Reach::Loading => (theme::muted(), tr("loading")),
         Reach::Ready if item.this => (theme::success(), tr("status_machine_this")),
         Reach::Ready => (theme::success(), tr("status_machine_up")),
