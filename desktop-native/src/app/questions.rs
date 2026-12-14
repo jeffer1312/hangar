@@ -108,8 +108,8 @@ fn text_view(text: &str, scope: &str, html: String) -> TextView {
         .selection_format(SelectionFormat::Plain).selectable(true).scrollable(false).on_link_click(open_web_link)
 }
 
-// O kit lê `<pre>` como bloco de código, que perde os links: a quebra vira `<br>` e o espaço que o HTML juntaria, um
-// espaço inquebrável (o minificador do kit só junta espaço ASCII).
+// O kit lê `<pre>` como bloco de código, que perde os links: a quebra vira `<br>` e o espaço que o HTML juntaria, a
+// entidade, que o minificador do kit não junta e a cópia devolve como espaço comum.
 fn keep_whitespace(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let (mut in_tag, mut line_start, mut after_space) = (false, true, false);
@@ -122,8 +122,8 @@ fn keep_whitespace(html: &str) -> String {
         match ch {
             '<' => { in_tag = true; out.push(ch); }
             '\n' => { out.push_str("<br>"); (line_start, after_space) = (true, false); continue; }
-            '\t' => { out.push_str("\u{a0}\u{a0}\u{a0}\u{a0}"); (line_start, after_space) = (false, true); continue; }
-            ' ' if line_start || after_space => out.push('\u{a0}'),
+            '\t' => { out.push_str("&#9;"); (line_start, after_space) = (false, true); continue; }
+            ' ' if line_start || after_space => { out.push_str("&#32;"); (line_start, after_space) = (false, true); continue; }
             _ => out.push(ch),
         }
         (line_start, after_space) = (false, ch == ' ');
@@ -810,7 +810,7 @@ mod tests {
     #[test]
     fn question_html_keeps_line_breaks_indent_and_links_without_pre() {
         let html = super::keep_whitespace("1.  um\n  dois\t<a href=\"http://x.test/a b\">x</a>");
-        assert_eq!(html, "1. \u{a0}um<br>\u{a0}\u{a0}dois\u{a0}\u{a0}\u{a0}\u{a0}<a href=\"http://x.test/a b\">x</a>");
+        assert_eq!(html, "1. &#32;um<br>&#32;&#32;dois&#9;<a href=\"http://x.test/a b\">x</a>");
     }
 
     struct QuestionSurface {

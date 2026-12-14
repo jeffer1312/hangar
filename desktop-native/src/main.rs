@@ -371,12 +371,12 @@ fn main() {
             cx.new(|cx| Root::new(view, window, cx).bg(rgba(0x00000000)))
         });
         // O atualizador só dá o app por vivo depois que a janela abriu.
-        cx.spawn(async move |_| {
+        cx.spawn(async move |cx| {
             opening.await.expect("open native window");
             update::report_alive();
+            cx.update(|cx| cx.activate(true));
         }).detach();
         cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { cx.quit(); } }).detach();
-        cx.activate(true);
     });
 }
 

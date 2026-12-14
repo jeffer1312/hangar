@@ -327,6 +327,13 @@ impl Hangar {
                 this.side.popouts_opening.remove(&map_key);
                 match opened {
                     Ok(window_handle) => {
+                        // A página pode ter fechado enquanto a janela abria: sem ela, a janela nova não fica órfã.
+                        let (key, remote) = (&map_key.0, map_key.1);
+                        let open = if remote { this.side.remote_browsers.contains_key(key) } else { this.side.browsers.contains_key(key) };
+                        if !open {
+                            let _ = window_handle.update(cx, |_, window, _| window.remove_window());
+                            return;
+                        }
                         this.side.detached_browsers.insert(map_key, DetachedWindow {
                             handle: window_handle.into(),
                             content,
