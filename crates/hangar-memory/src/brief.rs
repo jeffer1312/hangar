@@ -26,6 +26,7 @@ pub fn opening(notes: &[Note]) -> (String, Vec<(String, u64)>) {
             Kind::Decision => "Decisão",
             Kind::Solution => "Solução",
             Kind::Summary => "Resumo",
+            Kind::Inbox => "Entrada",
         };
         let pin = match (note.pinned, note.kind) {
             (false, _) => "",

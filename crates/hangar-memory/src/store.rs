@@ -4,6 +4,7 @@ pub(crate) mod git;
 mod hit;
 mod index;
 pub(crate) mod okf;
+mod query;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,9 +20,11 @@ use hangar_dream::secrets::scrub;
 use crate::Error;
 
 pub use hit::{EvidenceStatus, Origin, Relation, SearchHit};
+pub use okf::relative_link;
 
 pub const REVIEW_SOURCES: usize = 128;
 const MAX_NOTE_BYTES: u64 = 128 * 1024;
+pub(crate) const RUNTIME_DIR: &str = ".hangar";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,6 +34,75 @@ pub enum Kind {
     Summary,
     Decision,
     Solution,
+    Inbox,
+}
+
+/// Subpasta OKF padrão correspondente a cada categoria de nota.
+pub fn category_dir(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Decision => "decisions",
+        Kind::Solution => "solutions",
+        Kind::Note => "notes",
+        Kind::Summary => "sessions",
+        Kind::Inbox => "inbox",
+    }
+}
+
+/// Normaliza texto livre em um slug ASCII seguro para Concept ID OKF (1..=48 caracteres).
+pub fn slugify(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(48));
+    let mut last_dash = true;
+    for ch in text.chars() {
+        let mapped = match ch {
+            'a'..='z' | '0'..='9' => Some(ch),
+            'A'..='Z' => Some(ch.to_ascii_lowercase()),
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => Some('a'),
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => Some('e'),
+            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => Some('i'),
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => Some('o'),
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => Some('u'),
+            'ç' | 'Ç' => Some('c'),
+            'ñ' | 'Ñ' => Some('n'),
+            _ => None,
+        };
+        if let Some(c) = mapped {
+            if out.len() >= 48 {
+                break;
+            }
+            out.push(c);
+            last_dash = false;
+        } else if !last_dash && out.len() < 48 {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_owned();
+    if trimmed.is_empty() || !valid_segment(&trimmed) {
+        "nota".to_owned()
+    } else {
+        trimmed
+    }
+}
+
+/// Gera um Concept ID OKF no formato `<categoria>/<slug>` (com sufixo opcional).
+pub fn slug_id(kind: Kind, title: &str, suffix: Option<&str>) -> String {
+    let dir = category_dir(kind);
+    let mut slug = slugify(title);
+    if let Some(sfx) = suffix.filter(|s| !s.is_empty()) {
+        let max_base = 63usize.saturating_sub(sfx.len());
+        if slug.len() > max_base {
+            slug.truncate(max_base);
+            slug = slug.trim_end_matches('-').to_owned();
+        }
+        if slug.is_empty() {
+            slug = "nota".to_owned();
+        }
+        slug = format!("{slug}-{sfx}");
+    }
+    if !valid_segment(&slug) {
+        slug = "nota".to_owned();
+    }
+    format!("{dir}/{slug}")
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -87,14 +159,25 @@ impl Note {
     }
 }
 
+pub struct LocalSearch {
+    pub hits: Vec<SearchHit>,
+    pub confident: bool,
+    pub identifier: bool,
+}
+
 pub struct Store {
     pub(crate) root: PathBuf,
+    project: Option<String>,
+    label: Option<String>,
 }
 
 impl Store {
     /// # Errors
     /// Sem nome de diretório em UTF-8, a captura não pode verificar a pausa do projeto.
     pub fn project_id(&self) -> Result<&str, Error> {
+        if let Some(id) = self.project.as_deref() {
+            return Ok(id);
+        }
         self.root
             .file_name()
             .and_then(|name| name.to_str())
@@ -102,9 +185,84 @@ impl Store {
     }
 
     pub fn new(root: &Path) -> Self {
+        let (project, label) = read_project_meta(root);
         Self {
             root: root.to_owned(),
+            project,
+            label,
         }
+    }
+
+    pub fn with_project(
+        root: &Path,
+        project_id: impl Into<String>,
+        label: Option<String>,
+    ) -> Self {
+        let id = project_id.into();
+        let (existing_id, existing_label) = read_project_meta(root);
+        let project = if id.is_empty() { existing_id } else { Some(id) };
+        let label = label.filter(|s| !s.is_empty()).or(existing_label);
+        Self {
+            root: root.to_owned(),
+            project,
+            label,
+        }
+    }
+
+    /// Caminho da pasta no disco onde o bundle OKF deste projeto está armazenado.
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    /// Diretório oculto `.hangar/` onde ficam arquivos internos (SQLite, locks, réplica).
+    pub(crate) fn runtime_dir(&self) -> PathBuf {
+        self.root.join(RUNTIME_DIR)
+    }
+
+    /// Garante a existência de `.hangar/` (sem symlinks) e devolve o caminho do arquivo interno.
+    pub(crate) fn runtime_path(&self, name: &str) -> Result<PathBuf, Error> {
+        private_directory(&self.root)?;
+        let dir = self.runtime_dir();
+        private_directory(&dir)?;
+        if let Some(id) = self.project.as_deref() {
+            let meta_path = dir.join("project.json");
+            if !meta_path.try_exists()? {
+                reject_symlink(&meta_path)?;
+                let fallback_name = self
+                    .root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|name| {
+                        !(name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+                    });
+                let data = match self.label.as_deref().or(fallback_name) {
+                    Some(label) => serde_json::json!({"id": id, "label": label}).to_string(),
+                    None => serde_json::json!({"id": id}).to_string(),
+                };
+                let _ = hangar_core::fs::atomic_write(&meta_path, data.as_bytes());
+            }
+        }
+        let path = dir.join(name);
+        reject_symlink(&path)?;
+        Ok(path)
+    }
+
+    /// Carimbo leve (tamanho e mtime de `index.md` e `.hangar/vectors.sqlite3`) para cache de status na UI.
+    pub fn status_stamp(&self) -> (Option<(u64, u128)>, Option<(u64, u128)>) {
+        let meta = |path: PathBuf| {
+            let m = fs::symlink_metadata(path).ok()?;
+            let modified = m
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
+            Some((m.len(), modified))
+        };
+        (
+            meta(self.root.join("index.md")),
+            meta(self.runtime_dir().join("vectors.sqlite3")),
+        )
     }
 
     /// Uma nota excluída também retorna [Error::NotFound].
@@ -121,6 +279,73 @@ impl Store {
         let note = self.latest(id)?;
         let incoming = index::with_connection(self, |db| index::backlinks(db, id))?;
         Ok(SearchHit::new(note, String::new(), incoming))
+    }
+
+    /// Lê documentos especiais OKF (`index`, `log`, ou `<categoria>/index`, com ou sem `.md`)
+    /// para permitir navegação do catálogo e auditoria do log pelos agentes.
+    /// Retorna `Ok(None)` quando `id` não é um documento especial.
+    ///
+    /// # Errors
+    /// Retorna [Error::NotFound] se o arquivo especial ainda não existir, ou [Error::Unavailable]
+    /// em falhas de leitura / symlink.
+    pub fn read_meta_doc(&self, id: &str) -> Result<Option<Note>, Error> {
+        let trimmed = id.trim();
+        let clean = trimmed.strip_suffix(".md").unwrap_or(trimmed);
+        let (canonical_id, title, rel_path) = if clean == "index" {
+            ("index".to_owned(), "Índice do projeto".to_owned(), PathBuf::from("index.md"))
+        } else if clean == "log" {
+            ("log".to_owned(), "Log de alterações".to_owned(), PathBuf::from("log.md"))
+        } else if let Some(cat) = clean.strip_suffix("/index")
+            && !cat.is_empty()
+            && !cat.contains('/')
+            && valid_id(cat)
+        {
+            (
+                format!("{cat}/index"),
+                format!("Índice — {cat}"),
+                PathBuf::from(cat).join("index.md"),
+            )
+        } else {
+            return Ok(None);
+        };
+        let _lock = self.lock()?;
+        if let Some(parent) = rel_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            reject_symlink(&self.root.join(parent))?;
+        }
+        let path = self.root.join(&rel_path);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Err(Error::NotFound),
+            Err(err) => return Err(err.into()),
+        };
+        if meta.is_symlink() || !meta.is_file() {
+            return Err(Error::Unavailable);
+        }
+        const MAX_META_DOC_BYTES: u64 = 256 * 1024;
+        if meta.len() > MAX_META_DOC_BYTES {
+            return Err(Error::Invalid);
+        }
+        // Editado fora do Store, o catálogo pode trazer credencial, como uma nota comum.
+        let body = scrub(&fs::read_to_string(&path)?).into_owned();
+        let updated_at = meta
+            .modified()
+            .ok()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(Utc::now);
+        Ok(Some(Note {
+            id: canonical_id,
+            revision: 0,
+            title,
+            body,
+            kind: Kind::Note,
+            evidence: None,
+            pinned: false,
+            validity: Validity::Current,
+            updated_at,
+            links: Vec::new(),
+            backlinks: Vec::new(),
+            reviewed_versions: Vec::new(),
+        }))
     }
 
     /// O marcador prevalece sobre o histórico e impede a recriação pelo mesmo ID.
@@ -141,8 +366,8 @@ impl Store {
         let _ = self.note_path(id)?;
         private_directory(&self.root)?;
         index::invalidate(self, id)?;
-        let index_md = self.build_index(None, Some(id))?;
-        git::commit_delete(&self.root, id, expected_revision, &index_md)
+        let indexes = self.build_indexes(None, Some(id))?;
+        git::commit_delete(&self.root, id, expected_revision, &indexes)
     }
 
     /// Busca até 100 notas vigentes. Sem termos, lista as fixadas primeiro.
@@ -163,10 +388,37 @@ impl Store {
     /// # Errors
     /// Retorna os mesmos erros de [Self::search].
     pub fn search_hits(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, Error> {
+        Ok(self.search_local(query, limit)?.hits)
+    }
+
+    /// Busca local com pontuação (IDF, título, BM25, proximidade) e indicação de confiança
+    /// para decidir se uma consulta precisa escalar para busca vetorial externa.
+    ///
+    /// # Errors
+    /// Retorna os mesmos erros de [Self::search].
+    pub fn search_local(&self, query: &str, limit: usize) -> Result<LocalSearch, Error> {
+        self.search_local_bounded(query, limit, limit)
+    }
+
+    /// Variante usada pela cascata: lê do disco apenas `limit` notas quando o resultado local já
+    /// tem alta confiança, evitando parsear `escalate_limit` arquivos sem necessidade.
+    ///
+    /// # Errors
+    /// Retorna os mesmos erros de [Self::search].
+    pub fn search_local_bounded(
+        &self,
+        query: &str,
+        limit: usize,
+        escalate_limit: usize,
+    ) -> Result<LocalSearch, Error> {
         if query.len() > 1024 || query.contains('\0') {
             return Err(Error::Invalid);
         }
-        self.find(query.trim(), limit.min(100))
+        self.find(
+            query.trim(),
+            limit.min(100),
+            escalate_limit.max(limit).min(100),
+        )
     }
 
     /// Exporta as notas vigentes de um projeto, sem o teto da busca interativa.
@@ -175,25 +427,52 @@ impl Store {
     /// Retorna [Error::Unavailable] se a leitura ou a reconstrução do índice falhar.
     pub fn current_notes(&self) -> Result<Vec<Note>, Error> {
         Ok(self
-            .find("", i64::MAX as usize)?
+            .find("", i64::MAX as usize, i64::MAX as usize)?
+            .hits
             .into_iter()
             .map(|hit| hit.note)
             .collect())
     }
 
-    fn find(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, Error> {
+    fn find(
+        &self,
+        query: &str,
+        limit: usize,
+        escalate_limit: usize,
+    ) -> Result<LocalSearch, Error> {
         let _lock = self.lock()?;
         index::with_connection(self, |db| {
-            let mut notes = Vec::new();
-            for (id, snippet) in index::search(db, query, limit)? {
-                let note = match self.latest(&id) {
+            let outcome = index::search(db, query, escalate_limit)?;
+            let take = if outcome.confident {
+                limit
+            } else {
+                escalate_limit
+            };
+            let snapshot = git::current_revisions_snapshot(&self.root)?;
+            let mut hits = Vec::new();
+            let mut top_delivered = false;
+            for (rank, (id, snippet)) in outcome.rows.into_iter().take(take).enumerate() {
+                // Fora do snapshot fica a nota sem histórico Git, que `get` lê; excluída ou desfeita sai.
+                let read = match snapshot.get(&id) {
+                    Some(&revision) => {
+                        read_working_file(&self.note_path(&id)?, &id, Some(revision))
+                    }
+                    None => self.latest(&id),
+                };
+                let note = match read {
                     Ok(note) if note.validity == Validity::Current => note,
                     Ok(_) | Err(Error::NotFound) => continue,
                     Err(error) => return Err(error),
                 };
-                notes.push(SearchHit::new(note, snippet, index::backlinks(db, &id)?));
+                top_delivered |= rank == 0;
+                hits.push(SearchHit::new(note, snippet, index::backlinks(db, &id)?));
             }
-            Ok(notes)
+            Ok(LocalSearch {
+                // A confiança é do primeiro candidato: descartado, a cascata precisa escalar.
+                confident: outcome.confident && (query.is_empty() || top_delivered),
+                identifier: outcome.identifier && !hits.is_empty(),
+                hits,
+            })
         })
     }
 
@@ -225,8 +504,229 @@ impl Store {
         self.write(draft, false, versions)
     }
 
-    pub(crate) fn import_note(&self, draft: Draft) -> Result<Note, Error> {
-        self.write(draft, true, Vec::new())
+    pub(crate) fn import_batch(&self, batch: &str, drafts: Vec<Draft>) -> Result<Vec<Note>, Error> {
+        if drafts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _lock = self.lock()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut notes = Vec::with_capacity(drafts.len());
+        let now = Utc::now();
+        for draft in drafts {
+            let id = draft
+                .id
+                .unwrap_or_else(|| hangar_core::ids::random_hex(16));
+            if !seen.insert(id.clone()) {
+                return Err(Error::Invalid);
+            }
+            let _ = self.note_path(&id)?;
+            if git::deleted(&self.root, &id)? {
+                return Err(Error::Conflict);
+            }
+            let current = git::revisions(&self.root, &id)?
+                .first()
+                .copied()
+                .unwrap_or_default();
+            let undone = current > 0 && git::import_undone(&self.root, &id, current)?;
+            if !(current == 0 || undone) || (current > 0 && crate::replica::has_conflict(self, &id)?)
+            {
+                return Err(Error::Conflict);
+            }
+            let mut note = Note {
+                id,
+                revision: current.checked_add(1).ok_or(Error::Unavailable)?,
+                title: draft.title,
+                body: draft.body,
+                kind: draft.kind,
+                evidence: draft.evidence,
+                reviewed_versions: Vec::new(),
+                pinned: draft.pinned,
+                validity: draft.validity,
+                updated_at: now,
+                links: Vec::new(),
+                backlinks: Vec::new(),
+            };
+            sanitize(&mut note)?;
+            notes.push(note);
+        }
+        private_directory(&self.root)?;
+        crate::replica::dirty(self)?;
+        let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
+        index::invalidate_batch(self, &ids)?;
+        let indexes = self.build_indexes_batch(&notes, &[])?;
+        git::commit_batch(&self.root, batch, &notes, &indexes)?;
+        // O lote já está publicado e o recibo depende deste retorno; os IDs seguem em `pending`
+        // e a próxima consulta reindexa se o FTS falhar aqui.
+        let _ = index::index_batch(self, &notes);
+        Ok(notes)
+    }
+
+    /// Absorve arquivos `.md` soltos em `inbox/` (colocados manualmente pelo usuário)
+    /// para o formato OKF versionado no Git local, passando por `scrub`.
+    ///
+    /// # Errors
+    /// Retorna [Error::Unavailable] em falhas de leitura/escrita ou symlinks inválidos.
+    pub fn ingest_inbox(&self) -> Result<Vec<Note>, Error> {
+        let inbox_dir = self.root.join("inbox");
+        reject_symlink(&inbox_dir)?;
+        let entries = match fs::read_dir(&inbox_dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+        let mut raw_files = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            if ft.is_symlink() || !ft.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with('.')
+                || !name.ends_with(".md")
+                || name.eq_ignore_ascii_case("index.md")
+                || name.eq_ignore_ascii_case("log.md")
+            {
+                continue;
+            }
+            raw_files.push((name, entry.path()));
+        }
+        if raw_files.is_empty() {
+            return Ok(Vec::new());
+        }
+        raw_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut ingested = Vec::new();
+        for (file_name, path) in raw_files {
+            let stem = file_name.strip_suffix(".md").unwrap_or(&file_name);
+            let candidate_id = format!("inbox/{stem}");
+            let tracked = {
+                let _lock = self.lock()?;
+                valid_id(&candidate_id)
+                    && (git::deleted(&self.root, &candidate_id)?
+                        || !git::revisions(&self.root, &candidate_id)?.is_empty())
+            };
+            if tracked {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_symlink()
+                || !meta.is_file()
+                || meta.len() == 0
+                || meta.len() > MAX_NOTE_BYTES
+            {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if raw.contains('\0') {
+                continue;
+            }
+            let clean = raw.replace("\r\n", "\n");
+            let trimmed = clean.trim_start_matches('\u{feff}').trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (title, body) = if let Ok(concept) = okf::parse_concept(trimmed, Some(&file_name)) {
+                (concept.title, concept.body)
+            } else {
+                let (first, rest) = trimmed.split_once('\n').unwrap_or((trimmed, ""));
+                if let Some(h1) = first.strip_prefix("# ").map(str::trim).filter(|s| !s.is_empty())
+                {
+                    let body = if rest.trim().is_empty() {
+                        trimmed.to_owned()
+                    } else {
+                        rest.trim().to_owned()
+                    };
+                    (h1.to_owned(), body)
+                } else {
+                    (stem.replace(['_', '-'], " "), trimmed.to_owned())
+                }
+            };
+            let title = scrub(&title).into_owned();
+            let body = scrub(&body).into_owned();
+            let desired_id = if valid_id(&candidate_id) {
+                Some(candidate_id)
+            } else {
+                None
+            };
+            // A gravação também limpa a evidência; a cópia já salva só é achada na mesma forma.
+            let evidence = scrub(&format!("Inbox: {file_name}")).into_owned();
+            if desired_id.is_none() && self.ingested_copy(&title, &body, &evidence)? {
+                // Rodada anterior salvou a nota e não conseguiu apagar a origem: só falta a limpeza.
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            let saved = match self.save(Draft {
+                id: desired_id,
+                title,
+                body,
+                kind: Kind::Inbox,
+                evidence: Some(evidence),
+                ..Draft::default()
+            }) {
+                Ok(note) => note,
+                Err(Error::Invalid | Error::Conflict) => continue,
+                Err(err) => return Err(err),
+            };
+            let target_path = self.root.join(format!("{}.md", saved.id));
+            if target_path != path {
+                let _ = fs::remove_file(&path);
+            }
+            ingested.push(saved);
+        }
+        Ok(ingested)
+    }
+
+    /// Procura, nos IDs que [Self::allocate_slug_id] tentaria, a nota já salva deste arquivo da inbox.
+    fn ingested_copy(&self, title: &str, body: &str, evidence: &str) -> Result<bool, Error> {
+        let _lock = self.lock()?;
+        for n in 1..=99u32 {
+            let suffix = (n > 1).then(|| n.to_string());
+            let id = slug_id(Kind::Inbox, title, suffix.as_deref());
+            if !valid_id(&id) || self.id_is_free(&id)? {
+                return Ok(false);
+            }
+            match self.latest(&id) {
+                Ok(note)
+                    if note.title == title
+                        && note.evidence.as_deref() == Some(evidence)
+                        && note.body == body =>
+                {
+                    return Ok(true);
+                }
+                Ok(_) | Err(Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
+    }
+
+    fn allocate_slug_id(&self, kind: Kind, title: &str) -> Result<String, Error> {
+        let base = slug_id(kind, title, None);
+        if self.id_is_free(&base)? {
+            return Ok(base);
+        }
+        for n in 2..=99 {
+            let candidate = slug_id(kind, title, Some(&n.to_string()));
+            if self.id_is_free(&candidate)? {
+                return Ok(candidate);
+            }
+        }
+        Ok(slug_id(kind, title, Some(&hangar_core::ids::random_hex(4))))
+    }
+
+    fn id_is_free(&self, id: &str) -> Result<bool, Error> {
+        if !valid_id(id) {
+            return Ok(false);
+        }
+        let path = self.note_path(id)?;
+        Ok(!path.try_exists()?
+            && !git::deleted(&self.root, id)?
+            && git::revisions(&self.root, id)?.is_empty())
     }
 
     fn write(
@@ -235,8 +735,12 @@ impl Store {
         importing: bool,
         reviewed_versions: Vec<String>,
     ) -> Result<Note, Error> {
-        let id = draft.id.unwrap_or_else(|| hangar_core::ids::random_hex(16));
         let _lock = self.lock()?;
+        let id = match draft.id {
+            Some(id) => id,
+            // O slug vira nome de arquivo e ref Git: segredo no título não pode chegar lá.
+            None => self.allocate_slug_id(draft.kind, &scrub(&draft.title))?,
+        };
         let _ = self.note_path(&id)?;
         if git::deleted(&self.root, &id)? {
             return Err(Error::Conflict);
@@ -269,7 +773,10 @@ impl Store {
             backlinks: Vec::new(),
         };
         sanitize(&mut note)?;
-        if current > 0 && !importing && note.kind == Kind::Summary && note.id.starts_with("dream-")
+        if current > 0
+            && !importing
+            && note.kind == Kind::Summary
+            && is_dream_note_id(&note.id)
         {
             let previous = read_revision(self, &note.id, current)?;
             // Fixar a síntese não torna as mesmas fontes pendentes em outra máquina.
@@ -285,8 +792,8 @@ impl Store {
         private_directory(&self.root)?;
         crate::replica::dirty(self)?;
         note.backlinks = hit::ids(&index::invalidate(self, &note.id)?);
-        let index_md = self.build_index(Some(&note), None)?;
-        git::commit_write(&self.root, &note, current == 0, &index_md)?;
+        let indexes = self.build_indexes(Some(&note), None)?;
+        git::commit_write(&self.root, &note, current == 0, &indexes)?;
         Ok(note)
     }
 
@@ -352,10 +859,20 @@ impl Store {
             }
         }
         crate::replica::dirty(self)?;
-        for (id, revision) in pending {
-            if batch.is_some() {
-                self.undo_revision(id, revision)?;
-            } else {
+        if let Some(batch) = batch {
+            if !pending.is_empty() {
+                private_directory(&self.root)?;
+                let items: Vec<(String, u64)> = pending
+                    .into_iter()
+                    .map(|(id, rev)| (id.to_owned(), rev))
+                    .collect();
+                let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+                index::invalidate_batch(self, &ids)?;
+                let indexes = self.build_indexes_batch(&[], &ids)?;
+                git::commit_undo_batch(&self.root, batch, &items, &indexes)?;
+            }
+        } else {
+            for (id, revision) in pending {
                 self.mark_deleted(id, revision)?;
             }
         }
@@ -368,6 +885,19 @@ impl Store {
         let _lock = self.lock()?;
         let _ = self.note_path(id)?;
         git::deleted(&self.root, id)
+    }
+
+    /// Versões de uma nota excluída, da mais recente para a mais antiga; vazio se ela não foi excluída.
+    pub(crate) fn deleted_history(&self, id: &str) -> Result<Vec<Note>, Error> {
+        let _lock = self.lock_for(Some(id))?;
+        let _ = self.note_path(id)?;
+        if !git::deleted(&self.root, id)? {
+            return Ok(Vec::new());
+        }
+        git::revisions(&self.root, id)?
+            .into_iter()
+            .map(|revision| read_committed_revision(self, id, revision))
+            .collect()
     }
 
     pub(crate) fn latest(&self, id: &str) -> Result<Note, Error> {
@@ -393,13 +923,78 @@ impl Store {
     }
 
     fn lock_for(&self, history: Option<&str>) -> Result<fs::File, Error> {
-        private_directory(&self.root)?;
-        let path = self.root.join("store.lock");
-        reject_symlink(&path)?;
+        let path = self.runtime_path("store.lock")?;
         let lock = lock_file(&path)?;
+        self.migrate_legacy_runtime_files()?;
         git::recover(self)?;
         crate::replica::recover(self, history)?;
         Ok(lock)
+    }
+
+    /// Move arquivos internos antigos da raiz do projeto para `.hangar/`.
+    fn migrate_legacy_runtime_files(&self) -> Result<(), Error> {
+        fn plain_file(path: &Path) -> bool {
+            fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.is_symlink())
+        }
+        let runtime = self.runtime_dir();
+        for removable in [
+            "store.lock",
+            "index.sqlite3",
+            "index.sqlite3-journal",
+            "index.sqlite3-wal",
+            "index.sqlite3-shm",
+        ] {
+            let old = self.root.join(removable);
+            if fs::symlink_metadata(&old).is_ok_and(|m| m.is_file() && !m.is_symlink()) {
+                let _ = fs::remove_file(old);
+            }
+        }
+        for movable in [
+            "vectors.sqlite3",
+            "vectors.sqlite3-journal",
+            "vectors.sqlite3-wal",
+            "vectors.sqlite3-shm",
+        ] {
+            let old = self.root.join(movable);
+            let dst = runtime.join(movable);
+            if plain_file(&old) {
+                if !dst.exists() {
+                    let _ = fs::rename(&old, &dst);
+                } else {
+                    let _ = fs::remove_file(&old);
+                }
+            }
+        }
+        // Sem estes arquivos a recuperação seguiria sem a operação pendente. Com o destino ocupado,
+        // a origem não é apagada: um diário pendente passa numa trava seguinte, depois que a
+        // recuperação limpar o destino.
+        for state in ["replica.json", "replica.pending", "replica.dirty", "git.pending"] {
+            let old = self.root.join(state);
+            let dst = runtime.join(state);
+            if plain_file(&old) && !dst.try_exists()? {
+                fs::rename(&old, &dst)?;
+            }
+        }
+        // Recibos `import-<lote>.json` da versão anterior: sem eles o Undo do lote falha.
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(file) = name.to_str() else {
+                continue;
+            };
+            let receipt = file
+                .strip_prefix("import-")
+                .and_then(|rest| rest.strip_suffix(".json"))
+                .is_some_and(|batch| {
+                    batch.len() == 32 && batch.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+            let old = entry.path();
+            let dst = runtime.join(file);
+            if receipt && plain_file(&old) && !dst.try_exists()? {
+                let _ = fs::rename(&old, &dst);
+            }
+        }
+        Ok(())
     }
 
     // A réplica já conferiu a causalidade e mantém a trava até confirmar o cursor.
@@ -411,21 +1006,30 @@ impl Store {
         }
         index::invalidate(self, &note.id)?;
         let is_create = git::revisions(&self.root, &note.id)?.is_empty();
-        let index_md = self.build_index(Some(note), None)?;
-        git::commit_write(&self.root, note, is_create, &index_md)
+        let indexes = self.build_indexes(Some(note), None)?;
+        git::commit_write(&self.root, note, is_create, &indexes)
     }
 
     pub(crate) fn undo_revision(&self, id: &str, revision: u64) -> Result<(), Error> {
         let _ = self.note_path(id)?;
         private_directory(&self.root)?;
         index::invalidate(self, id)?;
-        let index_md = self.build_index(None, Some(id))?;
-        git::commit_undo(&self.root, id, revision, &index_md)
+        let indexes = self.build_indexes(None, Some(id))?;
+        git::commit_undo(&self.root, id, revision, &indexes)
     }
 
     pub(crate) fn note_path(&self, id: &str) -> Result<PathBuf, Error> {
         if !valid_id(id) {
             return Err(Error::Invalid);
+        }
+        if let Some((dir, _)) = id.split_once('/') {
+            let parent = self.root.join(dir);
+            match fs::symlink_metadata(&parent) {
+                Ok(meta) if meta.is_symlink() || !meta.is_dir() => return Err(Error::Unavailable),
+                Ok(_) => (),
+                Err(error) if error.kind() == ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
         }
         let path = self.root.join(format!("{id}.md"));
         match fs::symlink_metadata(&path) {
@@ -439,7 +1043,8 @@ impl Store {
         Ok(path)
     }
 
-    /// Lista os IDs presentes como arquivos `.md` de conceito no working tree do bundle.
+    /// Lista os IDs presentes como arquivos `.md` de conceito no working tree do bundle
+    /// (na raiz e em subpastas OKF de 1 nível, como `decisions/`, `solutions/`, `notes/`, `sessions/`, `inbox/`).
     pub(crate) fn active_ids(&self) -> Result<Vec<String>, Error> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
@@ -453,20 +1058,49 @@ impl Store {
             let Some(file) = name.to_str() else {
                 continue;
             };
-            if matches!(file, "index.md" | "log.md") {
-                continue;
-            }
-            let Some(id) = file.strip_suffix(".md") else {
-                continue;
-            };
-            if !valid_id(id) {
+            if file.starts_with('.') || matches!(file, "index.md" | "log.md") {
                 continue;
             }
             let file_type = entry.file_type()?;
-            if file_type.is_symlink() || !file_type.is_file() {
-                return Err(Error::Unavailable);
+            if let Some(id) = file.strip_suffix(".md") {
+                if !valid_id(id) {
+                    continue;
+                }
+                if file_type.is_symlink() || !file_type.is_file() {
+                    return Err(Error::Unavailable);
+                }
+                ids.push(id.to_owned());
+            } else if file_type.is_dir() && !file_type.is_symlink() && valid_segment(file) {
+                for child in fs::read_dir(entry.path())? {
+                    let child = child?;
+                    let child_name = child.file_name();
+                    let Some(child_file) = child_name.to_str() else {
+                        continue;
+                    };
+                    if child_file.starts_with('.') || matches!(child_file, "index.md" | "log.md") {
+                        continue;
+                    }
+                    let Some(stem) = child_file.strip_suffix(".md") else {
+                        continue;
+                    };
+                    let id = format!("{file}/{stem}");
+                    if !valid_id(&id) {
+                        continue;
+                    }
+                    // Markdown solto na inbox só é nota depois da ingestão; antes não é OKF,
+                    // mesmo que nem seja arquivo.
+                    if file == category_dir(Kind::Inbox)
+                        && git::revisions(&self.root, &id)?.is_empty()
+                    {
+                        continue;
+                    }
+                    let child_type = child.file_type()?;
+                    if child_type.is_symlink() || !child_type.is_file() {
+                        return Err(Error::Unavailable);
+                    }
+                    ids.push(id);
+                }
             }
-            ids.push(id.to_owned());
         }
         ids.sort_unstable();
         Ok(ids)
@@ -479,28 +1113,53 @@ impl Store {
         Ok(ids.into_iter().collect())
     }
 
-    pub(crate) fn build_index(
+    pub(crate) fn build_indexes(
         &self,
         override_note: Option<&Note>,
         exclude_id: Option<&str>,
-    ) -> Result<String, Error> {
+    ) -> Result<okf::RenderedIndexes, Error> {
+        let upsert = override_note.map(|n| vec![n.clone()]).unwrap_or_default();
+        let remove = exclude_id.map(|id| vec![id.to_owned()]).unwrap_or_default();
+        self.build_indexes_batch(&upsert, &remove)
+    }
+
+    pub(crate) fn build_indexes_batch(
+        &self,
+        upsert: &[Note],
+        remove: &[String],
+    ) -> Result<okf::RenderedIndexes, Error> {
+        let skip: std::collections::HashSet<&str> = remove
+            .iter()
+            .map(String::as_str)
+            .chain(upsert.iter().map(|n| n.id.as_str()))
+            .collect();
         let mut notes = Vec::new();
+        let snapshot = git::current_revisions_snapshot(&self.root)?;
         for id in self.active_ids()? {
-            if exclude_id == Some(id.as_str()) || override_note.is_some_and(|n| n.id == id) {
+            if skip.contains(id.as_str()) {
                 continue;
             }
-            if let Ok(note) = self.latest(&id)
+            let read = match snapshot.get(&id) {
+                Some(&revision) => {
+                    let Ok(path) = self.note_path(&id) else {
+                        continue;
+                    };
+                    read_working_file(&path, &id, Some(revision))
+                }
+                None => self.latest(&id),
+            };
+            if let Ok(note) = read
                 && note.validity == Validity::Current
             {
                 notes.push(note);
             }
         }
-        if let Some(note) = override_note
-            && note.validity == Validity::Current
-        {
-            notes.push(note.clone());
+        for note in upsert {
+            if note.validity == Validity::Current {
+                notes.push(note.clone());
+            }
         }
-        Ok(okf::render_index(&notes))
+        Ok(okf::render_indexes(&notes))
     }
 }
 
@@ -512,11 +1171,17 @@ pub(crate) fn import_undone(store: &Store, id: &str, revision: u64) -> Result<bo
     git::import_undone(&store.root, id, revision)
 }
 
+pub(crate) fn current_revisions_snapshot(
+    store: &Store,
+) -> Result<std::collections::BTreeMap<String, u64>, Error> {
+    git::current_revisions_snapshot(&store.root)
+}
+
 pub(crate) fn revisions(store: &Store, id: &str) -> Result<Vec<u64>, Error> {
     git::revisions(&store.root, id)
 }
 
-fn private_directory(path: &Path) -> Result<(), Error> {
+pub(crate) fn private_directory(path: &Path) -> Result<(), Error> {
     reject_symlink(path)?;
     let mut options = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -525,6 +1190,34 @@ fn private_directory(path: &Path) -> Result<(), Error> {
         options.mode(0o700);
     }
     Ok(options.recursive(true).create(path)?)
+}
+
+fn read_project_meta(root: &Path) -> (Option<String>, Option<String>) {
+    #[derive(Deserialize)]
+    struct ProjectMeta {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
+    }
+    let path = root.join(RUNTIME_DIR).join("project.json");
+    if reject_symlink(&path).is_err() {
+        return (None, None);
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return (None, None);
+    };
+    let Ok(meta) = serde_json::from_slice::<ProjectMeta>(&bytes) else {
+        return (None, None);
+    };
+    if meta.id.is_empty() {
+        (None, None)
+    } else {
+        (Some(meta.id), meta.label.filter(|s| !s.is_empty()))
+    }
+}
+
+fn is_dream_note_id(id: &str) -> bool {
+    id.starts_with("dream-") || id.starts_with("sessions/dream-")
 }
 
 pub(crate) fn reject_symlink(path: &Path) -> Result<(), Error> {
@@ -552,7 +1245,7 @@ pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
     let versions = &note.reviewed_versions;
     if !versions.is_empty()
         && (note.kind != Kind::Summary
-            || !note.id.starts_with("dream-")
+            || !is_dream_note_id(&note.id)
             || !note
                 .evidence
                 .as_deref()
@@ -575,13 +1268,18 @@ pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn valid_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id
+// Dentro de pasta, `rev`, `undone` e `deleted` colidiriam com as refs da nota plana de mesmo nome.
+fn valid_segment(seg: &str) -> bool {
+    valid_name(seg) && !matches!(seg, "rev" | "undone" | "deleted")
+}
+
+fn valid_name(seg: &str) -> bool {
+    (1..=64).contains(&seg.len())
+        && seg
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
         && !matches!(
-            id,
+            seg,
             "index"
                 | "log"
                 | "con"
@@ -607,7 +1305,24 @@ pub(crate) fn valid_id(id: &str) -> bool {
                 | "lpt8"
                 | "lpt9"
         )
-        && scrub(id) == id
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    if !(1..=128).contains(&id.len()) || id.starts_with('/') || id.ends_with('/') {
+        return false;
+    }
+    let mut parts = id.split('/');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let valid = match parts.next() {
+        // IDs planos gravados antes das pastas podem usar `rev`, `undone` e `deleted`.
+        None => valid_name(first),
+        Some(second) => {
+            valid_segment(first) && valid_segment(second) && parts.next().is_none()
+        }
+    };
+    valid && scrub(id) == id
 }
 
 fn read_working_file(path: &Path, id: &str, expected_revision: Option<u64>) -> Result<Note, Error> {

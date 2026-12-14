@@ -35,16 +35,11 @@ impl Source {
     // permite reconhecer exclusões e desfazimentos sem reler todos os corpos na busca.
     pub(super) fn read(store: &Store) -> Result<Self, Error> {
         let mut revisions = BTreeMap::new();
+        let snapshot = store::current_revisions_snapshot(store)?;
         for id in store.active_ids()? {
-            if store::deleted(store, &id)? {
-                continue;
-            }
-            let Some(&revision) = store::revisions(store, &id)?.first() else {
+            let Some(&revision) = snapshot.get(&id) else {
                 continue;
             };
-            if store::import_undone(store, &id, revision)? {
-                continue;
-            }
             let metadata = store.note_path(&id)?.symlink_metadata()?;
             revisions.insert(id, (revision, metadata.len(), metadata.modified()?));
         }

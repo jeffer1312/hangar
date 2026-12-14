@@ -1,0 +1,53 @@
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_platform_macos-0.3.0/MODIFICADO.md gpui_platform_macos-0.3.0/MODIFICADO.md
+--- gpui_platform_macos-0.3.0/MODIFICADO.md
++++ gpui_platform_macos-0.3.0/MODIFICADO.md
+@@ -0,0 +1,10 @@
++# Cópia do gpui_platform_macos 0.3.0
++
++Origem: crate `gpui_platform_macos` 0.3.0 do crates.io, checksum `c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd`, licença Apache-2.0.
++Substitui a cópia do `gpui-pre-macos` 0.3.12.
++
++Esta cópia entra no build por `[patch.crates-io]` e usa a cópia modificada de `gpui_platform_apple`.
++
++Tecla física: `physical_digit(key_code)` (`src/events.rs`) mapeia os códigos virtuais `kVK_ANSI_1` a `kVK_ANSI_0` para
++`KeyDownEvent::physical_digit`; o `KeyDownEvent` do `do_command_by_selector` (`src/window.rs`) passa `None`. Na 0.3.0 o
++`parse_keystroke` vizinho passou a `pub(super)`; o ajuste não mudou. Não compilado aqui; o CI do `native.yml` compila no macOS.
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_platform_macos-0.3.0/src/events.rs gpui_platform_macos-0.3.0/src/events.rs
+--- gpui_platform_macos-0.3.0/src/events.rs
++++ gpui_platform_macos-0.3.0/src/events.rs
+@@ -147,6 +147,7 @@
+                 keystroke: parse_keystroke(native_event),
+                 is_held: native_event.isARepeat(),
+                 prefer_character_input: false,
++                physical_digit: physical_digit(native_event.keyCode()),
+             })),
+             NSEventType::KeyUp => Some(PlatformInput::KeyUp(KeyUpEvent {
+                 keystroke: parse_keystroke(native_event),
+@@ -345,6 +346,16 @@
+     }
+ }
+ 
++/// Hangar: o código virtual da tecla é a posição física (`kVK_ANSI_1` a `kVK_ANSI_0`), seja qual for o layout. Ver
++/// `KeyDownEvent::physical_digit`.
++fn physical_digit(key_code: u16) -> Option<char> {
++    Some(match key_code {
++        0x12 => '1', 0x13 => '2', 0x14 => '3', 0x15 => '4', 0x17 => '5',
++        0x16 => '6', 0x1A => '7', 0x1C => '8', 0x19 => '9', 0x1D => '0',
++        _ => return None,
++    })
++}
++
+ pub(super) fn parse_keystroke(native_event: &NSEvent) -> Keystroke {
+     let characters = unsafe {
+         let characters: *mut AnyObject = msg_send![native_event, charactersIgnoringModifiers];
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui_platform_macos-0.3.0/src/window.rs gpui_platform_macos-0.3.0/src/window.rs
+--- gpui_platform_macos-0.3.0/src/window.rs
++++ gpui_platform_macos-0.3.0/src/window.rs
+@@ -3971,6 +3971,7 @@
+             keystroke,
+             is_held: false,
+             prefer_character_input: false,
++            physical_digit: None,
+         }));
+         state.as_ref().lock().do_command_handled = Some(!handled.propagate);
+     }

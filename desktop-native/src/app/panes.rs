@@ -381,11 +381,6 @@ fn mark_place(places: MarkPlaces, area: Area, key: SharedString, draw: Floating)
 /// se foi reusada. Posição absoluta, fora do fluxo da janela.
 struct FloatingMark { places: MarkPlaces, area: Area, fade: Duration, reduce_motion: bool }
 
-impl IntoElement for FloatingMark {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
-
 impl Element for FloatingMark {
     type RequestLayoutState = ();
     type PrepaintState = Vec<(AnyElement, Bounds<Pixels>)>;

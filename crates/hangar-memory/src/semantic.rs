@@ -209,10 +209,19 @@ pub(crate) fn scores(
 /// # Errors
 /// Retorna [Error::Unavailable] se o índice não puder ser atualizado.
 pub fn clear_pending(store: &Store) -> Result<(), Error> {
-    if !store.root.join(storage::FILE).try_exists()? {
+    let path = store.runtime_dir().join(storage::FILE);
+    if !path.try_exists()? && !store.root.join(storage::FILE).try_exists()? {
         return Ok(());
     }
+    // O banco antigo da raiz só passa para `.hangar/` sob a trava.
     let _lock = store.lock()?;
+    if !path.try_exists()? {
+        // A migração não moveu o banco antigo: a geração pendente continua nele.
+        if store.root.join(storage::FILE).try_exists()? {
+            return Err(Error::Unavailable);
+        }
+        return Ok(());
+    }
     let mut db = storage::open(store, false)?;
     let tx = db.transaction()?;
     storage::discard_pending(&tx)?;

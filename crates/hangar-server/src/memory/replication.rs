@@ -33,7 +33,7 @@ const LIMIT: usize = 512 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Service {
-    pub(super) wake: Notify,
+    pub(crate) wake: Notify,
     #[cfg(test)]
     key: Option<Arc<Identity>>,
 }

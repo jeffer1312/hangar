@@ -282,7 +282,7 @@ fn paint_check(b: Bounds<Pixels>, progress: f32, window: &mut Window) {
     let (first, second) = (length(points[0], points[1]), length(points[1], points[2]));
     let mut left = (first + second) * progress;
     let width = 2.6 * s;
-    let options = StrokeOptions::default().with_line_width(width).with_line_cap(LineCap::Round);
+    let options = StrokeOptions { line_width: width, line_cap: LineCap::Round, ..Default::default() };
     let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(options));
     path.move_to(at(points[0]));
     for (a, z, len) in [(points[0], points[1], first), (points[1], points[2], second)] {

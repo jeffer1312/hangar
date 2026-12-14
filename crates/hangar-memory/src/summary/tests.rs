@@ -249,6 +249,123 @@ fn memory_summary_rejection_survives_restart_until_new_events() {
 }
 
 #[test]
+fn memory_summary_extracts_categorized_entries_deduplicates_topics_and_skips_trivial() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+
+    // 1) Conversa trivial não cria nota vazia e devolve Skipped.
+    let mut trivial = Capture::begin(&store, "trivial-life", "oi").unwrap();
+    trivial.observe("m1", Role::User, "oi, tudo bem?");
+    trivial.observe("m2", Role::Assistant, "Tudo certo!");
+    let outcome = trivial
+        .commit_outcome(
+            &store,
+            "claude",
+            "conv-trivial",
+            r#"```json
+{"skip":true,"summary":"","sources":[1],"entries":[]}
+```"#,
+        )
+        .unwrap();
+    assert_eq!(outcome, CommitOutcome::Skipped);
+    assert!(store.current_notes().unwrap().is_empty());
+
+    // 2) Conversa real gera resumo + notas categorizadas (decision, solution, note) sem precisar de "Decidi ".
+    let mut real = Capture::begin(&store, "real-life", "deploy").unwrap();
+    real.observe(
+        "m1",
+        Role::User,
+        "No cluster de produção, o startupProbe precisa ter 60s senão mata o pod antes de subir.",
+    );
+    real.observe(
+        "m2",
+        Role::Assistant,
+        "Anotado! Ajustei o chart e confirmei que nunca mexemos em prod sem pedido.",
+    );
+    let reply = r#"```json
+{
+  "skip": false,
+  "summary": "Ajustado startupProbe do chart e reforçada regra de produção.",
+  "sources": [1, 2],
+  "entries": [
+    {
+      "kind": "solution",
+      "topic": "k8s-startup-probe",
+      "title": "startupProbe curto derruba pod antes de subir",
+      "body": "Aumentar o startupProbe do chart para 60s evita reinício prematuro.",
+      "sources": [1],
+      "related": ["producao-so-com-pedido"]
+    },
+    {
+      "kind": "decision",
+      "topic": "producao-so-com-pedido",
+      "title": "Nunca alterar cluster de produção sem pedido",
+      "body": "Mudanças no cluster de produção exigem pedido explícito antes de aplicar.",
+      "sources": [2]
+    }
+  ]
+}
+```"#;
+    assert_eq!(
+        real.commit_outcome(&store, "claude", "conv-real", reply)
+            .unwrap(),
+        CommitOutcome::Saved
+    );
+    let notes = store.current_notes().unwrap();
+    assert_eq!(notes.len(), 3);
+    let sol_first = notes
+        .iter()
+        .find(|n| n.kind == Kind::Solution && n.title.contains("startupProbe"))
+        .unwrap();
+    let dec_first = notes
+        .iter()
+        .find(|n| n.kind == Kind::Decision && n.title.contains("produção"))
+        .unwrap();
+    assert_eq!(sol_first.revision, 1);
+    assert_eq!(dec_first.revision, 1);
+    let expected_link = crate::store::relative_link(&sol_first.id, &dec_first.id);
+    assert!(sol_first.body.contains(&format!(
+        "[Nunca alterar cluster de produção sem pedido]({expected_link})"
+    )));
+    let dec_hit = store.read_hit(&dec_first.id).unwrap();
+    assert!(dec_hit.note.backlinks.contains(&sol_first.id));
+    let summary_note = notes.iter().find(|n| n.kind == Kind::Summary).unwrap();
+    assert!(summary_note.body.contains("startupProbe curto"));
+    assert!(summary_note.body.contains("Nunca alterar cluster"));
+
+    // 3) Outra sessão sobre o mesmo tópico atualiza a nota existente (revisão 2) em vez de duplicar!
+    let mut second = Capture::begin(&store, "second-life", "deploy-2").unwrap();
+    assert!(second.input().contains("existing_notes"));
+    second.observe("n1", Role::User, "Na verdade 90s ficou ainda melhor pro startupProbe.");
+    let reply2 = r#"{
+      "skip": false,
+      "summary": "Ajuste fino do startupProbe para 90s.",
+      "sources": [1],
+      "entries": [
+        {
+          "kind": "solution",
+          "topic": "k8s-startup-probe",
+          "title": "startupProbe curto derruba pod antes de subir",
+          "body": "Aumentar o startupProbe do chart para 90s evita reinício prematuro.",
+          "sources": [1]
+        }
+      ]
+    }"#;
+    second
+        .commit_outcome(&store, "claude", "conv-real-2", reply2)
+        .unwrap();
+    let updated = store.current_notes().unwrap();
+    // 2 resumos (real-life e second-life) + 2 notas categorizadas (não 3!).
+    assert_eq!(updated.len(), 4);
+    let sol = updated
+        .iter()
+        .find(|n| n.kind == Kind::Solution && n.title.contains("startupProbe"))
+        .unwrap();
+    assert_eq!(sol.revision, 2);
+    assert!(sol.body.contains("90s"));
+}
+
+#[test]
 fn memory_summary_distinguishes_reused_ids_across_antigravity_conversations() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -275,4 +392,127 @@ fn memory_summary_distinguishes_reused_ids_across_antigravity_conversations() {
         .filter(|n| n.kind == Kind::Decision)
         .count();
     assert_eq!(decisions, 2);
+}
+
+#[test]
+fn memory_summary_trivial_first_batch_advances_without_creating_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let mut first = Capture::begin(&store, "life", "tema").unwrap();
+    first.observe("a", Role::User, "saudacao-trivial");
+    let outcome = first
+        .commit_outcome(&store, "claude", "conv", r#"{"skip":true}"#)
+        .unwrap();
+    assert_eq!(outcome, CommitOutcome::Skipped);
+    first.skip(dir.path(), 1, "claude", "conv").unwrap();
+    assert!(store.current_notes().unwrap().is_empty());
+
+    let prepare = |since| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.resume_skipped(dir.path(), since).unwrap();
+        batch.observe("a", Role::User, "saudacao-trivial");
+        batch.observe("b", Role::User, "pedido-relevante");
+        batch
+    };
+    let next = prepare(1);
+    assert!(next.ready(true).unwrap());
+    assert!(next.input().contains("pedido-relevante"));
+    assert!(!next.input().contains("saudacao-trivial"));
+    // Outro início de captura não reaproveita a posição antiga.
+    assert!(prepare(2).input().contains("saudacao-trivial"));
+}
+
+#[test]
+fn memory_summary_trivial_batch_after_clear_is_not_offered_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let mut first = Capture::begin(&store, "life", "tema").unwrap();
+    first.observe("old", Role::User, "Primeiro pedido");
+    first
+        .commit(
+            &store,
+            "claude",
+            "before",
+            r#"{"summary":"Anterior","sources":[1],"decisions":[]}"#,
+        )
+        .unwrap();
+
+    let prepare = |sid: &str| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.follow_conversation("claude", sid);
+        batch.resume_skipped(dir.path(), 1).unwrap();
+        batch.observe("a", Role::User, "saudacao-trivial");
+        batch
+    };
+    let cleared = prepare("after");
+    assert!(cleared.ready(true).unwrap());
+    let outcome = cleared
+        .commit_outcome(&store, "claude", "after", r#"{"skip":true}"#)
+        .unwrap();
+    assert_eq!(outcome, CommitOutcome::Skipped);
+    cleared.skip(dir.path(), 1, "claude", "after").unwrap();
+
+    // O resumo anterior já tem revisão, mas o marcador desta conversa vale depois do /clear.
+    let mut next = prepare("after");
+    next.observe("b", Role::User, "pedido-relevante");
+    assert!(next.ready(true).unwrap());
+    assert!(next.input().contains("pedido-relevante"));
+    assert!(!next.input().contains("saudacao-trivial"));
+    // Depois de outro /clear, o marcador da conversa anterior não vale.
+    assert!(prepare("other").input().contains("saudacao-trivial"));
+}
+
+#[test]
+fn memory_summary_entries_keep_pinned_and_superseded_notes_and_need_a_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("solutions/probe".into()),
+            title: "Probe fixada".into(),
+            body: "texto revisado".into(),
+            kind: Kind::Solution,
+            pinned: true,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("notes/antiga".into()),
+            title: "Antiga".into(),
+            body: "texto superado".into(),
+            kind: Kind::Note,
+            validity: Validity::Superseded,
+            ..Default::default()
+        })
+        .unwrap();
+    // Além do corte do ID e com os mesmos 80 primeiros caracteres.
+    let long = "a".repeat(90);
+    let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+    batch.observe("m1", Role::User, "contexto do lote");
+    let reply = serde_json::json!({
+        "summary": "Resumo do lote",
+        "sources": [1],
+        "entries": [
+            {"kind":"solution","topic":"probe","title":"Probe","body":"novo texto","sources":[1]},
+            {"kind":"note","topic":"antiga","title":"Antiga","body":"reativada","sources":[1]},
+            {"kind":"note","topic":"sem-fonte","title":"Sem fonte","body":"x","sources":[9]},
+            {"kind":"note","topic":format!("{long}-um"),"title":"Longa um","body":"um","sources":[1]},
+            {"kind":"note","topic":format!("{long}-dois"),"title":"Longa dois","body":"dois","sources":[1]}
+        ]
+    });
+    batch
+        .commit_outcome(&store, "claude", "conv", &reply.to_string())
+        .unwrap();
+    let pinned = store.get("solutions/probe").unwrap();
+    assert_eq!((pinned.revision, pinned.body.as_str()), (1, "texto revisado"));
+    let old = store.get("notes/antiga").unwrap();
+    assert_eq!(old.revision, 1);
+    assert_eq!(old.validity, Validity::Superseded);
+    let notes = store.current_notes().unwrap();
+    assert!(!notes.iter().any(|n| n.title == "Sem fonte"));
+    assert!(notes.iter().any(|n| n.title == "Longa um"));
+    assert!(notes.iter().any(|n| n.title == "Longa dois"));
+    let summary = notes.iter().find(|n| n.kind == Kind::Summary).unwrap();
+    assert!(summary.body.contains("solutions/probe"));
 }

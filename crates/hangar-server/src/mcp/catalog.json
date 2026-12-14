@@ -2233,13 +2233,14 @@
  },
  {
   "name": "memory_search",
-  "description": "Pesquisa as notas do projeto desta sessão privada. Com busca por significado autorizada, o Hangar também pode enviar sua consulta ao OpenRouter. Não inclua segredos. Para localizar um identificador, envie só o identificador. Busca vazia lista as notas atuais com as fixadas primeiro. Use memory_read para conferir a fonte.",
+  "description": "Pesquisa as notas do projeto desta sessão privada (busca local + semântica quando autorizada). Não inclua segredos. Para localizar um identificador, envie só o identificador. Busca vazia (ou sem query) lista as notas atuais com as fixadas e mais recentes primeiro. Use memory_read para conferir a fonte.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "query": {
      "type": "string",
-     "maxLength": 1024
+     "maxLength": 1024,
+     "default": ""
     },
     "limit": {
      "type": "integer",
@@ -2248,21 +2249,18 @@
      "default": 10
     }
    },
-   "required": [
-    "query"
-   ],
    "additionalProperties": false
   }
  },
  {
   "name": "memory_read",
-  "description": "Lê uma nota do projeto, a evidência e as referências. Use history para conferir versões anteriores, que podem estar superadas.",
+  "description": "Lê uma nota do projeto, a evidência e as referências (links e backlinks). Também lê o catálogo OKF com id=\"index\" ou \"<categoria>/index\" (ex.: \"decisions/index\") e o histórico cronológico com id=\"log\". Use history para conferir versões anteriores no Git.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "id": {
      "type": "string",
-     "maxLength": 64
+     "maxLength": 128
     },
     "history": {
      "type": "boolean",
@@ -2277,10 +2275,18 @@
  },
  {
   "name": "memory_save",
-  "description": "Cria uma nota Markdown somente a pedido do dono. Use [[id]] para relacionar notas. Não inclua credenciais. Edição e fixação ficam na página Memória.",
+  "description": "Cria ou edita uma nota Markdown no acervo OKF do projeto (regras do projeto, preferências ou correções do dono, decisões de arquitetura, soluções de bugs, fatos técnicos ou referências externas). Use quando o dono pedir ou ao aprender ou corrigir algo durável do projeto. Para editar uma nota existente, informe id e expected_revision (lidos via memory_read; as versões anteriores ficam preservadas no Git). Relacione notas com links Markdown OKF ([título](/categoria/slug.md) ou [título](../categoria/slug.md)). Não inclua credenciais.",
   "inputSchema": {
    "type": "object",
    "properties": {
+    "id": {
+     "type": "string",
+     "maxLength": 128
+    },
+    "expected_revision": {
+     "type": "integer",
+     "minimum": 1
+    },
     "title": {
      "type": "string"
     },
@@ -2295,7 +2301,15 @@
      "enum": [
       "note",
       "decision",
-      "solution"
+      "solution",
+      "inbox"
+     ]
+    },
+    "validity": {
+     "type": "string",
+     "enum": [
+      "current",
+      "superseded"
      ]
     }
    },
@@ -2308,13 +2322,13 @@
  },
  {
   "name": "memory_forget",
-  "description": "Verifica o ID e a revisão e orienta o dono a confirmar a exclusão na página Memória. A nota permanece até essa confirmação.",
+  "description": "Exclui uma nota do projeto usando id e expected_revision (lidos via memory_read). O histórico anterior permanece no Git local.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "id": {
      "type": "string",
-     "maxLength": 64
+     "maxLength": 128
     },
     "expected_revision": {
      "type": "integer",

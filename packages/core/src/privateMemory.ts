@@ -8,7 +8,9 @@ import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, typ
 import type { Server } from './servers';
 import type { AggSession, ConfigDirInfo } from './types';
 
-export type SummaryMode = 'manual' | 'session' | 'api' | {account: {provider: 'claude' | 'codex'; account: string}};
+export type SummaryMode = 'manual' | 'session' | 'api' | 'dream_api' | 'openrouter'
+  | {harness: {provider: 'claude' | 'codex'}}
+  | {account: {provider: 'claude' | 'codex'; account: string}};
 export interface MemoryConfig {
   enabled: boolean;
   generation: number;
@@ -17,13 +19,17 @@ export interface MemoryConfig {
   api_available?: boolean;
   api_id?: string | null;
   api_label?: string | null;
+  dream_api_available?: boolean;
+  openrouter_available?: boolean;
+  claude_harness_available?: boolean;
+  codex_harness_available?: boolean;
 }
 export interface MemoryNote {
   id: string;
   revision: number;
   title: string;
   body: string;
-  kind: 'note' | 'decision' | 'solution' | 'summary';
+  kind: 'note' | 'decision' | 'solution' | 'summary' | 'inbox';
   validity: 'current' | 'superseded' | 'invalid' | 'conflicted';
   pinned: boolean;
   updated_at: string;
@@ -95,7 +101,14 @@ export function memoryCorrection(note: MemoryNote | null, title: string, body: s
   return {title, body, id, expected_revision, pinned, kind, validity, evidence};
 }
 
-export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' | 'api_id' | 'api_label'>,
+export function sameSummaryMode(a: SummaryMode, b: SummaryMode) {
+  if (typeof a === 'string' || typeof b === 'string') return a === b;
+  if ('harness' in a) return 'harness' in b && a.harness.provider === b.harness.provider;
+  return 'account' in b && a.account.provider === b.account.provider && a.account.account === b.account.account;
+}
+
+export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' | 'api_id' | 'api_label'
+  | 'dream_api_available' | 'openrouter_available' | 'claude_harness_available' | 'codex_harness_available'>,
   claude: Pick<ConfigDirInfo, 'label' | 'path'>[], codex: Pick<CodexAccount, 'id'>[]) {
   const result: {label: string; mode: SummaryMode; api_id?: string}[] = [
     { label: m.memory_beta_manual(), mode: 'manual' },
@@ -103,6 +116,15 @@ export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' 
   ];
   if (config.api_available && config.api_id && config.api_label?.trim()) {
     result.push({ label: `${m.memory_beta_api()} · ${config.api_label}`, mode: 'api', api_id: config.api_id });
+  }
+  // Servidor antigo não informa estes modos e não os aceita.
+  if (config.dream_api_available === true) result.push({ label: m.memory_beta_dream_api(), mode: 'dream_api' });
+  if (config.openrouter_available === true) result.push({ label: m.memory_beta_openrouter(), mode: 'openrouter' });
+  if (config.claude_harness_available === true) {
+    result.push({ label: m.memory_beta_harness_claude(), mode: {harness: {provider: 'claude'}} });
+  }
+  if (config.codex_harness_available === true) {
+    result.push({ label: m.memory_beta_harness_codex(), mode: {harness: {provider: 'codex'}} });
   }
   for (const {path, label} of claude) {
     const account = claudeAccountFolder(path);
@@ -115,7 +137,7 @@ export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' 
 }
 
 export function memoryMetadata(note: MemoryNote | MemoryChoice) {
-  const kind = {note: m.memory_beta_note, decision: m.memory_beta_decision, solution: m.memory_beta_solution, summary: m.memory_beta_summary_kind};
+  const kind = {note: m.memory_beta_note, decision: m.memory_beta_decision, solution: m.memory_beta_solution, summary: m.memory_beta_summary_kind, inbox: m.memory_beta_inbox};
   const validity = {current: m.memory_beta_current, superseded: m.memory_beta_superseded, invalid: m.memory_beta_invalid, conflicted: m.memory_beta_conflicted};
   return [note.pinned && m.memory_beta_star(), kind[note.kind](), validity[note.validity](),
     'revision' in note ? m.memory_beta_revision({revision: note.revision, date: note.updated_at.slice(0, 10)})
