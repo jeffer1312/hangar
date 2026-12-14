@@ -75,6 +75,40 @@ pub(super) fn render(
         .into_any_element()
 }
 
+pub(super) fn team(
+    started: Instant,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let reviewed = if cx.reduce_motion() {
+        true
+    } else {
+        let time = started.elapsed().as_secs_f32() % 6.;
+        let reviewed = time >= 2.4;
+        super::repaint_in(if reviewed { 6. - time } else { 2.4 - time }, window, cx);
+        reviewed
+    };
+    let (title, label) = if reviewed {
+        ("memory_team_review", "memory_team_publish")
+    } else {
+        ("memory_team_draft", "memory_team_preview")
+    };
+    let button = Button::new("news-team-action")
+        .tab_stop(false)
+        .small()
+        .outline()
+        .label(tr_shared(label, &[]));
+    let row = app::setting_row_plain(
+        true,
+        tr_shared(title, &[]),
+        div().child(tr_shared("memory_team_example", &[])),
+        true,
+        button.into_any_element(),
+    );
+    preview("news-memory-team", width, row)
+}
+
 pub(super) fn first_prompt(
     started: Instant,
     width: Pixels,
@@ -126,14 +160,7 @@ pub(super) fn semantic(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let ready = if cx.reduce_motion() {
-        true
-    } else {
-        let time = started.elapsed().as_secs_f32() % 6.;
-        let ready = time >= 2.4;
-        super::repaint_in(if ready { 6. - time } else { 2.4 - time }, window, cx);
-        ready
-    };
+    let ready = ready(started, window, cx);
     let stage = if ready {
         "memory_semantic_ready"
     } else {
@@ -148,18 +175,70 @@ pub(super) fn semantic(
     } else {
         "memory_semantic_refresh"
     };
+
+    preview_action(
+        "news-memory-semantic",
+        width,
+        tr_shared("memory_semantic_title", &[]),
+        description,
+        label,
+    )
+}
+
+pub(super) fn sync(
+    started: Instant,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let delivered = ready(started, window, cx);
+    let description = tr_shared(
+        "memory_sync_progress",
+        &[
+            ("confirmed", if delivered { "10" } else { "8" }),
+            ("pending", if delivered { "0" } else { "2" }),
+        ],
+    );
+    preview_action(
+        "news-memory-sync",
+        width,
+        tr_shared("memory_sync_news", &[]),
+        description,
+        "memory_sync_retry",
+    )
+}
+
+fn ready(started: Instant, window: &mut Window, cx: &mut App) -> bool {
+    if cx.reduce_motion() {
+        true
+    } else {
+        let time = started.elapsed().as_secs_f32() % 6.;
+        let ready = time >= 2.4;
+        super::repaint_in(if ready { 6. - time } else { 2.4 - time }, window, cx);
+        ready
+    }
+}
+
+fn preview_action(
+    id: &'static str,
+    width: Pixels,
+    title: String,
+    description: String,
+    label: &str,
+) -> AnyElement {
     let control = Button::new("news-memory-action")
+        .tab_stop(false)
         .small()
         .outline()
         .label(tr_shared(label, &[]));
     let row = app::setting_row_plain(
         true,
-        tr_shared("memory_semantic_title", &[]),
+        title,
         div().whitespace_normal().child(description),
         true,
         control.into_any_element(),
     );
-    preview("news-memory-semantic", width, row)
+    preview(id, width, row)
 }
 
 fn preview(id: &'static str, width: Pixels, row: Div) -> AnyElement {

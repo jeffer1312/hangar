@@ -87,6 +87,7 @@ mod tests {
                 updated_at: chrono::DateTime::UNIX_EPOCH,
                 links: Vec::new(),
                 backlinks: Vec::new(),
+                reviewed_versions: Vec::new(),
             })
             .collect::<Vec<_>>();
         let text = render(&notes);

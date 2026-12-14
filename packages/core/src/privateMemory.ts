@@ -3,6 +3,8 @@ import type { CodexAccount } from './credenciais';
 import { claudeAccountFolder } from './format';
 import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
+import type { MemoryChoice, MemorySync, SyncCommand } from './memorySync';
+import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
 import type { Server } from './servers';
 import type { AggSession, ConfigDirInfo } from './types';
 
@@ -46,6 +48,8 @@ export interface MemoryResults {
   notes: MemoryNote[];
   paused: boolean;
   scope_id: string;
+  sync_supported?: boolean;
+  team_supported?: boolean;
   semantic?: MemorySemantic;
   search_mode?: 'text' | 'hybrid' | 'identifier';
 }
@@ -110,11 +114,12 @@ export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' 
   return result;
 }
 
-export function memoryMetadata(note: MemoryNote) {
+export function memoryMetadata(note: MemoryNote | MemoryChoice) {
   const kind = {note: m.memory_beta_note, decision: m.memory_beta_decision, solution: m.memory_beta_solution, summary: m.memory_beta_summary_kind};
   const validity = {current: m.memory_beta_current, superseded: m.memory_beta_superseded, invalid: m.memory_beta_invalid, conflicted: m.memory_beta_conflicted};
   return [note.pinned && m.memory_beta_star(), kind[note.kind](), validity[note.validity](),
-    m.memory_beta_revision({revision: note.revision, date: note.updated_at.slice(0, 10)})].filter(Boolean).join(' · ');
+    'revision' in note ? m.memory_beta_revision({revision: note.revision, date: note.updated_at.slice(0, 10)})
+      : [note.updated_at, note.hash.slice(0, 8), note.evidence ? m.memory_beta_source({source:note.evidence}) : m.memory_beta_missing_source()].join(' · ')].filter(Boolean).join(' · ');
 }
 
 const configPath = '/api/memory/config';
@@ -130,11 +135,11 @@ export function projectMemory(server: Server, scope: MemoryScope) {
   // O vínculo pode mudar sem trocar a vida da sessão. Só uma recarga adota outro projeto.
   let scopeId: string | undefined;
   const changed = () => Object.assign(new Error('memory_scope_changed'), { code: 'memory_scope_changed' });
-  const post = async <T>(action: string, params: object = {}): Promise<T> => {
+  const post = async <T>(action: string, params: object = {}, timeoutMs?: number): Promise<T> => {
     if (!scopeId && action !== 'search') throw changed();
     const result = await apiFetchForServer<T & {scope_id: string}>(server, '/api/memory', {
       method: 'POST', body: JSON.stringify({action, session: scope.session, lifecycle_id: scope.lifecycle_id, scope_id: scopeId, ...params}),
-    });
+    }, timeoutMs);
     if (typeof result?.scope_id !== 'string' || !result.scope_id || (scopeId && result.scope_id !== scopeId)) throw changed();
     scopeId = result.scope_id;
     return result;
@@ -144,12 +149,15 @@ export function projectMemory(server: Server, scope: MemoryScope) {
       query, limit:30,
       query_consent: query.trim() && submitted?.enabled && submitted.consent_id ? submitted.consent_id : undefined,
     }),
+    sync: (command:SyncCommand) => post<MemorySync>('sync', {command}),
     semantic: (enabled:boolean, status:Pick<MemorySemantic, 'consent_id' | 'first_prompt_supported'>, firstPrompt = false) =>
       post<{semantic:MemorySemantic}>('semantic', {
         enabled, consent_id:status.consent_id,
         first_prompt:enabled && status.first_prompt_supported === true && firstPrompt ? true : undefined,
       }),
     semanticStatus: () => post<{semantic:MemorySemantic}>('semantic_status'),
+    team: async (request:TeamRequest, binding:TeamBinding | null) =>
+      checkedTeamStatus(await post<TeamStatus>('team', {command:teamCommand(request,binding)}, 90_000)),
     read: (id:string) => post<{note:MemoryNote}>('read',{id}),
     history: (id:string) => post<{notes:MemoryNote[]}>('history',{id}),
     save: (note:ReturnType<typeof memoryCorrection>) => post<{note:MemoryNote}>('save',{note}),

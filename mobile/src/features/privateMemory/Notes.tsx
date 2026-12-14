@@ -8,6 +8,9 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { MachineGroup, MachineField, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { PlainRow, SwitchRow } from '../dream/rows';
+import { TourAnchor } from '../tour/TourAnchor';
+import { SyncPanel } from './SyncPanel';
+import { DecisionPanel } from './DecisionPanel';
 import { SemanticSearch } from './SemanticSearch';
 
 type Draft = {title:string; body:string};
@@ -24,7 +27,9 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [confirm,setConfirm] = useState(false);
   const [reviewing,setReviewing] = useState(false);
   const [transfer,setTransfer] = useState<Import>();
+  const [teamSeed, setTeamSeed] = useState<MemoryNote | null>();
   const [batch,setBatch] = useState<string>();
+  const [syncOpen, setSyncOpen] = useState(false);
   const [notice,setNotice] = useState<string>();
   const [query,setQuery] = useState('');
   const [busy,setBusy] = useState(false);
@@ -49,6 +54,8 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       } else if (code === 'memory_invalid' && operation === 'save') setInvalidDraft(true);
       else if (code === 'memory_conflict') setError(m.memory_beta_conflict());
       else {
+        setSyncOpen(false);
+        setTeamSeed(undefined);
         setList(undefined);
         setNote(null);
         setHistory([]);
@@ -56,7 +63,8 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
         setTransfer(undefined);
         setBatch(undefined);
         setConfirm(false);
-        setError(status === 409 || code === 'memory_scope_changed' ? m.memory_beta_scope_changed() : m.memory_beta_load_error());
+        setError(code === 'memory_private' ? m.memory_sync_private()
+          : status === 409 || code === 'memory_scope_changed' ? m.memory_beta_scope_changed() : m.memory_beta_load_error());
       }
     } finally { pending.current=false; setBusy(false); }
   }, []);
@@ -108,6 +116,15 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
         setEpoch(value => value + 1);
       }}/></MachineGroup> : null}
     {notice ? <MachineHelp>{notice}</MachineHelp> : null}
+  </>;
+  if (syncOpen && list?.sync_supported) return <>{status}
+    <SyncPanel api={api} busy={busy} request={request} onBack={() => {
+      setSyncOpen(false);
+      void request(reload);
+    }} renderBody={text => <Body text={text} />} />
+  </>;
+  if (teamSeed !== undefined && list?.team_supported) return <>{status}
+    <DecisionPanel api={api} busy={busy} request={request} seed={teamSeed} onBack={() => setTeamSeed(undefined)} />
   </>;
   if (transfer) return <>{status}
     <MachineGroup>
@@ -165,6 +182,8 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
           setHistory([]);
         })} />
       <MachineRow title={m.memory_beta_history()} action disabled={busy} onPress={()=>void request(async()=>setHistory((await api.history(note.id)).notes))}/>
+      {list?.team_supported ? <MachineRow title={m.memory_team_from_note()} action disabled={busy}
+        onPress={() => { setNotice(undefined); setTeamSeed(note); }} /> : null}
       <MachineRow title={m.memory_beta_forget()} action danger disabled={busy} onPress={()=>setConfirm(true)}/>
       <MachineRow title={m.memory_beta_back()} action disabled={busy} onPress={back}/>
       {note.links?.map(id=><MachineRow key={'link'+id} title={m.memory_beta_links()} value={id} disabled={busy} onPress={()=>read(id)}/>)}
@@ -193,6 +212,13 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
           const result=await api.pause(paused);
           setList({...list, paused:result.paused, semantic:result.semantic});
         })}/> : null}
+      {list.team_supported ? <TourAnchor id="settings-memory-team">
+        <MachineRow title={m.memory_team_title()} description={m.memory_team_intro()} disabled={busy} onPress={() => {
+          setNotice(undefined);
+          setReviewing(false);
+          setTeamSeed(null);
+        }} />
+      </TourAnchor> : null}
       {semantic ? <SemanticSearch status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
         onCancel={() => setReviewing(false)}
         onAction={(enabled, firstPrompt) => void request(async () => {
@@ -200,6 +226,13 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
           setList({...list, semantic:result.semantic});
           setReviewing(enabled === undefined && !semantic.enabled && !result.semantic.enabled);
         }, 'semantic')}/> : null}
+      {list.sync_supported ? <TourAnchor id="settings-memory-sync">
+        <MachineRow title={m.memory_sync_title()} description={m.memory_sync_intro()} disabled={busy} onPress={() => {
+          setNotice(undefined);
+          setReviewing(false);
+          setSyncOpen(true);
+        }} />
+      </TourAnchor> : null}
       <MachineRow title={m.memory_beta_import()} action disabled={busy} onPress={()=>setTransfer({markdown:'',selected:[]})}/>
       <MachineRow title={m.memory_beta_export()} action disabled={busy} onPress={()=>void request(async()=>{
         const {markdown}=await api.export();

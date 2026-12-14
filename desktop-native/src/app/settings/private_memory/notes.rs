@@ -1,4 +1,6 @@
 mod semantic;
+mod sync;
+mod team;
 mod transfer;
 
 use super::*;
@@ -23,6 +25,7 @@ struct Note {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Reply {
+    Sync(sync::Status),
     One {
         note: Note,
     },
@@ -31,6 +34,10 @@ enum Reply {
         paused: Option<bool>,
         semantic: Option<semantic::Status>,
         search_mode: Option<String>,
+        #[serde(default)]
+        sync_supported: bool,
+        #[serde(default)]
+        team_supported: bool,
     },
     Paused {
         paused: bool,
@@ -83,7 +90,11 @@ pub(super) struct Notebook {
     include_first_prompt: bool,
     news: Option<NewsTarget>,
     search_mode: Option<String>,
+    team_supported: bool,
+    team: Option<Entity<team::Panel>>,
     transfer: transfer::Transfer,
+    sync_supported: bool,
+    sync: Option<sync::Panel>,
 }
 
 impl Note {
@@ -126,7 +137,11 @@ impl Notebook {
             include_first_prompt: false,
             news,
             search_mode: None,
+            team_supported: false,
+            team: None,
             transfer: Default::default(),
+            sync_supported: false,
+            sync: None,
         };
         notes.search(None, window, cx);
         notes
@@ -188,6 +203,7 @@ impl Notebook {
         body["lifecycle_id"] = json!(self.scope.life);
         let history = body["action"] == "history";
         let saved = body["action"] == "save";
+        let syncing = body["action"] == "sync";
         let semantic_request = body["action"] == "semantic" || body["action"] == "semantic_status";
         let review = body["action"] == "semantic_status"
             && self.semantic.as_ref().is_some_and(|status| !status.enabled);
@@ -221,7 +237,11 @@ impl Notebook {
                         paused,
                         semantic,
                         search_mode,
+                        sync_supported,
+                        team_supported,
                     }) => {
+                        this.sync_supported = sync_supported;
+                        this.team_supported = team_supported;
                         this.list = notes;
                         this.list_changed = false;
                         this.paused = paused;
@@ -236,6 +256,7 @@ impl Notebook {
                         this.review = review && !semantic.enabled;
                         this.semantic = Some(semantic);
                     }
+                    Ok(Reply::Sync(status)) if syncing => this.received_sync(status, window, cx),
                     Ok(Reply::Preview { digest, entries }) => {
                         this.transfer.preview = Some((digest, entries))
                     }
@@ -270,6 +291,15 @@ impl Notebook {
                     {
                         this.error = Some(t("memory_beta_invalid_draft"));
                     }
+                    Err(error)
+                        if syncing
+                            && error.code.as_deref() != Some("memory_scope_changed")
+                            && error.detail != "memory_scope_changed"
+                            && (error.status != Some(409)
+                                || error.code.as_deref() == Some("memory_conflict")) =>
+                    {
+                        this.sync_failure(&error)
+                    }
                     Err(error) if error.code.as_deref() == Some("memory_conflict") => {
                         this.error = Some(t(if semantic_request {
                             "memory_semantic_failure"
@@ -294,6 +324,10 @@ impl Notebook {
 
     fn fail(&mut self, key: &str) {
         self.project = None;
+        self.sync = None;
+        self.sync_supported = false;
+        self.team_supported = false;
+        self.team = None;
         self.list.clear();
         self.transfer = Default::default();
         self.history.clear();
@@ -403,6 +437,12 @@ impl Notebook {
                     this.request(json!({"action":"history","id":id}), window, cx)
                 })),
         )
+        .when(self.team_supported, |row| {
+            row.child(
+                self.button("prepare-team-decision", "memory_team_from_note")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_team(true, window, cx))),
+            )
+        })
         .child(
             self.button("memory-forget", "memory_beta_forget")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -437,6 +477,12 @@ impl Render for Notebook {
             });
         if self.error.is_some() && self.editor.is_none() && self.paused.is_none() {
             return panel;
+        }
+        if let Some(sync) = &self.sync {
+            return panel.child(self.sync_view(sync, cx));
+        }
+        if let Some(team) = &self.team {
+            return panel.child(team.clone());
         }
         if let Some(input) = &self.transfer.input {
             return panel.child(self.import_form(input, cx));
@@ -561,7 +607,7 @@ impl Render for Notebook {
         let panel = panel.child(self.transfer_actions(cx));
         if !self.busy
             && let Some(target) = self.news.take()
-            && self.semantic.is_some()
+            && (self.semantic.is_some() || self.sync_supported || self.team_supported)
         {
             let NewsTarget { owner, note, .. } = target;
             window.on_next_frame(move |_, cx| {
@@ -585,31 +631,39 @@ fn metadata(note: &Note) -> String {
         "memory_beta_revision",
         &[("revision", &note.revision.to_string()), ("date", date)],
     );
-    let kind = t(match note.kind.as_str() {
+    note_label(&note.kind, &note.validity, note.pinned, &version)
+}
+
+fn note_label(kind: &str, validity: &str, pinned: bool, version: &str) -> String {
+    let kind = t(match kind {
         "summary" => "memory_beta_summary_kind",
         "decision" => "memory_beta_decision",
         "solution" => "memory_beta_solution",
         _ => "memory_beta_note",
     });
-    let status = t(match note.validity.as_str() {
+    let status = t(match validity {
         "superseded" => "memory_beta_superseded",
         "invalid" => "memory_beta_invalid",
         "conflicted" => "memory_beta_conflicted",
         _ => "memory_beta_current",
     });
     let line = format!("{kind} · {status} · {version}");
-    if note.pinned {
+    if pinned {
         format!("{} · {line}", t("memory_beta_star"))
     } else {
         line
     }
 }
 
-fn note_content(note: &Note, section: &str) -> Div {
-    let source = note.evidence.as_deref().map_or_else(
+fn note_source(evidence: Option<&str>) -> String {
+    evidence.map_or_else(
         || t("memory_beta_missing_source"),
         |s| tr_shared("memory_beta_source", &[("source", s)]),
-    );
+    )
+}
+
+fn note_content(note: &Note, section: &str) -> Div {
+    let source = note_source(note.evidence.as_deref());
     div()
         .flex()
         .flex_col()

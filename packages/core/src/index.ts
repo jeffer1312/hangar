@@ -31,7 +31,6 @@ export * from './uso';
 export * from './loop';
 export * from './loopGuide';
 export * from './messageKeys';
-export * from './ownMessages';
 export * from './toolGroups';
 export * from './htmlPage';
 export * from './pensamento';
@@ -104,6 +103,8 @@ export * from './plugins';
 
 export * from './scheduledTasks';
 export * from './dream';
+export * from './memorySync';
+export * from './memoryTeam';
 export * from './privateMemory';
 export * from './status';
 export * from './workReview';

@@ -125,13 +125,7 @@ mod linux {
 
     impl KeyStore for SecretService {
         fn read(&self) -> BoxFuture<'_, Result<Option<Key>, KeyError>> {
-            Box::pin(async move {
-                let Some(value) = self.read_item(VAULT_KEY).await? else { return Ok(None) };
-                if value.len() != KEY_LEN { return Err(KeyError::Lost); }
-                let mut key = Zeroizing::new([0u8; KEY_LEN]);
-                key.copy_from_slice(&value);
-                Ok(Some(key))
-            })
+            Box::pin(self.read_key(VAULT_KEY))
         }
 
         fn write(&self, key: Key) -> BoxFuture<'_, Result<(), KeyError>> {
@@ -147,7 +141,30 @@ mod linux {
         }
     }
 
+    #[derive(Default)]
+    pub(super) struct MemoryService(SecretService);
+
+    impl KeyStore for MemoryService {
+        fn read(&self) -> BoxFuture<'_, Result<Option<Key>, KeyError>> {
+            Box::pin(self.0.read_key(MEMORY_KEY))
+        }
+
+        fn write(&self, key: Key) -> BoxFuture<'_, Result<(), KeyError>> {
+            Box::pin(async move {
+                self.0.write_item(MEMORY_KEY, "Hangar: sincronização da memória", &key[..]).await
+            })
+        }
+    }
+
     impl SecretService {
+        async fn read_key(&self, kind: &'static str) -> Result<Option<Key>, KeyError> {
+            let Some(value) = self.read_item(kind).await? else { return Ok(None) };
+            if value.len() != KEY_LEN { return Err(KeyError::Lost); }
+            let mut key = Zeroizing::new([0u8; KEY_LEN]);
+            key.copy_from_slice(&value);
+            Ok(Some(key))
+        }
+
         async fn read_item(&self, kind: &'static str) -> Result<Option<Zeroizing<Vec<u8>>>, KeyError> {
             let (conn, session) = self.open().await?;
             let found = tokio::time::timeout(LIMIT, read_secret(&conn, &session, kind)).await.unwrap_or(Err(KeyError::Bus.into()));
@@ -219,6 +236,7 @@ mod linux {
 
     const VAULT_KEY: &str = "vault-key";
     const RECOVERY_KEY: &str = "vault-backup-key";
+    const MEMORY_KEY: &str = "memory-sync-key";
 
     fn attributes(kind: &'static str) -> HashMap<&'static str, &'static str> {
         HashMap::from([("application", "hangar"), ("kind", kind)])
@@ -315,8 +333,7 @@ mod credman {
     }
 
     impl CredentialManager {
-        #[cfg(test)]
-        pub fn with_prefix(prefix: String) -> Self { Self { prefix } }
+        pub(crate) fn with_prefix(prefix: String) -> Self { Self { prefix } }
 
         /// Apaga os dois itens; o teste limpa o que gravou.
         #[cfg(test)]
@@ -474,4 +491,31 @@ pub fn system() -> std::sync::Arc<dyn KeyStore> {
     { std::sync::Arc::new(CredentialManager::default()) }
     #[cfg(not(any(target_os = "linux", windows)))]
     { std::sync::Arc::new(NoKeyring) }
+}
+
+/// Chave da sincronização, em item independente do cofre. A abertura normal jamais a substitui.
+///
+/// # Errors
+/// Retorna [`KeyError::Lost`] sem a chave de vínculos existentes, ou o erro do chaveiro.
+pub async fn memory_key(allow_create: bool) -> Result<Key, KeyError> {
+    // Duas primeiras aprovações simultâneas devem gravar a mesma identidade.
+    static ACCESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    #[cfg(target_os = "linux")]
+    static STORE: std::sync::LazyLock<linux::MemoryService> = std::sync::LazyLock::new(Default::default);
+    #[cfg(windows)]
+    static STORE: std::sync::LazyLock<CredentialManager> =
+        std::sync::LazyLock::new(|| CredentialManager::with_prefix("hangar-memory".to_owned()));
+    #[cfg(not(any(target_os = "linux", windows)))]
+    static STORE: std::sync::LazyLock<NoKeyring> = std::sync::LazyLock::new(|| NoKeyring);
+
+    let _guard = ACCESS.lock().await;
+    acquire_memory_key(&*STORE, allow_create).await
+}
+
+pub(super) async fn acquire_memory_key(store: &dyn KeyStore, allow_create: bool) -> Result<Key, KeyError> {
+    if allow_create {
+        create(store).await?;
+    }
+    // Só publique o cartão de uma identidade que também pode ser lida após a criação.
+    open(store, true).await
 }

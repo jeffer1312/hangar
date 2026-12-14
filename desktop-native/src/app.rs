@@ -17,6 +17,7 @@ mod manual_order;
 mod machine_order;
 mod row_pieces;
 pub(crate) use row_pieces::{flash_look, scheduled_badge};
+pub(crate) use rail::{RAIL_BUTTON, RAIL_BUTTON_GAP, RAIL_TICK_GAP, RAIL_SLOT, RAIL_TICK, rail_button, rail_tick};
 mod tab_preview;
 mod backdrop;
 mod baton;
@@ -484,7 +485,23 @@ pub(crate) fn floating_pill(id: &'static str, border: Hsla, cx: &App) -> Button 
         .bg(fill).h(px(30.)).pr(px(13.)).rounded(px(15.)).border_1().border_color(border).shadow(theme::popover_shadow()).text_size(px(13.))
 }
 
-pub(crate) fn own_messages_pill(cx: &App) -> Button {
+/// A pílula com vidro desfocado atrás quando a aparência pede vidro; `radius` é o canto dela.
+pub(crate) fn floating_material(pill: Button, radius: f32) -> AnyElement {
+    if appearance::get().surface_material == appearance::SurfaceMaterial::Glass {
+        chrome::Glass::new(pill, px(radius)).into_any_element()
+    } else { pill.into_any_element() }
+}
+
+/// Entrada dos botões de navegação da conversa, na pílula ou no marcador.
+fn jump_fade(el: Div, id: &'static str, cx: &App) -> AnyElement {
+    if cx.reduce_motion() { return el.into_any_element(); }
+    el.with_animation(id, Animation::new(WORKING_FADE).with_easing(motion::ease_out), |el, t| el.opacity(t)).into_any_element()
+}
+
+/// Quais botões de navegação aparecem.
+pub(super) struct JumpButtons { own: bool, own_disabled: bool, latest: bool }
+
+fn own_messages_pill(cx: &App) -> Button {
     floating_pill("my-messages", theme::border_strong(), cx).pl(px(11.))
         .icon(Icon::new(IconName::ArrowUp).size(px(13.)).text_color(theme::faint()))
         .label(tr("my_messages")).accessibility_label(tr("my_messages")).tooltip(tr("my_messages_hint"))
@@ -2073,6 +2090,12 @@ impl Hangar {
     pub(super) fn session_api(&self) -> Option<Api> { self.open_api.clone().or_else(|| self.api.clone()) }
 
     pub(super) fn session_server(&self) -> Option<String> { self.open_api.as_ref().map(Api::identity).or_else(|| self.server.clone()) }
+
+    /// Conexão de quem guarda `key`. Os anexos da tela sem sessão e da Central ficam numa chave sem máquina: usam a
+    /// conexão ativa.
+    pub(super) fn attachment_api(&self, key: &SessionKey) -> Option<Api> {
+        if *key == create::new_chat_key() { self.api.clone() } else { self.api_for(&key.server) }
+    }
 
     /// Conexão de `server` se ela ainda está aberta; `None` quando a sessão trocou de máquina no meio.
     pub(super) fn api_for(&self, server: &str) -> Option<Api> {
@@ -5763,7 +5786,7 @@ impl Hangar {
     /// O mesmo para a sessão `key`: o visor guarda a dele, que pode já não ser a aberta.
     pub(super) fn keep_file_for(&mut self, key: SessionKey, source: Source, name: String, open: bool, cx: &mut Context<Self>) {
         let selected = self.selected_key().as_ref() == Some(&key);
-        let api = if selected { self.session_api() } else { self.api_for(&key.server) };
+        let api = if selected { self.session_api() } else { self.attachment_api(&key) };
         let Some(api) = api else { return; };
         let safe = composer::safe_name(&name);
         // Único ponto por onde os botões passam: não abre o que o sistema executaria.
@@ -7047,27 +7070,32 @@ impl Hangar {
             |el, t| el.opacity(t).top(px(6. * (1. - t)))).into_any_element()
     }
 
-    fn render_jump_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn jump_buttons(&self) -> JumpButtons {
         let active = self.follow.own_message.is_some() || self.follow.waiting_for_message;
-        let latest = active || self.follow_detached();
         let target = self.previous_own_message().is_some();
-        let show_own = active || target || self.has_older;
-        if !latest && !show_own { return None; }
-        let glass = appearance::get().surface_material == appearance::SurfaceMaterial::Glass;
-        let material = |pill: Button| if glass { chrome::Glass::new(pill, px(15.)).into_any_element() } else { pill.into_any_element() };
+        JumpButtons {
+            own: active || target || self.has_older,
+            own_disabled: self.follow.waiting_for_message || !target && (!self.has_older || self.loading || self.replace_on_history),
+            latest: active || self.follow_detached(),
+        }
+    }
+
+    fn render_jump_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Com o marcador de mensagens na tela, os dois botões ficam nele.
+        if self.rail_shown() { return None; }
+        let show = self.jump_buttons();
+        if !show.latest && !show.own { return None; }
         let wrap = div().flex_shrink_0().w_full().py_2().flex().flex_wrap().gap_2().justify_center()
-            .when(show_own, |el| {
+            .when(show.own, |el| {
                 let pill = own_messages_pill(cx)
-                    .disabled(self.follow.waiting_for_message || !target && (!self.has_older || self.loading || self.replace_on_history))
+                    .disabled(show.own_disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.jump_to_previous_message(cx)));
-                el.child(popup::anchor(div().relative().child(material(pill)), crate::tour::anchors::MY_MESSAGES))
+                el.child(popup::anchor(div().relative().child(floating_material(pill, 15.)), crate::tour::anchors::MY_MESSAGES))
             })
-            .when(latest, |el| el.child(material(floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
+            .when(show.latest, |el| el.child(floating_material(floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
                 .icon(Icon::new(IconName::ArrowDown).size(px(13.)).text_color(theme::faint())).label(tr("latest"))
-                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))))));
-        if cx.reduce_motion() { return Some(wrap.into_any_element()); }
-        Some(wrap.with_animation("jump-latest-in", Animation::new(WORKING_FADE).with_easing(motion::ease_out),
-            |el, t| el.opacity(t)).into_any_element())
+                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))), 15.)));
+        Some(jump_fade(wrap, "jump-latest-in", cx))
     }
 
     fn render_tool(&mut self, tool: Tool, row: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -11252,6 +11280,7 @@ impl Hangar {
                         .child(self.wheel_layer(cx))
                         .children(self.render_rail(cx))
                         .children(self.render_jump_pill(cx))
+                        .child(self.rail_watch())
                         .children(self.render_find(cx)));
                     self.schedule_scroll(window, cx);
                     self.sync_question_dock(window, cx);
@@ -11930,7 +11959,7 @@ impl Hangar {
         }
         // Fecha o modal antes de navegar: `open_central` e focos recusam rodar com diálogo ativo.
         window.close_dialog(cx);
-        if note.anchor == crate::tour::anchors::MEMORY_SEMANTIC {
+        if [crate::tour::anchors::MEMORY_SEMANTIC, crate::tour::anchors::MEMORY_SYNC, crate::tour::anchors::MEMORY_TEAM].contains(&note.anchor.as_str()) {
             self.open_settings(settings::Page::Memory, window, cx);
             // A resposta do projeto decide se há um controle para apontar.
             self.settings_ui.memory_news = Some(note);

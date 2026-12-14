@@ -11,7 +11,6 @@ export type BalloonAction = { label: string; primary?: boolean; onPress: () => v
 export function tourText(id: string): { title: string; body: string } {
   // Passo que virou dica ("tour-search") fala como o passo.
   switch (id.replace(/^tour-/, '')) {
-    case 'my-messages': return { title: m.native_tour_tip_my_messages_title(), body: m.native_tour_tip_my_messages_body() };
     case 'resource-catalog': return { title: m.native_tour_tip_catalog_title(), body: m.native_tour_tip_catalog_body() };
     case 'new': return { title: m.native_tour_new_title(), body: m.mobile_tour_new_body() };
     case 'sessions': return { title: m.mobile_tour_sessions_title(), body: m.mobile_tour_sessions_body() };
@@ -30,7 +29,9 @@ export function tourText(id: string): { title: string; body: string } {
     case 'session-description': return { title: m.mobile_tour_tip_session_description_title(), body: m.mobile_tour_tip_session_description_body() };
     case 'codex-hooks': return { title: m.native_tour_tip_codex_hooks_title(), body: m.mobile_tour_tip_codex_hooks_body() };
     case 'limit_switch': return { title: m.mobile_tour_tip_limit_switch_title(), body: m.mobile_tour_tip_limit_switch_body() };
+    case 'memory-team': return { title: m.mobile_tour_memory_team_title(), body: m.mobile_tour_memory_team_body() };
     case 'memory-first-prompt': return { title: m.mobile_tour_first_prompt_title(), body: m.mobile_tour_first_prompt_body() };
+    case 'memory-sync': return { title: m.mobile_tour_memory_sync_title(), body: m.mobile_tour_memory_sync_body() };
     case 'memory-semantic': return { title: m.mobile_tour_memory_semantic_title(), body: m.mobile_tour_memory_semantic_body() };
     case 'private-memory': return { title: m.memory_beta_title(), body: m.memory_beta_tip() };
     case 'week-limit': return { title: m.mobile_tour_tip_costs_week_title(), body: m.mobile_tour_tip_costs_week_body() };

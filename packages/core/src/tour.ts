@@ -116,7 +116,6 @@ const AREA_STEPS: Record<MobileTourArea, readonly TourStep[]> = {
 
 /** Dicas próprias, fora do tour: cada uma aparece uma vez, quando a peça dela surge na tela. */
 export const MOBILE_TIPS: readonly TourStep[] = [
-  { id: 'my-messages', anchor: 'my-messages', need: 'none', screen: 'chat' },
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
   { id: 'connect-email', anchor: 'connect-email', need: 'none', screen: 'settings' },
@@ -133,7 +132,9 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'week-limit', anchor: 'costs-week-limit', need: 'none', screen: 'settings' },
   // A troca automática entre agentes fica na seção Servidor das configurações.
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
+  { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },
   { id: 'memory-first-prompt', anchor: 'settings-memory-first-prompt', need: 'none', screen: 'settings' },
+  { id: 'memory-sync', anchor: 'settings-memory-sync', need: 'none', screen: 'settings' },
   { id: 'memory-semantic', anchor: 'settings-memory-semantic', need: 'none', screen: 'settings' },
   { id: 'private-memory', anchor: 'settings-private-memory', need: 'none', screen: 'settings' },
   // Os botões de letra parecem enfeite da resposta: a dica diz que tocar responde.

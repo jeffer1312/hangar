@@ -93,7 +93,8 @@ impl Watcher {
 
 fn is_open(method: &Method, path: &str) -> bool {
     method == Method::OPTIONS || path.starts_with("/convite/") || path.starts_with("/par/")
-        || (method == Method::POST && (path == "/api/guest/redeem" || path == "/api/pair/redeem"))
+        || (method == Method::POST && (path == "/api/guest/redeem" || path == "/api/pair/redeem"
+            || crate::memory::team::public_path(path)))
 }
 
 /// Só Bearer ou `?token=`: cookie nunca, porque a origem do convidado não é a do dono.

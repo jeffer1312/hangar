@@ -20,7 +20,9 @@ use crate::mcp::identity;
 use crate::routes::AppState;
 pub(crate) mod embedding;
 pub(crate) mod recall;
+pub(crate) mod replication;
 pub(crate) mod summary;
+pub(crate) mod team;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +34,8 @@ struct Change {
 
 pub(crate) fn router(st: Arc<AppState>) -> Router {
     Router::new()
+        .route(replication::EXCHANGE, axum::routing::post(replication::exchange))
+        .route(replication::DEPOSIT, axum::routing::post(replication::deposit))
         .route("/api/memory/config", get(config).put(config))
         .route("/api/memory", axum::routing::post(request))
         .with_state(st)
@@ -154,7 +158,9 @@ pub(crate) enum Action {
         enabled: bool,
         consent_id: String,
     },
+    Team { command: Value },
     SemanticStatus,
+    Sync { command: replication::Command },
     Pause {
         paused: bool,
     },
@@ -345,6 +351,11 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let Ok(action) = serde_json::from_value::<Action>(Value::Object(input)) else {
         return failure(Error::Invalid);
     };
+    let owner_device = replication::owner_device(&st, &parts);
+    let searching = matches!(action, Action::Search { .. });
+    if matches!(action, Action::Sync { .. } | Action::Team { .. }) && !owner_device {
+        return denied();
+    }
     let outcome = if identity::presented(&parts.headers) {
         if session.is_some() || life.is_some() || selected.is_some() {
             return denied();
@@ -366,7 +377,13 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
             None if matches!(action, Action::Search { .. }) => None,
             _ => return failure(Error::ScopeChanged),
         };
-        execute(st, &name, &life, action, Caller::Owner(project)).await
+        execute(st, &name, &life, action, Caller::Owner(project)).await.map(|mut data| {
+            if searching {
+                data["sync_supported"] = json!(owner_device);
+                data["team_supported"] = json!(owner_device);
+            }
+            data
+        })
     };
     match outcome {
         Ok(data) => json_response(StatusCode::OK, data),
@@ -478,7 +495,23 @@ async fn execute(
             true
         }
     };
+    if let Action::Team { command } = action {
+        if agent {
+            return Err(Error::UnknownProject);
+        }
+        let mut response = team::execute(&st, &authorized, command).await?;
+        if scope(&st, name).await? != authorized {
+            return Err(Error::ScopeChanged);
+        }
+        response["scope_id"] = json!(authorized.project);
+        return Ok(response);
+    }
     let dir = st.hangar_dir.clone();
+    let sync_key = if let Action::Sync { command } = &action {
+        replication::command_key(&st, command, authorized.generation).await?
+    } else {
+        None
+    };
     let vector = match &action {
         Action::Search {
             query,
@@ -534,6 +567,9 @@ async fn execute(
                 return Err(Error::UnknownProject);
             }
             let other = match action {
+                Action::Sync { command } => {
+                    return replication::manage(&state, &root, generation, store, command, sync_key.as_deref());
+                }
                 Action::Bind { target } => {
                     project::bind(&root, &path, &target)?;
                     return Ok(json!({"bound":true}));
@@ -575,7 +611,7 @@ async fn execute(
             } else {
                 let changed = matches!(other,Action::Save{..}|Action::Forget{..}|Action::Import{..}|Action::UndoImport{..});
                 let result = perform(store,other)?;
-                if changed { state.embeddings.changed(); }
+                if changed { state.embeddings.changed(); state.memory_sync.wake.notify_one(); }
                 result
             };
             if agent

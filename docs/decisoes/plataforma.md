@@ -803,6 +803,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
   depende de autorização específica dentro da busca por significado do projeto.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
+- **Sincronização da memória privada exige vínculo por projeto.** O dono confere os cartões
+  das duas máquinas antes da troca. Só o destinatário confirma a gravação. Um terceiro
+  servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  [Contrato e provas](#sincronização-da-memória-privada-13122026).
+- **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
+  prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
+  distinta. O registro fica fora da memória privada, da captura e do Sonho.
+  [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
 - **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
   o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
@@ -7327,6 +7335,94 @@ O objetivo é recuperar uma decisão sem inserir outra fala na conversa. Há no 
 tentativa por conversa e nenhuma fila para um turno posterior. Uma marca opaca local
 impede repetir a busca após reinício. O conteúdo da resposta é relido na entrega.
 [Provas dos canais por agente](harnesses.md#memória-no-primeiro-pedido-útil-13122026).
+
+## Sincronização da memória privada (13/12/2026)
+
+A sessão privada fornece ao dono o projeto atual. A ação `sync` em `POST /api/memory` exige
+essa sessão, sua vida e seu escopo. Só a conexão local direta ou um aplicativo aprovado
+por bilhete do Connect pode administrar a troca. A cadeia de aprovação exclui credenciais
+emitidas com a senha para servidores. O agente, o convidado e o Sonho não aprovam vínculos.
+
+Cada lado assina um cartão Ed25519 com os dois identificadores de máquina, escopo local,
+geração aleatória e chave pública X25519. O dono compara os códigos fora do transporte.
+O segredo da instalação fica separado da chave do cofre, no Secret Service ou Credential
+Manager. Sem chaveiro compatível não há troca. O par de cartões define o canal. HKDF
+separa as chaves por contexto. Cada envelope usa AES-256-GCM, nonce aleatório e assinatura
+sobre o contexto e o conteúdo cifrado. Sentido e finalidade fazem parte da autenticação.
+O recibo identifica o envelope que o destino aplicou. Os arquivos de autorização ficam
+fora da pasta de memória para que restaurar o acervo não restaure permissões revogadas.
+Uma restauração de toda a instalação, inclusive autorizações e chaveiro, exige revisar
+novamente os vínculos nas máquinas confiáveis.
+
+A rota de dono `POST /api/memory/exchange` aceita lotes da geração autorizada. O diário
+local encadeia cabeçalhos por hash. A mudança identifica a nota, as versões anteriores
+e a operação. Cada máquina encaminha o que incorporou, inclusive de outros pares
+autorizados. Quem assina é a máquina que remete o lote. Uma máquina autorizada a escrever
+pode alterar qualquer nota desse projeto. A relação de confiança é entre máquinas do
+dono. O protocolo não restringe outros poderes administrativos já concedidos no servidor.
+
+A transferência carrega os textos vigentes, metadados de origem, referências e marcadores
+de exclusão. O SQLite, os vetores, as transcrições e a fila de execução ficam locais.
+O teto é 180 KiB por lote antes de cifrar e 512 KiB por corpo HTTP. O destinatário grava
+as revisões Markdown, invalida o índice e persiste o cursor antes de confirmar. Uma
+interrupção deixa um registro de recuperação que a próxima abertura conclui. Uma lacuna
+devolve o último cursor contínuo. Se o hash divergir, o remetente volta ao início.
+Edições concorrentes continuam no histórico, com escolha explícita das alternativas.
+O marcador de exclusão continua no diário mesmo durante uma cópia completa.
+
+O Sonho identifica até 128 fontes por hashes do conteúdo portátil, além da evidência
+visível. Uma revisão recebida impede consolidar as mesmas versões de novo, inclusive se
+chegar durante a geração. Editar uma fonte ou desfazer a revisão volta a permitir análise.
+Duas rodadas inteiramente offline podem terminar de forma independente. Uma rodada sem
+achados não produz revisão para enviar. A sincronização não reserva nem executa tarefas.
+
+O intermediário recebe `POST /api/memory/deposit` somente após o dono habilitar o depósito.
+Cada sentido tem uma caixa derivada do segredo do par. O depósito guarda os envelopes
+e substitui o lote pelo recibo cifrado do destinatário. A origem mantém o cursor pendente
+até verificar esse recibo. A cota é 64 MiB ou 1.024 arquivos no total, com até 32 lotes
+pendentes por vínculo. A coleta descarta arquivos vencidos após sete dias na próxima
+rodada ou operação. Revogar tenta limpar as caixas. Se o depósito estiver indisponível,
+a expiração limita a retenção. Um intermediário que omite ou apaga lotes pode atrasar a
+entrega. A cópia local continua disponível para reenvio.
+
+## Decisões da equipe por projeto (13/12/2026)
+
+A beta é opcional. A ação `team` de `POST /api/memory` usa sessão, vida e escopo conferidos
+pelo servidor. Só o desktop local ou um app aprovado pelo Connect administra a associação.
+O dono escolhe o projeto e a organização. Criar o registro ou entrar com o cartão ativa
+explicitamente a entrada do Connect. O servidor que cria o registro é a autoridade e a
+associação do criador é a única com poderes administrativos. A lista de membros do Connect
+é necessária, mas a leitura ou a escrita depende ainda da permissão daquele projeto.
+A consulta `GET /v1/orgs/{slug}/members?membership=1` identifica cada associação.
+Uma resposta antiga, incompleta ou ambígua impede o acesso. Sair da empresa e voltar
+não restaura permissões anteriores. As contas comuns podem ler ou publicar, e a autoria
+também depende da associação vigente.
+
+O transporte usa apenas dois POSTs na entrada de convidados. `/api/team-memory/exchange`
+recebe a operação e `/api/team-memory/proof` confirma por HTTPS uma intenção em memória
+de até 30 segundos. O desafio é de uso único e vincula a operação, o projeto, as duas
+associações e os dois endereços. A prova pressupõe que o Connect encaminha cada host
+`--guest` exclusivamente à conta correspondente. Redirecionamentos ficam desligados.
+O transporte não usa a senha do servidor nem credenciais de convidado. O serviço confere
+a permissão antes de solicitar a prova e verifica novamente o diretório antes de concluir.
+
+O rascunho novo e o vínculo ficam em `memory/team-local/<escopo>.json`. A prévia envia
+só a impressão digital do texto validado. A confirmação verifica novamente o conteúdo,
+a conta, a empresa, o projeto, a revisão anterior e o público. Mudanças de acesso cancelam
+prévias pendentes. Uma prévia expira em dez minutos e a tela limpa o conteúdo em um minuto,
+sem consulta coletiva offline. O agente pode preparar uma nota privada, assim como o
+Sonho. A pessoa seleciona, revisa e confirma o texto na tela. Não há consulta coletiva
+automática pelo agente, para impedir que material restrito entre na captura privada.
+
+O registro usa `memory/projects/<projeto>/decisions.sqlite3` com índice FTS5 próprio e
+paginação de vinte decisões. A revisão substituída ou retirada sai do índice. A auditoria
+guarda autoria, revisão, sequência, horário e identificadores de integridade. Divergências
+de revisão ficam em até 1.024 registros de conflito, sem o texto recusado. Para recuperar
+um servidor preservando o registro, faça cópia consistente das pastas `projects` e
+`team-local` com o processo parado. Restaure-as com o servidor parado, confira as
+permissões e mantenha a associação original do administrador. Se o endereço mudou,
+reconecte e distribua o cartão novo. Restauração de backup pode desfazer revogações
+locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor.
 
 ## Busca por significado na memória privada (13/12/2026)
 
