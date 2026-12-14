@@ -1413,16 +1413,9 @@ impl Tools {
 
     async fn pair(&self, headers: &HeaderMap, a: Pair) -> Outcome {
         let me = self.me(headers, &a.sessao).await?;
-        let prompt = a.initial_prompt.trim();
-        if !prompt.is_empty() && !a.link { return Err("`initial_prompt` só vale com `link: true`".into()); }
-        let body = json!({"peer": a.alvo, "task": a.tarefa, "replace_task": a.substituir_tarefa, "orq": a.orq, "link": a.link});
-        let paired = self.ok(Method::POST, &format!("/api/sessions/{}/pair", segment(&me)), Some(body)).await.map(dict)?;
-        if prompt.is_empty() { return Ok(paired); }
-        // A sessão já aberta não recebeu a linha de filha do `new_session`: vai no começo da tarefa.
-        let texto = format!("{} {prompt}", hangar_delegation::guidance::child_prefix(&me));
-        self.send(headers, Send { alvo: a.alvo, texto, _tmux: false }).await
-            .map_err(|e| format!("ligada, mas a tarefa não foi entregue (mande por `send`): {e}"))?;
-        Ok(paired)
+        let body = json!({"peer": a.alvo, "task": a.tarefa, "replace_task": a.substituir_tarefa, "orq": a.orq, "link": a.link,
+            "initial_prompt": a.initial_prompt});
+        self.ok(Method::POST, &format!("/api/sessions/{}/pair", segment(&me)), Some(body)).await.map(dict)
     }
 
     async fn unpair(&self, headers: &HeaderMap, sessao: &str) -> Outcome {

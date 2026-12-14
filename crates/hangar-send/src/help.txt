@@ -24,7 +24,8 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                        --link: liga a sessão, já aberta, como filha DESTA (a
                                        resposta final de turno pedido por você volta sozinha;
                                        interrompe e responde como filha ligada); --prompt "<tarefa>"
-                                       entrega a tarefa com a linha de filha. Desligar: --unpair
+                                       entrega a tarefa com a linha de filha (só sessão desta
+                                       máquina; a de outra, por recado depois). Desligar: --unpair
   hangar-send --pair --orq [tarefa...]  grupo de orquestração só com ESTA sessão (árbitro do
                                        orquestrar-auto, que nasce antes do time); imprime o gid
   hangar-send --unpair               tira esta sessão do grupo (só ela é avisada)

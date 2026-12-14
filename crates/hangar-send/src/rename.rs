@@ -4,8 +4,7 @@ use std::io::Write;
 
 use serde_json::{Value, json};
 
-use crate::description::local_session;
-use crate::{Ctx, missing, parse, path_segment, text, unreadable};
+use crate::{Ctx, identity, missing, parse, path_segment, text, unreadable};
 
 const USAGE: &str = "uso: hangar-send --rename \"<nome novo>\" [<sessao>]  (sem sessão, a desta)";
 
@@ -13,12 +12,9 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     let (new_name, target) = match args {
         [new_name] if !new_name.trim().is_empty() => (new_name, None),
         [new_name, target] if !new_name.trim().is_empty() && !target.trim().is_empty() => (new_name, Some(target.trim())),
-        _ => {
-            let _ = writeln!(err, "{USAGE}");
-            return 2;
-        }
+        _ => return usage(err),
     };
-    let session = match local_session(cx, target, "--rename", USAGE, err) {
+    let session = match identity::local_session(cx, target, "--rename", USAGE, err) {
         Ok(session) => session,
         Err(code) => return code,
     };
@@ -32,4 +28,9 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     let Some(name) = answer.get("name") else { return missing(err, &route, "name") };
     let _ = writeln!(out, "renomeada: {session} -> {}", text(name));
     0
+}
+
+fn usage(err: &mut dyn Write) -> u8 {
+    let _ = writeln!(err, "{USAGE}");
+    2
 }

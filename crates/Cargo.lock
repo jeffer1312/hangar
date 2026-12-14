@@ -2363,7 +2363,6 @@ dependencies = [
  "chrono",
  "futures-util",
  "hangar-core",
- "hangar-delegation",
  "hangar-org",
  "hangar-session-open-fields",
  "percent-encoding",

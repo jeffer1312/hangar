@@ -61,6 +61,7 @@ pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
     body.insert("replace_task".into(), replace.into());
     body.insert("orq".into(), orq.into());
     body.insert("link".into(), link.into());
+    if let Some(prompt) = prompt { body.insert("initial_prompt".into(), prompt.into()); }
     let (me, attached) = identity::sender(cx, false, err);
     let source = identity::message_source(cx, &me, attached);
     let path = format!("/api/sessions/{}/pair", path_segment(&me));
@@ -76,10 +77,9 @@ pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
         let _ = writeln!(out, "pareado: {me} <-> {peer} (grupo de orquestração: ninguém recebe aviso; o kick-off traz o protocolo)");
     } else if link {
         let _ = writeln!(out, "ligada: {peer} é filha de {me} (a resposta final de turno pedido por você volta sozinha)");
-        // A sessão já aberta não recebeu a linha de filha da abertura: vai no começo da tarefa.
-        if let Some(prompt) = prompt {
-            let text = format!("{} {prompt}", hangar_delegation::guidance::child_prefix(&me));
-            return crate::message::run(cx, &[peer.to_owned(), text], out, err);
+        if let Some(warning) = object(&response).and_then(|r| r.get("warning").and_then(|w| w.get("msg")).map(text)) {
+            let _ = writeln!(err, "aviso: {warning}");
+            return 1;
         }
     } else {
         let _ = writeln!(out, "pareado: {me} <-> {peer} (registrado no app; quem estava sem grupo recebe o protocolo)");

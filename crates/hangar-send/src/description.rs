@@ -14,7 +14,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         [description, target] if !target.trim().is_empty() => (description, Some(target.trim())),
         _ => return usage(err),
     };
-    let session = match local_session(cx, target, "--descricao", USAGE, err) {
+    let session = match identity::local_session(cx, target, "--descricao", USAGE, err) {
         Ok(session) => session,
         Err(code) => return code,
     };
@@ -31,30 +31,6 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         Some(saved) => writeln!(out, "descrição de {session}: {}", text(saved)),
     };
     0
-}
-
-/// A sessão desta máquina que o comando muda: a dita, ou a desta.
-pub(crate) fn local_session(cx: &Ctx, target: Option<&str>, flag: &str, usage: &str, err: &mut dyn Write) -> Result<String, u8> {
-    match target {
-        Some(target) if target.contains("::") => {
-            let _ = writeln!(err, "erro: {flag} só alcança sessão desta máquina");
-            Err(2)
-        }
-        Some(target) => Ok(target.to_owned()),
-        None => {
-            // Sem sessão dita, vale a desta; o cliente anexado é palpite e não escreve por ninguém.
-            let (me, attached) = identity::resolve(cx);
-            if attached {
-                let _ = writeln!(err, "erro: {flag} não usa a identidade do cliente tmux anexado ('{me}'); informe a sessão");
-                return Err(2);
-            }
-            if me == "cli" {
-                let _ = writeln!(err, "erro: fora de uma sessão, informe a sessão: {usage}");
-                return Err(2);
-            }
-            Ok(me)
-        }
-    }
 }
 
 fn usage(err: &mut dyn Write) -> u8 {

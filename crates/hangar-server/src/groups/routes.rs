@@ -227,6 +227,8 @@ struct PairBody {
     #[serde(default)] orq: bool,
     /// Os `peers` viram filhas ligadas desta sessão: as que ela acabou de criar ou uma já aberta (`pair` com `link`).
     #[serde(default)] link: bool,
+    /// A tarefa da filha já aberta, entregue depois da ligação (só com `link`).
+    #[serde(default)] initial_prompt: String,
 }
 
 pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -247,6 +249,10 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     }
     if others.contains(&name) {
         return asked.refuse(StatusCode::BAD_REQUEST, "erro_autopareamento", "não dá pra parear uma sessão com ela mesma", json!({}));
+    }
+    let prompt = body.initial_prompt.trim().to_owned();
+    if !prompt.is_empty() && !body.link {
+        return asked.refuse(StatusCode::BAD_REQUEST, "erro_tarefa_sem_link", "a tarefa só vai com a ligação (link)", json!({}));
     }
     let everyone: Vec<String> = std::iter::once(name.clone()).chain(others.iter().cloned()).collect();
     if let Some(refused) = asked.orchestrator(&everyone).await { return refused; }
@@ -277,6 +283,10 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         }
     }
     if federated {
+        if !prompt.is_empty() {
+            return asked.refuse(StatusCode::BAD_REQUEST, "erro_tarefa_link_remoto",
+                "a tarefa na ligação só vai a sessão desta máquina: ligue sem ela e mande por recado", json!({}));
+        }
         return super::federation::pair(asked, held, others, body.task, body.replace_task, body.orq, body.link).await;
     }
     let harness = match providers(&asked.st, &everyone).await {
@@ -310,8 +320,9 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     drop(held);
     if !children.is_empty() {
         super::link_orphans::relinked(&asked.st, &children).await;
-        record_linked(&asked.st, children).await;
+        record_linked(&asked.st, children.clone()).await;
     }
+    let undelivered = if prompt.is_empty() { Vec::new() } else { deliver_linked_task(&asked.st, &asked.name, &children, &harness, &prompt).await };
     // Só quem estava solto recebe o protocolo; grupo de orquestração não recebe nada. A ligação também
     // não: o protocolo viraria um turno a mais da filha, pago pelo pai.
     let notices = if orq || body.link { Vec::new() } else { newcomers };
@@ -341,7 +352,25 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     } else if errs.is_empty() { access_warning(&denied) } else {
         envelope("erro_pareamento_aviso_parcial", format!("aviso falhou em: {}", failures_text(&errs)), json!({"avisos": errs, "acesso": denied}))
     };
+    let warning = if undelivered.is_empty() { warning } else {
+        envelope("erro_link_tarefa_nao_entregue", format!("ligada, mas a tarefa não chegou: {}", failures_text(&undelivered)), json!({"avisos": undelivered}))
+    };
     asked.reply(StatusCode::OK, json!({"ok": true, "members": members, "gid": gid, "warning": warning}))
+}
+
+/// A tarefa da filha já aberta: com a linha de filha na frente quando o provedor devolve a resposta sozinho,
+/// como na abertura (`session_open::prefix_child_line`); sem ela, como recado do pai.
+async fn deliver_linked_task(st: &AppState, parent: &str, children: &[String], harness: &BTreeMap<String, String>, prompt: &str) -> Vec<Value> {
+    let mut failed = Vec::new();
+    for child in children {
+        let text = if harness.get(child).is_some_and(|p| super::link_return::returnable(p)) {
+            hangar_delegation::guidance::with_child_prefix(parent, prompt)
+        } else {
+            format!("[de: {parent}] {prompt}")
+        };
+        if let Err(e) = deliver_text(st, child, &text).await { failed.push(json!({"sessao": child, "erro": e})); }
+    }
+    failed
 }
 
 /// Acesso de fora não gravado ao membro novo; `Null` sem falha.
