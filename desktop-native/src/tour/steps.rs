@@ -149,7 +149,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 61] = [
+pub const TIPS: [Tip; 63] = [
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
     sighted(step("resource-catalog", anchors::RESOURCE_CATALOG, "tour_tip_catalog_title", "tour_tip_catalog_body")),
     sighted(step("limit-switch", anchors::LIMIT_SWITCH, "tour_tip_limit_switch_title", "tour_tip_limit_switch_body")),
@@ -195,6 +195,7 @@ pub const TIPS: [Tip; 61] = [
     sighted(step("costs-week", anchors::COSTS_WEEK, "tour_tip_costs_week_title", "tour_tip_costs_week_body")),
     sighted(step("health-icon", anchors::HEALTH_ICON, "tour_tip_health_icon_title", "tour_tip_health_icon_body")),
     sighted(step("health-machines", anchors::HEALTH_MACHINES, "tour_tip_health_machines_title", "tour_tip_health_machines_body")),
+    sighted(step("status-tabs", anchors::STATUS_TABS, "tour_tip_status_tabs_title", "tour_tip_status_tabs_body")),
     sighted(step("company", anchors::COMPANY, "tour_tip_company_title", "tour_tip_company_body")),
     sighted(step("company-photo", anchors::COMPANY_PHOTO, "tour_tip_company_photo_title", "tour_tip_company_photo_body")),
     sighted(step("webhooks", anchors::WEBHOOKS, "tour_tip_webhooks_title", "tour_tip_webhooks_body")),
@@ -211,6 +212,7 @@ pub const TIPS: [Tip; 61] = [
     sighted(step("tree-actions", anchors::TREE_ACTIONS, "tour_tip_tree_actions_title", "tour_tip_tree_actions_body")),
     sighted(step("new-folder", anchors::NEW_FOLDER, "tour_tip_new_folder_title", "tour_tip_new_folder_body")),
     sighted(step("add-root", anchors::ADD_ROOT, "tour_tip_add_root_title", "tour_tip_add_root_body")),
+    sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
 ];
 
 pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }

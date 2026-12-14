@@ -67,6 +67,7 @@ const SERVER: Page[] = [
     rows: [m.plugins_tab_installed, m.plugins_tab_discover, m.plugins_tab_marketplaces, m.plugins_check] },
   { route: '/config/integrations', icon: 'Plug', title: m.integrations_title,
     rows: [m.integrations_search_row_catalog, m.integrations_search_row_custom, m.integrations_search_row_configured] },
+  { route: '/config/api-keys', icon: 'Key', title: m.api_keys_title, rows: [m.api_keys_new, m.api_keys_migration_title] },
   { route: '/config/cofre', icon: 'KeyRound', title: m.vault_app_title, rows: [m.vault_app_where, m.vault_app_add] },
   { route: WHATSAPP, icon: 'MessageCircle', title: m.native_settings_page_whatsapp,
     rows: [m.native_whatsapp_intro_title, m.native_whatsapp_risk_title, m.native_whatsapp_pair_title, m.native_whatsapp_media_title,
@@ -156,6 +157,7 @@ export default function ConfigIndex() {
               badge={p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined} onPress={() => open(p.route)} />;
             if (p.route === LIMIT_SWITCH) return <TourAnchor key={p.route} id="settings-limit-switch">{item}</TourAnchor>;
             if (p.route === '/config/memoria') return <TourAnchor key={p.route} id="settings-private-memory">{item}</TourAnchor>;
+            if (p.route === '/config/api-keys') return <TourAnchor key={p.route} id="settings-api-keys">{item}</TourAnchor>;
             if (p.route === COMPANY) return <TourAnchor key={p.route} id="settings-company">{item}</TourAnchor>;
             if (p.route === WEBHOOKS) return <TourAnchor key={p.route} id="settings-webhooks">{item}</TourAnchor>;
             return item;

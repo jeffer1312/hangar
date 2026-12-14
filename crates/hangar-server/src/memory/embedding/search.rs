@@ -51,7 +51,10 @@ async fn run(
     let input = openrouter::prepare_query(text)?;
     let grant = permission(st, &scope.project)?;
     if owner_consent.is_some_and(|seen| seen != super::active_consent(&scope.project, &grant))
-        || matches!(super::blocked(st,&grant),Some(failure) if failure!=openrouter::Failure::InvalidKey)
+        || matches!(
+            super::blocked(st, &grant),
+            Some(failure) if !matches!(failure, openrouter::Failure::InvalidKey | openrouter::Failure::Quota)
+        )
     {
         return None;
     }
@@ -84,15 +87,40 @@ async fn run(
             if !plan.ready || plan.total == 0 {
                 return Ok(None);
             }
-            let start = || {
-                state
-                    .embeddings
-                    .start(credential, vec![input], Duration::from_secs(5))
-            };
-            Ok(match attempt {
-                Some(attempt) => attempt.admit(start),
-                None => Some(start()),
-            })
+            if credential._vault_lease.is_some() {
+                let start = || {
+                    state
+                        .embeddings
+                        .start(credential, vec![input], Duration::from_secs(5))
+                };
+                return Ok(match attempt {
+                    Some(attempt) => attempt.admit(start),
+                    None => Some(start()),
+                });
+            }
+            // Revalida a chave central vigente sob a trava de alterações antes de admitir o POST.
+            Ok(crate::api_keys::with_semantic_key_lock(&state, |fresh| {
+                let bound = fresh?;
+                let fresh_cred = super::ResolvedCredential {
+                    id: bound.id,
+                    updated_at: bound.updated_at,
+                    secret: bound.secret,
+                    _vault_lease: None,
+                };
+                state.embeddings.observed(&super::version(&fresh_cred));
+                if !valid(&state, checked.generation, &checked.project, &expected) {
+                    return None;
+                }
+                let start = || {
+                    state
+                        .embeddings
+                        .start(fresh_cred, vec![input], Duration::from_secs(5))
+                };
+                match attempt {
+                    Some(attempt) => attempt.admit(start),
+                    None => Some(start()),
+                }
+            }))
         })
     })
     .await

@@ -222,11 +222,27 @@ fn non_claude_creator_does_not_inherit_config_dir_into_claude_family() {
     assert_eq!(resolved.spec.account_source, crate::AccountSource::Default);
 }
 
-fn guest_open(facts: &StubFacts, body: serde_json::Value) -> Result<crate::Resolved, OpenError> {
+fn guest_open_as(facts: &StubFacts, body: serde_json::Value, asks_approval: bool) -> Result<crate::Resolved, OpenError> {
     let mut body = body;
     body["cwd"] = json!("/convidado/projeto");
     let request = SessionOpenRequest::parse(&serde_json::to_vec(&body).unwrap()).unwrap();
-    resolve_open(&request, &OpenCaller::Guest { root: "/convidado".into() }, facts)
+    resolve_open(&request, &OpenCaller::Guest { root: "/convidado".into(), asks_approval }, facts)
+}
+
+fn guest_open(facts: &StubFacts, body: serde_json::Value) -> Result<crate::Resolved, OpenError> {
+    guest_open_as(facts, body, true)
+}
+
+#[test]
+fn an_unmarked_guest_opens_in_the_account_mode_and_may_pick_bypass() {
+    let facts = no_saved_choice();
+    let mode = |body| guest_open_as(&facts, body, false).unwrap().spec.permission_mode;
+    assert_eq!(mode(json!({"name": "c1", "provider": "claude"})), Some(PermissionMode::BypassPermissions));
+    assert_eq!(mode(json!({"name": "x1", "provider": "codex", "headless": true})), Some(PermissionMode::FullAccess));
+    assert_eq!(mode(json!({"name": "c2", "provider": "claude", "permission_mode": "bypassPermissions", "headless": true})),
+        Some(PermissionMode::BypassPermissions));
+    assert_eq!(mode(json!({"name": "x2", "provider": "codex", "permission_mode": "Full Access", "headless": true})),
+        Some(PermissionMode::FullAccess));
 }
 
 fn no_saved_choice() -> StubFacts {

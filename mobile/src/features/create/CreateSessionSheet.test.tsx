@@ -24,6 +24,7 @@ const calls = vi.hoisted(() => ({
   prewarm: vi.fn(),
   releasePrewarm: vi.fn(),
   send: vi.fn(),
+  upload: vi.fn(),
   history: vi.fn(),
   archives: vi.fn(),
   resume: vi.fn(),
@@ -102,9 +103,11 @@ vi.mock('../ditado/EstiloPill', () => ({
   useDictationStyleLabel: () => 'estilo',
 }));
 vi.mock('../usage/HomeUsageCard', async (original) => ({ ...await original<object>(), HomeUsageCard: () => createElement('div', { 'data-home-usage': true }) }));
-vi.mock('../../ui/AttachSheet', () => ({ AttachSheet: ({ open, onPick, onClose }: { open: boolean; onPick: (attachment: unknown) => void; onClose: () => void }) => open ? createElement('button', {
-  'aria-label': 'pick-fixture', onClick: () => { onPick({ uri: 'file:///fixture.png', name: 'fixture.png', type: 'image/png', kind: 'image' }); onClose(); },
-}) : null }));
+vi.mock('../../ui/AttachSheet', () => ({ AttachSheet: ({ open, onPick, onClose }: { open: boolean; onPick: (attachment: unknown) => void; onClose: () => void }) => open ? createElement('div', null,
+  createElement('button', { 'aria-label': 'pick-fixture', onClick: () => { onPick({ uri: 'file:///fixture.png', name: 'fixture.png', mime: 'image/png', kind: 'image' }); onClose(); } }),
+  createElement('button', { 'aria-label': 'pick-second', onClick: () => { onPick({ uri: 'file:///second.zip', name: 'second.zip', mime: 'application/zip', kind: 'file' }); onClose(); } }),
+) : null }));
+vi.mock('../../net/uploadFromDisk', () => ({ sendFromDisk: (uri: string) => ({ fromDisk: uri }), diskFileSize: async () => 4096 }));
 vi.mock('../ditado/useDitado', () => ({ useDitado: ({ onFim }: { onFim: (file: File) => void }) => {
   const [gravando, setGravando] = useState(false);
   return { gravando, rms: 0, iniciar: async () => { calls.startDictation(); if (calls.startPending) await calls.startPending; setGravando(true); }, parar: async () => {
@@ -200,6 +203,7 @@ vi.mock('@hangar/core', async (original) => ({
   getFolderBranchesForServer: calls.branches,
   getNewChatCommandsForServer: calls.commands,
   sendInputForServer: calls.send,
+  uploadFromDiskForServer: calls.upload,
   getHistory: calls.history,
   getArchivePorCwd: calls.archives,
   resumeArchivedConversation: calls.resume,
@@ -321,6 +325,7 @@ import { motivoCotaAntiga, type CotaContaResumo } from '@hangar/core';
 import { CreateSessionSheet } from './CreateSessionSheet';
 import { _resetNewConversationForTests } from '../../stores/newConversation';
 import { _resetCarriedForTests } from './NewConversation';
+import { retainDraftAttachment } from '../../chat/draftAttachments';
 import { useSessions } from '../../stores/sessions';
 import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
 
@@ -415,6 +420,7 @@ describe('CreateSessionSheet Codex', () => {
     calls.branches.mockReset().mockResolvedValue({ current: 'main', branches: ['main'], remotes: [], dirty: false });
     calls.commands.mockReset().mockResolvedValue([]);
     calls.send.mockReset().mockResolvedValue(undefined);
+    calls.upload.mockReset().mockImplementation(async (_server: unknown, _session: string, meta: { name: string }) => ({ path: `/up/${meta.name}` }));
     calls.history.mockReset().mockResolvedValue([]);
     calls.archives.mockReset().mockResolvedValue([]);
     calls.resume.mockReset().mockResolvedValue({ name: 'retomada', state: 'idle' });
@@ -1426,6 +1432,77 @@ describe('CreateSessionSheet Codex', () => {
     expect(calls.create).not.toHaveBeenCalled();
     expect(calls.send).not.toHaveBeenCalled();
     await act(async () => root.unmount());
+  });
+
+  it('dois anexos escolhidos ficam os dois na caixa, e o envio sobe e cita os dois na ordem', async () => {
+    const { container, root } = await renderSheet();
+    for (const pick of ['pick-fixture', 'pick-second']) {
+      await act(async () => button(container, 'composer_adicionar_ao_chat')!.click());
+      await act(async () => button(container, pick)!.click());
+    }
+    expect(container.textContent).toContain('fixture.png');
+    expect(container.textContent).toContain('second.zip');
+    expect(container.querySelectorAll('[aria-label="board_remover_anexo"]').length).toBe(2);
+    await send(container);
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    expect(calls.create).toHaveBeenCalledTimes(1);
+    expect(calls.upload.mock.calls.map((call) => [call[1], call[2].name])).toEqual([['nova', 'fixture.png'], ['nova', 'second.zip']]);
+    expect(calls.send).toHaveBeenCalledExactlyOnceWith(server, 'nova', 'oi — 📎 board_imagem: /up/fixture.png 📎 board_arquivo: /up/second.zip');
+    expect(calls.replace).toHaveBeenCalledWith('/s/server-b/nova');
+    root.unmount();
+  });
+
+  it('a cópia lenta do primeiro anexo não troca a ordem, e o Enviar espera as cópias', async () => {
+    let release!: () => void;
+    vi.mocked(retainDraftAttachment).mockImplementationOnce((a) => new Promise((resolve) => { release = () => resolve(a); }));
+    const { container, root } = await renderSheet();
+    for (const pick of ['pick-fixture', 'pick-second']) {
+      await act(async () => button(container, 'composer_adicionar_ao_chat')!.click());
+      await act(async () => button(container, pick)!.click());
+    }
+    await send(container);
+    expect(calls.create).not.toHaveBeenCalled();
+    await act(async () => release());
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    const text = container.textContent ?? '';
+    expect(text.indexOf('fixture.png')).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('fixture.png')).toBeLessThan(text.indexOf('second.zip'));
+    await send(container);
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    expect(calls.upload.mock.calls.map((call) => call[2].name)).toEqual(['fixture.png', 'second.zip']);
+    root.unmount();
+  });
+
+  it('a cópia que termina depois da troca de máquina entra na tela nova, e o Enviar espera por ela', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    let release!: () => void;
+    vi.mocked(retainDraftAttachment).mockImplementationOnce((a) => new Promise((resolve) => { release = () => resolve(a); }));
+    const { container, root } = await renderSheet();
+    await act(async () => button(container, 'composer_adicionar_ao_chat')!.click());
+    await act(async () => button(container, 'pick-fixture')!.click());
+    await act(async () => button(container, 'native_new_chat_machine: Servidor B')!.click());
+    await act(async () => button(container, 'Servidor C')!.click());
+    expect(button(container, 'native_new_chat_machine: Servidor C')).toBeTruthy();
+    await send(container);
+    expect(calls.create).not.toHaveBeenCalled();
+    await act(async () => release());
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    expect(container.textContent).toContain('fixture.png');
+    await send(container);
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    expect(calls.upload.mock.calls.map((call) => call[2].name)).toEqual(['fixture.png']);
+    root.unmount();
+  });
+
+  it('duas telas de criação montadas juntas não dividem os anexos', async () => {
+    const first = await renderSheet();
+    const second = await renderSheet();
+    await act(async () => button(first.container, 'composer_adicionar_ao_chat')!.click());
+    await act(async () => button(first.container, 'pick-fixture')!.click());
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    expect(first.container.textContent).toContain('fixture.png');
+    expect(second.container.textContent).not.toContain('fixture.png');
+    await act(async () => { first.root.unmount(); second.root.unmount(); });
   });
 
   it('recentes sob o título: três pastas da máquina sem a escolhida, e o toque escolhe e lembra a pasta', async () => {

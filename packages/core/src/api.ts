@@ -2883,6 +2883,7 @@ export type TranscriptionProviderKind = 'openai' | 'elevenlabs' | 'whisper_cpp';
 export interface TranscriptionProviderConfig {
   id: string; kind: TranscriptionProviderKind; name: string; base_url: string; api_key: string; model: string;
   executable_path?: string; model_path?: string; language?: string; converter_path?: string;
+  api_key_id?: string;
 }
 export interface TranscriptionProviderStatus {
   id: string; name: string; kind: string; waiting_until: number | null; reason: string | null;
@@ -2898,6 +2899,7 @@ export function parseTranscriptionProviders(v: unknown): TranscriptionProviderCo
       id: p.id as string, kind: p.kind as TranscriptionProviderKind,
       name: String(p.name ?? ''), base_url: String(p.base_url ?? ''),
       api_key: String(p.api_key ?? ''), model: String(p.model ?? ''),
+      ...(typeof p.api_key_id === 'string' && p.api_key_id.trim() ? { api_key_id: p.api_key_id.trim() } : {}),
       ...(p.kind === 'whisper_cpp' ? {
         executable_path: String(p.executable_path ?? ''), model_path: String(p.model_path ?? ''),
         language: String(p.language || 'pt'), converter_path: String(p.converter_path ?? ''),

@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Switch, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MenuView } from '@react-native-menu/menu';
 import { ehEstilo, listarVozesTts, parseTranscriptionProviders, saldoTts, type TtsVoz } from '@hangar/core';
 import { BlockHead, Box, Chip, ConfigRow, Disclosure, Muted, RowShell, ScopeChips, ServerConfigPage, useInputStyle } from '../../src/features/config/ServerConfigParts';
+import { ApiKeyPickerRow } from '../../src/features/apiKeys/ApiKeyPickerRow';
 import { Pill } from '../../src/features/config/PageHeader';
 import { Segmented } from '../../src/features/config/Segmented';
 import { Slider } from '../../src/features/config/Slider';
@@ -51,6 +52,11 @@ const tuneValue = (cfg: ServerConfig, t: Tune) => {
 export default function Voice() {
   const cfg = useServerConfig();
   const [open, setOpen] = useState({ transcription: false, briefing: false, eleven: false, tune: false, local: false });
+  const [bound, setBound] = useState({ transcription: false, org: false, briefing: false, tts: false });
+  const setBoundTranscription = useCallback((v: boolean) => setBound((cur) => (cur.transcription === v ? cur : { ...cur, transcription: v })), []);
+  const setBoundOrg = useCallback((v: boolean) => setBound((cur) => (cur.org === v ? cur : { ...cur, org: v })), []);
+  const setBoundBriefing = useCallback((v: boolean) => setBound((cur) => (cur.briefing === v ? cur : { ...cur, briefing: v })), []);
+  const setBoundTts = useCallback((v: boolean) => setBound((cur) => (cur.tts === v ? cur : { ...cur, tts: v })), []);
   const toggle = (section: keyof typeof open) => (v: boolean) => {
     setOpen((o) => ({ ...o, [section]: v }));
     if (section === 'briefing' && !v) SECTIONS[2].forEach(cfg.unstage);
@@ -89,7 +95,21 @@ export default function Voice() {
     <ServerConfigPage title={m.native_settings_page_voice()} cfg={cfg}>
       <BlockHead title={m.native_voice_transcribe()} help={m.native_voice_transcribe_help()} right={<Status text={transcribe} />} />
       {!transcribe ? <Muted>{m.native_voice_transcribe_no_key()}</Muted> : null}
-      {rows(['groq_api_key'])}
+      <Box>
+        <ApiKeyPickerRow
+          server={cfg.server}
+          feature="voice_transcription"
+          disabled={cfg.saving}
+          onBoundChange={setBoundTranscription}
+          onBusyChange={cfg.setExternalBusy}
+          onReturnFocus={cfg.reload}
+          onChanged={() => {
+            cfg.unstage('groq_api_key');
+            cfg.reload();
+          }}
+        />
+      </Box>
+      {!bound.transcription ? rows(['groq_api_key']) : null}
       <View style={styles.links}>
         <Pill icon="ExternalLink" label={m.native_voice_create_key()} onPress={() => { void Linking.openURL('https://console.groq.com/keys'); }} />
         <Disclosure open={open.transcription} label={m.native_voice_transcribe_other()} onChange={toggle('transcription')} />
@@ -124,9 +144,39 @@ export default function Voice() {
       ) : null}
       {!organization || organization.v === 'external_api' ? (
         <>
-          {rows(SECTIONS[1])}
+          <Box>
+            <ApiKeyPickerRow
+              server={cfg.server}
+              feature="voice_org"
+              disabled={cfg.saving}
+              onBoundChange={setBoundOrg}
+              onBusyChange={cfg.setExternalBusy}
+              onChanged={() => {
+                cfg.unstage('llm_api_key');
+                cfg.reload();
+              }}
+            />
+          </Box>
+          {rows(bound.org ? SECTIONS[1].filter((k) => k !== 'llm_api_key') : SECTIONS[1])}
           <Disclosure open={open.briefing} label={m.native_voice_briefing_own()} onChange={toggle('briefing')} />
-          {open.briefing ? rows(SECTIONS[2]) : null}
+          {open.briefing ? (
+            <>
+              <Box>
+                <ApiKeyPickerRow
+                  server={cfg.server}
+                  feature="voice_briefing"
+                  disabled={cfg.saving}
+                  onBoundChange={setBoundBriefing}
+                  onBusyChange={cfg.setExternalBusy}
+                  onChanged={() => {
+                    cfg.unstage('llm_briefing_api_key');
+                    cfg.reload();
+                  }}
+                />
+              </Box>
+              {rows(bound.briefing ? SECTIONS[2].filter((k) => k !== 'llm_briefing_api_key') : SECTIONS[2])}
+            </>
+          ) : null}
         </>
       ) : null}
 
@@ -136,7 +186,18 @@ export default function Voice() {
       {open.eleven ? (
         <>
           <Box>
-            <ConfigRow cfg={cfg} k="elevenlabs_api_key" removable />
+            <ApiKeyPickerRow
+              server={cfg.server}
+              feature="voice_tts"
+              disabled={cfg.saving}
+              onBoundChange={setBoundTts}
+              onBusyChange={cfg.setExternalBusy}
+              onChanged={() => {
+                cfg.unstage('elevenlabs_api_key');
+                cfg.reload();
+              }}
+            />
+            {!bound.tts ? <ConfigRow cfg={cfg} k="elevenlabs_api_key" removable /> : null}
             {elevenKey ? <VoiceRow cfg={cfg} /> : null}
           </Box>
           {elevenKey ? <Disclosure open={open.tune} label={m.native_voice_tune()} onChange={toggle('tune')} /> : null}

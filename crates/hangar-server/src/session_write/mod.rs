@@ -63,7 +63,7 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     pub(crate) fn headers(&self) -> &axum::http::HeaderMap { &self.parts.headers }
-    pub(crate) fn caller(&self) -> Option<&Caller> { self.parts.extensions.get() }
+    pub(crate) fn asks_approval(&self) -> bool { asks_approval(&self.parts.extensions) }
 }
 
 
@@ -166,9 +166,14 @@ pub(crate) fn no_runtime(headers: &axum::http::HeaderMap) -> Response {
     response
 }
 
-/// O convidado (de convite ou com login) pedindo um modo em que o agente age sem perguntar: 403, nada muda.
-pub(crate) fn guest_mode_refusal(who: Option<&Caller>, mode: Option<crate::session_open::PermissionMode>, headers: &axum::http::HeaderMap) -> Option<Response> {
-    let mode = mode.filter(|mode| mode.acts_alone() && matches!(who, Some(Caller::Guest(_))))?;
+/// O convidado com login que o dono marcou para pedir aprovação (`asks_approval` no `guests.json`).
+pub(crate) fn asks_approval(extensions: &axum::http::Extensions) -> bool {
+    extensions.get::<crate::login_guests::gate::Login>().is_some_and(|login| login.guest.asks_approval)
+}
+
+/// O convidado marcado pedindo um modo em que o agente age sem perguntar: 403, nada muda.
+pub(crate) fn guest_mode_refusal(asks_approval: bool, mode: Option<crate::session_open::PermissionMode>, headers: &axum::http::HeaderMap) -> Option<Response> {
+    let mode = mode.filter(|mode| asks_approval && mode.acts_alone())?;
     let mut response = detail(StatusCode::FORBIDDEN, hangar_session_open_policy::GUEST_MODE_REFUSED,
         "o convidado não põe a sessão num modo que age sem pedir aprovação", json!({"mode": mode.name()}));
     cors(headers, response.headers_mut());

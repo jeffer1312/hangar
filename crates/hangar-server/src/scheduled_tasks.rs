@@ -254,7 +254,7 @@ impl Host for SessionHost {
                                 message: "A conversa nova precisa ficar dentro da sua pasta.".into(),
                             });
                         }
-                        if request.permission_mode.as_deref().is_some_and(crate::session_open::PermissionMode::named_acts_alone) {
+                        if guest.asks_approval && request.permission_mode.as_deref().is_some_and(crate::session_open::PermissionMode::named_acts_alone) {
                             return Err(Error {
                                 status: 403,
                                 code: hangar_session_open_policy::GUEST_MODE_REFUSED,
@@ -414,7 +414,7 @@ impl Host for SessionHost {
                     }
                     let host = crate::session_open::server::ServerHost::new(state.clone()).await;
                     // A do convidado abre pelas regras dele e fica registrada nele, como no `POST /api/sessions`.
-                    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
+                    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
                     let decided = async {
                         let decision = crate::session_open::server::decide(&state, &host, request, caller, None, guest.as_ref().map(|g| g.id.as_str())).await;
                         match (decision, &guest) {
@@ -423,6 +423,7 @@ impl Host for SessionHost {
                                     id: guest.id.clone(),
                                     name: guest.name.clone(),
                                     root: guest.root.clone(),
+                                    asks_approval: guest.asks_approval,
                                 };
                                 let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
                                 let claimed = host.claim(opened, &owner).await;

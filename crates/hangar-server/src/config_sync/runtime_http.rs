@@ -57,13 +57,29 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
             let changes = Values(values.iter().filter(|(_,value)|!value.is_null()).map(|(key,value)|(key.clone(),codec::clone_value(value))).collect());
             let remove = values.iter().filter(|(_,value)|value.is_null()).map(|(key,_)|key.clone()).collect();
             match service.apply_checked(&changes,&remove) {
-                Ok(value) => codec::discard(Value::Object(value)),
-                Err(error) if error.is_validation() => return crate::http_cors::json_guarded(StatusCode::BAD_REQUEST,json!({"detail":error.message})),
-                Err(_) => return crate::http_cors::internal_error(),
-            }
-            // A publicação sonda o `claude` por até 20 s: vai depois da resposta, na vez dela.
-            if values.contains_key("claude_function_hooks") {
-                runtime.spawn(super::plugin_publish::publish_for_state(state.clone()));
+                Ok(value) => {
+                    codec::discard(Value::Object(value));
+                    // A publicação sonda o `claude` por até 20 s: vai depois da resposta, na vez dela.
+                    if values.contains_key("claude_function_hooks") {
+                        runtime.spawn(super::plugin_publish::publish_for_state(state.clone()));
+                    }
+                    // Vínculo que não acompanhou a gravação manual faria a próxima rotação sobrescrevê-la.
+                    if let Err(error) = crate::api_keys::reconcile_runtime_changes(&state, &changes, &remove) {
+                        tracing::warn!(%error, "api_keys: falha ao reconciliar vínculos após POST /api/config");
+                        return crate::http_cors::internal_error();
+                    }
+                }
+                Err(error) => {
+                    // `apply_checked` pode falhar depois de gravar `runtime-config.json` (ex.: Computer Use);
+                    // `reconcile_runtime_changes` relê o disco sob trava e só desvincula o que de fato divergiu.
+                    if let Err(reconcile) = crate::api_keys::reconcile_runtime_changes(&state, &changes, &remove) {
+                        tracing::warn!(error = %reconcile, "api_keys: falha ao reconciliar vínculos após POST /api/config");
+                    }
+                    if error.is_validation() {
+                        return crate::http_cors::json_guarded(StatusCode::BAD_REQUEST,json!({"detail":error.message}));
+                    }
+                    return crate::http_cors::internal_error();
+                }
             }
         }
         let fields = match service.state() {Ok(value)=>ValueGuard(value),Err(_)=>return crate::http_cors::internal_error()};

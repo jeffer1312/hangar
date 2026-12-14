@@ -224,7 +224,7 @@ pub const PLACEMENT_REASONS: &[&str] = &[
 /// As telas do app do celular pelo arquivo de rota do Expo Router (`mobile/app`), sem os segmentos dinâmicos (`[name]`)
 /// e de grupo; `index` é a pasta, a raiz é `home` e antes do primeiro quadro é `startup`.
 pub const MOBILE_SCREENS: &[&str] = &[
-    "archive", "config", "config.advanced", "config.aparencia", "config.attachments", "config.atualizacoes",
+    "archive", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.attachments", "config.atualizacoes",
     "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call",
     "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",

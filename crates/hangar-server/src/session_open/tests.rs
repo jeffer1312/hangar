@@ -87,7 +87,7 @@ fn link_is_decided_before_opening() {
     // A filha que abre noutra máquina continua ligada à criadora daqui.
     let elsewhere = parse(r#"{"name":"f","cwd":"/x","creator":"pai","link":true,"machine":"lab"}"#);
     assert_eq!(link_plan(&elsewhere, &owner).unwrap(), LinkPlan::Join("pai".into()));
-    let guest = resolve::OpenCaller::Guest { root: "/x".into() };
+    let guest = resolve::OpenCaller::Guest { root: "/x".into(), asks_approval: false };
     let refused = link_plan(&linked, &guest).unwrap_err();
     assert_eq!((refused.status, refused.code), (403, Some("erro_link_convidado")));
     for body in [r#"{"name":"srv::f","cwd":"/x","creator":"pai","link":true}"#, r#"{"name":"f","cwd":"/x","creator":"srv::pai","link":true}"#] {
@@ -947,14 +947,14 @@ fn a_codex_terminal_session_takes_the_saved_mode() {
     }
 }
 
-/// O padrão é do dono: o convidado abre no modo que pergunta.
+/// O padrão salvo é do dono: o convidado abre no modo da conta.
 #[test]
 fn a_guest_never_takes_the_owner_saved_default() {
     let fixture = with_saved_default("claude", json!({"model": "opus", "effort": "high", "permission": "bypassPermissions"}));
     let mut facts = FixtureFacts::of(&fixture);
     facts.files.insert("<ROOT>/home/.claude/settings.json".into(), json!({"permissions": {"defaultMode": "default"}}));
     let request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
-    let spec = resolve::resolve_open(&request, &resolve::OpenCaller::Guest { root: "<ROOT>/work".into() }, &facts).unwrap().spec;
+    let spec = resolve::resolve_open(&request, &resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval: false }, &facts).unwrap().spec;
     assert_eq!(choice(&spec), (None, None, Some(PermissionMode::Manual)));
 }
 
@@ -980,16 +980,19 @@ fn resolve_as(name: &str, caller: &resolve::OpenCaller, patch: impl FnOnce(&mut 
 /// plugins do dono, fica na conta Codex padrão e não muda o provedor lembrado.
 #[test]
 fn a_guest_opens_only_inside_its_folder_and_without_the_owner_choices() {
-    let guest = resolve::OpenCaller::Guest { root: "<ROOT>/work".into() };
+    let guest = resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval: false };
     let code = |r: Result<resolve::Resolved, OpenError>| r.err().map(|e| (e.status, e.code, e.msg));
-    let outside = resolve::OpenCaller::Guest { root: "<ROOT>/outra".into() };
+    let outside = resolve::OpenCaller::Guest { root: "<ROOT>/outra".into(), asks_approval: false };
     assert_eq!(code(resolve_as("create_claude_terminal_default", &outside, |_| {}, |f| f)),
         Some((403, Some("erro_fora_da_pasta"), "o convidado só abre sessão dentro da pasta dele".into())));
     assert_eq!(code(resolve_as("create_claude_customizations", &guest, |_| {}, |f| f)),
         Some((403, Some("claude_customizations_owner_only"), "a seleção de plugins pertence ao dono".into())));
     let alone = resolve_as("create_inherit_from_headless_creator", &guest, |_| {}, |f| f).unwrap();
     assert_eq!((alone.spec.account, alone.spec.account_source, alone.warnings.len()), (Account::Default, AccountSource::Default, 0));
-    assert_eq!(alone.spec.permission_mode, Some(PermissionMode::Manual), "o modo que pergunta, nem o da conta nem o da criadora");
+    assert_eq!(alone.spec.permission_mode, Some(PermissionMode::BypassPermissions), "modo da conta, não o da criadora");
+    let marked = resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval: true };
+    let asks = resolve_as("create_inherit_from_headless_creator", &marked, |_| {}, |f| f).unwrap();
+    assert_eq!(asks.spec.permission_mode, Some(PermissionMode::Manual), "o marcado fica no modo que pergunta");
     let connected = |mut f: FixtureFacts| { f.connected = vec![resolve::CodexLogin { id: "trabalho".into(), is_default: false }]; f };
     let codex = resolve_as("create_codex_terminal_default", &guest, |_| {}, connected).unwrap();
     assert_eq!((codex.spec.account, codex.warnings.len()), (Account::Codex { account_id: "default".into() }, 0));
@@ -1029,7 +1032,7 @@ fn local_facts_read_transfers_and_real_paths() {
     // O link dentro da pasta do convidado aponta para fora dela: o caminho real decide.
     std::fs::create_dir_all(home.join("guest")).unwrap();
     std::os::unix::fs::symlink(home.join("work"), home.join("guest/fora")).unwrap();
-    let guest = resolve::OpenCaller::Guest { root: home.join("guest") };
+    let guest = resolve::OpenCaller::Guest { root: home.join("guest"), asks_approval: false };
     assert_eq!(open(&home.join("guest/fora/proj"), &guest), Some((403, Some("erro_fora_da_pasta"))));
 }
 
@@ -2292,7 +2295,7 @@ fn a_login_guest_is_found_by_the_token_hash() {
     let guests = json!({"guests": [{"id": "g1", "name": "Ana", "token_hash": hash("tok"), "root": "/casa/ana", "sees_owner": false,
         "owner_sees": true}], "sessions": {}});
     std::fs::write(base.path().join("guests.json"), guests.to_string()).unwrap();
-    assert_eq!(server::login_guest(base.path(), b"tok"), Some(server::LoginGuest { id: "g1".into(), name: "Ana".into(), root: "/casa/ana".into() }));
+    assert_eq!(server::login_guest(base.path(), b"tok"), Some(server::LoginGuest { id: "g1".into(), name: "Ana".into(), root: "/casa/ana".into(), asks_approval: false }));
     assert_eq!(server::login_guest(base.path(), b"outro"), None);
     let mut broken = guests.clone();
     broken["guests"].as_array_mut().unwrap().push(json!({"id": "g2"}));

@@ -110,6 +110,9 @@ impl RuntimeConfig {
     fn thinking(&self)->Option<Values> {
         main_claude_settings(&self.env.home).map(Values)
     }
+    pub(crate) fn read_strict(&self) -> Result<Map<String, Value>, RuntimeError> {
+        read_for_write(&self.path).map(Values::into_map)
+    }
     pub fn state(&self)->Result<Value,String> {
         let current=Values(self.read());
         let mut result=Values(Map::new());
@@ -149,6 +152,12 @@ impl RuntimeConfig {
         self.apply_checked(changes, remove).map_err(|error|error.message)
     }
     pub fn apply_checked(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>)->Result<Map<String,Value>,RuntimeError> {
+        self.apply_checked_inner(changes, remove, true)
+    }
+    pub(crate) fn apply_from_api_keys(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>)->Result<Map<String,Value>,RuntimeError> {
+        self.apply_checked_inner(changes, remove, false)
+    }
+    fn apply_checked_inner(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>, strip_changed_api_key_id: bool)->Result<Map<String,Value>,RuntimeError> {
         let _guard=WRITES.lock().unwrap_or_else(|e|e.into_inner());
         let mut current=read_for_write(&self.path)?;
         let mut requested=Values::copied(changes);
@@ -208,6 +217,22 @@ impl RuntimeConfig {
                                         return Err(format!("transcription_providers: item {} mudou de tipo ou endpoint; digite a chave de novo",index+1).into());
                                     }
                                     item["api_key"]=json!(secret);
+                                    if item.get("api_key_id").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
+                                        if let Some(id) = previous.get("api_key_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                                            item["api_key_id"] = json!(id);
+                                        }
+                                    }
+                                } else if strip_changed_api_key_id {
+                                    let kind = item["kind"].as_str().unwrap_or("").trim();
+                                    let endpoint_changed = previous["kind"].as_str() != Some(kind)
+                                        || (kind != "elevenlabs"
+                                            && item["base_url"].as_str().unwrap_or("").trim()
+                                                != previous["base_url"].as_str().unwrap_or(""));
+                                    if incoming.trim() != secret || endpoint_changed {
+                                        if let Some(obj) = item.as_object_mut() {
+                                            obj.remove("api_key_id");
+                                        }
+                                    }
                                 }
                             }
                         }

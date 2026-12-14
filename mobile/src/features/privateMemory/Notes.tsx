@@ -37,23 +37,35 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [invalidDraft, setInvalidDraft] = useState(false);
   const active = useRef(false);
   const pending = useRef(false);
+  const scopeGen = useRef(0);
+  const semanticRefreshQueued = useRef(false);
+
+  const runSemanticRefresh = useCallback(async () => {
+    const result = await api.semanticStatus();
+    if (!active.current) return;
+    setList((prev) => (prev ? { ...prev, semantic: result.semantic } : prev));
+  }, [api]);
 
   const request = useCallback(async (act:()=>Promise<void>, operation?: 'save' | 'semantic')=>{
     if (!active.current || pending.current) return;
+    const g = scopeGen.current;
     pending.current=true;
     setBusy(true);
     setReviewing(false);
     setError(undefined);
     setInvalidDraft(false);
     setNotice(undefined);
+    let fatalError = false;
     try { await act(); }
     catch (failure) {
+      if (g !== scopeGen.current) return;
       const {code, status} = (failure as {code?:string; status?:number}) ?? {};
       if (operation === 'semantic' && code !== 'memory_scope_changed' && (status !== 409 || code === 'memory_conflict')) {
         setError(m.memory_semantic_failure());
       } else if (code === 'memory_invalid' && operation === 'save') setInvalidDraft(true);
       else if (code === 'memory_conflict') setError(m.memory_beta_conflict());
       else {
+        fatalError = true;
         setSyncOpen(false);
         setTeamSeed(undefined);
         setList(undefined);
@@ -66,8 +78,27 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
         setError(code === 'memory_private' ? m.memory_sync_private()
           : status === 409 || code === 'memory_scope_changed' ? m.memory_beta_scope_changed() : m.memory_beta_load_error());
       }
-    } finally { pending.current=false; setBusy(false); }
-  }, []);
+    } finally {
+      pending.current=false;
+      if (g === scopeGen.current) {
+        setBusy(false);
+        if (semanticRefreshQueued.current && active.current && !fatalError) {
+          semanticRefreshQueued.current = false;
+          void request(runSemanticRefresh, 'semantic');
+        } else if (fatalError) {
+          semanticRefreshQueued.current = false;
+        }
+      }
+    }
+  }, [runSemanticRefresh]);
+
+  const refreshSemantic = useCallback(() => {
+    if (pending.current) {
+      semanticRefreshQueued.current = true;
+      return;
+    }
+    void request(runSemanticRefresh, 'semantic');
+  }, [request, runSemanticRefresh]);
   const search = useCallback(async (text:string, submitted?:MemorySemantic) => {
     const result=await api.search(text, submitted);
     setListChanged(false);
@@ -91,9 +122,11 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
     }
   };
   useEffect(()=>{
+    scopeGen.current++;
     active.current=true;
+    semanticRefreshQueued.current=false;
     void request(()=>search(''));
-    return ()=>{active.current=false};
+    return ()=>{active.current=false; scopeGen.current++; semanticRefreshQueued.current=false;};
   },[search,request]);
   const read=(id:string)=>void request(async()=>{
     setNote((await api.read(id)).note);
@@ -219,8 +252,9 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
           setTeamSeed(null);
         }} />
       </TourAnchor> : null}
-      {semantic ? <SemanticSearch status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
+      {semantic ? <SemanticSearch server={server} status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
         onCancel={() => setReviewing(false)}
+        onRefreshStatus={refreshSemantic}
         onAction={(enabled, firstPrompt) => void request(async () => {
           const result = enabled === undefined ? await api.semanticStatus() : await api.semantic(enabled, semantic, firstPrompt);
           setList({...list, semantic:result.semantic});

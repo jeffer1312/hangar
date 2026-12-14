@@ -139,6 +139,13 @@ describe('volta do tour', () => {
 describe('dicas', () => {
   const { tips } = planMobileTour(0);
 
+  it('oferece a dica das abas do Status mesmo para quem já viu a das máquinas', () => {
+    const visible = new Set(['status-machines', 'status-tabs']);
+    const tip = nextTip(tips, visible, seenTip('status-machines'));
+    expect(tip?.anchor).toBe('status-tabs');
+    expect(tip?.screen).toBe('settings');
+  });
+
   it('oferece a primeira dica com a peça na tela e ainda não vista', () => {
     expect(nextTip(tips, new Set(['chat-more']), {})?.id).toBe('media');
     expect(nextTip(tips, new Set(['session-row', 'chat-more']), {})?.id).toBe('tour-sessions');

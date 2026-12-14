@@ -1,47 +1,57 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Platform, ScrollView, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { BackHandler, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
-import { peerIds, railMachines, type StatusAttentionTarget, type StatusFailure, type StatusSnapshot } from '@hangar/core';
-import { Pagina } from '../config/Pagina';
+import { healthOf, peerIds, railMachines, type StatusAttentionTarget, type StatusFailure, type StatusSnapshot } from '@hangar/core';
+import { Screen } from '../../ui/Screen';
 import { InfoNotice } from '../config/InfoNotice';
 import { useSettingsColors, withAlpha } from '../config/colors';
+import { useTourAnchor } from '../tour/TourAnchor';
 import { Icon } from '../../ui/Icon';
+import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { RADIUS, SPACE } from '../../theme/scale';
-import { ActionButton } from './StatusParts';
+import { ActionButton, GroupTable, StatusRefresh } from './StatusParts';
 import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCard, MachinesCard, MemoryCard, OutsideCard, PcCard, ServerTiles,
-  SessionsCard, SessionsKindCard, SessionTableCard, SlowCard, type Place } from './StatusBlocks';
-import { bandsOf, duration, memoryGroups } from './format';
+  SessionsCard, SessionsKindCard, SessionTableCard, SlowCard } from './StatusBlocks';
+import { bandsOf, bytes, duration, memoryGroups, pct, type SessionFilter, type SessionSort } from './format';
 import { usePeerStatus, useStatus } from './useStatus';
-import { useRailItems } from './machines';
-import { MachineChips } from './MachineRail';
+import { useRailItems, type RailItem } from './machines';
+import { MachineRail } from './MachineRail';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-const TARGETS: StatusAttentionTarget[] = ['server', 'exits', 'machines', 'sessions', 'slow', 'host', 'outside'];
-// Largura em que a tela passa a duas colunas (tablet).
-const WIDE = 900;
+type Tab = 'overview' | 'sessions' | 'diagnostics';
+type Detail = Exclude<StatusAttentionTarget, 'sessions'> | 'memory' | 'alerts';
+const DETAILS: Detail[] = ['server', 'exits', 'machines', 'slow', 'host', 'outside', 'memory', 'alerts'];
+
+function useStatusControls(serverId?: string, machine?: string) {
+  const [range, setRange] = useState<'5m' | '1h'>('5m');
+  const [filter, setFilter] = useState<SessionFilter>('all');
+  const [sort, setSort] = useState<SessionSort>('cpu');
+  useEffect(() => {
+    setRange('5m');
+    setFilter('all');
+    setSort('cpu');
+  }, [serverId, machine]);
+  return { range, setRange, filter, setFilter, sort, setSort };
+}
 
 export default function StatusScreen() {
-  // A conexão só fica aberta com a tela em foco.
   const [focused, setFocused] = useState(false);
   useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false); }, []));
-  // A máquina mostrada vem do pedido (`machine`): o painel do ícone abre direto nela, e as pílulas só trocam o pedido.
-  const { machine } = useLocalSearchParams<{ machine?: string }>();
-  // Com outra máquina na tela, a daqui só alimenta a pílula: basta o retrato leve.
+  const { machine, jump } = useLocalSearchParams<{ machine?: string; jump?: string }>();
   const { view, retry, serverId, server, live } = useStatus(machine ? 'icon' : 'screen', focused);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const header = useHeaderHeight();
   const router = useRouter();
-  const scroll = useRef<ScrollView | null>(null);
   const snap = view.kind === 'ok' ? view.snap : undefined;
   const chosen = railMachines(snap)?.find((mc) => mc.id === machine && !mc.this_machine);
   const machines = snap?.machines;
   const others = useMemo(() => peerIds(machines).filter((id) => id !== chosen?.id), [machines, chosen?.id]);
   const full = useMemo(() => (chosen?.state === 'ok' ? [chosen.id] : []), [chosen?.state, chosen?.id]);
-  // As pílulas leem as outras leves a cada 25 s; a escolhida vem completa a cada 5 s.
   const { peers: light } = usePeerStatus(server, others, { light: true, every: 25_000, active: focused && !!live });
   const { peers: fullPeers, reload } = usePeerStatus(server, full, { light: false, every: 5_000, active: focused && !!live });
   const merged = useMemo(() => ({ ...light, ...fullPeers }), [light, fullPeers]);
@@ -49,96 +59,193 @@ export default function StatusScreen() {
   const remote = chosen ? items?.find((it) => it.id === chosen.id) : undefined;
   const local = items?.find((it) => it.local);
   const localId = local?.id;
-  // Máquina do pedido que saiu da lista: volta a esta, e a leitura daqui volta a ser completa.
-  useEffect(() => { if (machine && snap && !chosen) router.setParams({ machine: undefined }); }, [machine, snap, chosen, router]);
-  const select = useCallback((id: string) => router.setParams({ machine: id === localId ? undefined : id }), [router, localId]);
-  return <Pagina scrollRef={scroll}>
-    <Stack.Screen options={{ title: m.status_title() }} />
-    {view.kind === 'none' ? <InfoNotice text={m.maquinas_vazio()} /> : <>
-      {items && local ? <MachineChips items={items} selected={remote?.id ?? local.id} onSelect={select} /> : null}
-      <Text numberOfLines={1} style={{ color: c.faint, fontSize: theme.base.text.xs, marginBottom: -SPACE[2] }}>{remote?.label ?? view.label}</Text>
-      {remote ? remote.snap ? <Body key={remote.id} snap={remote.snap} scroll={scroll} machine={remote.label} />
-        : remote.unreachable ? <Unreachable label={remote.label} /> : remote.failed ? <Unread onRetry={() => reload(remote.id)} /> : <Loading />
-        : view.kind === 'loading' ? <Loading /> : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
-        : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} /> : <Body key="local" snap={view.snap} scroll={scroll} serverId={serverId} />}
-    </>}
-  </Pagina>;
+  const shown = remote ? remote.snap : machine ? undefined : snap;
+  const label = remote?.label ?? local?.label ?? (view.kind === 'none' ? '' : view.label);
+  const controls = useStatusControls(serverId, machine);
+  const [tab, setTab] = useState<Tab>('overview');
+  const [details, setDetails] = useState<(Detail | 'sessions')[]>([]);
+  const detail = details.at(-1);
+  const activeTab = detail === 'sessions' ? 'sessions' : tab;
+  const tabs = useTourAnchor(focused && snap ? 'status-tabs' : null);
+  const rail = useTourAnchor(focused && items ? 'status-machines' : null);
+  const offset = useRef(0);
+  const alertsOffset = useRef(0);
+  const changeTab = (next: Tab) => { offset.current = 0; setTab(next); setDetails([]); };
+  const open = (target: Detail | 'sessions') => {
+    if (target === 'sessions' && detail !== 'alerts') return changeTab('sessions');
+    if (target === 'alerts') alertsOffset.current = 0;
+    if (target !== detail) setDetails((path) => [...path, target]);
+  };
+  const back = useCallback(() => setDetails((path) => path.slice(0, -1)), []);
+  const select = useCallback((id: string) => {
+    offset.current = 0;
+    setDetails([]);
+    router.setParams({ machine: id === localId ? undefined : id, jump: undefined });
+  }, [router, localId]);
+  // A máquina pode ter saído da lista entre abrir o resumo e chegar à tela.
+  useEffect(() => {
+    if (machine && snap && !chosen) router.setParams({ machine: undefined, jump: undefined });
+  }, [machine, snap, chosen, router]);
+  useEffect(() => {
+    if (!jump || !shown) return;
+    offset.current = 0;
+    setTab(jump === 'sessions' ? 'sessions' : 'overview');
+    alertsOffset.current = 0;
+    setDetails(DETAILS.filter((key) => key === jump));
+    router.setParams({ jump: undefined });
+  }, [jump, shown, router]);
+  useFocusEffect(useCallback(() => {
+    if (!detail) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; });
+    return () => sub.remove();
+  }, [detail, back]));
+
+  const busy = remote ? remote.refreshing : view.kind === 'ok' && view.refreshing;
+  const staleRead = remote ? remote.staleRead : view.kind === 'ok' && view.failure;
+  const refreshFailed = remote ? remote.refreshFailed : view.kind === 'ok' && view.refreshFailed;
+  const count = shown?.sessions?.open;
+  const options = { overview: m.status_tab_overview(), sessions: m.status_sessions_title(), diagnostics: m.status_tab_diagnostics() };
+  const selected = remote?.id ?? localId;
+  const title = <Text style={{ flexShrink: 1, color: c.text, ...theme.type.control }}>{label}</Text>;
+  return <Screen edges={['bottom', 'left', 'right']}>
+    <Stack.Screen options={{ title: m.status_title(), headerRight: () => shown && focused
+      ? <StatusRefresh generatedAt={shown.generated_at} busy={busy} onPress={remote ? () => reload(remote.id) : retry} /> : null }} />
+    <View style={{ flex: 1, marginTop: header }}>
+      {snap ? <View ref={tabs.ref} onLayout={tabs.onLayout} collapsable={false} accessibilityRole="tablist"
+        style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: c.border }}>
+        {(Object.keys(options) as Tab[]).map((key) => <Pressable key={key} accessibilityRole="tab" accessibilityLabel={options[key]}
+          accessibilityState={{ selected: key === activeTab }} accessibilityValue={key === 'sessions' && count !== undefined ? { text: String(count) } : undefined}
+          onPress={() => { haptic.selection(); changeTab(key); }}
+          style={{ flex: 1, minHeight: 44, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: SPACE[1], borderBottomWidth: 3,
+            borderBottomColor: activeTab === key ? c.accent : 'transparent' }}>
+          <Text style={{ flexShrink: 1, color: key === activeTab ? c.accentText : c.muted, fontSize: theme.base.text.xs,
+            fontWeight: key === activeTab ? theme.base.weight.bold : theme.base.weight.medium }}>{options[key]}</Text>
+          {key === 'sessions' && count !== undefined ? <Text style={{ color: c.text, fontSize: theme.base.text.xxxs, backgroundColor: c.hover,
+            paddingHorizontal: SPACE[1], borderRadius: RADIUS.sm }}>{String(count)}</Text> : null}
+        </Pressable>)}
+      </View> : null}
+      <View style={{ flex: 1, flexDirection: 'row' }}>
+        {items && selected ? <View ref={rail.ref} onLayout={rail.onLayout} collapsable={false}>
+          <MachineRail items={items} selected={selected} onSelect={select} />
+        </View> : null}
+        <View style={{ flex: 1, minWidth: 0 }}>
+          {snap ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingHorizontal: SPACE[3], minHeight: 44 }}>
+            {shown?.machines?.length ? <Pressable accessibilityRole="button" accessibilityLabel={label}
+              onPress={() => { haptic.selection(); open('machines'); }}
+              style={{ flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
+              {title}<Icon name="ChevronDown" size={14} color={c.muted} />
+            </Pressable> : title}
+            {shown && !staleRead && !busy ? <Text style={{ color: theme.tokens.status.success, fontSize: theme.base.text.xxxs }}>{m.status_pc_live()}</Text> : null}
+          </View> : null}
+          <PageScroll key={`${selected}:${detail ?? tab}`} position={detail === 'alerts' ? alertsOffset : detail ? undefined : offset} inset={!snap}>
+            {view.kind === 'none' ? <InfoNotice text={m.maquinas_vazio()} />
+              : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
+              : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} />
+              : remote?.unreachable ? <Unreachable label={remote.label} onRetry={retry} updatingList={view.kind === 'ok' && view.manualRefresh} />
+              : remote?.failed ? <Unread onRetry={() => reload(remote.id)} />
+              : shown ? <>
+                {refreshFailed ? <InfoNotice text={m.status_error_title()} /> : null}
+                {detail ? <Pressable accessibilityRole="button" accessibilityLabel={m.native_settings_back()} onPress={back}
+                  style={{ flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: SPACE[1] }}>
+                  <Icon name="ChevronLeft" size={16} color={c.accentText} />
+                  <Text style={{ color: c.accentText, ...theme.type.meta }}>{m.native_settings_back()}</Text>
+                </Pressable> : null}
+                <Body snap={shown} controls={controls} serverId={remote ? undefined : serverId} page={detail ?? tab} machines={items}
+                  onSelect={select} onJump={open} />
+              </> : <Loading />}
+          </PageScroll>
+        </View>
+      </View>
+    </View>
+  </Screen>;
 }
 
-function Body({ snap, scroll, serverId, machine }: { snap: StatusSnapshot; scroll: RefObject<ScrollView | null>; serverId?: string; machine?: string }) {
-  const header = useHeaderHeight();
-  const router = useRouter();
-  const wide = useWindowDimensions().width >= WIDE;
-  // "Ver no Status" do painel do ícone chega com o bloco do aviso.
-  const { jump: asked } = useLocalSearchParams<{ jump?: string }>();
-  // Posição de cada bloco dentro da linha dele e de cada linha na rolagem (duas colunas no tablet).
-  const places = useRef<Partial<Record<StatusAttentionTarget, { y: number; row?: string }>>>({});
-  const rows = useRef<Record<string, number>>({});
-  const [flash, setFlash] = useState<StatusAttentionTarget | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-  // Uma função por alvo e linha, a mesma em todo retrato: os cartões em `memo` não redesenham por ela.
-  const placers = useRef<Record<string, (y: number) => void>>({});
-  const rowPlacers = useRef<Record<string, (e: LayoutChangeEvent) => void>>({});
-  const place = (target: StatusAttentionTarget, row?: string) =>
-    (placers.current[`${target}:${row ?? ''}`] ??= (y: number) => { places.current[target] = { y, row }; });
-  const placeRow = (row: string) => (rowPlacers.current[row] ??= (e) => { rows.current[row] = e.nativeEvent.layout.y; });
-  const jump = useCallback((target: StatusAttentionTarget) => {
-    const at = places.current[target];
-    if (!at) return;
-    const y = at.y + (at.row ? rows.current[at.row] ?? 0 : 0);
-    // No iOS o recuo do cabeçalho é do próprio ScrollView: o deslocamento zero fica embaixo dele.
-    const top = Platform.OS === 'ios' ? header : 0;
-    scroll.current?.scrollTo({ y: Math.max(-top, y - top - SPACE[3]), animated: true });
-    setFlash(target);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setFlash(null), 1200);
-  }, [header, scroll]);
-  useEffect(() => {
-    const target = TARGETS.find((t) => t === asked);
-    if (!target) return;
-    // Espera os blocos medirem antes de rolar. O pedido só sai depois do pulo: tirá-lo antes muda
-    // `asked` e a limpeza deste efeito cancelaria o pulo.
-    const t = setTimeout(() => { jump(target); router.setParams({ jump: undefined }); }, 350);
-    return () => clearTimeout(t);
-  }, [asked, jump, router]);
-  const at = (target: StatusAttentionTarget, row?: string): Place => ({ flash: flash === target, onLayout: place(target, row) });
-  // No tablet, duas colunas lado a lado; no celular, uma embaixo da outra. `row` só vem quando a linha existe.
-  const pair = (row: string | undefined, left: ReactNode, right: ReactNode, ratio = 1) => row
-    ? <View onLayout={placeRow(row)} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: SPACE[4] }}>
-      <View style={{ flex: ratio, minWidth: 0, gap: SPACE[4] }}>{left}</View>
-      <View style={{ flex: 1, minWidth: 0, gap: SPACE[4] }}>{right}</View>
+/** O iOS reaplica contentOffset se ele mudar durante a rolagem. */
+function PageScroll({ position, inset, children }: { position?: { current: number }; inset: boolean; children: ReactNode }) {
+  const [initial] = useState(() => ({ x: 0, y: position?.current ?? 0 }));
+  return <ScrollView contentInsetAdjustmentBehavior="never" contentOffset={initial}
+    onScroll={position ? (e) => { position.current = Math.max(0, e.nativeEvent.contentOffset.y); } : undefined} scrollEventThrottle={50}
+    contentContainerStyle={{ gap: SPACE[3], paddingHorizontal: SPACE[3], paddingBottom: SPACE[8], paddingTop: inset ? SPACE[3] : 0 }}>
+    {children}
+  </ScrollView>;
+}
+
+function Link({ title, hint, onPress }: { title: string; hint?: string; onPress: () => void }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityValue={hint ? { text: hint } : undefined}
+    onPress={() => { haptic.selection(); onPress(); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center',
+      minHeight: 48, paddingVertical: SPACE[2], gap: SPACE[2], borderBottomWidth: 1, borderBottomColor: c.border, backgroundColor: pressed ? c.hover : 'transparent' })}>
+    <View style={{ flex: 1, gap: SPACE[0.5] }}>
+      <Text style={{ fontWeight: theme.base.weight.semibold, fontSize: theme.base.text.xs, color: c.text }}>{title}</Text>
+      {hint ? <Text style={{ ...theme.type.caption, color: c.muted }}>{hint}</Text> : null}
     </View>
-    : <>{left}{right}</>;
-  const today = dayStartOf(snap.generated_at);
-  const { host, pc, sessions } = snap;
-  const items = sessions?.items;
-  const groups = memoryGroups(snap);
-  // A linha decidida antes dos blocos: quem está nela mede a posição dentro dela, quem não está, na rolagem.
-  const pcRow = wide && (items || pc) ? 'pc' : undefined;
-  const cpuRow = wide && pc && snap.machines ? 'cpu' : undefined;
-  // Servidor antigo (sem faixas ou sem a lista de sessões): os blocos de antes no lugar dos novos.
-  // Sem memória total (mem_total 0) não há faixas: os blocos de antes.
-  const pcBlock = host && pc && bandsOf({ host, pc }) ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} machine={machine} {...at('exits', pcRow)} />
-    : <>
-      {snap.server ? <ServerTiles server={snap.server} onLayout={place('server', pcRow)} /> : null}
-      {snap.exits || snap.update ? <DaysCard exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} /> : null}
-    </>;
-  const side = items || pc ? <>
-    {items ? <SessionsKindCard items={items} /> : null}
-    {pc ? <HangarPartsCard pc={pc} {...at('server', pcRow)} /> : null}
-  </> : null;
-  return <>
-    <HealthCard attention={snap.attention} server={snap.server} onJump={jump} />
-    {pair(pcRow, pcBlock, side)}
-    {pair(cpuRow, pc ? <CpuLiveCard history={pc.cpu_history ?? []} /> : null,
-      snap.machines ? <MachinesCard machines={snap.machines} {...at('machines', cpuRow)} /> : null, 2)}
-    {groups && host ? <MemoryCard groups={groups} used={host.mem_total - host.mem_available} total={host.mem_total} /> : null}
-    {sessions ? items ? <SessionTableCard sessions={sessions} serverId={serverId} {...at('sessions')} /> : <SessionsCard sessions={sessions} {...at('sessions')} /> : null}
-    {snap.slow ? <SlowCard slow={snap.slow} {...at('slow')} /> : null}
-    {host ? <HostCard host={host} {...at('host')} /> : null}
-    {snap.outside || snap.leftovers ? <OutsideCard outside={snap.outside} leftovers={snap.leftovers} {...at('outside')} /> : null}
+    <Icon name="ChevronRight" size={16} color={c.muted} />
+  </Pressable>;
+}
+
+function Body({ snap, controls, serverId, page, machines, onSelect, onJump }: {
+  controls: ReturnType<typeof useStatusControls>;
+  snap: StatusSnapshot; serverId?: string; page: Tab | Detail; machines: RailItem[] | null;
+  onSelect: (id: string) => void; onJump: (target: Detail | 'sessions') => void;
+}) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const wide = useWindowDimensions().width >= 900;
+  const { host, pc, server, sessions, exits, update, slow, outside, leftovers } = snap;
+  const empty = <Text style={{ ...theme.type.meta, color: c.muted }}>{m.status_no_reading()}</Text>;
+  const days = exits || update ? <DaysCard exits={exits} update={update} today={dayStartOf(snap.generated_at)} /> : null;
+  const parts = pc ? <HangarPartsCard pc={pc} /> : server ? <ServerTiles server={server} /> : null;
+  const health = <HealthCard attention={snap.attention} server={server} health={healthOf(snap)} expanded={page === 'alerts'} onJump={onJump} />;
+  const pair = (a: ReactNode, b: ReactNode) => wide && a && b ? <View style={{ flexDirection: 'row', gap: SPACE[4] }}>
+    <View style={{ flex: 1, gap: SPACE[3] }}>{a}</View><View style={{ flex: 1, gap: SPACE[3] }}>{b}</View>
+  </View> : <>{a}{b}</>;
+
+  if (page === 'alerts') return health;
+  if (page === 'exits') return days ?? empty;
+  if (page === 'server') return parts ?? empty;
+  if (page === 'slow') return slow ? <SlowCard slow={slow} /> : empty;
+  if (page === 'host') return host ? <HostCard host={host} /> : empty;
+  if (page === 'outside') return outside || leftovers ? <OutsideCard outside={outside} leftovers={leftovers} /> : empty;
+  if (page === 'machines') return snap.machines?.length ? <MachinesCard machines={snap.machines} selectable={machines} onSelect={onSelect} /> : empty;
+  if (page === 'memory') {
+    const groups = memoryGroups(snap);
+    return groups && host ? <>
+      <MemoryCard groups={groups} used={host.mem_total - host.mem_available} total={host.mem_total} />
+      {parts}
+      {sessions ? <Link title={m.status_sessions_title()} onPress={() => onJump('sessions')} /> : null}
+    </> : empty;
+  }
+  if (page === 'sessions') return sessions ? sessions.items ? <>
+    {sessions.items.length ? <SessionsKindCard items={sessions.items} /> : null}
+    <SessionTableCard sessions={sessions} serverId={serverId} filter={controls.filter} sort={controls.sort}
+      onFilter={controls.setFilter} onSort={controls.setSort} />
+  </> : <SessionsCard sessions={sessions} /> : empty;
+
+  const shared = <>
+    {parts ? <Link title={m.status_parts_title()} hint={pc ? `${bytes(pc.hangar.rss_bytes)} · ${pct(pc.hangar.cpu_pct)}` : undefined} onPress={() => onJump('server')} /> : null}
+    {snap.machines?.length ? <Link title={m.status_machines_title()} hint={m.status_machines_hint()} onPress={() => onJump('machines')} /> : null}
   </>;
+  if (page === 'diagnostics') return pair(<>{health}{days}</>, <View>
+    {shared}
+    {slow ? <Link title={m.status_slow_title()} hint={m.status_slow_hint({
+      slow: String(slow.hours.reduce((n, h) => n + h.slow, 0)), errors: String(slow.hours.reduce((n, h) => n + h.errors, 0)),
+    })} onPress={() => onJump('slow')} /> : null}
+    {host ? <Link title={m.status_host_resources()} hint={m.status_host_disk_use()} onPress={() => onJump('host')} /> : null}
+    {outside || leftovers ? <Link title={m.status_outside_title()} onPress={() => onJump('outside')} /> : null}
+  </View>);
+  const grouped = !!pc && !!host && !!bandsOf({ host, pc });
+  return pair(<>
+    {health}
+    {grouped ? <PcCard host={host} pc={pc} /> : server ? <ServerTiles server={server} /> : null}
+    {pc ? <CpuLiveCard range={controls.range} onRange={controls.setRange} generatedAt={snap.generated_at} history={pc.cpu_history ?? []} /> : null}
+  </>, <>
+    {grouped ? <GroupTable host={host} pc={pc} /> : null}
+    <View>
+      {pc && host ? <Link title={m.status_memory_title()} hint={grouped ? m.status_memory_hint({ used: bytes(host.mem_total - host.mem_available), total: bytes(host.mem_total) }) : undefined} onPress={() => onJump('memory')} /> : null}
+      {shared}
+    </View>
+  </>);
 }
 
 function Loading() {
@@ -188,9 +295,12 @@ function Failed({ label, failure, onRetry }: { label: string; failure: StatusFai
 }
 
 /** Outra máquina que a lista desta marca fora do ar: o que fazer é com ela, não com o aparelho. */
-function Unreachable({ label }: { label: string }) {
+function Unreachable({ label, onRetry, updatingList }: { label: string; onRetry: () => void; updatingList?: boolean }) {
   const c = useSettingsColors();
-  return <StateCard tone={c.muted} icon="X" title={m.mobile_status_machine_unreachable({ name: label })} body={m.mobile_status_machine_unreachable_body({ name: label })}>{null}</StateCard>;
+  return <StateCard tone={c.muted} icon="X" title={m.mobile_status_machine_unreachable({ name: label })} body={m.mobile_status_machine_unreachable_body({ name: label })}>
+    {updatingList ? <Text accessibilityLiveRegion="polite" style={{ color: c.muted }}>{m.status_loading()}</Text>
+      : <ActionButton icon="RefreshCw" label={m.status_check_availability()} onPress={onRetry} />}
+  </StateCard>;
 }
 
 /** Leitura automática de outra máquina que falhou: acompanhamento, não alarme; só o texto neutro e o "Tentar de novo". */

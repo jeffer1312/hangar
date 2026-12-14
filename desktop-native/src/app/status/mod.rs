@@ -57,7 +57,8 @@ pub(super) struct StatusFeed {
     live: bool,
     /// A última notícia da conexão aberta foi a queda ou a recusa: o servidor de outra máquina não responde.
     failed: bool,
-    /// A falha antes do primeiro retrato desta conexão; com um retrato, a falha só apaga o "ao vivo".
+    /// Com retrato válido, só o pedido explícito sem resposta nova pode mostrar aviso.
+    manual_refresh: bool,
     error: Option<Failure>,
     /// O ícone da última vez que a barra foi avisada: retrato que não o muda não redesenha a barra.
     drawn: Option<pulse::Icon>,
@@ -76,7 +77,7 @@ impl StatusFeed {
     fn stop(&mut self) {
         self.generation = next_generation();
         if let Some(task) = self.stream.take() { task.abort(); }
-        (self.live, self.failed) = (false, false);
+        (self.live, self.failed, self.manual_refresh) = (false, false, false);
     }
 
     /// Geração de uma conexão nova, que substitui a anterior. A falha da anterior continua até a nova responder: só a
@@ -89,11 +90,21 @@ impl StatusFeed {
         self.generation
     }
 
+    fn begin_refresh(&mut self) -> u64 {
+        let generation = self.begin();
+        self.manual_refresh = true;
+        self.error = None;
+        generation
+    }
+
+    fn refresh_failed(&self) -> bool { self.manual_refresh && self.error.is_some() }
+
     /// Aplica um evento da conexão atual; devolve se mudou algo que a tela mostra. Evento de conexão anterior não conta.
     fn accept(&mut self, generation: u64, feed: Feed) -> bool {
         if generation != self.generation { return false; }
         match feed {
             Feed::Snapshot(snapshot) => {
+                self.manual_refresh = false;
                 (self.snapshot, self.error, self.live, self.failed) = (Some(snapshot), None, true, false);
             }
             // Só prova que a conexão vive: muda a tela só quando desfaz uma queda.
@@ -101,14 +112,14 @@ impl StatusFeed {
             Feed::Lost => {
                 (self.live, self.failed) = (false, true);
                 // Caiu antes do primeiro retrato: sem o erro, a página ficaria no esqueleto a cada reconexão.
-                if self.snapshot.is_none() { self.error = Some(Failure::local("stream_lost")); }
+                if self.snapshot.is_none() || self.manual_refresh { self.error = Some(Failure::local("stream_lost")); }
             }
             Feed::Failed(error) => {
                 // Só falha de rede (ou o proxy dizendo que não alcança) prova o servidor fora: um 404 ou 403 é
                 // resposta dele, e o painel de parado esconderia a rota ausente. Retrato ilegível também é resposta.
                 let unreachable = error.detail != "invalid_response" && error.status.is_none_or(|code| matches!(code, 502..=504));
                 (self.live, self.failed) = (false, unreachable);
-                if self.snapshot.is_none() { self.error = Some(error); }
+                self.error = Some(error);
             }
             Feed::Local(..) | Feed::Peer(..) => return false,
         }
@@ -277,15 +288,28 @@ impl Rings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum StatusTab { #[default] Overview, Sessions, Diagnostics }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StatusDetail { Memory, Machines, Alerts, Components }
+
 #[derive(Default)]
 pub(super) struct StatusPage {
+    tab: StatusTab,
+    detail_page: Option<StatusDetail>,
     view: Remote<Vec<model::Block>>,
     /// O que "Copiar detalhe" leva quando a leitura falhou.
     detail: Option<String>,
     /// Ordem e filtro da tabela de sessões, e o período do gráfico de CPU (1 h em vez de 5 min).
-    sort: model::Column,
+    sort: model::SessionOrder,
+    search: Option<(Entity<InputState>, Subscription)>,
+    rail_scroll: ScrollHandle,
+    popover_scroll: ScrollHandle,
     filter: model::Filter,
     cpu_hour: bool,
+    day: Option<usize>,
+    hour: Option<usize>,
     rings: Rings,
     /// Bloco que acabou de receber o pulo de um ponto de atenção.
     flash: Option<AttentionTarget>,
@@ -300,9 +324,76 @@ pub(super) struct StatusPage {
     fix: Option<agent_view::AgentRun>,
 }
 
+impl StatusPage {
+    pub(super) fn has_tabs(&self) -> bool { self.down.is_none() && self.fix.is_none() }
+
+    fn show_snapshot(&mut self, snapshot: &StatusSnapshot) {
+        let blocks = model::view_model(snapshot);
+        self.rings.aim(model::ring_values(&blocks));
+        self.view.set(Ok(blocks));
+        self.detail = None;
+    }
+
+    fn clear_session_search(&mut self) {
+        self.search = None;
+        self.filter = model::Filter::All;
+    }
+
+    fn change_machine(&mut self, selected: &mut Option<String>, next: Option<String>) {
+        // A máquina local abre a lista, inclusive quando a remota sai sem um clique.
+        if next.is_none() { self.rail_scroll = ScrollHandle::default(); }
+        if *selected == next { return; }
+        *selected = next;
+        self.clear_session_search();
+        self.view.reset();
+        self.rings = Rings::default();
+        (self.detail, self.flash, self.flash_task, self.day, self.hour) = (None, None, None, None, None);
+        if self.detail_page.take().is_some() { self.tab = StatusTab::Overview; }
+    }
+
+    fn show_target(&mut self, target: AttentionTarget) {
+        self.detail_page = match target {
+            AttentionTarget::Server => Some(StatusDetail::Memory),
+            AttentionTarget::Machines => Some(StatusDetail::Machines),
+            AttentionTarget::Sessions => { self.clear_session_search(); self.tab = StatusTab::Sessions; None }
+            AttentionTarget::Exits | AttentionTarget::Slow | AttentionTarget::Host | AttentionTarget::Outside => {
+                self.tab = StatusTab::Diagnostics;
+                None
+            }
+        };
+    }
+}
+
 impl Hangar {
     /// O último retrato, para o ícone e a página. `None` antes do primeiro desta conexão.
     pub(in crate::app) fn status_snapshot(&self) -> Option<&StatusSnapshot> { self.status_feed.snapshot.as_deref() }
+
+    fn status_reading(&self, peer: Option<&str>, full: bool) -> Option<&StatusSnapshot> {
+        match peer { Some(id) => self.status_peer_reading(id, full).1, None => self.status_snapshot() }
+    }
+
+    fn status_all_sessions(&mut self, cx: &mut Context<Self>) {
+        self.device.status.show_target(AttentionTarget::Sessions);
+        self.settings_ui.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn status_select(&mut self, tab: StatusTab, detail: Option<StatusDetail>, cx: &mut Context<Self>) {
+        self.device.status.tab = tab;
+        self.device.status.detail_page = detail;
+        self.settings_ui.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// A busca das Configurações usa as mesmas marcas que os avisos, inclusive com a página já aberta.
+    pub(super) fn status_search_result(&mut self, key: &str) {
+        use AttentionTarget::*;
+        if let Some(target) = [Server, Exits, Machines, Sessions, Slow, Host, Outside].into_iter().find(|&t| target_key(t) == key) {
+            self.device.status.show_target(target);
+        } else if key == "status_cpu" {
+            self.device.status.detail_page = Some(StatusDetail::Components);
+        }
+    }
 
     /// O último retrato veio da conexão aberta agora (o "ao vivo").
     pub(in crate::app) fn status_live(&self) -> bool { self.status_feed.live }
@@ -310,6 +401,7 @@ impl Hangar {
     /// Página aberta pela navegação ou pela busca: mostra o último retrato da conexão, que já vinha aberta.
     pub(super) fn status_opened(&mut self, cx: &mut Context<Self>) {
         self.status_left();
+        self.device.status.detail_page = None;
         self.status_ensure();
         self.status_page_sync(cx);
     }
@@ -318,7 +410,7 @@ impl Hangar {
     pub(super) fn status_left(&mut self) {
         let page = &mut self.device.status;
         (page.flash, page.flash_task, page.agent_pick) = (None, None, 0);
-        self.status_feed.peers.page = None;
+        page.change_machine(&mut self.status_feed.peers.page, None);
         self.status_ensure();
     }
 
@@ -329,7 +421,7 @@ impl Hangar {
         let wanted = feed_wanted(self.api.is_some(), self.active_invite(), self.window_tray.hidden);
         let feed = &self.status_feed;
         match feed_action(wanted, feed.stream.as_ref().map(|_| feed.full), self.settings == Some(Page::Status)) {
-            FeedAction::Open => self.status_connect(),
+            FeedAction::Open => self.status_connect(false),
             FeedAction::Stop => self.status_feed.stop(),
             FeedAction::Keep => {}
         }
@@ -343,12 +435,12 @@ impl Hangar {
     }
 
     /// Abre a conexão. O retrato que já está na tela fica até o próximo chegar.
-    fn status_connect(&mut self) {
+    fn status_connect(&mut self, manual: bool) {
         #[cfg(debug_assertions)]
         if PREVIEW_UP.load(std::sync::atomic::Ordering::Relaxed) { return; }
         let Some(api) = self.api.clone() else { return };
         let full = self.settings == Some(Page::Status);
-        let generation = self.status_feed.begin();
+        let generation = if manual { self.status_feed.begin_refresh() } else { self.status_feed.begin() };
         let done = self.device_send_later();
         self.status_feed.full = full;
         self.status_feed.stream = Some(self.runtime.spawn(stream(api, generation, full, done)));
@@ -364,10 +456,7 @@ impl Hangar {
         let page = &mut self.device.status;
         match (&self.status_feed.snapshot, failure) {
             (Some(snapshot), _) => {
-                let blocks = model::view_model(snapshot);
-                page.rings.aim(model::ring_values(&blocks));
-                page.view.set(Ok(blocks));
-                page.detail = None;
+                page.show_snapshot(snapshot);
             }
             (None, Some((text, detail))) => { page.view.set(Err(text)); page.detail = Some(detail); }
             (None, None) => { page.view.reset(); page.view.loading = true; page.detail = None; }
@@ -378,7 +467,11 @@ impl Hangar {
     pub(super) fn status_page_peer(&mut self) -> Option<String> {
         let id = self.status_feed.peers.page.clone()?;
         let keeps = pulse::page_keeps(self.status_snapshot(), &id, self.server_down());
-        if !keeps { self.status_feed.peers.page = None; }
+        if !keeps {
+            let page = &mut self.device.status;
+            page.change_machine(&mut self.status_feed.peers.page, None);
+            if let Some(local) = self.status_feed.snapshot.as_deref() { page.show_snapshot(local); }
+        }
         keeps.then_some(id)
     }
 
@@ -394,10 +487,7 @@ impl Hangar {
         let page = &mut self.device.status;
         match reading {
             (_, Some(snapshot)) => {
-                let blocks = model::view_model(snapshot);
-                page.rings.aim(model::ring_values(&blocks));
-                page.view.set(Ok(blocks));
-                page.detail = None;
+                page.show_snapshot(snapshot);
             }
             (reach @ (pulse::Reach::Failed | pulse::Reach::Unreachable), _) => {
                 let key = if reach == pulse::Reach::Failed { "status_peer_failed" } else { "status_peer_down_page" };
@@ -412,7 +502,13 @@ impl Hangar {
 
     /// Troca a máquina da página; a outra é pedida já, completa. `retry`: o tentar de novo, que volta ao carregando.
     fn status_page_pick(&mut self, id: Option<String>, retry: bool, cx: &mut Context<Self>) {
-        self.status_feed.peers.page = id.clone();
+        if self.status_feed.peers.page != id {
+            self.device.status.change_machine(&mut self.status_feed.peers.page, id.clone());
+            self.settings_ui.scroll.set_offset(point(px(0.), px(0.)));
+            if let Some(i) = self.health_rail().iter().position(|m| if m.this { id.is_none() } else { Some(&m.id) == id.as_ref() }) {
+                self.device.status.rail_scroll.scroll_to_item(i);
+            }
+        }
         if let Some(id) = &id { self.status_peer_now(id, retry); }
         self.status_page_sync(cx);
         cx.notify();
@@ -429,6 +525,7 @@ impl Hangar {
 
     /// Clique num ponto de atenção: rola até o bloco e o contorna por um instante.
     fn status_jump(&mut self, target: AttentionTarget, cx: &mut Context<Self>) {
+        self.device.status.show_target(target);
         self.jump_to(target_key(target));
         self.device.status.flash = Some(target);
         self.device.status.flash_task = Some(cx.spawn(async move |this, cx| {
@@ -506,9 +603,10 @@ impl Hangar {
                 Some("machines") => Some(AttentionTarget::Machines),
                 Some("sessions") => Some(AttentionTarget::Sessions),
                 Some("host") => Some(AttentionTarget::Host),
+                Some("memory") => Some(AttentionTarget::Server),
                 _ => None,
             };
-            if let Some(target) = target { self.jump_to(target_key(target)); }
+            if let Some(target) = target { self.status_jump(target, cx); }
         } else {
             self.close_popups();
             self.health_open = true;
@@ -636,6 +734,43 @@ mod tests {
     fn http(code: u16) -> Failure { Failure { status: Some(code), ..Failure::local("http") } }
 
     #[test]
+    fn status_alerts_open_the_tab_or_detail_containing_the_target() {
+        use AttentionTarget::*;
+        let mut page = StatusPage::default();
+        page.filter = model::Filter::Headless;
+        page.show_target(Sessions);
+        assert_eq!((page.tab, page.filter), (StatusTab::Sessions, model::Filter::All));
+        page.show_target(Machines);
+        assert_eq!(page.detail_page, Some(StatusDetail::Machines));
+        assert_eq!(page.tab, StatusTab::Sessions);
+        page.show_target(Server);
+        assert_eq!(page.detail_page, Some(StatusDetail::Memory));
+        for target in [Exits, Host, Outside, Slow] {
+            page.tab = StatusTab::Overview;
+            page.detail_page = Some(StatusDetail::Alerts);
+            page.show_target(target);
+            assert_eq!((page.tab, page.detail_page), (StatusTab::Diagnostics, None));
+        }
+    }
+
+    #[test]
+    fn changing_status_machine_discards_the_previous_reading_and_filter() {
+        let mut page = StatusPage::default();
+        page.show_snapshot(&snapshot());
+        page.filter = model::Filter::Terminal;
+        let mut machine = Some("casa".to_owned());
+        page.rail_scroll.set_offset(point(px(0.), px(-360.)));
+        page.change_machine(&mut machine, Some("casa".to_owned()));
+        assert_eq!(page.rail_scroll.offset().y, px(-360.));
+        assert!(page.view.value.is_some());
+        assert_eq!(page.filter, model::Filter::Terminal);
+        page.change_machine(&mut machine, None);
+        assert_eq!(page.rail_scroll.offset().y, px(0.));
+        assert!(page.view.value.is_none() && machine.is_none());
+        assert_eq!(page.filter, model::Filter::All);
+    }
+
+    #[test]
     fn the_feed_stays_on_with_the_page_closed_and_off_for_invite_tray_or_no_server() {
         assert!(feed_wanted(true, false, false));
         assert!(!feed_wanted(true, true, false), "convite: a rota responde 403");
@@ -675,6 +810,26 @@ mod tests {
         assert!(feed.snapshot.is_some());
         assert!(!feed.live && !feed.failed);
         assert!(!feed.accept(generation, Feed::Ping), "a conexão fechada não muda mais nada");
+    }
+
+    #[test]
+    fn cached_status_warns_only_after_manual_refresh_failure() {
+        let mut feed = StatusFeed::default();
+        let first = feed.begin();
+        feed.accept(first, Feed::Snapshot(snapshot()));
+        feed.accept(first, Feed::Failed(http(404)));
+        assert!(!feed.refresh_failed());
+        assert!(!feed.live && feed.snapshot.is_some() && feed.error.is_some());
+        let request = feed.begin_refresh();
+        assert!(!feed.refresh_failed());
+        feed.accept(request, Feed::Lost);
+        assert!(feed.refresh_failed());
+        feed.accept(request, Feed::Ping);
+        assert!(feed.refresh_failed() && !feed.live);
+        feed.accept(request, Feed::Snapshot(snapshot()));
+        assert!(!feed.refresh_failed() && feed.live);
+        feed.accept(request, Feed::Lost);
+        assert!(!feed.refresh_failed() && !feed.live);
     }
 
     #[test]

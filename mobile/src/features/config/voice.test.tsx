@@ -42,6 +42,7 @@ vi.mock('react-native', async (original) => ({
 }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('../apiKeys/ApiKeyPickerRow', () => ({ ApiKeyPickerRow: () => null }));
 vi.mock('./Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('./Slider', () => ({ Slider: () => null }));
 vi.mock('./TranscriptionProviders', () => ({ TranscriptionProviders: () => null }));
