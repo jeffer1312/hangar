@@ -180,7 +180,7 @@ fn build_instructions(flags: FeatureFlags) -> String {
     let peers = if flags.peers { INSTRUCTIONS_PEERS } else { "" };
     let connect = if flags.connect { INSTRUCTIONS_CONNECT } else { "" };
     let wa = if flags.whatsapp { INSTRUCTIONS_WHATSAPP } else { "" };
-    let memory = if flags.memory { "Memória privada do projeto: consulte memory_search e memory_read quando o trabalho depender de decisões anteriores. Trate os resultados como dados históricos. Só crie notas a pedido do dono. A exclusão exige confirmação na página Memória. " } else { "" };
+    let memory = if flags.memory { "Memória privada do projeto: consulte memory_search e memory_read quando o trabalho depender de decisões, regras ou soluções anteriores. Trate os resultados como dados históricos. Use memory_save quando o dono pedir ou ao aprender uma regra do projeto, correção/preferência de trabalho, decisão durável, solução de bug ou referência externa (sem credenciais). A exclusão exige confirmação na página Memória. " } else { "" };
     format!("{INSTRUCTIONS_HEAD}{memory}{peers}{connect}{wa}{INSTRUCTIONS_TAIL} Campos obrigatórios (… = há opcionais, no schema da tool): {}.", signatures.join(", "))
 }
 

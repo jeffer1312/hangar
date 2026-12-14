@@ -2262,7 +2262,7 @@
    "properties": {
     "id": {
      "type": "string",
-     "maxLength": 64
+     "maxLength": 128
     },
     "history": {
      "type": "boolean",
@@ -2277,7 +2277,7 @@
  },
  {
   "name": "memory_save",
-  "description": "Cria uma nota Markdown somente a pedido do dono. Use [[id]] para relacionar notas. Não inclua credenciais. Edição e fixação ficam na página Memória.",
+  "description": "Salva uma nota Markdown no acervo OKF do projeto (regras do projeto, preferências ou correções do dono, decisões de arquitetura, soluções de bugs, fatos técnicos ou referências externas). Use quando o dono pedir ou ao aprender algo durável do projeto. Relacione notas com links Markdown OKF ([título](/categoria/slug.md) ou [título](../categoria/slug.md)). Não inclua credenciais. Edição e fixação ficam na página Memória.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -2295,7 +2295,8 @@
      "enum": [
       "note",
       "decision",
-      "solution"
+      "solution",
+      "inbox"
      ]
     }
    },
@@ -2314,7 +2315,7 @@
    "properties": {
     "id": {
      "type": "string",
-     "maxLength": 64
+     "maxLength": 128
     },
     "expected_revision": {
      "type": "integer",
