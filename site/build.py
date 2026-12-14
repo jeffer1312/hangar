@@ -252,7 +252,7 @@ def table_row(line):
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
 
 
-UNSUPPORTED = r"```|~~~|#{5,}|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<"
+UNSUPPORTED = r"```|~~~|#|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<"
 
 
 def markdown_html(text):
@@ -286,7 +286,7 @@ def markdown_html(text):
                 else:
                     raise SystemExit(f"lista fora do formato: {line}")
             out.append("<ul>" + "".join(f"<li>{inline(i)}</li>" for i in items) + "</ul>")
-        elif re.match(UNSUPPORTED, first) or any(re.match(UNSUPPORTED + r"|[-|] |#{1,6} ", line) for line in lines[1:]):
+        elif re.match(UNSUPPORTED, first) or any(re.match(UNSUPPORTED + r"|[-|] ", line) for line in lines[1:]):
             raise SystemExit(f"Markdown sem suporte no build do site: {first}")
         else:
             out.append(f"<p>{inline(' '.join(line.strip() for line in lines))}</p>")
