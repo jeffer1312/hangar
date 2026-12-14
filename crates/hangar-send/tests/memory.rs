@@ -29,9 +29,19 @@ fn memory_actions_send_only_the_operation_and_use_session_headers() {
             json!({"note":{"id":"n2"}}),
         ),
         (
+            vec!["save", "--kind", "decision", "Regra", "Sempre validar"],
+            json!({"action":"save","note":{"kind":"decision","title":"Regra","body":"Sempre validar"}}),
+            json!({"note":{"id":"decisions/regra"}}),
+        ),
+        (
+            vec!["edit", "n1", "1", "Índice corrigido", "novo corpo"],
+            json!({"action":"save","note":{"id":"n1","expected_revision":1,"title":"Índice corrigido","body":"novo corpo"}}),
+            json!({"note":{"id":"n1","revision":2}}),
+        ),
+        (
             vec!["forget", "n1", "2"],
-            json!({"action":"forget","id":"n1","expected_revision":2,"confirm":false}),
-            json!({"deleted":false,"confirmation_required":true}),
+            json!({"action":"forget","id":"n1","expected_revision":2,"confirm":true}),
+            json!({"deleted":true,"id":"n1"}),
         ),
     ] {
         let server = FakeServer::start(vec![Route::new(

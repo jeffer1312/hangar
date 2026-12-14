@@ -306,6 +306,38 @@ const PRIVATE: crate::mcp::shared_guard::GuardMessages = crate::mcp::shared_guar
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveInput {
+    id: Option<String>,
+    #[serde(default)]
+    expected_revision: u64,
+    title: String,
+    body: String,
+    #[serde(default)]
+    kind: Option<hangar_memory::store::Kind>,
+    evidence: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    validity: Option<hangar_memory::store::Validity>,
+}
+
+impl SaveInput {
+    fn into_draft(self) -> Draft {
+        Draft {
+            id: self.id,
+            expected_revision: self.expected_revision,
+            title: self.title,
+            body: self.body,
+            kind: self.kind.unwrap_or_default(),
+            evidence: self.evidence,
+            pinned: self.pinned.unwrap_or(false),
+            validity: self.validity.unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
     Search {
@@ -321,7 +353,7 @@ pub(crate) enum Action {
         id: String,
     },
     Save {
-        note: Draft,
+        note: SaveInput,
     },
     Forget {
         id: String,
@@ -610,14 +642,16 @@ pub(crate) async fn for_agent(
     {
         return Err(Error::Disabled);
     }
-    if let Action::Save { note } = &action
-        && (note.id.is_some()
-            || note.pinned
-            || note.expected_revision != 0
-            || note.kind == hangar_memory::store::Kind::Summary
-            || note.validity != hangar_memory::store::Validity::Current)
-    {
-        return Err(Error::UnknownProject);
+    if let Action::Save { note } = &action {
+        let creating = note.id.is_none() && note.expected_revision == 0;
+        let editing = note.id.is_some() && note.expected_revision > 0;
+        if (!creating && !editing)
+            || note.pinned.unwrap_or(false)
+            || (creating && note.kind == Some(hangar_memory::store::Kind::Summary))
+            || note.validity == Some(hangar_memory::store::Validity::Conflicted)
+        {
+            return Err(Error::UnknownProject);
+        }
     }
     let env = st.list.env();
     let home = &env.dirs.as_ref().ok_or(Error::UnknownProject)?.home;
@@ -776,12 +810,34 @@ async fn execute(
                     embedding::attach_status(&state,store,&mut result,available);
                     return Ok(result);
                 }
-                Action::Forget { id, expected_revision, .. } if agent => {
-                    if store.read_hit(&id)?.note.revision != expected_revision {
+                Action::Save { note } if agent && note.id.is_some() => {
+                    let id = note.id.as_deref().ok_or(Error::Invalid)?;
+                    let existing = store.read_hit(id)?;
+                    if existing.note.revision != note.expected_revision {
                         return Err(Error::Conflict);
                     }
-                    return Ok(json!({"deleted":false, "confirmation_required":true, "id":id,
-                        "instruction":"Peça ao dono para buscar o ID na página Memória e confirmar em Esquecer."}));
+                    let draft = Draft {
+                        id: note.id,
+                        expected_revision: note.expected_revision,
+                        title: note.title,
+                        body: note.body,
+                        kind: note.kind.unwrap_or(existing.note.kind),
+                        evidence: note.evidence.or(existing.note.evidence),
+                        pinned: existing.note.pinned,
+                        validity: note.validity.unwrap_or(existing.note.validity),
+                    };
+                    let saved = store.save(draft)?;
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                    privacy::disclose(&dir, check.identity())?;
+                    return Ok(json!({"note": saved}));
+                }
+                Action::Forget { id, expected_revision, .. } if agent => {
+                    store.delete(&id, expected_revision)?;
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                    privacy::disclose(&dir, check.identity())?;
+                    return Ok(json!({"deleted": true, "id": id}));
                 }
                 Action::ClaudeSources => {
                     let sources = portable::list_claude_sources(&home, &path);
@@ -984,9 +1040,15 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
             portable::undo(store, &batch)?;
             json!({"undone":true})
         }
-        Action::Read { id } => json!({"note":store.read_hit(&id)?}),
+        Action::Read { id } => {
+            if let Some(meta) = store.read_meta_doc(&id)? {
+                json!({"note": meta})
+            } else {
+                json!({"note": store.read_hit(&id)?})
+            }
+        }
         Action::History { id } => json!({"notes":store.history(&id)?}),
-        Action::Save { note } => json!({"note":store.save(note)?}),
+        Action::Save { note } => json!({"note":store.save(note.into_draft())?}),
         Action::Forget {
             id,
             expected_revision,
@@ -1033,9 +1095,12 @@ pub(crate) async fn tool(
             None | Some(Value::Bool(false)) => "read",
             _ => return Err(invalid()),
         },
-        "memory_forget" => "forget",
+        "memory_forget" => {
+            raw.insert("confirm".into(), Value::Bool(true));
+            "forget"
+        }
         "memory_save" => {
-            if raw.get("kind").is_some_and(|v| v == "summary") {
+            if raw.get("id").is_none() && raw.get("kind").is_some_and(|v| v == "summary") {
                 return Err(invalid());
             }
             raw = serde_json::Map::from_iter([("note".into(), Value::Object(raw))]);

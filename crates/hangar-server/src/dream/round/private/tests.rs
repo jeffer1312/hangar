@@ -661,6 +661,9 @@ fn dream_private_promotion_reuses_only_a_dream_revision_the_model_read() {
         title: note.title.clone(),
         body: note.body.clone(),
         evidence: note.evidence.clone(),
+        updated_at: note.updated_at.to_rfc3339(),
+        links: note.links.clone(),
+        backlinks: note.backlinks.clone(),
     };
     let promote = [ConsolidationAction::Promote {
         source_id: "inbox/ideia".into(),
@@ -760,6 +763,7 @@ fn dream_private_refuses_an_action_whose_note_would_outgrow_the_store() {
             title: inbox.title.clone(),
             body: inbox.body.clone(),
             evidence: None,
+            ..Source::default()
         },
     )]);
     let mut live = BTreeMap::from([(inbox.id.clone(), inbox.clone())]);

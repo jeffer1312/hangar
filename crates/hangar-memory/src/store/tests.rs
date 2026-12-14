@@ -752,3 +752,48 @@ fn search_keeps_exact_id_and_reaches_limits_above_candidate_caps() {
     assert_eq!(local.hits[0].note.id, "cache");
     assert_eq!(store.search("cache", 100).unwrap().len(), 62);
 }
+
+#[test]
+fn read_meta_doc_and_tier_graph_ranking_follow_okf_wiki_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let decision = store
+        .save(Draft {
+            title: "Política de retry".into(),
+            body: "Usar backoff exponencial no gateway de pagamento.".into(),
+            kind: super::Kind::Decision,
+            ..Draft::default()
+        })
+        .unwrap();
+    let session = store
+        .save(Draft {
+            title: "Política de retry".into(),
+            body: "Usar backoff exponencial no gateway de pagamento.".into(),
+            kind: super::Kind::Summary,
+            ..Draft::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            title: "Guia do gateway".into(),
+            body: format!("Segue a regra em [Política](../{}.md).", decision.id),
+            kind: super::Kind::Note,
+            ..Draft::default()
+        })
+        .unwrap();
+
+    // Índice raiz, índice de categoria e log são legíveis diretamente via read_meta_doc.
+    let root_idx = store.read_meta_doc("index").unwrap().unwrap();
+    assert!(root_idx.body.contains("decisions/index.md"));
+    let dec_idx = store.read_meta_doc("decisions/index.md").unwrap().unwrap();
+    assert!(dec_idx.body.contains("Política de retry"));
+    let log = store.read_meta_doc("log").unwrap().unwrap();
+    assert!(log.body.contains("Directory Update Log"));
+    assert!(store.read_meta_doc("../index").unwrap().is_none());
+
+    // Em empate textual, decisão consolidada e referenciada (backlink) vence resumo de sessão.
+    let hits = store.search_hits("backoff exponencial gateway", 5).unwrap();
+    assert_eq!(hits[0].note.id, decision.id);
+    assert!(hits[0].note.backlinks.iter().any(|b| b.contains("guia-do-gateway")));
+    assert!(hits.iter().any(|h| h.note.id == session.id));
+}
