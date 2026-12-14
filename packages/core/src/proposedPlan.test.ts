@@ -55,6 +55,11 @@ describe('plano proposto pelo Codex', () => {
 });
 
 describe('planChoiceKey', () => {
+  it('reconhece as três escolhas do Claude sem terminal sem trocar os índices', () => {
+    expect(['Aprovar plano', 'Continuar planejando', 'Tell Claude what to change'].map(planChoiceKey))
+      .toEqual(['approve', 'keep', 'changes']);
+  });
+
   it('abrevia só as escolhas conhecidas do diálogo de plano da TUI', () => {
     expect(planChoiceKey('Yes, manually approve edits')).toBe('manual');
     expect(planChoiceKey('Yes, and bypass permissions')).toBe('bypass');

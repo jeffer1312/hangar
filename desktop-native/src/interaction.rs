@@ -5,9 +5,17 @@ use crate::{api::dto::{AskItem, AskOption, AskPayload, ChatEvent}, delivery::Ses
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanReview {
     pub tool_id: String,
+    pub(crate) interaction_id: Option<String>,
     pub plan: String,
     pub path: Option<String>,
     pub file_candidates: Vec<String>,
+}
+
+impl PlanReview {
+    /// O histórico pode identificar a ferramenta depois que o cartão já abriu.
+    pub(crate) fn request_id(&self) -> &str {
+        self.interaction_id.as_deref().unwrap_or(&self.tool_id)
+    }
 }
 
 /// A aprovação é da chamada atual, nunca de uma resposta antiga que também mencione um plano.
@@ -22,7 +30,7 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
         let matching = events.iter().rposition(|e| e.kind == "tool_use" && e.tool_name.as_deref() == Some("ExitPlanMode") && e.tool_use_id.as_deref() == Some(id));
         if matching.is_some_and(|at| events[at + 1..].iter().any(|e| e.kind == "user_msg" && !e.id.starts_with("queued-"))) { return None; }
         let matching = matching.map(|at| &events[at]);
-        return Some(PlanReview { tool_id: id.to_owned(), file_candidates: confirmed_plan_paths(events, id),
+        return Some(PlanReview { tool_id: id.to_owned(), interaction_id: state.interaction_id.clone(), file_candidates: confirmed_plan_paths(events, id),
             plan: text(pending.and_then(|p| p.get("plan"))).or_else(|| text(matching.and_then(|e| e.tool_input.as_ref()?.get("plan")))).unwrap_or_default(),
             path: text(pending.and_then(|p| p.get("path"))).or_else(|| text(matching.and_then(|e| e.tool_input.as_ref()?.get("planFilePath")))) });
     }
@@ -37,7 +45,7 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
         if event.kind == "tool_result" { if let Some(id) = event.tool_use_id.as_deref() { answered.insert(id); } }
         if event.kind == "tool_use" && event.tool_name.as_deref() == Some("ExitPlanMode") {
             let id = event.tool_use_id.as_deref().filter(|id| !id.is_empty() && !answered.contains(id))?;
-            return Some(PlanReview { tool_id: id.to_owned(), file_candidates: confirmed_plan_paths(events, id),
+            return Some(PlanReview { tool_id: id.to_owned(), interaction_id: state.interaction_id.clone(), file_candidates: confirmed_plan_paths(events, id),
                 plan: text(pending.and_then(|p| p.get("plan"))).or_else(|| text(event.tool_input.as_ref().and_then(|i| i.get("plan")))).unwrap_or_default(),
                 path: text(pending.and_then(|p| p.get("path"))).or_else(|| text(event.tool_input.as_ref().and_then(|i| i.get("planFilePath")))) });
         }
@@ -48,7 +56,8 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_string(pending).unwrap_or_default().hash(&mut hash);
-    Some(PlanReview { tool_id: format!("pending:{:x}", hash.finish()), plan: text(pending.get("plan")).unwrap_or_default(),
+    Some(PlanReview { tool_id: format!("pending:{:x}", hash.finish()), interaction_id: state.interaction_id.clone(),
+        plan: text(pending.get("plan")).unwrap_or_default(),
         path: text(pending.get("path")), file_candidates: Vec::new() })
 }
 
@@ -72,15 +81,16 @@ fn confirmed_plan_paths(events: &[ChatEvent], exit_id: &str) -> Vec<String> {
     paths
 }
 
-/// Abrevia só as escolhas conhecidas da TUI; o texto completo continua disponível no botão.
+/// Traduz as escolhas conhecidas do plano com ou sem terminal.
 pub fn plan_choice_key(option: &str) -> Option<&'static str> {
     match option {
+        "Aprovar plano" => Some("plan_review_approve"),
         "Yes, and bypass permissions" | "Yes, and switch to BYPASS PERMISSIONS (no further prompts) for this session" => Some("plan_review_bypass"),
         "Yes, and use auto mode" => Some("plan_review_auto_mode"),
         "Yes, manually approve edits" => Some("plan_review_manual"),
         "Yes, and auto-accept edits" => Some("plan_review_auto"),
         "Tell Claude what to change" => Some("plan_review_changes"),
-        "No, keep planning" => Some("plan_review_keep"),
+        "No, keep planning" | "Continuar planejando" => Some("plan_review_keep"),
         _ => None,
     }
 }
@@ -246,7 +256,12 @@ pub fn checkbox(label: &str) -> Option<(bool, &str)> {
         (_, ']') => (false, 0),
         (_, ch) => match chars.next()? { (at, ']') => (!ch.is_whitespace(), at), _ => return None },
     };
-    Some((mark, rest[close + 1..].trim_start()))
+    let label = &rest[close + 1..];
+    if let Some(target) = label.strip_prefix('(')
+        && crate::http_links::url_len(target.trim_start_matches('<')) > 0 {
+        return None;
+    }
+    Some((mark, label.trim_start()))
 }
 
 /// Porta de `proposedPlan` (core): conteúdo entre `<proposed_plan>` em linhas próprias, fora de cerca.
@@ -388,23 +403,6 @@ impl InFlight {
     }
 }
 
-/// URLs `http(s)://` do texto do cartão, sem pontuação final e sem o que está entre crases.
-pub fn question_links(question: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for (i, chunk) in question.split('`').enumerate() {
-        if i % 2 == 1 { continue; }
-        let mut rest = chunk;
-        while let Some(at) = rest.find("http://").into_iter().chain(rest.find("https://")).min() {
-            let tail = &rest[at..];
-            let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
-            let url = tail[..end].trim_end_matches(|c| matches!(c, ':' | '.' | ',' | ';' | '!' | '?' | ')' | ']' | '}' | '\'' | '"'));
-            if url != "http://" && url != "https://" { out.push(url.to_owned()); }
-            rest = &tail[end..];
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -436,14 +434,6 @@ mod tests {
     }
 
     use super::*;
-    #[test]
-    fn question_links_keeps_only_http_urls_without_trailing_punctuation() {
-        assert_eq!(question_links("srv pede para abrir https://a.com/x?y=1: confirme (http://b.com/c)."),
-            vec!["https://a.com/x?y=1", "http://b.com/c"]);
-        assert!(question_links("rode `curl https://a.com` e ftp://x.com javascript:alert(1)").is_empty());
-        assert!(question_links("Aprovar o plano?").is_empty());
-    }
-
     #[test]
     fn queue_actions_route_to_the_entry_by_its_raw_id() {
         assert_eq!(Action::QueueCancel("a".into()).path(), vec!["queue", "a"]);
@@ -503,6 +493,34 @@ mod tests {
         let keys: Vec<_> = state.options.unwrap().iter().map(|o| plan_choice_key(o)).collect();
         assert_eq!(keys, vec![Some("plan_review_auto_mode"), Some("plan_review_manual"), Some("plan_review_changes")]);
         assert_eq!(plan_choice_key("Yes, and auto-accept edits"), Some("plan_review_auto"));
+    }
+
+    #[test]
+    fn claude_plan_review_headless_choices_keep_approval_and_feedback_separate() {
+        let state = crate::api::dto::SessionState {
+            question: Some("Aprovar o plano?".into()),
+            options: Some(vec!["Aprovar plano".into(), "Continuar planejando".into(), "Tell Claude what to change".into()]),
+            interaction_id: Some("headless-plan".into()),
+            claude_plan_pending: json!({"plan":"# Plano", "tool_use_id":"p1"}).as_object().cloned(),
+            ..plan_state()
+        };
+        assert_eq!(plan_review(&[], &state, "claude").unwrap().tool_id, "p1");
+        let keys: Vec<_> = state.options.unwrap().iter().map(|option| plan_choice_key(option)).collect();
+        assert_eq!(keys, vec![Some("plan_review_approve"), Some("plan_review_keep"), Some("plan_review_changes")]);
+    }
+
+    #[test]
+    fn claude_plan_review_distinguishes_reissued_requests_for_the_same_plan() {
+        let mut state = crate::api::dto::SessionState {
+            interaction_id: Some("first".into()),
+            claude_plan_pending: json!({"plan":"# Plano"}).as_object().cloned(),
+            ..plan_state()
+        };
+        let first = plan_review(&[], &state, "claude").unwrap();
+        let history = [tool("tool_use", "p1", "ExitPlanMode", json!({"plan":"# Plano"}))];
+        assert_eq!(first.request_id(), plan_review(&history, &state, "claude").unwrap().request_id());
+        state.interaction_id = Some("second".into());
+        assert_ne!(first.request_id(), plan_review(&[], &state, "claude").unwrap().request_id());
     }
 
     #[test]
@@ -680,6 +698,11 @@ mod tests {
         let picked = toggle(&multi, &Pick::Text("x".into()), 1);
         assert_eq!(picked, Pick::Options(vec![1]));
         assert_eq!(toggle(&multi, &picked, 1), Pick::Empty);
+    }
+
+    #[test]
+    fn http_links_are_not_checked_options() {
+        assert_eq!(checkbox("[A](https://example.test/a)"), None);
     }
 
     #[test]

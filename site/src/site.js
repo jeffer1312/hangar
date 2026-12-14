@@ -165,10 +165,14 @@ function initInstall(root, platform) {
 
 function initPlatform(platform, device) {
   const key = `label${platform[0].toUpperCase()}${platform.slice(1)}`;
+  const mobile = `${device[0].toUpperCase()}${device.slice(1)}`;
   document.querySelectorAll('[data-cta-os]').forEach((a) => {
-    a.querySelector('.cta-text').textContent = a.dataset[key];
-    if (platform === 'phone') a.setAttribute('href', '#celular');
+    // no celular o botão leva direto à loja do aparelho
+    const own = platform === 'phone' && a.dataset[`href${mobile}`];
+    a.querySelector('.cta-text').textContent = own ? a.dataset[`label${mobile}`] : a.dataset[key];
+    if (platform === 'phone') a.setAttribute('href', own || '#celular');
   });
+  if (platform === 'phone') document.querySelectorAll('[data-hide-on-phone]').forEach((el) => { el.hidden = true; });
   const mine = [...document.querySelectorAll('[data-platform]')].filter((c) => c.dataset.platform === device);
   mine.forEach((c) => c.classList.add('is-mine'));
   // o navegador não diz se o Mac é Intel ou Apple Silicon: com dois cartões, o selo seria palpite
@@ -187,6 +191,41 @@ function initLoopVideos() {
   vids.forEach((v) => io.observe(v));
 }
 
+
+// entra uma vez quando aparece; sem JS ou com movimento reduzido tudo já nasce no lugar
+function initReveal() {
+  const groups = [...document.querySelectorAll('[data-reveal]')];
+  if (reducedMotion() || typeof IntersectionObserver === 'undefined') return;
+  document.documentElement.classList.add('can-reveal');
+  document.querySelectorAll('[data-reveal] [data-count] b').forEach((b) => { b.textContent = b.textContent.replace(/\d/g, '0'); });
+  const io = new IntersectionObserver((entries) => entries.forEach((e) => {
+    if (!e.isIntersecting) return;
+    io.unobserve(e.target);
+    e.target.classList.add('is-in');
+    e.target.querySelectorAll('[data-count]').forEach(countUp);
+    // bloco mais alto que a tela nunca chega a uma fração dele: basta o topo entrar
+  }), { threshold: 0, rootMargin: '0px 0px -12% 0px' });
+  groups.forEach((g) => io.observe(g));
+}
+
+function countUp(el) {
+  const out = el.querySelector('b');
+  const end = Number(el.dataset.count);
+  if (!out || !Number.isFinite(end)) return;
+  const final = String(end).replace('.', out.textContent.includes(',') ? ',' : '.');
+  const shown = out.textContent;
+  const digits = (shown.split(/[.,]/)[1] || '').length;
+  const sep = shown.includes(',') ? ',' : '.';
+  const t0 = performance.now();
+  const step = (now) => {
+    const p = Math.min(1, Math.max(0, (now - t0) / 700));
+    const v = end * (1 - (1 - p) ** 3);
+    out.textContent = p < 1 ? v.toFixed(digits).replace('.', sep) : final;
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 if (typeof document !== 'undefined') {
   document.addEventListener('DOMContentLoaded', () => {
     const platform = detectPlatform(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
@@ -198,6 +237,7 @@ if (typeof document !== 'undefined') {
     safe('install', () => document.querySelectorAll('[data-install]').forEach((el) => initInstall(el, platform)));
     safe('platform', () => initPlatform(platform, deviceFor(platform, navigator.userAgent)));
     safe('loopVideos', initLoopVideos);
+    safe('reveal', initReveal);
     // link de âncora dentro de popover não o fecha sozinho
     safe('menu', () => {
       const menu = document.getElementById('site-menu');

@@ -91,7 +91,6 @@ impl LinkPlan {
 pub(crate) fn prefix_child_line(resolved: &mut Resolved, parent: &str) {
     if !crate::groups::link_return::returnable(resolved.spec.provider.name()) { return; }
     if let Some(prompt) = resolved.initial_prompt.as_mut().filter(|p| !p.is_empty()) {
-        // Espaço, não quebra de linha: o prompt de uma linha continua de uma linha no pane.
-        *prompt = format!("{} {prompt}", hangar_delegation::guidance::child_prefix(parent));
+        *prompt = hangar_delegation::guidance::with_child_prefix(parent, prompt);
     }
 }

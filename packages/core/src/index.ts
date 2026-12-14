@@ -103,6 +103,9 @@ export * from './plugins';
 
 export * from './scheduledTasks';
 export * from './dream';
+export * from './memorySync';
+export * from './memoryTeam';
+export * from './privateMemory';
 export * from './status';
 export * from './workReview';
 export * from './visual';
@@ -110,3 +113,4 @@ export * from './integrations';
 export * from './placement';
 export * from './orgs';
 export * from './webhooks';
+export * from './apiKeys';

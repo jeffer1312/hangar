@@ -589,7 +589,7 @@ impl Hangar {
             let extensions = this.answer_extensions(&key, cx);
             let view = this.text_view_with_extensions(&key, id, source, extensions.clone(), cx);
             if let Some(rich) = this.rich.get_mut(&key) { rich.offset = starts.get(first).copied(); }
-            out.push(chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key).on_link_click(open_web_link)
+            out.push(chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key)
                 .markdown_extensions(extensions).into_any_element());
         };
         for (n, table) in tables.iter().enumerate() {
@@ -679,7 +679,7 @@ impl Hangar {
                 let view = self.text_view_with_extensions(&key, id, source, extensions.clone(), cx);
                 // A citação de um trecho volta à posição dele na resposta inteira.
                 if let Some(rich) = self.rich.get_mut(&key) { rich.offset = Some(from); }
-                out.push(chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key).on_link_click(open_web_link)
+                out.push(chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key)
                     .markdown_extensions(extensions).into_any_element());
             }
             if let Some(question) = question {

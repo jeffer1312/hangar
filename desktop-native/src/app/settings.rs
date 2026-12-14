@@ -13,6 +13,7 @@ mod appearance_page;
 mod themes_gallery;
 mod row_layout_box;
 mod beta_page;
+mod private_memory;
 pub(crate) mod memory_dream;
 mod guide;
 pub(super) use guide::markdown_block;
@@ -26,29 +27,23 @@ pub(crate) use guide::{group_heading as news_group_heading, kind_icon as news_ki
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Beta, Updates, Manual, Diary, About,
-    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
+    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
 }
 
 impl Page {
     // Sessões fica no geral: a configuração vale para todas as máquinas, sem seletor.
     const DEVICE: [Page; 7] = [Page::General, Page::Appearance, Page::Sessions, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::Memory, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::Memory, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// As seções da navegação, na ordem dela; a voz abre uma pelo `key`.
     pub(super) fn sections() -> impl Iterator<Item = Page> { Self::DEVICE.into_iter().chain(Self::SERVER) }
 
-    /// O aparelho vai no cabo do computador do servidor: a instalação só existe ligada ao servidor desta máquina.
-    pub(super) fn visible(self, api: Option<&Api>) -> bool { self != Page::Devices || api.is_some_and(Api::is_loopback) }
-
-    /// As seções que a navegação e a busca mostram com esta conexão.
-    pub(super) fn shown(api: Option<&Api>) -> impl Iterator<Item = Page> + '_ { Self::sections().filter(move |p| p.visible(api)) }
-
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
-            Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
+            Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
             Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced",
         }
@@ -59,7 +54,7 @@ impl Page {
             Page::General => IconName::Globe, Page::Appearance => IconName::Palette, Page::Sessions => IconName::EyeOff, Page::Beta => IconName::FlaskConical, Page::Diary => IconName::FileText,
             Page::Updates => IconName::Sparkles, Page::Manual => IconName::BookOpen,
             Page::About => IconName::Info, Page::Servers => IconName::Server, Page::Sync => IconName::RefreshCw, Page::Guests => IconName::UserPlus, Page::Connect => IconName::Globe, Page::Webhooks => IconName::Link, Page::Company => IconName::Users, Page::Devices => IconName::Smartphone, Page::SharedConfig => IconName::Layers,
-            Page::Accounts => IconName::User, Page::LimitSwitch => IconName::RefreshCw, Page::Status => IconName::Gauge, Page::Plugins => IconName::Package, Page::ResourceCatalog => IconName::Plug, Page::Scheduled => IconName::Clock, Page::Memory => IconName::Moon, Page::Vault => IconName::KeyRound, Page::Integrations => IconName::Plug, Page::WhatsApp => IconName::MessageCircle, Page::Orchestration => IconName::Users, Page::Harnesses => IconName::Activity,
+            Page::Accounts => IconName::User, Page::LimitSwitch => IconName::RefreshCw, Page::Status => IconName::Gauge, Page::Plugins => IconName::Package, Page::ResourceCatalog => IconName::Plug, Page::Scheduled => IconName::Clock, Page::Memory => IconName::Moon, Page::ApiKeys => IconName::Key, Page::Vault => IconName::KeyRound, Page::Integrations => IconName::Plug, Page::WhatsApp => IconName::MessageCircle, Page::Orchestration => IconName::Users, Page::Harnesses => IconName::Activity,
             Page::Voice => IconName::Mic, Page::Jev => IconName::Zap, Page::Windows => IconName::Monitor, Page::Notifications => IconName::Bell,
             Page::Shortcuts => IconName::Keyboard, Page::Attachments => IconName::Paperclip, Page::Worktrees => IconName::GitBranch, Page::Placement => IconName::Workflow, Page::Advanced => IconName::SlidersHorizontal,
         }
@@ -70,6 +65,7 @@ impl Page {
             // O nome é o do web: uma frase, um dicionário.
             Page::Scheduled => tr_shared("scheduled_title", &[]),
             Page::Memory => tr_shared("dream_title", &[]),
+            Page::ApiKeys => tr_shared("api_keys_title", &[]),
             Page::Jev => tr_shared("jev_title", &[]),
             Page::SharedConfig => tr_shared("shared_config_title", &[]),
             Page::Status => tr("status_title"),
@@ -126,7 +122,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
         ("settings_tray", Some("settings_tray_desc")), ("settings_chrome_autofill", Some("settings_chrome_autofill_desc")),
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
-    (Page::Beta, &[("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Beta, &[("memory_beta_title", Some("memory_beta_intro")), ("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),
     (Page::Diary, &[("settings_diary_rules", Some("settings_diary_rule_private")), ("settings_diary_download", Some("settings_diary_rule_local")),
         ("settings_diary_recent", None)]),
@@ -140,6 +136,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("limit_switch_accounts_title", Some("limit_switch_accounts_desc"))]),
     (Page::Plugins, &[("plugins_tab_installed", Some("plugins_subtitle")), ("plugins_tab_discover", None),
         ("plugins_tab_marketplaces", None), ("plugins_check", None), ("plugins_marketplace_auto_update", None)]),
+    (Page::ApiKeys, &[("api_keys_new", Some("api_keys_subtitle")), ("api_keys_migration_title", Some("api_keys_migration_hint"))]),
     (Page::Vault, &[("vault_entries", Some("vault_entries_hint")), ("vault_add", Some("vault_token_hint")),
         ("vault_backup", Some("vault_backup_hint")), ("vault_recovery", None)]),
     (Page::Integrations, &[("integrations_search_row_catalog", Some("integrations_catalog_hint")),
@@ -229,14 +226,14 @@ fn matching(query: &str, texts: &[(String, String)]) -> Vec<usize> {
     texts.iter().enumerate().filter(|(_, (title, desc))| fold(title).contains(&query) || fold(desc).contains(&query)).map(|(n, _)| n).collect()
 }
 
-fn find(query: &str, api: Option<&Api>) -> Vec<Found> {
+fn find(query: &str) -> Vec<Found> {
     let rows = PAGE_ROWS.iter().flat_map(|&(page, rows)| rows.iter()
         // Sem bandeja no sistema a linha não é desenhada.
         .filter(|(title, _)| crate::tray::SUPPORTED || *title != "settings_tray")
         .filter(|(title, _)| cfg!(target_os = "linux") || !matches!(*title, "settings_chrome_autofill" | "settings_full_chrome"))
         .map(move |&(title, desc)| (Found { page, row: Some(title) }, row_text(title), desc.map(row_text).unwrap_or_default())));
     // Páginas que ainda não têm linhas continuam achadas pelo nome e abrem no aviso delas.
-    let pages = Page::shown(api).map(|page| (Found { page, row: None }, page.title(), String::new()));
+    let pages = Page::sections().map(|page| (Found { page, row: None }, page.title(), String::new()));
     let all: Vec<_> = rows.chain(pages).collect();
     let texts: Vec<(String, String)> = all.iter().map(|(_, title, desc)| (title.clone(), desc.clone())).collect();
     matching(query, &texts).into_iter().map(|n| all[n].0).collect()
@@ -426,6 +423,8 @@ pub(super) struct SettingsUi {
     /// Code Mode já ligado no settings.json do servidor (`GET /api/claude/code-mode`), por conexão; `None` antes de perguntar.
     code_mode_settings: Option<(u64, bool)>,
     /// Opções da tela Beta no servidor (`/api/session-options`), por conexão; `None` dentro = ainda lendo.
+    memory_epoch: u64,
+    pub(super) memory_news: Option<crate::tour::Note>,
     session_options: Option<(u64, Option<crate::api::SessionOptions>)>,
     /// Leitura ou gravação das opções que falhou, mostrada na linha do Code Mode.
     session_options_error: Option<String>,
@@ -576,7 +575,7 @@ impl SettingsUi {
         subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
                 // Atualizações e Manual somem para o convidado; a busca também não os acha.
-                let found = find(&state.read(cx).value(), this.api.as_ref()).into_iter().filter(|f| this.guide_visible(f.page)).collect();
+                let found = find(&state.read(cx).value()).into_iter().filter(|f| this.guide_visible(f.page)).collect();
                 let ui = &mut this.settings_ui;
                 ui.found = found;
                 (ui.pick, ui.hit) = (0, None);
@@ -587,7 +586,7 @@ impl SettingsUi {
         }));
         Self { sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -612,9 +611,19 @@ impl Hangar {
         let opening = self.settings.replace(page).is_none();
         // O Cofre relê a cada abertura, e a senha revelada não passa para a próxima.
         self.vault_page = None;
+        self.api_keys.notice = None;
+        self.api_keys.error = None;
+        self.api_keys.error_feature = None;
+        if matches!(page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
+            self.api_keys.stale = true;
+            if matches!(self.api_keys.snapshot, Some(Err(_))) {
+                self.api_keys.snapshot = None;
+            }
+        }
         self.integrations_page = None;
         self.plugins_page = None;
         self.settings_ui.live = false;
+        self.settings_ui.memory_news = None;
         self.settings_ui.hit = None;
         // Toda página abre do topo; a rolagem é uma só para todas as páginas.
         self.settings_ui.scroll.set_offset(point(px(0.), px(0.)));
@@ -654,6 +663,7 @@ impl Hangar {
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
+            self.tour.dismiss_news_for(crate::tour::anchors::API_KEYS);
             self.keyboard.cancel_edit();
             self.vault_page = None;
             self.integrations_page = None;
@@ -663,7 +673,6 @@ impl Hangar {
             self.guests_page_left();
             self.connect_page_left();
             self.webhooks_page_left();
-            self.devices_page_left();
             self.status_left();
             self.whatsapp_page_left();
             let ui = &mut self.settings_ui;
@@ -708,8 +717,15 @@ impl Hangar {
             self.vault_page = None;
             self.integrations_page = None;
             self.plugins_page = None;
+            if matches!(found.page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
+                self.api_keys.stale = true;
+                if matches!(self.api_keys.snapshot, Some(Err(_))) {
+                    self.api_keys.snapshot = None;
+                }
+            }
             self.settings_opened(found.page, cx);
         }
+        if found.page == Page::Status && let Some(row) = found.row { self.status_search_result(row); }
         cx.notify();
     }
 
@@ -1025,6 +1041,8 @@ impl Hangar {
                 .map(|button| div().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
                     .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG))
                     .when(page_item == Page::LimitSwitch, |el| popup::anchor(el, crate::tour::anchors::LIMIT_SWITCH))
+                    .when(page_item == Page::Memory, |el| popup::anchor(el, crate::tour::anchors::PRIVATE_MEMORY))
+                    .when(page_item == Page::ApiKeys, |el| popup::anchor(el, crate::tour::anchors::API_KEYS))
                     .when(page_item == Page::Company, |el| popup::anchor(el, crate::tour::anchors::COMPANY))
                     .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS)).child(button))
         };
@@ -1049,7 +1067,7 @@ impl Hangar {
                     .child(group(tr("settings_group_device")))
                     .children(Page::DEVICE.into_iter().filter(|p| self.guide_visible(*p)).map(|p| nav_item(p, page, cx)))
                     .child(group(tr("settings_group_server")).child(server))
-                    .children(Page::SERVER.into_iter().filter(|p| p.visible(self.api.as_ref())).map(|p| nav_item(p, page, cx)))
+                    .children(Page::SERVER.into_iter().map(|p| nav_item(p, page, cx)))
             })
             .child(div().h(px(48.)).flex_shrink_0().mx(px(-10.)).px(px(10.)).border_t_1().border_color(theme::border()).flex().items_center()
                 .child(Button::new("settings-back").ghost().w_full().h(px(32.))
@@ -1065,18 +1083,22 @@ impl Hangar {
         // O artigo do Manual é texto corrido: fica na largura de leitura, com o "Nesta página" ao lado quando cabe.
         let article = (page == Page::Manual && self.guide.article_open.is_some())
             .then(|| if self.article_wide(window) { 960. } else { READING_WIDTH });
+        if matches!(page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
+            self.ensure_api_keys_loaded(window, cx);
+        }
         let view = match page {
             Page::Updates => self.render_updates(window, cx),
             Page::Manual => self.render_manual(window, cx),
             Page::Appearance => self.render_appearance(wide, cx),
             Page::General => self.render_general(cx),
             Page::Sessions => self.render_sessions_settings(window, cx),
-            Page::Beta => self.render_beta(cx),
+            Page::Beta => self.render_beta(window, cx),
             Page::Diary => self.render_diary(cx),
             Page::About => self.render_about(cx),
             Page::Status => self.render_status(window, cx),
             Page::Accounts => self.render_accounts(accounts_wide, window, cx),
             Page::LimitSwitch => self.render_limit_switch(cx),
+            Page::ApiKeys => self.render_api_keys(window, cx),
             Page::Vault => self.render_vault(window, cx),
             Page::Integrations => self.render_integrations(window, cx),
             Page::WhatsApp => self.render_whatsapp(cx),
@@ -1098,14 +1120,14 @@ impl Hangar {
             Page::Company => self.render_company(window, cx),
             Page::SharedConfig => self.render_shared_config(cx),
             Page::Windows => self.render_computer(cx),
-            Page::Devices => self.render_devices(window, cx),
+            Page::Devices => self.render_devices(cx),
         };
         // Grades de cartões (máquinas, cotas, a tabela dos agentes com o painel ao lado) usam a coluna larga; o artigo do
         // Manual, a de leitura; o resto, a confortável.
         let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Webhooks)
             || (page == Page::Harnesses && self.harness.detail_open());
         let column = move || match article { Some(width) => reading_column(div(), width), None if grid => wide_column(div()), None => page_column(div()) };
-        let SettingsPage { header, body, footer } = view;
+        let SettingsPage { header, body, footer, sidebar } = view;
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
         let header = div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
             .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header));
@@ -1113,7 +1135,7 @@ impl Hangar {
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
             .child(motion::fade_quick(column().pt(px(20.)).pb(px(36.)), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
-        let middle = div().flex_1().min_h_0().flex().child(scroll)
+        let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
                 .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))));
         // Teto do rodapé, como o do cabeçalho: falhas acumuladas (uma por máquina) não tiram a altura do corpo.
@@ -1330,12 +1352,16 @@ pub(crate) struct SettingsPage {
     header: PageHeader,
     body: AnyElement,
     footer: Option<AnyElement>,
+    sidebar: Option<AnyElement>,
 }
 
 impl SettingsPage {
     pub(crate) fn new(header: PageHeader, body: impl IntoElement) -> Self {
-        Self { header, body: body.into_any_element(), footer: None }
+        Self { header, body: body.into_any_element(), footer: None, sidebar: None }
     }
+
+    /// A lista de máquinas do Status rola independente do corpo.
+    pub(super) fn sidebar(mut self, rail: AnyElement) -> Self { self.sidebar = Some(rail); self }
 
     /// O rodapé fixo, fora da rolagem; o conteúdo dele costuma ser um `settings_footer`.
     pub(crate) fn footer(mut self, footer: impl IntoElement) -> Self { self.footer = Some(footer.into_any_element()); self }

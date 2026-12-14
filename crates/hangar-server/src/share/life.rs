@@ -119,7 +119,21 @@ impl LifeProbe for MuxProbe {
                 return None;
             }
             let secs: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
-            (secs.is_finite() && secs > 0.0).then_some(secs as u64)
+            let birth = (secs.is_finite() && secs > 0.0).then_some(secs as u64)?;
+            let dir = self.home.join(".hangar");
+            // O nome pode ter mudado e outro pane pode ter nascido no mesmo segundo.
+            if dir.join("memory").is_dir() {
+                let mux = crate::list::mux::Mux::with_program(self.program.clone(), MUX_TIMEOUT);
+                if let Some(key) = mux.session_env(name, "CP_SESSION_KEY").await.filter(|key| !key.is_empty()) {
+                    let owned = name.to_owned();
+                    tokio::task::spawn_blocking(move || {
+                        hangar_memory::privacy::bind(&dir, hangar_memory::privacy::Identity {
+                            name: &owned, life: &format!("t:{birth}"), key: Some(&key), sid: None,
+                        })
+                    }).await.ok()?.ok()?;
+                }
+            }
+            Some(birth)
         })
     }
     fn has_session<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<bool>> {

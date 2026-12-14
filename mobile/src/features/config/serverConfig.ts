@@ -97,13 +97,25 @@ export function useServerConfig() {
   const [env, setEnv] = useState<VariavelEnv[]>([]);
   const [draft, setDraft] = useState<Draft>({});
   const [saving, setSaving] = useState(false);
+  const [externalBusyCount, setExternalBusyCount] = useState(0);
   const [saveError, setSaveError] = useState('');
   const [saved, setSaved] = useState(false);
   // Troca de servidor: resposta atrasada do anterior não pode cair nesta tela.
   const gen = useRef(0);
+  const saveGen = useRef(0);
+  const savingRef = useRef(false);
+  const externalBusyCountRef = useRef(0);
+  const pendingReloadRef = useRef(false);
+  const activeRef = useRef(true);
+  const serverRef = useRef(server);
+  serverRef.current = server;
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const reload = useCallback((target: Server | null) => {
+    if (savingRef.current || externalBusyCountRef.current > 0) {
+      pendingReloadRef.current = true;
+      return;
+    }
     const g = ++gen.current;
     setFields({});
     setRead({});
@@ -125,11 +137,40 @@ export function useServerConfig() {
   }, []);
 
   useEffect(() => {
+    activeRef.current = true;
+    saveGen.current++;
+    savingRef.current = false;
+    externalBusyCountRef.current = 0;
+    pendingReloadRef.current = false;
     setDraft({});
     setSaving(false);
+    setExternalBusyCount(0);
     reload(server);
-    return () => { gen.current++; clearTimeout(savedTimer.current); };
+    return () => {
+      activeRef.current = false;
+      gen.current++;
+      saveGen.current++;
+      savingRef.current = false;
+      externalBusyCountRef.current = 0;
+      pendingReloadRef.current = false;
+      clearTimeout(savedTimer.current);
+    };
   }, [reload, server?.id, server?.baseUrl, server?.token]);
+
+  const setExternalBusy = useCallback(
+    (busy: boolean) => {
+      const next = Math.max(0, externalBusyCountRef.current + (busy ? 1 : -1));
+      externalBusyCountRef.current = next;
+      setExternalBusyCount(next);
+      if (!busy && next === 0 && activeRef.current && !savingRef.current && pendingReloadRef.current) {
+        pendingReloadRef.current = false;
+        reload(serverRef.current);
+      }
+    },
+    [reload],
+  );
+
+  const reloadCurrent = useCallback(() => reload(server), [reload, server]);
 
   const current = (key: string): unknown => (key in draft ? draft[key] : fields[key]?.valor ?? null);
   const removing = (key: string) => key in draft && draft[key] === null;
@@ -148,17 +189,19 @@ export function useServerConfig() {
   const discard = () => { setDraft({}); setSaveError(''); };
   // Serviço de transcrição sem chave faz o servidor recusar o Salvar inteiro: o Salvar espera a chave.
   const saveBlocked = PROVIDERS in draft && transcriptionProvidersMissingKey(parseTranscriptionProviders(draft[PROVIDERS]));
+  const externalBusy = externalBusyCount > 0;
 
   const save = () => {
-    if (!server || saving || saveBlocked || Object.keys(draft).length === 0) return;
+    if (!server || savingRef.current || saveBlocked || externalBusy || Object.keys(draft).length === 0) return;
     const sent = { ...draft };
-    const g = gen.current;
+    const sg = saveGen.current;
+    savingRef.current = true;
     setSaving(true);
     setSaveError('');
     setSaved(false);
     patchConfigForServer(server, sent)
       .then((r) => {
-        if (g !== gen.current) return;
+        if (sg !== saveGen.current) return;
         if (!r || typeof r.campos !== 'object' || r.campos === null) throw new Error(m.native_invalid_response());
         setFields(r.campos);
         if (r.somente_leitura) setRead(r.somente_leitura);
@@ -169,14 +212,23 @@ export function useServerConfig() {
         savedTimer.current = setTimeout(() => setSaved(false), 2500);
       })
       // Erro de validação do backend chega como veio ("stall_seconds: …").
-      .catch((e: unknown) => { if (g === gen.current) setSaveError(message(e)); })
-      .finally(() => { if (g === gen.current) setSaving(false); });
+      .catch((e: unknown) => { if (sg === saveGen.current) setSaveError(message(e)); })
+      .finally(() => {
+        if (sg !== saveGen.current) return;
+        savingRef.current = false;
+        setSaving(false);
+        if (pendingReloadRef.current && externalBusyCountRef.current === 0) {
+          pendingReloadRef.current = false;
+          reload(server);
+        }
+      });
   };
 
   return {
-    server, load, fields, read, env, draft, saving, saveError, saved, saveBlocked,
+    server, load, fields, read, env, draft, saving, saveError, saved, saveBlocked, externalBusy,
     dirty: Object.keys(draft).length > 0,
-    reload: () => reload(server),
+    reload: reloadCurrent,
+    setExternalBusy,
     current, removing, editedInApp, filled, secretMask, keySet, stage, unstage, discard, save,
   };
 }

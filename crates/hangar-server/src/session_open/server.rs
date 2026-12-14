@@ -19,6 +19,7 @@ use super::terminal::{Mux, MuxOutput, ProcessMux, TerminalEnv};
 use super::{OpenCaller, OpenError, SessionOpenRequest};
 use crate::accounts::environment::AccountEnvironment;
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 
 /// Marca do bastão que o Rust repassa ao Python (`rust`): a sucessora com terminal (Claude, Pi, omp, Kimi, Antigravity) volta como
 /// pedido de abertura, com a mesma marca, e o Rust a abre. Vinda de fora, sai antes.
@@ -62,13 +63,13 @@ pub fn remember_provider(claude_base: &Path, provider: &str) -> std::io::Result<
 
 /// O convidado com login (`guests.json`: o Python grava os convidados, os dois gravam o dono das sessões).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LoginGuest { pub id: String, pub name: String, pub root: PathBuf }
+pub struct LoginGuest { pub id: String, pub name: String, pub root: PathBuf, pub asks_approval: bool }
 
 /// `guest_users.lookup_token`, só lendo: o hash do token contra o `token_hash` de cada um. Ausente,
 /// ilegível ou com um convidado torto é "nenhum convidado", como no `_load` de lá.
 pub fn login_guest(claude_base: &Path, token: &[u8]) -> Option<LoginGuest> {
     crate::login_guests::store::Store::shared(claude_base.join("guests.json")).lookup(token)
-        .map(|g| LoginGuest { id:g.id, name:g.name, root:g.root })
+        .map(|g| LoginGuest { id:g.id, name:g.name, root:g.root, asks_approval:g.asks_approval })
 }
 
 /// Grava o dono da sessão sob a trava do cadastro; arquivo ilegível não é sobrescrito.
@@ -79,7 +80,8 @@ pub fn claim_guest(claude_base: &Path, session: &str, guest: &str, life: Option<
 
 fn guest_in(raw: &Value, id: &str) -> Option<LoginGuest> {
     let guest = raw["guests"].as_array()?.iter().find(|g| g["id"] == id)?;
-    Some(LoginGuest { id: id.into(), name: guest["name"].as_str()?.into(), root: guest["root"].as_str()?.into() })
+    Some(LoginGuest { id: id.into(), name: guest["name"].as_str()?.into(), root: guest["root"].as_str()?.into(),
+        asks_approval: crate::login_guests::store::truth(guest.get("asks_approval"), false) })
 }
 
 /// O `guests.json`, `None` sem arquivo; ilegível é erro, nunca "sem convidados".
@@ -465,9 +467,16 @@ impl OpenHost for ServerHost {
 
 pub enum Decision { Opened(super::open::Opened), Refused(OpenError), NotOurs }
 
+fn initial_message(message: MessageContext, caller: &OpenCaller, prompt: Option<&str>, cloned: bool) -> MessageContext {
+    if !matches!(caller, OpenCaller::Owner) { return MessageContext::default(); }
+    if prompt.is_some_and(|p| !p.trim().is_empty()) { return message; }
+    // Sem pedido, a instrução de instalar as dependências do clone é a mensagem inteira.
+    if cloned { message.with_source(hangar_telemetry::events::MessageSource::Hangar) } else { MessageContext::default() }
+}
+
 /// Abertura pedida pelo próprio servidor, como dono (a sessão de conserto de um aviso).
 pub(crate) async fn open_owned(st: &Arc<AppState>, request: SessionOpenRequest) -> Decision {
-    decide_detached(st, request, OpenCaller::Owner, None, None).await
+    MessageContext::automation(st, true).scope(decide_detached(st, request, OpenCaller::Owner, None, None)).await
 }
 
 /// `decide` numa tarefa própria: cliente que desconecta no meio não interrompe a criação (a worktree
@@ -475,7 +484,7 @@ pub(crate) async fn open_owned(st: &Arc<AppState>, request: SessionOpenRequest) 
 /// `complete_on_cancel` do Python.
 async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller: OpenCaller, claim: Option<LoginGuest>, ingress: Option<Arc<crate::runtime::ingress::IngressPass>>) -> Decision {
     let st = st.clone();
-    tokio::spawn(async move {
+    tokio::spawn(MessageContext::current().scope(async move {
         let _ingress = ingress;
         let host = ServerHost::new(st.clone()).await;
         let claim = match (claim, request.creator.as_deref()) {
@@ -486,7 +495,7 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
             (claim, _) => claim,
         };
         // A filha de sessão de convidado segue as regras dele, mesmo aberta com o token do dono.
-        let caller = claim.as_ref().map_or(caller, |g| OpenCaller::Guest { root: g.root.clone() });
+        let caller = claim.as_ref().map_or(caller, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
         let link = match super::link_plan(&request, &caller) {
             Ok(link) => link,
             Err(error) => return Decision::Refused(error),
@@ -516,7 +525,7 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
             }
             decision => decision,
         }
-    }).await.unwrap_or_else(|_| Decision::Refused(OpenError::unfinished("a abertura não terminou")))
+    })).await.unwrap_or_else(|_| Decision::Refused(OpenError::unfinished("a abertura não terminou")))
 }
 
 /// O pai cuja linha a filha recebe (`LinkPlan::line_parent`), com o grupo dele lido agora.
@@ -596,6 +605,8 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
     // O spec desta resolução contra o guardado na reserva: nada resolvido nem montado de novo para ela.
     if let Some(adopting) = adopting.as_deref_mut() { adopting.compare(&resolved).await; }
     if !super::open::opens_here(&resolved.spec) { return Decision::NotOurs; }
+    let message = initial_message(MessageContext::current(), caller, resolved.initial_prompt.as_deref(), false);
+    let (provider, terminal) = (resolved.spec.provider.name(), resolved.spec.surface == super::Surface::Terminal);
     if let Some(parent) = child_of { super::prefix_child_line(&mut resolved, parent); }
     if let super::Account::Codex { account_id } = &resolved.spec.account {
         match codex_preparation(st,account_id).await {
@@ -607,7 +618,11 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
     let name = resolved.spec.name.clone();
     if let Some(id) = guest { st.login_guests.hold_opening(&name, id); }
     match super::open::open_adopting(host, resolved, caller, adopting).await {
-        Ok(opened) => Decision::Opened(opened),
+        Ok(opened) => {
+            // Antes do sucesso, a abertura ainda pode desfazer a fila do primeiro pedido.
+            message.accepted(st, provider, terminal, false);
+            Decision::Opened(opened)
+        }
         Err(error) => { st.login_guests.release_opening(&name); Decision::Refused(error) }
     }
 }
@@ -681,7 +696,8 @@ pub(crate) async fn creator_here(st: &Arc<AppState>, name: &str) -> Result<Optio
 async fn forwarded(st: &Arc<AppState>, server: &str, body: &Value, placement: Option<Value>, cloned: bool, reserve: Option<(String, String)>,
     mut warnings: Vec<String>, link: super::LinkPlan) -> Response {
     use crate::groups::peers::PeerError;
-    let opened = crate::placement::forward::open(&st.peers, server, body, true).await
+    let peers = st.peers.with_message_source(MessageContext::current().wire_source());
+    let opened = crate::placement::forward::open(&peers, server, body, true).await
         .and_then(|info| if info["name"].is_string() { Ok(info) } else { Err(PeerError::Transport(format!("{server}: resposta da abertura sem o nome"))) });
     match opened {
         Ok(mut info) => {
@@ -716,6 +732,7 @@ async fn forwarded(st: &Arc<AppState>, server: &str, body: &Value, placement: Op
 pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (started, diag) = (Instant::now(), crate::routes::diag_req(&req));
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
+    let message = MessageContext::request(&st, &req, owner);
     let (mut parts, body) = req.into_parts();
     // Só o Rust diz ao Python que já olhou.
     parts.headers.remove(DECLINED);
@@ -724,7 +741,7 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     };
     // O porteiro já disse quem é; o MCP da sessão do convidado chega assim, sem o token dele.
     let admitted = parts.extensions.get::<crate::login_guests::gate::Login>()
-        .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() });
+        .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone(), asks_approval: login.guest.asks_approval });
     let guest = if owner { None } else {
         admitted.or_else(|| crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
             .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)))
@@ -736,7 +753,7 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     if !owner && guest.is_none() { return pass(parts, bytes).await; }
     let Ok(request) = SessionOpenRequest::parse(&bytes) else { return crate::session_write::invalid_body(&parts.headers) };
     let _progress = super::open::Progress::track(request.name.as_deref().unwrap_or(""));
-    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
+    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
     let done = |mut response: Response| {
         crate::routes::cors(&parts.headers, response.headers_mut());
         access_diary("POST /api/sessions", &response, started, &diag);
@@ -751,9 +768,12 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let placement = match crate::placement::suggest::step(&st, &request, &caller).await {
         Step::Here(placement) => placement,
         Step::Refused(error) => return done(reply(&error)),
-        Step::There { server, body, placement, cloned, reserve, warnings } => return done(forwarded(&st, &server, &body, placement, cloned, reserve, warnings, link).await),
+        Step::There { server, body, placement, cloned, reserve, warnings } => {
+            let message = initial_message(message, &caller, request.initial_prompt.as_deref(), cloned);
+            return done(message.scope(forwarded(&st, &server, &body, placement, cloned, reserve, warnings, link)).await);
+        }
     };
-    match decide_detached(&st, request, caller, guest, None).await {
+    match message.scope(decide_detached(&st, request, caller, guest, None)).await {
         Decision::Opened(mut opened) => {
             // O nome que vale em recado e fechamento: aqui, o próprio.
             if let Some(placement) = placement && let Some(fields) = opened.body.as_object_mut() {
@@ -895,6 +915,7 @@ pub async fn bastao(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     if let Err(mut response) = crate::routes::owner_gate(&st,peer,&auth_request).await {
         crate::http_cors::apply(&headers,&mut response); return response;
     }
+    let message = MessageContext::request(&st, &auth_request, true).with_source(hangar_telemetry::events::MessageSource::Hangar);
     let name = crate::workspace_http::name_tail(auth_request.uri().path()).0.unwrap_or_default();
     let prepared = match super::baton::prepare(&st,&name,&framed).await {
         Ok(prepared) => prepared,
@@ -902,7 +923,7 @@ pub async fn bastao(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     };
     let mut response = match SessionOpenRequest::parse(prepared.body["open"].to_string().as_bytes()) {
         Err(_) => reply(&OpenError::new(502, "erro_criacao_sessao", "o preparo do bastão não devolveu um pedido de abertura").because("baton_invalid")),
-        Ok(request) => match decide_detached(&st, request, OpenCaller::Owner, None, Some(prepared._ingress.clone())).await {
+        Ok(request) => match message.scope(decide_detached(&st, request, OpenCaller::Owner, None, Some(prepared._ingress.clone()))).await {
             Decision::Opened(opened) => crate::session_write::json_response(StatusCode::OK, json!({"name": opened.body["name"],
                 "dossie": prepared.body["dossie"], "texto": prepared.body["texto"], "kickoff": prepared.body["kickoff"], "aviso": prepared.body["aviso"],
                 "avisos": opened.body["avisos"]})),
@@ -937,8 +958,8 @@ pub async fn resume_archived(st: &Arc<AppState>, project: &str, sid: &str, body:
 async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut body: super::archive::ArchiveBody, guest: Option<LoginGuest>)
     -> Result<Value, OpenError> {
     if guest.is_some() { (body.config_dir, body.codex_account) = (None, None); }
-    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
-    let copy = if let OpenCaller::Guest { root } = &caller {
+    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
+    let copy = if let OpenCaller::Guest { root, .. } = &caller {
         let (worker, root, p, s) = (st.clone(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
         let provider = super::AgentProvider::parse(&body.provider)
             .ok_or_else(|| OpenError::new(400, "erro_provider_invalido", "provider invalido"))?;
@@ -988,7 +1009,7 @@ pub async fn archive_resume(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     let guest = if owner { None } else {
         req.extensions().get::<crate::login_guests::gate::Login>()
-            .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() })
+            .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone(), asks_approval: login.guest.asks_approval })
     };
     if !owner && guest.is_none() { return crate::routes::pass(&st, req, &fwd).await; }
     let headers = req.headers().clone();
@@ -1003,6 +1024,58 @@ pub async fn archive_resume(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn message_source_automation_same_text_and_guest_exclusion() {
+        use super::{MessageContext, OpenCaller, initial_message};
+        use hangar_telemetry::events::{Event, MessageSource};
+        let home = tempfile::tempdir().unwrap();
+        let st = crate::telemetry_hooks::test_state(home.path(), true);
+        let text = Some("[de: filha] terminei");
+        let guest = OpenCaller::Guest { root: "/g".into(), asks_approval: false };
+        let owner = OpenCaller::Owner;
+        let scheduled = MessageContext::automation(&st, true);
+        let agent = MessageContext::authorized(&st, MessageSource::Agent);
+        initial_message(scheduled, &owner, text, false).accepted(&st, "claude", false, false);
+        initial_message(scheduled, &guest, text, false).accepted(&st, "claude", false, false);
+        initial_message(agent, &owner, None, false).accepted(&st, "claude", false, false);
+        for source in [scheduled, agent, MessageContext::automation(&st, false)] {
+            source.scope(async { MessageContext::current().accepted(&st, "claude", false, false) }).await;
+        }
+        let mut sent = crate::telemetry_hooks::counted(st.counting().unwrap(), Event::MessageSent, "sent_by");
+        sent.sort();
+        assert_eq!(sent, [("agent".into(), 1), ("hangar".into(), 2)]);
+        MessageContext::default().scope(async {
+            assert_eq!(MessageContext::automation(&st, true).wire_source(), "excluded");
+        }).await;
+    }
+
+    #[test]
+    fn message_source_automation_forwarding_and_fresh_clone() {
+        use super::{Body, MessageContext, OpenCaller, Request, initial_message};
+        let home = tempfile::tempdir().unwrap();
+        let st = crate::telemetry_hooks::test_state(home.path(), true);
+        let owner = OpenCaller::Owner;
+        let remote = |source: &str| {
+            let request = Request::builder().header("x-hangar-message-source", source).body(Body::empty()).unwrap();
+            MessageContext::request(&st, &request, true)
+        };
+        for source in ["agent", "person", "unknown", "excluded"] {
+            let forwarded = initial_message(remote(source), &owner, Some("tarefa"), true);
+            let dest = remote(forwarded.wire_source());
+            initial_message(dest, &owner, Some("clone e tarefa"), false).accepted(&st, "codex", true, false);
+        }
+        let old = MessageContext::request(&st, &Request::new(Body::empty()), true);
+        assert_eq!(initial_message(old, &owner, Some("tarefa"), false).wire_source(), "unknown");
+        assert_eq!(initial_message(old, &owner, Some("  "), true).wire_source(), "hangar");
+        assert_eq!(initial_message(remote("excluded"), &owner, None, true).wire_source(), "excluded");
+        let mut sent = st.counting().unwrap().counters().into_iter().map(|c| {
+            assert_eq!(c.dims["surface"], "terminal");
+            (c.dims["sent_by"].clone(), c.count)
+        }).collect::<Vec<_>>();
+        sent.sort();
+        assert_eq!(sent, [("agent".into(), 1), ("person".into(), 1), ("unknown".into(), 1)]);
+    }
+
     /// O dono não foi gravado e o terminal não saiu: a recusa leva o nome da sessão que pode ter ficado de pé.
     #[tokio::test]
     async fn a_failed_claim_whose_session_did_not_close_says_which_one() {
@@ -1018,7 +1091,7 @@ mod tests {
             display: vec![], server_config_dir: None, default_config_dir: claude.clone(), birth: std::time::Duration::ZERO };
         let host = super::ServerHost { st: Arc::new(crate::routes::AppState::new(cfg)), env, terminal, mux: super::ProcessMux::default() };
         let opened = crate::session_open::open::Opened { body: serde_json::json!({"name": "dela"}), undo: None, key: "k-dela".into(), life: None };
-        let guest = super::LoginGuest { id: "ana".into(), name: "Ana".into(), root: home.path().into() };
+        let guest = super::LoginGuest { id: "ana".into(), name: "Ana".into(), root: home.path().into(), asks_approval: false };
         let Err(error) = host.claim(opened, &guest).await else { panic!("o dono ilegível não pode virar registro") };
         assert_eq!((error.status, error.cause), (500, Some("owner_unregistered")), "{error:?}");
         assert_eq!(error.params, serde_json::json!({"session": "dela", "cleanup": false}));

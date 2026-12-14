@@ -11,6 +11,7 @@ export type BalloonAction = { label: string; primary?: boolean; onPress: () => v
 export function tourText(id: string): { title: string; body: string } {
   // Passo que virou dica ("tour-search") fala como o passo.
   switch (id.replace(/^tour-/, '')) {
+    case 'api-keys': return { title: m.native_tour_tip_api_keys_title(), body: m.native_tour_tip_api_keys_body() };
     case 'resource-catalog': return { title: m.native_tour_tip_catalog_title(), body: m.native_tour_tip_catalog_body() };
     case 'new': return { title: m.native_tour_new_title(), body: m.mobile_tour_new_body() };
     case 'sessions': return { title: m.mobile_tour_sessions_title(), body: m.mobile_tour_sessions_body() };
@@ -29,6 +30,11 @@ export function tourText(id: string): { title: string; body: string } {
     case 'session-description': return { title: m.mobile_tour_tip_session_description_title(), body: m.mobile_tour_tip_session_description_body() };
     case 'codex-hooks': return { title: m.native_tour_tip_codex_hooks_title(), body: m.mobile_tour_tip_codex_hooks_body() };
     case 'limit_switch': return { title: m.mobile_tour_tip_limit_switch_title(), body: m.mobile_tour_tip_limit_switch_body() };
+    case 'memory-team': return { title: m.mobile_tour_memory_team_title(), body: m.mobile_tour_memory_team_body() };
+    case 'memory-first-prompt': return { title: m.mobile_tour_first_prompt_title(), body: m.mobile_tour_first_prompt_body() };
+    case 'memory-sync': return { title: m.mobile_tour_memory_sync_title(), body: m.mobile_tour_memory_sync_body() };
+    case 'memory-semantic': return { title: m.mobile_tour_memory_semantic_title(), body: m.mobile_tour_memory_semantic_body() };
+    case 'private-memory': return { title: m.memory_beta_title(), body: m.memory_beta_tip() };
     case 'week-limit': return { title: m.mobile_tour_tip_costs_week_title(), body: m.mobile_tour_tip_costs_week_body() };
     case 'lettered-answers': return { title: m.mobile_tour_tip_lettered_answers_title(), body: m.mobile_tour_tip_lettered_answers_body() };
     case 'agy-account': return { title: m.mobile_tour_tip_agy_account_title(), body: m.mobile_tour_tip_agy_account_body() };
@@ -41,6 +47,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'scheduled-machines': return { title: m.mobile_tour_tip_scheduled_machines_title(), body: m.mobile_tour_tip_scheduled_machines_body() };
     case 'session-machine-move': return { title: m.machine_move_tip_title(), body: m.machine_move_tip_body() };
     case 'status-machines': return { title: m.mobile_tour_tip_status_machines_title(), body: m.mobile_tour_tip_status_machines_body() };
+    case 'status-tabs': return { title: m.mobile_tour_tip_status_tabs_title(), body: m.mobile_tour_tip_status_tabs_body() };
     case 'integrations-found': return { title: m.mobile_tour_tip_integrations_found_title(), body: m.mobile_tour_tip_integrations_found_body() };
     case 'company-photo': return { title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() };
     case 'new-folder': return { title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() };

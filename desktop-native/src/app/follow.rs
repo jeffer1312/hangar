@@ -100,6 +100,8 @@ fn snap_to_end(cx: &App) -> bool {
 }
 
 pub(super) struct Follow {
+    pub(super) own_message: Option<String>,
+    pub(super) waiting_for_message: bool,
     pinned: bool,
     spring: StickSpring,
     tick: Option<Instant>,
@@ -116,7 +118,7 @@ pub(super) struct Follow {
 impl Default for Follow {
     fn default() -> Self {
         Self { pinned: true, spring: StickSpring::default(), tick: None, settled: None, kick: false, scheduled: false,
-            last_top: 0., wheel: 0., wheel_tick: None }
+            last_top: 0., wheel: 0., wheel_tick: None, own_message: None, waiting_for_message: false }
     }
 }
 
@@ -170,6 +172,7 @@ impl Hangar {
 
     /// Conversa restaurada do cache: zera animações em voo e mantém a posição (ou colada no fim).
     pub(super) fn follow_settle_restored(&mut self) {
+        self.follow.waiting_for_message = false;
         self.follow.spring = StickSpring::default();
         self.follow.tick = None;
         self.follow.settled = None;
@@ -211,7 +214,7 @@ impl Hangar {
 
     /// "Ir para o fim" e envio: volta a acompanhar deslizando.
     pub(super) fn follow_engage(&mut self, cx: &mut Context<Self>) {
-        self.follow.pinned = true;
+        self.pin_to_end();
         self.follow.wheel = 0.;
         if snap_to_end(cx) { self.list_state.scroll_to_end(); self.redraw(Area::Conversation, cx); return; }
         // Mais de uma janela longe do fim, deslizar vira espera: salta direto.
@@ -228,10 +231,18 @@ impl Hangar {
 
     /// Marcador lateral: solta do fim e põe a linha no topo. O `scroll_to` da lista vale para linha ainda não medida.
     pub(super) fn jump_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.follow.own_message = None;
+        self.follow.waiting_for_message = false;
         self.release();
         self.follow.wheel = 0.;
         self.list_state.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
         self.redraw(Area::Conversation, cx);
+    }
+
+    fn pin_to_end(&mut self) {
+        self.follow.own_message = None;
+        self.follow.waiting_for_message = false;
+        self.follow.pinned = true;
     }
 
     fn release(&mut self) {
@@ -251,7 +262,7 @@ impl Hangar {
         if top < previous - 1. && distance > AT_BOTTOM {
             self.release();
         } else if !self.follow.pinned && (distance <= AT_BOTTOM || distance <= STICK_BAND && top > previous) {
-            self.follow.pinned = true;
+            self.pin_to_end();
             self.follow.kick = true;
         }
         self.older_near_top(top < previous, cx);
@@ -313,7 +324,7 @@ impl Hangar {
             }
             // Salta e cola: depois do Home as linhas de baixo ainda não têm medida, e a distância que a mola usaria sai curta.
             "end" if !window.text_input_focused() => {
-                self.follow.pinned = true;
+                self.pin_to_end();
                 self.follow.wheel = 0.;
                 self.follow.spring = StickSpring::default();
                 self.list_state.scroll_to_end();
@@ -394,7 +405,7 @@ impl Hangar {
         let distance = self.distance_from_bottom();
         self.follow.last_top = self.visible_top();
         if down && !self.follow.pinned && distance <= STICK_BAND {
-            self.follow.pinned = true;
+            self.pin_to_end();
             self.follow.wheel = 0.;
         }
         if self.follow.wheel == 0. { self.follow.wheel_tick = None; }

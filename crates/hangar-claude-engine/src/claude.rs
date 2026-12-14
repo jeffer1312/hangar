@@ -110,6 +110,8 @@ pub struct ClaudeEngine {
     surface: Option<Surface>,
     /// Últimas linhas do stderr do processo: o motivo de uma queda (`not logged in`, CLI quebrada).
     stderr_tail: Vec<String>,
+    /// Esta vida já avisou o vigia do login recusado: a queda que vem depois não avisa de novo.
+    login_refused: bool,
     /// O problema da queda está no arquivo da sessão: o próximo turno bom o apaga de lá.
     problem_persisted: bool,
     /// Ciclo de cada subagente (`local_agent`) por agentId: a última execução manda (`run_id` novo = retomado).
@@ -229,7 +231,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -378,7 +380,7 @@ impl ClaudeEngine {
             if let Some((_,request)) = self.pending.first() {
                 if request["tool_name"] == "ExitPlanMode" {
                     state.question = Some("Aprovar o plano?".into());
-                    state.options = Some(vec!["Aprovar plano".into(),"Continuar planejando".into()]);
+                    state.options = Some(vec!["Aprovar plano".into(),"Continuar planejando".into(),"Tell Claude what to change".into()]);
                     state.claude_plan_pending = json!({"plan":request["input"]["plan"].as_str().unwrap_or(""),
                         "path":request["input"]["planFilePath"].as_str(),"tool_use_id":request["tool_use_id"].as_str()}).as_object().cloned();
                 } else {
@@ -1440,7 +1442,7 @@ impl ClaudeEngine {
                     if !idle_closed.auth_failed
                         && let Some(code) = auth_error(None, event["api_error_status"].as_u64())
                     {
-                        effects.push(Effect::AuthFailed { code });
+                        self.login_refused = true; effects.push(Effect::AuthFailed { code });
                     }
                     let mut stop_reason = event["terminal_reason"].as_str().and_then(|reason| terminal_reason_text(reason, &event));
                     if stop_reason.is_none() && event["terminal_reason"].as_str().is_some_and(|reason| !NORMAL_TERMINAL.contains(&reason)) {
@@ -1498,7 +1500,7 @@ impl ClaudeEngine {
                 let subtype = event["subtype"].as_str().unwrap_or("");
                 let turn_error = self.turn_error.take();
                 if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),event["api_error_status"].as_u64()) {
-                    effects.push(Effect::AuthFailed { code });
+                    self.login_refused = true; effects.push(Effect::AuthFailed { code });
                 }
                 let mut stop_reason = event["terminal_reason"].as_str().and_then(|reason|terminal_reason_text(reason,&event));
                 if stop_reason.is_none() && event["terminal_reason"].as_str().is_some_and(|reason|!NORMAL_TERMINAL.contains(&reason)) {
@@ -1526,6 +1528,8 @@ impl ClaudeEngine {
                     if !error_reply { self.cli_note(None,format!("⚙️ Turno parado: {reason}"),effects); }
                 }
                 if !failed && subtype == "success" && !local {
+                    // O stderr de antes de um turno bom não explica uma queda depois, e um login novo pode cair de novo.
+                    self.stderr_tail.clear(); self.login_refused = false;
                     self.state.problema = None; self.state.problema_detalhe = None;
                     if std::mem::take(&mut self.problem_persisted) {
                         effects.push(Effect::PersistClaude { operation_id:None,patch:json!({"problema":null}) });
@@ -1589,6 +1593,11 @@ impl ClaudeEngine {
                     self.state.problema_detalhe = Some(detail.clone());
                     self.problem_persisted = true;
                     effects.push(Effect::PersistClaude { operation_id:None,patch:json!({"problema":["headless_processo_caiu",detail]}) });
+                    // Sem login o Claude cai, e com o Code Mode já na partida: a política da organização só se lê logado.
+                    if event["asked"] != true && !self.login_refused && let Some(refusal) = crash_refusal(&self.stderr_tail) {
+                        self.login_refused = true;
+                        effects.push(Effect::AuthFailed { code:refusal.into() });
+                    }
                 }
                 for (operation_id,wire) in &mut self.wires {
                     if !wire.final_result {
@@ -1792,7 +1801,7 @@ impl ClaudeEngine {
                     if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),
                         turn_error.as_ref().and_then(|line|line["api_error_status"].as_u64())) {
                         auth_failed = true;
-                        effects.push(Effect::AuthFailed { code });
+                        self.login_refused = true; effects.push(Effect::AuthFailed { code });
                     }
                     let mut usage_limit_emitted = false;
                     if let Some(limit) = self.turn_limit.take() {
@@ -1952,7 +1961,10 @@ impl ClaudeEngine {
         self.diary(kind,||{
             let mut logged = event.clone();
             for field in ["stdout","stderr","output"] {
-                if let Some(text) = event[field].as_str() { logged[field] = json!(clip(text,2000)); }
+                if let Some(text) = event[field].as_str() {
+                    // O índice e a memória do turno também vêm na saída do hook.
+                    logged[field] = if text.contains("\"additionalContext\"") { Value::Null } else { json!(clip(text,2000)) };
+                }
             }
             logged
         },effects);
@@ -2266,10 +2278,32 @@ const NORMAL_TERMINAL:[&str;5] = ["completed","aborted_streaming","aborted_tools
 /// Erros do CLI que dizem que a conta não pode usar a API; limite e sobrecarga têm tratamento próprio.
 pub const AUTH_ERRORS:[&str;4] = ["authentication_failed","oauth_org_not_allowed","account_on_hold","verification_required"];
 
+/// A queda só com a linha da política da organização: sem login, ou com a rede fora; quem decide é o login do disco.
+pub const POLICY_UNREAD:&str = "policy_unread";
+
 pub fn auth_error(error:Option<&str>,status:Option<u64>) -> Option<String> {
     error.filter(|error|AUTH_ERRORS.contains(error)).map(str::to_owned)
         .or_else(||(status == Some(401)).then(||"api_401".to_owned()))
 }
+
+fn says(line:&str,signs:&[&str]) -> bool {
+    let line=line.to_lowercase().replace('\u{2019}',"'");
+    signs.iter().any(|sign|line.contains(sign))
+}
+
+/// O código de recusa de login que o stderr de uma queda mostra.
+pub fn crash_refusal(lines:&[String]) -> Option<&'static str> {
+    if lines.iter().any(|line|refuses_login(line)) { return Some("authentication_failed"); }
+    lines.iter().any(|line|policy_unread(line)).then_some(POLICY_UNREAD)
+}
+
+/// A linha diz que o Claude ficou sem login.
+pub fn refuses_login(line:&str) -> bool {
+    says(line,&["not logged in","run /login","cannot be renewed","oauth token has expired","invalid api key","authentication_error"])
+}
+
+/// A linha diz que o Claude não leu a política da organização: sem login, ou numa falha de rede que passa.
+pub fn policy_unread(line:&str) -> bool { says(line,&["organization's settings or policy"]) }
 
 /// Por que o turno parou, e a linha em que parou. Só a linha de erro da API passa pela lista do que é
 /// passageiro; a interrupção (`aborted_*`) não é resposta, e o resto que não acabou bem nunca continua.
@@ -2584,6 +2618,23 @@ mod tests {
         assert_eq!(engine.public_state().problema_detalhe, None);
         assert!(effects.iter().any(|e| matches!(e, Effect::PersistClaude { patch, .. } if patch["problema"].is_null())),
             "deve limpar problema persistido no sidecar: {effects:?}");
+    }
+
+    #[test]
+    fn memory_hook_context_stays_out_of_the_private_log() {
+        let mut engine = turn();
+        let output = json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"memória privada"}}).to_string();
+        let effects = line(&mut engine, json!({
+            "type":"system", "subtype":"hook_response", "hook_name":"PostToolUse:Read", "outcome":"success",
+            "stdout":output, "output":output, "stderr":"aviso"
+        }), 11.1);
+        let record = effects.iter().find_map(|effect| match effect {
+            Effect::Policy { kind, payload, .. } if kind == "unknown_private" => Some(payload),
+            _ => None,
+        }).expect("registro do hook");
+        assert_eq!(record["kind"], "claude_hook_ok");
+        assert_eq!(record["event"]["stderr"], "aviso");
+        assert!(!record.to_string().contains("memória privada"));
     }
 
     #[test]
@@ -2903,6 +2954,13 @@ mod tests {
 
     #[test]
     fn exit_plan_mode_deny_forwards_user_feedback_text_and_keeps_default_when_empty() {
+        fn control_response(effects: &[Effect]) -> &Value {
+            effects.iter().find_map(|effect| match effect {
+                Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(&frame["response"]["response"]),
+                _ => None,
+            }).expect("control_response")
+        }
+
         let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
         engine.set_interactions("key".into(), Arc::new(InteractionStore::default())).unwrap();
         let ask_plan = |req_id: &str| json!({
@@ -2919,17 +2977,18 @@ mod tests {
 
         // Recusa com texto (opção 3, mesmo com permission_suggestions presentes): nega levando o feedback.
         line(&mut engine, ask_plan("p1"), 11.0);
+        assert_eq!(engine.public_state().options, Some(vec![
+            "Aprovar plano".into(), "Continuar planejando".into(), "Tell Claude what to change".into(),
+        ]));
         let id1 = engine.public_state().interaction_id.expect("interaction_id");
         let effects1 = engine.command(RuntimeCommand {
             operation_id: "sel-1".into(),
             kind: OperationKind::Select,
             payload: json!({"option": 3, "interaction_id": id1, "text": "  troque o passo 2  "}),
         }, clock(11.5)).unwrap();
-        let resp1 = effects1.iter().find_map(|e| match e {
-            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
-            _ => None,
-        }).expect("control_response");
+        let resp1 = control_response(&effects1);
         assert_eq!(resp1["behavior"], "deny");
+        assert!(resp1.get("updatedPermissions").is_none());
         assert!(resp1["message"].as_str().unwrap().contains("troque o passo 2"), "feedback perdido: {resp1}");
         engine.apply(EngineInput::WriteAck { operation_id: "sel-1".into(), outcome: WriteOutcome::Written }, clock(11.6)).unwrap();
 
@@ -2941,12 +3000,20 @@ mod tests {
             kind: OperationKind::Select,
             payload: json!({"option": 2, "interaction_id": id2, "text": "   "}),
         }, clock(12.5)).unwrap();
-        let resp2 = effects2.iter().find_map(|e| match e {
-            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
-            _ => None,
-        }).expect("control_response");
+        let resp2 = control_response(&effects2);
         assert_eq!(resp2["behavior"], "deny");
         assert_eq!(resp2["message"], "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele.");
+        engine.apply(EngineInput::WriteAck { operation_id: "sel-2".into(), outcome: WriteOutcome::Written }, clock(12.6)).unwrap();
+
+        line(&mut engine, ask_plan("p3"), 13.0);
+        let id3 = engine.public_state().interaction_id.expect("interaction_id");
+        let effects3 = engine.command(RuntimeCommand {
+            operation_id: "sel-3".into(), kind: OperationKind::Select,
+            payload: json!({"option": 1, "interaction_id": id3}),
+        }, clock(13.5)).unwrap();
+        let resp3 = control_response(&effects3);
+        assert_eq!(resp3["behavior"], "allow");
+        assert_eq!(resp3["updatedInput"], json!({"plan":"# Plano"}));
     }
 
     #[test]

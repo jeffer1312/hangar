@@ -1,0 +1,736 @@
+//! Memória privada do dono. A porta de convidados não registra estas rotas.
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::to_bytes;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::Response;
+use axum::routing::get;
+use hangar_core::http::json_response;
+use hangar_memory::{
+    Error, access, portable, privacy, project, settings,
+    store::{Draft, Store},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::mcp::identity;
+use crate::routes::AppState;
+pub(crate) mod embedding;
+pub(crate) mod recall;
+pub(crate) mod replication;
+pub(crate) mod summary;
+pub(crate) mod team;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    enabled: bool,
+    summary: Option<settings::SummaryMode>,
+    api_id: Option<String>,
+}
+
+pub(crate) fn router(st: Arc<AppState>) -> Router {
+    Router::new()
+        .route(replication::EXCHANGE, axum::routing::post(replication::exchange))
+        .route(replication::DEPOSIT, axum::routing::post(replication::deposit))
+        .route("/api/memory/config", get(config).put(config))
+        .route("/api/memory", axum::routing::post(request))
+        .with_state(st)
+}
+
+async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
+    if identity::presented(req.headers()) {
+        return denied();
+    }
+    let change = if req.method() == Method::PUT {
+        let Ok(raw) = to_bytes(req.into_body(), 1024).await else {
+            return failure(Error::Invalid);
+        };
+        let Ok(change) = serde_json::from_slice::<Change>(&raw) else {
+            return failure(Error::Invalid);
+        };
+        Some(change)
+    } else {
+        None
+    };
+    let (api_id, api_label) = summary::api_destination(&st).await.unzip();
+    if let Some(change) = &change
+        && change.summary == Some(settings::SummaryMode::Api)
+        && (api_id.is_none() || api_id != change.api_id)
+    {
+        return failure(Error::Conflict);
+    }
+    let destination = api_id.clone();
+    match tokio::task::spawn_blocking(move || match change {
+        Some(value) => settings::update(&st.hangar_dir, value.enabled, value.summary, destination),
+        None => settings::read(&st.hangar_dir),
+    })
+    .await
+    {
+        Ok(Ok(value)) => {
+            let mode =
+                if value.summary == settings::SummaryMode::Api && value.api_destination != api_id {
+                    settings::SummaryMode::Manual
+                } else {
+                    value.summary
+                };
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "enabled":value.enabled,"generation":value.generation,"summary":mode,
+                    "capture_since":value.capture_since,"api_available":api_id.is_some(),
+                    "api_id":api_id, "api_label":api_label
+                }),
+            )
+        }
+        Ok(Err(e)) => failure(e),
+        Err(_) => failure(Error::Unavailable),
+    }
+}
+
+fn denied() -> Response {
+    json_response(StatusCode::FORBIDDEN, json!({"code":"memory_private"}))
+}
+
+fn failure(error: Error) -> Response {
+    let (status, code) = match error {
+        Error::Disabled => (StatusCode::FORBIDDEN, "memory_disabled"),
+        Error::UnknownProject => (StatusCode::FORBIDDEN, "memory_unknown_project"),
+        Error::Invalid => (StatusCode::BAD_REQUEST, "memory_invalid"),
+        Error::Conflict => (StatusCode::CONFLICT, "memory_conflict"),
+        Error::ScopeChanged => (StatusCode::CONFLICT, "memory_scope_changed"),
+        Error::NotFound => (StatusCode::NOT_FOUND, "memory_not_found"),
+        Error::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "memory_unavailable"),
+    };
+    json_response(status, json!({"code":code,"detail":{"code":code}}))
+}
+
+const PRIVATE: crate::mcp::shared_guard::GuardMessages = crate::mcp::shared_guard::GuardMessages {
+    shared_refusal: "memory_private",
+    check_failed_prefix: "memory_private",
+    check_failed_suffix: "",
+};
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Action {
+    Search {
+        #[serde(default)]
+        query: String,
+        query_consent: Option<String>,
+        limit: Option<usize>,
+    },
+    Read {
+        id: String,
+    },
+    History {
+        id: String,
+    },
+    Save {
+        note: Draft,
+    },
+    Forget {
+        id: String,
+        expected_revision: u64,
+        #[serde(default)]
+        confirm: bool,
+    },
+    Bind {
+        target: PathBuf,
+    },
+    Unbind,
+    RecallStart {
+        turn_id: String,
+        query: String,
+    },
+    RecallTake {
+        turn_id: String,
+    },
+    RecallStop {
+        turn_id: String,
+    },
+    Semantic {
+        #[serde(default)]
+        first_prompt: bool,
+        enabled: bool,
+        consent_id: String,
+    },
+    Team { command: Value },
+    SemanticStatus,
+    Sync { command: replication::Command },
+    Pause {
+        paused: bool,
+    },
+    Preview {
+        markdown: Option<String>,
+        okf_base64: Option<String>,
+    },
+    Import {
+        markdown: Option<String>,
+        okf_base64: Option<String>,
+        digest: String,
+        selected: Vec<String>,
+    },
+    UndoImport {
+        batch: String,
+    },
+    Export,
+    Brief,
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub(crate) struct Scope {
+    #[serde(default)]
+    provider: String,
+    name: String,
+    key: Option<String>,
+    sid: Option<String>,
+    project: String,
+    transcript: Option<String>,
+    transfer: Option<String>,
+    claude_terminal: bool,
+    public_life: String,
+    pub(crate) cwd: PathBuf,
+    pub(crate) life: String,
+    pub(crate) generation: u64,
+}
+
+impl Scope {
+    fn owner_life(&self, expected: &str) -> bool {
+        // A lista de um Claude com plugin publica a chave do pane, a guarda usa o nascimento.
+        self.public_life == expected
+            || (self.claude_terminal
+                && hangar_core::ids::session_life(self.key.as_deref(), None).as_deref()
+                    == Some(expected))
+    }
+
+    fn identity(&self) -> privacy::Identity<'_> {
+        privacy::Identity {
+            name: &self.name,
+            life: &self.life,
+            key: self.key.as_deref(),
+            sid: self.sid.as_deref(),
+        }
+    }
+}
+
+pub(crate) async fn scope(st: &AppState, name: &str) -> Result<Scope, Error> {
+    resolve_scope(st, name, project::resolve).await
+}
+
+async fn resolve_scope(
+    st: &AppState,
+    name: &str,
+    resolve: fn(&Path, &Path) -> Result<String, Error>,
+) -> Result<Scope, Error> {
+    if !hangar_core::ids::valid_session_name(name) {
+        return Err(Error::UnknownProject);
+    }
+    let state = settings::read(&st.hangar_dir)?;
+    if !state.enabled {
+        return Err(Error::Disabled);
+    }
+    let (row, _) = st
+        .list
+        .fresh_session(name)
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .ok_or(Error::UnknownProject)?;
+    let claude_terminal = row.provider == "claude" && !row.headless;
+    if row.shared
+        || row.owner.is_some()
+        || row.guest_kind.is_some()
+        || (claude_terminal && !row.tracked)
+    {
+        return Err(Error::UnknownProject);
+    }
+    let key = crate::session_description::row_key(&st.list.env().mux, &row).await;
+    let home = st
+        .list
+        .env()
+        .dirs
+        .as_ref()
+        .ok_or(Error::UnknownProject)?
+        .home
+        .clone();
+    let mut transcript = row.jsonl.clone();
+    let life = row
+        .lifecycle_id
+        .clone()
+        .filter(|v| !v.is_empty())
+        .ok_or(Error::UnknownProject)?;
+    let public_life = if crate::list::facts::is_other(&row.provider, row.headless) {
+        let actor = st
+            .state
+            .runtime
+            .get()
+            .ok_or(Error::UnknownProject)?
+            .other_info(name)
+            .await
+            .ok_or(Error::UnknownProject)?;
+        let current = actor.lifecycle_id.ok_or(Error::UnknownProject)?;
+        if actor.provider != row.provider
+            || key.is_none()
+            || hangar_api::session::runtime_key(Some(&current)) != key.as_deref()
+        {
+            return Err(Error::UnknownProject);
+        }
+        transcript = actor.jsonl.map(|p| p.to_string_lossy().into_owned());
+        current
+    } else {
+        life.clone()
+    };
+    let sid = transcript.as_deref().map(crate::locate::session_key);
+    let cwd = row
+        .cwd
+        .clone()
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or(Error::UnknownProject)?;
+    let fresh = crate::login_guests::gate::fresh_session_life(st, name).await;
+    if fresh.as_ref() != Some(&life) || st.login_guests.opening_owner(name).is_some() {
+        return Err(Error::UnknownProject);
+    }
+    let (verified, _) = crate::mcp::shared_guard::ensure_unshared_http(st, name, PRIVATE)
+        .await
+        .map_err(|_| Error::UnknownProject)?;
+    if verified != fresh {
+        return Err(Error::UnknownProject);
+    }
+    let dir = st.hangar_dir.clone();
+    let mut result = Scope {
+        provider: row.provider.clone(),
+        cwd,
+        life,
+        public_life,
+        transcript,
+        transfer: None,
+        claude_terminal,
+        sid,
+        key,
+        name: name.to_owned(),
+        generation: state.generation,
+        project: String::new(),
+    };
+    tokio::task::spawn_blocking(move || {
+        if let Some(record) = crate::list::local_transfers::session_record(&home, &row)
+            .map_err(|_| Error::UnknownProject)?
+        {
+            match record.phase.as_str() {
+                "complete" => result.transfer = Some(record.id),
+                "rejected" | "rolled_back" => {}
+                _ => return Err(Error::UnknownProject),
+            }
+        }
+        settings::with_enabled(&dir, result.generation, |root| {
+            if privacy::excluded(&dir, result.identity()) {
+                return Err(Error::UnknownProject);
+            }
+            result.project = resolve(root, &result.cwd)?;
+            Ok(result)
+        })
+    })
+    .await
+    .map_err(|_| Error::Unavailable)?
+}
+
+async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = to_bytes(body, 4 * 1024 * 1024).await else {
+        return failure(Error::Invalid);
+    };
+    let Ok(mut input) = serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes) else {
+        return failure(Error::Invalid);
+    };
+    let selected = input.remove("scope_id");
+    let session = input.remove("session");
+    let life = input.remove("lifecycle_id");
+    let Ok(action) = serde_json::from_value::<Action>(Value::Object(input)) else {
+        return failure(Error::Invalid);
+    };
+    let owner_device = replication::owner_device(&st, &parts);
+    let searching = matches!(action, Action::Search { .. });
+    if matches!(action, Action::Sync { .. } | Action::Team { .. }) && !owner_device {
+        return denied();
+    }
+    let outcome = if identity::presented(&parts.headers) {
+        if session.is_some() || life.is_some() || selected.is_some() {
+            return denied();
+        }
+        match action {
+            Action::RecallStart { turn_id, query } => {
+                recall::start(st, &parts.headers, turn_id, query).await
+            }
+            Action::RecallTake { turn_id } => recall::take(st, &parts.headers, &turn_id).await,
+            Action::RecallStop { turn_id } => recall::stop(&st, &parts.headers, &turn_id),
+            action => for_agent(st, &parts.headers, action).await,
+        }
+    } else {
+        let (Some(Value::String(name)), Some(Value::String(life))) = (session, life) else {
+            return denied();
+        };
+        let project = match selected {
+            Some(Value::String(id)) => Some(id),
+            None if matches!(action, Action::Search { .. }) => None,
+            _ => return failure(Error::ScopeChanged),
+        };
+        execute(st, &name, &life, action, Caller::Owner(project)).await.map(|mut data| {
+            if searching {
+                data["sync_supported"] = json!(owner_device);
+                data["team_supported"] = json!(owner_device);
+            }
+            data
+        })
+    };
+    match outcome {
+        Ok(data) => json_response(StatusCode::OK, data),
+        Err(error) => failure(error),
+    }
+}
+
+enum Caller {
+    Owner(Option<String>),
+    Agent {
+        key: Option<String>,
+        sid: Option<String>,
+    },
+}
+
+pub(crate) async fn for_agent(
+    st: Arc<AppState>,
+    headers: &HeaderMap,
+    action: Action,
+) -> Result<Value, Error> {
+    if !matches!(
+        action,
+        Action::Read { .. }
+            | Action::Search { .. }
+            | Action::Save { .. }
+            | Action::History { .. }
+            | Action::Forget { .. }
+            | Action::Brief
+    ) || !settings::enabled(&st.hangar_dir)
+    {
+        return Err(Error::Disabled);
+    }
+    if let Action::Save { note } = &action
+        && (note.id.is_some()
+            || note.pinned
+            || note.expected_revision != 0
+            || note.kind == hangar_memory::store::Kind::Summary
+            || note.validity != hangar_memory::store::Validity::Current)
+    {
+        return Err(Error::UnknownProject);
+    }
+    let env = st.list.env();
+    let home = &env.dirs.as_ref().ok_or(Error::UnknownProject)?.home;
+    let local = identity::Local {
+        home,
+        mux: &env.mux,
+    };
+    let (name, origin) = identity::resolve(headers, &local, &st.cfg.internal_secret)
+        .await
+        .map_err(|_| Error::UnknownProject)?;
+    if !matches!(origin, identity::Origin::Key | identity::Origin::Pane)
+        || (headers.contains_key("x-hangar-key") && origin != identity::Origin::Key)
+    {
+        return Err(Error::UnknownProject);
+    }
+    let life = crate::login_guests::gate::fresh_session_life(&st, &name)
+        .await
+        .ok_or(Error::UnknownProject)?;
+    let header = |id: &str| {
+        headers
+            .get(id)
+            .and_then(|value| value.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    let key = header("x-hangar-key");
+    let sid = header("x-hangar-conversation");
+    if (headers.contains_key("x-hangar-conversation") && sid.is_none())
+        || (matches!(action, Action::Brief) && key.is_none())
+    {
+        return Err(Error::UnknownProject);
+    }
+    execute(st, &name, &life, action, Caller::Agent { key, sid }).await
+}
+
+async fn execute(
+    st: Arc<AppState>,
+    name: &str,
+    expected: &str,
+    action: Action,
+    caller: Caller,
+) -> Result<Value, Error> {
+    let scoped = !matches!(caller, Caller::Owner(None));
+    let authorized = if matches!(action, Action::Unbind) {
+        resolve_scope(&st, name, project::bound_target).await?
+    } else {
+        scope(&st, name).await?
+    };
+    let agent = match caller {
+        Caller::Owner(selected) => {
+            if !authorized.owner_life(expected) {
+                return Err(Error::UnknownProject);
+            }
+            if selected.is_some_and(|id| id != authorized.project) {
+                return Err(Error::ScopeChanged);
+            }
+            false
+        }
+        Caller::Agent { key, sid } => {
+            if expected != authorized.life
+                || key.is_some() && key != authorized.key
+                || authorized.sid.as_deref().is_none_or(str::is_empty)
+                || sid.is_some()
+                    && sid.as_deref().map(privacy::conversation_id)
+                        != authorized.sid.as_deref().map(privacy::conversation_id)
+            {
+                return Err(Error::UnknownProject);
+            }
+            true
+        }
+    };
+    if let Action::Team { command } = action {
+        if agent {
+            return Err(Error::UnknownProject);
+        }
+        let mut response = team::execute(&st, &authorized, command).await?;
+        if scope(&st, name).await? != authorized {
+            return Err(Error::ScopeChanged);
+        }
+        response["scope_id"] = json!(authorized.project);
+        return Ok(response);
+    }
+    let dir = st.hangar_dir.clone();
+    let sync_key = if let Action::Sync { command } = &action {
+        replication::command_key(&st, command, authorized.generation).await?
+    } else {
+        None
+    };
+    let vector = match &action {
+        Action::Search {
+            query,
+            query_consent,
+            ..
+        } if scoped && (agent || query_consent.is_some()) => {
+            embedding::query(
+                &st,
+                &authorized,
+                query,
+                if agent {
+                    None
+                } else {
+                    query_consent.as_deref()
+                },
+            )
+            .await
+        }
+        _ => None,
+    };
+    let available = !agent
+        && matches!(
+            action,
+            Action::Search { .. }
+                | Action::SemanticStatus
+                | Action::Semantic { .. }
+                | Action::Pause { .. }
+        )
+        && embedding::available(&st).await;
+    let state = st.clone();
+    let path = authorized.cwd.clone();
+    let home = st.accounts.env.home.clone();
+    let generation = authorized.generation;
+    let check = authorized.clone();
+    let rebinding = matches!(action, Action::Bind { .. } | Action::Unbind);
+    let (mut result,shown) = tokio::task::spawn_blocking(move || {
+        let mut shown=Vec::new();
+        if matches!(action, Action::Unbind) {
+            return settings::with_enabled(&dir, generation, |root| {
+                if privacy::excluded(&dir, check.identity()) || project::bound_target(root, &path)? != check.project {
+                    return Err(Error::ScopeChanged);
+                }
+                project::unbind(root, &path)?;
+                Ok((json!({"bound":false}),shown))
+            });
+        }
+        let result=access::in_project(&dir, generation, &path, |store| {
+            let root = dir.join("memory");
+            if store.project_id()? != check.project {
+                return Err(Error::ScopeChanged);
+            }
+            if privacy::excluded(&dir, check.identity()) || crate::machine_move::guard::blocks(&home, &check.name) {
+                return Err(Error::UnknownProject);
+            }
+            let other = match action {
+                Action::Sync { command } => {
+                    return replication::manage(&state, &root, generation, store, command, sync_key.as_deref());
+                }
+                Action::Bind { target } => {
+                    project::bind(&root, &path, &target)?;
+                    return Ok(json!({"bound":true}));
+                }
+                Action::Semantic { enabled, consent_id,first_prompt } => {
+                    return embedding::configure(&state,store,enabled,&consent_id,available,first_prompt);
+                }
+                Action::SemanticStatus => {
+                    return Ok(json!({"semantic":embedding::status(&state, store, true,available)?}));
+                }
+                Action::Pause { paused } => {
+                    settings::pause(&root, &check.project, paused)?;
+                    state.embeddings.changed();
+                    let mut result = json!({"paused":paused});
+                    embedding::attach_status(&state,store,&mut result,available);
+                    return Ok(result);
+                }
+                Action::Forget { id, expected_revision, .. } if agent => {
+                    if store.read_hit(&id)?.note.revision != expected_revision {
+                        return Err(Error::Conflict);
+                    }
+                    return Ok(json!({"deleted":false, "confirmation_required":true, "id":id,
+                        "instruction":"Peça ao dono para buscar o ID na página Memória e confirmar em Esquecer."}));
+                }
+                other => other,
+            };
+            let result = if matches!(other,Action::Brief) {
+                let notes=store.search("",hangar_memory::brief::MAX_NOTES+1)?;
+                let (context,refs)=hangar_memory::brief::opening(&notes);
+                shown=refs;
+                json!({"context":context})
+            } else if let Action::Search {query,limit,..} = other {
+                let mut result = embedding::results(&state,store,&query,limit,vector)?;
+                if !agent {
+                    result["paused"] = json!(settings::paused(&root, &check.project));
+                    embedding::attach_status(&state,store,&mut result,available);
+                }
+                result
+            } else {
+                let changed = matches!(other,Action::Save{..}|Action::Forget{..}|Action::Import{..}|Action::UndoImport{..});
+                let result = perform(store,other)?;
+                if changed { state.embeddings.changed(); state.memory_sync.wake.notify_one(); }
+                result
+            };
+            if agent
+                && (result.get("note").is_some()
+                    || result["notes"].as_array().is_some_and(|a| !a.is_empty())
+                    || result["context"].as_str().is_some_and(|t| !t.is_empty()))
+            {
+                privacy::disclose(&dir, check.identity())?;
+            }
+            Ok(result)
+        })?;
+        Ok((result,shown))
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    // Compartilhamento, troca de vida ou desligamento durante uma leitura invalidam o resultado.
+    let current = scope(&st, name).await?;
+    let mut expected = authorized;
+    if rebinding {
+        expected.project.clone_from(&current.project);
+    }
+    if current != expected {
+        return Err(Error::ScopeChanged);
+    }
+    recall::record_opening(&st, &current, shown)?;
+    if !agent {
+        result["scope_id"] = json!(current.project);
+    }
+    Ok(result)
+}
+
+fn perform(store: &Store, action: Action) -> Result<Value, Error> {
+    Ok(match action {
+        Action::Export => {
+            use base64::Engine;
+            let markdown = portable::export(store)?;
+            let okf_base64 =
+                base64::engine::general_purpose::STANDARD.encode(portable::export_okf(store)?);
+            json!({"markdown":markdown,"okf_base64":okf_base64})
+        }
+        Action::Preview {
+            markdown,
+            okf_base64,
+        } => json!(preview(markdown, okf_base64)?),
+        Action::Import {
+            markdown,
+            okf_base64,
+            digest,
+            selected,
+        } => {
+            let data = preview(markdown, okf_base64)?;
+            let (batch, imported) = portable::import(store, data, &digest, selected)?;
+            json!({"batch":batch,"imported":imported})
+        }
+        Action::UndoImport { batch } => {
+            portable::undo(store, &batch)?;
+            json!({"undone":true})
+        }
+        Action::Read { id } => json!({"note":store.read_hit(&id)?}),
+        Action::History { id } => json!({"notes":store.history(&id)?}),
+        Action::Save { note } => json!({"note":store.save(note)?}),
+        Action::Forget {
+            id,
+            expected_revision,
+            confirm: true,
+        } => {
+            store.delete(&id, expected_revision)?;
+            json!({"deleted":true})
+        }
+        _ => return Err(Error::Invalid),
+    })
+}
+
+fn preview(markdown: Option<String>, archive: Option<String>) -> Result<portable::Preview, Error> {
+    match (markdown, archive) {
+        (Some(md), None) => portable::preview(&md),
+        (None, Some(data)) => {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|_| Error::Invalid)?;
+            portable::okf(&bytes)
+        }
+        _ => Err(Error::Invalid),
+    }
+}
+
+pub(crate) async fn tool(
+    st: Arc<AppState>,
+    headers: &HeaderMap,
+    name: &str,
+    mut raw: serde_json::Map<String, Value>,
+) -> Result<Value, String> {
+    let invalid = || "memory_invalid: argumentos de memória inválidos".to_owned();
+    let verb = match name {
+        "memory_search" => "search",
+        "memory_read" => match raw.remove("history") {
+            Some(Value::Bool(true)) => "history",
+            None | Some(Value::Bool(false)) => "read",
+            _ => return Err(invalid()),
+        },
+        "memory_forget" => "forget",
+        "memory_save" => {
+            if raw.get("kind").is_some_and(|v| v == "summary") {
+                return Err(invalid());
+            }
+            raw = serde_json::Map::from_iter([("note".into(), Value::Object(raw))]);
+            "save"
+        }
+        _ => return Err(invalid()),
+    };
+    if raw.insert("action".into(), json!(verb)).is_some() {
+        return Err(invalid());
+    }
+    let action = serde_json::from_value(Value::Object(raw)).map_err(|_| invalid())?;
+    for_agent(st, headers, action)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests;

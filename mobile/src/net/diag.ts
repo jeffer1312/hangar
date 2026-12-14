@@ -4,7 +4,7 @@ import Constants from 'expo-constants';
 import { baseOf, configureDiag, criarTransporteDiag, getTelemetry, isOwnMachine, isServerParked, registrarDiag,
   SETTINGS_CONSENT_SCOPE, subscribeRoutes, TELEMETRY_CONSENT_SCOPE, UNCONFIRMED_BASE, type EventoDiag, type Server, type TelemetrySetting } from '@hangar/core';
 import { useServers } from '../stores/servers';
-import { fatalTelemetryEvent, replayFatalError } from './fatalErrors';
+import { fatalTelemetryEvent, onFatalErrorStored, replayFatalError } from './fatalErrors';
 import { setTelemetrySavedListener } from './telemetrySaved';
 import { holdDiagUploads, isDiagUploadHeld, releaseDiagHold, setDiagHoldFlushListener } from './diagHold';
 import { createForegroundReturnTracker } from './foregroundTracker';
@@ -118,8 +118,12 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
       // A queda pode ter sido noutro binário: o runtime é o do relatório, nunca o do app que a reenvia.
       // A versão do app só vale quando a queda foi neste binário e nesta atualização; senão fica de fora.
       const sameBuild = (report.metadata.runtime ?? null) === (runtimeVersion ?? null) && (report.metadata.updateId ?? null) === (updateId ?? null);
-      const fatalBuild = { versao: sameBuild ? build.versao : undefined, runtime: report.metadata.runtime ?? undefined };
-      const eventos = [{ ...event, ...fatalBuild }, { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq }];
+      // A nativa traz a versão do binário que caiu, lida do próprio iOS.
+      const versao = report.kind === 'native' ? report.metadata.version : sameBuild ? build.versao : undefined;
+      const fatalBuild = { versao, runtime: report.metadata.runtime ?? undefined };
+      const crash = { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq };
+      // A queda nativa não tem mensagem nem tela do JS: vai só a linha de códigos fechados.
+      const eventos = report.kind === 'native' ? [crash] : [{ ...event, ...fatalBuild }, crash];
       const response = await fetch(`${base}/api/diag`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.token}` },
         body: JSON.stringify({ eventos }), signal: AbortSignal.timeout(8000),
@@ -144,6 +148,7 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
     replay();
   };
   maybeReplay();
+  onFatalErrorStored(maybeReplay);
   // Só ao servidor ativo (o `registrar` sem destino); fora da tela não conta.
   let visibleSince: number | null = (AppState.currentState ?? 'active') === 'active' ? Date.now() : null;
   // Só minutos inteiros saem: o servidor arredonda cada evento, e idas curtas ao fundo somariam zero.
@@ -252,7 +257,8 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
   checkActiveRoute();
   setInterval(() => { visibleTime(); maybeSettingsSnapshot(); sendDiag(); }, VISIBLE_EVERY_MS);
   useServers.subscribe(() => { checkActiveRoute(); sendDiag(); maybeReplay(); });
-  subscribeRoutes(() => { checkActiveRoute(); sendDiag(); });
+  // A rota confirmada é a primeira chance de mandar a queda guardada enquanto ela ainda não estava provada.
+  subscribeRoutes(() => { checkActiveRoute(); sendDiag(); maybeReplay(); });
   const foregroundTracker = createForegroundReturnTracker(AppState.currentState ?? 'active');
   AppState.addEventListener('change', (estado) => {
     const { returnedFromBackground, enteredBackground } = foregroundTracker.onChange(estado);

@@ -647,7 +647,7 @@ async fn reopen(host: &super::server::ServerHost, st: &crate::routes::AppState, 
     let cwd = resolved.spec.cwd.clone();
     let program = st.list.env().capture_program.clone();
     crate::login_guests::gate::reborn(st, &entry.name, entry.guest.as_deref(), Some(&cwd), |guest| async move {
-        let caller = guest.map_or(OpenCaller::Owner, |guest| OpenCaller::Guest { root: guest.root });
+        let caller = guest.map_or(OpenCaller::Owner, |guest| OpenCaller::Guest { root: guest.root, asks_approval: guest.asks_approval });
         match orphan {
             Some(fallen) => super::open::reopen_orphan(host, resolved, &caller, fallen).await,
             None => super::open::open_session(host, resolved, &caller).await,

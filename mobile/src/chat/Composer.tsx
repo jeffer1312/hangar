@@ -587,6 +587,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [origin, persistText, setPendingAttachments]);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  const ignoreDismissChangesRef = useRef(false);
   // O envio pedido pelo "Enviar respostas" das letras: só ele lê se a mensagem saiu.
   const sentOkRef = useRef(false);
   const [uploading, setUploading] = useState(false);
@@ -701,6 +702,9 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     },
     [undo, autoN, limparUndo, cancelarAuto, persistText, cancelVoiceSend],
   );
+  const handleInputChangeText = useCallback((value: string) => {
+    if (!ignoreDismissChangesRef.current) handleChangeText(value);
+  }, [handleChangeText]);
 
   // draft devolvido pelo cancelar do picker (Task 3): adota quando muda
   useEffect(() => {
@@ -829,6 +833,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     limparUndo();
     cancelarAuto();
     // Como no app do Claude: enviou, o teclado desce e a conversa aparece inteira.
+    // A autocorreção do fechamento não é texto novo; só o próximo foco retoma a edição.
+    ignoreDismissChangesRef.current = true;
     Keyboard.dismiss();
     setSending(true);
     setError('');
@@ -1829,7 +1835,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       accessible
       accessibilityLabel={m.composer_mensagem()}
       value={text}
-      onChangeText={handleChangeText}
+      onChangeText={handleInputChangeText}
       placeholder={busyVoice ? m.composer_transcrevendo_audio()
         : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
       onKeyPress={handleKeyPress}
@@ -1838,7 +1844,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         setSelection(undefined);
         setCaret(e.nativeEvent.selection);
       }}
-      onFocus={() => setFocado(true)}
+      onFocus={() => { ignoreDismissChangesRef.current = false; setFocado(true); }}
       onBlur={() => setFocado(false)}
       onPaste={handlePaste}
       recording={gravando}

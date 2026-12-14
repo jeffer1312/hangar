@@ -1,4 +1,4 @@
-//! O desenho do ícone vivo e do popover de saúde (mock `docs/superpowers/specs/2026-12-04-status-v3-mock.html`, seção 1).
+//! O desenho do ícone vivo e do popover de saúde.
 //! Nada aqui pede quadro sem dado novo: anéis, barras e selo andam só quando o valor muda, o choque pulsa só com o
 //! servidor fora e a linha de batimento só com o popover aberto.
 use std::cell::{Cell, RefCell};
@@ -162,7 +162,6 @@ pub(crate) fn band_track() -> Hsla { theme::text().opacity(0.09) }
 /// O cinza do resto do PC: o texto a 28 % sobre o cartão do mock, já misturado.
 pub(crate) fn rest_gray() -> Hsla { rgb(if theme::is_dark() { 0x56565c } else { 0xbcbcc3 }).into() }
 
-fn band_names() -> [String; 3] { [tr("status_pulse_band_hangar"), tr("status_pulse_band_agents"), tr("status_pulse_band_rest")] }
 
 pub(crate) fn arcs(bands: &[f32]) -> Vec<(f32, f32, Hsla)> {
     let mut start = 0.;
@@ -248,9 +247,9 @@ fn alert(text: String, action: Option<Stateful<Div>>) -> AnyElement {
 }
 
 /// A largura do trilho das máquinas à esquerda do popover.
-const RAIL_WIDTH: f32 = 64.;
+const RAIL_WIDTH: f32 = 120.;
 /// O popover de saúde com o trilho: a largura dos outros (`chrome::popover`) mais a do trilho.
-pub(crate) const HEALTH_WIDE_WIDTH: f32 = 380. + RAIL_WIDTH;
+pub(crate) const HEALTH_WIDE_WIDTH: f32 = 454. + RAIL_WIDTH;
 
 fn bad_at(n: usize, machine: &str) -> String {
     let text = if n == 1 { tr("status_pulse_bad_at_one") } else { tr("status_pulse_bad_at_many").replace("{n}", &n.to_string()) };
@@ -309,12 +308,12 @@ fn picked(item: &RailItem, pick: Option<&str>) -> bool { if item.this { pick.is_
 /// Minigráfico da CPU da sessão (% de um núcleo, de 0 a 100); sem dois pontos, só o espaço.
 fn spark(id: String, series: &[f64], color: Hsla) -> AnyElement {
     struct Row { key: SharedString, v: f64 }
-    let slot = div().w(px(58.)).h(px(18.)).flex_shrink_0();
+    let slot = div().w(relative(0.22)).h(px(30.)).flex_shrink_0();
     if series.len() < 2 { return slot.into_any_element(); }
-    let high = series.iter().copied().fold(100., f64::max);
+    let high = series.iter().copied().fold(3., f64::max);
     let rows: Vec<Row> = series.iter().enumerate().map(|(i, &v)| Row { key: i.to_string().into(), v }).collect();
     slot.child(AreaChart::new(rows).id(SharedString::from(id)).x(|r: &Row| r.key.clone()).x_axis(false).grid(false)
-        .y(|r: &Row| r.v).stroke(color).fill(color.opacity(0.18)).linear().y_domain(0., high).y_padding(0., 0.))
+        .y(|r: &Row| r.v).stroke(color).fill(color.opacity(0.18)).linear().y_domain(0., high * 1.12).y_padding(0., 0.))
         .into_any_element()
 }
 
@@ -322,57 +321,75 @@ fn spark(id: String, series: &[f64], color: Hsla) -> AnyElement {
 fn tile(key: &'static str, title: String, tile: &Tile, still: bool) -> (AnyElement, bool) {
     let (bands, moving, _) = eased(key, &tile.bands, still);
     let colors = band_colors();
-    let bar = div().h(px(9.)).w_full().rounded(px(5.)).overflow_hidden().bg(theme::text().opacity(0.07)).flex().gap(px(2.))
+    let bar = div().h(px(5.)).w_full().rounded_full().overflow_hidden().bg(band_track()).flex()
         .children(bands.iter().zip(colors).filter(|(share, _)| **share > 0.).map(|(&share, color)| div().h_full().w(relative(share)).bg(color)));
-    let legend = div().flex().flex_wrap().gap_x(px(10.)).gap_y(px(2.)).text_size(px(10.5)).text_color(theme::muted())
-        .children(band_names().into_iter().zip(colors).zip(&tile.legend).map(|((name, color), value)| div().flex().items_center().gap(px(4.))
-            .child(div().size(px(8.)).rounded(px(2.)).bg(color)).child(name)
-            .child(div().text_color(theme::text()).font_weight(FontWeight::SEMIBOLD).child(value.clone()))));
-    let el = div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).rounded(px(12.)).p(px(10.)).bg(theme::text().opacity(0.04))
+    let (value, total) = match &tile.memory_percent {
+        Some(percent) => (percent.clone(), format!("{} {}", tile.value, tile.total)),
+        None => (tile.value.clone(), tile.total.clone()),
+    };
+    let el = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).rounded(px(11.)).px(px(12.)).py(px(9.)).bg(theme::text().opacity(0.04))
         .border_1().border_color(theme::border())
-        .child(div().flex().justify_between().gap(px(6.)).text_size(px(11.)).text_color(theme::muted())
-            .child(div().min_w_0().truncate().child(title)).child(div().flex_shrink_0().child(tile.total.clone())))
-        .child(div().flex().items_baseline().gap(px(5.)).min_w_0()
-            .child(div().flex_shrink_0().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(tile.value.clone()))
-            .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(tile.note.clone())))
-        .child(bar)
-        .child(legend)
+        .child(div().text_size(px(12.)).text_color(theme::muted()).child(title))
+        .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(value))
+        .child(div().min_w_0().text_size(px(11.5)).text_color(theme::muted()).whitespace_normal().child(total))
+        .child(bar.mt(px(4.)))
         .into_any_element();
     (el, moving)
 }
 
 /// O trilho em si, com os itens de `rail_item`.
 pub(crate) fn rail_column(items: impl IntoIterator<Item = Stateful<Div>>) -> Stateful<Div> {
-    div().id("health-rail").w(px(RAIL_WIDTH)).flex_shrink_0().flex().flex_col().gap(px(4.)).px(px(6.)).py(px(12.)).rounded_l(px(12.))
+    div().id("health-rail").min_h_0().overflow_y_scroll().w(px(RAIL_WIDTH)).flex_shrink_0().flex().flex_col().gap(px(4.)).px(px(6.)).py(px(12.)).rounded_l(px(12.))
         .bg(theme::text().opacity(0.03)).border_r_1().border_color(theme::border()).role(Role::TabList).aria_label(tr("status_machines_title"))
         .children(items)
 }
 
-/// Uma máquina: no trilho, os anéis com o nome embaixo; `chip`, a pílula do alto da página Status, com o nome ao lado.
-/// O realce marca a escolhida; o clique é de quem usa.
-pub(crate) fn rail_item(i: usize, item: &RailItem, on: bool, chip: bool) -> Stateful<Div> {
+/// Uma máquina do trilho. Na página larga o estado fica ao lado dos anéis.
+pub(crate) fn rail_item(i: usize, item: &RailItem, on: bool, wide: bool) -> Stateful<Div> {
     let text = machine_text(item);
-    let tip = text.clone();
-    let id = if chip { format!("status-machine-chip-{i}") } else { format!("health-rail-{i}") };
-    let el = div().id(SharedString::from(id)).relative().cursor_pointer().role(Role::Tab).aria_selected(on).aria_label(text)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
-    let (el, label) = if chip {
-        (el.flex().items_center().gap(px(8.)).pl(px(6.)).pr(px(12.)).py(px(5.)).rounded_full().border_1()
-            .map(|el| if on { el.bg(theme::accent().opacity(0.2)).border_color(theme::accent().opacity(0.5)) }
-                else { el.bg(theme::inset()).border_color(theme::border()).hover(|el| el.bg(theme::hover())) })
-            .child(machine_rings(item, 22.)), div().max_w(px(160.)).truncate().text_size(px(12.5)))
-    } else {
-        (el.w_full().flex().flex_col().items_center().gap(px(3.)).px(px(4.)).py(px(6.)).rounded(px(8.))
-            .map(|el| if on { el.bg(theme::accent().opacity(0.2)) } else { el.hover(|el| el.bg(theme::hover())) })
-            .child(machine_rings(item, 26.)), div().w_full().truncate().text_center().text_size(px(9.5)))
+    let (color, state) = match item.reach {
+        Reach::Unreachable => (theme::warning(), tr("status_peer_down")),
+        Reach::Failed => (theme::muted(), tr("status_machine_unknown")),
+        Reach::Loading => (theme::muted(), tr("loading")),
+        Reach::Ready if item.this => (theme::success(), tr("status_machine_this")),
+        Reach::Ready => (theme::success(), tr("status_machine_up")),
     };
-    el.child(label.text_color(if on { theme::text() } else { theme::muted() }).child(item.label.clone()))
+    let label = div().min_w_0().text_color(if on { theme::text() } else { theme::muted() })
+        .child(div().whitespace_normal().font_weight(FontWeight::MEDIUM).child(item.label.clone()))
+        .when(wide, |el| el.flex_1().text_size(px(12.5)).child(div().flex().items_center().gap(px(5.)).mt(px(3.)).text_size(px(11.5))
+            .child(machine_dot(color, None)).child(div().min_w_0().truncate().child(state))))
+        .when(!wide, |el| el.w_full().text_size(px(11.)).text_center());
+    div().id(SharedString::from(format!("health-rail-{i}"))).relative().cursor_pointer().role(Role::Tab).aria_selected(on).aria_label(text.clone())
+        .focusable().tab_stop(true).focus_visible(|el| el.border_color(theme::accent_focus()))
+        .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+        .w_full().flex_shrink_0().flex().items_center().gap(px(if wide { 9. } else { 3. })).px(px(if wide { 8. } else { 3. })).py(px(7.))
+        .when(!wide, |el| el.flex_col()).rounded(px(10.)).border_1().border_color(transparent_black())
+        .map(|el| if on { el.bg(theme::accent_dim()).border_color(theme::accent().opacity(0.28)) } else { el.hover(|el| el.bg(theme::hover())) })
+        .child(machine_rings(item, 32.)).child(label)
 }
 
 /// O que um clique do corpo do popover faz; quem desenha só para ver (a animação da novidade) não liga nada.
-pub(crate) enum HealthAct { See(AttentionTarget), Connect, Soft, Session(String), Open }
+pub(crate) enum HealthAct { See(AttentionTarget), Connect, Soft, Session(String), Sessions, Open }
 
 pub(crate) type HealthClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+pub(super) fn session_count(n: u32) -> String {
+    if n == 1 { tr("status_pulse_session_one") } else { tr("status_pulse_sessions").replace("{n}", &n.to_string()) }
+}
+
+pub(super) fn machine_heading(machine: String, health: pulse::Health, sub: String, compact: bool) -> Div {
+    let (color, title) = match health.glow {
+        Glow::Bad => (theme::danger(), bad_text(health.bad)),
+        Glow::Warn => (theme::warning(), tr("status_pulse_busy")),
+        Glow::Ok => (theme::success(), tr("status_all_ok")),
+    };
+    div().flex().flex_col().min_w_0().gap(px(3.))
+        .child(div().flex().flex_wrap().items_center().gap(px(8.))
+            .child(div().text_size(px(if compact { 16. } else { 20. })).font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(machine))
+            .child(div().flex().items_center().gap(px(5.)).text_color(color).text_size(px(12.))
+                .child(chrome::small_icon(if health.glow == Glow::Ok { IconName::Check } else { IconName::TriangleAlert }, 14., color)).child(title)))
+        .when(!sub.is_empty(), |el| el.child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(sub)))
+}
 
 /// O corpo do popover com a máquina de pé: cabeçalho, avisos sérios, memória e CPU, sessões que mais gastam, avisos leves
 /// e "Abrir Status". `remote`: o nome da outra máquina mostrada, cujas sessões não abrem. `keys`: as das barras que andam.
@@ -381,14 +398,10 @@ pub(crate) type HealthClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(crate) fn health_body(panel: pulse::Panel, items: Vec<model::AttentionItem>, uptime: Option<String>, remote: Option<String>, still: bool,
     keys: [&'static str; 2], machines: Option<AnyElement>, mut wire: impl FnMut(HealthAct) -> Option<HealthClick>) -> Vec<AnyElement> {
     let health = panel.health;
-    let (share, color, center, title) = match health.glow {
-        Glow::Bad => (0.6, theme::danger(), div().child(health.bad.to_string()).into_any_element(), bad_text(health.bad)),
-        Glow::Warn => (0.6, theme::warning(), div().child("!").into_any_element(), tr("status_pulse_busy")),
-        Glow::Ok => (1., theme::success(), chrome::small_icon(IconName::Check, 16., theme::success()).into_any_element(), tr("status_all_ok")),
-    };
-    let sessions = panel.sessions.map(|n| if n == 1 { tr("status_pulse_session_one") } else { tr("status_pulse_sessions").replace("{n}", &n.to_string()) });
+    let machine = remote.clone().unwrap_or(panel.machine);
+    let sessions = panel.sessions.map(session_count);
     let sub = uptime.into_iter().chain(sessions).collect::<Vec<_>>().join(" · ");
-    let mut out = vec![head(score(share, color, center), title, sub)];
+    let mut out = vec![machine_heading(machine, health, sub, true).into_any_element()];
     for (i, model::AttentionItem { text, target, connect, .. }) in items.into_iter().enumerate() {
         // O Connect de outra máquina se vê no Status dela: a página do Connect daqui é a deste servidor.
         let connect = connect && remote.is_none();
@@ -398,56 +411,73 @@ pub(crate) fn health_body(panel: pulse::Panel, items: Vec<model::AttentionItem>,
         let act = if connect { HealthAct::Connect } else { HealthAct::See(target) };
         out.push(alert(text, Some(match wire(act) { Some(click) => see.on_click(click), None => see })));
     }
+    let mut tiles = Vec::new();
     let mut moving = false;
-    let tiles: Vec<AnyElement> = [(keys[0], tr("status_pulse_memory"), panel.memory), (keys[1], tr("status_pulse_cpu"), panel.cpu)]
-        .into_iter().filter_map(|(key, title, data)| data.map(|data| {
-            let (el, tile_moving) = tile(key, title, &data, still);
+    for (key, title, data) in [(keys[0], "status_server_memory", &panel.memory), (keys[1], "status_cpu_now", &panel.cpu)] {
+        if let Some(data) = data {
+            let (el, tile_moving) = tile(key, tr_shared(title, &[]), data, still);
             moving |= tile_moving;
-            el
-        })).collect();
-    if !tiles.is_empty() { out.push(div().flex().flex_col().gap(px(8.)).children(tiles).when(moving, |el| el.child(next_frame())).into_any_element()); }
-    if !panel.top.is_empty() {
+            tiles.push(el);
+        }
+    }
+    if !tiles.is_empty() { out.push(div().flex().gap(px(10.)).children(tiles).when(moving, |el| el.child(next_frame())).into_any_element()); }
+    if let (Some(memory), Some(cpu)) = (panel.memory, panel.cpu) {
+        let rows = model::BANDS.into_iter().zip(memory.legend).zip(cpu.legend).map(|((band, mem), cpu)| (band, mem, cpu));
+        out.push(view::band_table(rows, memory.free, cpu.free).into_any_element());
+    }
+    if let Some(n) = panel.sessions {
         let clicks: Vec<_> = panel.top.iter().map(|item| remote.is_none().then(|| wire(HealthAct::Session(item.name.clone()))).flatten()).collect();
-        out.push(top_block(&panel.top, clicks));
+        out.push(top_block(&panel.top, clicks, wire(HealthAct::Sessions), n == 0).pt(px(10.)).border_t_1().border_color(theme::border()).into_any_element());
     }
     out.extend(machines);
+    let mut footer = div().flex().flex_wrap().items_center().justify_between().gap(px(6.)).pt(px(10.)).border_t_1().border_color(theme::border());
     if health.warn > 0 {
         let text = if health.warn == 1 { tr("status_pulse_soft_one") } else { tr("status_pulse_soft_many").replace("{n}", &health.warn.to_string()) };
-        let soft = div().id("health-soft").flex().items_center().gap(px(6.)).cursor_pointer().role(Role::Button).text_size(px(11.5))
-            .text_color(theme::muted()).hover(|el| el.text_color(theme::text()))
-            .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(theme::warning())).child(text);
-        out.push(match wire(HealthAct::Soft) { Some(click) => soft.on_click(click), None => soft }.into_any_element());
+        let soft = action_link("health-soft", text).text_color(theme::warning());
+        footer = footer.child(match wire(HealthAct::Soft) { Some(click) => soft.on_click(click), None => soft });
+    } else if health.bad == 0 {
+        footer = footer.child(div().text_size(px(12.)).text_color(theme::muted()).child(tr_shared("status_no_warnings", &[])));
     }
     let open = Button::new("health-open-status").primary().small()
         .label(remote.map_or_else(|| tr("status_pulse_open"), |machine| tr("status_pulse_open_at").replace("{machine}", &machine)));
-    out.push(div().flex().justify_end().gap(px(6.)).child(match wire(HealthAct::Open) { Some(click) => open.on_click(click), None => open })
-        .into_any_element());
+    out.push(footer.child(div().ml_auto().child(match wire(HealthAct::Open) { Some(click) => open.on_click(click), None => open })).into_any_element());
     out
 }
 
-/// "Sessões que mais gastam"; a linha com clique abre a sessão.
-fn top_block(top: &[Top], clicks: Vec<Option<HealthClick>>) -> AnyElement {
+/// O mesmo resumo de sessões no popover e na visão geral. As de outra máquina só informam.
+pub(super) fn top_block(top: &[Top], clicks: Vec<Option<HealthClick>>, all: Option<HealthClick>, empty: bool) -> Div {
     let agents = band_colors()[1];
+    let see = action_link("health-all-sessions", tr_shared("status_open_all", &[]));
     div().flex().flex_col()
-        .child(div().flex().justify_between().mb(px(2.)).text_size(px(11.)).text_color(theme::muted())
-            .child(tr("status_pulse_top")).child(tr("status_pulse_top_cpu")))
+        .child(div().flex().items_center().justify_between().mb(px(4.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
+            .child(tr_shared("status_sessions_cpu", &[])).child(match all { Some(click) => see.on_click(click), None => see }))
+        .when(top.is_empty(), |el| el.child(div().py(px(10.)).text_size(px(12.)).text_color(theme::muted())
+            .child(if empty { tr("status_sessions_none") } else { tr_shared("status_no_reading", &[]) })))
         .children(top.iter().zip(clicks).enumerate().map(|(i, (item, click))| {
-            let color = if item.cpu > 50. { theme::warning() } else { agents };
+            let hot = item.cpu > 50.;
+            let color = if hot { theme::warning() } else { agents };
             let provider = super::super::orchestration::provider_name(&item.provider);
-            let row = div().id(SharedString::from(format!("health-top-{i}"))).flex().items_center().gap(px(8.)).p(px(6.)).rounded(px(8.))
-                .when(click.is_some(), |el| el.cursor_pointer().hover(|el| el.bg(theme::hover())).role(Role::Button))
+            let row = div().id(SharedString::from(format!("health-top-{i}"))).flex().items_center().gap(px(10.)).py(px(5.)).px(px(7.)).rounded(px(8.))
+                .when(hot, |el| el.bg(theme::accent_dim()))
+                .when(click.is_some(), |el| el.cursor_pointer().hover(|el| el.bg(theme::hover())).role(Role::Button).focusable().tab_stop(true)
+                    .focus_visible(|el| el.border_1().border_color(theme::accent_focus())))
                 .aria_label(format!("{} · {provider} · {}", item.name, item.text))
-                .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(4.))
-                    .child(div().min_w_0().truncate().text_size(px(12.5)).child(item.name.clone()))
-                    .child(div().flex_shrink_0().text_size(px(10.5)).text_color(theme::muted()).child(provider)))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().min_w_0().whitespace_normal().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(item.name.clone()))
+                    .child(div().text_size(px(11.5)).text_color(theme::muted()).child(provider)))
                 .child(spark(format!("health-spark-{i}"), &item.series, color))
-                .child(div().w(px(70.)).flex_shrink_0().flex().flex_col().items_end().gap(px(3.)).text_size(px(11.))
-                    .child(item.text.clone())
-                    .child(div().h(px(5.)).w_full().rounded(px(3.)).overflow_hidden().bg(theme::text().opacity(0.08))
-                        .child(div().h_full().rounded(px(3.)).bg(color).w(relative((item.cpu.clamp(0., 100.) / 100.) as f32)))));
+                .child(div().w(px(62.)).flex_shrink_0().flex().flex_col().items_end().gap(px(4.)).text_size(px(12.5))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(item.text.clone()))
+                    .child(div().h(px(5.)).w_full().rounded_full().overflow_hidden().bg(band_track())
+                        .child(div().h_full().rounded_full().bg(color).w(relative((item.cpu.clamp(0., 100.) / 100.) as f32)))));
             match click { Some(click) => row.on_click(click), None => row }
         }))
-        .into_any_element()
+}
+
+fn action_link(id: &'static str, text: String) -> Stateful<Div> {
+    div().id(id).role(Role::Button).aria_label(text.clone()).focusable().tab_stop(true).cursor_pointer()
+        .focus_visible(|el| el.border_1().border_color(theme::accent_focus()))
+        .text_size(px(12.)).text_color(theme::accent_text()).hover(|el| el.text_color(theme::text())).child(text)
 }
 
 /// Os avisos sérios de agora, com o texto da página e o bloco para onde levam, e o "de pé há".
@@ -515,7 +545,11 @@ impl Hangar {
                 this.close_popups();
                 this.health_open = open;
                 // Abre sempre nesta máquina, e as outras chegam já, sem esperar o relógio.
-                if open { this.status_feed.peers.selected = None; this.status_peers_now(); }
+                if open {
+                    this.status_feed.peers.selected = None;
+                    this.device.status.popover_scroll.set_offset(point(px(0.), px(0.)));
+                    this.status_peers_now();
+                }
                 cx.notify();
             }));
         let wrap = div().relative().flex_shrink_0().child(icon);
@@ -533,7 +567,7 @@ impl Hangar {
         let down = self.server_down();
         let rail = if down { Vec::new() } else { self.health_rail().to_vec() };
         let pick = self.status_feed.peers.selected.clone().filter(|id| rail.iter().any(|item| !item.this && item.id == *id));
-        let (body, animate) = if down {
+        let (mut body, animate) = if down {
             (self.health_down(wave, cx), wave.is_some())
         } else if let Some(id) = pick.as_deref() {
             let label = self.status_peer_label(id);
@@ -555,10 +589,25 @@ impl Hangar {
         } else {
             (self.health_waiting(cx), false)
         };
-        let column = div().p(px(16.)).flex().flex_col().gap(px(12.)).children(body)
+        if !down && self.status_reading(pick.as_deref(), false).is_none() {
+            let label = pick.as_deref().map_or_else(|| tr("status_pulse_open"),
+                |id| tr("status_pulse_open_at").replace("{machine}", &self.status_peer_label(id)));
+            body.push(div().flex().justify_end().child(Button::new("health-peer-status").primary().small().label(label)
+                .on_click(cx.listener(|this, _, window, cx| this.health_open_status(None, window, cx)))).into_any_element());
+        }
+        let limit = (f32::from(window.viewport_size().height) - 90.).max(120.);
+        let title = div().flex().items_center().justify_between().gap(px(8.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
+            .child(tr("status_title")).when(!down && self.status_reading(pick.as_deref(), false).is_some(), |el|
+                el.child(self.status_refresh_button(pick.as_deref(), false, cx)));
+        let column = div().id("health-content").max_h(px(limit)).overflow_y_scroll()
+            .child(div().p(px(16.)).flex().flex_col().gap(px(10.)).child(title).children(body))
             .when(animate, |el| el.child(pulse_frame(true)));
         if rail.is_empty() { return column.into_any_element(); }
-        div().flex().child(self.health_rail_view(&rail, pick.as_deref(), cx)).child(column.flex_1().min_w_0()).into_any_element()
+        // Uma falha ocupa poucas linhas, mas a lista de máquinas precisa continuar acessível.
+        let column = column.min_h(px(limit.min(486.)));
+        let rail_width = RAIL_WIDTH.min(f32::from(window.viewport_size().width) * 0.23);
+        div().relative().pl(px(rail_width)).child(div().absolute().left_0().top_0().bottom_0().w(px(rail_width)).flex()
+            .child(self.health_rail_view(&rail, pick.as_deref(), cx))).child(column).into_any_element()
     }
 
     /// O trilho: uma máquina por linha, com os anéis e o nome; clicar troca o popover para ela.
@@ -567,24 +616,62 @@ impl Hangar {
             let id = (!item.this).then(|| item.id.clone());
             rail_item(i, item, picked(item, pick), false).on_click(cx.listener(move |this, _, _, cx| {
                 this.status_feed.peers.selected = id.clone();
-                match &id { Some(id) => this.status_peer_now(id, false), None => this.status_peers_poll() }
+                this.device.status.popover_scroll.scroll_to_item(i);
+                match &id { Some(id) => this.status_peer_now(id, false), None => { this.status_peers_poll(); } }
                 this.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx);
             }))
-        })), HEALTH_MACHINES).into_any_element()
+        })).w_full().track_scroll(&self.device.status.popover_scroll), HEALTH_MACHINES).into_any_element()
     }
 
-    /// Os chips das máquinas no alto da página Status: os mesmos anéis e número do trilho; escolhem a máquina da página.
-    pub(super) fn status_machine_chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn status_machine_rail(&self, width: f32, cx: &mut Context<Self>) -> Option<(f32, AnyElement)> {
         let rail = self.health_rail();
         if rail.is_empty() { return None; }
-        let pick = self.status_feed.peers.page.clone();
-        Some(div().id("status-machine-chips").flex().flex_wrap().gap(px(8.)).role(Role::TabList).aria_label(tr("status_machines_title"))
+        let pick = self.status_feed.peers.page.as_deref();
+        let wide = width >= 720.;
+        let rail_width = if wide { 184. } else { 100. };
+        let list = div().id("status-machines").role(Role::TabList).aria_label(tr("status_machines_title"))
+            .flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(4.)).px(px(8.))
+            .track_scroll(&self.device.status.rail_scroll)
             .children(rail.iter().enumerate().map(|(i, item)| {
                 let id = (!item.this).then(|| item.id.clone());
-                rail_item(i, item, picked(item, pick.as_deref()), true)
+                rail_item(i, item, picked(item, pick), wide)
                     .on_click(cx.listener(move |this, _, _, cx| this.status_page_pick(id.clone(), false, cx)))
+            }));
+        let show = self.status_reading(pick, true).is_some_and(|s| s.machines.is_some());
+        let sidebar = div().flex().flex_col().flex_shrink_0().w(px(rail_width)).h_full().min_h_0().border_r_1().border_color(theme::border())
+            .bg(theme::text().opacity(0.025))
+            .child(div().flex().items_center().justify_between().px(px(if wide { 14. } else { 6. })).py(px(14.))
+                .text_size(px(if wide { 13. } else { 11. })).font_weight(FontWeight::SEMIBOLD).child(tr("status_machines_title"))
+                .child(div().text_color(theme::muted()).child(rail.len().to_string())))
+            .child(list)
+            .when(show, |el| el.child(div().p(px(8.)).border_t_1().border_color(theme::border())
+                .child(Button::new("status-sidebar-machines").small().ghost().w_full().h_auto().min_h(px(34.))
+                    .accessibility_label(tr_shared("status_machines_versions", &[]))
+                    .child(div().whitespace_normal().text_size(px(12.)).child(tr_shared("status_machines_versions", &[])))
+                    .on_click(cx.listener(|this, _, _, cx| this.status_select(this.device.status.tab, Some(StatusDetail::Machines), cx))))));
+        Some((rail_width, sidebar.into_any_element()))
+    }
+
+    pub(super) fn status_refresh_button(&self, peer: Option<&str>, page: bool, cx: &mut Context<Self>) -> Button {
+        let label = tr_shared("status_refresh", &[]);
+        let (busy, failed) = match peer {
+            Some(id) => (self.status_feed.peers.busy(id), self.status_feed.peers.refresh_failed(id)),
+            None => (!self.status_live() && (!self.status_feed.failed || self.status_feed.manual_refresh) && self.status_feed.error.is_none(),
+                self.status_feed.refresh_failed()),
+        };
+        let age = self.status_reading(peer, page).and_then(|s| model::reading_age(s, chrono::Utc::now()));
+        let text = if busy { tr("accounts_refreshing") } else { age.unwrap_or_else(|| label.clone()) };
+        let peer = peer.map(str::to_owned);
+        Button::new("status-refresh").small().outline().icon(IconName::RotateCw).disabled(busy)
+            .accessibility_label(format!("{label} · {text}")).tooltip(label).label(text)
+            .when(failed, |el| el.child(chrome::small_icon(IconName::TriangleAlert, 14., theme::warning())).tooltip(tr("status_error_title")))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                match peer.as_deref() {
+                    Some(id) => this.status_peer_now(id, true),
+                    None => this.status_connect(true),
+                }
+                this.status_redraw(true, cx);
             }))
-            .into_any_element())
     }
 
     /// A outra máquina não mandou o retrato: o cabeçalho com o nome dela e, se ela está de pé na lista desta, o tentar de
@@ -607,11 +694,21 @@ impl Hangar {
     /// `remote`: o nome da outra máquina mostrada; sem as ações deste servidor e sem abrir as sessões dela.
     fn health_up(&self, panel: pulse::Panel, items: Vec<model::AttentionItem>, uptime: Option<String>, remote: Option<String>,
         machines: Option<AnyElement>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut panel = panel;
+        if panel.machine.is_empty() && remote.is_none() { panel.machine = self.server_label(cx); }
         health_body(panel, items, uptime, remote, cx.reduce_motion(), ["health-tile-memory", "health-tile-cpu"], machines, |act| {
             let click: HealthClick = match act {
                 HealthAct::See(target) => Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.health_open_status(Some(target), window, cx))),
                 HealthAct::Connect => Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.health_open_connect(window, cx))),
-                HealthAct::Soft | HealthAct::Open => Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.health_open_status(None, window, cx))),
+                HealthAct::Soft => Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.health_open_status(None, window, cx);
+                    this.device.status.detail_page = Some(StatusDetail::Alerts);
+                })),
+                HealthAct::Sessions => Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.health_open_status(None, window, cx);
+                    this.status_all_sessions(cx);
+                })),
+                HealthAct::Open => Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.health_open_status(None, window, cx))),
                 HealthAct::Session(name) => Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.health_open_session(&name, window, cx))),
             };
             Some(click)
@@ -647,6 +744,8 @@ impl Hangar {
             let start = start_button().custom(ButtonCustomVariant::new(cx).color(bad).foreground(on_danger()).hover(bad.opacity(0.88))
                 .active(bad.opacity(0.8))).on_click(cx.listener(|this, _, _, cx| this.local_start(cx)));
             div().flex().flex_wrap().justify_end().gap(px(6.)).children(fix).child(start)
+                .child(Button::new("health-open-status").outline().small().label(tr("status_pulse_open"))
+                    .on_click(cx.listener(|this, _, window, cx| this.health_open_status(None, window, cx))))
         } else {
             div().flex().justify_end().gap(px(6.))
                 .child(Button::new("health-down-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
@@ -673,6 +772,8 @@ impl Hangar {
         self.close_popups();
         self.open_settings(Page::Status, window, cx);
         if pick.is_some() { self.status_page_pick(pick, false, cx); }
+        self.device.status.tab = StatusTab::Overview;
+        self.device.status.detail_page = None;
         if let Some(target) = target { self.status_jump(target, cx); }
     }
 

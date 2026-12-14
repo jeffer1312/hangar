@@ -286,6 +286,7 @@ impl RuntimeEngine {
     /// Versão leve de `give_up_now`: evita clonar `engine.view()` nos dois estados comuns do Claude
     /// (`deliverable()` → `Some(true)`, `turn_watch()` → `Some(false)`).
     fn give_up_now(&self, target: &RuntimeTarget) -> Option<bool> {
+        if let Core::Codex(core) = &self.core && target.provider == "codex" { return core.headless().then(|| core.deliverable() && core.rollout_known()); }
         if target.provider != "claude" { return None; }
         if self.deliverable() { return Some(true); }
         if self.turn_watch() { return Some(false); }
@@ -434,6 +435,14 @@ impl RuntimeEngine {
     }
 }
 
+/// Alguma operação com o prefixo `id` (a subida, os passos dela e as subidas de respawn da mesma geração)
+/// que a fila já não despacha de novo.
+fn bootstrap_spent(state:&super::queue::State,id:&str) -> bool {
+    let step = format!("{id}:");
+    state.operations.iter().any(|(op_id,op)|(op_id == id || op_id.starts_with(&step))
+        && !matches!(op.status,Status::Prepared|Status::Dispatching|Status::Deferred))
+}
+
 /// Classifica um `io::Error` da fila em causa fechada de `WARN_CAUSES`, sem texto livre nem caminho.
 fn queue_io_cause(error: &std::io::Error) -> hangar_core::warn_cause::WarnCause {
     use hangar_core::warn_cause::WarnCause;
@@ -526,7 +535,7 @@ fn join_active_pending(pending:&mut Pending,command:&RuntimeCommand,response:Res
     Ok(())
 }
 enum Message {
-    Command { command:RuntimeCommand,response:Response,from_queue:bool,generation:u64 },
+    Command { command:RuntimeCommand,response:Response,from_queue:bool,generation:u64,receipt:Option<Arc<super::queue::InputReceipt>> },
     Queue { call_id:String,action:Action,response:oneshot::Sender<Result<Value,RuntimeError>>,generation:u64 },
     Snapshot(oneshot::Sender<Result<Value,RuntimeError>>),
     /// Vista do motor agora, sem esperar a gravação: o que uma troca já respondida deixou valendo.
@@ -588,7 +597,8 @@ impl RuntimeHandle {
     pub async fn command(&self,command:RuntimeCommand) -> Result<RuntimeReply,RuntimeError> {
         if self.closed.load(Ordering::Acquire) { return Err(failure("runtime_stopping")); }
         let (response,receive) = oneshot::channel();
-        self.sender.send(Message::Command { command,response,from_queue:false,generation:self.generation }).await.map_err(|_|self.gone("runtime_closed"))?;
+        let receipt=super::queue::InputReceipt::get(&command.operation_id);
+        self.sender.send(Message::Command { command,response,from_queue:false,generation:self.generation,receipt }).await.map_err(|_|self.gone("runtime_closed"))?;
         receive.await.map_err(|_|self.gone(super::protocol::REPLY_LOST))?
     }
     pub async fn queue(&self,call_id:String,action:Action) -> Result<Value,RuntimeError> {
@@ -912,6 +922,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     engine.restore(queue.initial_state());
     // Socket novo nunca herda `connected`/`subscribed` da vista salva: inicializa e assina de novo.
     let adopted = matches!(connection,Some(RuntimeConnection::WebSocket(_)));
+    let _terminal_inputs = adoption.as_ref().map(|_| crate::telemetry_hooks::terminal::Watch::attach(
+        queue.initial_state(), target.metadata["thread_id"].as_str().unwrap_or_default(), hangar_transcript::Provider::Codex, &target.transcript));
     let unconnected = connection.is_none();
     let (snapshot,io) = match connection {
         Some(RuntimeConnection::Cano(connection)) => (Some(connection.snapshot.clone()),connection.start(target.generation,128)),
@@ -1047,9 +1059,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
         boot_pending = engine.view()["initialized"] != true;
     } else if adopted || engine.view()["initialized"] != true || target.provider == "codex" && engine.view()["ready"] != true {
         let mut id = if target.provider=="claude" {format!("bootstrap:{}:{}:{}:{}",target.key,target.generation,target.binding.pid,target.metadata["cano"]["process_birth"])} else {format!("bootstrap:{}:{}",target.key,target.generation)};
-        // Vida nova do ator na mesma geração (reabertura): a subida da vida anterior já fechou e não pode ser
-        // reenviada; esta sobe com outra operação, senão o `initialize` nunca sai.
-        if initial.operations.get(&id).is_some_and(|op|matches!(op.status,Status::Accepted|Status::Rejected|Status::Confirmed)) { id = format!("{id}:{}",unique()); }
+        // Vida nova do ator na mesma geração (reabertura): a subida da vida anterior, ou um passo dela, já fechou
+        // ou ficou incerta e a fila não a reenvia; esta sobe com outra operação, senão o `initialize` nunca sai.
+        if bootstrap_spent(initial,&id) { id = format!("{id}:{}",unique()); }
         queue.exec(target.generation,&format!("prepare:{id}"),clock(start),Action::Prepare { id:id.clone(),payload:json!({"kind":"bootstrap"}),entry_id:None }).await.map_err(io_failure)?;
         effects.extend(engine.initialize(id)?);
     }
@@ -1176,7 +1188,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             }
                             let command = RuntimeCommand { operation_id:format!("{id}:{entry}"),kind:OperationKind::Steer,payload };
                             let (response,receive) = oneshot::channel();
-                            sender.send(Message::Command { command,response,from_queue:false,generation:target.generation }).await.map_err(|_|failure("runtime_closed"))?;
+                            sender.send(Message::Command { command,response,from_queue:false,generation:target.generation,receipt:None }).await.map_err(|_|failure("runtime_closed"))?;
                             replies.push((entry,receive));
                         }
                         let mut accepted = Vec::new();
@@ -1819,7 +1831,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
             message = receiver.recv() => {
                 let Some(message) = message else { break };
                 match message {
-                    Message::Command { command,response,from_queue,generation } => {
+                    Message::Command { command,response,from_queue,generation,receipt } => {
                         if generation!=target.generation || sid_transition {
                             let _=response.send(if from_queue {Ok(RuntimeReply {operation_id:command.operation_id.clone(),disposition:Disposition::Deferred,payload:json!({"code":"runtime_sid_transition"})})} else {Err(failure("runtime_sid_transition"))});continue;
                         }
@@ -1858,6 +1870,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         let queue = queue.clone(); let target = target.clone(); let sample = clock(start);
                         let preparation = preparation.clone();
                         jobs.spawn(async move {
+                            let _receipt = receipt;
                             loop {
                                 let next = preparation.1.notified();
                                 if *preparation.0.lock().await == ticket { break; }
@@ -2635,7 +2648,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 let (response,receive) = oneshot::channel();
                                 let internal = internal.clone();
                                 jobs.spawn(async move {
-                                    let result = match internal.send(Message::Command { command,response,from_queue:true,generation }).await {
+                                    let result = match internal.send(Message::Command { command,response,from_queue:true,generation,receipt:None }).await {
                                         Ok(())=>receive.await.map_err(|_|failure("runtime_closed")).and_then(|result|result),
                                         Err(_)=>Err(failure("runtime_closed")),
                                     };
@@ -2782,7 +2795,10 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 effects.extend(engine.settle_async_answer(&reservation.entry_id,true));
                                 // Gravada sem erro: aceita. Com erro da fila (mesmo gravada), o incerto que manda conferir.
                                 let disposition = if result.is_ok() { Disposition::Accepted } else { Disposition::Unknown };
-                                effects.push_back(Effect::Reply { operation_id,disposition,payload:reservation.reply_payload() });
+                                let mut payload = reservation.reply_payload();
+                                // A repetição devolve a mesma reserva, mas só a gravação nova conta como envio.
+                                if result.is_err() { payload["new_reservation"] = json!(true); }
+                                effects.push_back(Effect::Reply { operation_id,disposition,payload });
                             }
                             Some(false) => {
                                 effects.extend(engine.settle_async_answer(&reservation.entry_id,false));
@@ -3417,10 +3433,15 @@ pub async fn abandon_queued(handle:&RuntimeHandle) -> Result<usize,RuntimeError>
     Ok(count)
 }
 
-/// Desistência só no Claude sem terminal (`None` nos outros), e só com o processo vivo e parado (`Some(true)`).
+/// Desistência só no Claude e no Codex sem terminal (`None` nos outros), e só com o processo vivo e parado (`Some(true)`).
 fn give_up_now(target:&RuntimeTarget,view:&Value) -> Option<bool> {
-    (target.provider == "claude").then(|| view["alive"] == true && view["in_progress"] != true && view["iniciando"] != true
-        && view["pending"].as_array().is_none_or(Vec::is_empty) && view["question"].is_null())
+    match target.provider.as_str() {
+        "claude" => Some(view["alive"] == true && view["in_progress"] != true && view["iniciando"] != true
+            && view["pending"].as_array().is_none_or(Vec::is_empty) && view["question"].is_null()),
+        // O mesmo que a drenagem exige, e o rollout conhecido: sem ele a prova leria outro arquivo.
+        "codex" if view["headless"] == true => Some(view["deliverable"] == true && view["rollout_path"].as_str().is_some_and(|path|!path.is_empty())),
+        _ => None,
+    }
 }
 
 /// Prazo do Claude sem terminal para a linha da entrada aparecer no transcript (hooks lentos incluídos).
@@ -4552,6 +4573,68 @@ mod tests {
         let mut codex_target = target.clone();
         codex_target.provider = "codex".into();
         assert_eq!(engine.give_up_now(&codex_target), None);
+    }
+
+    /// Caso real reduzido: o `turn/start` ficou sem resposta (app-server mudo), virou incerto e a sessão
+    /// reabriu na mesma geração com outra mensagem esperando.
+    fn queue_with_a_turn_left_unknown() -> super::super::queue::State {
+        let op = |value:Value| serde_json::from_value::<super::super::queue::Operation>(value).unwrap();
+        let mut state = super::super::queue::State::new("key",1,"s",vec![
+            json!({"id":"sent","text":"oi","ts":10.0,"delivered":true,"dispatched_ts":10.0,"attempt_ts":10.0}),
+            json!({"id":"next","text":"de novo","ts":20.0,"delivered":false})]);
+        state.operations.insert("sent".into(),op(json!({"id":"sent","payload":{"operation_id":"sent","kind":"input","payload":{"text":"oi","steer":true}},
+            "entry_id":"sent","status":"unknown","result":{"operation_id":"sent","disposition":"unknown","payload":{"error":"RPC sem resposta"}},
+            "dispatch_cursor":null,"wire_attempts":{"wire:sent:1":{"status":"unknown","result":null}},"seq":1})));
+        state.operations.insert("wire:sent:1".into(),op(json!({"id":"wire:sent:1","payload":{"logical_id":"sent",
+            "frame":{"jsonrpc":"2.0","id":"hangar:1:443","method":"turn/start","params":{"threadId":"thread-1","input":[{"type":"text","text":"oi"}]}},
+            "request_id":"hangar:1:443","generation":1,"conversation":"thread-1","state_revision":36,"settings_revision":1},
+            "entry_id":"sent","status":"accepted","result":{"write_outcome":"written"},"dispatch_cursor":null,
+            "wire_attempts":{"wire:sent:1":{"status":"unknown","result":null}},"seq":2})));
+        state
+    }
+
+    fn headless_codex(clock:ClockSample) -> RuntimeEngine {
+        RuntimeEngine::new("codex",json!({"name":"s","thread_id":"thread-1","headless":true,"initialized":true,"ready":true,"cwd":"/w",
+            "rollout_path":"/w/rollout.jsonl"}),1,clock).unwrap()
+    }
+
+    #[test]
+    fn mute_app_server_turn_from_another_life_does_not_hold_the_reopened_queue() {
+        let mut engine = headless_codex(ClockSample { monotonic_s:0.0,epoch_s:100.0 });
+        engine.restore(&queue_with_a_turn_left_unknown());
+        assert!(engine.deliverable(),"o turn/start de outra vida segurou a fila da sessão reaberta");
+    }
+
+    #[test]
+    fn mute_app_server_entry_is_given_up_once_headless_codex_can_deliver() {
+        let clock = ClockSample { monotonic_s:0.0,epoch_s:100.0 };
+        let mut target = commit_target();
+        target.provider = "codex".into();
+        let mut engine = headless_codex(clock);
+        engine.restore(&queue_with_a_turn_left_unknown());
+        assert_eq!(engine.give_up_now(&target),Some(true),"Codex sem terminal pronto desiste da entrega sem prova");
+        assert_eq!(engine.give_up_now(&target),give_up_now(&target,&engine.view()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = super::super::queue::Store::open(&dir.path().join("state"),dir.path(),queue_with_a_turn_left_unknown()).unwrap();
+        store.exec(1,"give-up",clock,Action::GiveUpUnproved { now:clock.epoch_s,grace:HEADLESS_PROOF_GRACE_S }).unwrap();
+        let sent = store.state().rows.iter().find(|row|row["id"] == "sent").unwrap();
+        assert_eq!(sent["desistiu"],true,"a entrada sem resposta aparece como não chegou");
+
+        // Turno em andamento: a CLI ainda pode consumir a mensagem.
+        engine.command(RuntimeCommand { operation_id:"t1".into(),kind:OperationKind::Input,payload:json!({"text":"oi"}) },clock).unwrap();
+        assert_eq!(engine.give_up_now(&target),Some(false));
+        assert_eq!(engine.give_up_now(&target),give_up_now(&target,&engine.view()));
+
+        // Sem o caminho do rollout a prova leria outro arquivo: a incerteza fica.
+        let unknown_rollout = RuntimeEngine::new("codex",json!({"name":"s","thread_id":"thread-1","headless":true,"initialized":true,"ready":true,"cwd":"/w"}),1,clock).unwrap();
+        assert_eq!(unknown_rollout.give_up_now(&target),Some(false));
+        assert_eq!(give_up_now(&target,&unknown_rollout.view()),Some(false));
+
+        // Com terminal a entrada é da TUI: nada de desistência pelo motor.
+        let tui = RuntimeEngine::new("codex",json!({"name":"s","thread_id":"thread-1","headless":false,"initialized":true,"connected":true}),1,clock).unwrap();
+        assert_eq!(tui.give_up_now(&target),None);
+        assert_eq!(give_up_now(&target,&tui.view()),None);
     }
 
     #[test]

@@ -99,6 +99,11 @@ pub struct AppState {
     pub origins_home: std::path::PathBuf,
     /// `~/.hangar`: etapas de ferramenta e cofre de anexos; o teste troca por uma pasta temporária.
     pub hangar_dir: std::path::PathBuf,
+    pub(crate) recall: crate::memory::recall::Service,
+    pub(crate) memory_sync: crate::memory::replication::Service,
+    pub(crate) team_locks: crate::memory::team::RegistryLocks,
+    pub(crate) team_transport: crate::memory::team::transport::Service,
+    pub(crate) embeddings: crate::memory::embedding::Service,
     /// Relógio e sufixo dos nomes do cofre de anexos; o teste de contrato fixa os da referência.
     pub upload_naming: crate::uploads::store::Naming,
     /// Quadros e fala dos vídeos subidos com `media=later`.
@@ -151,8 +156,6 @@ pub struct AppState {
     pub share_unavailable: bool,
     /// A porta do convidado já está escutando; a saúde anuncia.
     pub guest_bound: std::sync::atomic::AtomicBool,
-    /// Instalar o SideStore no iPhone/iPad do cabo; o teste troca aparelho e Apple por falsos.
-    pub device_install: Arc<crate::device_install::job::DeviceInstall>,
     /// Reservas pré-aquecidas do Claude sem terminal (tela de nova conversa aberta).
     pub prewarm: Arc<crate::prewarm::Store>,
     /// Base das releases do pacote que o `GET /api/atualizacao` consulta; o teste troca.
@@ -320,12 +323,6 @@ impl AppState {
             Err(e) => { tracing::error!("{e}"); (None, true) }
         };
         if let Some(share) = &share { list.set_shares(share.clone()); }
-        let device_install = {
-            let env = crate::accounts::environment::AccountEnvironment::capture();
-            Arc::new(crate::device_install::job::DeviceInstall::new(
-                Arc::new(crate::device_install::UsbLink::new(&hangar_dir)), Arc::new(crate::device_install::apple::IsideloadSigner), &hangar_dir)
-                .with_config(Arc::new(move || crate::runtime::codex_launch::runtime_config(&env))))
-        };
         let mission=Arc::new(hangar_mission::Store::new(hangar_dir.join("mission")));
         let work_review = crate::work_review_watch::engine(connectors.clone(), mission.clone(), mission_notify.clone(), diag.clone(), hangar_dir.join("work-review-drafts"));
         let _ = list.work_review.set(work_review.clone());
@@ -388,7 +385,12 @@ impl AppState {
             telemetry: None,
             placement_reservations: Arc::default(),
             terminal_env: Arc::default(),
-            hangar_dir, device_install,
+            hangar_dir,
+            recall: Default::default(),
+            memory_sync: Default::default(),
+            team_locks: Default::default(),
+            team_transport: Default::default(),
+            embeddings: Default::default(),
             upload_naming: Default::default(),
             upload_media: Default::default(),
             origins: std::sync::Mutex::new(indexmap::IndexMap::new()),
@@ -544,6 +546,9 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     if _session_restore.is_none() {restoration.finish();}
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
+    let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.clone()));
+    let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.clone()));
+    let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.clone()));
     let _group_sweep = crate::groups::sweep::spawn(state.clone()).map(crate::AbortOnDrop);
     let _link_return = crate::groups::link_return::spawn(state.clone()).map(crate::AbortOnDrop);
     let _notice_fixes = crate::AbortOnDrop(crate::notice_actions::spawn(state.clone()));
@@ -801,6 +806,7 @@ fn guest_router_with(state: Arc<AppState>, pair: Option<Arc<PairState>>) -> Rout
     session_routes(pass_registered).fallback(pass_any).with_state(state.clone())
         .merge(crate::share::guest_routes::guest_router(share.clone(), crate::share::guest_routes::owner_name()))
         .merge(crate::share::pair_routes::guest_pair_router(pair))
+        .merge(crate::memory::team::guest_router(state.clone()))
         .layer(axum::middleware::from_fn_with_state(Arc::new(crate::share::gate::Gate::new(share)), crate::share::gate::guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::startup::guard))
         .layer(axum::middleware::from_fn_with_state(state, guest_edge_rules))
@@ -827,10 +833,13 @@ fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> R
             .merge(webhooks),
         None => orgs.merge(webhooks),
     };
-    combined.layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
+    combined
+        .merge(crate::memory::router(state.clone()))
+        .merge(crate::api_keys::routes::router(state.clone()))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
 
-async fn owner_only(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request,
+pub(crate) async fn owner_only(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request,
                     next: axum::middleware::Next) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     // Quem não é o dono recebe a recusa do `pass`; o preflight o porteiro do login já respondeu.
@@ -1371,14 +1380,6 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .merge(crate::integrations::http::router(state.clone()))
         // Relatório de diagnóstico: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/diag/report", axum::routing::post(crate::diag_report::report_route).options(pass_any))
-        // SideStore no iPhone/iPad do cabo: só o dono, nunca repassado (a senha da Apple ID não vai ao Python).
-        .route("/api/device-install/devices", get(crate::device_install::routes::devices))
-        .route("/api/device-install/progress", get(crate::device_install::routes::progress))
-        .route("/api/device-install/trust", axum::routing::post(crate::device_install::routes::trust))
-        .route("/api/device-install/start", axum::routing::post(crate::device_install::routes::start))
-        .route("/api/device-install/code", axum::routing::post(crate::device_install::routes::code))
-        .route("/api/device-install/certs", axum::routing::post(crate::device_install::routes::certs))
-        .route("/api/device-install/cancel", axum::routing::post(crate::device_install::routes::cancel))
         // Tela web ligada ou não: só o dono, nunca repassado.
         .route("/api/web-ui", get(crate::ui::setting).put(crate::ui::setting))
         // Consentimento do relatório automático da atualização: só o dono, nunca repassado.
@@ -2655,6 +2656,73 @@ mod tests {
         assert_eq!(public.status(), StatusCode::OK);
         let expected = axum::body::to_bytes(public.into_body(), 1024 * 1024).await.unwrap();
         assert!(!serde_json::from_slice::<Vec<serde_json::Value>>(&expected).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn memory_beta_access_is_limited_to_the_owner() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Arc::try_unwrap(test_state().await).ok().unwrap();
+        app.hangar_dir = dir.path().to_path_buf();
+        let state = Arc::new(app);
+        let api = owner_share_router(&state, None);
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        for (token, method, status) in [
+            ("estranho", Method::PUT, StatusCode::UNAUTHORIZED),
+            ("dono", Method::GET, StatusCode::OK),
+            ("dono", Method::PUT, StatusCode::OK),
+            ("dono", Method::GET, StatusCode::OK),
+        ] {
+            let mut req = request("/api/memory/config", "198.51.100.10", false, token);
+            req.extensions_mut().insert(ConnectInfo(peer));
+            *req.method_mut() = method.clone();
+            if method == Method::PUT {
+                *req.body_mut() = Body::from(r#"{"enabled":true}"#);
+            }
+            let before = hangar_memory::settings::enabled(dir.path());
+            let resp = api.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), status);
+            if status == StatusCode::OK {
+                let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+                let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(data["enabled"], before || method == Method::PUT);
+            } else {
+                assert!(!dir.path().join("memory").exists());
+            }
+        }
+        assert!(hangar_memory::settings::enabled(dir.path()));
+    }
+
+    #[tokio::test]
+    async fn private_memory_refuses_unknown_callers_and_ignores_injected_scope() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Arc::try_unwrap(test_state().await).ok().unwrap();
+        app.hangar_dir = dir.path().to_path_buf();
+        let state = Arc::new(app);
+        let api = owner_share_router(&state, None);
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        for (enabled, path, input, expected) in [
+            (false, "/api/memory", r#"{"session":"missing","action":"search","query":"abc"}"#, StatusCode::FORBIDDEN),
+            (true, "/api/memory", r#"{"session":"missing","action":"read","id":"known","cwd":"/tmp","project":"outro"}"#, StatusCode::BAD_REQUEST),
+            (true, "/api/memory", r#"{"session":"","action":"save","note":{"title":"a","body":"privado"}}"#, StatusCode::FORBIDDEN),
+            (true, "/api/memory/config", r#"{"enabled":false}"#, StatusCode::FORBIDDEN),
+        ] {
+            if enabled { hangar_memory::settings::set(dir.path(), true).unwrap(); }
+            let mut req = request(path, "198.51.100.10", false, "dono");
+            req.extensions_mut().insert(ConnectInfo(peer));
+            *req.method_mut() = if path.ends_with("config") {
+                req.headers_mut().insert("x-hangar-session", "missing".parse().unwrap());
+                Method::PUT
+            } else { Method::POST };
+            *req.body_mut() = Body::from(input);
+            let resp = api.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), expected);
+            let raw = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            assert!(!String::from_utf8_lossy(&raw).contains("privado"));
+            assert_eq!(hangar_memory::settings::enabled(dir.path()), enabled);
+            assert!(!dir.path().join("memory/private").exists());
+        }
     }
 
     async fn test_state() -> Arc<AppState> {

@@ -427,10 +427,12 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     });
     return () => { unsubscribe(); optionsMounted.current = false; };
   }, [chat, serverId, name]);
-  const optionError = (e: unknown) => {
-    if (!optionCurrent()) return;
+  const optionErrorMessage = (e: unknown) => {
     const msg = e instanceof Error ? e.message : m.comum_falha_envio_opcao();
-    mostrarAviso((e as { status?: number })?.status || /^\d{3}: /.test(msg) ? msg : `${m.native_action_uncertain()} ${msg}`);
+    return (e as { status?: number })?.status || /^\d{3}: /.test(msg) ? msg : `${m.native_action_uncertain()} ${msg}`;
+  };
+  const optionError = (e: unknown) => {
+    if (optionCurrent()) mostrarAviso(optionErrorMessage(e));
   };
   // Cada ação copia o servidor da rota no toque: removido vira aviso, nunca cai no ativo.
   const destino = () => useServers.getState().servers.find((s) => s.id === serverId);
@@ -441,7 +443,11 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     const target = destino();
     if (!target) return mostrarAviso(m.chat_servidor_removido());
     try { await selectOptionForServer(target, name, n, interactionId, text); }
-    catch (e) { optionError(e); }
+    catch (e) {
+      // O cartão do plano mantém a recusa junto do rascunho até trocar de pedido.
+      if (stateEvent?.claude_plan_pending) throw new Error(optionErrorMessage(e));
+      optionError(e);
+    }
   };
   // Escolha múltipla: as marcadas já foram para o terminal, aqui só confirma.
   const handleSubmitOptions = async (interactionId: string | null | undefined) => {

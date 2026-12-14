@@ -39,8 +39,8 @@ const VISIBLE_CAP_MS: u64 = 5 * 60 * 1000;
 const ROUTES: &[&str] = hangar_telemetry::events::CLIENT_ROUTES;
 /// `codigo` de `rota.falhou`, em minúsculas: nome do erro do JS ou o código do Expo.
 const ROUTE_FAILURES: &[&str] = &["error", "timeouterror", "aborterror", "typeerror", "route_timeout", "erro"];
-/// `codigo` de `app.crash`, em minúsculas: nome do erro do JS, ou `panic` do nativo.
-const FATAL_CODES: &[&str] = &["error", "typeerror", "referenceerror", "rangeerror", "syntaxerror", "panic"];
+/// `codigo` de `app.crash`, em minúsculas: nome do erro do JS, `panic` do desktop ou `native_crash` (queda nativa do iPhone).
+const FATAL_CODES: &[&str] = &["error", "typeerror", "referenceerror", "rangeerror", "syntaxerror", "panic", "native_crash"];
 /// As CLIs da descoberta do provedor padrão; presas, o retrato do dia sai sem ele.
 const DISCOVER_TIMEOUT: Duration = Duration::from_secs(30);
 const LOG_BATCH: usize = 64;
@@ -958,6 +958,19 @@ mod tests {
         assert_eq!(telemetry.counters().len(), 7);
         let wire = serde_json::to_string(&telemetry.counters()).unwrap();
         assert!(!wire.contains("exemplo") && !wire.contains("celular"), "{wire}");
+    }
+
+    /// A queda nativa do iPhone conta com o próprio código e sem tela: o MetricKit não sabe a rota.
+    #[test]
+    fn ios_native_crash_counts_as_its_own_code() {
+        let home = tempfile::tempdir().unwrap();
+        let now: DateTime<Utc> = "2026-11-27T20:00:00Z".parse().unwrap();
+        let telemetry = Telemetry::for_test(home.path(), Arc::new(move || now));
+        telemetry.set_consent(true).unwrap();
+        let body = json!({"eventos": [{"evento": "app.crash", "nivel": "erro", "codigo": "native_crash", "exit": "sigabrt", "cliente": "ios"}]}).to_string();
+        count_screen(&telemetry, body.as_bytes(), 1, now);
+        assert!(has(&telemetry, Event::ClientFatal, Dims::new().with("client", ClientKind::Ios).with("code", Code::known("native_crash", FATAL_CODES)), None, 1));
+        assert_ne!(Code::known("native_crash", FATAL_CODES), Code::OTHER);
     }
 
     /// A abertura de conversa e a do app dizem agente, superfície, caminho, histórico, cache e estado da máquina, só das listas.

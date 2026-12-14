@@ -149,12 +149,17 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
   `hangar-conversation-transfer`, com o mesmo leitor do chat; a seleção segue o T3 Code: itens inteiros,
   pedido original e mensagens recentes primeiro, ordem e papéis preservados, com referência à fonte
-  completa. O dossiê (`portable_dossier`) mantém somente texto atribuído de usuário e assistente:
+  completa. A seleção comum estima quatro bytes por token para os 16.000 tokens de referência e
+  limita o JSON a 64.000 bytes, incluindo o cabeçalho. Um orçamento explícito menor em bytes
+  continua valendo ([medição](#seleção-do-histórico-entre-agentes-12122026)).
+  O dossiê (`portable_dossier`) mantém somente texto atribuído de usuário e assistente:
   pensamentos, anexos e chamadas/resultados executáveis de ferramenta ficam fora do contexto enviado.
   Imagem que ficou de fora não recusa a troca: o registro grava `images_omitted` e o divisor da conversa
   avisa no nativo e no Expo (`handoff_images_omitted`), em toda troca, inclusive a pedida pelo seletor
   de modelos. O Codex recebe `thread/inject_items` (com fallback de capacidade `128_000` em
-  `hangar-codex-transfer` quando a janela do modelo não vem informada); o Claude retoma uma conversa
+  `hangar-codex-transfer` quando a janela do modelo não vem informada). A estimativa em tokens inclui
+  o dossiê e as instruções, sem consultar os catálogos de skills e ferramentas do destino
+  ([medição da transferência](#orçamento-da-transferência-para-o-codex-12122026)). O Claude retoma uma conversa
   preparada com texto atribuído; Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
   por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
   para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
@@ -428,8 +433,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   terminal e sem terminal preserva a thread e suas escolhas; só confirma quando o destino
   carregou a conversa. Assinar eventos com `thread/resume` não sobrescreve sandbox nem aprovação.
   A reaprovação antecipada dos hooks pode receber resposta tardia depois do prazo e a sessão
-  pode ficar ociosa. A compactação e os pedidos de turno sem confirmação continuam bloqueando
-  outra operação que exige a sessão ociosa.
+  pode ficar ociosa. Ao retomar a sessão após reinício do servidor, descarte as respostas de
+  reaprovação interna da execução anterior, que perderam a continuação. A compactação e os
+  pedidos de turno sem confirmação continuam bloqueando outra operação que exige a sessão ociosa; sem
+  terminal, o pedido de turno restaurado de outra vida do ator não volta como trava (o `thread/resume` diz se
+  há turno rodando).
 
 - **Comandos do compositor do Codex atuam na conversa vinculada.** O catálogo da sessão inclui
   `/goal`, `/plan` e `/pwd` (também `/cwd`), com ou sem terminal. A meta pertence ao Codex:
@@ -543,6 +551,23 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ao fim da janela de religação (30 s); o pool antigo que recusa soltar é encerrado só se nenhuma outra
   sessão o usa nem tem arquivo de sessão apontando para ele, senão o erro aparece. Ver
   [pool depois do reinício](#pool-do-codex-sem-terminal-depois-do-reinício-11122026).
+- **Pool do Codex sem terminal: a identidade da sessão no MCP `hangar` vai por thread, nunca pelo ambiente.**
+  O app-server do pool não tem `CP_SESSION_KEY`, então o `env_http_headers` do bloco registrado sai sem
+  `X-Hangar-Key`. O `thread_config` (`runtime/codex_launch.rs`) manda
+  `mcp_servers.hangar.http_headers.X-Hangar-Key` no `thread/start` e no `thread/resume`, só quando o
+  `config.toml` da conta tem `[mcp_servers.hangar]` com `url`: override de MCP ausente derruba o
+  `thread/start` com `invalid transport`, e num MCP stdio com `http_headers is not supported for stdio`.
+  O ambiente do pool tira `CP_SESSION_KEY` e `CP_SESSION_NAME` herdados do servidor. Ver [MCP sem identidade no pool](#mcp-sem-identidade-no-pool-do-codex-13122026).
+- **Pool do Codex sem terminal: app-server mudo é encerrado, e o turno sem resposta não prende a fila.**
+  Pedido da conversa sem nenhuma linha do protocolo (resposta ou notificação; stderr não conta) desde que saiu, por 120 s (`UNRESPONSIVE_AFTER` em
+  `runtime/codex_pool.rs`), faz o pool matar o processo (término e, sem o grupo inteiro fora em 5 s, `SIGKILL`
+  no grupo; zumbi não conta),
+  apagar o registro e só então mandar às sessões a saída `-9`, segurando a abertura da chave até lá: elas sobem
+  outro pelo caminho da queda, nunca adotam o mudo. Se o kill falhar, o registro fica e o prazo tenta de novo. Turno longo não conta (o `turn/start` volta na hora) nem pedido efêmero da tela. A trava do
+  `turn/start` vencido só sai quando o processo responde ou morre; na reabertura do ator, o turno pedido por
+  outra vida não volta como trava. A entrega sem prova desiste como no Claude sem terminal: 60 s depois da
+  tentativa, só com a sessão pronta para entregar e o rollout conhecido, vira "não chegou", sem reenvio. Ver
+  [app-server mudo](#app-server-do-codex-mudo-e-fila-presa-13122026).
 - **Codex com terminal: o Rust adota o app-server que o lançador criou, sem criar outro.** Abrir
   continua no Python (lançador `hangar-codex-tui`, app-server e TUI no pane); com o Rust de pé, um
   ator `runtime/codex_terminal.rs` assume pelo WebSocket de loopback, conferindo identidade do
@@ -658,6 +683,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de registrar a conta pronta, com dependências de produção sem scripts de instalação ou links de
   binários. O passo de máquina `2026-10-29-codex-preparo-unico` repara as instalações anteriores uma
   vez, preservando hooks pessoais e comandos próprios que já funcionam.
+- **Na beta, o primeiro pedido útil inicia a busca da memória fora da fila.** Só uma
+  ferramenta do turno original pode recolher o resultado. Encerrar ou trocar de turno
+  cancela a entrega. Nunca usar a orientação do agente ou um novo envio como reserva.
+  [Prova dos canais](#memória-no-primeiro-pedido-útil-13122026).
+- **A beta de memória desliga a memória automática do Claude só nos processos gerenciados.**
+  A escolha vale na partida, sem reaproveitar reserva pré-aquecida. O índice entra no
+  `SessionStart` da conversa principal. A reconciliação de memória do Claude no Codex fica
+  suspensa enquanto a beta está ligada, preservando arquivos e preferências anteriores.
+  [Prova com marcadores](#índice-privado-na-abertura-13122026).
 - **A memória do Claude só é vista pelo Codex com uma CONVERSA ao lado dela** — e não basta o
   `.jsonl` existir: sessão que abriu e nunca conversou é descartada igual. Copiar só a `memory/`
   faz a reconciliação terminar `ok` sem trazer nada. Como o critério do detector não é documentado,
@@ -843,6 +877,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O `codexErrorInfo` decide antes do `willRetry`: `usageLimitExceeded`/`rateLimitExceeded` é
   `codex_limite_uso` e `unauthorized` é `codex_sem_login`, no Python e no Rust. Turno `failed`
   sem `codexErrorInfo` não apaga essas duas causas, que vieram no `error` anterior.
+- **Aviso de configuração do Codex é uma linha por conversa e texto.** MCP que não subiu (com ou sem
+  `threadId`) e `warning` sem `threadId` levam o `entry_id` `codexnote:<thread>:<sha1 do texto>`, e a
+  fila regrava a linha que já existe; o que chega antes de a conversa existir sai na hora, sem id.
+  `warning` com `threadId` da conversa é ocorrência e ganha linha nova. Ver
+  [aviso repetido do Codex](#aviso-repetido-do-codex-na-conversa-13122026).
 - **Stop do Codex encerra os comandos que o turno interrompido rodava.** `turn/interrupt` fecha
   o turno e deixa o processo vivo; depois dele vai um `thread/backgroundTerminals/terminate` por
   `processId` de item `commandExecution` ainda aberto DAQUELE turno. Comando de turno anterior
@@ -1460,6 +1499,67 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
   [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).
 
+## App-server do Codex mudo e fila presa (13/12/2026)
+
+Caso real numa máquina Linux: o `codex app-server` compartilhado de uma conta ficou vivo e sem responder
+por cerca de 8 h (quase todo em swap, threads paradas). Toda RPC vencia em 30 s; o pool só conferia se o
+pid existia e nunca o reiniciou. Numa sessão, um `turn/start` ficou sem resposta e a entrada virou incerta.
+Depois que o processo foi morto à mão e a sessão reabriu, toda mensagem nova ia para "adiada" com a sessão
+ociosa, para sempre.
+
+Causa no código: `async_transport_ready` (`runtime/codex.rs`) segura qualquer `turn/start`, `turn/steer`
+ou `thread/compact/start` da thread no mapa de RPCs, vencido ou não. Na reabertura, `restore` repõe a fase
+incerta da mesma geração como RPC vencida, e reabrir ou reiniciar o servidor não sobe a geração; com o pool,
+a resposta dela nunca chega à conexão nova (o multiplexador troca os ids). A desistência da entrega sem
+prova (`GiveUpUnproved`) só rodava no Claude.
+
+Provas unitárias, com a fila do caso reduzida: `mute_app_server_is_killed_and_every_session_sees_it_exit`
+(relógio pausado: o `turn/start` sem resposta derruba o processo nos 120 s, as duas sessões veem a saída
+depois do processo morto e do registro apagado, e a religação sobe outro);
+`mute_app_server_check_spares_a_long_turn_with_every_request_answered` (turno calado por 10 min com tudo
+respondido não derruba); `mute_app_server_check_spares_a_busy_process_that_still_talks` (pedido lento sem
+resposta com o processo ainda mandando notificação não derruba);
+`mute_app_server_turn_from_another_life_does_not_hold_the_reopened_queue` e
+`mute_app_server_entry_is_given_up_once_headless_codex_can_deliver`. O processo real travado não foi
+reproduzido, nem o `SIGKILL` num app-server de verdade.
+
+## MCP sem identidade no pool do Codex (13/12/2026)
+
+Relato de uma máquina Windows (Codex 0.173): numa conversa Codex sem terminal ligada ao pool, `who_am_i` e
+`whatsapp_chats` falhavam com `sessao_desconhecida`, enquanto `hangar-send --whoami` no shell da mesma
+conversa acertava. O ambiente do `codex app-server` e do `hangar-cano` do pool não tinha `CP_SESSION_KEY`
+nem `CP_SESSION_NAME`; a recarga da sessão voltava ao mesmo pool e não mudava nada. A identidade por thread
+ia só para `shell_environment_policy.set.*`.
+
+Medido com o `codex app-server` 0.177.3 contra um servidor MCP que registra os cabeçalhos: o override
+`mcp_servers.hangar.http_headers.X-Hangar-Key` no `config` do `thread/start` chega à conexão MCP daquela
+thread (duas threads no mesmo processo mandaram cada uma a sua chave), mantendo o `Authorization` do bloco;
+sem o override o cabeçalho sai vazio; override para um servidor que o `config.toml` não tem recusa o
+`thread/start` com `invalid transport`, e para um MCP stdio (`command`, sem `url`) com
+`http_headers is not supported for stdio`. O `config.toml` é relido a cada `thread/start`: o bloco gravado com
+o app-server já aberto valeu na thread seguinte, então a conferência do arquivo bate com o que o Codex carrega. A retomada de uma conversa já existente não foi medida (a thread de
+teste, sem login, não tinha rollout), nem o Windows.
+
+Prova unitária: `thread_config_sends_the_session_key_to_the_hangar_mcp_only_when_registered`.
+
+## Aviso repetido do Codex na conversa (13/12/2026)
+
+Numa sessão Codex, o mesmo "O servidor MCP `rea` não subiu" apareceu várias vezes seguidas na
+conversa. O app-server manda `mcpServer/startupStatus/updated` sem `threadId` a cada conversa que abre,
+e o processo compartilhado da conta (`codex_pool.rs`) repassa o que vem sem `threadId` a todas as
+sessões. O `notices_seen` do ator só evitava a repetição dentro da mesma vida: cada vida nova
+(religação ao processo, reinício do servidor) gravava outra linha. O id fixo reaproveita a regravação
+por `entry_id` que a fila já fazia para a falha de hook do Claude. O aviso com `threadId` ficou de fora:
+repetido numa vida nova, ele regravaria a linha antiga, que guarda a hora em que nasceu, e sumiria do
+fim da conversa. A nota que chega antes de a conversa existir chegou a esperar por ela, mas ficava
+perdida quando o `thread/start` falhava; sai na hora, sem id, e no pior caso a conversa ganha uma
+linha a mais.
+
+Depois do merge, numa sessão Codex com terminal, o aviso do MCP voltou a cada reinício do servidor:
+no Codex 0.177.3 o `mcpServer/startupStatus/updated` traz o `threadId` da própria conversa a cada
+retomada (o campo é opcional no esquema do `app-server generate-json-schema`), e a falha com
+`threadId` era tratada como ocorrência. A falha de subida de MCP passou a ter o id fixo sempre.
+
 ## Pool do Codex sem terminal depois do reinício (11/12/2026)
 
 Relatório de diagnóstico de uma máquina Windows: depois de cada atualização do servidor, sessões Codex sem
@@ -1740,6 +1840,19 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
 - **Regras globais:** o `agy` corta cada arquivo de regras em 24.000 bytes; o `~/.claude/CLAUDE.md` desta
   máquina tem ~37 KB, então o `AGENTS.md` ligado a ele chega cortado (o fim, com o bloco das sessões-irmãs,
   fica de fora). O aviso de `SessionStart` cobre o que o `agy` precisa do Hangar.
+
+## Antigravity conserva o contexto injetado na retomada (13/12/2026)
+
+No Linux, com conta real, o `agy` 1.5.30 reproduziu três códigos de teste enviados por
+`injectSteps` durante uma leitura. O `PostInvocation` de índice 0 inseriu um `systemMessage`.
+O `PreInvocation` de índice 1 inseriu outro `systemMessage` e um `ephemeralMessage`.
+
+Em outra conversa, com três códigos novos, a primeira resposta foi apenas `PRONTO`.
+Depois de remover os hooks do projeto e retomar com `--conversation`, o agy reproduziu
+os três códigos sem recebê-los no pedido nem chamar ferramentas. Até o conteúdo de
+`ephemeralMessage` continuava disponível no segundo turno. Por isso a memória beta no
+Antigravity mantém o índice de abertura e a busca explícita. Para habilitar a busca
+automática, a prova precisa demonstrar também que o resultado fica restrito ao turno.
 
 ## Antigravity reaberto mostra a conversa antes do primeiro pedido (29/11/2026)
 
@@ -2761,6 +2874,39 @@ processo `cat`, que devolveu a linha submetida. O observador continuou somente d
 e o servidor de teste foi encerrado. Os testes também cobrem retorno de erro após a única
 tentativa de recuperação, envio literal de `-c`, cliente explícito e isolamento do psmux.
 
+## Seleção do histórico entre agentes (12/12/2026)
+
+A adaptação inicial do [T3 Code](https://github.com/pingdotgg/t3code/blob/2933415fd/packages/provider-core/src/server/handoffBudget.ts)
+usou o número de tokens diretamente como bytes. A seleção compartilhada agora faz a mesma conversão
+de `handoffByteCap` do T3. O orçamento de 16.000 tokens é aproximado. A verificação da capacidade
+do Codex continua separada e usa o texto escolhido. A mesma seleção também serve ao resumo na
+mudança de máquina.
+
+Com a mesma fonte de 6.792.016 bytes da prova abaixo, o limite anterior levou 20 de 23 mensagens
+e o novo levou todas as 23. O dossiê com cabeçalho passou de 13.591 para 60.860 bytes, cerca de
+17.138 tokens com `o200k_base`. Após reiniciar o app-server do Codex, o pedido ao provedor simulado
+preservou os 24 itens, incluindo o cabeçalho. Na normalização e serialização dos 12 pares entre
+Claude, Codex, Antigravity e Kimi, um pedido de 32.999 bytes chegou inteiro ao formato de destino.
+Esta última prova não abriu sessões nos agentes.
+
+## Orçamento da transferência para o Codex (12/12/2026)
+
+A importação somava os bytes dos catálogos locais como se fossem tokens da conversa. Com o
+Codex 0.177.3, 435 ferramentas ocuparam 1.405.851 bytes e 351 skills mais 263.670 bytes no
+protocolo de consulta. Só as ferramentas já ultrapassavam o limite de compactação de 784.800
+tokens calculado para uma janela de 872.000. O agente monta o próprio conjunto de ferramentas.
+A transferência não precisa de `skills/list` nem de `mcpServerStatus/list`.
+
+O Hangar estima o texto localmente com `o200k_base`. A estimativa considera os itens selecionados,
+o modelo de instruções ativo, os arquivos de instruções e o aviso da troca. Preserva a reserva
+para continuar, as modalidades e o limite de compactação. O transporte continua limitado em bytes.
+A contagem pode diferir da que o provedor informa após o primeiro turno.
+
+Na prova isolada antes de ampliar a seleção, com um histórico Claude de 6.792.016 bytes, o dossiê
+ocupou 13.591 bytes (4.251 tokens estimados). Após reiniciar o app-server e retomar a conversa,
+o pedido capturado em um destino local simulado continha os 21 itens na ordem, com os mesmos
+textos e papéis. A prova não usou inferência externa.
+
 ## Transferência sem versão fixa do Codex (19/11/2026)
 
 A transferência recusava todo Codex diferente de 0.159.3 (`session_transfer_codex_version_unsupported`)
@@ -3029,6 +3175,12 @@ que permaneciam no mapa aguardando resposta tardia. A guarda exigia o mapa vazio
 a sessão ociosa. Os testes reproduzem a expiração de `hooks/list` e `config/batchWrite` e conferem
 o envio de `thread/compact/start`, além da recusa de outra compactação enquanto a primeira segue
 sem confirmação.
+
+Em 12/12/2026, o servidor recusou duas compactações de uma sessão sem terminal que recebeu e
+concluiu um turno entre elas. Após o reinício, a fila tinha 14 pares de `hooks/list` e
+`config/batchWrite` com escrita aceita e operação lógica incerta. O motor restaurava essas
+chamadas sem a continuação `hook_trust`, e elas bloqueavam a ociosidade indefinidamente.
+O descarte na restauração exige o prefixo interno `hook_trust:` e um desses dois métodos.
 
 A assinatura de eventos não pode impor Full Access: isso desfazia a permissão preservada pelo
 lançador. Monitor de estado e prévia também precisam sobreviver à troca do cliente. Falha ao
@@ -4942,6 +5094,59 @@ recupera buffering por `thread/read`/`thread/resume`; reiniciar o backend perde 
   ao carregar a config. O bloco fica lá como promessa vazia; testar Codex noutro modelo hoje só
   com provedor que fale Responses API (a OpenCode fala, mas a conta estava sem saldo).
 
+## Memória no primeiro pedido útil (13/12/2026)
+
+O índice de abertura continua independente. A busca só começa no envio do primeiro
+pedido útil. O servidor confirma a chave e o identificador da conversa, fixa o projeto,
+a geração da beta e o turno e só guarda referências enquanto o resultado espera.
+Ao recolher, confere de novo a autorização, o conteúdo e a revisão de cada nota.
+Um pedido cancelado, encerrado, expirado ou de outra conversa não pode transferir
+o resultado para a próxima. A consulta explícita continua disponível mesmo sem
+canal de entrega automática.
+
+As provas usaram CLIs reais com respostas locais simuladas. A contagem começa no
+envio do pedido e exclui a inicialização. Os tempos são amostras únicas e não incluem
+a latência do OpenRouter.
+
+- No Claude Code 2.1.346, o `prompt_id` identifica o envio, o fim e o `PostToolUse`.
+  A primeira chamada do modelo levou 26 ms com e sem beta no modo sem terminal, e
+  41 ms sem beta e 44 ms com beta no terminal. O contexto chegou na segunda chamada
+  aos 64 ms e 91 ms respectivamente. Com a primeira coleta ainda pendente, chegou
+  aos 103 ms depois da segunda ferramenta. A CLI conserva o anexo técnico no JSONL.
+  Ele não vira mensagem do dono, resumo ou texto do diário do Hangar.
+- No Codex 0.177.3, `turn/steer` com texto vazio ainda gerou outra fala do usuário.
+  `thread/inject_items` não limita a entrega por turno. Os hooks da conversa usam
+  `turn_id`, preservam os hooks pessoais e enviam só referências geradas pelo servidor.
+  Em stdio a primeira solicitação levou 101 ms sem hooks e 82 ms com hooks, com
+  referência aos 156 ms. No WebSocket a primeira solicitação levou 268 ms e a
+  referência chegou aos 554 ms. O teste do pool isolou duas chaves e uma conversa
+  sem a beta. Resposta direta e interrupção não geraram outra mensagem.
+- Pi 1.5.0 e omp 18.1.11 aceitaram uma referência no pedido ao provedor após o
+  resultado da ferramenta, só no formato de chat comprovado. A partir do evento
+  de envio, o Pi levou 35 ms sem beta e 108 ms com beta até a primeira chamada.
+  No omp foram 67 ms e 150 ms. Esses tempos incluem a consulta local ao índice
+  já existente. As referências chegaram aos 179 e 270 ms. O bloco não apareceu
+  no histórico gravado. O Kimi 2.8.1 não entregou os formatos de contexto testados.
+  Na [prova com conta real](#antigravity-conserva-o-contexto-injetado-na-retomada-13122026),
+  o Antigravity 1.5.30 reproduziu os três códigos mesmo no turno seguinte, com os hooks
+  já removidos. Os dois agentes mantêm a busca explícita.
+
+## Índice privado na abertura (13/12/2026)
+
+Com o Claude Code 2.1.346 em ambiente isolado e respostas HTTP simuladas, tanto na abertura
+quanto na retomada, a requisição continha uma ocorrência do marcador de `CLAUDE.md`. Com a
+beta desligada, havia também uma do marcador de `MEMORY.md` e zero do índice do Hangar.
+Com a beta ligada, as contagens ficaram em zero para `MEMORY.md` e uma para o Hangar.
+A injeção pelo envio do prompt podia reaparecer no histórico. Por isso só o evento
+`SessionStart` entrega o índice ao Claude. O orçamento é de oito notas vigentes e 4.096 bytes
+UTF-8, incluindo aviso de omissão e referências por ID.
+
+O lançador define `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` antes da partida e conserva a escolha
+herdada para relançamentos com a beta desligada. A reserva sem identidade confirmada não
+pode receber o índice. O Hangar não altera os arquivos do Claude nem desinstala plugins.
+Pi e omp usam a ponte da conversa principal e o Antigravity usa o hook de abertura.
+Codex e Kimi consultam sob demanda pela integração disponível na sessão.
+
 ## Memórias do Claude no Codex (11/09/2026, CLI 0.154.0)
 
 **A memória do Claude só é detectada com uma CONVERSA ao lado dela, e não basta o arquivo existir.**
@@ -6638,8 +6843,8 @@ entre contas Claude.
 A referência é `packages/provider-core/src/server/handoffBudget.ts` e
 `apps/server/src/orchestration-v2/ContextHandoffDelivery.ts` do T3 Code. O algoritmo de seleção
 foi adaptado para Rust, com a licença em `hangar-conversation-transfer/LICENSE-T3`.
-O limite inicial é de 16.000 bytes, limitado a 64.000, cobrando conservadoramente o JSON e a
-atribuição; a importação Codex ainda confere a capacidade efetiva e reserva espaço para continuar.
+A seleção começou com 16.000 bytes, incluindo o JSON e a atribuição. A [correção da unidade](#seleção-do-histórico-entre-agentes-12122026)
+ampliou o limite para 64.000 bytes. A importação Codex ainda confere a capacidade efetiva e reserva espaço para continuar.
 A fonte completa fica em disco e é citada no contexto, permitindo recuperar o que ficou fora.
 Não há resumo gerado por outro modelo.
 

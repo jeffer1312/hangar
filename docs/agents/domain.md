@@ -23,7 +23,7 @@ lugar de verdade é exatamente o defeito que este repo está tentando consertar.
 
 ## Use o vocabulário que já existe
 
-Quatro palavras deste domínio se confundem entre si. Use-as como definidas aqui:
+Use os termos deste domínio com os sentidos abaixo.
 
 | Termo | O que é | Onde mora |
 |---|---|---|
@@ -31,7 +31,11 @@ Quatro palavras deste domínio se confundem entre si. Use-as como definidas aqui
 | **peer** | outra máquina que **este backend** alcança, para recado `servidor::sessao` | `backend/peers.json`, 0600, no disco do servidor |
 | **conta** (ou perfil) | um config dir do Claude Code — `~/.claude-<nome>`, com credencial e histórico próprios | disco, marcador `.hangar-conta` |
 | **motor** (engine) | um provedor não-Anthropic para uma sessão; só troca variáveis de ambiente | `~/.claude/engines.json` |
-| **sonho** (dreaming) | passada fora da sessão que relê as transcrições de um projeto e corrige a pasta `memory/` do Claude Code: confere cada nota, marca a velha com data, junta duplicadas e refaz o `MEMORY.md`. Não é a nota que o agente grava durante a sessão, nem a compactação do contexto | uma máquina sonha por todas; spec em `docs/superpowers/specs/2026-11-13-sonho-da-memoria-design.md` |
+| **memória privada** | acervo do dono em um servidor, separado por projeto e reutilizado entre agentes e contas. A beta começa desligada. | `crates/hangar-memory` e `crates/hangar-server/src/memory.rs` |
+| **projeto da memória** | escopo resolvido pelo servidor a partir da sessão privada. Worktrees e origens Git equivalentes compartilham a chave. Sem origem segura, a chave deriva do caminho canônico local. | `crates/hangar-memory/src/project.rs` |
+| **nota** | registro do projeto com ID estável, revisões, validade, fonte opcional e vínculos. Pode representar uma decisão, uma solução ou um resumo. Esquecer uma nota cria uma marca de exclusão que prevalece sobre as revisões. | `crates/hangar-memory/src/store.rs`. O índice SQLite é reconstruível. |
+| **captura** | leitura incremental de mensagens elegíveis para gerar o resumo de uma sessão. O modo manual é o padrão. Pausar a captura de um projeto preserva as notas e exclui do resumo o intervalo pausado. | `crates/hangar-server/src/memory/summary.rs` |
+| **Sonho** (dreaming) | revisão fora da sessão. Na beta de memória, a máquina escolhida cria uma síntese vinculada às fontes do acervo local dos projetos habilitados. Com a beta desligada, revisa as transcrições e os arquivos de memória do Claude. | `crates/hangar-dream` e `crates/hangar-server/src/dream/` |
 | **balanceamento** | a escolha, feita pelo servidor na abertura, da máquina onde nasce uma sessão nova cujo pedido não disse a máquina. Olha regras do dono, mesma pasta, trabalho não publicado e limites de carga; não move sessão já aberta e nunca vence a máquina escolhida à mão | spec em `docs/superpowers/specs/2026-11-27-balanceamento-de-sessoes-design.md` |
 | **cofre** | as senhas do dono guardadas pelo Hangar, uma lista só, numa **máquina dona**; as outras máquinas pedem a ela pelos peers. Cada senha é **pedir sempre** (o uso por agente abre cartão de aprovação) ou **liberada**. Não é o chaveiro do sistema: a chave do cofre mora nele, e por isso um processo do mesmo usuário, o agente inclusive, consegue abrir o cofre; a aprovação barra o uso normal, não um agente decidido a burlá-la | máquina dona: a que tem o `vault.bin`, escolhida na tela Cofre |
 

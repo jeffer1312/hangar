@@ -1,0 +1,444 @@
+use super::*;
+use crate::store::Draft;
+
+const CHANNEL: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn edit(store: &Store, id: &str, revision: u64, body: &str) {
+    store
+        .save(Draft {
+            id: Some(id.into()),
+            expected_revision: revision,
+            title: "Decisão".into(),
+            body: body.into(),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+fn send(source: &Store, dest: &Store) -> Cursor {
+    let after = received(dest, CHANNEL).unwrap();
+    let transfer = batch(source, &after, MAX_BYTES).unwrap();
+    assert!(!transfer.more);
+    apply(dest, CHANNEL, transfer).unwrap()
+}
+
+#[test]
+fn offline_edits_converge_only_after_a_choice_and_rebuild_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("desktop"));
+    let b = Store::new(&dir.path().join("notebook"));
+    edit(&a, "rota", 0, "Inicial");
+    send(&a, &b);
+    edit(&a, "rota", 1, "Azul");
+    edit(&b, "rota", 1, "Verde");
+    send(&a, &b);
+    send(&b, &a);
+    for store in [&a, &b] {
+        assert!(store.search("", 5).unwrap().is_empty());
+        let note = store.get("rota").unwrap();
+        assert_eq!(note.validity, Validity::Conflicted);
+        assert!(matches!(
+            store.save(Draft {
+                id: Some(note.id),
+                expected_revision: note.revision,
+                title: note.title,
+                body: note.body,
+                pinned: true,
+                ..Default::default()
+            }),
+            Err(Error::Conflict)
+        ));
+        let mut options: Vec<_> = status(store)
+            .unwrap()
+            .conflicts
+            .remove(0)
+            .choices
+            .into_iter()
+            .map(|c| c.body)
+            .collect();
+        options.sort();
+        assert_eq!(options, ["Azul", "Verde"]);
+    }
+    let selected = status(&a).unwrap().conflicts[0]
+        .choices
+        .iter()
+        .find(|choice| choice.body == "Verde")
+        .unwrap()
+        .hash
+        .clone();
+    resolve(&a, "rota", &selected).unwrap();
+    assert!(matches!(
+        resolve(&a, "rota", &selected),
+        Err(Error::Conflict)
+    ));
+    send(&a, &b);
+    send(&b, &a);
+    for store in [&a, &b] {
+        assert!(status(store).unwrap().conflicts.is_empty());
+        assert!(store.search("Azul", 5).unwrap().is_empty());
+        assert_eq!(store.search("Verde", 5).unwrap()[0].body, "Verde");
+        assert_eq!(store.history("rota").unwrap().len(), 4);
+    }
+}
+
+#[test]
+fn sequenced_delivery_is_bounded_and_old_packets_cannot_rewind_a_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("desktop"));
+    let b = Store::new(&dir.path().join("notebook"));
+    edit(&a, "a", 0, &"A".repeat(64 * 1024));
+    edit(&a, "b", 0, &"B".repeat(64 * 1024));
+    let first = batch(&a, &Cursor::default(), 100_000).unwrap();
+    let next = batch(&a, &first.end, 100_000).unwrap();
+    assert!(first.more && !next.more);
+    assert!(encode(&first).unwrap().len() <= 100_000);
+    assert!(encode(&next).unwrap().len() <= 100_000);
+    assert_eq!(apply(&b, CHANNEL, next.clone()).unwrap(), Cursor::default());
+    assert!(b.current_notes().unwrap().is_empty());
+    let mut forged = first.clone();
+    forged.end.hash = CHANNEL.into();
+    assert!(matches!(apply(&b, CHANNEL, forged), Err(Error::Invalid)));
+    assert_eq!(received(&b, CHANNEL).unwrap(), Cursor::default());
+    assert_eq!(apply(&b, CHANNEL, first.clone()).unwrap(), first.end);
+    let head = apply(&b, CHANNEL, next.clone()).unwrap();
+    assert_eq!(head, next.end);
+    assert_eq!(apply(&b, CHANNEL, first.clone()).unwrap(), first.end);
+    assert_eq!(received(&b, CHANNEL).unwrap(), head);
+    assert_eq!(apply(&b, CHANNEL, next).unwrap(), head);
+    let reopened = Store::new(&b.root);
+    assert_eq!(received(&reopened, CHANNEL).unwrap(), head);
+    assert_eq!(reopened.history("a").unwrap().len(), 1);
+    assert_eq!(reopened.history("b").unwrap().len(), 1);
+}
+
+#[test]
+fn a_delete_beats_a_concurrent_edit_and_an_older_backup_even_on_a_new_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let restored = Store::new(&dir.path().join("restored"));
+    edit(&a, "rota", 0, "Inicial");
+    send(&a, &b);
+    send(&a, &restored);
+    edit(&b, "rota", 1, "Alterada");
+    a.delete("rota", 1).unwrap();
+    send(&b, &a);
+    send(&a, &b);
+    edit(&restored, "rota", 1, "Cópia antiga");
+    let stale = batch(&restored, &Cursor::default(), MAX_BYTES).unwrap();
+    apply(&a, &fingerprint(b"outro"), stale).unwrap();
+    send(&a, &restored);
+    for store in [&a, &b, &restored] {
+        assert!(store.is_deleted("rota").unwrap());
+        assert!(store.current_notes().unwrap().is_empty());
+        assert!(status(store).unwrap().conflicts.is_empty());
+    }
+    let copy = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    assert!(copy.frames.iter().all(|frame| frame.content.is_none()));
+    let fresh = Store::new(&dir.path().join("fresh"));
+    apply(&fresh, CHANNEL, copy).unwrap();
+    assert!(fresh.is_deleted("rota").unwrap());
+    assert!(store::revisions(&fresh, "rota").unwrap().is_empty());
+}
+
+#[test]
+fn a_diverged_sender_restores_the_common_prefix_without_losing_local_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let backup = Store::new(&dir.path().join("backup"));
+    edit(&a, "comum", 0, "Comum");
+    send(&a, &backup);
+    edit(&a, "antes", 0, "Antes da restauração");
+    let old = send(&a, &b);
+    edit(&backup, "depois", 0, "Depois da restauração");
+    assert!(!is_current(&backup, &old).unwrap());
+    let resend = batch(&backup, &old, MAX_BYTES).unwrap();
+    assert_eq!(resend.after, Cursor::default());
+    let confirmed = apply(&b, CHANNEL, resend).unwrap();
+    assert!(is_current(&backup, &confirmed).unwrap());
+    assert_eq!(b.current_notes().unwrap().len(), 3);
+    send(&b, &backup);
+    assert_eq!(backup.current_notes().unwrap().len(), 3);
+}
+
+#[test]
+fn only_current_note_fields_travel_and_the_recipient_rebuilds_relations() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Obsoleta");
+    status(&a).unwrap();
+    edit(&a, "origem", 0, "Fonte");
+    edit(
+        &a,
+        "rota",
+        1,
+        "Ver [Origem](/origem.md) em /home/exemplo/src e token=oculto",
+    );
+    std::fs::write(a.root.join("pending.json"), b"tarefa").unwrap();
+    let copy = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    assert!(copy.frames[0].content.is_none());
+    apply(&b, CHANNEL, copy).unwrap();
+    assert_eq!(b.history("rota").unwrap().len(), 1);
+    assert_eq!(
+        b.get("rota").unwrap().body,
+        "Ver [Origem](/origem.md) em … e token=***"
+    );
+    assert_eq!(b.get("origem").unwrap().backlinks, ["rota"]);
+    assert!(!b.root.join("pending.json").exists());
+}
+
+#[test]
+fn invalid_publication_destination_keeps_local_history_and_writes_no_pending_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "a", 0, "Primeira");
+    edit(&a, "b", 0, "Segunda");
+    edit(&b, "c", 0, "Local");
+    let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    status(&b).unwrap();
+    b.rebuild().unwrap();
+    let obstacle = b.root.join("b.md");
+    std::fs::create_dir(&obstacle).unwrap();
+    assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
+    assert!(!b.root.join("a.md").exists());
+    assert!(!b.root.join("replica.pending").exists());
+    assert_eq!(received(&b, CHANNEL).unwrap(), Cursor::default());
+    assert_eq!(b.history("c").unwrap()[0].body, "Local");
+    std::fs::remove_dir(&obstacle).unwrap();
+    assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
+}
+
+#[test]
+fn interrupted_publication_recovers_before_acknowledging_or_accepting_a_new_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "a", 0, "Primeira");
+    edit(&a, "b", 0, "Segunda");
+    let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    status(&b).unwrap();
+    let obstacle = b.root.join("index.sqlite3");
+    std::fs::create_dir(&obstacle).unwrap();
+    assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
+    assert!(b.root.join("replica.pending").is_file());
+    assert!(received(&b, CHANNEL).is_err());
+    std::fs::remove_dir(obstacle).unwrap();
+    let reopened = Store::new(&b.root);
+    edit(&reopened, "b", 1, "Depois da queda");
+    assert_eq!(received(&reopened, CHANNEL).unwrap(), transfer.end);
+    apply(&reopened, CHANNEL, transfer).unwrap();
+    assert_eq!(reopened.search("queda", 1).unwrap()[0].revision, 2);
+    assert_eq!(reopened.history("a").unwrap().len(), 1);
+}
+
+#[test]
+fn interrupted_publication_retries_directory_sync_before_confirming_the_batch() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "a", 0, "Primeira");
+    edit(&a, "b", 0, "Segunda");
+    edit(&b, "c", 0, "Local");
+    let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    status(&b).unwrap();
+    let obstacle = b.root.join("index.sqlite3");
+    if obstacle.exists() {
+        fs::remove_file(&obstacle).unwrap();
+    }
+    fs::create_dir(&obstacle).unwrap();
+    assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
+    assert_eq!(b.history("c").unwrap()[0].body, "Local");
+    assert!(b.history("a").is_err());
+    fs::remove_dir(&obstacle).unwrap();
+    // Estado de uma queda entre a gravação do arquivo e o commit/fsync do diretório.
+    fs::copy(a.root.join("a.md"), b.root.join("a.md")).unwrap();
+    let reached = std::cell::Cell::new(false);
+    let recovery = journal::recover_with(&b, None, |dir| {
+        assert_eq!(dir, b.root);
+        reached.set(true);
+        Err(Error::Unavailable)
+    });
+    assert!(reached.get());
+    assert!(matches!(recovery, Err(Error::Unavailable)));
+    assert!(b.root.join("replica.pending").is_file());
+    assert_eq!(received(&b, CHANNEL).unwrap(), transfer.end);
+    assert_eq!(b.history("b").unwrap().len(), 1);
+    assert!(!b.root.join("replica.pending").exists());
+}
+
+#[test]
+fn undo_hides_the_import_across_machines_but_a_new_explicit_import_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let import = || {
+        let preview = crate::portable::preview("# Origem\nTexto").unwrap();
+        let digest = preview.digest.clone();
+        let id = preview.entries[0].id.clone();
+        crate::portable::import(&a, preview, &digest, vec![id])
+            .unwrap()
+            .0
+    };
+    let first = import();
+    send(&a, &b);
+    crate::portable::undo(&a, &first).unwrap();
+    send(&a, &b);
+    assert!(b.current_notes().unwrap().is_empty());
+    assert_eq!(status(&b).unwrap().notes, 0);
+    import();
+    send(&a, &b);
+    assert_eq!(b.search("Texto", 1).unwrap()[0].revision, 2);
+}
+
+#[test]
+fn restored_backup_fills_a_header_only_page_without_reviving_superseded_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let backup = Store::new(&dir.path().join("backup"));
+    let b = Store::new(&dir.path().join("b"));
+    let c = Store::new(&dir.path().join("c"));
+    edit(&a, "rota", 0, "Inicial");
+    send(&a, &backup);
+    edit(&a, "rota", 1, &"B".repeat(64 * 1024));
+    let first = batch(&a, &Cursor::default(), 4096).unwrap();
+    assert!(first.more && first.frames[0].content.is_none());
+    let cursor = apply(&b, CHANNEL, first).unwrap();
+    send(&b, &c);
+    assert!(b.current_notes().unwrap().is_empty());
+    assert!(c.current_notes().unwrap().is_empty());
+
+    let replay = batch(&backup, &Cursor::default(), MAX_BYTES).unwrap();
+    assert_eq!(replay.end, cursor);
+    assert_eq!(apply(&b, CHANNEL, replay.clone()).unwrap(), cursor);
+    assert_eq!(apply(&b, CHANNEL, replay.clone()).unwrap(), cursor);
+    send(&b, &c);
+    for store in [&b, &c] {
+        assert_eq!(store.get("rota").unwrap().body, "Inicial");
+        assert_eq!(store.history("rota").unwrap().len(), 1);
+    }
+
+    let current = send(&a, &b);
+    assert_eq!(apply(&b, CHANNEL, replay.clone()).unwrap(), replay.end);
+    assert_eq!(received(&b, CHANNEL).unwrap(), current);
+    assert_eq!(b.get("rota").unwrap().body, "B".repeat(64 * 1024));
+    assert_eq!(b.history("rota").unwrap().len(), 2);
+    assert!(status(&b).unwrap().conflicts.is_empty());
+    b.delete("rota", 2).unwrap();
+    assert_eq!(apply(&b, CHANNEL, replay).unwrap(), cursor);
+    assert_eq!(received(&b, CHANNEL).unwrap(), current);
+    assert!(b.is_deleted("rota").unwrap());
+}
+
+#[test]
+fn restored_pages_acknowledge_only_the_text_sent_in_each_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = Store::new(&dir.path().join("origin"));
+    let backup = Store::new(&dir.path().join("backup"));
+    let dest = Store::new(&dir.path().join("dest"));
+    let body = "A".repeat(64 * 1024);
+    for id in ["a", "b", "c", "d", "e"] {
+        edit(&origin, id, 0, &body);
+    }
+    let mut position = Cursor::default();
+    for _ in 0..3 {
+        let page = batch(&origin, &position, MAX_BYTES).unwrap();
+        position = apply(&backup, CHANNEL, page).unwrap();
+    }
+    for id in ["a", "b", "c"] {
+        edit(&origin, id, 1, &"B".repeat(64 * 1024));
+    }
+    let partial = batch(&origin, &Cursor::default(), MAX_BYTES).unwrap();
+    assert_eq!(partial.end.seq, 5);
+    let previous = apply(&dest, CHANNEL, partial).unwrap();
+    assert_eq!(dest.current_notes().unwrap().len(), 2);
+    let mut next = Cursor::default();
+    for count in [2, 4, 5] {
+        let page = batch(&backup, &next, MAX_BYTES).unwrap();
+        next = apply(&dest, CHANNEL, page).unwrap();
+        assert_eq!(next.seq, count);
+        assert_eq!(received(&dest, CHANNEL).unwrap(), previous);
+    }
+    assert_eq!(dest.current_notes().unwrap().len(), 5);
+    assert_eq!(dest.get("c").unwrap().body, body);
+}
+
+#[test]
+fn portable_paths_at_field_limits_still_fit_after_redaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let field = |limit: usize| format!("{} ~/", "a".repeat(limit - 3));
+    let note = a
+        .save(Draft {
+            title: field(512),
+            body: field(64 * 1024),
+            evidence: Some(field(4096)),
+            ..Draft::default()
+        })
+        .unwrap();
+    send(&a, &b);
+    let copy = b.get(&note.id).unwrap();
+    assert_eq!(copy.title, note.title.replace("~/", "*"));
+    assert_eq!(copy.body, note.body.replace("~/", "*"));
+    assert_eq!(copy.evidence, note.evidence.map(|s| s.replace("~/", "*")));
+}
+
+fn import_source(store: &Store) -> String {
+    let preview = crate::portable::preview("# Origem\nTexto").unwrap();
+    let digest = preview.digest.clone();
+    let id = preview.entries[0].id.clone();
+    crate::portable::import(store, preview, &digest, vec![id])
+        .unwrap()
+        .0
+}
+
+#[test]
+fn undo_of_an_independent_import_preserves_the_other_machines_reimport() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let first = import_source(&a);
+    let second = import_source(&b);
+    status(&a).unwrap();
+    let old = batch(&b, &Cursor::default(), MAX_BYTES).unwrap();
+    crate::portable::undo(&a, &first).unwrap();
+    crate::portable::undo(&b, &second).unwrap();
+    status(&a).unwrap();
+    status(&b).unwrap();
+    let last = import_source(&a);
+    send(&a, &b);
+    send(&b, &a);
+    send(&a, &b);
+    for store in [&a, &b] {
+        apply(store, &fingerprint(b"backup"), old.clone()).unwrap();
+        assert!(status(store).unwrap().conflicts.is_empty());
+        let notes = store.current_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].evidence, Some(format!("Importação {last}")));
+    }
+}
+
+#[test]
+fn undo_of_one_conflicting_import_restores_the_remaining_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let first = import_source(&a);
+    let other = import_source(&b);
+    send(&a, &b);
+    assert_eq!(status(&b).unwrap().conflicts.len(), 1);
+    crate::portable::undo(&a, &first).unwrap();
+    send(&a, &b);
+    send(&b, &a);
+    for store in [&a, &b] {
+        assert!(status(store).unwrap().conflicts.is_empty());
+        let notes = store.current_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].evidence, Some(format!("Importação {other}")));
+    }
+}

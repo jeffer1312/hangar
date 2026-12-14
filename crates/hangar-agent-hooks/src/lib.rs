@@ -1,6 +1,6 @@
 //! Hooks de marcador dos agentes (Claude e Codex) como subcomandos do `hangar-server`: leem o evento
 //! JSON no stdin e gravam `<config>/.hangar-{state,active,prompt,preview,askq}` sem servidor, sem
-//! interpretador e sem rede (só o Jev do `nav-hook` sai dela). Todo hook sai 0: um hook nosso nunca
+//! interpretador. A memória privada consulta o servidor local e só o Jev do `nav-hook` usa a rede externa. Um hook nosso nunca
 //! barra o agente.
 #![deny(unsafe_code)]
 
@@ -8,11 +8,14 @@ pub mod askq;
 mod input;
 pub mod log;
 mod marker;
+mod memory;
 pub mod nav;
 pub mod preview;
 mod sessions;
 pub mod state;
 pub mod tree;
+
+pub use memory::{brief as memory_brief, recall, recall_request};
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -37,6 +40,7 @@ pub struct Context {
 
 /// As variáveis que algum hook lê. `PATH` vai junto para o `tmux` do `nav-hook` ser achado pelo mesmo.
 const VARS: &[&str] = &[
+    "CP_PROVIDER", "CP_SESSION_NAME", "HANGAR_MEMORY_BETA",
     "CLAUDE_CONFIG_DIR", "CP_SESSION_KEY", "HANGAR_CANO_KEY", "TMUX", "TMUX_PANE", "HANGAR_JEV", "TYPESAFE_API_KEY",
     "JEV_ENDPOINT", "JEV_MODEL", "LOCALAPPDATA", "PATH",
 ];
@@ -93,11 +97,18 @@ fn nav_hook(stdin: &[u8], context: &Context) -> Outcome {
 }
 
 /// O subcomando inteiro: stdin do agente, ambiente do processo, saídas e código.
-pub fn run(mode: &str) -> ExitCode {
+pub fn run(mode: &str, local_server: impl FnOnce() -> Result<(String, String), String>) -> ExitCode {
     let mut stdin = Vec::new();
     let read = std::io::stdin().lock().read_to_end(&mut stdin);
     let outcome = match read {
-        Ok(_) => handle(mode, &stdin, &Context::from_process()).unwrap_or_else(|| Outcome { code: 2, ..Outcome::default() }),
+        Ok(_) => {
+            let context = Context::from_process();
+            let mut outcome = handle(mode, &stdin, &context).unwrap_or_else(|| Outcome { code: 2, ..Outcome::default() });
+            if mode == "state-hook" && let Some(output) = memory::output(&stdin, &context, local_server) {
+                outcome.stdout = output;
+            }
+            outcome
+        }
         // Só a prévia avisava a falha de leitura; os outros calavam.
         Err(_) if mode == "preview-hook" => preview::failure("OSError"),
         Err(_) => Outcome::default(),

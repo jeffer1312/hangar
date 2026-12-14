@@ -156,6 +156,7 @@ pub struct CallMeta {
 pub struct Recorder {
     dir: PathBuf,
     workdir: PathBuf,
+    private: bool,
     project: usize,
     next: AtomicUsize,
     calls: Mutex<Vec<CallMeta>>,
@@ -168,11 +169,18 @@ impl Recorder {
         Self {
             dir,
             workdir: workdir.to_path_buf(),
+            private: false,
             project,
             next: AtomicUsize::new(0),
             calls: Mutex::new(Vec::new()),
             unrecorded: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// A revisão fica no acervo. Excluí-la também precisa retirá-la do histórico.
+    pub(super) fn private(mut self) -> Self {
+        self.private = true;
+        self
     }
 
     pub fn unrecorded(&self) -> bool {
@@ -238,7 +246,7 @@ impl Observer for Recorder {
 
     fn line(&self, n: usize, line: &str) {
         let read = steps::parse(line, &self.workdir);
-        let parsed: Vec<Step> = read.steps.into_iter().map(scrub).collect();
+        let parsed: Vec<Step> = if self.private { Vec::new() } else { read.steps.into_iter().map(scrub).collect() };
         if !parsed.is_empty() && self.append(n, &parsed).is_err() {
             self.unrecorded.store(true, Ordering::SeqCst);
         }

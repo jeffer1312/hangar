@@ -15,6 +15,7 @@ use crate::accounts::AccountService;
 use crate::list::bridge::ListError;
 use crate::list::mux::Pane;
 use crate::routes::AppState;
+use crate::runtime::codex_launch::recall;
 use crate::startup::Readiness;
 
 type Discovered = (Arc<Vec<SessionRow>>, Arc<Vec<Pane>>, bool);
@@ -55,7 +56,7 @@ async fn round(state: Arc<AppState>) -> bool {
         let now = SystemTime::now();
         // Descoberta parcial não diz quem está aberto: os retratos do agy ficam nesta rodada.
         let agy = discovered.as_ref().ok().filter(|found| !found.2).map(|(rows, _, _)| agy_conversations(rows));
-        let mut swept = sweep(discovered, recorded, &bases, now);
+        let mut swept = sweep(discovered, recorded, &bases, &accounts.env.home, now);
         if let (Ok((report, _)), Some(live)) = (&mut swept, agy) {
             let data = hangar_antigravity::Account::default().data_dir(&accounts.env.home);
             merge(report, hangar_sidecar_prune::prune_conversations(&data, hangar_antigravity::status::DIR, &live, now));
@@ -122,11 +123,17 @@ fn verdict(swept: Result<(Report, Option<&'static str>), &'static str>, catalog:
 
 /// Descoberta que falhou pula a rodada inteira: sem ela nem a sobra de tmp sai. O `Option` é o
 /// motivo de uma rodada que rodou sem saber quem estava vivo.
-fn sweep(discovered: Result<Discovered, ListError>, recorded: io::Result<Recorded>, bases: &[PathBuf], now: SystemTime)
+fn sweep(discovered: Result<Discovered, ListError>, recorded: io::Result<Recorded>, bases: &[PathBuf], home: &Path, now: SystemTime)
     -> Result<(Report, Option<&'static str>), &'static str> {
     let (rows, panes, partial) = discovered.map_err(|error| error.code)?;
     let (live, degraded) = live(&rows, &panes, partial, recorded);
-    Ok((hangar_sidecar_prune::prune(bases, &live, now), degraded))
+    let mut report = hangar_sidecar_prune::prune(bases, &live, now);
+    // O Codex usa a pasta padrão mesmo quando todas as contas Claude ficam fora dela.
+    let base = recall::marker_base(home);
+    if !bases.contains(&base) && let Some(stems) = live.stems.as_ref().filter(|s| !s.is_empty()) {
+        merge(&mut report, hangar_sidecar_prune::prune_conversations(&base, recall::MARKERS, stems, now));
+    }
+    Ok((report, degraded))
 }
 
 fn live(rows: &[SessionRow], panes: &[Pane], partial: bool, recorded: io::Result<Recorded>) -> (Live, Option<&'static str>) {
@@ -227,8 +234,28 @@ mod tests {
         let tmp = old_file(&base.join(".hangar-preview"), "a.json.tmp");
         let marker = old_file(&base.join(".hangar-active"), "x.json");
         let failed = Err(ListError { code: "list_bridge_unavailable", detail: "descoberta indisponível" });
-        assert_eq!(sweep(failed, Ok(Recorded::default()), &[base], now()), Err("list_bridge_unavailable"));
+        assert_eq!(sweep(failed, Ok(Recorded::default()), &[base], dir.path(), now()), Err("list_bridge_unavailable"));
         assert!(dead.exists() && tmp.exists() && marker.exists());
+    }
+
+    #[test]
+    fn memory_recall_codex_prunes_only_its_markers_outside_the_claude_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let other = home.join("conta");
+        fs::create_dir_all(&other).unwrap();
+        let default = home.join(".claude");
+        let markers = default.join(".hangar-recall");
+        let dead = old_file(&markers, "encerrada.json");
+        let live = old_file(&markers, "viva.json");
+        let status = old_file(&default.join(".hangar-status"), "encerrada.json");
+        let discovered = |partial| Ok((Arc::new(vec![row("codex", Some("/p/viva.jsonl"))]), Arc::new(vec![]), partial));
+        let run = |partial| sweep(discovered(partial), Ok(Recorded::default()), std::slice::from_ref(&other), home, now()).unwrap();
+        run(true);
+        assert!(dead.exists());
+        let (report, _) = run(false);
+        assert_eq!(report.total(), 1);
+        assert!(!dead.exists() && live.exists() && status.exists());
     }
 
     #[test]

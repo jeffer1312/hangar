@@ -180,7 +180,7 @@ pub fn scan_roots(home: &Path, env: &BTreeMap<String, String>, runtime: &Value) 
 /// `_allowed_scan_root`: a pasta da worktree mora numa raiz liberada (a do convidado, para ele).
 fn allowed_root(host: &dyn OpenHost, caller: &OpenCaller, cwd: &str, runtime: &Value) -> Result<PathBuf, OpenError> {
     let roots = match caller {
-        OpenCaller::Guest { root } => vec![root.clone()],
+        OpenCaller::Guest { root, .. } => vec![root.clone()],
         OpenCaller::Owner => scan_roots(host.home(), host.env(), runtime),
     };
     let target = Path::new(cwd).canonicalize().unwrap_or_else(|_| PathBuf::from(cwd));
@@ -446,9 +446,19 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
     orphan: Option<&super::fallen::Fallen>)
     -> Result<Opened, OpenError> {
     let Resolved { mut spec, mut warnings, provider_source, initial_prompt, remember_provider, previous_non_plan, resume, fork, restore } = resolved;
-    // A do convidado nunca volta num modo que age sozinho, nem pelo spec gravado.
-    if matches!(caller, OpenCaller::Guest { .. }) && spec.keep_guest_mode() {
+    // A do convidado marcado nunca volta num modo que age sozinho, nem pelo spec gravado.
+    if matches!(caller, OpenCaller::Guest { asks_approval: true, .. }) && spec.keep_guest_mode() {
         warnings.push("o modo gravado agia sem pedir aprovação; a sessão do convidado voltou ao que pergunta".into());
+    }
+    // A primeira chamada do agente pode anteceder o registro do convidado.
+    if matches!(caller, OpenCaller::Guest { .. }) {
+        let identity = hangar_memory::privacy::Identity {
+            name: &spec.name, life: "", key: Some(&spec.key), sid: resume.as_deref().or(spec.conversation.as_deref()),
+        };
+        hangar_memory::privacy::share(&host.home().join(".hangar"), identity).map_err(|err| match err {
+            hangar_memory::Error::Conflict => OpenError::new(404, "erro_transcript_nao_encontrado", "conversa não encontrada"),
+            _ => creation("não foi possível conferir a privacidade da conversa"),
+        })?;
     }
     let _claim = match adopting.as_deref_mut().and_then(|a| a.claim_for(&spec.name)) {
         Some(claim) => claim,
@@ -819,6 +829,7 @@ async fn claude_plan(host: &dyn OpenHost, spec: &SessionSpec, sid: &str, read_on
         None => None,
     };
     let ctx = claude::ClaudeContext { plugin_roots: &roots, bridge: bridge.as_ref(), bridge_key: &key, runtime_config: runtime,
+        memory_beta: hangar_memory::settings::enabled(&host.home().join(".hangar")),
         server_env: host.env(), settings: settings.as_ref(), settings_file: settings_file.as_deref(), read_only, windows, initial_prompt, engine_route: route.as_ref(),
         resume, allow_bypass: false };
     let pane = claude::pane(spec, sid, &ctx);
@@ -1201,6 +1212,14 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             return Err(OpenError::new(500, "erro_criacao_sessao", format!("o prompt inicial não entrou na fila: {}", error.message)).because("first_message_unqueued"));
         }
     }
+    // O prompt passado no comando pode aparecer no transcript antes da confirmação do pane.
+    let in_command = (claude && !host.terminal().windows) || codex_home.is_some();
+    let initial = if spec.provider == AgentProvider::Antigravity && !restore && resume.is_none() && queued.is_none() {
+        Some(crate::telemetry_hooks::terminal::new_antigravity(&spec.name, &spec.key))
+    } else {
+        initial_prompt.filter(|p| in_command && !p.is_empty())
+            .map(|text| crate::telemetry_hooks::terminal::initial(&spec.name, text))
+    };
     if let Err(error) = terminal::spawn(host.mux(), host.terminal(), &pane).await {
         // O stderr é saída crua: fica no log privado, num campo que o relatório não leva.
         tracing::warn!(code = error.code, stderr = %error.stderr, "terminal da sessão não criado");
@@ -1226,6 +1245,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             _ => creation("falha ao criar sessao no tmux").because("tmux_new_session_failed"),
         });
     }
+    if let Some(initial) = initial { initial.commit(); }
     diary.step("limpar_estado_anterior");
     let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), remember_provider, codex_terminal: codex_home.map(str::to_owned), restored: restore,
         first_message: first_message.is_some() };
@@ -1256,7 +1276,7 @@ mod telemetry_tests {
         use hangar_telemetry::events::Event;
         let home = tempfile::tempdir().unwrap();
         let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
-        let guest = OpenCaller::Guest { root: "/x".into() };
+        let guest = OpenCaller::Guest { root: "/x".into(), asks_approval: false };
         let opening = || Opening { restore: false, prewarm: false, opened_by: opened_by(false, true), took: Duration::from_millis(50) };
         count_opened(Some(&*telemetry), &guest, &spec(), opening());
         assert!(telemetry.counters().is_empty(), "abertura de convidado não conta");
@@ -1274,7 +1294,7 @@ mod telemetry_tests {
         let home = tempfile::tempdir().unwrap();
         let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
         let in_use = OpenError::new(409, "erro_nome_em_uso", "x");
-        count_open_failed(Some(&*telemetry), &OpenCaller::Guest { root: "/x".into() }, "claude", &in_use, "s", Vec::new());
+        count_open_failed(Some(&*telemetry), &OpenCaller::Guest { root: "/x".into(), asks_approval: false }, "claude", &in_use, "s", Vec::new());
         assert!(telemetry.counters().is_empty(), "falha de convidado não conta");
         count_open_failed(Some(&*telemetry), &OpenCaller::Owner, "claude", &in_use, "s", Vec::new());
         assert_eq!(telemetry.counters().len(), 1);

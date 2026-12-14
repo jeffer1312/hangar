@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
   os: 'android',
   keyboardVisible: false,
   keyboardListeners: new Set<() => void>(),
-  retain: vi.fn(), release: vi.fn(), reopenAsk: vi.fn(), bodyMounts: 0,
+  retain: vi.fn(), release: vi.fn(), reopenAsk: vi.fn(), selectOption: vi.fn(), bodyMounts: 0,
   session: { serverId: 'srv', name: 'chat', provider: 'claude', tracked: true, state: 'idle', rename_suggestion: null as string | null },
   router: { push: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), canGoBack: () => false, back: vi.fn() },
   navigation: { getState: () => ({ routes: [{ key: 'home' }, { key: 'chat' }] }), addListener: () => () => {} },
@@ -39,6 +39,7 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(), fetchSessionsForServer: async () => [h.session],
+  selectOptionForServer: h.selectOption,
 }));
 vi.mock('../stores/chat', () => {
   const use = create<Partial<ChatState>>(() => ({
@@ -73,7 +74,7 @@ vi.mock('../theme/aplicarMaterial', () => ({ aplicarMaterial: () => {} }));
 vi.mock('../net/configureCore', () => ({ configureCore: () => {} }));
 vi.mock('../features/machines/importMachines', () => ({ discoverSavedMachines: () => {} }));
 vi.mock('./useQueueDelivery', () => ({ setQueueDeliveryForeground: () => {} }));
-vi.mock('../net/fatalErrors', () => ({ setFatalErrorRoute: () => {}, takeFatalErrorNotice: () => false }));
+vi.mock('../net/fatalErrors', () => ({ setFatalErrorRoute: () => {}, takeFatalErrorNotice: () => false, onFatalErrorStored: () => () => {} }));
 vi.mock('../features/push/expoPush', () => ({ installNotificationHandler: () => {}, pushRegistrationKey: () => '',
   registerExpoPush: async () => {}, retryExpoPushIfDenied: async () => {}, useNotificationNavigation: () => {} }));
 vi.mock('../features/tour/TourHost', () => ({ TourHost: () => null }));
@@ -162,11 +163,8 @@ vi.mock('../features/pair/PairAccess', () => ({
   PairAccessChips: () => null, PairAccessRequestBanner: () => null, PairAccessNotices: () => null,
   PairGuestCard: ({ fallback }: { fallback: unknown }) => fallback,
 }));
-vi.mock('./OptionButtons', async () => {
-  const { createElement } = await import('react');
-  return { OptionButtons: ({ options }: { options: string[] }) => createElement('div', { 'data-options': options.join('|') }) };
-});
-vi.mock('./PendingPlan', () => ({ PendingPlan: () => null }));
+vi.mock('./AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
+vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: () => null }));
 vi.mock('./SessionPickerSheet', () => ({ SessionPickerSheet: () => null }));
 vi.mock('./PlanActions', () => ({ PlanActions: () => null }));
 vi.mock('./ChatBody', async (original) => {
@@ -334,8 +332,29 @@ it.each([['codex', 'p2', true, true], ['antigravity', 'p2', false, true], ['anti
       stateEvent: { session: 'chat', state: 'awaiting_input', question: 'Rodar `ls`?', options: ['Permitir', 'Negar'], interaction_id: stateId } as never }));
     await act(async () => root.render(createElement(ChatBody, props)));
     expect(host.querySelector(`[aria-label="${m.ask_pilula_reabrir()}"]`) !== null).toBe(pillShown);
-    expect(host.querySelector('[data-options="Permitir|Negar"]') !== null).toBe(shown);
+    expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('Permitir'))).toBe(shown);
   } finally {
     act(() => chat.use.setState({ askPayload: null, askOpen: false, stateEvent: { session: 'chat', state: 'idle' } as never }));
+  }
+});
+
+it('a recusa do plano fica no cartão e não passa ao próximo pedido', async () => {
+  const chat = chatStore('srv', 'chat');
+  const waiting = {
+    session: 'chat', state: 'awaiting_input' as const, headless: true, question: 'plan',
+    options: ['Aprovar plano', 'Continuar planejando', 'Tell Claude what to change'],
+    claude_plan_pending: { plan: '# Plano', tool_use_id: 'same', path: null },
+  };
+  try {
+    act(() => chat.use.setState({ stateEvent: { ...waiting, interaction_id: 'a' } }));
+    await act(async () => root.render(createElement(ChatBody, { serverId: 'srv', name: 'chat', onBack: vi.fn(), deepStack: false })));
+    h.selectOption.mockRejectedValueOnce(new Error('409: pedido-recusado'));
+    const keep = host.querySelector<HTMLButtonElement>(`[aria-label="${m.native_plan_review_keep()}"]`)!;
+    await act(async () => keep.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('pedido-recusado');
+    act(() => chat.use.setState({ stateEvent: { ...waiting, interaction_id: 'b' } }));
+    expect(host.textContent).not.toContain('pedido-recusado');
+  } finally {
+    act(() => chat.use.setState({ stateEvent: { session: 'chat', state: 'idle' } }));
   }
 });

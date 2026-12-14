@@ -16,6 +16,10 @@ use crate::list::bridge::ListBridge;
 use crate::push::watch::TurnEvent;
 use crate::routes::AppState;
 
+mod message;
+pub(crate) mod terminal;
+pub(crate) use message::{count_message_accepted, message_epoch};
+
 static INSTALLED: OnceLock<Arc<Telemetry>> = OnceLock::new();
 /// O servidor desta vida, para quem registra falha de saúde sem ter o estado à mão.
 static APP: OnceLock<std::sync::Weak<AppState>> = OnceLock::new();
@@ -946,7 +950,7 @@ mod tests {
         app.clone().oneshot(header).await.unwrap();
         let mut login = request("GET", "/api/sessions/minha-sessao/navegador");
         login.extensions_mut().insert(crate::login_guests::gate::Login { token: "t".into(), guest: crate::login_guests::store::Guest {
-            id: "g".into(), name: "convidado".into(), root: "/x".into(), sees_owner: false, owner_sees: false } });
+            id: "g".into(), name: "convidado".into(), root: "/x".into(), sees_owner: false, owner_sees: false, asks_approval: false } });
         app.clone().oneshot(login).await.unwrap();
         let mut invited = request("GET", "/api/sessions/minha-sessao/navegador");
         invited.extensions_mut().insert(crate::share::caller::Caller::Guest(Arc::new(crate::share::caller::GuestGrant {

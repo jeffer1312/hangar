@@ -2395,6 +2395,32 @@ fn conversation_terminal_compact_waits_for_the_subscription_and_fast_does_not() 
 }
 
 #[test]
+fn compact_after_restart_ignores_old_hook_trust_and_a_headless_turn_of_another_life() {
+    let mut engine = engine();
+    for (operation, id, method) in [
+        ("hook_trust:1:342", "hangar:1:343", "hooks/list"),
+        ("hook_trust:1:345", "hangar:1:346", "config/batchWrite"),
+    ] {
+        let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":{}});
+        engine.restore_rpc(operation.into(), &frame, 0, 0);
+    }
+    let effects = engine.command(op("compact", OperationKind::Compact, json!({})), clock(12.0)).unwrap();
+    assert_eq!(frames(&effects)[0]["method"], "thread/compact/start");
+
+    // Sem terminal, o turno de outra vida não volta como trava: turno que ainda roda vem do `thread/resume`.
+    let turn = json!({"jsonrpc":"2.0","id":"hangar:1:347","method":"turn/start","params":{"threadId":"thread-1"}});
+    let mut headless = bare_engine();
+    headless.restore_rpc("input".into(), &turn, 0, 0);
+    let effects = headless.command(op("compact", OperationKind::Compact, json!({})), clock(12.0)).unwrap();
+    assert_eq!(frames(&effects)[0]["method"], "thread/compact/start");
+
+    let mut terminal = modeled_terminal();
+    terminal.restore_rpc("input".into(), &turn, 0, 0);
+    let refused = terminal.command(op("compact", OperationKind::Compact, json!({})), clock(12.0)).unwrap_err();
+    assert_eq!(refused.code, "codex_compact_rpc_pending");
+}
+
+#[test]
 fn conversation_terminal_compact_ignores_an_expired_early_hook_read() {
     let mut engine = modeled_terminal();
     let hooks = frames(&engine.plugins_changed());
@@ -3240,6 +3266,43 @@ fn codex_warnings_and_failed_mcp_server_show_once_in_the_conversation() {
     assert!(notes(&line(&mut engine,ready,10.3)).is_empty());
     let elsewhere = json!({"method":"warning","params":{"message":"de outra conversa","threadId":"thread-9"}});
     assert!(notes(&line(&mut engine,elsewhere,10.4)).is_empty());
+}
+
+#[test]
+fn codex_note_keeps_its_row_across_actor_lives() {
+    let ids = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::Policy { kind,payload,.. } if kind == "local_output" => payload["entry_id"].as_str().map(str::to_owned),_=>None }).collect::<Vec<_>>();
+    let failed = |name:&str| json!({"method":"mcpServer/startupStatus/updated","params":{"name":name,"status":"failed","error":"No such file or directory (os error 2)"}});
+    let first = ids(&line(&mut engine(),failed("rea"),10.0));
+    assert_eq!(first.len(),1);
+    assert_eq!(ids(&line(&mut engine(),failed("rea"),20.0)),first,"a vida nova do ator regrava a mesma linha");
+    assert_ne!(ids(&line(&mut engine(),failed("tardis"),20.0)),first);
+}
+
+#[test]
+fn failed_mcp_server_of_the_own_conversation_keeps_its_row_across_actor_lives() {
+    let ids = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::Policy { kind,payload,.. } if kind == "local_output" => payload["entry_id"].as_str().map(str::to_owned),_=>None }).collect::<Vec<_>>();
+    let failed = json!({"method":"mcpServer/startupStatus/updated","params":{"name":"rea","status":"failed","threadId":"thread-1",
+        "error":"No such file or directory (os error 2)"}});
+    let first = ids(&line(&mut engine(),failed.clone(),10.0));
+    assert_eq!(first.len(),1,"a falha de MCP da própria conversa leva id fixo");
+    assert_eq!(ids(&line(&mut engine(),failed,20.0)),first);
+    let elsewhere = json!({"method":"mcpServer/startupStatus/updated","params":{"name":"rea","status":"failed","threadId":"thread-9","error":"x"}});
+    let shown = line(&mut engine(),elsewhere,30.0).iter().filter(|e|matches!(e,Effect::Policy { kind,.. } if kind == "local_output")).count();
+    assert_eq!(shown,0,"falha de MCP de outra conversa não entra nesta");
+}
+
+#[test]
+fn shared_codex_note_without_conversation_shows_now_and_own_warning_gets_a_new_row() {
+    let notes = |effects:&[Effect]| effects.iter().filter_map(|e|match e { Effect::Policy { kind,payload,.. } if kind == "local_output" => Some(payload.clone()),_=>None }).collect::<Vec<_>>();
+    let mut fresh = Engine::new(json!({"name":"session","thread_id":"","cwd":"/work","headless":false,"initialized":true,"ready":true}),1,clock(10.0)).with_store();
+    let failed = json!({"method":"mcpServer/startupStatus/updated","params":{"name":"rea","status":"failed","error":"No such file or directory (os error 2)"}});
+    let early = notes(&line(&mut fresh,failed,10.0));
+    assert_eq!(early.len(),1,"sem conversa a nota não espera");
+    assert!(early[0].get("entry_id").is_none());
+    let own = json!({"method":"warning","params":{"message":"Modelo sem suporte a imagem","threadId":"thread-1"}});
+    let own = notes(&line(&mut engine(),own,12.0));
+    assert_eq!(own.len(),1);
+    assert!(own[0].get("entry_id").is_none(),"aviso da própria conversa é ocorrência nova");
 }
 
 #[test]

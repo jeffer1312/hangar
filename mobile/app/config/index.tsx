@@ -45,7 +45,7 @@ const DEVICE: Page[] = [
 // O diário é do servidor escolhido no seletor, não do aparelho.
 const SERVER: Page[] = [
   { route: '/config/scheduled-tasks', icon: 'Clock', title: m.scheduled_title, rows: [m.scheduled_new, m.scheduled_when] },
-  { route: '/config/memoria', icon: 'Brain', title: m.dream_title, rows: [m.dream_machine, m.dream_projects, m.dream_suggestions] },
+  { route: '/config/memoria', icon: 'Brain', title: m.dream_title, rows: [m.memory_beta_title, m.memory_beta_notes, m.dream_machine, m.dream_projects, m.dream_suggestions] },
   { route: '/config/usage-log', icon: 'FileText', title: m.native_settings_page_diary, rows: [] },
   { route: '/config/maquinas', icon: 'Server', title: m.native_settings_page_servers,
     rows: [m.sessao_adicionar_servidor, m.config_maquinas_testar] },
@@ -67,6 +67,7 @@ const SERVER: Page[] = [
     rows: [m.plugins_tab_installed, m.plugins_tab_discover, m.plugins_tab_marketplaces, m.plugins_check] },
   { route: '/config/integrations', icon: 'Plug', title: m.integrations_title,
     rows: [m.integrations_search_row_catalog, m.integrations_search_row_custom, m.integrations_search_row_configured] },
+  { route: '/config/api-keys', icon: 'Key', title: m.api_keys_title, rows: [m.api_keys_new, m.api_keys_migration_title] },
   { route: '/config/cofre', icon: 'KeyRound', title: m.vault_app_title, rows: [m.vault_app_where, m.vault_app_add] },
   { route: WHATSAPP, icon: 'MessageCircle', title: m.native_settings_page_whatsapp,
     rows: [m.native_whatsapp_intro_title, m.native_whatsapp_risk_title, m.native_whatsapp_pair_title, m.native_whatsapp_media_title,
@@ -155,6 +156,8 @@ export default function ConfigIndex() {
               dot={p.route === STATUS ? statusDot : undefined}
               badge={p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined} onPress={() => open(p.route)} />;
             if (p.route === LIMIT_SWITCH) return <TourAnchor key={p.route} id="settings-limit-switch">{item}</TourAnchor>;
+            if (p.route === '/config/memoria') return <TourAnchor key={p.route} id="settings-private-memory">{item}</TourAnchor>;
+            if (p.route === '/config/api-keys') return <TourAnchor key={p.route} id="settings-api-keys">{item}</TourAnchor>;
             if (p.route === COMPANY) return <TourAnchor key={p.route} id="settings-company">{item}</TourAnchor>;
             if (p.route === WEBHOOKS) return <TourAnchor key={p.route} id="settings-webhooks">{item}</TourAnchor>;
             return item;

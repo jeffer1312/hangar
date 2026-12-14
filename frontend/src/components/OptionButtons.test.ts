@@ -61,6 +61,37 @@ describe('OptionButtons: identidade exibida', () => {
 });
 
 describe('OptionButtons: o que mudar no plano', () => {
+  it('sem terminal: preserva aprovar/recusar sem texto e envia feedback na opção 3', async () => {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const onSelect = vi.fn();
+    const comp = mount(OptionButtons, { target: el, props: {
+      question: 'plan', options: ['Aprovar plano', 'Continuar planejando', 'Tell Claude what to change'],
+      interactionId: 'headless-plan', planReview: true, onSelect, onCancel: vi.fn(),
+    } });
+    await tick();
+    const buttons = el.querySelectorAll<HTMLButtonElement>('.option-btn');
+    expect(buttons[0].textContent).toContain('Aprovar plano');
+    buttons[0].click();
+    buttons[1].click();
+    expect(onSelect.mock.calls).toEqual([[1, 'headless-plan'], [2, 'headless-plan']]);
+    expect(el.querySelector('textarea')).toBeNull();
+    buttons[2].click();
+    await tick();
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    const send = el.querySelector<HTMLButtonElement>('.feedback-send')!;
+    expect(send.disabled).toBe(true);
+    const area = el.querySelector<HTMLTextAreaElement>('textarea')!;
+    area.value = '  troque o passo 2  ';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    expect(send.disabled).toBe(false);
+    el.querySelector<HTMLFormElement>('.plan-feedback')!.requestSubmit();
+    await tick();
+    expect(onSelect).toHaveBeenLastCalledWith(3, 'headless-plan', 'troque o passo 2');
+    await unmount(comp); el.remove();
+  });
+
   it('envio em voo da pergunta A não trava o campo da B', async () => {
     const el = document.createElement('div');
     document.body.appendChild(el);

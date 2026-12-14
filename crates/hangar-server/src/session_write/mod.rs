@@ -19,6 +19,7 @@ pub mod input;
 pub(crate) mod delivery_timing;
 pub mod limit_switch;
 pub mod limit_switch_routes;
+pub(crate) mod message_source;
 mod model_effort;
 pub mod permissions;
 pub mod relaunch;
@@ -54,6 +55,7 @@ pub(crate) struct Ctx {
     pub(crate) st: Arc<AppState>,
     pub(crate) name: String,
     pub(crate) target: WriteTarget,
+    message: message_source::MessageContext,
     // Só segura a porta: o `Drop` a solta quando a escrita termina.
     pub(crate) _pass: IngressPass,
     parts: Parts,
@@ -61,7 +63,7 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     pub(crate) fn headers(&self) -> &axum::http::HeaderMap { &self.parts.headers }
-    pub(crate) fn caller(&self) -> Option<&Caller> { self.parts.extensions.get() }
+    pub(crate) fn asks_approval(&self) -> bool { asks_approval(&self.parts.extensions) }
 }
 
 
@@ -84,6 +86,11 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
     let runtime = st.state.runtime.get().cloned();
     let name = session_name(req.uri().path()).filter(|n| who.as_ref().is_some_and(|c| c.can(n, req.method())));
     let Some(name) = name else { return Err(stranger(st, peer, req, who.as_ref()).await) };
+    let message = match route {
+        WriteRoute::Input | WriteRoute::Steer | WriteRoute::Answer =>
+            message_source::MessageContext::request(st, &req, matches!(who, Some(Caller::Owner))),
+        _ => Default::default(),
+    };
     if matches!(route, WriteRoute::Input | WriteRoute::Interrupt)
         && let Some(response) = orchestration_guard(st, &name, req.headers()).await {
         return Err(response);
@@ -109,8 +116,8 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
     if !other && let Some(response)=control::asleep_queue(&runtime,&name,route,st.write_gate_wait,&parts,&bytes).await {return Err(response);}
     match route_write(&runtime, &name, route, st.write_gate_wait).await {
         Write::Rust(_, _) if !shaped => Err(invalid_body(&parts.headers)),
-        Write::Rust(pass_in, target) => Ok((Ctx { st: st.clone(), name, target, _pass: pass_in, parts }, bytes)),
-        Write::Unowned if route == WriteRoute::Input => Err(input::unowned_response(st, &name, peer, &parts.headers, &bytes).await),
+        Write::Rust(pass_in, target) => Ok((Ctx { st: st.clone(), name, target, message, _pass: pass_in, parts }, bytes)),
+        Write::Unowned if route == WriteRoute::Input => Err(message.scope(input::unowned_response(st, &name, peer, &parts.headers, &bytes)).await),
         // O Python não tem a rota de parar: sem agente do Rust no nome, a recusa é a mesma do Codex.
         Write::Unowned if route == WriteRoute::StopTask => Err(control::stop_unowned(&parts.headers)),
         Write::Unowned if !shaped && !matches!(route, WriteRoute::QueueEdit | WriteRoute::QueueReorder | WriteRoute::QueueSteer) => Err(invalid_body(&parts.headers)),
@@ -125,8 +132,8 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
             cors(&parts.headers, response.headers_mut());
             Err(response)
         }
-        Write::Opening(key) => Err(input::opening_response(st, &name, &key, &parts.headers, &bytes).await),
-        Write::Asleep(key) => Err(input::asleep_response(st, &name, &key, &parts.headers, &bytes).await),
+        Write::Opening(key) => Err(message.scope(input::opening_response(st, &name, &key, &parts.headers, &bytes)).await),
+        Write::Asleep(key) => Err(message.scope(input::asleep_response(st, &name, &key, &parts.headers, &bytes)).await),
         Write::Failed(error) => {
             let params = if error.code == crate::machine_move::guard::MOVED { json!({"target": runtime.moved_to(&name)}) } else { json!({}) };
             let mut response = detail(failed_status(&error), &error.code, &error.message, params);
@@ -159,9 +166,14 @@ pub(crate) fn no_runtime(headers: &axum::http::HeaderMap) -> Response {
     response
 }
 
-/// O convidado (de convite ou com login) pedindo um modo em que o agente age sem perguntar: 403, nada muda.
-pub(crate) fn guest_mode_refusal(who: Option<&Caller>, mode: Option<crate::session_open::PermissionMode>, headers: &axum::http::HeaderMap) -> Option<Response> {
-    let mode = mode.filter(|mode| mode.acts_alone() && matches!(who, Some(Caller::Guest(_))))?;
+/// O convidado com login que o dono marcou para pedir aprovação (`asks_approval` no `guests.json`).
+pub(crate) fn asks_approval(extensions: &axum::http::Extensions) -> bool {
+    extensions.get::<crate::login_guests::gate::Login>().is_some_and(|login| login.guest.asks_approval)
+}
+
+/// O convidado marcado pedindo um modo em que o agente age sem perguntar: 403, nada muda.
+pub(crate) fn guest_mode_refusal(asks_approval: bool, mode: Option<crate::session_open::PermissionMode>, headers: &axum::http::HeaderMap) -> Option<Response> {
+    let mode = mode.filter(|mode| asks_approval && mode.acts_alone())?;
     let mut response = detail(StatusCode::FORBIDDEN, hangar_session_open_policy::GUEST_MODE_REFUSED,
         "o convidado não põe a sessão num modo que age sem pedir aprovação", json!({"mode": mode.name()}));
     cors(headers, response.headers_mut());

@@ -30,6 +30,7 @@ use super::service::{GroupError, GroupService, JoinOutcome, JoinOwned, PromoteEr
 use crate::routes::{AppState, cors, gate, pass_any};
 use crate::runtime::ingress::IngressPass;
 use crate::session_write::input::{deliver_text, json_content_type};
+use crate::session_write::message_source::MessageContext;
 use crate::session_write::{BODY_LIMIT, busy_body, detail_body, invalid_body, json_response, session_name, too_large};
 use crate::transcript::py::{py_repr, py_str};
 
@@ -63,7 +64,14 @@ pub fn router() -> Router<Arc<AppState>> {
 }
 
 /// Pedido do dono que o Rust atende, com o corpo já lido.
-pub(super) struct Asked { pub(super) st: Arc<AppState>, pub(super) groups: Arc<GroupService>, pub(super) name: String, parts: Parts, bytes: Bytes }
+pub(super) struct Asked {
+    pub(super) st: Arc<AppState>,
+    pub(super) groups: Arc<GroupService>,
+    pub(super) name: String,
+    pub(super) message: MessageContext,
+    parts: Parts,
+    bytes: Bytes,
+}
 
 /// Pedido que chegou pela ponte privada: o Python já autorizou quem pediu. O que a rota repassaria
 /// ao Python volta como erro, porque lá ele pediria à ponte de novo.
@@ -90,9 +98,21 @@ impl Asked {
             cors(req.headers(), response.headers_mut());
             return Err(response);
         };
+        let mut message = MessageContext::request(&st, &req, owner);
+        // A CLI antiga usa o token do dono mesmo em sessões de convidados.
+        if matches!(req.uri().path().rsplit('/').next(), Some("pair" | "group-message"))
+            && message.wire_source() == "unknown"
+            && !crate::telemetry_hooks::terminal::owner_in(&st, &name)
+        {
+            message = MessageContext::default();
+        }
         let (parts, body) = req.into_parts();
         let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else { return Err(too_large(&parts.headers)) };
-        Ok(Asked { st, groups, name, parts, bytes })
+        Ok(Asked { st, groups, name, message, parts, bytes })
+    }
+
+    pub(super) fn automatic(&self) -> MessageContext {
+        self.message.with_source(hangar_telemetry::events::MessageSource::Hangar)
     }
 
     /// Corpo estrito como o `_StrictBody`; o que não casa (campo a mais, tipo errado, surrogate
@@ -205,8 +225,12 @@ struct PairBody {
     // Sem efeito, como no Python: o corpo estrito ainda o aceita.
     #[serde(default, rename = "notify_members")] _notify_members: bool,
     #[serde(default)] orq: bool,
-    /// Os `peers` são filhas que esta sessão acabou de criar (só a abertura manda).
+    /// Os `peers` viram filhas ligadas desta sessão: as que ela acabou de criar ou uma já aberta (`pair` com `link`).
     #[serde(default)] link: bool,
+    /// A tarefa da filha já aberta, entregue depois da ligação (só com `link`).
+    #[serde(default)] initial_prompt: String,
+    /// Com `link`: os `peers` já estavam abertos (`pair` do agente), e não acabaram de nascer da abertura.
+    #[serde(default)] adopt: bool,
 }
 
 pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -227,6 +251,13 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     }
     if others.contains(&name) {
         return asked.refuse(StatusCode::BAD_REQUEST, "erro_autopareamento", "não dá pra parear uma sessão com ela mesma", json!({}));
+    }
+    let prompt = body.initial_prompt.trim().to_owned();
+    if !prompt.is_empty() && !body.link {
+        return asked.refuse(StatusCode::BAD_REQUEST, "erro_tarefa_sem_link", "a tarefa só vai com a ligação (link)", json!({}));
+    }
+    if body.link && others.is_empty() {
+        return asked.refuse(StatusCode::BAD_REQUEST, "erro_link_sem_alvo", "a ligação precisa da sessão que vira filha", json!({}));
     }
     let everyone: Vec<String> = std::iter::once(name.clone()).chain(others.iter().cloned()).collect();
     if let Some(refused) = asked.orchestrator(&everyone).await { return refused; }
@@ -256,6 +287,15 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
             }
         }
     }
+    let adopting = body.link && body.adopt;
+    if adopting && federated {
+        let msg = if others.iter().any(|o| is_remote(o)) {
+            "só sessão desta máquina, já aberta, vira filha ligada; a de outra máquina, abra ligada por new_session"
+        } else {
+            "o grupo desta sessão ou da filha junta máquinas: ligar sessão já aberta só vale fora dele"
+        };
+        return asked.refuse(StatusCode::BAD_REQUEST, "erro_link_remoto_existente", msg, json!({}));
+    }
     if federated {
         return super::federation::pair(asked, held, others, body.task, body.replace_task, body.orq, body.link).await;
     }
@@ -269,8 +309,9 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     }
     let outside = outside_addresses(&asked.st);
     let children = if body.link { others.clone() } else { Vec::new() };
-    let joined = asked.groups.join(JoinOwned { name, others, task: body.task, replace_task: body.replace_task, harness: harness.clone(),
-        orq: body.orq, outside, linked: body.link }).await;
+    let join = JoinOwned { name, others, task: body.task, replace_task: body.replace_task, harness: harness.clone(),
+        orq: body.orq, outside, linked: body.link };
+    let joined = if adopting { asked.groups.adopt(join).await } else { asked.groups.join(join).await };
     let JoinOutcome { members, gid, task, orq, newcomers, before, promotion_warning } = match joined {
         Ok(outcome) => outcome,
         Err(GroupError::Refused(JoinRefusal::Mix)) => return asked.refuse(StatusCode::BAD_REQUEST, "erro_pareamento_mistura_cross", MIX_MSG, json!({})),
@@ -278,6 +319,10 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         Err(GroupError::Refused(JoinRefusal::TaskConflict { existing })) => return asked.refuse(StatusCode::CONFLICT, "erro_pareamento_tarefa_existente",
             &format!("o grupo já tem tarefa: {} — repita com --substituir-tarefa pra trocar", py_repr(&json!(existing))), json!({"existente": existing})),
         // Só a ligação chega aqui: o `join` local não recusa `orq` de outro jeito.
+        Err(GroupError::Refused(JoinRefusal::LinkTaken { child, parent })) => return asked.refuse(StatusCode::CONFLICT, "erro_link_ja_tem_pai",
+            &format!("'{child}' já é filha ligada de '{parent}'"), json!({"pai": parent})),
+        Err(GroupError::Refused(JoinRefusal::LinkCycle { parent })) => return asked.refuse(StatusCode::CONFLICT, "erro_link_ciclo",
+            &format!("'{parent}' é pai (direto ou acima) desta sessão; ligá-la como filha fecharia um ciclo"), json!({"pai": parent})),
         Err(GroupError::Refused(JoinRefusal::Orq)) => return asked.refuse(StatusCode::CONFLICT, "erro_link_orq",
             "grupo de orquestração não recebe sessão ligada", json!({})),
         Err(GroupError::Orq(PromoteError::Conflict(text))) => return asked.refuse(StatusCode::CONFLICT, "erro_orq_arquivo_mudou", &text, json!({})),
@@ -290,8 +335,14 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     drop(held);
     if !children.is_empty() {
         super::link_orphans::relinked(&asked.st, &children).await;
-        record_linked(&asked.st, children).await;
+        // Sem a marca `adopted` gravada, a recuperação devolveria ao pai o turno que a pessoa deu: desfaz.
+        if !record_linked(&asked.st, children.clone(), adopting).await && adopting {
+            if let Err(failed) = asked.restore(before.clone()).await { return failed; }
+            return asked.refuse(StatusCode::SERVICE_UNAVAILABLE, "erro_link_registro",
+                "o registro da ligação não foi gravado; a ligação foi desfeita", json!({}));
+        }
     }
+    let undelivered = if prompt.is_empty() { Vec::new() } else { deliver_linked_task(&asked.st, &asked.name, &children, &harness, &prompt).await };
     // Só quem estava solto recebe o protocolo; grupo de orquestração não recebe nada. A ligação também
     // não: o protocolo viraria um turno a mais da filha, pago pelo pai.
     let notices = if orq || body.link { Vec::new() } else { newcomers };
@@ -302,7 +353,7 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         let args = TextArgs { me: m.clone(), others: members.iter().filter(|x| *x != m).cloned().collect(), task: task.clone(),
             contract: ContractLine { path: Some(contract.clone()), remote_owner: None }, harness: inside.clone(), ..Default::default() };
         let sent = match protocol_text(Kind::Group, &args) {
-            Ok(text) => deliver_text(&asked.st, m, &text).await,
+            Ok(text) => asked.automatic().scope(deliver_text(&asked.st, m, &text)).await,
             Err(failed) => Err(failed),
         };
         if let Err(e) = sent { errs.push(json!({"sessao": m, "erro": e})); }
@@ -321,7 +372,26 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     } else if errs.is_empty() { access_warning(&denied) } else {
         envelope("erro_pareamento_aviso_parcial", format!("aviso falhou em: {}", failures_text(&errs)), json!({"avisos": errs, "acesso": denied}))
     };
+    let warning = if undelivered.is_empty() { warning } else {
+        envelope("erro_link_tarefa_nao_entregue", format!("ligada, mas a tarefa não chegou: {}", failures_text(&undelivered)),
+            json!({"avisos": undelivered, "anterior": warning}))
+    };
     asked.reply(StatusCode::OK, json!({"ok": true, "members": members, "gid": gid, "warning": warning}))
+}
+
+/// A tarefa da filha já aberta: com a linha de filha na frente quando o provedor devolve a resposta sozinho,
+/// como na abertura (`session_open::prefix_child_line`); sem ela, como recado do pai.
+async fn deliver_linked_task(st: &AppState, parent: &str, children: &[String], harness: &BTreeMap<String, String>, prompt: &str) -> Vec<Value> {
+    let mut failed = Vec::new();
+    for child in children {
+        let text = if harness.get(child).is_some_and(|p| super::link_return::returnable(p)) {
+            hangar_delegation::guidance::with_child_prefix(parent, prompt)
+        } else {
+            format!("[de: {parent}] {prompt}")
+        };
+        if let Err(e) = deliver_text(st, child, &text).await { failed.push(json!({"sessao": child, "erro": e})); }
+    }
+    failed
 }
 
 /// Acesso de fora não gravado ao membro novo; `Null` sem falha.
@@ -334,16 +404,19 @@ pub(super) fn access_warning(denied: &[String]) -> Value {
 pub(super) const ACCESS_FAILED: &str = "erro_grupo_acesso_externo_falhou";
 
 /// `linked_at` das filhas em `link-returns.json`. Falhar não desfaz a ligação, que já está no grupo.
-pub(super) async fn record_linked(st: &AppState, children: Vec<String>) {
+/// `false` quando a gravação falhou.
+pub(super) async fn record_linked(st: &AppState, children: Vec<String>, adopted: bool) -> bool {
     let dir = st.hangar_dir.clone();
     let now = crate::state::monitor::wall_now();
     let first = children.first().cloned().unwrap_or_default();
-    let written = super::link_state::blocking(move || super::link_state::record_linked(&dir, &children, now)).await;
+    let written = super::link_state::blocking(move || super::link_state::record_linked(&dir, &children, now, adopted)).await;
     if let Err(error) = written {
         tracing::warn!(code = "erro_link_registro", error = &error as &dyn std::error::Error, "groups: linked_at da filha não gravado");
         // Sem `linked_at` o retorno da filha não acha o começo: a falha vai ao diário, visível.
         st.diag.report("rust.groups_link_record_failed", &first, "erro_link_registro", "linked_at da filha não gravado; a ligação vale");
+        return false;
     }
+    true
 }
 
 #[derive(Deserialize)]
@@ -487,7 +560,7 @@ pub(super) async fn linked_child_answer(State(st): State<Arc<AppState>>, Connect
     let st_task = asked.st.clone();
     let target = asked.name.clone();
     let headers_in = asked.parts.headers.clone();
-    let answered = tokio::spawn(async move {
+    let answered = tokio::spawn(asked.message.scope(async move {
         let mut forward = Request::builder()
             .method(axum::http::Method::POST)
             .uri(format!("/api/sessions/{}/answer", super::exit::segment(&target)))
@@ -509,7 +582,7 @@ pub(super) async fn linked_child_answer(State(st): State<Arc<AppState>>, Connect
         let sent = super::link_return::answer_maybe_sent(status, &value);
         super::link_return::parent_answer_settled(&st_task, &target, &attempt, sent).await;
         (status, value, sent)
-    });
+    }));
     let (status, mut value, sent) = match answered.await {
         Ok(res) => res,
         Err(e) => {
@@ -545,7 +618,7 @@ pub(super) async fn unpair(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
     if let Some(refused) = asked.orchestrator(std::slice::from_ref(&asked.name)).await { return refused; }
     // Antes da saída, que apaga o `linked_by` das filhas ligadas de quem sai.
     let orphans = super::link_orphans::leaving(&asked.groups, &asked.name, false).await;
-    let (ex, tell) = match super::exit::leave(&asked.st, &asked.groups, &asked.name, None, "route_unpair").await {
+    let (ex, tell) = match asked.automatic().scope(super::exit::leave(&asked.st, &asked.groups, &asked.name, None, "route_unpair")).await {
         Ok(left) => left,
         Err(error) => {
             super::link_orphans::mark_after_failed_leave(&asked.st, &asked.groups, &asked.name, orphans).await;
@@ -554,10 +627,10 @@ pub(super) async fn unpair(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
     };
     drop(held);
     if ex.is_empty() { return asked.reply(StatusCode::OK, json!({"ok": true, "warning": null})); }
-    let mut errs = super::exit::notify_exit(&asked.st, &asked.groups, &asked.name, &tell).await;
+    let mut errs = asked.automatic().scope(super::exit::notify_exit(&asked.st, &asked.groups, &asked.name, &tell)).await;
     super::link_orphans::mark(&asked.st, &asked.name, orphans).await;
     let text = format!("{PREFIX} Você saiu do grupo de trabalho ({}). Volte a operar independente; use hangar-send só quando o usuário pedir.", ex.join(", "));
-    if let Err(e) = deliver_text(&asked.st, &asked.name, &text).await {
+    if let Err(e) = asked.automatic().scope(deliver_text(&asked.st, &asked.name, &text)).await {
         errs.push(json!({"sessao": asked.name, "erro": e}));
     }
     let warning = if errs.is_empty() { Value::Null } else {
@@ -627,7 +700,7 @@ pub(super) async fn group_message(State(st): State<Arc<AppState>>, ConnectInfo(p
         let outside = asked.st.share.as_ref().and_then(|s| s.pairs.by_address(p).map(|rec| (s, rec)));
         let sent = if let Some((share, rec)) = outside {
             crate::share::pair_routes::notify_outside(&asked.st, share, &crate::share::pair_routes::Direct, &rec, &asked.name, &body.text, &notice).await
-        } else if live.contains_key(p) { deliver_text(&asked.st, p, &text).await }
+        } else if live.contains_key(p) { asked.message.scope(deliver_text(&asked.st, p, &text)).await }
             else { Err(envelope("erro_sessao_inexistente", "sessão não encontrada".into(), json!({}))) };
         if let Err(e) = sent { failed.push(json!({"sessao": p, "erro": e})); }
     }

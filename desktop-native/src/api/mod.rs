@@ -1,5 +1,4 @@
 pub mod dto;
-pub mod device_install;
 pub mod download;
 pub mod diary;
 pub mod orgs;
@@ -18,6 +17,8 @@ use reqwest::{Client, Method, Response, StatusCode, header};
 use serde_json::{Value, json};
 use url::Url;
 use dto::{ChatEvent, CommandInfo, Delivery, MediaGap, PairResult, SessionInfo, UploadFile, Uploaded};
+
+const MESSAGE_SOURCE: &str = "X-Hangar-Message-Source";
 
 /// Só para medir a abertura de uma sessão: `HANGAR_NATIVE_OPEN_TRACE=1` escreve no stderr cada etapa, em ms desde o
 /// clique (`open_trace_start`). Sem a variável, nada é formatado nem escrito.
@@ -293,15 +294,15 @@ fn session_life_key(code: &str) -> Option<(&str, Option<&'static str>)> {
 
 /// O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
 fn owner_path(path: &[&str]) -> bool {
-    matches!(path, ["alcance", "pareamento"] | ["connect" | "device-install", ..])
+    matches!(path, ["alcance", "pareamento"] | ["connect", ..])
         || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"])
 }
 
-/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs`, `device_install/routes.rs` do servidor):
+/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs` do servidor):
 /// só isto espera a pergunta ao endereço salvo.
 fn connect_refuses(method: &Method, path: &[&str]) -> bool {
     match path {
-        ["alcance", "pareamento"] | ["device-install", ..] | ["peers", _, .., "token"] => true,
+        ["alcance", "pareamento"] | ["peers", _, .., "token"] => true,
         ["peers", "app-list"] => method == Method::PUT,
         ["connect"] => method == Method::DELETE,
         ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["connect", "peers", _, "link"] => method == Method::POST,
@@ -569,18 +570,23 @@ impl Api {
     }
 
     pub async fn send(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
-        self.send_input(name, json!({"text": text, "steer": false})).await
+        self.send_input(name, json!({"text": text, "steer": false}), "person").await
+    }
+
+    pub(crate) async fn send_automatic(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
+        self.send_input(name, json!({"text": text, "steer": false}), "hangar").await
     }
 
     /// A orientação pertence à entrada deste pedido, sem promover mensagens que já esperavam.
     pub async fn send_direct(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
-        self.send_input(name, json!({"text": text, "steer": true})).await
+        self.send_input(name, json!({"text": text, "steer": true}), "person").await
     }
 
     // Texto vai direto ao turno em voo (Codex, sem terminal); a resposta não traz `delivered`.
     pub async fn steer_text(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
-        let r = self.client.post(self.endpoint(Some(name), Some("steer")))
-            .json(&json!({"text": text})).timeout(Duration::from_secs(60))
+        let mut req = self.client.post(self.endpoint(Some(name), Some("steer")));
+        if !text.trim().is_empty() { req = req.header(MESSAGE_SOURCE, "person"); }
+        let r = req.json(&json!({"text": text})).timeout(Duration::from_secs(60))
             .send_by(self).await.map_err(|_| Failure::transport(true))?;
         let value: Value = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
         if value.get("ok").and_then(Value::as_bool) != Some(true) { return Err(Failure::transport(true)); }
@@ -590,7 +596,7 @@ impl Api {
     /// "Na conversa". Servidor anterior recusa o campo antes de gravar: a mensagem vai pela fila comum. Outro 422 é
     /// recusa de verdade e volta como erro, sem trocar o modo calado.
     pub async fn send_conversation(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
-        let r = self.post_input(name, &json!({"text": text, "delivery": "conversation"})).await?;
+        let r = self.post_input(name, &json!({"text": text, "delivery": "conversation"}), "person").await?;
         if r.status() == StatusCode::UNPROCESSABLE_ENTITY {
             let url = r.url().clone();
             // O diário só recebe a recusa de verdade: a do servidor anterior é a volta esperada à fila comum.
@@ -605,16 +611,16 @@ impl Api {
     }
 
     pub async fn send_decided(&self, name: &str, text: &str, task: &str, message: &str) -> Result<Delivery, Failure> {
-        self.send_input(name, json!({"text": text, "jev_task": task, "jev_message": message})).await
+        self.send_input(name, json!({"text": text, "jev_task": task, "jev_message": message}), "person").await
     }
 
-    async fn send_input(&self, name: &str, body: Value) -> Result<Delivery, Failure> {
-        let r = self.post_input(name, &body).await?;
+    async fn send_input(&self, name: &str, body: Value, source: &'static str) -> Result<Delivery, Failure> {
+        let r = self.post_input(name, &body, source).await?;
         self.delivery(r).await
     }
 
-    async fn post_input(&self, name: &str, body: &Value) -> Result<Response, Failure> {
-        self.client.post(self.endpoint(Some(name), Some("input")))
+    async fn post_input(&self, name: &str, body: &Value, source: &'static str) -> Result<Response, Failure> {
+        self.client.post(self.endpoint(Some(name), Some("input"))).header(MESSAGE_SOURCE, source)
             .json(body).timeout(Duration::from_secs(60))
             .send_by(self).await.map_err(|e| if input_not_sent(&e) { Failure::not_sent() } else { Failure::transport(true) })
     }
@@ -951,7 +957,7 @@ impl Api {
         let Some(base) = route::owner_port_base(self) else { return Err(Failure::local("connection_failed")) };
         let mut url = base.clone();
         url.path_segments_mut().expect("validated HTTP base").pop_if_empty().extend(["api", "sessions", session, "file", "page"]);
-        let body = self.send_to(Method::POST, url, Some(json!({"path": path})), 30).await?;
+        let body = self.send_to(Method::POST, url, Some(json!({"path": path})), 30, None).await?;
         let Some(open_url) = body["open_url"].as_str() else {
             crate::log_line("página: resposta de file/page sem open_url");
             return Err(Failure::local("invalid_response"));
@@ -1014,6 +1020,7 @@ impl Api {
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         let label = method.clone();
         let mut req = self.client.request(method, url);
+        if label == Method::POST && path == ["answer"] { req = req.header(MESSAGE_SOURCE, "person"); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
@@ -1241,13 +1248,19 @@ impl Api {
     pub async fn server_send_query(&self, method: reqwest::Method, path: &[&str], query: &[(&str, &str)], body: Option<Value>,
         seconds: u64) -> Result<Value, Failure> {
         let target = self.server_target(&method, path, query).await;
-        self.send_to(method, target, body, seconds).await
+        let message = method == Method::POST && match path {
+            ["broadcast"] => true,
+            ["sessions"] => body.as_ref().and_then(|b| b["initial_prompt"].as_str()).is_some_and(|p| !p.trim().is_empty()),
+            _ => false,
+        };
+        self.send_to(method, target, body, seconds, message.then_some("person")).await
     }
 
     /// `server_send` para uma URL já montada.
-    async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64) -> Result<Value, Failure> {
+    async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64, source: Option<&str>) -> Result<Value, Failure> {
         let label = method.clone();
         let mut req = self.client.request(method, target);
+        if let Some(source) = source { req = req.header(MESSAGE_SOURCE, source); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
@@ -2255,26 +2268,78 @@ mod tests {
         assert_eq!(account_holders(&other), None);
     }
 
-    /// Servidor de um pedido só: lê o `/input` inteiro e devolve `reply` (vazio: fecha sem responder).
-    async fn input_server(reply: String) -> (String, tokio::task::JoinHandle<()>) {
+    #[tokio::test]
+    async fn message_source_request_distinguishes_an_automatic_shortcut_failure() {
+        let (address, server) = post_server(input_reply("200 OK", r#"{"ok":true}"#)).await;
+        let api = Api::new(&address, "fixture-owner").unwrap();
+        api.send_automatic("a", "oi").await.unwrap();
+        let (head, bytes) = server.await.unwrap();
+        assert!(head.starts_with("POST /api/sessions/a/input "));
+        assert!(head.to_ascii_lowercase().contains("x-hangar-message-source: hangar\r\n"));
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"text":"oi","steer":false}));
+    }
+
+    #[tokio::test]
+    async fn message_source_request_marks_only_new_person_messages() {
+        async fn check(path: &str, body: Value, source: Option<&str>, send: impl AsyncFnOnce(Api)) {
+            let reply = input_reply("200 OK", r#"{"ok":true,"results":{"a":{"ok":true}}}"#);
+            let (address, server) = post_server(reply).await;
+            send(Api::new(&address, "fixture-owner").unwrap()).await;
+            let (head, bytes) = server.await.unwrap();
+            assert!(head.starts_with(&format!("POST /api/{path} ")), "{head}");
+            assert!(head.to_ascii_lowercase().contains("authorization: bearer fixture-owner\r\n"));
+            let sources: Vec<_> = head.lines().filter_map(|line| line.split_once(':'))
+                .filter(|(key, _)| key.eq_ignore_ascii_case("X-Hangar-Message-Source"))
+                .map(|(_, value)| value.trim()).collect();
+            assert_eq!(sources, source.as_slice(), "{path}");
+            assert_eq!(if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() }, body);
+        }
+
+        let text = "[de: outra] oi";
+        check("sessions/a/input", json!({"text": text, "steer": false}), Some("person"),
+            async |api| { api.send("a", text).await.unwrap(); }).await;
+        check("sessions/a/input", json!({"text": text, "steer": true}), Some("person"),
+            async |api| { api.send_direct("a", text).await.unwrap(); }).await;
+        check("sessions/a/input", json!({"text": text, "delivery": "conversation"}), Some("person"),
+            async |api| { api.send_conversation("a", text).await.unwrap(); }).await;
+        check("sessions/a/input", json!({"text": text, "jev_task": "a", "jev_message": "b"}), Some("person"),
+            async |api| { api.send_decided("a", text, "a", "b").await.unwrap(); }).await;
+        check("sessions/a/steer", json!({"text": text}), Some("person"),
+            async |api| { api.steer_text("a", text).await.unwrap(); }).await;
+        check("sessions/a/steer", Value::Null, None,
+            async |api| { api.act("a", &["steer"], None, false, 10).await.unwrap(); }).await;
+        check("sessions/a/answer", json!({"answers":[]}), Some("person"),
+            async |api| { api.act("a", &["answer"], Some(json!({"answers":[]})), false, 10).await.unwrap(); }).await;
+        check("broadcast", json!({"names":["a"], "text": text}), Some("person"),
+            async |api| { api.broadcast(&["a".into()], text).await.unwrap(); }).await;
+        check("sessions", json!({"name":"a","initial_prompt":text}), Some("person"), async |api| {
+            api.server_send(Method::POST, &["sessions"], Some(json!({"name":"a","initial_prompt":text})), 10).await.unwrap();
+        }).await;
+        check("sessions", json!({"name":"a"}), None, async |api| {
+            api.server_send(Method::POST, &["sessions"], Some(json!({"name":"a"})), 10).await.unwrap();
+        }).await;
+    }
+
+    /// Servidor de um pedido só: lê o POST inteiro e devolve `reply` (vazio: fecha sem responder).
+    async fn post_server(reply: String) -> (String, tokio::task::JoinHandle<(String, Vec<u8>)>) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(stream);
-            let (mut first, mut length) = (String::new(), 0usize);
+            let (mut head, mut length) = (String::new(), 0usize);
             loop {
                 let mut line = String::new();
                 assert!(stream.read_line(&mut line).await.unwrap() > 0);
-                if first.is_empty() { first = line.clone(); }
+                head.push_str(&line);
                 if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") { length = value.trim().parse().unwrap(); }
                 if line == "\r\n" { break; }
             }
-            assert!(first.starts_with("POST /api/sessions/fixture/input "), "{first}");
             let mut body = vec![0; length];
             stream.read_exact(&mut body).await.unwrap();
             stream.write_all(reply.as_bytes()).await.unwrap();
+            (head, body)
         });
         (address, server)
     }
@@ -2284,9 +2349,10 @@ mod tests {
     }
 
     async fn send_through(reply: String) -> Failure {
-        let (address, server) = input_server(reply).await;
+        let (address, server) = post_server(reply).await;
         let failure = super::Api::new(&address, "fixture-owner").unwrap().send("fixture", "oi").await.unwrap_err();
-        server.await.unwrap();
+        let (head, _) = server.await.unwrap();
+        assert!(head.starts_with("POST /api/sessions/fixture/input "), "{head}");
         failure
     }
 

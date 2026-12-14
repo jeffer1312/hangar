@@ -1,0 +1,646 @@
+//! Opção exclusiva do dono. Consultar a beta desligada não cria o diretório da memória.
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use hangar_core::fs::{atomic_write, lock_file, read_replaced};
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+
+const PENDING_RESET: &str = "sync-reset.pending";
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SummaryMode {
+    #[default]
+    Manual,
+    Session,
+    Account {
+        provider: String,
+        account: String,
+    },
+    Api,
+}
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticGrant {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_prompt: bool,
+    pub profile: String,
+    pub nonce: String,
+}
+
+// A versão anterior recusa campos desconhecidos no arquivo principal.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SemanticSettings {
+    generation: u64,
+    revision: u64,
+    projects: BTreeMap<String, SemanticGrant>,
+}
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    #[serde(skip)]
+    pub semantic_projects: BTreeMap<String, SemanticGrant>,
+    #[serde(skip)]
+    pub semantic_revision: u64,
+    pub enabled: bool,
+    #[serde(default)]
+    pub summary: SummaryMode,
+    pub generation: u64,
+    #[serde(default)]
+    pub capture_since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_destination: Option<String>,
+}
+
+/// Um arquivo inválido nunca ativa a memória no lançamento de um agente.
+pub fn enabled(hangar_dir: &Path) -> bool {
+    read(hangar_dir).is_ok_and(|s| s.enabled)
+}
+
+/// # Errors
+/// Só a ausência do arquivo permite assumir o padrão desligado.
+pub fn read(hangar_dir: &Path) -> Result<Settings, Error> {
+    let root = hangar_dir.join("memory");
+    match read_replaced(&root.join("settings.json")) {
+        Ok(bytes) => {
+            let mut state: Settings =
+                serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+            if state.enabled
+                && let Some(semantic) = read_semantic(&root, state.generation)
+            {
+                state.semantic_projects = semantic.projects;
+                state.semantic_revision = semantic.revision;
+            }
+            Ok(state)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+// A falha do arquivo opcional revoga os envios e mantém a memória local disponível.
+fn read_semantic(root: &Path, generation: u64) -> Option<SemanticSettings> {
+    let path = root.join("semantic.json");
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let state: SemanticSettings = serde_json::from_slice(&read_replaced(&path).ok()?).ok()?;
+    if state.generation != generation
+        || state.revision == 0
+        || !state.projects.iter().all(|(project, grant)| {
+            valid_project(project)
+                && grant.profile == crate::semantic::PROFILE
+                && grant.nonce.len() == 32
+                && grant.nonce.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    {
+        return None;
+    }
+    Some(state)
+}
+
+fn valid_project(project: &str) -> bool {
+    project.len() == 64 && project.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Desligar e religar invalida os trabalhos iniciados na geração anterior.
+pub fn set(hangar_dir: &Path, value: bool) -> Result<Settings, Error> {
+    configure(hangar_dir, value, None)
+}
+
+/// Impede que o Sonho grave no destino antigo durante a mudança de modo.
+///
+/// # Errors
+/// Retorna erro se não conseguir abrir a trava da instalação.
+pub fn dream_guard(hangar_dir: &Path) -> Result<std::fs::File, Error> {
+    std::fs::create_dir_all(hangar_dir)?;
+    Ok(lock_file(&hangar_dir.join("dream-write.lock"))?)
+}
+
+/// Mudar o destino de resumos também cancela o trabalho preparado na configuração anterior.
+///
+/// # Errors
+/// Recusa uma conta ambígua ou uma configuração que não possa ser gravada.
+pub fn configure(
+    hangar_dir: &Path,
+    value: bool,
+    summary: Option<SummaryMode>,
+) -> Result<Settings, Error> {
+    update(hangar_dir, value, summary, None)
+}
+
+/// O destino autorizado faz parte da geração de captura.
+///
+/// # Errors
+/// Recusa API sem identidade do destino ou configuração inválida.
+pub fn update(
+    hangar_dir: &Path,
+    value: bool,
+    summary: Option<SummaryMode>,
+    destination: Option<String>,
+) -> Result<Settings, Error> {
+    if let Some(SummaryMode::Account { provider, account }) = &summary
+        && (!matches!(provider.as_str(), "claude" | "codex")
+            || !hangar_core::ids::valid_config_name(account))
+    {
+        return Err(Error::Invalid);
+    }
+    let root = hangar_dir.join("memory");
+    let _dream = dream_guard(hangar_dir)?;
+    if root.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&root)?;
+    let _guard = lock_file(&root.join("access.lock"))?;
+    let mut settings = read(hangar_dir)?;
+    // O seletor de resumos reflete o estado que a tela leu antes da edição.
+    if summary.is_some() && settings.enabled != value {
+        return Err(Error::Conflict);
+    }
+    // Ligar a beta não consente com uma API trocada durante a pausa.
+    let (mode, destination) = match summary {
+        Some(SummaryMode::Api) => (SummaryMode::Api, Some(destination.ok_or(Error::Invalid)?)),
+        Some(mode) => (mode, None),
+        None if value
+            && settings.summary == SummaryMode::Api
+            && (destination.is_none() || destination != settings.api_destination) =>
+        {
+            (SummaryMode::Manual, None)
+        }
+        None => (settings.summary.clone(), settings.api_destination.clone()),
+    };
+    if settings.enabled != value
+        || mode != settings.summary
+        || destination != settings.api_destination
+    {
+        settings.summary = mode;
+        settings.api_destination = destination;
+        settings.capture_since = chrono::Utc::now()
+            .timestamp()
+            .try_into()
+            .map_err(|_| Error::Unavailable)?;
+        if !value {
+            settings.semantic_projects.clear();
+            settings.semantic_revision = 0;
+        }
+        let toggled = settings.enabled != value;
+        settings.enabled = value;
+        settings.generation = settings
+            .generation
+            .checked_add(1)
+            .ok_or(Error::Unavailable)?;
+        // Se o arquivo principal foi restaurado, não alcance por acaso a geração
+        // de uma autorização órfã.
+        if value
+            && settings.semantic_revision == 0
+            && read_semantic(&root, settings.generation).is_some()
+        {
+            settings.generation = settings
+                .generation
+                .checked_add(1)
+                .ok_or(Error::Unavailable)?;
+        }
+        let data = serde_json::to_vec(&settings).map_err(|_| Error::Unavailable)?;
+        if toggled {
+            if value {
+                reset_sync(&root)?;
+            } else {
+                // O desligamento pode chegar ao disco antes de a limpeza terminar.
+                atomic_write(&root.join(PENDING_RESET), b"")?;
+            }
+        }
+        atomic_write(&root.join("settings.json"), &data)?;
+        // Publicar a geração primeiro faz uma interrupção invalidar o aceite antigo.
+        if settings.semantic_revision != 0 {
+            write_semantic(&root, &settings)?;
+        }
+    }
+    if !value && root.join(PENDING_RESET).try_exists()? {
+        reset_sync(&root)?;
+    }
+    Ok(settings)
+}
+
+// Trocar o resumidor interrompe a rodada, mas só desligar a beta desfaz os vínculos.
+fn reset_sync(root: &Path) -> Result<(), Error> {
+    remove_if_present(&root.join("sync.json"))?;
+    let approvals = root
+        .parent()
+        .ok_or(Error::Unavailable)?
+        .join("memory-approvals");
+    for dir in [root.join("depot"), approvals] {
+        if dir.is_symlink() {
+            return Err(Error::Unavailable);
+        }
+        if dir.try_exists()? {
+            if !dir.is_dir() {
+                return Err(Error::Unavailable);
+            }
+            std::fs::remove_dir_all(dir)?;
+        }
+    }
+    remove_if_present(&root.join(PENDING_RESET))
+}
+
+fn remove_if_present(file: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+// A permissão acompanha o perfil exato. O nonce descarta respostas de uma ativação anterior.
+/// Chamar sob a trava de [with_enabled]. Não altera a geração dos resumos.
+///
+/// # Errors
+/// Recusa projeto inválido, beta desligada ou gravação indisponível.
+pub fn set_semantic(
+    hangar_dir: &Path,
+    project: &str,
+    enable: bool,
+    first_prompt: bool,
+) -> Result<(), Error> {
+    let mut state = read(hangar_dir)?;
+    if !state.enabled {
+        return Err(Error::Disabled);
+    }
+    let root = hangar_dir.join("memory");
+    if !valid_project(project) {
+        return Err(Error::Invalid);
+    }
+    if enable {
+        if paused(&root, project) {
+            return Err(Error::Disabled);
+        }
+        state.semantic_projects.insert(
+            project.to_owned(),
+            SemanticGrant {
+                first_prompt,
+                profile: crate::semantic::PROFILE.to_owned(),
+                nonce: hangar_core::ids::random_hex(16),
+            },
+        );
+    } else if state.semantic_projects.remove(project).is_none() {
+        return Ok(());
+    }
+    // Une o aceite à tela atual mesmo depois de autorizar e revogar o mesmo projeto.
+    state.semantic_revision = state
+        .semantic_revision
+        .checked_add(1)
+        .ok_or(Error::Unavailable)?;
+    write_semantic(&root, &state)
+}
+
+fn write_semantic(root: &Path, settings: &Settings) -> Result<(), Error> {
+    let path = root.join("semantic.json");
+    if path.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    let data = serde_json::to_vec(&SemanticSettings {
+        generation: settings.generation,
+        revision: settings.semantic_revision,
+        projects: settings.semantic_projects.clone(),
+    })
+    .map_err(|_| Error::Invalid)?;
+    Ok(atomic_write(&path, &data)?)
+}
+
+/// Mantém a escolha estável entre resolver o projeto e acessar o armazenamento.
+/// O chamador faz operações de rede e inferência fora desta seção crítica.
+///
+/// # Errors
+/// Recusa trabalho de uma ativação anterior ou sem configuração válida.
+pub fn with_enabled<T>(
+    hangar_dir: &Path,
+    generation: u64,
+    action: impl FnOnce(&Path) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let root = hangar_dir.join("memory");
+    if !root.try_exists()? {
+        return Err(Error::Disabled);
+    }
+    let _guard = lock_file(&root.join("access.lock"))?;
+    let current = read(hangar_dir)?;
+    if !current.enabled || current.generation != generation {
+        return Err(Error::Disabled);
+    }
+    action(&root)
+}
+
+fn pause_path(root: &Path, project: &str) -> Result<std::path::PathBuf, Error> {
+    if !valid_project(project) {
+        return Err(Error::Invalid);
+    }
+    let dir = root.join("capture");
+    if dir.is_symlink() || dir.join(project).is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    Ok(dir.join(project))
+}
+
+/// Instante de retomada em segundos. Uma pausa ou metadado ilegível veda o histórico inteiro.
+pub fn resume_since(root: &Path, project: &str) -> u64 {
+    let Ok(path) = pause_path(root, project) else {
+        return u64::MAX;
+    };
+    match read_replaced(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or(u64::MAX),
+        Err(_) => u64::MAX,
+    }
+}
+
+/// A pausa não interfere na consulta às notas já gravadas.
+pub fn paused(root: &Path, project: &str) -> bool {
+    resume_since(root, project) == u64::MAX
+}
+
+/// Guarda o limite da pausa sob a mesma trava do acesso às notas.
+///
+/// # Errors
+/// Recusa identidade inválida e falha de persistência.
+pub fn pause(root: &Path, project: &str, value: bool) -> Result<(), Error> {
+    let path = pause_path(root, project)?;
+    if paused(root, project) == value {
+        return Ok(());
+    }
+    let since = if value {
+        u64::MAX
+    } else {
+        chrono::Utc::now()
+            .timestamp()
+            .try_into()
+            .map_err(|_| Error::Unavailable)?
+    };
+    std::fs::create_dir_all(root.join("capture"))?;
+    atomic_write(&path, since.to_string().as_bytes())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabling_again_resumes_a_partial_sync_reset_without_enabling_memory() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join("memory");
+        let depot = root.join("depot");
+        let approvals = home.join("memory-approvals");
+        let note = root.join("private/nota.md");
+        set(home, true).unwrap();
+        std::fs::create_dir(&approvals).unwrap();
+        std::fs::create_dir(root.join("private")).unwrap();
+        std::fs::write(&note, "Manter a nota local.").unwrap();
+        std::fs::write(root.join("sync.json"), b"{}").unwrap();
+        std::fs::write(&depot, "obstáculo").unwrap();
+        configure(home, true, Some(SummaryMode::Session)).unwrap();
+        assert!(root.join("sync.json").is_file());
+        assert!(set(home, false).is_err());
+        let stopped = read(home).unwrap();
+        assert!(!stopped.enabled);
+        assert!(!root.join("sync.json").exists());
+        assert!(approvals.is_dir());
+
+        std::fs::remove_file(&depot).unwrap();
+        std::fs::create_dir(&depot).unwrap();
+        std::fs::write(depot.join("lote"), b"lote").unwrap();
+        assert_eq!(set(home, false).unwrap(), stopped);
+        assert!(!depot.exists());
+        assert!(!approvals.exists());
+        assert_eq!(
+            std::fs::read_to_string(&note).unwrap(),
+            "Manter a nota local."
+        );
+        std::fs::create_dir(&approvals).unwrap();
+        assert_eq!(set(home, false).unwrap(), stopped);
+        assert!(approvals.is_dir());
+    }
+
+    #[test]
+    fn settings_keep_the_previous_format_and_carry_consent_to_a_new_summary() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let project = crate::fingerprint(b"repo");
+        let first = set(dir, true).unwrap();
+        let path = dir.join("memory/settings.json");
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&original).unwrap(),
+            serde_json::json!({
+                "enabled": true, "summary": "manual", "generation": first.generation,
+                "capture_since": first.capture_since
+            })
+        );
+        assert!(!dir.join("memory/semantic.json").exists());
+        with_enabled(dir, first.generation, |_| {
+            set_semantic(dir, &project, true, false)
+        })
+        .unwrap();
+        let before = read(dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let next = configure(dir, true, Some(SummaryMode::Session)).unwrap();
+        assert_ne!(next.generation, first.generation);
+        assert_eq!(next.semantic_projects, before.semantic_projects);
+        assert_eq!(next.semantic_revision, before.semantic_revision);
+        assert_eq!(next, read(dir).unwrap());
+        with_enabled(dir, next.generation, |_| {
+            set_semantic(dir, &project, false, false)
+        })
+        .unwrap();
+        let revoked = read(dir).unwrap();
+        assert!(revoked.semantic_revision > before.semantic_revision);
+        assert!(revoked.semantic_projects.is_empty());
+    }
+
+    #[test]
+    fn settings_ignore_invalid_consent_and_a_legacy_off_on_cycle() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let first = set(dir, true).unwrap();
+        let project = crate::fingerprint(b"repo");
+        with_enabled(dir, first.generation, |_| {
+            set_semantic(dir, &project, true, false)
+        })
+        .unwrap();
+        let path = dir.join("memory/semantic.json");
+        assert!(path.is_file());
+        let valid = std::fs::read(&path).unwrap();
+        let mut invalid: serde_json::Value = serde_json::from_slice(&valid).unwrap();
+        invalid["projects"][&project]["nonce"] = serde_json::json!("");
+        for bytes in [b"{".to_vec(), serde_json::to_vec(&invalid).unwrap()] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(read(dir).unwrap(), first);
+            assert!(with_enabled(dir, first.generation, |_| Ok(())).is_ok());
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read(dir).unwrap(), first);
+        std::fs::write(&path, valid).unwrap();
+        for (enabled, generation) in [(false, first.generation + 1), (true, first.generation + 2)] {
+            let legacy = serde_json::json!({"enabled":enabled,"generation":generation});
+            std::fs::write(dir.join("memory/settings.json"), legacy.to_string()).unwrap();
+            let current = read(dir).unwrap();
+            assert_eq!(current.enabled, enabled);
+            assert!(current.semantic_projects.is_empty());
+        }
+    }
+
+    #[test]
+    fn memory_embedding_grants_require_consent_after_a_restart_of_the_beta() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let id = crate::fingerprint(b"repo");
+        let state = set(dir, true).unwrap();
+        let enable = || {
+            with_enabled(dir, state.generation, |_| {
+                set_semantic(dir, &id, true, false)?;
+                read(dir)
+            })
+        };
+        let activated = enable().unwrap();
+        assert_eq!(state.generation, activated.generation);
+        assert_eq!(activated, read(dir).unwrap());
+        let first = activated.semantic_projects.get(&id).unwrap();
+        with_enabled(dir, state.generation, |_| {
+            set_semantic(dir, &id, false, false)
+        })
+        .unwrap();
+        assert!(read(dir).unwrap().semantic_projects.is_empty());
+        let second = enable().unwrap();
+        assert_ne!(first, second.semantic_projects.get(&id).unwrap());
+        let updated = configure(dir, true, Some(SummaryMode::Session)).unwrap();
+        assert_eq!(updated.semantic_projects, second.semantic_projects);
+        set(dir, false).unwrap();
+        assert!(set(dir, true).unwrap().semantic_projects.is_empty());
+    }
+
+    #[test]
+    fn memory_toggle_does_not_authorize_a_different_api() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let api = Some("primeira".to_owned());
+        let changed = Some("outra".to_owned());
+        set(home, true).unwrap();
+        update(home, true, Some(SummaryMode::Api), api.clone()).unwrap();
+        assert_eq!(
+            update(home, false, None, changed.clone())
+                .unwrap()
+                .api_destination,
+            api
+        );
+        assert_eq!(
+            update(home, true, None, changed.clone()).unwrap().summary,
+            SummaryMode::Manual
+        );
+        assert_eq!(
+            update(home, true, Some(SummaryMode::Api), changed.clone())
+                .unwrap()
+                .api_destination,
+            changed
+        );
+    }
+
+    #[test]
+    fn memory_generator_change_cannot_resume_another_clients_capture() {
+        let temp = tempfile::tempdir().unwrap();
+        set(temp.path(), true).unwrap();
+        let stopped = set(temp.path(), false).unwrap();
+        assert!(matches!(
+            configure(temp.path(), true, Some(SummaryMode::Session)),
+            Err(Error::Conflict)
+        ));
+        assert_eq!(read(temp.path()).unwrap(), stopped);
+    }
+
+    #[test]
+    fn memory_generator_is_opt_in_and_respects_an_explicit_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let first = set(home, true).unwrap();
+        assert_eq!(first.summary, SummaryMode::Manual);
+        let mode = SummaryMode::Account {
+            provider: "codex".into(),
+            account: "pessoal".into(),
+        };
+        let chosen = configure(home, true, Some(mode.clone())).unwrap();
+        assert_eq!(chosen.summary, mode);
+        assert!(chosen.generation > first.generation);
+        assert_eq!(set(home, false).unwrap().summary, mode);
+        assert!(
+            configure(
+                home,
+                true,
+                Some(SummaryMode::Account {
+                    provider: "codex".into(),
+                    account: "../outra".into()
+                })
+            )
+            .is_err()
+        );
+        assert!(!enabled(home));
+    }
+
+    #[test]
+    fn memory_switch_retains_the_generation_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert!(!enabled(home));
+        assert!(!home.join("memory").exists());
+        let first = set(home, true).unwrap();
+        assert!(enabled(home));
+        assert_eq!(read(home).unwrap(), first);
+        assert_eq!(set(home, true).unwrap(), first);
+        set(home, false).unwrap();
+        assert!(!enabled(home));
+        let next = set(home, true).unwrap();
+        assert!(next.generation > first.generation);
+    }
+    #[test]
+    fn old_jobs_cannot_write_after_switching_off_and_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let first = set(home, true).unwrap();
+        set(home, false).unwrap();
+        let next = set(home, true).unwrap();
+        assert!(matches!(
+            with_enabled(home, first.generation, |_| Ok(())),
+            Err(Error::Disabled)
+        ));
+        assert_eq!(with_enabled(home, next.generation, |_| Ok(42)).unwrap(), 42);
+        std::fs::write(home.join("memory/settings.json"), b"{").unwrap();
+        assert!(!enabled(home));
+        assert!(with_enabled(home, next.generation, |_| Ok(())).is_err());
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+    #[test]
+    fn pause_only_applies_to_selected_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        let alpha = crate::fingerprint(b"alpha");
+        let beta = crate::fingerprint(b"beta");
+        pause(path, &alpha, true).unwrap();
+        assert!(paused(path, &alpha));
+        assert!(!paused(path, &beta));
+        assert!(pause(path, "../invalid", true).is_err());
+        pause(path, &alpha, false).unwrap();
+        assert!(!paused(path, &alpha));
+        assert!(resume_since(path, &alpha) > 0);
+    }
+}

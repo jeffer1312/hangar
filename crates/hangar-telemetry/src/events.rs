@@ -178,8 +178,13 @@ dim_enum!(
 );
 
 dim_enum!(
-    /// Quem escreveu a mensagem: a pessoa, ou outra sessão (texto que casa o `FROM` do `input`).
+    /// Dimensão antiga inferida pelo prefixo do texto, mantida para leitores antigos.
     SenderOrigin { Person => "person", Session => "session" }
+);
+
+dim_enum!(
+    /// Autoria do envio aceito. `Unknown` só vale para operações autorizadas a contar.
+    MessageSource { Person => "person", Hangar => "hangar", Agent => "agent", Unknown => "unknown" }
 );
 
 dim_enum!(
@@ -219,7 +224,7 @@ pub const PLACEMENT_REASONS: &[&str] = &[
 /// As telas do app do celular pelo arquivo de rota do Expo Router (`mobile/app`), sem os segmentos dinâmicos (`[name]`)
 /// e de grupo; `index` é a pasta, a raiz é `home` e antes do primeiro quadro é `startup`.
 pub const MOBILE_SCREENS: &[&str] = &[
-    "archive", "config", "config.advanced", "config.aparencia", "config.attachments", "config.atualizacoes",
+    "archive", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.attachments", "config.atualizacoes",
     "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call",
     "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",
@@ -760,7 +765,6 @@ pub const FEATURE_ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/api/vault/use", "vault.use"),
     ("POST", "/api/keyring/unlock", "keyring_unlock"),
     ("POST", "/api/diag/report", "diag_report"),
-    ("POST", "/api/device-install/start", "device_install"),
     ("POST", "/api/config-sync/apply", "config_sync"),
     ("PUT", "/api/tags", "tags"),
     ("POST", "/api/push/mute", "push.mute"),
@@ -868,7 +872,7 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("accounts", Kind::List(COUNT_BANDS)), ("no_login", Kind::List(COUNT_BANDS)), ("spent", Kind::List(COUNT_BANDS)),
     ("quota_unread", Kind::List(COUNT_BANDS)), ("full", Kind::List(COUNT_BANDS)),
     ("io", Kind::List(IO_KINDS)), ("panic_at", Kind::Site),
-    ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "signal_other", "none"])),
+    ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "sigbus", "sigtrap", "signal_other", "none"])),
     ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
     ("psmux_mismatch", Kind::List(PSMUX_MISMATCHES)),
     ("browser_verb", Kind::List(BROWSER_VERBS)),
@@ -1039,7 +1043,7 @@ pub const MCP_CAUSES: &[&str] = &[
 
 /// Códigos que os apps mandam nas falhas; status HTTP sai exato (`http_409`) e, fora da lista, na família (`http_4xx`).
 pub const CLIENT_CODES: &[&str] = &[
-    "route_timeout", "aborted", "type_error", "panic", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
+    "route_timeout", "aborted", "type_error", "panic", "native_crash", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
     "http_4xx", "http_5xx", "primeiro_quadro_timeout", "stream_fechado", "stream_interrompido", "json_invalido",
     "produtor_falhou", "conexao", "sincronia", "par_attach", "page",
     "http_2xx", "http_3xx", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
@@ -1194,6 +1198,10 @@ mod tests {
         assert_eq!(closed(CONTEXT, "panic_at", "desktop-native.src.interaction:171").as_deref(), Some("desktop-native.src.interaction:171"));
         assert_eq!(closed(CONTEXT, "panic_at", "dependency.accesskit_consumer").as_deref(), Some("dependency.accesskit_consumer"));
         assert_eq!(closed(CONTEXT, "panic_at", "home.jefferson.cargo:1").as_deref(), Some("other"));
+        // A queda nativa do iPhone: o trap do Swift e o erro de barramento também têm nome.
+        assert_eq!(closed(CONTEXT, "exit", "sigtrap").as_deref(), Some("sigtrap"));
+        assert_eq!(closed(CONTEXT, "exit", "sigbus").as_deref(), Some("sigbus"));
+        assert_eq!(closed(CONTEXT, "exit", "Abort trap: 6").as_deref(), Some("other"));
         for (table, _) in [(MACHINE, 0), (CONTEXT, 1)] {
             for (key, kind) in table {
                 assert!(is_name(key), "{key}");
@@ -1410,6 +1418,7 @@ mod tests {
         names.extend(Surface::ALL.iter().map(|v| v.as_str()));
         names.extend(ClientKind::ALL.iter().map(|v| v.as_str()));
         names.extend(SenderOrigin::ALL.iter().map(|v| v.as_str()));
+        names.extend(MessageSource::ALL.iter().map(|v| v.as_str()));
         names.extend(OpenedBy::ALL.iter().map(|v| v.as_str()));
         names.extend(UpdateStepName::ALL.iter().map(|v| v.as_str()));
         names.extend(UpdateOrigin::ALL.iter().map(|v| v.as_str()));

@@ -537,10 +537,10 @@ pub(crate) fn cut(text: &str) -> String {
 
 /// O que `next_line` leu: uma linha inteira em `raw`, o fim sem `\n` (linha ainda sendo escrita) ou
 /// uma linha maior que o teto, pulada com o tamanho dela.
-pub(super) enum Line { Full, Partial, Skipped(u64) }
+pub(crate) enum Line { Full, Partial, Skipped(u64) }
 
 /// A próxima linha até `cap` bytes; a maior é descartada até o `\n` sem guardar o resto.
-pub(super) fn next_line(rd: &mut impl BufRead, raw: &mut Vec<u8>, cap: usize) -> std::io::Result<Line> {
+pub(crate) fn next_line(rd: &mut impl BufRead, raw: &mut Vec<u8>, cap: usize) -> std::io::Result<Line> {
     raw.clear();
     let read = rd.by_ref().take(cap as u64 + 1).read_until(b'\n', raw)?;
     if raw.ends_with(b"\n") { return Ok(Line::Full); }

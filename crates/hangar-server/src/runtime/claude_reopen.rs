@@ -15,6 +15,7 @@ use crate::list::procs::{ProcessView,SystemProcs};
 use crate::session_open::claude::ClaudeContext;
 use crate::session_open::terminal::{Mux, MuxOutput, PaneSpec, TerminalEnv};
 use crate::session_open::{Account,ChangeReason,PermissionMode,SessionChange,SessionSpec,Surface};
+use hangar_claude_engine::{policy_unread,refuses_login};
 use serde_json::{Value,json};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -238,19 +239,6 @@ fn screen_tail(screen:&str) -> Vec<String> {
     screen.lines().map(str::trim).rev().filter(|line|!line.is_empty() && !line.starts_with("Pane is dead"))
         .take(5).map(|line|line.chars().take(300).collect()).collect()
 }
-
-fn says(line:&str,signs:&[&str]) -> bool {
-    let line=line.to_lowercase().replace('\u{2019}',"'");
-    signs.iter().any(|sign|line.contains(sign))
-}
-
-/// A linha diz que o Claude ficou sem login.
-fn refuses_login(line:&str) -> bool {
-    says(line,&["not logged in","run /login","cannot be renewed","oauth token has expired","invalid api key","authentication_error"])
-}
-
-/// A linha diz que o Claude não leu a política da organização: sem login, ou numa falha de rede que passa.
-fn policy_unread(line:&str) -> bool { says(line,&["organization's settings or policy"]) }
 
 async fn wait_gone(lives:Vec<(i64,f64)>,limit:Duration) -> Result<(),RuntimeError> {
     let deadline=tokio::time::Instant::now()+limit;
@@ -1471,7 +1459,8 @@ impl RuntimeRegistry {
                         .map_err(|e|refused("reopen_settings_file",&format!("as escolhas da conversa não foram gravadas ({e}); nada foi reaberto")))?),
                     None=>None,
                 };
-                let ctx=ClaudeContext { plugin_roots:&roots,bridge:bridge.as_ref(),bridge_key:&key,runtime_config:&runtime,server_env:&env.base,
+                let ctx=ClaudeContext { memory_beta:hangar_memory::settings::enabled(&env.home.join(".hangar")),
+                    plugin_roots:&roots,bridge:bridge.as_ref(),bridge_key:&key,runtime_config:&runtime,server_env:&env.base,
                     settings:current.settings.as_ref(),settings_file:settings_file.as_deref(),read_only:read_only.as_deref(),windows:terminal.windows,initial_prompt:None,engine_route:route.as_ref(),
                     resume,allow_bypass:previous_non_plan==Some(PermissionMode::BypassPermissions) };
                 Ok(Start::Terminal(Box::new(crate::session_open::claude::pane(next,sid,&ctx)),terminal))

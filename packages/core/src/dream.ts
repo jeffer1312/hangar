@@ -29,6 +29,7 @@ export interface DreamProject {
 export interface DreamMonth { month: string; key_usd: number; account_usd: number }
 export interface DreamSuggestion { text: string; conflicts_with: string }
 export interface DreamStatus {
+  private_memory?: boolean;
   projects: DreamProject[]; month: DreamMonth; running: string | null; progress?: DreamProgress | null; suggestions: DreamSuggestion[]; last_round_at: string | null;
 }
 export type DreamProjectStage = 'queued' | 'reading' | 'analyzing' | 'organizing' | 'writing' | 'done' | 'failed' | 'skipped' | 'stopped';
@@ -269,8 +270,9 @@ export function dreamFileChanges(before: Record<string, string>, after: Record<s
 
 export const dreamUsd = (value: number) => value.toFixed(2);
 /** Máquinas e conversas novas do projeto; contagem desconhecida não aparece. */
-export const dreamFactsText = (machines: string, newSessions: number | null) =>
-  [machines, newSessions === null ? '' : m.dream_new_sessions({ n: newSessions })].filter(Boolean).join(' · ');
+export const dreamFactsText = (machines: string, newSessions: number | null, projectId = '') =>
+  [machines, newSessions === null ? '' : projectId.startsWith('memory:')
+    ? m.memory_beta_new_items({ n: newSessions }) : m.dream_new_sessions({ n: newSessions })].filter(Boolean).join(' · ');
 export const dreamLastText = (at: string | null, cost: number) =>
   at ? m.dream_last({ when: fmtWhen(Date.parse(at) / 1000), cost: dreamUsd(cost) }) : m.dream_never();
 /** Gasto do mês; com teto, a chave mostra `gasto/teto`. */

@@ -8,6 +8,7 @@ pub const TOPBAR_SEARCH: &str = "topbar-search";
 pub const TOPBAR_TOURS: &str = "topbar-tours";
 pub const TOPBAR_PRESENCE: &str = "topbar-presence";
 pub const COMPOSER: &str = "composer";
+pub const MY_MESSAGES: &str = "my-messages";
 pub const COMPOSER_ACCOUNT: &str = "composer-account";
 /// O microfone do compositor; o da animação de novidade não registra.
 pub const DICTATION_TOGGLE: &str = "dictation-toggle";
@@ -27,6 +28,11 @@ pub const RAIL: &str = "message-rail";
 pub const COMPOSER_GIT: &str = "composer-git";
 pub const RESOURCE_CATALOG: &str = "settings-resource-catalog";
 pub const LIMIT_SWITCH: &str = "settings-limit-switch";
+pub const MEMORY_TEAM: &str = "settings-memory-team";
+pub const MEMORY_FIRST_PROMPT: &str = "settings-memory-first-prompt";
+pub const MEMORY_SYNC: &str = "settings-memory-sync";
+pub const MEMORY_SEMANTIC: &str = "settings-memory-semantic";
+pub const PRIVATE_MEMORY: &str = "settings-private-memory";
 pub const SCHEDULED_TASKS: &str = "scheduled-tasks";
 /// O selo de relógio da linha ou aba de sessão de tarefa agendada (o da última desenhada).
 pub const SCHEDULED_BADGE: &str = "scheduled-badge";
@@ -76,6 +82,7 @@ pub const CREATE_AGY_ACCOUNT: &str = "create-agy-account";
 pub const HEALTH_ICON: &str = "hangar-health";
 /// O trilho das máquinas à esquerda do popover de saúde; só existe com duas máquinas ou mais.
 pub const HEALTH_MACHINES: &str = "hangar-health-machines";
+pub const STATUS_TABS: &str = "status-tabs";
 /// As peças de dentro do popover de saúde.
 pub const HEALTH_POPOVER: &[&str] = &[HEALTH_MACHINES];
 /// As peças que só existem no diálogo da Nova sessão.
@@ -88,6 +95,12 @@ const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, CREATE_DIALOG_ONLY];
 
 /// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
 pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }
+
+/// A posição das abas só chega no quadro seguinte ao de abrir o Status.
+pub(crate) fn dismiss_missing_news(id: &str, status_available: bool) -> bool {
+    matches!(id, MEMORY_SEMANTIC | MEMORY_SYNC | MEMORY_TEAM) || (id == STATUS_TABS && !status_available)
+}
+
 /// A entrada Empresa em Configurações (diretório da equipe e convites no Hangar Connect).
 pub const COMPANY: &str = "settings-company";
 /// "Enviar foto" em Configurações › Empresa › Como você aparece na empresa.
@@ -122,11 +135,13 @@ pub const TREE_ACTIONS: &str = "tree-actions";
 pub const NEW_FOLDER: &str = "create-new-folder";
 /// O "+" no fim das abas de pastas da Nova sessão, que acrescenta uma pasta mapeada.
 pub const ADD_ROOT: &str = "create-add-root";
-pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
-    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
+/// A entrada Chaves de API em Configurações.
+pub const API_KEYS: &str = "settings-api-keys";
+pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, MY_MESSAGES, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
+    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, PRIVATE_MEMORY, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
-    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, TOPBAR_CENTRAL, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT];
+    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, STATUS_TABS, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, TOPBAR_CENTRAL, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, API_KEYS];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }
@@ -134,6 +149,16 @@ pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_news_waits_for_layout_but_does_not_block_other_tips_after_leaving() {
+        assert!(!dismiss_missing_news(STATUS_TABS, true));
+        assert!(dismiss_missing_news(STATUS_TABS, false));
+        assert!(!dismiss_missing_news(HEALTH_ICON, false));
+        for id in [MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM] {
+            assert!(dismiss_missing_news(id, false));
+        }
+    }
 
     #[test]
     fn session_row_carries_server_and_name() {
