@@ -1473,14 +1473,16 @@ describe('CreateSessionSheet Codex', () => {
     root.unmount();
   });
 
-  it('a cópia que termina depois de a tela remontar (troca de máquina) entra na tela nova, e o Enviar espera por ela', async () => {
+  it('a cópia que termina depois da troca de máquina entra na tela nova, e o Enviar espera por ela', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
     let release!: () => void;
     vi.mocked(retainDraftAttachment).mockImplementationOnce((a) => new Promise((resolve) => { release = () => resolve(a); }));
-    const first = await renderSheet();
-    await act(async () => button(first.container, 'composer_adicionar_ao_chat')!.click());
-    await act(async () => button(first.container, 'pick-fixture')!.click());
-    await act(async () => first.root.unmount());
     const { container, root } = await renderSheet();
+    await act(async () => button(container, 'composer_adicionar_ao_chat')!.click());
+    await act(async () => button(container, 'pick-fixture')!.click());
+    await act(async () => button(container, 'native_new_chat_machine: Servidor B')!.click());
+    await act(async () => button(container, 'Servidor C')!.click());
+    expect(button(container, 'native_new_chat_machine: Servidor C')).toBeTruthy();
     await send(container);
     expect(calls.create).not.toHaveBeenCalled();
     await act(async () => release());
@@ -1490,6 +1492,17 @@ describe('CreateSessionSheet Codex', () => {
     for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
     expect(calls.upload.mock.calls.map((call) => call[2].name)).toEqual(['fixture.png']);
     root.unmount();
+  });
+
+  it('duas telas de criação montadas juntas não dividem os anexos', async () => {
+    const first = await renderSheet();
+    const second = await renderSheet();
+    await act(async () => button(first.container, 'composer_adicionar_ao_chat')!.click());
+    await act(async () => button(first.container, 'pick-fixture')!.click());
+    for (let i = 0; i < 6; i++) await act(async () => Promise.resolve());
+    expect(first.container.textContent).toContain('fixture.png');
+    expect(second.container.textContent).not.toContain('fixture.png');
+    await act(async () => { first.root.unmount(); second.root.unmount(); });
   });
 
   it('recentes sob o título: três pastas da máquina sem a escolhida, e o toque escolhe e lembra a pasta', async () => {

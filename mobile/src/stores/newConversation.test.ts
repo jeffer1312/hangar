@@ -515,6 +515,36 @@ describe('primeiro input', () => {
     expect(calls.send).toHaveBeenCalledOnce();
   });
 
+  it('anexo tirado do rascunho da conversa não sobe nem entra na primeira mensagem', async () => {
+    calls.upload.mockImplementation(async (_server, _session, meta: { name: string }) => ({ path: `/up/${meta.name}` }));
+    const attachments = [
+      { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },
+      { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const },
+    ];
+    await beginAttempt('server-a', { ...input, attachments });
+    const created = attempt()!;
+    const draft = readDraft('server-a', created.sessionName!)!;
+    writeDraft('server-a', created.sessionName!, { ...draft, attachments: draft.attachments.filter((a) => a.name !== 'tela.png') });
+    await sendFirstInput('server-a', created.id);
+    const expected = `oi — 📎 ${m.board_arquivo()}: /up/pacote.zip`;
+    expect(calls.upload.mock.calls.map((call) => call[2].name)).toEqual(['pacote.zip']);
+    expect(calls.send).toHaveBeenCalledExactlyOnceWith(serverA, created.sessionName, expected);
+  });
+
+  it('com o rascunho apagado na conversa, o reenvio recria só com o que subiu', async () => {
+    calls.upload.mockImplementationOnce(async () => ({ path: '/up/pacote.zip' })).mockRejectedValueOnce(new Error('offline'));
+    const attachments = [
+      { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },
+      { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const },
+    ];
+    await beginAttempt('server-a', { ...input, attachments });
+    const created = attempt()!;
+    memory.delete(`draft.v1:server-a::${created.sessionName}`);
+    await sendFirstInput('server-a', created.id);
+    expect(calls.send).not.toHaveBeenCalled();
+    expect(readDraft('server-a', created.sessionName!)?.attachments.map((a) => a.name)).toEqual(['pacote.zip']);
+  });
+
   it('um anexo que falha segura a mensagem; a repetição sobe só o que faltou', async () => {
     const attachments = [
       { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },

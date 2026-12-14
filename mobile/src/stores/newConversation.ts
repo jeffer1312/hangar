@@ -73,11 +73,20 @@ function uploadedCopy(attempt: FirstConversationAttempt, attach: DraftAttachment
     && done.name === attempt.sessionName ? kept : null;
 }
 
+// Anexo que a pessoa tirou do rascunho da conversa saiu da primeira mensagem; sem rascunho, valem todos.
+function remainingAttachments(attempt: FirstConversationAttempt): DraftAttachment[] {
+  const all = attemptAttachments(attempt);
+  if (!attempt.sessionName) return all;
+  let draft: ReturnType<typeof readDraft>;
+  try { draft = readDraft(attempt.serverId, attempt.sessionName); } catch { return all; }
+  return draft ? all.filter((a) => draft.attachments.some((d) => d.uri === a.uri)) : all;
+}
+
 // A primeira mensagem como ela sai: o texto digitado e, com os anexos já enviados, a citação de todos,
 // na ordem da escolha e numa linha só, como o composer da conversa.
 export function firstInputMessage(attempt: FirstConversationAttempt): string {
   const inserts: string[] = [];
-  for (const attach of attemptAttachments(attempt)) {
+  for (const attach of remainingAttachments(attempt)) {
     const kept = uploadedCopy(attempt, attach);
     if (!kept?.uploadedPath) return attempt.text;
     inserts.push(attachInsert(kept, kept.uploadedPath));
@@ -296,17 +305,23 @@ export function sendFirstInput(serverId: string, attemptId: string): Promise<voi
     const server = serverById(serverId);
     if (!server) { setIssue(serverId, { kind: 'local', message: m.nova_conversa_servidor_ausente() }); return; }
     const sessionName = attempt.sessionName;
-    const attaches = attemptAttachments(attempt);
+    const attaches = remainingAttachments(attempt);
     // Grava o upload no rascunho da sessão; removido na conversa antes do upload, não volta à lista.
     // `create`: só o upload pode criar o rascunho; sem ele na chegada da mídia, o anexo foi removido.
+    let createdHere = false;
     const keep = (uploaded: DraftAttachment, create: boolean): boolean => {
       try {
         const draft = readDraft(serverId, sessionName);
         if (!draft && !create) return true;
-        // Criado aqui, o rascunho já leva todos os anexos: o upload do seguinte também acha o dele.
-        const base = draft ?? { version: 1 as const, text: attempt.text, revision: 1, transcript: null, attachments: attaches, submission: null };
-        if (base.attachments.some((a) => a.uri === uploaded.uri)) {
-          writeDraft(serverId, sessionName, { ...base, attachments: base.attachments.map((a) => (a.uri === uploaded.uri ? uploaded : a)) });
+        if (!draft) {
+          writeDraft(serverId, sessionName, { version: 1, text: attempt.text, revision: 1, transcript: null, attachments: [uploaded], submission: null });
+          createdHere = true;
+          return true;
+        }
+        const has = draft.attachments.some((a) => a.uri === uploaded.uri);
+        // O rascunho que este envio criou recebe os anexos seguintes; o que a pessoa tirou não volta.
+        if (has || (create && createdHere)) {
+          writeDraft(serverId, sessionName, { ...draft, attachments: has ? draft.attachments.map((a) => (a.uri === uploaded.uri ? uploaded : a)) : [...draft.attachments, uploaded] });
         }
         return true;
       } catch {

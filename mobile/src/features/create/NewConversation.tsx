@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, ActivityIndicator, AppState, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import Animated, {
   Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSpring, withTiming,
@@ -78,20 +78,29 @@ type Props = {
   forward?: { at: Server; machine: string } | null;
 };
 
-// O form remonta ao trocar de máquina: o que já foi digitado e anexado vai junto.
-// As cópias em andamento também: a que termina depois da troca entra na lista da tela nova.
-const carried = { text: '', attachments: [] as PickedAttachment[], copies: Promise.resolve(), copying: 0, error: '' };
-const carriedListeners = new Set<() => void>();
-function setCarried(next: { attachments?: PickedAttachment[]; copying?: number; error?: string }): void {
-  Object.assign(carried, next);
-  for (const listener of carriedListeners) listener();
-}
+// O form remonta ao trocar de máquina: o que já foi digitado vai junto.
+const carried = { text: '' };
 export function _resetCarriedForTests(): void {
   carried.text = '';
-  carried.attachments = [];
-  carried.copies = Promise.resolve();
-  carried.copying = 0;
-  carried.error = '';
+}
+
+/** Os anexos de uma tela de criação, com as cópias em andamento: moram acima do form, que remonta na troca de máquina. */
+export type AttachmentSlot = {
+  attachments: PickedAttachment[];
+  copies: Promise<void>;
+  copying: number;
+  error: string;
+  // Sobe a cada limpeza do campo: a cópia que termina depois dela não volta ao campo vazio.
+  generation: number;
+  listeners: Set<() => void>;
+};
+export function createAttachmentSlot(): AttachmentSlot {
+  return { attachments: [], copies: Promise.resolve(), copying: 0, error: '', generation: 0, listeners: new Set() };
+}
+export const AttachmentSlotContext = createContext<AttachmentSlot | null>(null);
+function updateSlot(slot: AttachmentSlot, next: Partial<Omit<AttachmentSlot, 'listeners' | 'copies'>>): void {
+  Object.assign(slot, next);
+  for (const listener of slot.listeners) listener();
 }
 
 // Sem a cópia do app sobra só um arquivo órfão; nada que a pessoa escreveu se perde.
@@ -138,8 +147,11 @@ export function NewConversation({
   const issue = useNewConversation((s) => s.issues[serverId] ?? null);
   const busy = useNewConversation((s) => !!s.busy[serverId]);
   const [text, setText] = useState(carried.text);
-  const [attachments, setAttachments] = useState<PickedAttachment[]>(carried.attachments);
-  const [copying, setCopying] = useState(carried.copying);
+  const providedSlot = useContext(AttachmentSlotContext);
+  const ownSlot = useRef<AttachmentSlot | null>(null);
+  const slot = providedSlot ?? (ownSlot.current ??= createAttachmentSlot());
+  const [attachments, setAttachments] = useState<PickedAttachment[]>(slot.attachments);
+  const [copying, setCopying] = useState(slot.copying);
   const [attachError, setAttachError] = useState('');
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
@@ -189,14 +201,14 @@ export function NewConversation({
   useEffect(() => { carried.text = text; }, [text]);
   useEffect(() => {
     const sync = () => {
-      setAttachments(carried.attachments);
-      setCopying(carried.copying);
-      if (carried.error) { setAttachError(carried.error); carried.error = ''; }
+      setAttachments(slot.attachments);
+      setCopying(slot.copying);
+      if (slot.error) { setAttachError(slot.error); slot.error = ''; }
     };
-    carriedListeners.add(sync);
+    slot.listeners.add(sync);
     sync();
-    return () => { carriedListeners.delete(sync); };
-  }, []);
+    return () => { slot.listeners.delete(sync); };
+  }, [slot]);
 
   const dictation = useHomeDictation(server, (spoken) => {
     setText((current) => (current.trim() ? `${current.trimEnd()} ${spoken}` : spoken));
@@ -252,7 +264,7 @@ export function NewConversation({
     if (saved && saved.phase !== 'sent') {
       setText((current) => current || saved.text);
       const kept = attemptAttachments(saved);
-      if (kept.length && !carried.attachments.length) setCarried({ attachments: kept });
+      if (kept.length && !slot.attachments.length) updateSlot(slot, { attachments: kept });
     }
     setRestored(true);
   }, [serverId]);
@@ -268,7 +280,7 @@ export function NewConversation({
   const open = (name: string) => {
     const href = (`/s/${serverId}/${name}` as never) as never;
     carried.text = '';
-    setCarried({ attachments: [] });
+    updateSlot(slot, { attachments: [], generation: slot.generation + 1 });
     if (router.canGoBack?.() ?? true) return router.replace(href);
     setText('');
     router.push(href);
@@ -329,27 +341,31 @@ export function NewConversation({
     } finally { submitting.current = false; }
   };
 
-  const adopt = async (picked: PickedAttachment) => {
+  const adopt = async (picked: PickedAttachment, generation: number) => {
     let kept: PickedAttachment;
     try {
       kept = await retainDraftAttachment(withoutUpload(picked));
     } catch (e) {
-      setCarried({ error: e instanceof Error && e.message ? e.message : m.board_falha_upload() });
+      if (slot.generation === generation) updateSlot(slot, { error: e instanceof Error && e.message ? e.message : m.board_falha_upload() });
       return;
     }
-    if (!carried.attachments.some((a) => a.uri === kept.uri)) setCarried({ attachments: [...carried.attachments, { ...kept, size: picked.size }] });
+    if (slot.generation !== generation) { dropCopy(kept.uri); return; }
+    if (!slot.attachments.some((a) => a.uri === kept.uri)) updateSlot(slot, { attachments: [...slot.attachments, { ...kept, size: picked.size }] });
   };
 
   // Uma cópia de cada vez: a lista e a primeira mensagem seguem a ordem da escolha, e o Enviar espera a última.
   const pick = (picked: PickedAttachment) => {
     setAttachError('');
-    setCarried({ copying: carried.copying + 1 });
-    carried.copies = carried.copies.then(() => adopt(picked)).finally(() => setCarried({ copying: Math.max(0, carried.copying - 1) }));
+    const generation = slot.generation;
+    updateSlot(slot, { copying: slot.copying + 1 });
+    // Uma falha fora da cópia não pode parar a fila: as escolhas seguintes seguem.
+    slot.copies = slot.copies.then(() => adopt(picked, generation)).catch((e: unknown) => console.warn('attachment_copy_failed', e))
+      .finally(() => updateSlot(slot, { copying: Math.max(0, slot.copying - 1) }));
   };
 
   const removeAttachment = (uri: string) => {
     if (!heldByAttempt(uri)) dropCopy(uri);
-    setCarried({ attachments: carried.attachments.filter((a) => a.uri !== uri) });
+    updateSlot(slot, { attachments: slot.attachments.filter((a) => a.uri !== uri) });
   };
 
   const discard = (id: string) => {
@@ -518,7 +534,7 @@ export function NewConversation({
           settings={providerChip}
           beforeMic={resume ? <View ref={resumeAnchor}><HistoryButton busy={resume.busy}
             disabled={busy || resume.busy} onPress={() => openSheet('resume', resumeAnchor.current)} /></View> : null}
-          send={{ label: m.nova_conversa_enviar(), disabled: !canSend, busy, showBusy: true, onPress: () => void handleSend() }} />
+          send={{ label: m.nova_conversa_enviar(), disabled: !canSend, busy: busy || copying > 0, showBusy: true, onPress: () => void handleSend() }} />
       )}>
         {attachments.length === 1 ? (
           <AttachmentPreview attachment={attachments[0]} onRemove={() => removeAttachment(attachments[0].uri)} disabled={busy} />
