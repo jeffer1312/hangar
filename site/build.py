@@ -252,7 +252,7 @@ def table_row(line):
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
 
 
-UNSUPPORTED = r"```|~~~|#{4,}|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<"
+UNSUPPORTED = r"```|~~~|#{5,}|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<"
 
 
 def markdown_html(text):
@@ -261,12 +261,13 @@ def markdown_html(text):
     for block in re.split(r"\n\s*\n", text.strip()):
         lines = block.split("\n")
         first = lines[0]
-        if m := re.match(r"(#{1,3}) (.+)$", first):
+        if m := re.match(r"(#{1,4}) (.+)$", first):
             if len(lines) > 1:
                 raise SystemExit(f"título com texto colado: {first}")
             level, title = len(m[1]), m[2].strip()
             ident = slug(title, seen)
-            toc.append((level, ident, inline(title)))
+            if level <= 3:
+                toc.append((level, ident, inline(title)))
             out.append(f'<h{level} id="{ident}">{inline(title)}</h{level}>')
         elif first.startswith("|"):
             head, rule, *rows = [table_row(line) for line in lines]

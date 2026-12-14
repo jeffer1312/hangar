@@ -103,11 +103,16 @@ class BuildTest(unittest.TestCase):
             self.assertIn('hreflang="en" href="https://hangar.dev.br/en/telemetry"', html)
 
     def test_markdown_outside_the_supported_subset_stops_the_build(self):
-        for text in ("```\nx\n```", "1. um", "> citação", "#### quatro", "---", "um *itálico*", "linha\n- lista colada", "- item\n  - aninhado",
+        for text in ("```\nx\n```", "1. um", "> citação", "##### cinco", "---", "um *itálico*", "linha\n- lista colada", "- item\n  - aninhado",
                      "![imagem](https://example.org/a.png)", "um _itálico_", "| a | b |\n|---|\n| 1 | 2 |",
                      '[a](url "título")', "[a][ref]", "Passos:\n1. liga", "[x](../../README.md)", "[x](/crates/a.rs)"):
             with self.assertRaises(SystemExit, msg=text):
                 build.markdown_html(text)
+
+    def test_level_four_title_renders_outside_the_index(self):
+        html, toc = build.markdown_html("## A\n\n#### Quatro")
+        self.assertIn('<h4 id="quatro">Quatro</h4>', html)
+        self.assertEqual([t[2] for t in toc], ["A"])
 
     def test_doc_text_with_guillemets_reaches_the_page(self):
         doc = "## A\n\nO campo «origem» sai assim."
