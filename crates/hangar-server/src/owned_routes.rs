@@ -197,6 +197,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::dream::routes::matches(method, path)
         || crate::computer_control::matches(method, path)
         || crate::webhooks::matches(method, path)
+        || crate::api_keys::routes::matches(method, path)
         || crate::machine_move::matches(method, path)
 }
 
@@ -300,6 +301,17 @@ mod tests {
         assert!(rust_route(&Method::POST, "/api/sessions/a/pair-access"));
         assert!(rust_route(&Method::DELETE, "/api/external-pairs/ana"));
         assert!(!rust_route(&Method::DELETE, "/api/external-pairs/a/b"));
+        for (method, path) in [
+            (Method::GET, "/api/api-keys"),
+            (Method::POST, "/api/api-keys"),
+            (Method::PATCH, "/api/api-keys/ak_1"),
+            (Method::DELETE, "/api/api-keys/ak_1"),
+            (Method::PUT, "/api/api-keys/bindings/memory_semantic"),
+        ] {
+            assert!(rust_route(&method, path), "{method} {path}");
+        }
+        assert!(!rust_route(&Method::GET, "/api/api-keys/ak_1"));
+        assert!(!rust_route(&Method::POST, "/api/api-keys/bindings/memory_semantic"));
     }
 
     #[test]

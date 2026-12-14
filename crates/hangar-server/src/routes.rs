@@ -841,7 +841,10 @@ fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> R
             .merge(webhooks),
         None => orgs.merge(webhooks),
     };
-    combined.merge(crate::memory::router(state.clone())).layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
+    combined
+        .merge(crate::memory::router(state.clone()))
+        .merge(crate::api_keys::routes::router(state.clone()))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
 
 pub(crate) async fn owner_only(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request,

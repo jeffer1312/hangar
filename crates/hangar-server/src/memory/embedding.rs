@@ -57,18 +57,18 @@ impl Default for Service {
 }
 
 impl Service {
-    pub(super) fn changed(&self) {
+    pub(crate) fn changed(&self) {
         self.wake.notify_one();
     }
 
     fn start(
         &self,
-        credential: vault::LockedEntry,
+        credential: ResolvedCredential,
         inputs: Vec<String>,
         timeout: Duration,
     ) -> Sending {
         let version = version(&credential);
-        let token = credential.entry.password;
+        let token = credential.secret;
         #[cfg(test)]
         let mock = self.transport;
         let mut response = async move {
@@ -80,7 +80,7 @@ impl Service {
             openrouter::embed(&token, &inputs, timeout).await
         }
         .boxed();
-        // Inicia o POST sob as travas do Cofre e da memória. A espera de rede fica fora delas.
+        // Inicia o POST sob as travas da credencial e da memória. A espera de rede fica fora delas.
         if let Some(answer) = response.as_mut().now_or_never() {
             response = futures_util::future::ready(answer).boxed();
         }
@@ -91,7 +91,10 @@ impl Service {
         self.failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|_, block| block.error != Failure::InvalidKey || &block.version == current);
+            .retain(|_, block| {
+                !matches!(block.error, Failure::InvalidKey | Failure::Quota)
+                    || &block.version == current
+            });
     }
 
     fn remember(&self, grant: &SemanticGrant, failure: Failure, version: Version) {
@@ -128,8 +131,31 @@ impl Service {
 
 const CREDENTIAL: &str = "OpenRouter Memória";
 
-// O ambiente geral é herdado por sessões. A chave dedicada fica no cofre deste servidor.
-async fn key(st: &AppState) -> Option<vault::LockedEntry> {
+struct ResolvedCredential {
+    id: String,
+    updated_at: f64,
+    secret: zeroize::Zeroizing<String>,
+    _vault_lease: Option<vault::LockedEntry>,
+}
+
+// Prioriza a chave OpenRouter vinculada no cadastro central (`Chaves de API`) e mantém leitura
+// do Cofre legado como reserva sem copiar segredos do Cofre para texto puro.
+async fn key(st: &AppState) -> Option<ResolvedCredential> {
+    let central = crate::api_keys::with_semantic_key_lock(st, |opt| {
+        opt.map(|bound| {
+            let cred = ResolvedCredential {
+                id: bound.id,
+                updated_at: bound.updated_at,
+                secret: bound.secret,
+                _vault_lease: None,
+            };
+            st.embeddings.observed(&version(&cred));
+            cred
+        })
+    });
+    if let Some(cred) = central {
+        return Some(cred);
+    }
     if !matches!(
         vault::config::placement(&st.hangar_dir),
         Ok(vault::config::Placement::Owner)
@@ -143,17 +169,25 @@ async fn key(st: &AppState) -> Option<vault::LockedEntry> {
     .await
     .ok()?
     .ok()?;
-    let token = &entry.entry.password;
-    st.embeddings.observed(&version(&entry));
-    (matches!(entry.entry.policy, vault::Policy::Free)
-        && token.starts_with("sk-or-")
-        && token.len() > 10
-        && token.bytes().all(|b| b.is_ascii_graphic()))
-    .then_some(entry)
+    let valid_token = matches!(entry.entry.policy, vault::Policy::Free)
+        && entry.entry.password.starts_with("sk-or-")
+        && entry.entry.password.len() > 10
+        && entry.entry.password.bytes().all(|b| b.is_ascii_graphic());
+    if !valid_token {
+        return None;
+    }
+    let cred = ResolvedCredential {
+        id: entry.entry.id.clone(),
+        updated_at: entry.entry.updated_at,
+        secret: entry.entry.password.clone(),
+        _vault_lease: Some(entry),
+    };
+    st.embeddings.observed(&version(&cred));
+    Some(cred)
 }
 
-fn version(lease: &vault::LockedEntry) -> Version {
-    (lease.entry.id.clone(), lease.entry.updated_at.to_bits())
+fn version(cred: &ResolvedCredential) -> Version {
+    (cred.id.clone(), cred.updated_at.to_bits())
 }
 
 fn diagnostic(st: &AppState) {
@@ -380,7 +414,10 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             }
             for (id, grant) in config.semantic_projects {
                 if grant.profile != PROFILE
-                    || matches!(blocked(&st, &grant), Some(failure) if failure!=Failure::InvalidKey)
+                    || matches!(
+                        blocked(&st, &grant),
+                        Some(failure) if !matches!(failure, Failure::InvalidKey | Failure::Quota)
+                    )
                 {
                     continue;
                 }
@@ -422,7 +459,7 @@ async fn advance(
     id: &str,
     grant: &SemanticGrant,
 ) -> Result<bool, Error> {
-    if matches!(blocked(st, grant), Some(Failure::InvalidKey)) && !available(st).await {
+    if matches!(blocked(st, grant), Some(Failure::InvalidKey | Failure::Quota)) && !available(st).await {
         return Err(Error::Disabled);
     }
     if !valid(st, generation, id, grant) {
@@ -491,7 +528,7 @@ fn admit(
     generation: u64,
     grant: &SemanticGrant,
     plan: semantic::Plan,
-    credential: vault::LockedEntry,
+    credential: ResolvedCredential,
 ) -> Result<(semantic::Plan, Receipt, Sending), Error> {
     if !valid(st, generation, store.project_id()?, grant) {
         return Err(Error::Disabled);
@@ -500,12 +537,33 @@ fn admit(
     if current.ready || current.fingerprint != plan.fingerprint || current.batch != plan.batch {
         return Err(Error::Conflict);
     }
-    let receipt = Receipt::reserve(st, grant)?;
     let inputs = current.batch.into_iter().map(|unit| unit.text).collect();
-    let sending = st
-        .embeddings
-        .start(credential, inputs, Duration::from_secs(35));
-    Ok((plan, receipt, sending))
+    if credential._vault_lease.is_some() {
+        let receipt = Receipt::reserve(st, grant)?;
+        let sending = st
+            .embeddings
+            .start(credential, inputs, Duration::from_secs(35));
+        return Ok((plan, receipt, sending));
+    }
+    // Valida a chave central vigente e inicia o POST sob a mesma trava de alterações de vínculo.
+    crate::api_keys::with_semantic_key_lock(st, |fresh| {
+        let bound = fresh.ok_or(Error::Disabled)?;
+        let fresh_cred = ResolvedCredential {
+            id: bound.id,
+            updated_at: bound.updated_at,
+            secret: bound.secret,
+            _vault_lease: None,
+        };
+        st.embeddings.observed(&version(&fresh_cred));
+        if !valid(st, generation, store.project_id()?, grant) {
+            return Err(Error::Disabled);
+        }
+        let receipt = Receipt::reserve(st, grant)?;
+        let sending = st
+            .embeddings
+            .start(fresh_cred, inputs, Duration::from_secs(35));
+        Ok((plan, receipt, sending))
+    })
 }
 
 fn valid(st: &AppState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {

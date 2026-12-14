@@ -27,14 +27,14 @@ pub(crate) use guide::{group_heading as news_group_heading, kind_icon as news_ki
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Beta, Updates, Manual, Diary, About,
-    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
+    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
 }
 
 impl Page {
     // Sessões fica no geral: a configuração vale para todas as máquinas, sem seletor.
     const DEVICE: [Page; 7] = [Page::General, Page::Appearance, Page::Sessions, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::Memory, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::Memory, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// As seções da navegação, na ordem dela; a voz abre uma pelo `key`.
@@ -49,7 +49,7 @@ impl Page {
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
-            Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
+            Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
             Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced",
         }
@@ -60,7 +60,7 @@ impl Page {
             Page::General => IconName::Globe, Page::Appearance => IconName::Palette, Page::Sessions => IconName::EyeOff, Page::Beta => IconName::FlaskConical, Page::Diary => IconName::FileText,
             Page::Updates => IconName::Sparkles, Page::Manual => IconName::BookOpen,
             Page::About => IconName::Info, Page::Servers => IconName::Server, Page::Sync => IconName::RefreshCw, Page::Guests => IconName::UserPlus, Page::Connect => IconName::Globe, Page::Webhooks => IconName::Link, Page::Company => IconName::Users, Page::Devices => IconName::Smartphone, Page::SharedConfig => IconName::Layers,
-            Page::Accounts => IconName::User, Page::LimitSwitch => IconName::RefreshCw, Page::Status => IconName::Gauge, Page::Plugins => IconName::Package, Page::ResourceCatalog => IconName::Plug, Page::Scheduled => IconName::Clock, Page::Memory => IconName::Moon, Page::Vault => IconName::KeyRound, Page::Integrations => IconName::Plug, Page::WhatsApp => IconName::MessageCircle, Page::Orchestration => IconName::Users, Page::Harnesses => IconName::Activity,
+            Page::Accounts => IconName::User, Page::LimitSwitch => IconName::RefreshCw, Page::Status => IconName::Gauge, Page::Plugins => IconName::Package, Page::ResourceCatalog => IconName::Plug, Page::Scheduled => IconName::Clock, Page::Memory => IconName::Moon, Page::ApiKeys => IconName::Key, Page::Vault => IconName::KeyRound, Page::Integrations => IconName::Plug, Page::WhatsApp => IconName::MessageCircle, Page::Orchestration => IconName::Users, Page::Harnesses => IconName::Activity,
             Page::Voice => IconName::Mic, Page::Jev => IconName::Zap, Page::Windows => IconName::Monitor, Page::Notifications => IconName::Bell,
             Page::Shortcuts => IconName::Keyboard, Page::Attachments => IconName::Paperclip, Page::Worktrees => IconName::GitBranch, Page::Placement => IconName::Workflow, Page::Advanced => IconName::SlidersHorizontal,
         }
@@ -71,6 +71,7 @@ impl Page {
             // O nome é o do web: uma frase, um dicionário.
             Page::Scheduled => tr_shared("scheduled_title", &[]),
             Page::Memory => tr_shared("dream_title", &[]),
+            Page::ApiKeys => tr_shared("api_keys_title", &[]),
             Page::Jev => tr_shared("jev_title", &[]),
             Page::SharedConfig => tr_shared("shared_config_title", &[]),
             Page::Status => tr("status_title"),
@@ -141,6 +142,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("limit_switch_accounts_title", Some("limit_switch_accounts_desc"))]),
     (Page::Plugins, &[("plugins_tab_installed", Some("plugins_subtitle")), ("plugins_tab_discover", None),
         ("plugins_tab_marketplaces", None), ("plugins_check", None), ("plugins_marketplace_auto_update", None)]),
+    (Page::ApiKeys, &[("api_keys_new", Some("api_keys_subtitle")), ("api_keys_migration_title", Some("api_keys_migration_hint"))]),
     (Page::Vault, &[("vault_entries", Some("vault_entries_hint")), ("vault_add", Some("vault_token_hint")),
         ("vault_backup", Some("vault_backup_hint")), ("vault_recovery", None)]),
     (Page::Integrations, &[("integrations_search_row_catalog", Some("integrations_catalog_hint")),
@@ -615,6 +617,15 @@ impl Hangar {
         let opening = self.settings.replace(page).is_none();
         // O Cofre relê a cada abertura, e a senha revelada não passa para a próxima.
         self.vault_page = None;
+        self.api_keys.notice = None;
+        self.api_keys.error = None;
+        self.api_keys.error_feature = None;
+        if matches!(page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
+            self.api_keys.stale = true;
+            if matches!(self.api_keys.snapshot, Some(Err(_))) {
+                self.api_keys.snapshot = None;
+            }
+        }
         self.integrations_page = None;
         self.plugins_page = None;
         self.settings_ui.live = false;
@@ -658,6 +669,7 @@ impl Hangar {
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
+            self.tour.dismiss_news_for(crate::tour::anchors::API_KEYS);
             self.keyboard.cancel_edit();
             self.vault_page = None;
             self.integrations_page = None;
@@ -712,6 +724,12 @@ impl Hangar {
             self.vault_page = None;
             self.integrations_page = None;
             self.plugins_page = None;
+            if matches!(found.page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
+                self.api_keys.stale = true;
+                if matches!(self.api_keys.snapshot, Some(Err(_))) {
+                    self.api_keys.snapshot = None;
+                }
+            }
             self.settings_opened(found.page, cx);
         }
         cx.notify();
@@ -1030,6 +1048,7 @@ impl Hangar {
                     .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG))
                     .when(page_item == Page::LimitSwitch, |el| popup::anchor(el, crate::tour::anchors::LIMIT_SWITCH))
                     .when(page_item == Page::Memory, |el| popup::anchor(el, crate::tour::anchors::PRIVATE_MEMORY))
+                    .when(page_item == Page::ApiKeys, |el| popup::anchor(el, crate::tour::anchors::API_KEYS))
                     .when(page_item == Page::Company, |el| popup::anchor(el, crate::tour::anchors::COMPANY))
                     .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS)).child(button))
         };
@@ -1070,6 +1089,9 @@ impl Hangar {
         // O artigo do Manual é texto corrido: fica na largura de leitura, com o "Nesta página" ao lado quando cabe.
         let article = (page == Page::Manual && self.guide.article_open.is_some())
             .then(|| if self.article_wide(window) { 960. } else { READING_WIDTH });
+        if matches!(page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
+            self.ensure_api_keys_loaded(window, cx);
+        }
         let view = match page {
             Page::Updates => self.render_updates(window, cx),
             Page::Manual => self.render_manual(window, cx),
@@ -1082,6 +1104,7 @@ impl Hangar {
             Page::Status => self.render_status(window, cx),
             Page::Accounts => self.render_accounts(accounts_wide, window, cx),
             Page::LimitSwitch => self.render_limit_switch(cx),
+            Page::ApiKeys => self.render_api_keys(window, cx),
             Page::Vault => self.render_vault(window, cx),
             Page::Integrations => self.render_integrations(window, cx),
             Page::WhatsApp => self.render_whatsapp(cx),

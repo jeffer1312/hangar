@@ -408,7 +408,7 @@ pub const WARN_CODES: &[&str] = &[
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
 pub const WARN_MODULES: &[&str] = &[
-    "account_catalog", "accounts", "agent_hooks", "agy_live", "antigravity", "api", "archive_history",
+    "account_catalog", "accounts", "agent_hooks", "agy_live", "antigravity", "api", "api_keys", "archive_history",
     "archive_list", "archive_resume", "artifacts", "auth", "auto_continue", "auxiliary", "boot", "boot_version",
     "browser_host", "cano", "central", "claude_customizations", "claude_defaults", "claude_engine", "claude_p", "claude_statusline", "cli_probe",
     "cliproxy_config", "cliproxy_setup", "codex", "codex_account_sync", "codex_instructions", "codex_setup",
@@ -446,7 +446,7 @@ pub const WARN_MODULES: &[&str] = &[
 pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/alcance", "alcance"), ("/api/alcance/pareamento", "alcance.pareamento"),
     ("/api/antigravity-contas", "antigravity_contas"),
-    ("/api/antigravity-contas/default/termos", "antigravity_contas.default.termos"), ("/api/archive", "archive"),
+    ("/api/antigravity-contas/default/termos", "antigravity_contas.default.termos"), ("/api/api-keys", "api_keys"), ("/api/archive", "archive"),
     ("/api/archive-por-cwd", "archive_por_cwd"), ("/api/archive/recent", "archive.recent"),
     ("/api/atualizacao", "atualizacao"), ("/api/atualizacao/dev-mode", "atualizacao.dev_mode"),
     ("/api/atualizacao/iniciar", "atualizacao.iniciar"), ("/api/atualizacao/reiniciar", "atualizacao.reiniciar"),
@@ -520,7 +520,10 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/antigravity-contas/{}", "antigravity_contas.item"),
     ("/api/antigravity-contas/{}/login", "antigravity_contas.login"),
     ("/api/antigravity-contas/{}/logout", "antigravity_contas.logout"),
-    ("/api/antigravity-contas/{}/termos", "antigravity_contas.termos"), ("/api/archive/{}", "archive.item"),
+    ("/api/antigravity-contas/{}/termos", "antigravity_contas.termos"),
+    ("/api/api-keys/bindings/{}", "api_keys.bindings.item"),
+    ("/api/api-keys/{}", "api_keys.item"),
+    ("/api/archive/{}", "archive.item"),
     ("/api/claude-configs/{}/logout", "claude_configs.logout"), ("/api/codex-contas/{}", "codex_contas.item"),
     ("/api/connect/account-devices/{}", "connect.account_devices.item"),
     ("/api/connect/devices/{}", "connect.devices.item"),

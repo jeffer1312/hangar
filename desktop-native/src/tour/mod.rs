@@ -391,6 +391,13 @@ impl Tour {
 
     /// "Mostrar no app" de uma novidade: aparece na hora, por cima do tour.
     pub fn show_news(&mut self, news: Note) { self.news = Some((news, None)); }
+
+    /// Dispensa uma novidade pendente quando a página da âncora sai da tela.
+    pub fn dismiss_news_for(&mut self, anchor: &str) {
+        if self.news.as_ref().is_some_and(|(n, _)| n.anchor == anchor) {
+            self.news = None;
+        }
+    }
 }
 
 fn note(kind: Kind, note: &Note) -> Surface {

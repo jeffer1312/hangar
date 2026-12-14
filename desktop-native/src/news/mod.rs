@@ -1,6 +1,7 @@
 //! Animações das novidades da atualização: cada uma é desenhada com as mesmas partes do app que ela mostra.
 
 mod account_tags;
+mod api_keys;
 mod agy_account;
 mod agent_fix;
 mod agent_mcps;
@@ -227,6 +228,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "central-widgets" => Some(central_widgets::render),
         "janela-de-plugin" => Some(plugin_float::render),
         "acoes-arvore-arquivos" => Some(tree_actions::render),
+        "api-keys" => Some(api_keys::render),
         _ => None,
     }
 }
