@@ -58,13 +58,19 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
             let remove = values.iter().filter(|(_,value)|value.is_null()).map(|(key,_)|key.clone()).collect();
             match service.apply_checked(&changes,&remove) {
                 Ok(value) => {
-                    crate::api_keys::reconcile_runtime_changes(&state, &changes, &remove);
                     codec::discard(Value::Object(value));
+                    // Vínculo que não acompanhou a gravação manual faria a próxima rotação sobrescrevê-la.
+                    if let Err(error) = crate::api_keys::reconcile_runtime_changes(&state, &changes, &remove) {
+                        tracing::warn!(%error, "api_keys: falha ao reconciliar vínculos após POST /api/config");
+                        return crate::http_cors::internal_error();
+                    }
                 }
                 Err(error) => {
                     // `apply_checked` pode falhar depois de gravar `runtime-config.json` (ex.: Computer Use);
                     // `reconcile_runtime_changes` relê o disco sob trava e só desvincula o que de fato divergiu.
-                    crate::api_keys::reconcile_runtime_changes(&state, &changes, &remove);
+                    if let Err(reconcile) = crate::api_keys::reconcile_runtime_changes(&state, &changes, &remove) {
+                        tracing::warn!(error = %reconcile, "api_keys: falha ao reconciliar vínculos após POST /api/config");
+                    }
                     if error.is_validation() {
                         return crate::http_cors::json_guarded(StatusCode::BAD_REQUEST,json!({"detail":error.message}));
                     }

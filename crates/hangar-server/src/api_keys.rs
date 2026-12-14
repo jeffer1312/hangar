@@ -763,7 +763,7 @@ pub(crate) fn reconcile_runtime_changes(
     st: &AppState,
     changes: &Map<String, Value>,
     remove: &BTreeSet<String>,
-) {
+) -> Result<(), Error> {
     const MAP: &[(&str, Feature)] = &[
         ("jev_api_key", Feature::JevMain),
         ("jev_aux_api_key", Feature::JevAux),
@@ -780,18 +780,12 @@ pub(crate) fn reconcile_runtime_changes(
         || changes.contains_key("transcription_providers")
         || remove.contains("transcription_providers");
     if !touched {
-        return;
+        return Ok(());
     }
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(mut doc) = load_raw(&st.hangar_dir) else {
-        return;
-    };
-    let Ok(rt) = RuntimeConfig::from_state(st) else {
-        return;
-    };
-    let Ok(saved) = rt.read_strict() else {
-        return;
-    };
+    let mut doc = load_raw(&st.hangar_dir)?;
+    let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
+    let saved = rt.read_strict().map_err(|e| Error::Io(e.message))?;
     let mut dirty = false;
     for &(field, feature) in MAP {
         let field_touched = changes.contains_key(field)
@@ -840,10 +834,9 @@ pub(crate) fn reconcile_runtime_changes(
         }
     }
     if dirty {
-        if let Err(err) = save_raw(&st.hangar_dir, &doc) {
-            tracing::warn!(error = %err, "api_keys: falha ao persistir reconciliação de runtime");
-        }
+        save_raw(&st.hangar_dir, &doc)?;
     }
+    Ok(())
 }
 
 fn default_stt_model(provider: Provider) -> &'static str {

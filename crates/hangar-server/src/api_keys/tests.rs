@@ -447,7 +447,7 @@ async fn corrupt_runtime_keeps_migration_pending_and_manual_edit_reconciles() {
     let mut changes = Map::new();
     changes.insert("jev_api_key".into(), json!("apik-manual-override-9999"));
     rt.apply_checked(&changes, &BTreeSet::new()).unwrap();
-    reconcile_runtime_changes(&st, &changes, &BTreeSet::new());
+    reconcile_runtime_changes(&st, &changes, &BTreeSet::new()).unwrap();
 
     let after = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     assert!(after["bindings"]["jev_main"].is_null());
