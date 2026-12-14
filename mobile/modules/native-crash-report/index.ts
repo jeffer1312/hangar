@@ -5,5 +5,5 @@ declare class NativeCrashReportModule extends NativeModule<{ crash: () => void }
   takeLatest(): string | null;
 }
 
-/** null no Android, na web e em binário sem o módulo (antes do native-8). */
+/** null no Android, na web e em binário sem o módulo. */
 export default requireOptionalNativeModule<NativeCrashReportModule>('NativeCrashReport');

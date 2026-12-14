@@ -192,7 +192,7 @@ it('avisa uma vez por erro e de novo quando surge outro', async () => {
 const meta = { platform: 'ios', version: '0.1.0', runtime: 'native-8', updateId: 'ota-two', embedded: false };
 const crash = { timestamp: '2026-12-13T10:00:00.000Z', appVersion: '0.1.0', appBuild: '42', exceptionType: 10, exceptionCode: 0, signal: 6,
   terminationReason: 'Namespace SIGNAL, Code 6 Abort trap: 6', exceptionClass: 'NSException', exceptionName: 'NSInvalidArgumentException',
-  frames: ['libsystem_kernel.dylib+0x9f10', 'Hangar+0x1a2b3c', '?+0x10'] };
+  frames: ['libsystem_kernel.dylib+0x9f10', 'Hangar+0x1a2b3c', '?+0x10'], sameBinary: true };
 
 // O módulo do iOS: guarda a última queda até o JS ler, e avisa quando chega outra.
 function fakeNative(first?: object) {
@@ -312,6 +312,50 @@ it('a queda nativa guardada durante um envio pede outro envio quando ele termina
     await Promise.resolve();
     expect(sent).toEqual(['TypeError', 'SIGSEGV']);
   } finally { vi.useRealTimers(); }
+});
+
+it('queda de um binário anterior não leva o runtime do app instalado agora', async () => {
+  const errors = await import('./fatalErrors');
+  expect(errors.nativeCrashReport({ ...crash, sameBinary: false }, meta)?.metadata.runtime).toBeUndefined();
+  expect(errors.nativeCrashReport(crash, meta)?.metadata.runtime).toBe('native-8');
+});
+
+it('um abort três aberturas depois do fatal do JS é queda nova, com aviso', async () => {
+  const app = await boot();
+  app.report(new TypeError('Cannot read property of undefined'));
+  expect(app.errors.takeFatalErrorNotice()).toBe(true);
+  for (let i = 0; i < 3; i++) { vi.resetModules(); await boot(); }
+  vi.resetModules();
+  const later = await boot();
+  later.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: new Date(Date.now() + 60_000).toISOString() }), meta);
+  expect(later.errors.readFatalError()).toMatchObject({ kind: 'native', name: 'SIGABRT' });
+  expect(later.errors.takeFatalErrorNotice()).toBe(true);
+});
+
+it('o fatal do JS ainda não enviado vai à telemetria antes da queda nativa que tomou o lugar dele', async () => {
+  const app = await boot();
+  app.report(new TypeError('Cannot read property of undefined'));
+  app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: new Date(Date.now() + 60_000).toISOString(), signal: 11, exceptionType: 1 }), meta);
+  const sent: string[] = [];
+  await app.errors.replayFatalError(async (report) => { sent.push(report.name); return true; });
+  expect(sent).toEqual(['TypeError', 'SIGSEGV']);
+  sent.length = 0;
+  await app.errors.replayFatalError(async (report) => { sent.push(report.name); return true; });
+  expect(sent).toEqual([]);
+});
+
+it('a queda guardada durante um envio que falha pede outro envio', async () => {
+  const app = await boot();
+  app.report(new TypeError('Cannot read property of undefined'));
+  let fail!: (error: Error) => void;
+  const listener = vi.fn(() => { void app.errors.replayFatalError(async () => true); });
+  app.errors.onFatalErrorStored(listener);
+  const first = app.errors.replayFatalError(() => new Promise<boolean>((_, reject) => { fail = reject; }));
+  app.errors.installNativeCrashCapture(fakeNative({ ...crash, timestamp: new Date(Date.now() + 60_000).toISOString(), signal: 11, exceptionType: 1 }), meta);
+  listener.mockClear();
+  fail(new Error('offline'));
+  await expect(first).rejects.toThrow('offline');
+  expect(listener).toHaveBeenCalledOnce();
 });
 
 it('a queda nativa vai à telemetria só com códigos fechados', async () => {

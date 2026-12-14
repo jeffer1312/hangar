@@ -84,7 +84,7 @@ it('a queda nativa do iPhone vai só como app.crash, com o sinal e sem texto do 
   expect(body.eventos).toHaveLength(1);
   const { cli, seq, ...crash } = body.eventos[0];
   expect(typeof cli).toBe('string'); expect(typeof seq).toBe('number');
-  expect(crash).toEqual({ evento: 'app.crash', nivel: 'erro', ts: report.timestamp, codigo: 'native_crash', exit: 'sigabrt', cliente: 'ios', runtime: 'native-8' });
+  expect(crash).toEqual({ evento: 'app.crash', nivel: 'erro', ts: report.timestamp, codigo: 'native_crash', exit: 'sigabrt', cliente: 'ios', runtime: 'native-8', versao: '0.1.0' });
   for (const text of ['Hangar+0x', 'Namespace', 'NSException', 'SIGABRT']) expect(JSON.stringify(body)).not.toContain(text);
   expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(false);
 }, 20000);

@@ -118,7 +118,9 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
       // A queda pode ter sido noutro binário: o runtime é o do relatório, nunca o do app que a reenvia.
       // A versão do app só vale quando a queda foi neste binário e nesta atualização; senão fica de fora.
       const sameBuild = (report.metadata.runtime ?? null) === (runtimeVersion ?? null) && (report.metadata.updateId ?? null) === (updateId ?? null);
-      const fatalBuild = { versao: sameBuild ? build.versao : undefined, runtime: report.metadata.runtime ?? undefined };
+      // A nativa traz a versão do binário que caiu, lida do próprio iOS.
+      const versao = report.kind === 'native' ? report.metadata.version : sameBuild ? build.versao : undefined;
+      const fatalBuild = { versao, runtime: report.metadata.runtime ?? undefined };
       const crash = { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq };
       // A queda nativa não tem mensagem nem tela do JS: vai só a linha de códigos fechados.
       const eventos = report.kind === 'native' ? [crash] : [{ ...event, ...fatalBuild }, crash];

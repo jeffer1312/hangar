@@ -35,7 +35,8 @@ export type FatalErrorReport = {
   /** Na queda nativa, e no fatal do JS quando o iOS mandou o lado nativo da mesma queda. */
   native?: NativeCrash;
 };
-type StoredError = { report: FatalErrorReport; pending: boolean; noticed?: boolean };
+// `launch`: em que abertura do app o erro do JS foi gravado. `backlog`: quedas tiradas do lugar antes de irem à telemetria.
+type StoredError = { report: FatalErrorReport; pending: boolean; noticed?: boolean; launch?: number; backlog?: FatalErrorReport[] };
 type Runtime = {
   errorUtils?: { getGlobalHandler(): ErrorHandler; setGlobalHandler(handler: ErrorHandler): void };
   exceptions: { unstable_setExceptionDecorator(decorator: (data: Exception) => Exception): void };
@@ -43,15 +44,19 @@ type Runtime = {
   metadata: FatalErrorMetadata;
 };
 const KEY = 'diagnostics.lastFatalError';
+const LAUNCH_KEY = 'diagnostics.launch';
+const BACKLOG_MAX = 5;
 let installed = false;
+let launch = 0;
 let nativeInstalled = false;
 let capturing = false;
 let route = '/startup';
 let replaying = false;
 let replayAgain = false;
 const storedListeners = new Set<() => void>();
-// O fatal do JS termina em abort, e o iOS manda essa mesma queda numa abertura seguinte, com a hora da entrega e não a da queda.
-const SAME_CRASH_MS = 24 * 3_600_000;
+// O fatal do JS termina em abort, e o iOS manda essa queda numa abertura seguinte, com a hora da entrega e não a da queda:
+// a ligação é pela contagem de aberturas, não pelo relógio.
+const SAME_CRASH_LAUNCHES = 2;
 const SIGNALS: Record<number, string> = { 4: 'SIGILL', 5: 'SIGTRAP', 6: 'SIGABRT', 8: 'SIGFPE', 9: 'SIGKILL', 10: 'SIGBUS', 11: 'SIGSEGV', 13: 'SIGPIPE', 15: 'SIGTERM' };
 const EXCEPTIONS: Record<number, string> = { 1: 'EXC_BAD_ACCESS', 2: 'EXC_BAD_INSTRUCTION', 3: 'EXC_ARITHMETIC', 5: 'EXC_SOFTWARE', 6: 'EXC_BREAKPOINT', 10: 'EXC_CRASH', 11: 'EXC_RESOURCE', 12: 'EXC_GUARD' };
 // Os valores de `exit` que a telemetria aceita (events.rs, CONTEXT).
@@ -130,8 +135,10 @@ function storeFatal(error: unknown, metadata: FatalErrorMetadata): void {
       stack: safeFrames(e.extraData?.rawStack ?? e.stack),
       componentStack: safeFrames(e.componentStack), metadata,
     };
+    let backlog: FatalErrorReport[] | undefined;
+    try { backlog = readStored()?.backlog; } catch { /* registro ilegível: o erro novo toma o lugar */ }
     // Síncrono: Promise/arquivo assíncrono não termina antes do RCTFatal.
-    prefs.set(KEY, JSON.stringify({ report, pending: true } satisfies StoredError));
+    prefs.set(KEY, JSON.stringify({ report, pending: true, launch, ...(backlog?.length ? { backlog } : {}) } satisfies StoredError));
   } catch {
     console.warn('fatal_error_capture_failed');
   } finally { capturing = false; }
@@ -140,6 +147,10 @@ function storeFatal(error: unknown, metadata: FatalErrorMetadata): void {
 export function installFatalErrorCapture(runtime: Runtime): void {
   if (installed) return;
   installed = true;
+  try {
+    launch = (Number(prefs.getString(LAUNCH_KEY)) || 0) + 1;
+    prefs.set(LAUNCH_KEY, String(launch));
+  } catch { launch = 0; }
   const capture = (error: unknown) => storeFatal(error, runtime.metadata);
   const original = runtime.errorUtils?.getGlobalHandler();
   if (original) runtime.errorUtils?.setGlobalHandler((error, fatal) => {
@@ -214,8 +225,8 @@ export function nativeCrashReport(summary: unknown, metadata: FatalErrorMetadata
     timestamp: new Date(at).toISOString(), name: signal ?? exception ?? 'NativeCrash',
     message: [exception, signal].filter(Boolean).join(' · ') || '[redacted]',
     route: '', stack: native.frames.join('\n'), componentStack: '',
-    // A atualização pelo ar da vida que caiu não chega no resumo: só o binário.
-    metadata: { platform: metadata.platform, version: build(s.appVersion) ?? metadata.version, runtime: metadata.runtime },
+    // A atualização pelo ar da vida que caiu não chega no resumo; o runtime atual só vale se o binário é o mesmo.
+    metadata: { platform: metadata.platform, version: build(s.appVersion) ?? metadata.version, runtime: s.sameBinary === true ? metadata.runtime : undefined },
     kind: 'native', native,
   };
 }
@@ -225,26 +236,35 @@ export function storeNativeCrash(summary: unknown, metadata: FatalErrorMetadata)
   if (!report?.native) return;
   let current: StoredError | null = null;
   try { current = readStored(); } catch { /* registro ilegível: a queda nova toma o lugar */ }
+  const backlog = current?.backlog ?? [];
   if (current) {
     const delta = Date.parse(report.timestamp) - Date.parse(current.report.timestamp);
-    // O fatal do JS termina em abort (RCTFatal): é a mesma queda, já avisada e contada; só ganha o lado nativo.
-    // O nome RCTFatal só vem do iOS 17; no 16 o abort (SIGABRT) é o que liga as duas pontas.
-    const sameCrash = !current.report.kind && !current.report.native && delta >= -60_000 && delta <= SAME_CRASH_MS
+    // O fatal do JS termina em abort: é a mesma queda, já avisada e contada; só ganha o lado nativo. O nome
+    // RCTFatal nem sempre vem; o abort (SIGABRT) da mesma versão, logo nas aberturas seguintes, liga as duas pontas.
+    const sameVersion = !current.report.metadata.version || !report.metadata.version || current.report.metadata.version === report.metadata.version;
+    const sameCrash = !current.report.kind && !current.report.native && delta >= -60_000 && sameVersion
+      && current.launch !== undefined && launch - current.launch <= SAME_CRASH_LAUNCHES
       && (report.native.signal === 6 || report.native.exceptionName?.startsWith('RCTFatal') === true);
     if (sameCrash) {
       prefs.set(KEY, JSON.stringify({ ...current, report: { ...current.report, native: report.native } } satisfies StoredError));
       return;
     }
-    // Mais velha que o último erro guardado: o relatório atual fica.
-    if (!(delta > 0)) return;
+    // Mais velha que o último erro guardado: o relatório atual fica, e ela só vai à telemetria.
+    if (!(delta > 0)) {
+      prefs.set(KEY, JSON.stringify({ ...current, backlog: [...backlog, report].slice(-BACKLOG_MAX) } satisfies StoredError));
+      for (const listener of storedListeners) listener();
+      return;
+    }
   }
-  prefs.set(KEY, JSON.stringify({ report, pending: true } satisfies StoredError));
+  // O erro anterior ainda não enviado não some: vai à telemetria antes.
+  const kept = current?.pending ? [...backlog, current.report].slice(-BACKLOG_MAX) : backlog;
+  prefs.set(KEY, JSON.stringify({ report, pending: true, ...(kept.length ? { backlog: kept } : {}) } satisfies StoredError));
   for (const listener of storedListeners) listener();
 }
 
 type NativeCrashModule = { takeLatest(): string | null; addListener(event: 'crash', listener: () => void): unknown };
 
-/** Binário sem o módulo (OTA num native-7, Android, web) passa `null` e nada acontece. */
+/** Binário sem o módulo (Android, web, versão anterior do app) passa `null` e nada acontece. */
 export function installNativeCrashCapture(native: NativeCrashModule | null | undefined, metadata: FatalErrorMetadata): void {
   if (!native || nativeInstalled) return;
   nativeInstalled = true;
@@ -276,6 +296,11 @@ export async function replayFatalError(send: (report: FatalErrorReport) => Promi
   if (replaying) { replayAgain = true; return; }
   replaying = true;
   try {
+    for (const old of readStored()?.backlog ?? []) {
+      if (!(await send(old))) return;
+      const current = readStored();
+      if (current) prefs.set(KEY, JSON.stringify({ ...current, backlog: (current.backlog ?? []).filter((r) => JSON.stringify(r) !== JSON.stringify(old)) } satisfies StoredError));
+    }
     const stored = readStored();
     if (!stored?.pending) return;
     if (await send(stored.report)) {
@@ -283,11 +308,17 @@ export async function replayFatalError(send: (report: FatalErrorReport) => Promi
       // O lado nativo que chega durante o envio completa o mesmo erro: não pede outro envio.
       const sent = (report: FatalErrorReport) => JSON.stringify({ ...report, native: report.kind ? report.native : undefined });
       if (current && sent(current.report) === sent(stored.report)) prefs.set(KEY, JSON.stringify({ ...current, pending: false }));
+      // Tirado do lugar durante o envio, ele foi à fila de pendentes; já entregue, sai dela.
+      else if (current?.backlog?.length) {
+        prefs.set(KEY, JSON.stringify({ ...current, backlog: current.backlog.filter((r) => sent(r) !== sent(stored.report)) } satisfies StoredError));
+      }
     }
-  } finally { replaying = false; }
-  // Queda guardada durante o envio: quem ouve decide de novo (consentimento, espera) e manda.
-  if (replayAgain) {
-    replayAgain = false;
-    for (const listener of storedListeners) listener();
+  } finally {
+    replaying = false;
+    // Queda guardada durante o envio, mesmo que ele tenha falhado: quem ouve decide de novo (consentimento, espera) e manda.
+    if (replayAgain) {
+      replayAgain = false;
+      for (const listener of storedListeners) listener();
+    }
   }
 }

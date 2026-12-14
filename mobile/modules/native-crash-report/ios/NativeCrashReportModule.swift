@@ -4,17 +4,19 @@ import MetricKit
 
 public class NativeCrashReportModule: Module {
   public func definition() -> ModuleDefinition {
+    // Num reload do JS o módulo novo nasce antes de o velho sair: o velho só tira o ouvinte se ainda for o dele.
+    let owner = ObjectIdentifier(self)
     Name("NativeCrashReport")
     Events("crash")
 
     // O iOS entrega a queda na abertura seguinte, às vezes antes do JS ouvir: o coletor guarda e só avisa.
     OnCreate {
-      NativeCrashCollector.shared.onStored = { [weak self] in self?.sendEvent("crash", [:]) }
+      NativeCrashCollector.shared.setListener(owner) { [weak self] in self?.sendEvent("crash", [:]) }
       NativeCrashCollector.shared.start()
     }
 
     OnDestroy {
-      NativeCrashCollector.shared.onStored = nil
+      NativeCrashCollector.shared.clearListener(owner)
     }
 
     // Lê e apaga: o relatório passa para o JS, e a mesma queda não volta.
@@ -35,11 +37,16 @@ final class NativeCrashCollector: NSObject, MXMetricManagerSubscriber {
 
   private let lock = NSLock()
   private var started = false
-  private var listener: (() -> Void)?
+  private var listener: (owner: ObjectIdentifier, notify: () -> Void)?
 
-  var onStored: (() -> Void)? {
-    get { lock.lock(); defer { lock.unlock() }; return listener }
-    set { lock.lock(); listener = newValue; lock.unlock() }
+  func setListener(_ owner: ObjectIdentifier, _ notify: @escaping () -> Void) {
+    lock.lock(); listener = (owner, notify); lock.unlock()
+  }
+
+  func clearListener(_ owner: ObjectIdentifier) {
+    lock.lock()
+    if listener?.owner == owner { listener = nil }
+    lock.unlock()
   }
 
   func start() {
@@ -88,7 +95,7 @@ final class NativeCrashCollector: NSObject, MXMetricManagerSubscriber {
       defaults.set(newest.at.timeIntervalSince1970, forKey: Self.lastSeenKey)
       stored = true
     }
-    let notify = listener
+    let notify = listener?.notify
     lock.unlock()
     if stored { notify?() }
   }
@@ -107,6 +114,10 @@ final class NativeCrashCollector: NSObject, MXMetricManagerSubscriber {
     let reason: String? = crash.terminationReason
     if let value = token(version, Self.binaryChars) { out["appVersion"] = value }
     if let value = token(build, Self.binaryChars) { out["appBuild"] = value }
+    // A queda pode ser de um binário anterior ao instalado agora: o JS só atribui o runtime atual quando é o mesmo.
+    let info = Bundle.main.infoDictionary
+    out["sameBinary"] = version != nil && build != nil
+      && version == info?["CFBundleShortVersionString"] as? String && build == info?["CFBundleVersion"] as? String
     if let type { out["exceptionType"] = type.intValue }
     if let code { out["exceptionCode"] = code.int64Value }
     if let signal { out["signal"] = signal.intValue }
