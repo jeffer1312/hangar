@@ -229,6 +229,22 @@ fn link_marks_only_the_child_and_survives_merge_join_and_rename() {
 }
 
 #[test]
+fn an_open_session_is_not_adopted_from_another_parent_nor_by_its_own_descendant() {
+    let (d, h) = (Disk::new(), none());
+    let p = plan_join(&d.read(), &JoinInput { linked: true, ..input("avo", &["pai".into()], "", &h) }, &gid("g1")).ok().unwrap();
+    d.apply(&p.writes, &[]);
+    let p = plan_join(&d.read(), &JoinInput { linked: true, ..input("pai", &["neta".into()], "", &h) }, &gid("g1")).ok().unwrap();
+    d.apply(&p.writes, &[]);
+    let read = |n: &str| Ok::<_, ()>(d.read()(n));
+    assert_eq!(adoption_refusal(&read, "outro", &["pai".into()]), Ok(Some(JoinRefusal::LinkTaken { child: "pai".into(), parent: "avo".into() })));
+    assert_eq!(adoption_refusal(&read, "neta", &["avo".into()]), Ok(Some(JoinRefusal::LinkCycle { parent: "avo".into() })));
+    assert_eq!(adoption_refusal(&read, "avo", &["pai".into()]), Ok(None), "o mesmo pai liga de novo");
+    assert_eq!(adoption_refusal(&read, "neta", &["solta".into()]), Ok(None));
+    let broken = |n: &str| if n == "pai" { Err(()) } else { Ok(d.read()(n)) };
+    assert_eq!(adoption_refusal(&broken, "neta", &["solta".into()]), Err(()), "ancestral ilegível não deixa ligar");
+}
+
+#[test]
 fn lead_is_who_formed_the_group_and_survives_join_merge_and_rename() {
     let (d, h) = (Disk::new(), none());
     let p = plan_join(&d.read(), &input("coord", &["a".into(), "b".into()], "", &h), &gid("g1")).ok().unwrap();

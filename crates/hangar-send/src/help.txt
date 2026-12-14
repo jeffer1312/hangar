@@ -21,6 +21,12 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                        QUALQUER posição entre os tokens de tarefa.
                                        --orq: grupo de orquestração (skill orquestrar); o
                                        pareamento não manda aviso a ninguém, o kick-off traz tudo
+                                       --link: liga a sessão, já aberta e desta máquina, como
+                                       filha DESTA (em Claude, Codex e Antigravity a resposta
+                                       final de turno pedido por você volta sozinha; interrompe e
+                                       responde como filha ligada);
+                                       --prompt "<tarefa>" entrega a tarefa com a linha de filha.
+                                       Recusa filha de outro pai e o próprio pai. Desligar: --unpair
   hangar-send --pair --orq [tarefa...]  grupo de orquestração só com ESTA sessão (árbitro do
                                        orquestrar-auto, que nasce antes do time); imprime o gid
   hangar-send --unpair               tira esta sessão do grupo (só ela é avisada)
@@ -181,6 +187,16 @@ hangar-send --descricao "<texto>" [<sessao>]
                                  que o dono edita no cabeçalho. Vira uma linha só, até 160
                                  caracteres (mais que isso: erro description_too_long, nada
                                  muda); texto vazio ("") apaga. Só sessão desta máquina.
+hangar-send --rename "<nome novo>" [<sessao>]
+                                 troca o nome da sessão, como o Renomear do app (grupo, filhas e
+                                 conversa seguem a sessão). Sem sessão, a DESTA; a mesma da tool
+                                 session_rename. Só sessão desta máquina.
+hangar-send --api <MÉTODO> /api/sessions/<sessao>/<rota> ['<json>']
+                                 chama uma rota de sessão do servidor desta máquina (porta, token
+                                 e identidade já postos) e imprime a resposta crua: o que o app
+                                 faz e nenhum comando cobre (modelo, permissão, conta, reabrir,
+                                 mover, ocultar, encadear). Só /api/sessions/<sessao>/<rota>, com
+                                 as rotas do hangar_help topic "app".
 hangar-send --continuar-em <máquina>
                                  ESTA sessão continua noutra máquina do dono (id do peers.json),
                                  a mesma da tool continue_on_machine: a mudança roda quando o

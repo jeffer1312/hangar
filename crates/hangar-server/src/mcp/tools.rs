@@ -199,7 +199,7 @@ struct Group { texto: String, #[serde(default)] tmux: bool, #[serde(default)] se
 
 #[derive(Deserialize)]
 struct Pair { #[serde(default)] alvo: String, #[serde(default)] tarefa: String, #[serde(default)] substituir_tarefa: bool,
-    #[serde(default)] orq: bool, #[serde(default)] sessao: String }
+    #[serde(default)] orq: bool, #[serde(default)] link: bool, #[serde(default)] initial_prompt: String, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
 struct OnlySession { #[serde(default)] sessao: String }
@@ -215,6 +215,10 @@ struct Close { alvo: String }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SessionDescription { texto: String, #[serde(default)] alvo: Option<String> }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionRename { new_name: String, #[serde(default)] alvo: Option<String> }
 
 /// Só a sessão que chama muda de máquina; `machine` é o id do `peers.json`.
 #[derive(Deserialize)]
@@ -881,6 +885,7 @@ impl Tools {
             "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
             "theme" => match args(name, raw) { Ok(a) => self.theme(headers, a).await, Err(e) => Err(e) },
             "session_description" => match args(name, raw) { Ok(a) => self.session_description(headers, a).await, Err(e) => Err(e) },
+            "session_rename" => match args(name, raw) { Ok(a) => self.session_rename(headers, a).await, Err(e) => Err(e) },
             "continue_on_machine" => match args(name, raw) { Ok(a) => self.continue_on_machine(headers, a).await, Err(e) => Err(e) },
             "vault_list" => self.vault_list(headers).await,
             "vault_exec" => match args(name, raw) { Ok(a) => self.vault_exec(headers, a).await, Err(e) => Err(e) },
@@ -1408,7 +1413,8 @@ impl Tools {
 
     async fn pair(&self, headers: &HeaderMap, a: Pair) -> Outcome {
         let me = self.me(headers, &a.sessao).await?;
-        let body = json!({"peer": a.alvo, "task": a.tarefa, "replace_task": a.substituir_tarefa, "orq": a.orq});
+        let body = json!({"peer": a.alvo, "task": a.tarefa, "replace_task": a.substituir_tarefa, "orq": a.orq, "link": a.link,
+            "adopt": a.link, "initial_prompt": a.initial_prompt});
         self.ok(Method::POST, &format!("/api/sessions/{}/pair", segment(&me)), Some(body)).await.map(dict)
     }
 
@@ -1596,17 +1602,31 @@ impl Tools {
     /// A descrição do cabeçalho pela rota do dono (`PUT /description`), que normaliza e recusa o texto longo.
     async fn session_description(&self, headers: &HeaderMap, a: SessionDescription) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
-        let alvo = match a.alvo.as_deref().map(str::trim).filter(|alvo| !alvo.is_empty()) {
-            Some(alvo) => match remote_target(alvo)? {
-                Some((server, name)) if server == self.server_id => name,
-                Some(_) => return Err("session_description só alcança sessão desta máquina".into()),
-                None => alvo.to_owned(),
-            },
-            None if voice => { fail("voice_needs_session"); return Err(VOICE_NEEDS_TARGET.into()); }
-            None => me.clone(),
-        };
+        let alvo = self.local_target(&me, voice, a.alvo.as_deref(), "session_description")?;
         let path = format!("/api/sessions/{}/description", segment(&alvo));
         self.ok_from(Some(&me), Method::PUT, &path, Some(json!({"text": a.texto}))).await.map(dict)
+    }
+
+    /// O nome pela rota do app (`POST /rename`), que confere o nome novo e leva grupo, filhas e conversa junto.
+    async fn session_rename(&self, headers: &HeaderMap, a: SessionRename) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        let alvo = self.local_target(&me, voice, a.alvo.as_deref(), "session_rename")?;
+        let path = format!("/api/sessions/{}/rename", segment(&alvo));
+        self.ok_from(Some(&me), Method::POST, &path, Some(json!({"new": a.new_name}))).await.map(dict)
+    }
+
+    /// `alvo` desta máquina (`servidor::nome` daqui vira `nome`); sem ele, quem chama.
+    fn local_target(&self, me: &str, voice: bool, alvo: Option<&str>, tool: &str) -> Result<String, String> {
+        match alvo.map(str::trim).filter(|alvo| !alvo.is_empty()) {
+            Some(alvo) => match remote_target(alvo)? {
+                // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
+                Some((server, name)) if server == self.st.current_server_id() => Ok(name),
+                Some(_) => Err(format!("{tool} só alcança sessão desta máquina")),
+                None => Ok(alvo.to_owned()),
+            },
+            None if voice => { fail("voice_needs_session"); Err(VOICE_NEEDS_TARGET.into()) }
+            None => Ok(me.to_owned()),
+        }
     }
 
     /// A rota `POST /move` da própria sessão. Sessão compartilhada recusa: quem a vê não muda o trabalho do dono de máquina.
@@ -2707,8 +2727,8 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 37] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
-            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
+        const OWNER_ONLY: [&str; 38] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "session_rename", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
             "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "fleet_search", "session_read",
             "remote_read", "remote_list", "remote_status"];
@@ -2756,6 +2776,29 @@ mod tests {
         let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
         let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "session_description").unwrap();
         assert_eq!(tool["inputSchema"]["required"], json!(["texto"]));
+    }
+
+    #[test]
+    fn session_rename_takes_the_new_name_and_an_optional_target() {
+        let parse = |raw: Value| args::<SessionRename>("session_rename", raw.as_object().unwrap().clone());
+        let own = parse(json!({"new_name": "login"})).unwrap();
+        assert_eq!((own.new_name.as_str(), own.alvo), ("login", None));
+        assert_eq!(parse(json!({"new_name": "x", "alvo": "s1"})).unwrap().alvo.as_deref(), Some("s1"));
+        assert!(parse(json!({"alvo": "s1"})).is_err(), "sem nome novo");
+        assert!(parse(json!({"new_name": "x", "novo": "y"})).is_err(), "campo desconhecido");
+        let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
+        let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "session_rename").unwrap();
+        assert_eq!(tool["inputSchema"]["required"], json!(["new_name"]));
+    }
+
+    #[test]
+    fn pair_takes_the_link_and_the_first_task_of_the_child() {
+        let a = args::<Pair>("pair", json!({"alvo": "s1", "link": true, "initial_prompt": "revisa"}).as_object().unwrap().clone()).unwrap();
+        assert!(a.link && a.initial_prompt == "revisa");
+        let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
+        let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "pair").unwrap();
+        let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+        assert!(properties.contains_key("link") && properties.contains_key("initial_prompt"), "{properties:?}");
     }
 
     #[test]
