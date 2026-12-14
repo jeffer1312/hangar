@@ -2503,17 +2503,22 @@ impl RuntimeRegistry {
             let (mut recipe,argv_sid)=match captured {
                 Ok(found)=>found,
                 Err(error)=>{
-                    // O Claude que morre logo na partida sai antes de ser achado: a recusa vem do stderr que o cano guardou.
-                    // Só com a saída registrada: o cano vivo adotado guarda linhas de logins antigos.
-                    if let Some(super::actor::RuntimeConnection::Cano(cano))=&connection
-                        && cano.snapshot.saiu.is_some()
-                        && let Some(refusal)=hangar_claude_engine::crash_refusal(&cano.snapshot.stderr_tail) {
-                        self.auth_failed(&target.name,target.metadata["config_dir"].as_str().map(PathBuf::from),refusal);
-                    }
+                    let held=match &connection { Some(super::actor::RuntimeConnection::Cano(cano))=>Some((cano.snapshot.saiu.is_some(),cano.snapshot.stderr_tail.clone())), _=>None };
                     if let Err(stop) = queue.shutdown().await {
                         tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois de não achar o claude do cano");
                     }
                     drop(connection);
+                    // O Claude que morre logo na partida sai antes de ser achado: a recusa vem do stderr que o cano guardou,
+                    // num retrato novo se a queda veio depois da conexão. Só com a saída registrada: o cano vivo adotado
+                    // guarda linhas de logins antigos.
+                    if let Some((exited,tail))=held {
+                        let tail=if exited { Some(tail) } else {
+                            cano::connect(&target.binding).await.ok().filter(|fresh|fresh.snapshot.saiu.is_some()).map(|fresh|fresh.snapshot.stderr_tail.clone())
+                        };
+                        if let Some(refusal)=tail.as_deref().and_then(hangar_claude_engine::crash_refusal) {
+                            self.auth_failed(&target.name,target.metadata["config_dir"].as_str().map(PathBuf::from),refusal);
+                        }
+                    }
                     if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched_cano,launch) { discard(&target,&cano,sidecar_dir).await; }
                     return Err(error);
                 },

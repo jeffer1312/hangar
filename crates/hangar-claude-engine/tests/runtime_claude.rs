@@ -857,6 +857,28 @@ fn a_crash_without_login_asks_the_account_watcher() {
     assert!(exit("Not logged in · Please run /login",0).is_empty(),"saída limpa não é queda");
 }
 
+/// Só a queda do próprio processo, com linhas depois do último turno bom e sem aviso anterior nesta vida, avisa o vigia.
+#[test]
+fn a_crash_reports_the_login_only_once_and_only_for_fresh_lines() {
+    let refusals = |effects:&[Effect]| effects.iter().filter(|e|matches!(e,Effect::AuthFailed { .. })).count();
+    let fresh = || engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    let login = json!({"type":"cano_stderr","linha":"OAuth token has expired. Please obtain a new token or refresh your existing token."});
+
+    let mut asked = fresh();
+    line(&mut asked,login.clone(),11.0);
+    assert_eq!(refusals(&line(&mut asked,json!({"type":"cano_saiu","rc":-9,"asked":true}),12.0)),0,"parada pedida pelo Hangar");
+
+    let mut twice = fresh();
+    assert_eq!(refusals(&line(&mut twice,json!({"type":"result","subtype":"success","is_error":true,"api_error_status":401}),11.0)),1);
+    line(&mut twice,login.clone(),12.0);
+    assert_eq!(refusals(&line(&mut twice,json!({"type":"cano_saiu","rc":1}),13.0)),0,"o turno já avisou esta vida");
+
+    let mut stale = fresh();
+    line(&mut stale,login,11.0);
+    line(&mut stale,json!({"type":"result","subtype":"success","is_error":false}),12.0);
+    assert_eq!(refusals(&line(&mut stale,json!({"type":"cano_saiu","rc":-9}),13.0)),0,"linha de antes do turno bom");
+}
+
 /// A abertura que não acha o Claude, morto logo na partida, lê a recusa do stderr guardado pelo cano.
 #[test]
 fn the_crash_tail_tells_the_login_refusal() {

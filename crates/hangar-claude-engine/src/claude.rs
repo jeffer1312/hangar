@@ -110,6 +110,8 @@ pub struct ClaudeEngine {
     surface: Option<Surface>,
     /// Últimas linhas do stderr do processo: o motivo de uma queda (`not logged in`, CLI quebrada).
     stderr_tail: Vec<String>,
+    /// Esta vida já avisou o vigia do login recusado: a queda que vem depois não avisa de novo.
+    login_refused: bool,
     /// O problema da queda está no arquivo da sessão: o próximo turno bom o apaga de lá.
     problem_persisted: bool,
     /// Ciclo de cada subagente (`local_agent`) por agentId: a última execução manda (`run_id` novo = retomado).
@@ -229,7 +231,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -1440,7 +1442,7 @@ impl ClaudeEngine {
                     if !idle_closed.auth_failed
                         && let Some(code) = auth_error(None, event["api_error_status"].as_u64())
                     {
-                        effects.push(Effect::AuthFailed { code });
+                        self.login_refused = true; effects.push(Effect::AuthFailed { code });
                     }
                     let mut stop_reason = event["terminal_reason"].as_str().and_then(|reason| terminal_reason_text(reason, &event));
                     if stop_reason.is_none() && event["terminal_reason"].as_str().is_some_and(|reason| !NORMAL_TERMINAL.contains(&reason)) {
@@ -1498,7 +1500,7 @@ impl ClaudeEngine {
                 let subtype = event["subtype"].as_str().unwrap_or("");
                 let turn_error = self.turn_error.take();
                 if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),event["api_error_status"].as_u64()) {
-                    effects.push(Effect::AuthFailed { code });
+                    self.login_refused = true; effects.push(Effect::AuthFailed { code });
                 }
                 let mut stop_reason = event["terminal_reason"].as_str().and_then(|reason|terminal_reason_text(reason,&event));
                 if stop_reason.is_none() && event["terminal_reason"].as_str().is_some_and(|reason|!NORMAL_TERMINAL.contains(&reason)) {
@@ -1526,6 +1528,8 @@ impl ClaudeEngine {
                     if !error_reply { self.cli_note(None,format!("⚙️ Turno parado: {reason}"),effects); }
                 }
                 if !failed && subtype == "success" && !local {
+                    // O stderr de antes de um turno bom não explica uma queda depois.
+                    self.stderr_tail.clear();
                     self.state.problema = None; self.state.problema_detalhe = None;
                     if std::mem::take(&mut self.problem_persisted) {
                         effects.push(Effect::PersistClaude { operation_id:None,patch:json!({"problema":null}) });
@@ -1590,7 +1594,8 @@ impl ClaudeEngine {
                     self.problem_persisted = true;
                     effects.push(Effect::PersistClaude { operation_id:None,patch:json!({"problema":["headless_processo_caiu",detail]}) });
                     // Sem login o Claude cai, e com o Code Mode já na partida: a política da organização só se lê logado.
-                    if let Some(refusal) = crash_refusal(&self.stderr_tail) {
+                    if event["asked"] != true && !self.login_refused && let Some(refusal) = crash_refusal(&self.stderr_tail) {
+                        self.login_refused = true;
                         effects.push(Effect::AuthFailed { code:refusal.into() });
                     }
                 }
@@ -1796,7 +1801,7 @@ impl ClaudeEngine {
                     if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),
                         turn_error.as_ref().and_then(|line|line["api_error_status"].as_u64())) {
                         auth_failed = true;
-                        effects.push(Effect::AuthFailed { code });
+                        self.login_refused = true; effects.push(Effect::AuthFailed { code });
                     }
                     let mut usage_limit_emitted = false;
                     if let Some(limit) = self.turn_limit.take() {
