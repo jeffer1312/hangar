@@ -1143,7 +1143,9 @@ impl Hangar {
                     Err(error) => s.save_error = Some(error),
                 }
                 if std::mem::take(&mut self.server_config.reload_after_save) {
+                    let preserved_error = self.server_config.save_error.clone();
                     self.load_server_config(cx);
+                    self.server_config.save_error = preserved_error;
                 }
             }
             ServerConfigReply::QuietLoaded(seq, result) => {

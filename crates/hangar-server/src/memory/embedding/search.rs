@@ -51,7 +51,10 @@ async fn run(
     let input = openrouter::prepare_query(text)?;
     let grant = permission(st, &scope.project)?;
     if owner_consent.is_some_and(|seen| seen != super::active_consent(&scope.project, &grant))
-        || matches!(super::blocked(st,&grant),Some(failure) if failure!=openrouter::Failure::InvalidKey)
+        || matches!(
+            super::blocked(st, &grant),
+            Some(failure) if !matches!(failure, openrouter::Failure::InvalidKey | openrouter::Failure::Quota)
+        )
     {
         return None;
     }

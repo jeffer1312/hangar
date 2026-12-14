@@ -61,10 +61,10 @@ export function ServerConfigPage({ title, cfg, children, extra }: { title: strin
           {cfg.dirty || cfg.saving ? (
             <Pressable
               onPress={cfg.save}
-              disabled={cfg.saving || cfg.saveBlocked}
+              disabled={cfg.saving || cfg.saveBlocked || cfg.externalBusy}
               accessibilityRole="button"
-              accessibilityState={{ disabled: cfg.saving || cfg.saveBlocked, busy: cfg.saving }}
-              style={({ pressed }) => [styles.save, { backgroundColor: c.accent, opacity: cfg.saving || cfg.saveBlocked ? 0.6 : pressed ? 0.8 : 1 }]}
+              accessibilityState={{ disabled: cfg.saving || cfg.saveBlocked || cfg.externalBusy, busy: cfg.saving }}
+              style={({ pressed }) => [styles.save, { backgroundColor: c.accent, opacity: cfg.saving || cfg.saveBlocked || cfg.externalBusy ? 0.6 : pressed ? 0.8 : 1 }]}
             >
               <Text style={styles.saveText}>{cfg.saving ? m.native_server_saving() : m.native_server_save()}</Text>
             </Pressable>

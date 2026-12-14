@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Switch, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MenuView } from '@react-native-menu/menu';
@@ -53,8 +53,10 @@ export default function Voice() {
   const cfg = useServerConfig();
   const [open, setOpen] = useState({ transcription: false, briefing: false, eleven: false, tune: false, local: false });
   const [bound, setBound] = useState({ transcription: false, org: false, briefing: false, tts: false });
-  const setBoundFlag = (k: keyof typeof bound) => (v: boolean) =>
-    setBound((cur) => (cur[k] === v ? cur : { ...cur, [k]: v }));
+  const setBoundTranscription = useCallback((v: boolean) => setBound((cur) => (cur.transcription === v ? cur : { ...cur, transcription: v })), []);
+  const setBoundOrg = useCallback((v: boolean) => setBound((cur) => (cur.org === v ? cur : { ...cur, org: v })), []);
+  const setBoundBriefing = useCallback((v: boolean) => setBound((cur) => (cur.briefing === v ? cur : { ...cur, briefing: v })), []);
+  const setBoundTts = useCallback((v: boolean) => setBound((cur) => (cur.tts === v ? cur : { ...cur, tts: v })), []);
   const toggle = (section: keyof typeof open) => (v: boolean) => {
     setOpen((o) => ({ ...o, [section]: v }));
     if (section === 'briefing' && !v) SECTIONS[2].forEach(cfg.unstage);
@@ -98,7 +100,7 @@ export default function Voice() {
           server={cfg.server}
           feature="voice_transcription"
           disabled={cfg.saving}
-          onBoundChange={setBoundFlag('transcription')}
+          onBoundChange={setBoundTranscription}
           onBusyChange={cfg.setExternalBusy}
           onReturnFocus={cfg.reload}
           onChanged={() => {
@@ -147,7 +149,7 @@ export default function Voice() {
               server={cfg.server}
               feature="voice_org"
               disabled={cfg.saving}
-              onBoundChange={setBoundFlag('org')}
+              onBoundChange={setBoundOrg}
               onBusyChange={cfg.setExternalBusy}
               onChanged={() => {
                 cfg.unstage('llm_api_key');
@@ -164,7 +166,7 @@ export default function Voice() {
                   server={cfg.server}
                   feature="voice_briefing"
                   disabled={cfg.saving}
-                  onBoundChange={setBoundFlag('briefing')}
+                  onBoundChange={setBoundBriefing}
                   onBusyChange={cfg.setExternalBusy}
                   onChanged={() => {
                     cfg.unstage('llm_briefing_api_key');
@@ -188,7 +190,7 @@ export default function Voice() {
               server={cfg.server}
               feature="voice_tts"
               disabled={cfg.saving}
-              onBoundChange={setBoundFlag('tts')}
+              onBoundChange={setBoundTts}
               onBusyChange={cfg.setExternalBusy}
               onChanged={() => {
                 cfg.unstage('elevenlabs_api_key');

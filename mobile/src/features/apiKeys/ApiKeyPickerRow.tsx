@@ -52,37 +52,54 @@ export function ApiKeyPickerRow({
   const [loadError, setLoadError] = useState('');
   const [unsupported, setUnsupported] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<{ openedGen: number } | null>(null);
   const seq = useRef(0);
+  const serverGen = useRef(0);
   const lastBoundRef = useRef<boolean | null>(null);
+  const reportedBusyRef = useRef(false);
   const mountedOnce = useRef(false);
+  const serverRef = useRef(server);
+  serverRef.current = server;
 
-  const reportBusy = useCallback(
-    (next: boolean) => {
-      setBusy(next);
-      onBusyChange?.(next);
-    },
-    [onBusyChange],
-  );
+  // Refs evitam que callbacks recriados a cada render disparem loops em useEffect/useFocusEffect.
+  const onBoundChangeRef = useRef(onBoundChange);
+  onBoundChangeRef.current = onBoundChange;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  const onReturnFocusRef = useRef(onReturnFocus);
+  onReturnFocusRef.current = onReturnFocus;
+
+  const reportBusy = useCallback((next: boolean) => {
+    setBusy(next);
+    if (reportedBusyRef.current !== next) {
+      reportedBusyRef.current = next;
+      onBusyChangeRef.current?.(next);
+    }
+  }, []);
 
   const reportBound = useCallback(
     (snap: ApiKeysSnapshot | null) => {
       const bound = Boolean(snap?.bindings?.[feature]);
       if (lastBoundRef.current !== bound) {
         lastBoundRef.current = bound;
-        onBoundChange?.(bound);
+        onBoundChangeRef.current?.(bound);
       }
     },
-    [feature, onBoundChange],
+    [feature],
   );
 
   const load = useCallback(() => {
-    if (!server) return;
+    const target = serverRef.current;
+    if (!target) {
+      setLoading(false);
+      setLoadError('');
+      return;
+    }
     const id = ++seq.current;
     setUnsupported(false);
     setLoading(true);
     setLoadError('');
-    listApiKeys(server)
+    listApiKeys(target)
       .then((next) => {
         if (id !== seq.current) return;
         setSnapshot(next);
@@ -100,22 +117,24 @@ export function ApiKeyPickerRow({
       .finally(() => {
         if (id === seq.current) setLoading(false);
       });
-  }, [server?.id, server?.baseUrl, server?.token, reportBound]);
+  }, [reportBound]);
 
   useEffect(() => {
+    serverGen.current++;
     setSnapshot(null);
     setLoadError('');
+    setCreating(null);
     reportBound(null);
     return () => {
       seq.current++;
       reportBusy(false);
     };
-  }, [server?.id, server?.baseUrl, server?.token, reportBound, reportBusy]);
+  }, [server?.id, server?.baseUrl, server?.token, feature, reportBound, reportBusy]);
 
   useFocusEffect(
     useCallback(() => {
       if (mountedOnce.current) {
-        onReturnFocus?.();
+        onReturnFocusRef.current?.();
       } else {
         mountedOnce.current = true;
       }
@@ -124,7 +143,7 @@ export function ApiKeyPickerRow({
         seq.current++;
         reportBusy(false);
       };
-    }, [load, reportBusy, onReturnFocus]),
+    }, [load, reportBusy]),
   );
 
   if (!server || unsupported) return null;
@@ -143,7 +162,7 @@ export function ApiKeyPickerRow({
   const onPick = (picked: string) => {
     if (picked === EMPTY_ID) return;
     if (picked === NEW_ID) {
-      setCreating(true);
+      setCreating({ openedGen: serverGen.current });
       return;
     }
     if (picked === MANAGE_ID) {
@@ -156,6 +175,7 @@ export function ApiKeyPickerRow({
     bindApiKey(server, feature, targetId)
       .then((next) => {
         if (reqId !== seq.current) return;
+        setLoadError('');
         setSnapshot(next);
         reportBound(next);
         toast.ok(
@@ -190,7 +210,7 @@ export function ApiKeyPickerRow({
   }
 
   const valueText =
-    !snapshot && loading
+    !snapshot
       ? m.comum_carregando()
       : current
         ? entryOptionLabel(current, multi)
@@ -202,6 +222,7 @@ export function ApiKeyPickerRow({
         title={title ?? m.api_keys_select_label()}
         description={description ?? m.api_keys_select_hint()}
         value={valueText}
+        error={loadError || undefined}
         disabled={disabled || busy || !snapshot}
         options={[
           { id: NONE_ID, title: noneText, selected: !current },
@@ -219,12 +240,19 @@ export function ApiKeyPickerRow({
       />
       {creating ? (
         <ApiKeySheet
+          key={`${creating.openedGen}:${server.id}:${feature}`}
           server={server}
           entry={null}
           existing={snapshot?.keys ?? []}
           bindFeature={feature}
-          onClose={() => setCreating(false)}
+          onClose={() =>
+            setCreating((cur) => (cur?.openedGen === creating.openedGen ? null : cur))
+          }
           onChanged={(next) => {
+            if (creating.openedGen !== serverGen.current) return;
+            seq.current++;
+            setLoading(false);
+            setLoadError('');
             setSnapshot(next);
             reportBound(next);
             onChanged?.();

@@ -173,9 +173,11 @@ fn config_json(st: &AppState, config: &Config) -> Value {
 }
 
 async fn get_config(st: &Arc<AppState>) -> Response {
-    match config_with_key(st) {
-        Ok(config) => ok(config_json(st, &config)),
-        Err(e) => failure(&e),
+    let state = st.clone();
+    match tokio::task::spawn_blocking(move || super::with_config_lock(|| config_with_key(&state))).await {
+        Ok(Ok(config)) => ok(config_json(st, &config)),
+        Ok(Err(e)) => failure(&e),
+        Err(_) => failure("dream_io"),
     }
 }
 
@@ -246,8 +248,12 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         Ok(res) => res,
         Err(resp) => return resp,
     };
-    if let Some(new_secret) = api_key_changed {
-        crate::api_keys::reconcile_manual_secret(st, crate::api_keys::Feature::MemoryDream, &new_secret);
+    if api_key_changed.is_some() {
+        let state = st.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::api_keys::reconcile_manual_secret(&state, crate::api_keys::Feature::MemoryDream);
+        })
+        .await;
     }
     WAKE.notify_one();
     ok(config_json(st, &saved))

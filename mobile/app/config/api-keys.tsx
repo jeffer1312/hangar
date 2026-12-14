@@ -29,7 +29,11 @@ export default function ApiKeysScreen() {
 
   const load = useCallback(() => {
     const current = serverRef.current;
-    if (!current) return;
+    if (!current) {
+      setLoading(false);
+      setError('');
+      return;
+    }
     const id = ++seq.current;
     setLoading(true);
     setError('');
@@ -118,6 +122,8 @@ export default function ApiKeysScreen() {
           onChanged={(next) => {
             if (editing.openedGen !== serverGen.current) return;
             seq.current++;
+            setLoading(false);
+            setError('');
             setSnapshot(next);
           }}
         />

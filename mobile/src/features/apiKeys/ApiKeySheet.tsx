@@ -58,7 +58,7 @@ export function ApiKeySheet({
   const canSave = !busy && validUrl && (entry ? !!name.trim() : !!secret.trim());
 
   const run = async (work: () => Promise<void>) => {
-    if (busy) return;
+    if (!alive.current || busy) return;
     setBusy(true);
     setError('');
     try {

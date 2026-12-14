@@ -530,7 +530,7 @@ fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<bool, 
         if items_changed {
             let mut changes = Map::new();
             changes.insert("transcription_providers".into(), Value::Array(updated_items));
-            rt.apply_checked(&changes, &BTreeSet::new())
+            rt.apply_from_api_keys(&changes, &BTreeSet::new())
                 .map_err(|e| Error::Io(e.message))?;
         }
     }
@@ -694,8 +694,8 @@ pub(crate) fn with_semantic_key_lock<R>(
     f(key)
 }
 
-/// Reconcilia uma gravação manual em `dream/config.json`: se o segredo divergente mudou, desvincula.
-pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature, new_secret: &str) {
+/// Reconcilia uma gravação manual em `dream/config.json`: relê o valor atual em disco sob `WRITE_LOCK` e desvincula se divergir.
+pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature) {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(mut doc) = load_raw(&st.hangar_dir) else {
         return;
@@ -703,21 +703,26 @@ pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature, new_secre
     let Some(bound_id) = doc.bindings.get(&feature) else {
         return;
     };
+    let current_secret = match crate::dream::with_config_lock(|| crate::dream::load_config(st)) {
+        Ok(cfg) => cfg.api_key,
+        Err(_) => return,
+    };
     let matches_bound = doc
         .keys
         .iter()
         .find(|k| &k.id == bound_id)
-        .is_some_and(|k| k.secret.trim() == new_secret.trim());
+        .is_some_and(|k| k.secret.trim() == current_secret.trim());
     if !matches_bound {
         doc.bindings.remove(&feature);
-        let _ = save_raw(&st.hangar_dir, &doc);
+        if let Err(err) = save_raw(&st.hangar_dir, &doc) {
+            tracing::warn!(error = %err, "api_keys: falha ao persistir reconciliação de dream");
+        }
     }
 }
 
-/// Reconcilia uma gravação manual em `POST /api/config`: se um campo secreto divergir do vínculo, desvincula.
+/// Reconcilia uma gravação manual em `POST /api/config`: relê o estado atual em disco sob `WRITE_LOCK` e desvincula campos divergentes.
 pub(crate) fn reconcile_runtime_changes(
     st: &AppState,
-    saved: &Map<String, Value>,
     changes: &Map<String, Value>,
     remove: &BTreeSet<String>,
 ) {
@@ -729,9 +734,11 @@ pub(crate) fn reconcile_runtime_changes(
         ("llm_briefing_api_key", Feature::VoiceBriefing),
         ("elevenlabs_api_key", Feature::VoiceTts),
     ];
-    let touched = MAP
-        .iter()
-        .any(|(k, _)| changes.contains_key(*k) || remove.contains(*k))
+    let cliproxy_aux = changes.get("jev_aux_cliproxy") == Some(&Value::Bool(true));
+    let touched = cliproxy_aux
+        || MAP
+            .iter()
+            .any(|(k, _)| changes.contains_key(*k) || remove.contains(*k))
         || changes.contains_key("transcription_providers")
         || remove.contains("transcription_providers");
     if !touched {
@@ -741,9 +748,18 @@ pub(crate) fn reconcile_runtime_changes(
     let Ok(mut doc) = load_raw(&st.hangar_dir) else {
         return;
     };
+    let Ok(rt) = RuntimeConfig::from_state(st) else {
+        return;
+    };
+    let Ok(saved) = rt.read_strict() else {
+        return;
+    };
     let mut dirty = false;
     for &(field, feature) in MAP {
-        if !changes.contains_key(field) && !remove.contains(field) {
+        let field_touched = changes.contains_key(field)
+            || remove.contains(field)
+            || (field == "jev_aux_api_key" && cliproxy_aux);
+        if !field_touched {
             continue;
         }
         let Some(bound_id) = doc.bindings.get(&feature) else {
@@ -786,7 +802,9 @@ pub(crate) fn reconcile_runtime_changes(
         }
     }
     if dirty {
-        let _ = save_raw(&st.hangar_dir, &doc);
+        if let Err(err) = save_raw(&st.hangar_dir, &doc) {
+            tracing::warn!(error = %err, "api_keys: falha ao persistir reconciliação de runtime");
+        }
     }
 }
 
@@ -803,8 +821,10 @@ fn upsert_stt_queue_item(
         Provider::Elevenlabs => String::new(),
         other => other.effective_base_url(&entry.base_url),
     };
+    let managed_id = format!("key-{}", entry.id);
     if let Some(item) = list.iter_mut().find(|p| {
         p.get("api_key_id").and_then(Value::as_str) == Some(&entry.id)
+            || p.get("id").and_then(Value::as_str) == Some(managed_id.as_str())
             || (entry.provider == Provider::Elevenlabs
                 && p.get("kind").and_then(Value::as_str) == Some("elevenlabs")
                 && p.get("api_key_id").is_none())
@@ -815,7 +835,7 @@ fn upsert_stt_queue_item(
         item["api_key_id"] = json!(entry.id);
     } else {
         list.push(json!({
-            "id": format!("key-{}", entry.id),
+            "id": managed_id,
             "kind": kind,
             "name": entry.name,
             "base_url": base_url,
@@ -949,7 +969,7 @@ fn propagate_features(
 
     if !rt_changes.is_empty() || !rt_remove.is_empty() {
         let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
-        rt.apply_checked(&rt_changes, &rt_remove)
+        rt.apply_from_api_keys(&rt_changes, &rt_remove)
             .map_err(|e| Error::Io(e.message))?;
     }
 
@@ -999,7 +1019,7 @@ fn sync_stt_items_for_key(st: &AppState, key_id: &str, updated: Option<&ApiKeyEn
     if changed {
         let mut changes = Map::new();
         changes.insert("transcription_providers".into(), Value::Array(next));
-        rt.apply_checked(&changes, &BTreeSet::new())
+        rt.apply_from_api_keys(&changes, &BTreeSet::new())
             .map_err(|e| Error::Io(e.message))?;
     }
     Ok(())

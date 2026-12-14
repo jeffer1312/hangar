@@ -409,7 +409,10 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             }
             for (id, grant) in config.semantic_projects {
                 if grant.profile != PROFILE
-                    || matches!(blocked(&st, &grant), Some(failure) if failure!=Failure::InvalidKey)
+                    || matches!(
+                        blocked(&st, &grant),
+                        Some(failure) if !matches!(failure, Failure::InvalidKey | Failure::Quota)
+                    )
                 {
                     continue;
                 }
@@ -451,7 +454,7 @@ async fn advance(
     id: &str,
     grant: &SemanticGrant,
 ) -> Result<bool, Error> {
-    if matches!(blocked(st, grant), Some(Failure::InvalidKey)) && !available(st).await {
+    if matches!(blocked(st, grant), Some(Failure::InvalidKey | Failure::Quota)) && !available(st).await {
         return Err(Error::Disabled);
     }
     if !valid(st, generation, id, grant) {

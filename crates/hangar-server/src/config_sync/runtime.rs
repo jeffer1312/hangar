@@ -152,6 +152,12 @@ impl RuntimeConfig {
         self.apply_checked(changes, remove).map_err(|error|error.message)
     }
     pub fn apply_checked(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>)->Result<Map<String,Value>,RuntimeError> {
+        self.apply_checked_inner(changes, remove, true)
+    }
+    pub(crate) fn apply_from_api_keys(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>)->Result<Map<String,Value>,RuntimeError> {
+        self.apply_checked_inner(changes, remove, false)
+    }
+    fn apply_checked_inner(&self, changes:&Map<String,Value>, remove:&BTreeSet<String>, strip_changed_api_key_id: bool)->Result<Map<String,Value>,RuntimeError> {
         let _guard=WRITES.lock().unwrap_or_else(|e|e.into_inner());
         let mut current=read_for_write(&self.path)?;
         let mut requested=Values::copied(changes);
@@ -216,7 +222,7 @@ impl RuntimeConfig {
                                             item["api_key_id"] = json!(id);
                                         }
                                     }
-                                } else if incoming.trim() != secret {
+                                } else if strip_changed_api_key_id && incoming.trim() != secret {
                                     if let Some(obj) = item.as_object_mut() {
                                         obj.remove("api_key_id");
                                     }

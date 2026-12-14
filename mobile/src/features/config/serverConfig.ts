@@ -97,7 +97,7 @@ export function useServerConfig() {
   const [env, setEnv] = useState<VariavelEnv[]>([]);
   const [draft, setDraft] = useState<Draft>({});
   const [saving, setSaving] = useState(false);
-  const [externalBusy, setExternalBusy] = useState(false);
+  const [externalBusyCount, setExternalBusyCount] = useState(0);
   const [saveError, setSaveError] = useState('');
   const [saved, setSaved] = useState(false);
   // Troca de servidor: resposta atrasada do anterior não pode cair nesta tela.
@@ -138,9 +138,16 @@ export function useServerConfig() {
     pendingReloadRef.current = false;
     setDraft({});
     setSaving(false);
+    setExternalBusyCount(0);
     reload(server);
     return () => { gen.current++; saveGen.current++; savingRef.current = false; pendingReloadRef.current = false; clearTimeout(savedTimer.current); };
   }, [reload, server?.id, server?.baseUrl, server?.token]);
+
+  const setExternalBusy = useCallback((busy: boolean) => {
+    setExternalBusyCount((count) => Math.max(0, count + (busy ? 1 : -1)));
+  }, []);
+
+  const reloadCurrent = useCallback(() => reload(server), [reload, server]);
 
   const current = (key: string): unknown => (key in draft ? draft[key] : fields[key]?.valor ?? null);
   const removing = (key: string) => key in draft && draft[key] === null;
@@ -158,10 +165,11 @@ export function useServerConfig() {
   const unstage = (key: string) => setDraft((d) => { const { [key]: _, ...rest } = d; return rest; });
   const discard = () => { setDraft({}); setSaveError(''); };
   // Serviço de transcrição sem chave faz o servidor recusar o Salvar inteiro: o Salvar espera a chave.
-  const saveBlocked = externalBusy || (PROVIDERS in draft && transcriptionProvidersMissingKey(parseTranscriptionProviders(draft[PROVIDERS])));
+  const saveBlocked = PROVIDERS in draft && transcriptionProvidersMissingKey(parseTranscriptionProviders(draft[PROVIDERS]));
+  const externalBusy = externalBusyCount > 0;
 
   const save = () => {
-    if (!server || savingRef.current || saveBlocked || Object.keys(draft).length === 0) return;
+    if (!server || savingRef.current || saveBlocked || externalBusy || Object.keys(draft).length === 0) return;
     const sent = { ...draft };
     const sg = saveGen.current;
     savingRef.current = true;
@@ -194,9 +202,9 @@ export function useServerConfig() {
   };
 
   return {
-    server, load, fields, read, env, draft, saving, saveError, saved, saveBlocked,
+    server, load, fields, read, env, draft, saving, saveError, saved, saveBlocked, externalBusy,
     dirty: Object.keys(draft).length > 0,
-    reload: () => reload(server),
+    reload: reloadCurrent,
     setExternalBusy,
     current, removing, editedInApp, filled, secretMask, keySet, stage, unstage, discard, save,
   };

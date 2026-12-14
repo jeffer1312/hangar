@@ -37,6 +37,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [invalidDraft, setInvalidDraft] = useState(false);
   const active = useRef(false);
   const pending = useRef(false);
+  const scopeGen = useRef(0);
   const semanticRefreshQueued = useRef(false);
 
   const runSemanticRefresh = useCallback(async () => {
@@ -47,20 +48,24 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
 
   const request = useCallback(async (act:()=>Promise<void>, operation?: 'save' | 'semantic')=>{
     if (!active.current || pending.current) return;
+    const g = scopeGen.current;
     pending.current=true;
     setBusy(true);
     setReviewing(false);
     setError(undefined);
     setInvalidDraft(false);
     setNotice(undefined);
+    let fatalError = false;
     try { await act(); }
     catch (failure) {
+      if (g !== scopeGen.current) return;
       const {code, status} = (failure as {code?:string; status?:number}) ?? {};
       if (operation === 'semantic' && code !== 'memory_scope_changed' && (status !== 409 || code === 'memory_conflict')) {
         setError(m.memory_semantic_failure());
       } else if (code === 'memory_invalid' && operation === 'save') setInvalidDraft(true);
       else if (code === 'memory_conflict') setError(m.memory_beta_conflict());
       else {
+        fatalError = true;
         setSyncOpen(false);
         setTeamSeed(undefined);
         setList(undefined);
@@ -75,10 +80,14 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       }
     } finally {
       pending.current=false;
-      setBusy(false);
-      if (semanticRefreshQueued.current && active.current) {
-        semanticRefreshQueued.current = false;
-        void request(runSemanticRefresh, 'semantic');
+      if (g === scopeGen.current) {
+        setBusy(false);
+        if (semanticRefreshQueued.current && active.current && !fatalError) {
+          semanticRefreshQueued.current = false;
+          void request(runSemanticRefresh, 'semantic');
+        } else if (fatalError) {
+          semanticRefreshQueued.current = false;
+        }
       }
     }
   }, [runSemanticRefresh]);
@@ -113,9 +122,11 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
     }
   };
   useEffect(()=>{
+    scopeGen.current++;
     active.current=true;
+    semanticRefreshQueued.current=false;
     void request(()=>search(''));
-    return ()=>{active.current=false};
+    return ()=>{active.current=false; scopeGen.current++; semanticRefreshQueued.current=false;};
   },[search,request]);
   const read=(id:string)=>void request(async()=>{
     setNote((await api.read(id)).note);

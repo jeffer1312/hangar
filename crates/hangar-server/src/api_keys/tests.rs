@@ -407,6 +407,22 @@ async fn transcription_queue_associates_migrated_items_and_updates_active_queue(
     assert_eq!(queue_after_bind[1]["api_key_id"], oa_id);
     assert_eq!(queue_after_bind[1]["kind"], "openai");
     assert_eq!(queue_after_bind[1]["api_key"], "sk-openai-stt-1111");
+
+    // Rotacionar a chave OpenAI na fila ativa preserva api_key_id e não duplica o ID do item.
+    req(
+        &api,
+        Method::PATCH,
+        &format!("/api/api-keys/{oa_id}"),
+        Some(json!({ "secret": "sk-openai-stt-2222" })),
+        StatusCode::OK,
+    )
+    .await;
+    let queue_after_rotate = rt.read()["transcription_providers"].as_array().unwrap().clone();
+    assert_eq!(queue_after_rotate.len(), 2);
+    assert_eq!(queue_after_rotate[1]["api_key_id"], oa_id);
+    assert_eq!(queue_after_rotate[1]["api_key"], "sk-openai-stt-2222");
+    // Listagem seguinte continua respondendo 200 sem pendência travada.
+    req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
 }
 
 #[tokio::test]
@@ -426,12 +442,12 @@ async fn corrupt_runtime_keeps_migration_pending_and_manual_edit_reconciles() {
     let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     assert!(snap["bindings"]["jev_main"].is_string());
 
-    // Edição manual divergente em /api/config desvincula jev_main.
-    let mut saved = Map::new();
-    saved.insert("jev_api_key".into(), json!("apik-manual-override-9999"));
+    // Edição manual divergente em /api/config desvincula jev_main (relendo o valor em disco).
+    let rt = RuntimeConfig::from_state(&st).unwrap();
     let mut changes = Map::new();
     changes.insert("jev_api_key".into(), json!("apik-manual-override-9999"));
-    reconcile_runtime_changes(&st, &saved, &changes, &BTreeSet::new());
+    rt.apply_checked(&changes, &BTreeSet::new()).unwrap();
+    reconcile_runtime_changes(&st, &changes, &BTreeSet::new());
 
     let after = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     assert!(after["bindings"]["jev_main"].is_null());
