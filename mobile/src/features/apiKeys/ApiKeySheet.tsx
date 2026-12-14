@@ -87,14 +87,13 @@ export function ApiKeySheet({
             secret: secret.trim(),
             bind_feature: bindFeature,
           });
-      if (!alive.current) return;
       toast.ok(
         bindFeature
           ? m.api_keys_bound_notice({ feature: featureLabel(bindFeature) })
           : m.api_keys_saved_notice(),
       );
       onChanged(snap);
-      onClose();
+      if (alive.current) onClose();
     });
 
   const confirmDelete = () => {
@@ -111,10 +110,9 @@ export function ApiKeySheet({
         onPress: () =>
           void run(async () => {
             const snap = await deleteApiKey(server, entry.id);
-            if (!alive.current) return;
             toast.ok(m.api_keys_deleted_notice());
             onChanged(snap);
-            onClose();
+            if (alive.current) onClose();
           }),
       },
     ]);

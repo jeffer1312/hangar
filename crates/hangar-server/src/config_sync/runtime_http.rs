@@ -61,8 +61,15 @@ pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): Conne
                     crate::api_keys::reconcile_runtime_changes(&state, &changes, &remove);
                     codec::discard(Value::Object(value));
                 }
-                Err(error) if error.is_validation() => return crate::http_cors::json_guarded(StatusCode::BAD_REQUEST,json!({"detail":error.message})),
-                Err(_) => return crate::http_cors::internal_error(),
+                Err(error) => {
+                    // `apply_checked` pode falhar depois de gravar `runtime-config.json` (ex.: Computer Use);
+                    // `reconcile_runtime_changes` relê o disco sob trava e só desvincula o que de fato divergiu.
+                    crate::api_keys::reconcile_runtime_changes(&state, &changes, &remove);
+                    if error.is_validation() {
+                        return crate::http_cors::json_guarded(StatusCode::BAD_REQUEST,json!({"detail":error.message}));
+                    }
+                    return crate::http_cors::internal_error();
+                }
             }
             // A publicação sonda o `claude` por até 20 s: vai depois da resposta, na vez dela.
             if values.contains_key("claude_function_hooks") {

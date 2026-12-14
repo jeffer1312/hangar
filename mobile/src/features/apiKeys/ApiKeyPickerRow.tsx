@@ -58,6 +58,7 @@ export function ApiKeyPickerRow({
   const lastBoundRef = useRef<boolean | null>(null);
   const reportedBusyRef = useRef(false);
   const mountedOnce = useRef(false);
+  const focusedRef = useRef(false);
   const serverRef = useRef(server);
   serverRef.current = server;
 
@@ -125,14 +126,19 @@ export function ApiKeyPickerRow({
     setLoadError('');
     setCreating(null);
     reportBound(null);
+    // Se o servidor mudar enquanto a tela já está focada (ex.: troca da máquina do Sonho), recarrega imediatamente.
+    if (focusedRef.current) {
+      load();
+    }
     return () => {
       seq.current++;
       reportBusy(false);
     };
-  }, [server?.id, server?.baseUrl, server?.token, feature, reportBound, reportBusy]);
+  }, [server?.id, server?.baseUrl, server?.token, feature, load, reportBound, reportBusy]);
 
   useFocusEffect(
     useCallback(() => {
+      focusedRef.current = true;
       if (mountedOnce.current) {
         onReturnFocusRef.current?.();
       } else {
@@ -140,6 +146,7 @@ export function ApiKeyPickerRow({
       }
       load();
       return () => {
+        focusedRef.current = false;
         seq.current++;
         reportBusy(false);
       };
@@ -178,6 +185,8 @@ export function ApiKeyPickerRow({
         setLoadError('');
         setSnapshot(next);
         reportBound(next);
+        // Libera o contador externo antes de notificar o pai, permitindo que a recarga rode se não houver outro vínculo em curso.
+        reportBusy(false);
         toast.ok(
           targetId
             ? m.api_keys_bound_notice({ feature: featureLabel(feature) })

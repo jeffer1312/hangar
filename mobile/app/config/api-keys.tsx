@@ -16,7 +16,7 @@ const errMsg = (e: unknown) => (e instanceof Error && e.message ? e.message : m.
 export default function ApiKeysScreen() {
   const { serverId } = useLocalSearchParams<{ serverId?: string }>();
   const server = useServers((s) =>
-    serverId ? s.servers.find((item) => item.id === serverId) ?? s.active() : s.active(),
+    serverId ? s.servers.find((item) => item.id === serverId) ?? null : s.active(),
   );
   const [snapshot, setSnapshot] = useState<ApiKeysSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -65,7 +65,8 @@ export default function ApiKeysScreen() {
     >
       <Stack.Screen options={{ title: m.api_keys_title() }} />
       <MachineHelp>{m.api_keys_subtitle()}</MachineHelp>
-      {error ? (
+      {!server ? <InfoNotice text={m.native_settings_offline()} /> : null}
+      {server && error ? (
         <>
           <Notice text={error} error />
           <MachineGroup>
@@ -78,8 +79,8 @@ export default function ApiKeysScreen() {
           </MachineGroup>
         </>
       ) : null}
-      {!snapshot && loading ? <InfoNotice text={m.comum_carregando()} /> : null}
-      {snapshot ? (
+      {server && !snapshot && loading ? <InfoNotice text={m.comum_carregando()} /> : null}
+      {server && snapshot ? (
         <>
           <MachineGroup>
             <MachineRow

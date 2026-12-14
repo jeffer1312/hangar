@@ -21,6 +21,7 @@ const FILE_NAME: &str = "api-keys.json";
 const VERSION: u32 = 1;
 const MAX_KEYS: usize = 64;
 const MAX_NAME_CHARS: usize = 80;
+const MAX_STT_QUEUE: usize = 10;
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -185,9 +186,20 @@ pub struct ApiKeyEntry {
     pub created_at: f64,
     #[serde(default)]
     pub updated_at: f64,
+    /// Data da última alteração do segredo; renomear a chave não invalida bloqueios da busca semântica.
+    #[serde(default)]
+    pub secret_updated_at: f64,
 }
 
 impl ApiKeyEntry {
+    pub fn effective_secret_updated_at(&self) -> f64 {
+        if self.secret_updated_at > 0.0 {
+            self.secret_updated_at
+        } else {
+            self.updated_at
+        }
+    }
+
     /// Sufixo seguro só quando a política de máscara já revela os 4 últimos caracteres.
     pub fn tail(&self) -> String {
         let masked = self.masked();
@@ -218,6 +230,10 @@ pub struct PendingPropagation {
     pub features: BTreeSet<Feature>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub clear_jev_endpoint: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub activate_voice_org: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replaced_stt_keys: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub removed_stt_keys: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -228,6 +244,8 @@ impl PendingPropagation {
     fn is_empty(&self) -> bool {
         self.features.is_empty()
             && !self.clear_jev_endpoint
+            && !self.activate_voice_org
+            && self.replaced_stt_keys.is_empty()
             && self.removed_stt_keys.is_empty()
             && self.updated_stt_keys.is_empty()
     }
@@ -235,6 +253,8 @@ impl PendingPropagation {
     fn clear(&mut self) {
         self.features.clear();
         self.clear_jev_endpoint = false;
+        self.activate_voice_org = false;
+        self.replaced_stt_keys.clear();
         self.removed_stt_keys.clear();
         self.updated_stt_keys.clear();
     }
@@ -423,6 +443,7 @@ fn upsert_migrated_key(
         secret: secret.to_owned(),
         created_at: now,
         updated_at: now,
+        secret_updated_at: now,
     });
     Some(id)
 }
@@ -495,15 +516,11 @@ fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<bool, 
         }
     }
 
-    let groq_key = text("groq_api_key");
-    if !groq_key.is_empty() {
-        let (prov, url) = infer_stt_provider("openai", &text("transcription_base_url"), &groq_key);
-        if Feature::VoiceTranscription.accepts(prov) {
-            if let Some(id) = upsert_migrated_key(doc, prov, url, &groq_key, now) {
-                doc.bindings.entry(Feature::VoiceTranscription).or_insert(id);
-            }
-        }
-    }
+    // Fila `transcription_providers` tem precedência sobre o campo legado `groq_api_key` quando ativa.
+    let has_active_stt_queue = values
+        .get("transcription_providers")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
 
     if let Some(items) = values.get("transcription_providers").and_then(Value::as_array) {
         let mut updated_items = items.clone();
@@ -536,6 +553,18 @@ fn migrate_existing_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<bool, 
         }
     }
 
+    let groq_key = text("groq_api_key");
+    if !groq_key.is_empty() {
+        let (prov, url) = infer_stt_provider("openai", &text("transcription_base_url"), &groq_key);
+        if Feature::VoiceTranscription.accepts(prov) {
+            if let Some(id) = upsert_migrated_key(doc, prov, url, &groq_key, now) {
+                if !has_active_stt_queue {
+                    doc.bindings.entry(Feature::VoiceTranscription).or_insert(id);
+                }
+            }
+        }
+    }
+
     if let Some(dream_cfg) = dream_cfg {
         let dream_key = dream_cfg.api_key.trim();
         if !dream_key.is_empty() {
@@ -553,19 +582,31 @@ fn flush_pending_locked(st: &AppState, doc: &mut ApiKeysDoc) -> Result<(), Error
     if doc.pending.is_empty() {
         return Ok(());
     }
-    let removed_stt: Vec<String> = doc.pending.removed_stt_keys.iter().cloned().collect();
-    for old_id in &removed_stt {
-        sync_stt_items_for_key(st, old_id, None)?;
-    }
-    let updated_stt: Vec<String> = doc.pending.updated_stt_keys.iter().cloned().collect();
-    for key_id in &updated_stt {
-        if let Some(entry) = doc.keys.iter().find(|k| &k.id == key_id) {
-            sync_stt_items_for_key(st, key_id, Some(entry))?;
+    if !doc.pending.replaced_stt_keys.is_empty()
+        || !doc.pending.removed_stt_keys.is_empty()
+        || !doc.pending.updated_stt_keys.is_empty()
+    {
+        let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
+        let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+        if let Some(items) = values.get("transcription_providers").and_then(Value::as_array) {
+            let mut next = items.clone();
+            if apply_stt_queue_pending(&mut next, doc) {
+                let mut changes = Map::new();
+                changes.insert("transcription_providers".into(), Value::Array(next));
+                rt.apply_from_api_keys(&changes, &BTreeSet::new())
+                    .map_err(|e| Error::Io(e.message))?;
+            }
         }
     }
     if !doc.pending.features.is_empty() {
         let features: Vec<Feature> = doc.pending.features.iter().copied().collect();
-        propagate_features(st, doc, &features, doc.pending.clear_jev_endpoint)?;
+        propagate_features(
+            st,
+            doc,
+            &features,
+            doc.pending.clear_jev_endpoint,
+            doc.pending.activate_voice_org,
+        )?;
     }
     doc.pending.clear();
     save_raw(&st.hangar_dir, doc)?;
@@ -674,12 +715,13 @@ fn semantic_key_unlocked(st: &AppState) -> Option<ResolvedSemanticKey> {
     let token = entry.secret.trim();
     valid_semantic_secret(token).then(|| ResolvedSemanticKey {
         id: entry.id.clone(),
-        updated_at: entry.updated_at,
+        updated_at: entry.effective_secret_updated_at(),
         secret: Zeroizing::new(token.to_owned()),
     })
 }
 
 /// Chave OpenRouter vinculada à busca por significado da memória privada (sem exigir Cofre).
+#[cfg(test)]
 pub(crate) fn semantic_key(st: &AppState) -> Option<ResolvedSemanticKey> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     semantic_key_unlocked(st)
@@ -696,18 +738,14 @@ pub(crate) fn with_semantic_key_lock<R>(
 }
 
 /// Reconcilia uma gravação manual em `dream/config.json`: relê o valor atual em disco sob `WRITE_LOCK` e desvincula se divergir.
-pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature) {
+pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature) -> Result<(), Error> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(mut doc) = load_raw(&st.hangar_dir) else {
-        return;
-    };
+    let mut doc = load_raw(&st.hangar_dir)?;
     let Some(bound_id) = doc.bindings.get(&feature) else {
-        return;
+        return Ok(());
     };
-    let current_secret = match crate::dream::with_config_lock(|| crate::dream::load_config(st)) {
-        Ok(cfg) => cfg.api_key,
-        Err(_) => return,
-    };
+    let current_secret =
+        crate::dream::with_config_lock(|| crate::dream::load_config(st)).map_err(Error::Io)?.api_key;
     let matches_bound = doc
         .keys
         .iter()
@@ -715,10 +753,9 @@ pub(crate) fn reconcile_manual_secret(st: &AppState, feature: Feature) {
         .is_some_and(|k| k.secret.trim() == current_secret.trim());
     if !matches_bound {
         doc.bindings.remove(&feature);
-        if let Err(err) = save_raw(&st.hangar_dir, &doc) {
-            tracing::warn!(error = %err, "api_keys: falha ao persistir reconciliação de dream");
-        }
+        save_raw(&st.hangar_dir, &doc)?;
     }
+    Ok(())
 }
 
 /// Reconcilia uma gravação manual em `POST /api/config`: relê o estado atual em disco sob `WRITE_LOCK` e desvincula campos divergentes.
@@ -809,11 +846,67 @@ pub(crate) fn reconcile_runtime_changes(
     }
 }
 
+fn default_stt_model(provider: Provider) -> &'static str {
+    match provider {
+        // O transcritor usa `whisper-large-v3` (Groq) quando `model` está vazio; OpenAI exige um modelo compatível.
+        Provider::Openai => "whisper-1",
+        _ => "",
+    }
+}
+
+/// Aplica na fila `transcription_providers` as trocas no lugar, remoções e rotações pendentes.
+fn apply_stt_queue_pending(list: &mut Vec<Value>, doc: &ApiKeysDoc) -> bool {
+    let mut changed = false;
+    let mut next = Vec::with_capacity(list.len());
+    for item in list.iter() {
+        let Some(key_id) = item.get("api_key_id").and_then(Value::as_str) else {
+            next.push(item.clone());
+            continue;
+        };
+        if let Some(new_id) = doc.pending.replaced_stt_keys.get(key_id) {
+            if let Some(entry) = doc.keys.iter().find(|k| &k.id == new_id) {
+                let mut cloned = item.clone();
+                cloned["api_key_id"] = json!(entry.id);
+                cloned["api_key"] = json!(entry.secret);
+                if entry.provider != Provider::Elevenlabs {
+                    cloned["base_url"] = json!(entry.provider.effective_base_url(&entry.base_url));
+                }
+                if entry.provider == Provider::Openai
+                    && cloned.get("model").and_then(Value::as_str).unwrap_or("").trim().is_empty()
+                {
+                    cloned["model"] = json!(default_stt_model(entry.provider));
+                }
+                next.push(cloned);
+                changed = true;
+                continue;
+            }
+        }
+        if doc.pending.removed_stt_keys.contains(key_id) {
+            changed = true;
+            continue;
+        }
+        if doc.pending.updated_stt_keys.contains(key_id) {
+            if let Some(entry) = doc.keys.iter().find(|k| k.id == key_id) {
+                let mut cloned = item.clone();
+                cloned["api_key"] = json!(entry.secret);
+                if entry.provider != Provider::Elevenlabs {
+                    cloned["base_url"] = json!(entry.provider.effective_base_url(&entry.base_url));
+                }
+                next.push(cloned);
+                changed = true;
+                continue;
+            }
+        }
+        next.push(item.clone());
+    }
+    if changed {
+        *list = next;
+    }
+    changed
+}
+
 /// Insere ou atualiza o item gerenciado na fila `transcription_providers`, preservando itens locais e modelos.
-fn upsert_stt_queue_item(
-    list: &mut Vec<Value>,
-    entry: &ApiKeyEntry,
-) {
+fn upsert_stt_queue_item(list: &mut Vec<Value>, entry: &ApiKeyEntry) {
     let kind = match entry.provider {
         Provider::Elevenlabs => "elevenlabs",
         _ => "openai",
@@ -834,6 +927,11 @@ fn upsert_stt_queue_item(
         item["base_url"] = json!(base_url);
         item["api_key"] = json!(entry.secret);
         item["api_key_id"] = json!(entry.id);
+        if entry.provider == Provider::Openai
+            && item.get("model").and_then(Value::as_str).unwrap_or("").trim().is_empty()
+        {
+            item["model"] = json!(default_stt_model(entry.provider));
+        }
     } else {
         list.push(json!({
             "id": managed_id,
@@ -842,8 +940,7 @@ fn upsert_stt_queue_item(
             "base_url": base_url,
             "api_key": entry.secret,
             "api_key_id": entry.id,
-            // Modelo em branco delega ao padrão do transcritor (`scribe_v2` no ElevenLabs, Whisper padrão nos demais).
-            "model": "",
+            "model": default_stt_model(entry.provider),
         }));
     }
 }
@@ -854,6 +951,7 @@ fn propagate_features(
     doc: &ApiKeysDoc,
     features: &[Feature],
     clear_jev_endpoint: bool,
+    activate_voice_org: bool,
 ) -> Result<(), Error> {
     let mut rt_changes = Map::new();
     let mut rt_remove = BTreeSet::new();
@@ -919,7 +1017,25 @@ fn propagate_features(
                             rt_changes.insert("groq_api_key".into(), json!(entry.secret));
                             rt_remove.insert("transcription_base_url".into());
                         }
-                        Provider::Openai | Provider::Custom => {
+                        Provider::Openai => {
+                            rt_changes.insert("groq_api_key".into(), json!(entry.secret));
+                            rt_changes.insert(
+                                "transcription_base_url".into(),
+                                json!(entry.provider.effective_base_url(&entry.base_url)),
+                            );
+                            let current_model = values
+                                .get("transcription_model")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim();
+                            if current_model.is_empty() || current_model == "whisper-large-v3" {
+                                rt_changes.insert(
+                                    "transcription_model".into(),
+                                    json!(default_stt_model(Provider::Openai)),
+                                );
+                            }
+                        }
+                        Provider::Custom => {
                             rt_changes.insert("groq_api_key".into(), json!(entry.secret));
                             rt_changes.insert(
                                 "transcription_base_url".into(),
@@ -940,7 +1056,9 @@ fn propagate_features(
                         "llm_base_url".into(),
                         json!(entry.provider.effective_base_url(&entry.base_url)),
                     );
-                    rt_changes.insert("dictation_organization_mode".into(), json!("external_api"));
+                    if activate_voice_org {
+                        rt_changes.insert("dictation_organization_mode".into(), json!("external_api"));
+                    }
                 } else {
                     rt_remove.insert("llm_api_key".into());
                     rt_remove.insert("llm_base_url".into());
@@ -977,6 +1095,7 @@ fn propagate_features(
     if let Some(secret) = update_dream {
         crate::dream::with_config_lock(|| -> Result<(), Error> {
             let mut cfg = crate::dream::load_config(st).map_err(Error::Io)?;
+            cfg.key_cleared = secret.is_empty();
             cfg.api_key = secret;
             cfg.save(&crate::dream::Paths::of(st).config())
                 .map_err(|e| Error::Io(format!("dream_io: {e}")))?;
@@ -992,44 +1111,12 @@ fn propagate_features(
     Ok(())
 }
 
-/// Atualiza itens de `transcription_providers` que referenciam `key_id` quando uma chave muda ou é excluída.
-fn sync_stt_items_for_key(st: &AppState, key_id: &str, updated: Option<&ApiKeyEntry>) -> Result<(), Error> {
-    let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
-    let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
-    let Some(items) = values.get("transcription_providers").and_then(Value::as_array) else {
-        return Ok(());
-    };
-    let mut changed = false;
-    let mut next = Vec::with_capacity(items.len());
-    for item in items {
-        if item.get("api_key_id").and_then(Value::as_str) == Some(key_id) {
-            changed = true;
-            if let Some(entry) = updated {
-                let mut cloned = item.clone();
-                cloned["api_key"] = json!(entry.secret);
-                if entry.provider != Provider::Elevenlabs {
-                    cloned["base_url"] = json!(entry.provider.effective_base_url(&entry.base_url));
-                }
-                next.push(cloned);
-            }
-            // Se a chave foi excluída ou substituída, o item vinculado a ela é removido da fila de transcrição.
-        } else {
-            next.push(item.clone());
-        }
-    }
-    if changed {
-        let mut changes = Map::new();
-        changes.insert("transcription_providers".into(), Value::Array(next));
-        rt.apply_from_api_keys(&changes, &BTreeSet::new())
-            .map_err(|e| Error::Io(e.message))?;
-    }
-    Ok(())
-}
-
-/// Valida previamente a legibilidade dos destinos de propagação antes de gravar `api-keys.json`.
-fn preflight_propagation(st: &AppState, features: &BTreeSet<Feature>, has_stt: bool) -> Result<(), Error> {
-    let needs_runtime = has_stt
-        || features.iter().any(|f| {
+/// Valida previamente os destinos de propagação e o limite da fila STT antes de gravar `api-keys.json`.
+fn preflight_propagation(st: &AppState, doc: &ApiKeysDoc) -> Result<(), Error> {
+    let needs_runtime = !doc.pending.replaced_stt_keys.is_empty()
+        || !doc.pending.removed_stt_keys.is_empty()
+        || !doc.pending.updated_stt_keys.is_empty()
+        || doc.pending.features.iter().any(|f| {
             matches!(
                 f,
                 Feature::JevMain
@@ -1042,9 +1129,32 @@ fn preflight_propagation(st: &AppState, features: &BTreeSet<Feature>, has_stt: b
         });
     if needs_runtime {
         let rt = RuntimeConfig::from_state(st).map_err(Error::Io)?;
-        let _ = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+        let values = rt.read_strict().map_err(|e| Error::Io(e.message))?;
+        if doc.pending.features.contains(&Feature::VoiceTranscription) {
+            if let Some(entry) = doc
+                .bindings
+                .get(&Feature::VoiceTranscription)
+                .and_then(|id| doc.keys.iter().find(|k| &k.id == id))
+            {
+                let mut simulated = values
+                    .get("transcription_providers")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                apply_stt_queue_pending(&mut simulated, doc);
+                if entry.provider == Provider::Elevenlabs || !simulated.is_empty() {
+                    upsert_stt_queue_item(&mut simulated, entry);
+                    if simulated.len() > MAX_STT_QUEUE {
+                        return Err(Error::Invalid(
+                            "api_key_stt_queue_full",
+                            "a fila de transcrição já está no limite de 10 serviços".into(),
+                        ));
+                    }
+                }
+            }
+        }
     }
-    if features.contains(&Feature::MemoryDream) {
+    if doc.pending.features.contains(&Feature::MemoryDream) {
         crate::dream::with_config_lock(|| {
             let dream_path = crate::dream::Paths::of(st).config();
             match dream_path.try_exists() {
@@ -1085,10 +1195,18 @@ fn apply_binding_transition(
     if feature == Feature::JevMain && previous_provider != next_provider {
         doc.pending.clear_jev_endpoint = true;
     }
+    if feature == Feature::VoiceOrg && next_id.is_some() {
+        doc.pending.activate_voice_org = true;
+    }
     if feature == Feature::VoiceTranscription {
         if let Some(old_id) = previous_id {
             if Some(old_id.as_str()) != next_id {
-                doc.pending.removed_stt_keys.insert(old_id);
+                if let Some(new_id) = next_id.filter(|_| previous_provider == next_provider) {
+                    // Mesma família de provedor: troca a chave no lugar preservando ID, posição e modelo explícito.
+                    doc.pending.replaced_stt_keys.insert(old_id, new_id.to_owned());
+                } else {
+                    doc.pending.removed_stt_keys.insert(old_id);
+                }
             }
         }
     }
@@ -1156,13 +1274,12 @@ pub fn create(st: &AppState, req: CreateRequest) -> Result<(String, Value), Erro
         secret: secret.to_owned(),
         created_at: now,
         updated_at: now,
+        secret_updated_at: now,
     });
 
     if let Some(feature) = req.bind_feature {
-        let mut check = BTreeSet::new();
-        check.insert(feature);
-        preflight_propagation(st, &check, feature == Feature::VoiceTranscription)?;
         apply_binding_transition(&mut doc, feature, Some(&id));
+        preflight_propagation(st, &doc)?;
     }
 
     save_raw(&st.hangar_dir, &doc)?;
@@ -1212,6 +1329,7 @@ pub fn update(st: &AppState, id: &str, req: UpdateRequest) -> Result<Value, Erro
         }
     }
 
+    let mut secret_changed = false;
     if let Some(secret) = req.secret {
         let secret = secret.trim();
         if !secret.is_empty() && secret != entry.masked() {
@@ -1231,11 +1349,17 @@ pub fn update(st: &AppState, id: &str, req: UpdateRequest) -> Result<Value, Erro
             if secret != entry.secret {
                 entry.secret = secret.to_owned();
                 secret_or_url_changed = true;
+                secret_changed = true;
             }
         }
     }
 
-    entry.updated_at = now_secs();
+    let now = now_secs();
+    entry.updated_at = now;
+    if secret_changed {
+        let prev = entry.effective_secret_updated_at();
+        entry.secret_updated_at = if now > prev { now } else { prev + 1e-3 };
+    }
     doc.keys[idx] = entry;
 
     if secret_or_url_changed {
@@ -1249,6 +1373,7 @@ pub fn update(st: &AppState, id: &str, req: UpdateRequest) -> Result<Value, Erro
             doc.pending.features.insert(f);
         }
         doc.pending.updated_stt_keys.insert(id.to_owned());
+        preflight_propagation(st, &doc)?;
     }
 
     save_raw(&st.hangar_dir, &doc)?;
@@ -1274,9 +1399,6 @@ pub fn delete(st: &AppState, id: &str) -> Result<Value, Error> {
         .collect();
     doc.bindings.retain(|_, bound_id| bound_id.as_str() != id);
 
-    let affected_set: BTreeSet<Feature> = affected.iter().copied().collect();
-    preflight_propagation(st, &affected_set, true)?;
-
     for f in affected {
         doc.pending.features.insert(f);
         if f == Feature::JevMain {
@@ -1284,6 +1406,7 @@ pub fn delete(st: &AppState, id: &str) -> Result<Value, Error> {
         }
     }
     doc.pending.removed_stt_keys.insert(id.to_owned());
+    preflight_propagation(st, &doc)?;
 
     save_raw(&st.hangar_dir, &doc)?;
     flush_pending_locked(st, &mut doc)?;
@@ -1306,6 +1429,7 @@ pub fn bind(st: &AppState, feature: Feature, key_id: Option<&str>) -> Result<Val
     }
 
     apply_binding_transition(&mut doc, feature, next_id);
+    preflight_propagation(st, &doc)?;
 
     save_raw(&st.hangar_dir, &doc)?;
     flush_pending_locked(st, &mut doc)?;

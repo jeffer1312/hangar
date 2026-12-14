@@ -452,3 +452,233 @@ async fn corrupt_runtime_keeps_migration_pending_and_manual_edit_reconciles() {
     let after = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
     assert!(after["bindings"]["jev_main"].is_null());
 }
+
+#[tokio::test]
+async fn stt_queue_limit_refuses_11th_item_and_allows_10th_with_openai_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let rt = RuntimeConfig::from_state(&st).unwrap();
+    let local_item = |i: usize| {
+        json!({
+            "id": format!("local-{i}"),
+            "kind": "whisper_cpp",
+            "name": format!("Local {i}"),
+            "base_url": "",
+            "api_key": "",
+            "model": "",
+            "executable_path": "/usr/bin/whisper",
+            "model_path": "/tmp/ggml.bin",
+            "language": "pt",
+            "converter_path": ""
+        })
+    };
+
+    // Com 10 serviços locais, vincular OpenAI deve ser recusado com 422 antes de gravar api-keys.json.
+    let mut ten = Map::new();
+    ten.insert("transcription_providers".into(), Value::Array((0..10).map(local_item).collect()));
+    rt.apply_checked(&ten, &BTreeSet::new()).unwrap();
+
+    let api = routes::router(st.clone());
+    let oa = req(
+        &api,
+        Method::POST,
+        "/api/api-keys",
+        Some(json!({ "provider": "openai", "name": "OpenAI STT", "secret": "sk-openai-full-1111" })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let oa_id = oa["created_id"].as_str().unwrap().to_owned();
+
+    req(
+        &api,
+        Method::PUT,
+        "/api/api-keys/bindings/voice_transcription",
+        Some(json!({ "key_id": oa_id })),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    // Cadastro continua saudável (200) e sem vínculo gravado.
+    let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
+    assert!(snap["bindings"]["voice_transcription"].is_null());
+
+    // Com 9 serviços locais, a inserção funciona e configura um modelo compatível com OpenAI (`whisper-1`).
+    let mut nine = Map::new();
+    nine.insert("transcription_providers".into(), Value::Array((0..9).map(local_item).collect()));
+    rt.apply_checked(&nine, &BTreeSet::new()).unwrap();
+
+    req(
+        &api,
+        Method::PUT,
+        "/api/api-keys/bindings/voice_transcription",
+        Some(json!({ "key_id": oa_id })),
+        StatusCode::OK,
+    )
+    .await;
+    let queue = rt.read()["transcription_providers"].as_array().unwrap().clone();
+    assert_eq!(queue.len(), 10);
+    assert_eq!(queue[9]["kind"], "openai");
+    assert_eq!(queue[9]["model"], "whisper-1");
+}
+
+#[tokio::test]
+async fn switching_same_provider_stt_key_preserves_item_and_explicit_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let rt = RuntimeConfig::from_state(&st).unwrap();
+    let mut initial = Map::new();
+    initial.insert(
+        "transcription_providers".into(),
+        json!([
+            {
+                "id": "custom-openai",
+                "kind": "openai",
+                "name": "Meu OpenAI",
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "sk-openai-old-1111",
+                "model": "gpt-4o-mini-transcribe"
+            }
+        ]),
+    );
+    rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
+
+    let api = routes::router(st.clone());
+    let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
+    assert!(snap["bindings"]["voice_transcription"].is_string());
+
+    let second = req(
+        &api,
+        Method::POST,
+        "/api/api-keys",
+        Some(json!({
+            "provider": "openai",
+            "name": "OpenAI B",
+            "secret": "sk-openai-new-2222",
+            "bind_feature": "voice_transcription"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let second_id = second["created_id"].as_str().unwrap();
+
+    let queue = rt.read()["transcription_providers"].as_array().unwrap().clone();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0]["id"], "custom-openai");
+    assert_eq!(queue[0]["api_key_id"], second_id);
+    assert_eq!(queue[0]["api_key"], "sk-openai-new-2222");
+    assert_eq!(queue[0]["model"], "gpt-4o-mini-transcribe");
+}
+
+#[tokio::test]
+async fn rotating_voice_org_key_preserves_disabled_organization_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let rt = RuntimeConfig::from_state(&st).unwrap();
+    let api = routes::router(st.clone());
+
+    let created = req(
+        &api,
+        Method::POST,
+        "/api/api-keys",
+        Some(json!({
+            "provider": "openrouter",
+            "name": "Org OR",
+            "secret": "sk-or-v1-org-1111",
+            "bind_feature": "voice_org"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let key_id = created["created_id"].as_str().unwrap();
+    assert_eq!(rt.read()["dictation_organization_mode"], "external_api");
+
+    // Usuário desliga a organização do ditado sem desvincular a chave.
+    let mut disable = Map::new();
+    disable.insert("dictation_organization_mode".into(), json!("none"));
+    rt.apply_checked(&disable, &BTreeSet::new()).unwrap();
+
+    // Rotacionar a chave atualiza o segredo mas NÃO volta o modo para `external_api`.
+    req(
+        &api,
+        Method::PATCH,
+        &format!("/api/api-keys/{key_id}"),
+        Some(json!({ "secret": "sk-or-v1-org-2222" })),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(rt.read()["llm_api_key"], "sk-or-v1-org-2222");
+    assert_eq!(rt.read()["dictation_organization_mode"], "none");
+}
+
+#[tokio::test]
+async fn renaming_semantic_key_preserves_secret_version_and_migration_prefers_active_stt_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = test_state(dir.path());
+    let rt = RuntimeConfig::from_state(&st).unwrap();
+    let mut initial = Map::new();
+    initial.insert("groq_api_key".into(), json!("gsk_legacy_stale_1111"));
+    initial.insert(
+        "transcription_providers".into(),
+        json!([
+            {
+                "id": "el-active",
+                "kind": "elevenlabs",
+                "name": "ElevenLabs",
+                "base_url": "",
+                "api_key": "sk_el_active_2222",
+                "model": "scribe_v2"
+            }
+        ]),
+    );
+    rt.apply_checked(&initial, &BTreeSet::new()).unwrap();
+
+    let api = routes::router(st.clone());
+    let snap = req(&api, Method::GET, "/api/api-keys", None, StatusCode::OK).await;
+    let bound_id = snap["bindings"]["voice_transcription"].as_str().unwrap();
+    let bound_entry = snap["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == bound_id)
+        .unwrap();
+    assert_eq!(bound_entry["provider"], "elevenlabs");
+    assert_eq!(snap["keys"].as_array().unwrap().len(), 2);
+
+    // Renomear uma chave semântica não muda `effective_secret_updated_at`, mas rotacionar muda.
+    let sem = req(
+        &api,
+        Method::POST,
+        "/api/api-keys",
+        Some(json!({
+            "provider": "openrouter",
+            "name": "Semantica",
+            "secret": "sk-or-v1-semantic-1111",
+            "bind_feature": "memory_semantic"
+        })),
+        StatusCode::CREATED,
+    )
+    .await;
+    let sem_id = sem["created_id"].as_str().unwrap();
+    let v1 = semantic_key(&st).unwrap().updated_at;
+
+    req(
+        &api,
+        Method::PATCH,
+        &format!("/api/api-keys/{sem_id}"),
+        Some(json!({ "name": "Semantica renomeada" })),
+        StatusCode::OK,
+    )
+    .await;
+    let v_after_rename = semantic_key(&st).unwrap().updated_at;
+    assert_eq!(v1, v_after_rename);
+
+    req(
+        &api,
+        Method::PATCH,
+        &format!("/api/api-keys/{sem_id}"),
+        Some(json!({ "secret": "sk-or-v1-semantic-2222" })),
+        StatusCode::OK,
+    )
+    .await;
+    let v_after_rotate = semantic_key(&st).unwrap().updated_at;
+    assert!(v_after_rotate > v1);
+}

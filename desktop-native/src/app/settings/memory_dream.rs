@@ -673,6 +673,7 @@ impl DreamPage {
                         // A chave gravada sai do campo: Enter seguido do foco saindo a mandaria duas vezes.
                         if field == Some(Field::Key) {
                             this.input(Field::Key).clone().update(cx, |state, cx| state.set_value("", window, cx));
+                            let _ = this.owner.update(cx, |h, cx| h.load_api_keys(window, cx));
                         }
                         this.show_config(window, cx);
                     }
@@ -1311,9 +1312,9 @@ impl Render for DreamPage {
         let dream_bound = self
             .owner
             .read_with(cx, |h, _| {
-                h.has_api_key_binding(super::super::api_keys::Feature::MemoryDream)
+                h.blocks_manual_secret(super::super::api_keys::Feature::MemoryDream)
             })
-            .unwrap_or(false);
+            .unwrap_or(true);
         let dream_key_ctrl = div()
             .flex()
             .items_center()

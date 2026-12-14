@@ -150,7 +150,7 @@ fn aux_key(st: &AppState) -> Option<String> {
 /// trocar o auxiliar não tira a chave do sonho).
 fn config_with_key(st: &AppState) -> Result<Config, String> {
     let mut config = load_config(st)?;
-    if config.api_key.is_empty() {
+    if config.api_key.is_empty() && !config.key_cleared {
         if let Some(key) = aux_key(st) {
             config.api_key = key;
             config.save(&Paths::of(st).config()).map_err(|e| format!("dream_io: {e}"))?;
@@ -205,7 +205,7 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let (saved, api_key_changed) = match super::with_config_lock(|| -> Result<(Config, Option<String>), Response> {
+    let (saved, reconcile_key) = match super::with_config_lock(|| -> Result<(Config, bool), Response> {
         let mut config = match config_with_key(st) {
             Ok(c) => c,
             Err(e) => return Err(failure(&e)),
@@ -214,13 +214,12 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
             config.enabled = v;
         }
         // A tela devolve a máscara quando não mexeu no campo.
-        let mut changed_secret: Option<String> = None;
+        let mut reconcile = false;
         if let Some(key) = patch.api_key.filter(|k| *k != crate::engines::store::mask(&config.api_key)) {
             let trimmed = key.trim().to_string();
-            if trimmed != config.api_key {
-                changed_secret = Some(trimmed.clone());
-            }
+            config.key_cleared = trimmed.is_empty();
             config.api_key = trimmed;
+            reconcile = true;
         }
         if let Some(v) = patch.hour {
             config.hour = v;
@@ -243,17 +242,25 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         if let Err(e) = config.save(&Paths::of(st).config()) {
             return Err(failure(&format!("dream_io: {e}")));
         }
-        Ok((config, changed_secret))
+        Ok((config, reconcile))
     }) {
         Ok(res) => res,
         Err(resp) => return resp,
     };
-    if api_key_changed.is_some() {
+    if reconcile_key {
         let state = st.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            crate::api_keys::reconcile_manual_secret(&state, crate::api_keys::Feature::MemoryDream);
+        match tokio::task::spawn_blocking(move || {
+            crate::api_keys::reconcile_manual_secret(&state, crate::api_keys::Feature::MemoryDream)
         })
-        .await;
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, "dream: falha ao reconciliar chave com cadastro central");
+                return failure(&format!("dream_io: {err}"));
+            }
+            Err(_) => return failure("dream_io"),
+        }
     }
     WAKE.notify_one();
     ok(config_json(st, &saved))

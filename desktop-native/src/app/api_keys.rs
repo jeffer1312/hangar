@@ -222,8 +222,11 @@ impl Snapshot {
 pub(super) struct ApiKeysState {
     pub(super) connection: u64,
     pub(super) read_gen: u64,
+    pub(super) op_gen: u64,
     pub(super) loading: bool,
     pub(super) busy: bool,
+    pub(super) stale: bool,
+    pub(super) unsupported: bool,
     pub(super) snapshot: Option<Result<Snapshot, String>>,
     pub(super) notice: Option<String>,
     pub(super) error: Option<String>,
@@ -255,7 +258,7 @@ struct ApiKeyForm {
     hangar: WeakEntity<Hangar>,
     editing: Option<Entry>,
     bind_feature: Option<Feature>,
-    existing: Snapshot,
+    existing: Option<Snapshot>,
     provider: Provider,
     name: Entity<InputState>,
     base_url: Entity<InputState>,
@@ -273,7 +276,7 @@ impl ApiKeyForm {
         hangar: WeakEntity<Hangar>,
         editing: Option<Entry>,
         bind_feature: Option<Feature>,
-        existing: Snapshot,
+        existing: Option<Snapshot>,
         on_saved: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -282,7 +285,10 @@ impl ApiKeyForm {
             .as_ref()
             .map(|e| e.provider)
             .unwrap_or_else(|| default_provider_for(bind_feature));
-        let default_name = existing.default_name_for(provider);
+        let default_name = existing
+            .as_ref()
+            .map(|snap| snap.default_name_for(provider))
+            .unwrap_or_else(|| provider.label());
         let name = cx.new(|cx| {
             let mut input = InputState::new(window, cx)
                 .placeholder(tr_shared("api_keys_name_optional", &[("name", &default_name)]));
@@ -328,7 +334,11 @@ impl ApiKeyForm {
 
     fn set_provider(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
         self.provider = provider;
-        let default_name = self.existing.default_name_for(provider);
+        let default_name = self
+            .existing
+            .as_ref()
+            .map(|snap| snap.default_name_for(provider))
+            .unwrap_or_else(|| provider.label());
         self.name.update(cx, |input, cx| {
             input.set_placeholder(
                 tr_shared("api_keys_name_optional", &[("name", &default_name)]),
@@ -360,6 +370,15 @@ impl ApiKeyForm {
             return;
         }
 
+        let token = self
+            .hangar
+            .update(cx, |h, _| h.begin_api_key_mutation())
+            .ok()
+            .flatten();
+        let Some((conn, op_gen)) = token else {
+            return;
+        };
+
         self.saving = true;
         self.error = None;
         let api = self.api.clone();
@@ -384,13 +403,12 @@ impl ApiKeyForm {
         } else {
             let mut map = serde_json::Map::new();
             map.insert("provider".into(), json!(provider.as_str()));
-            // Envia o mesmo padrão exibido no placeholder quando o campo fica vazio, evitando divergência de idioma.
-            let final_name = if name.is_empty() {
-                self.existing.default_name_for(provider)
-            } else {
-                name
-            };
-            map.insert("name".into(), json!(final_name));
+            if !name.is_empty() {
+                map.insert("name".into(), json!(name));
+            } else if let Some(snap) = &self.existing {
+                // Só envia o padrão calculado quando a lista já foi carregada; sem ela, o servidor calcula com a lista atual.
+                map.insert("name".into(), json!(snap.default_name_for(provider)));
+            }
             if provider == Provider::Custom {
                 map.insert("base_url".into(), json!(base_url));
             }
@@ -433,15 +451,29 @@ impl ApiKeyForm {
                             ),
                             None => tr_shared("api_keys_saved_notice", &[]),
                         };
-                        let _ = hangar.update(cx, |h, cx| {
-                            h.apply_api_keys_snapshot(snapshot, Some(notice), cx);
-                        });
-                        if let Some(cb) = &on_saved {
-                            cb(window, cx);
+                        let applied = hangar
+                            .update(cx, |h, cx| {
+                                h.finish_api_key_mutation_ok(
+                                    conn,
+                                    op_gen,
+                                    snapshot,
+                                    Some(notice),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .unwrap_or(false);
+                        if applied {
+                            if let Some(cb) = &on_saved {
+                                cb(window, cx);
+                            }
                         }
                         window.close_dialog(cx);
                     }
                     Err(error) => {
+                        let _ = hangar.update(cx, |h, cx| {
+                            h.finish_api_key_mutation_err(conn, op_gen, None, None, cx);
+                        });
                         this.error = Some(Hangar::fetch_failure(&error));
                     }
                 }
@@ -621,6 +653,14 @@ impl ApiKeyDeleteDialog {
         if self.deleting {
             return;
         }
+        let token = self
+            .hangar
+            .update(cx, |h, _| h.begin_api_key_mutation())
+            .ok()
+            .flatten();
+        let Some((conn, op_gen)) = token else {
+            return;
+        };
         self.deleting = true;
         self.error = None;
         let api = self.api.clone();
@@ -648,11 +688,21 @@ impl ApiKeyDeleteDialog {
                     Ok(snapshot) => {
                         let notice = tr_shared("api_keys_deleted_notice", &[]);
                         let _ = hangar.update(cx, |h, cx| {
-                            h.apply_api_keys_snapshot(snapshot, Some(notice), cx);
+                            h.finish_api_key_mutation_ok(
+                                conn,
+                                op_gen,
+                                snapshot,
+                                Some(notice),
+                                window,
+                                cx,
+                            );
                         });
                         window.close_dialog(cx);
                     }
                     Err(error) => {
+                        let _ = hangar.update(cx, |h, cx| {
+                            h.finish_api_key_mutation_err(conn, op_gen, None, None, cx);
+                        });
                         this.error = Some(Hangar::fetch_failure(&error));
                     }
                 }
@@ -720,14 +770,97 @@ impl Render for ApiKeyDeleteDialog {
 }
 
 impl Hangar {
-    pub(super) fn has_api_key_binding(&self, feature: Feature) -> bool {
-        self.api_keys.connection == self.connection
-            && self
-                .api_keys
-                .snapshot
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .is_some_and(|s| s.bound_entry(feature).is_some())
+    /// Bloqueia edição manual do segredo legado enquanto houver vínculo ativo ou o estado central ainda for desconhecido.
+    /// Só libera edição manual quando o servidor não oferece o cadastro (404) ou quando o snapshot confirma ausência de vínculo.
+    pub(super) fn blocks_manual_secret(&self, feature: Feature) -> bool {
+        if self.api.is_none() {
+            return false;
+        }
+        if self.api_keys.connection != self.connection {
+            return true;
+        }
+        if self.api_keys.unsupported {
+            return false;
+        }
+        if self.api_keys.loading {
+            return true;
+        }
+        match &self.api_keys.snapshot {
+            Some(Ok(snapshot)) => snapshot.bound_entry(feature).is_some(),
+            None | Some(Err(_)) => true,
+        }
+    }
+
+    fn begin_api_key_mutation(&mut self) -> Option<(u64, u64)> {
+        if self.api_keys.connection != self.connection {
+            self.api_keys.connection = self.connection;
+            self.api_keys.snapshot = None;
+            self.api_keys.busy = false;
+            self.api_keys.stale = false;
+            self.api_keys.unsupported = false;
+            self.api_keys.notice = None;
+        }
+        if self.api_keys.busy {
+            return None;
+        }
+        self.api_keys.op_gen = self.api_keys.op_gen.wrapping_add(1);
+        self.api_keys.busy = true;
+        self.api_keys.error = None;
+        self.api_keys.error_feature = None;
+        Some((self.connection, self.api_keys.op_gen))
+    }
+
+    fn finish_api_key_mutation_ok(
+        &mut self,
+        conn: u64,
+        op_gen: u64,
+        snapshot: Snapshot,
+        notice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.connection != conn || self.api_keys.op_gen != op_gen {
+            return false;
+        }
+        self.api_keys.connection = self.connection;
+        // Invalida qualquer GET iniciado antes desta mutação confirmada.
+        self.api_keys.read_gen = self.api_keys.read_gen.wrapping_add(1);
+        self.api_keys.loading = false;
+        self.api_keys.busy = false;
+        self.api_keys.stale = false;
+        self.api_keys.unsupported = false;
+        self.api_keys.error = None;
+        self.api_keys.error_feature = None;
+        self.api_keys.notice = notice;
+        let bound_features: Vec<Feature> = Feature::ALL
+            .into_iter()
+            .filter(|&f| snapshot.bound_entry(f).is_some())
+            .collect();
+        self.api_keys.snapshot = Some(Ok(snapshot));
+        self.unstage_bound_secret_drafts(&bound_features, window, cx);
+        // Recarrega a configuração do servidor quando já estiver aberta ou carregando, para refletir as chaves propagadas.
+        self.reload_server_config_if_loaded(cx);
+        cx.notify();
+        true
+    }
+
+    fn finish_api_key_mutation_err(
+        &mut self,
+        conn: u64,
+        op_gen: u64,
+        error: Option<String>,
+        feature: Option<Feature>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connection != conn || self.api_keys.op_gen != op_gen {
+            return;
+        }
+        self.api_keys.busy = false;
+        if let Some(err) = error {
+            self.api_keys.error = Some(err);
+            self.api_keys.error_feature = feature;
+        }
+        cx.notify();
     }
 
     pub(super) fn ensure_api_keys_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -735,7 +868,7 @@ impl Hangar {
             return;
         }
         if self.api_keys.connection == self.connection
-            && (self.api_keys.loading || self.api_keys.snapshot.is_some())
+            && (self.api_keys.loading || (self.api_keys.snapshot.is_some() && !self.api_keys.stale))
         {
             return;
         }
@@ -751,8 +884,11 @@ impl Hangar {
             self.api_keys.connection = self.connection;
             self.api_keys.snapshot = None;
             self.api_keys.busy = false;
+            self.api_keys.op_gen = self.api_keys.op_gen.wrapping_add(1);
+            self.api_keys.unsupported = false;
             self.api_keys.notice = None;
         }
+        self.api_keys.stale = false;
         self.api_keys.read_gen = self.api_keys.read_gen.wrapping_add(1);
         let read_gen = self.api_keys.read_gen;
         self.api_keys.loading = true;
@@ -779,44 +915,25 @@ impl Hangar {
                     })
                 }) {
                     Ok(snapshot) => {
-                        let bound_features: Vec<Feature> = Feature::ALL
-                            .into_iter()
-                            .filter(|&f| snapshot.bound_entry(f).is_some())
-                            .collect();
+                        this.api_keys.unsupported = false;
                         this.api_keys.snapshot = Some(Ok(snapshot));
-                        this.unstage_bound_secret_drafts(&bound_features);
                     }
                     Err(error) => {
-                        this.api_keys.snapshot = Some(Err(Hangar::fetch_failure(&error)));
+                        if error.status == Some(404) {
+                            this.api_keys.unsupported = true;
+                        }
+                        let msg = Hangar::fetch_failure(&error);
+                        if matches!(this.api_keys.snapshot, Some(Ok(_))) {
+                            // Revalidação em segundo plano falhou: preserva o último snapshot válido.
+                            this.api_keys.error = Some(msg);
+                            this.api_keys.error_feature = None;
+                        } else {
+                            this.api_keys.snapshot = Some(Err(msg));
+                        }
                     }
                 }
             },
         );
-        cx.notify();
-    }
-
-    fn apply_api_keys_snapshot(
-        &mut self,
-        snapshot: Snapshot,
-        notice: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.api_keys.connection = self.connection;
-        // Invalida qualquer GET iniciado antes desta mutação confirmada.
-        self.api_keys.read_gen = self.api_keys.read_gen.wrapping_add(1);
-        self.api_keys.loading = false;
-        self.api_keys.busy = false;
-        self.api_keys.error = None;
-        self.api_keys.error_feature = None;
-        self.api_keys.notice = notice;
-        let bound_features: Vec<Feature> = Feature::ALL
-            .into_iter()
-            .filter(|&f| snapshot.bound_entry(f).is_some())
-            .collect();
-        self.api_keys.snapshot = Some(Ok(snapshot));
-        self.unstage_bound_secret_drafts(&bound_features);
-        // Recarrega a configuração do servidor quando já estiver aberta, para refletir as chaves propagadas.
-        self.reload_server_config_if_loaded(cx);
         cx.notify();
     }
 
@@ -831,13 +948,18 @@ impl Hangar {
         let Some(api) = self.api.clone() else {
             return;
         };
-        let existing = self
-            .api_keys
-            .snapshot
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .cloned()
-            .unwrap_or_default();
+        if self.api_keys.connection == self.connection && self.api_keys.busy {
+            return;
+        }
+        let existing = (self.api_keys.connection == self.connection)
+            .then(|| {
+                self.api_keys
+                    .snapshot
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .cloned()
+            })
+            .flatten();
         let title = if editing.is_some() {
             tr_shared("api_keys_edit_title", &[])
         } else if let Some(feature) = bind_feature {
@@ -875,6 +997,9 @@ impl Hangar {
         let Some(api) = self.api.clone() else {
             return;
         };
+        if self.api_keys.connection == self.connection && self.api_keys.busy {
+            return;
+        }
         let title = tr_shared("api_keys_delete_title", &[]);
         let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
         let dialog_body = cx.new(|_| ApiKeyDeleteDialog {
@@ -904,18 +1029,9 @@ impl Hangar {
         let Some(api) = self.api.clone() else {
             return;
         };
-        if self.api_keys.connection != self.connection {
-            self.api_keys.connection = self.connection;
-            self.api_keys.busy = false;
-            self.api_keys.snapshot = None;
-        }
-        if self.api_keys.busy {
+        let Some((conn, op_gen)) = self.begin_api_key_mutation() else {
             return;
-        }
-        self.api_keys.busy = true;
-        self.api_keys.error = None;
-        self.api_keys.error_feature = None;
-        let conn = self.connection;
+        };
         let feat = feature.as_str().to_owned();
         let unbinding = key_id.is_none();
         run(
@@ -932,10 +1048,6 @@ impl Hangar {
             window,
             cx,
             move |this: &mut Self, result, window, cx| {
-                if this.connection != conn {
-                    return;
-                }
-                this.api_keys.busy = false;
                 match result.and_then(|v| {
                     serde_json::from_value::<Snapshot>(v).map_err(|_| Failure {
                         status: None,
@@ -954,14 +1066,27 @@ impl Hangar {
                             },
                             &[("feature", &feature.label())],
                         );
-                        this.apply_api_keys_snapshot(snapshot, Some(notice), cx);
-                        if let Some(cb) = &on_done {
-                            cb(window, cx);
+                        if this.finish_api_key_mutation_ok(
+                            conn,
+                            op_gen,
+                            snapshot,
+                            Some(notice),
+                            window,
+                            cx,
+                        ) {
+                            if let Some(cb) = &on_done {
+                                cb(window, cx);
+                            }
                         }
                     }
                     Err(error) => {
-                        this.api_keys.error = Some(Hangar::fetch_failure(&error));
-                        this.api_keys.error_feature = Some(feature);
+                        this.finish_api_key_mutation_err(
+                            conn,
+                            op_gen,
+                            Some(Hangar::fetch_failure(&error)),
+                            Some(feature),
+                            cx,
+                        );
                     }
                 }
             },
@@ -985,7 +1110,8 @@ impl Hangar {
         let snapshot = same_conn
             .then(|| self.api_keys.snapshot.as_ref().and_then(|r| r.as_ref().ok()))
             .flatten();
-        let loading = self.api.is_some() && (!same_conn || self.api_keys.snapshot.is_none());
+        let loading = self.api.is_some()
+            && (!same_conn || self.api_keys.loading || self.api_keys.snapshot.is_none());
         let current = snapshot.and_then(|s| s.bound_entry(feature));
         let compat = snapshot.map(|s| s.compatible(feature)).unwrap_or_default();
         let multi = feature.allowed().len() > 1;
@@ -1145,11 +1271,13 @@ impl Hangar {
         };
         self.ensure_api_keys_loaded(window, cx);
 
+        let busy = self.api_keys.connection == self.connection && self.api_keys.busy;
         let add = Button::new("api-keys-new")
             .primary()
             .small()
             .icon(IconName::Plus)
             .label(tr_shared("api_keys_new", &[]))
+            .disabled(busy)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_api_key_form(None, None, None, window, cx)
             }));
@@ -1181,6 +1309,8 @@ impl Hangar {
                                     .outline()
                                     .small()
                                     .label(tr("retry"))
+                                    .loading(self.api_keys.loading)
+                                    .disabled(self.api_keys.loading)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.load_api_keys(window, cx)
                                     })),
@@ -1210,6 +1340,7 @@ impl Hangar {
                                         .small()
                                         .icon(IconName::Plus)
                                         .label(tr_shared("api_keys_new", &[]))
+                                        .disabled(busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_api_key_form(None, None, None, window, cx)
                                         })),
@@ -1320,6 +1451,7 @@ impl Hangar {
                                                 .small()
                                                 .icon(IconName::SquarePen)
                                                 .label(tr("accounts_edit"))
+                                                .disabled(busy)
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.open_api_key_form(
                                                         Some(edit_entry.clone()),
@@ -1335,6 +1467,7 @@ impl Hangar {
                                                 .ghost()
                                                 .small()
                                                 .icon(IconName::Trash)
+                                                .disabled(busy)
                                                 .accessibility_label(tr_shared(
                                                     "api_keys_delete_confirm",
                                                     &[],

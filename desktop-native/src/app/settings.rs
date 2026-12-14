@@ -620,10 +620,11 @@ impl Hangar {
         self.api_keys.notice = None;
         self.api_keys.error = None;
         self.api_keys.error_feature = None;
-        if matches!(page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice)
-            && matches!(self.api_keys.snapshot, Some(Err(_)))
-        {
-            self.api_keys.snapshot = None;
+        if matches!(page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
+            self.api_keys.stale = true;
+            if matches!(self.api_keys.snapshot, Some(Err(_))) {
+                self.api_keys.snapshot = None;
+            }
         }
         self.integrations_page = None;
         self.plugins_page = None;
@@ -668,6 +669,7 @@ impl Hangar {
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
+            self.tour.dismiss_news_for(crate::tour::anchors::API_KEYS);
             self.keyboard.cancel_edit();
             self.vault_page = None;
             self.integrations_page = None;
@@ -722,6 +724,12 @@ impl Hangar {
             self.vault_page = None;
             self.integrations_page = None;
             self.plugins_page = None;
+            if matches!(found.page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
+                self.api_keys.stale = true;
+                if matches!(self.api_keys.snapshot, Some(Err(_))) {
+                    self.api_keys.snapshot = None;
+                }
+            }
             self.settings_opened(found.page, cx);
         }
         cx.notify();

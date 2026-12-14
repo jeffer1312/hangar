@@ -861,12 +861,17 @@ impl Hangar {
             self.server_config.reload_after_save = true;
             return;
         }
-        if !self.server_config.fields.is_empty() {
+        if !self.server_config.fields.is_empty() || self.server_config.load.loading {
             self.load_server_config(cx);
         }
     }
 
-    pub(super) fn unstage_bound_secret_drafts(&mut self, features: &[super::api_keys::Feature]) {
+    pub(super) fn unstage_bound_secret_drafts(
+        &mut self,
+        features: &[super::api_keys::Feature],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for feature in features {
             let key = match feature {
                 super::api_keys::Feature::JevMain => Some("jev_api_key"),
@@ -880,6 +885,9 @@ impl Hangar {
             };
             if let Some(k) = key {
                 self.server_config.draft.unstage(k);
+                if let Some((_, input)) = self.server_config.inputs.iter().find(|(ik, _)| *ik == k) {
+                    input.update(cx, |state, cx| state.set_value("", window, cx));
+                }
             }
         }
     }
@@ -1777,7 +1785,7 @@ impl Hangar {
                 ))
         });
         let key_feature = api_keys::Feature::from_config_key(key);
-        let bound_central = key_feature.is_some_and(|f| self.has_api_key_binding(f) || self.api_keys.loading);
+        let bound_central = key_feature.is_some_and(|f| self.blocks_manual_secret(f));
         let removing = s.removing(key);
         let below = custom.or_else(|| matches!(field.kind, Kind::Text | Kind::Secret).then_some(input).flatten().map(|i| {
             let mask = (field.kind == Kind::Secret && !removing).then(|| s.secret_mask(key)).flatten();
@@ -1811,7 +1819,7 @@ impl Hangar {
                 .child(Button::new(SharedString::from(format!("server-{key}-undo"))).ghost().xsmall().label(tr("server_undo"))
                     .on_click(cx.listener(move |this, _, window, cx| this.undo_config(key, window, cx))))
                 .into_any_element())
-        } else if s.edited_in_app(key) {
+        } else if s.edited_in_app(key) && !bound_central {
             Some(div().flex().child(Button::new(SharedString::from(format!("server-{key}-remove"))).ghost().xsmall().label(tr("server_remove"))
                 .text_color(theme::danger()).accessibility_label(tr("server_root_remove").replace("{p}", &tr(field.label)))
                 .on_click(cx.listener(move |this, _, window, cx| this.remove_config(key, window, cx))))

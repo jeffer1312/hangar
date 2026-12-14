@@ -141,14 +141,19 @@ struct ResolvedCredential {
 // Prioriza a chave OpenRouter vinculada no cadastro central (`Chaves de API`) e mantém leitura
 // do Cofre legado como reserva sem copiar segredos do Cofre para texto puro.
 async fn key(st: &AppState) -> Option<ResolvedCredential> {
-    if let Some(bound) = crate::api_keys::semantic_key(st) {
-        let cred = ResolvedCredential {
-            id: bound.id,
-            updated_at: bound.updated_at,
-            secret: bound.secret,
-            _vault_lease: None,
-        };
-        st.embeddings.observed(&version(&cred));
+    let central = crate::api_keys::with_semantic_key_lock(st, |opt| {
+        opt.map(|bound| {
+            let cred = ResolvedCredential {
+                id: bound.id,
+                updated_at: bound.updated_at,
+                secret: bound.secret,
+                _vault_lease: None,
+            };
+            st.embeddings.observed(&version(&cred));
+            cred
+        })
+    });
+    if let Some(cred) = central {
         return Some(cred);
     }
     if !matches!(

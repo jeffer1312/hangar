@@ -104,11 +104,15 @@ export function useServerConfig() {
   const gen = useRef(0);
   const saveGen = useRef(0);
   const savingRef = useRef(false);
+  const externalBusyCountRef = useRef(0);
   const pendingReloadRef = useRef(false);
+  const activeRef = useRef(true);
+  const serverRef = useRef(server);
+  serverRef.current = server;
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const reload = useCallback((target: Server | null) => {
-    if (savingRef.current) {
+    if (savingRef.current || externalBusyCountRef.current > 0) {
       pendingReloadRef.current = true;
       return;
     }
@@ -133,19 +137,38 @@ export function useServerConfig() {
   }, []);
 
   useEffect(() => {
+    activeRef.current = true;
     saveGen.current++;
     savingRef.current = false;
+    externalBusyCountRef.current = 0;
     pendingReloadRef.current = false;
     setDraft({});
     setSaving(false);
     setExternalBusyCount(0);
     reload(server);
-    return () => { gen.current++; saveGen.current++; savingRef.current = false; pendingReloadRef.current = false; clearTimeout(savedTimer.current); };
+    return () => {
+      activeRef.current = false;
+      gen.current++;
+      saveGen.current++;
+      savingRef.current = false;
+      externalBusyCountRef.current = 0;
+      pendingReloadRef.current = false;
+      clearTimeout(savedTimer.current);
+    };
   }, [reload, server?.id, server?.baseUrl, server?.token]);
 
-  const setExternalBusy = useCallback((busy: boolean) => {
-    setExternalBusyCount((count) => Math.max(0, count + (busy ? 1 : -1)));
-  }, []);
+  const setExternalBusy = useCallback(
+    (busy: boolean) => {
+      const next = Math.max(0, externalBusyCountRef.current + (busy ? 1 : -1));
+      externalBusyCountRef.current = next;
+      setExternalBusyCount(next);
+      if (!busy && next === 0 && activeRef.current && !savingRef.current && pendingReloadRef.current) {
+        pendingReloadRef.current = false;
+        reload(serverRef.current);
+      }
+    },
+    [reload],
+  );
 
   const reloadCurrent = useCallback(() => reload(server), [reload, server]);
 
@@ -194,7 +217,7 @@ export function useServerConfig() {
         if (sg !== saveGen.current) return;
         savingRef.current = false;
         setSaving(false);
-        if (pendingReloadRef.current) {
+        if (pendingReloadRef.current && externalBusyCountRef.current === 0) {
           pendingReloadRef.current = false;
           reload(server);
         }
