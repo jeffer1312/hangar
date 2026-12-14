@@ -751,6 +751,12 @@ mod okf_tests {
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write;
 
+    fn apply(store: &Store, data: Preview) -> Result<(String, usize), Error> {
+        let digest = data.digest.clone();
+        let selected = data.entries.iter().map(|entry| entry.id.clone()).collect();
+        import(store, data, &digest, selected)
+    }
+
     fn bundle(links: bool) -> Vec<u8> {
         let mut archive = tar::Builder::new(Vec::new());
         for (name, body) in [
