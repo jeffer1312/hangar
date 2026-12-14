@@ -159,9 +159,11 @@ const ITEMS_UNFOLDED: usize = 5;
 /// Os subitens a mostrar e quantos prontos ficaram resumidos numa linha.
 fn visible_items(step: &CardStep) -> (Vec<&CardItem>, usize) {
     let done = |item: &&CardItem| matches!(item.status, TaskStatus::Completed | TaskStatus::Skipped);
-    if step.status == TaskStatus::Completed || step.items.len() <= ITEMS_UNFOLDED { return (step.items.iter().collect(), 0); }
-    let folded = step.items.iter().filter(done).count();
-    (step.items.iter().filter(|item| !done(item)).collect(), folded)
+    if step.status == TaskStatus::Completed || step.items.len() <= ITEMS_UNFOLDED {
+        (step.items.iter().collect(), 0)
+    } else {
+        (step.items.iter().filter(|item| !done(item)).collect(), step.items.iter().filter(done).count())
+    }
 }
 
 fn step_cell(card: &Card, step: &CardStep, view: &View, base: &str) -> AnyElement {
@@ -170,18 +172,18 @@ fn step_cell(card: &Card, step: &CardStep, view: &View, base: &str) -> AnyElemen
     let opens = !step.items.is_empty() || step.url.is_some();
     let open = opens && chosen(view, &key).unwrap_or(step.open_by_default());
     let active = step.status == TaskStatus::InProgress;
-    let row = div().id(SharedString::from(id.clone())).w_full().h(px(28.)).px(px(6.)).rounded(px(6.))
-        .flex().items_center().gap(px(8.)).text_size(px(13.))
-        .aria_label(format!("{}: {}", step.title, task_state_label(step.status)))
+    // Botão, não `div`: a linha que abre os jobs também se alcança pelo Tab e abre com Enter ou Espaço.
+    let row = Button::new(SharedString::from(id.clone())).ghost().w_full().h(px(28.)).px(px(6.)).rounded(px(6.))
         .when(active, |el| el.bg(theme::accent_dim()))
-        .child(task_glyph(format!("{id}-spin"), step.status, 14.))
-        .child(div().flex_1().min_w_0().truncate().text_color(task_title_color(step.status))
-            .when(step.status == TaskStatus::Skipped, |el| el.line_through()).child(step.title.clone()))
-        .children(step.note.clone().map(|note| div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(note)));
+        .accessibility_label(format!("{}: {}", step.title, task_state_label(step.status)))
+        .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(13.))
+            .child(task_glyph(format!("{id}-spin"), step.status, 14.))
+            .child(div().flex_1().min_w_0().truncate().text_color(task_title_color(step.status))
+                .when(step.status == TaskStatus::Skipped, |el| el.line_through()).child(step.title.clone()))
+            .children(step.note.clone().map(|note| div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(note))));
     let row = match view.toggle_steps.clone().filter(|_| opens) {
-        Some(toggle) => row.cursor_pointer().hover(|el| el.bg(theme::hover()))
-            .on_click(move |_, window, cx| choose(&toggle, &key, !open, window, cx)).into_any_element(),
-        None => row.into_any_element(),
+        Some(toggle) => row.on_click(move |_, window, cx| choose(&toggle, &key, !open, window, cx)),
+        None => row,
     };
     let (items, folded) = visible_items(step);
     let detail = open.then(|| div().pl(px(28.)).pr(px(6.)).pb(px(4.)).flex().flex_col().gap(px(1.))

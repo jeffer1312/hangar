@@ -796,18 +796,22 @@ pub(crate) fn task_state_label(status: TaskStatus) -> String {
 
 /// Os passos em `cols` colunas; a última linha completa com células vazias para as colunas não esticarem.
 pub(crate) fn task_grid(cells: Vec<AnyElement>, cols: usize) -> AnyElement {
-    if cols <= 1 { return div().w_full().flex().flex_col().gap(px(2.)).children(cells).into_any_element(); }
-    let mut iter = cells.into_iter();
-    let mut lines = Vec::new();
-    loop {
-        let chunk: Vec<AnyElement> = iter.by_ref().take(cols).collect();
-        if chunk.is_empty() { break; }
-        let pad = cols - chunk.len();
-        lines.push(div().w_full().flex().items_start().gap(px(8.))
-            .children(chunk.into_iter().map(|cell| div().flex_1().min_w_0().child(cell)))
-            .children((0..pad).map(|_| div().flex_1().min_w_0())));
+    let column = div().w_full().flex().flex_col().gap(px(2.));
+    if cols <= 1 {
+        column.children(cells).into_any_element()
+    } else {
+        let mut iter = cells.into_iter();
+        let mut lines = Vec::new();
+        loop {
+            let chunk: Vec<AnyElement> = iter.by_ref().take(cols).collect();
+            if chunk.is_empty() { break; }
+            let pad = cols - chunk.len();
+            lines.push(div().w_full().flex().items_start().gap(px(8.))
+                .children(chunk.into_iter().map(|cell| div().flex_1().min_w_0().child(cell)))
+                .children((0..pad).map(|_| div().flex_1().min_w_0())));
+        }
+        column.children(lines).into_any_element()
     }
-    div().w_full().flex().flex_col().gap(px(2.)).children(lines).into_any_element()
 }
 
 /// Quantas colunas de passos cabem na largura útil da conversa sem espremer os títulos.
