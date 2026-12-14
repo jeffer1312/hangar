@@ -96,6 +96,8 @@ function joinClips(sources, captions, path) {
     return file;
   });
   const durations = files.map(file => probe(file, 'a:0').duration);
+  const mute = durations.findIndex(seconds => !(seconds > 0));
+  if (mute >= 0) throw new Error(`A fala "${captions[mute]}" saiu muda; apague-a de out/voice-cache e gere de novo`);
   const { starts, end } = cueTimes(captions, durations);
   const args = files.flatMap(file => ['-i', file]);
   const pads = files.map((_, i) => `[${i}:a:0]aresample=48000,aformat=channel_layouts=mono,` +
@@ -114,7 +116,6 @@ export async function soundtrack(scenes, {
     throw new Error('Escolha só uma entre --voice, --omnivoice e --narration');
   }
   if (!music && !narration && !key && !omnivoice) return;
-  const under = musicLevel(musicBelow);
   const bed = music && asset(music);
   if (bed) checkDuration(probe(bed, 'a:0').duration, Infinity);
   const tracks = [];
@@ -172,7 +173,7 @@ export async function soundtrack(scenes, {
     args.push('-stream_loop', '-1', '-i', bed);
     const fade = Math.min(1.5, duration / 2);
     filters.push(`[${tracks.length}:a:0]atrim=duration=${duration},asetpts=PTS-STARTPTS,` +
-      `loudnorm=I=${tracks.length ? under : -17}:TP=-2:LRA=7,${stereo},afade=t=in:d=0.3,` +
+      `loudnorm=I=${tracks.length ? musicLevel(musicBelow) : -17}:TP=-2:LRA=7,${stereo},afade=t=in:d=0.3,` +
       `afade=t=out:st=${duration - fade}:d=${fade}${tracks.length ? '[music]' : '[out]'}`);
     if (tracks.length) {
       filters.push('[music][key]sidechaincompress=threshold=0.03:ratio=5:attack=15:release=380[bed]',

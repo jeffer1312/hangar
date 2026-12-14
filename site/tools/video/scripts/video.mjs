@@ -3,8 +3,8 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { asset, directory, ffmpeg, probe, root } from './media.mjs';
 import { formats, fps, prepare } from './story.mjs';
-import { soundtrack, takeVoiceKey } from './audio.mjs';
-import { synthesize, voiceSpec } from './omnivoice.mjs';
+import { musicLevel, soundtrack, takeVoiceKey } from './audio.mjs';
+import { styleSpec, synthesize, voiceSpec } from './omnivoice.mjs';
 
 const [mode, ...args] = process.argv.slice(2);
 const { values } = parseArgs({
@@ -13,14 +13,18 @@ const { values } = parseArgs({
     story: { type: 'string', default: 'examples/desktop.json' },
     catalog: { type: 'string', default: 'catalog.json' },
     voice: { type: 'boolean' }, narration: { type: 'string' }, music: { type: 'string' },
-    omnivoice: { type: 'string' }, style: { type: 'string', default: 'calmo' },
+    omnivoice: { type: 'string' }, style: { type: 'string' },
     'music-below': { type: 'string', default: '12' },
   },
 });
 const key = takeVoiceKey(mode, values.voice, process.env);
 if (!['preview', 'render'].includes(mode)) throw new Error('Use preview ou render');
 if (values.omnivoice && mode !== 'render') throw new Error('preview não gera voz');
-if (values.omnivoice) voiceSpec(values.omnivoice);
+if (values.style && !values.omnivoice) throw new Error('--style só vale com --omnivoice');
+const style = values.style ?? 'calmo';
+if (values.omnivoice) styleSpec(voiceSpec(values.omnivoice), style);
+const musicBelow = Number(values['music-below']);
+musicLevel(musicBelow);
 const preview = mode === 'preview';
 const read = file => JSON.parse(readFileSync(resolve(directory, file), 'utf8'));
 const scenes = prepare(read(values.story), read(values.catalog), file => probe(asset(file)));
@@ -60,9 +64,9 @@ try {
   }
   const mix = await soundtrack(scenes, {
     key, voice: process.env.VIDEO_VOICE_ID, model: process.env.VIDEO_VOICE_MODEL,
-    music: values.music, narration: values.narration, musicBelow: Number(values['music-below']),
+    music: values.music, narration: values.narration, musicBelow,
     omnivoice: values.omnivoice && {
-      style: values.style,
+      style,
       synthesize: requests => synthesize(requests, { voice: values.omnivoice }),
     },
   }, output, frames / fps);

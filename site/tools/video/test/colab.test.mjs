@@ -106,6 +106,26 @@ test('se o desligamento também falha, o erro da narração continua visível', 
     error => /fala 3 falhou/.test(error.message) && /continua ligada/.test(error.message));
 });
 
+test('máquina alocada depois de um new que falhou também é desligada', async () => {
+  const colab = fakeColab();
+  let late;
+  let listings = 0;
+  const run = async (account, args) => {
+    if (args[0] === 'new' && account.name === 'padrão' && !late) {
+      late = args[2];
+      return { ok: false, out: 'tempo esgotado' };
+    }
+    // O Colab só termina a alocação depois da primeira consulta que segue o new que desistiu.
+    if (late && args[0] === 'sessions' && ++listings === 2) {
+      colab.sessions[late] = { account: 'padrão', hardware: 'L4' };
+    }
+    return colab.run(account, args);
+  };
+  await withGpu(async () => {}, { ...quiet, run });
+  assert.deepEqual(colab.sessions, {});
+  assert.ok(colab.calls.some(([account, command, , name]) => account === 'padrão' && command === 'stop' && name === late));
+});
+
 test('a conta padrão vem primeiro e cada conta extra precisa de credencial própria', () => {
   const home = mkdtempSync(join(tmpdir(), 'colab-contas-'));
   try {

@@ -42,15 +42,28 @@ async function remote(clips, job, scratch, log) {
   const jobFile = join(scratch, 'job.json');
   writeFileSync(jobFile, JSON.stringify({ ...job, clips }));
   const tar = join(scratch, 'result.tar');
+  let failure;
   try {
     await withGpu(session => runRemote(session, {
       files: { 'job.py': worker, 'job.json': jobFile },
       script: 'job.py', result: 'result.tar', local: tar, scratch, log,
     }), { log });
-  } finally {
-    // Resultado já baixado (parcial, ou completo com falha só no desligamento) ainda vai para o cache.
-    if (existsSync(tar)) execFileSync('tar', ['-xf', tar, '-C', scratch]);
+  } catch (error) {
+    failure = error;
   }
+  // Resultado já baixado (parcial, ou completo com falha só no desligamento) ainda vai para o cache,
+  // mas um tar cortado no download não pode deixar fala pela metade.
+  if (existsSync(tar)) {
+    const unpacked = join(scratch, 'unpacked');
+    mkdirSync(unpacked);
+    try {
+      execFileSync('tar', ['-xf', tar, '-C', unpacked], { stdio: 'ignore' });
+      renameSync(join(unpacked, 'out'), join(scratch, 'out'));
+    } catch {
+      failure ??= new Error('O resultado baixado do Colab veio incompleto');
+    }
+  }
+  if (failure) throw failure;
 }
 
 /**

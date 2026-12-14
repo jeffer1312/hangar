@@ -96,10 +96,6 @@ async function stop(account, name, { run, log }) {
   throw new Error(`A sessão ${name} da conta ${account.name} continua ligada. Rode colab stop -s ${name}`);
 }
 
-/**
- * Liga uma GPU, entrega a sessão a `work` e desliga ao fim, também em erro ou sinal.
- * Passa à conta seguinte quando falta saldo ou vaga nas GPUs pedidas.
- */
 // A conexão do colab exec cai em trabalhos longos: o trabalho roda solto na VM e é consultado aos poucos.
 export async function runRemote(session, { files, script, args = [], result, local, log = console.log,
   wait = 3000, limit = 40 * 60000, scratch }) {
@@ -163,11 +159,16 @@ export async function runRemote(session, { files, script, args = [], result, loc
   if (!(await retry(['download', `${work}/${result}`, local], 600000)).ok) throw new Error('Falha ao baixar o resultado do Colab');
 }
 
+/**
+ * Liga uma GPU, entrega a sessão a `work` e desliga ao fim, também em erro ou sinal.
+ * Passa à conta seguinte quando falta saldo ou vaga nas GPUs pedidas.
+ */
 export async function withGpu(work, {
   run = runColab, list = accounts(), gpus = ['L4', 'G4', 'T4'], minUnits = 2,
   log = console.log, host = sessionHost(), alive = isAlive, signals = process, stopSync = stopNow,
 } = {}) {
   const reasons = [];
+  const doubtful = [];
   let active = null;
   // Vale da alocação até o fim do desligamento: o Colab pode ter alocado a máquina mesmo com o new em curso.
   const onSignal = signal => {
@@ -175,7 +176,7 @@ export async function withGpu(work, {
       log(`${signal}: desligando ${active.name}`);
       if (!stopSync(active.account, active.name)) log(`Não consegui desligar. Rode colab stop -s ${active.name}`);
     }
-    signals.exit(130);
+    signals.exit(128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[signal] ?? 0));
   };
   const names = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const signal of names) signals.on(signal, onSignal);
@@ -196,12 +197,9 @@ export async function withGpu(work, {
         log(`Ligando ${gpu} na conta ${account.name} (${units} unidades)`);
         const created = await run(account, ['new', '-s', name, '--gpu', gpu], { timeout: 600000 });
         if (!created.ok) {
-          // Um tempo esgotado pode ter alocado a máquina mesmo assim.
-          const listed = await run(account, ['sessions']);
-          if (!listed.ok || parseSessions(listed.out).some(s => s.name === name)) {
-            const stopped = await run(account, ['stop', '-s', name]);
-            if (!stopped.ok && !listed.ok) log(`Aviso: confira se ${name} ficou ligada. Rode colab stop -s ${name}`);
-          }
+          // Um tempo esgotado pode ter alocado a máquina mesmo assim, inclusive depois desta resposta.
+          await run(account, ['stop', '-s', name]);
+          doubtful.push({ account, name });
           active = null;
           reasons.push(`${account.name}/${gpu}: ${created.out.trim().split('\n').at(-1)}`);
           continue;
@@ -227,6 +225,12 @@ export async function withGpu(work, {
       }
     }
   } finally {
+    for (const { account, name } of doubtful) {
+      const listed = await run(account, ['sessions']);
+      if (listed.ok && !parseSessions(listed.out).some(s => s.name === name)) continue;
+      const stopped = await run(account, ['stop', '-s', name]);
+      if (!stopped.ok) log(`Aviso: confira se ${name} (conta ${account.name}) ficou ligada. Rode colab stop -s ${name}`);
+    }
     for (const signal of names) signals.off(signal, onSignal);
   }
   throw new Error('Nenhuma conta do Colab conseguiu GPU: ' + reasons.join('; '));
