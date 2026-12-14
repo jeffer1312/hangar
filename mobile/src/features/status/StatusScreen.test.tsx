@@ -893,6 +893,23 @@ describe('tela Status', () => {
     expect(onNavigate).toHaveBeenCalledTimes(3);
   });
 
+  it('ao reassinar, mantém a leitura válida sem anunciar ao vivo até a nova resposta', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(FIXTURE.generated_at));
+    const next = Promise.withResolvers<StatusSnapshot>();
+    calls.getStatus.mockResolvedValueOnce(FIXTURE).mockReturnValueOnce(next.promise);
+    calls.openStream.mockImplementation(() => fakeSource());
+    const root = createRoot(document.createElement('div'));
+    roots.add(root);
+    await act(async () => root.render(createElement(StatusScreen)));
+    await act(async () => root.render(null));
+    const c = await mount();
+    expect(c.textContent).toContain(m.status_cpu_groups());
+    expect(c.textContent).not.toContain(m.status_pc_live());
+    await act(async () => next.resolve(FIXTURE));
+    expect(c.textContent).toContain(m.status_pc_live());
+  });
+
   it('a falha da conexão anterior não aparece na seguinte enquanto ela lê', async () => {
     calls.getStatus.mockRejectedValueOnce(Object.assign(new Error('500: boom'), { status: 500 }));
     const container = document.createElement('div');

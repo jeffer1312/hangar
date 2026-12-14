@@ -91,7 +91,8 @@ function connect(server: Server, light: boolean, manual = false): () => void {
   // Falha de outra conexão (antes de fechar, estacionar ou trocar leve↔completo) não vale para esta: até a primeira
   // tentativa dela, carregando. A falha da expiração é sempre a desta, porque a leitura boa (`keep`) a apaga.
   const before = states.get(key);
-  if (manual && before?.snap && !isStale(before)) publish(key, { ...before, refreshing: true });
+  const retained = before?.snap && !isStale(before);
+  if (retained) publish(key, { ...before, failure: manual ? before.failure : undefined, refreshing: true });
   else if (manual || before?.failure || before?.refreshing) publish(key, { snap: before?.snap, light: before?.light, at: before?.at });
   const unwatch = () => { if (watchdog) clearTimeout(watchdog); watchdog = null; };
   const close = () => { unwatch(); source?.close(); source = null; };
@@ -101,7 +102,7 @@ function connect(server: Server, light: boolean, manual = false): () => void {
     expiry = setTimeout(() => { expiry = null; if (alive) publish(key, { ...states.get(key) }); }, ms + 1);
   };
   // Religar a conexão não renova o prazo dos dados guardados.
-  if (before?.snap && !isStale(before)) expire(STATUS_STALE_MS - (Date.now() - (before.at ?? 0)));
+  if (retained) expire(STATUS_STALE_MS - (Date.now() - (before.at ?? 0)));
   const keep = (snap: StatusSnapshot) => {
     publish(key, { snap: keepUnchanged(states.get(key)?.snap, snap), light, at: Date.now() });
     expire(STATUS_STALE_MS);
