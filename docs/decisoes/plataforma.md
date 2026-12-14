@@ -630,7 +630,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (PWA `srcdoc` com fetch autenticado, casca `blob:`, nativo em contexto de navegador próprio).
   Limpeza só pela varredura contra a lista; conjunto incerto não apaga nada. A fonte exibida,
   copiada ou salva vem do servidor, sem o que ele injetou; link da página e do chat passam pela
-  mesma `links::open_link`. Evidência em
+  mesma `links::open_link`. Ao conectar, o aparelho recebe de novo só as páginas que ainda não têm
+  cartão no transcript (o id procurado a partir do tamanho do arquivo na publicação). Evidência em
   [plataforma.md](#página-da-conversa-mora-no-rust-e-some-com-a-sessão).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
   O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
@@ -3313,6 +3314,13 @@ a página por sessão em `~/.hangar/paginas` e a conversa mostra o cartão: PWA 
   ainda pendente e nunca achava o atalho completo. A tela cheia também é `BrowserPage`, como o
   cartão, para Ctrl+W e F2 ficarem com a página. Na PWA e no app não há atalho: a web desktop está
   congelada e o celular não tem teclado de atalho.
+
+**Reenvio só das páginas sem cartão (14/12/2026).** O servidor guarda as 8 últimas páginas da conversa e
+as repetia a cada conexão do aparelho. O app decidia o que esconder pelo horário do começo do turno, que
+o Codex não grava: uma página com o cartão 1.000 itens acima, fora dos 400 carregados no celular,
+voltava ao fim da conversa enquanto a sessão trabalhava. Agora cada página guarda o tamanho do transcript
+na publicação, e o reenvio procura o id dela dali em diante; achou, o cartão já está gravado e a página
+sai da lista.
 
 ## Rascunho da página devolve o print, e o tema da página tem a paleta completa (15/10/2026)
 

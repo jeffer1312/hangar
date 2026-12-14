@@ -1170,7 +1170,9 @@ impl Hub {
             }
             let resent = frames.len();
             frames.extend(cached);
-            frames.extend(self.ctx.hubs.recent_pages(&self.name, &b.binding.key, &b.binding.jsonl));
+            let (hubs, name, key, jsonl) = (self.ctx.hubs.clone(), self.name.clone(), b.binding.key.clone(), b.binding.jsonl.clone());
+            // A procura do cartão lê o transcript: fora das tarefas assíncronas.
+            frames.extend(tokio::task::spawn_blocking(move || hubs.recent_pages(&name, &key, &jsonl)).await.unwrap_or_default());
             return Some(Attach { generation: b.generation, rx, frames, ui, has_ui, resent, resumed_at, backfill_failed });
         }
     }
@@ -1205,6 +1207,20 @@ async fn run_side(hub: Arc<Hub>) {
 /// cofre e rascunho de WhatsApp.
 pub(crate) fn owner_only(frame: &[u8]) -> bool {
     state_frame(frame, &["plugin_toast", "nav", "vault", "integrations_approvals", "whatsapp_outbox", "page", "visual"])
+}
+
+/// Procura o id da página no transcript a partir de `from`. `None`: o cartão já foi gravado; `Some(n)`: lido sem
+/// achar, e a próxima procura recomeça em `n`, um id antes do fim, para pegar o que a borda cortou.
+fn card_after(jsonl: &Path, from: u64, id: &str) -> std::io::Result<Option<u64>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(jsonl)?;
+    let len = file.metadata()?.len();
+    let start = from.min(len);
+    file.seek(SeekFrom::Start(start))?;
+    let mut rest = Vec::new();
+    file.take(len - start).read_to_end(&mut rest)?;
+    if memchr::memmem::find(&rest, id.as_bytes()).is_some() { return Ok(None); }
+    Ok(Some(len.saturating_sub(id.len() as u64).max(start)))
 }
 
 /// Quadro de um dos eventos do estado dados.
@@ -1293,7 +1309,10 @@ struct HubSlot {
 type HubMap = Mutex<HashMap<String, HubSlot>>;
 /// Por sessão: a conversa das páginas (chave e transcript, que o `/clear` troca mantendo a chave) e os quadros
 /// `page`, do mais velho ao mais novo. Fica fora do hub porque a página pode sair sem ninguém com o chat aberto.
-type RecentPages = Mutex<HashMap<String, VecDeque<(String, PathBuf, Bytes)>>>;
+type RecentPages = Mutex<HashMap<String, VecDeque<RecentPage>>>;
+
+/// Página guardada para o reenvio. `unread_from`: de onde o transcript ainda não foi lido à procura do cartão dela.
+struct RecentPage { key: String, jsonl: PathBuf, frame: Bytes, id: Option<String>, unread_from: u64 }
 
 /// Hubs vivos por nome de sessão, com a contagem de aparelhos.
 #[derive(Clone, Default)]
@@ -1384,7 +1403,10 @@ impl Hubs {
             // Cada página guarda a conversa dela (`/clear` troca só o transcript; sessão nova com o mesmo nome troca a
             // chave): o reenvio filtra, e uma publicação atrasada da conversa anterior não apaga as da atual.
             let slot = pages.entry(name.to_owned()).or_default();
-            slot.push_back((key.to_owned(), jsonl.to_owned(), frame.clone()));
+            let id = serde_json::from_str::<serde_json::Value>(data).ok().and_then(|v| v["hangar_page"]["id"].as_str().map(str::to_owned));
+            // O cartão real só pode vir depois da publicação: o que o transcript já tinha não conta.
+            let unread_from = std::fs::metadata(jsonl).map_or(0, |m| m.len());
+            slot.push_back(RecentPage { key: key.to_owned(), jsonl: jsonl.to_owned(), frame: frame.clone(), id, unread_from });
             if slot.len() > PAGES_KEPT { slot.pop_front(); }
         }
         let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone());
@@ -1395,10 +1417,33 @@ impl Hubs {
         }
     }
 
-    /// As páginas da conversa `key`/`jsonl` da sessão, na ordem em que saíram.
+    /// As páginas da conversa `key`/`jsonl` da sessão, na ordem em que saíram, menos as que já têm o cartão gravado
+    /// no transcript: o aparelho que não carregou aquele trecho punha a página antiga no fim da conversa.
     fn recent_pages(&self, name: &str, key: &str, jsonl: &Path) -> Vec<Bytes> {
-        let pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
-        pages.get(name).into_iter().flatten().filter(|(k, j, _)| k == key && j == jsonl).map(|(_, _, frame)| frame.clone()).collect()
+        let kept: Vec<(Option<String>, u64, Bytes)> = {
+            let pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
+            pages.get(name).into_iter().flatten().filter(|p| p.key == key && p.jsonl == jsonl)
+                .map(|p| (p.id.clone(), p.unread_from, p.frame.clone())).collect()
+        };
+        let (mut out, mut carded, mut read) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, from, frame) in kept {
+            match id.map(|id| (card_after(jsonl, from, &id), id)) {
+                Some((Ok(None), id)) => carded.push(id),
+                Some((Ok(Some(next)), id)) => { read.push((id, next)); out.push(frame); }
+                _ => out.push(frame),
+            }
+        }
+        if !carded.is_empty() || !read.is_empty() {
+            let mut pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = pages.get_mut(name) {
+                let ours = |p: &RecentPage, id: &str| p.key == key && p.jsonl == jsonl && p.id.as_deref() == Some(id);
+                slot.retain(|p| !carded.iter().any(|id| ours(p, id)));
+                for p in slot.iter_mut() {
+                    if let Some((_, next)) = read.iter().find(|(id, _)| ours(p, id)) { p.unread_from = p.unread_from.max(*next); }
+                }
+            }
+        }
+        out
     }
 
     /// Remove as páginas recentes guardadas para a sessão encerrada `name` e derruba eventual hub ocioso dela.
@@ -1733,6 +1778,31 @@ mod tests {
         ctx.hubs.forget_pages("pages");
         assert!(ctx.hubs.recent_pages("pages", "conv", &jsonl).is_empty(), "fechamento limpa páginas recentes");
         lease.hub.close();
+    }
+
+    /// Página cujo cartão o transcript gravou depois da publicação não volta no reenvio; o id que já estava antes
+    /// dela não conta como cartão.
+    #[tokio::test]
+    async fn a_page_whose_card_is_in_the_transcript_is_not_replayed() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("conv.jsonl");
+        std::fs::write(&jsonl, "{\"citou\":\"pagina-citada-antes\"}\n").unwrap();
+        let ctx = test_ctx();
+        for id in ["pagina-com-cartao", "pagina-sem-cartao", "pagina-citada-antes"] {
+            ctx.hubs.publish_page("pages", "conv", &jsonl, &format!(r#"{{"hangar_page":{{"id":"{id}"}}}}"#));
+        }
+        let mut file = std::fs::OpenOptions::new().append(true).open(&jsonl).unwrap();
+        writeln!(file, r#"{{"type":"tool_result","result":"{{\"hangar_page\":{{\"id\":\"pagina-com-cartao\"}}}}"}}"#).unwrap();
+        let ids = |frames: Vec<Bytes>| frames.iter().map(|f| String::from_utf8_lossy(f).into_owned()).collect::<Vec<_>>();
+        let replay = ids(ctx.hubs.recent_pages("pages", "conv", &jsonl));
+        assert_eq!(replay.len(), 2, "{replay:?}");
+        assert!(replay[0].contains("pagina-sem-cartao") && replay[1].contains("pagina-citada-antes"), "{replay:?}");
+        // O cartão que chega depois de uma leitura sem achar ainda tira a página.
+        writeln!(file, r#"{{"type":"tool_result","result":"pagina-sem-cartao"}}"#).unwrap();
+        let replay = ids(ctx.hubs.recent_pages("pages", "conv", &jsonl));
+        assert_eq!(replay.len(), 1, "{replay:?}");
+        assert!(replay[0].contains("pagina-citada-antes"));
     }
 
     fn bind(jsonl: &str, life: Option<&str>) -> Binding {
