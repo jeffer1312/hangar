@@ -281,7 +281,7 @@ fn kill_tree(child: &mut std::process::Child) {
                 valid = Process32NextW(snapshot, &mut entry);
             }
             CloseHandle(snapshot);
-            let born = |pid: u32| -> u64 {
+            let read_birth = |pid: u32| -> u64 {
                 let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                 if handle.is_null() {
                     return 0;
@@ -292,25 +292,30 @@ fn kill_tree(child: &mut std::process::Child) {
                 CloseHandle(handle);
                 if read == 0 { 0 } else { (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime) }
             };
-            let mut tree = vec![(child.id(), born(child.id()))];
+            let mut births = std::collections::HashMap::new();
+            let mut born = |pid: u32| *births.entry(pid).or_insert_with(|| read_birth(pid));
+            let mut members = std::collections::HashMap::from([(child.id(), born(child.id()))]);
+            let mut tree = vec![child.id()];
             loop {
                 let before = tree.len();
-                for (pid, parent) in &processes {
-                    let Some(&(_, parent_born)) = tree.iter().find(|(member, _)| member == parent) else { continue };
-                    if tree.iter().any(|(member, _)| member == pid) {
+                for &(pid, parent) in &processes {
+                    let Some(&parent_born) = members.get(&parent) else { continue };
+                    if members.contains_key(&pid) {
                         continue;
                     }
-                    // O órfão guarda o pid do pai morto: quem nasceu antes do dono atual desse pid não é da árvore.
-                    let pid_born = born(*pid);
-                    if pid_born == 0 || parent_born == 0 || pid_born >= parent_born {
-                        tree.push((*pid, pid_born));
+                    // O órfão guarda o pid do pai morto: quem nasceu antes do dono atual desse pid não é da
+                    // árvore. Sem elevação os do sistema não abrem; sob pai legível, também ficam fora.
+                    let pid_born = born(pid);
+                    if parent_born == 0 || (pid_born != 0 && pid_born >= parent_born) {
+                        members.insert(pid, pid_born);
+                        tree.push(pid);
                     }
                 }
                 if tree.len() == before {
                     break;
                 }
             }
-            for (pid, _) in tree.into_iter().rev() {
+            for pid in tree.into_iter().rev() {
                 let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
                 if !handle.is_null() {
                     TerminateProcess(handle, 1);
