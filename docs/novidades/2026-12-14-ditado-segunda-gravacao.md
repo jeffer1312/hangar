@@ -1,8 +1,8 @@
 ---
-titulo: O ditado no iPhone grava de novo depois do primeiro áudio
+titulo: O ditado no iPhone funciona de novo depois do primeiro
 tipo: correcao
 onde: celular
-experimente: Numa conversa, grave e envie um áudio, depois grave outro.
+experimente: Numa conversa, dite uma mensagem, envie o texto e dite outra.
 ---
 
-No iPhone, a segunda gravação de áudio numa conversa parava logo no começo e chegava vazia, embora a tela mostrasse "Gravando". Agora cada gravação capta a sua voz até você parar.
+No iPhone, o segundo ditado numa conversa parava logo no começo e não virava texto, embora a tela mostrasse "Gravando". Agora cada gravação capta a sua voz até você parar.
