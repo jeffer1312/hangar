@@ -45,6 +45,25 @@ test('só liga a GPU para falas que ainda não estão no cache', async () => {
   }
 });
 
+test('falha no meio guarda no cache as falas que ficaram prontas', async () => {
+  const box = sandbox();
+  try {
+    const options = { voice: 'thalia', cache: box.cache, log: () => {} };
+    const partial = async (clips, job, scratch) => {
+      const out = join(scratch, 'out');
+      mkdirSync(out);
+      writeFileSync(join(out, clips[0].id + '.wav'), clips[0].text);
+      throw Object.assign(new Error('CUDA sem memória'), { partialDir: out });
+    };
+    const requests = [{ text: 'Primeira.', style: 'animado' }, { text: 'Segunda.', style: 'animado' }];
+    await assert.rejects(synthesize(requests, { ...options, generate: partial }), /CUDA/);
+    await synthesize(requests, { ...options, generate: box.generate });
+    assert.deepEqual(box.jobs[0].clips.map(c => c.text), ['Segunda.']);
+  } finally {
+    box.done();
+  }
+});
+
 test('o estilo calmo fala as exclamações com ponto e o animado mantém', async () => {
   const box = sandbox();
   try {

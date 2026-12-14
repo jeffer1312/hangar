@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pronunciation from '../pronunciation.json' with { type: 'json' };
 import { asset, ffmpeg, probe } from './media.mjs';
@@ -70,8 +70,17 @@ export function musicLevel(volume = -12) {
   return -17 + volume;
 }
 
+// O silêncio das pontas de cada fala somaria à pausa calculada entre os trechos.
+const trim = 'silenceremove=start_periods=1:start_threshold=-50dB,areverse,' +
+  'silenceremove=start_periods=1:start_threshold=-50dB,areverse';
+
 // Cada trecho de legenda é uma fala própria: a duração real dela marca a troca da legenda.
-function joinClips(files, captions, path) {
+function joinClips(sources, captions, path) {
+  const files = sources.map((source, i) => {
+    const file = path.replace(/\.wav$/, `-${i + 1}.wav`);
+    ffmpeg(['-i', source, '-af', trim, '-c:a', 'pcm_s16le', file]);
+    return file;
+  });
   const durations = files.map(file => probe(file, 'a:0').duration);
   const { starts, end } = cueTimes(captions, durations);
   const args = files.flatMap(file => ['-i', file]);
@@ -80,6 +89,7 @@ function joinClips(files, captions, path) {
   ffmpeg([...args, '-filter_complex',
     pads.join(';') + ';' + files.map((_, i) => `[c${i}]`).join('') + `concat=n=${files.length}:v=0:a=1[out]`,
     '-map', '[out]', '-c:a', 'pcm_s16le', path]);
+  for (const file of files) rmSync(file);
   return { starts, end: probe(path, 'a:0').duration };
 }
 

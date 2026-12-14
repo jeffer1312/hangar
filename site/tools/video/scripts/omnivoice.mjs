@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import voices from '../voices.json' with { type: 'json' };
 import { directory } from './media.mjs';
 import { runRemote, withGpu } from './colab.mjs';
 
-const model = 'k2-fsa/OmniVoice';
+// A versão entra na chave do cache: outra versão do modelo pode mudar a voz.
+const engine = 'omnivoice==0.2.1';
 export const cacheDir = join(directory, 'out/voice-cache');
 
 export function voiceSpec(name) {
@@ -31,7 +32,7 @@ export function styledText(text, style) {
 
 export function clipKey(voice, style, text) {
   return createHash('sha256')
-    .update(JSON.stringify([model, voice.sha256, voice.text, style, text]))
+    .update(JSON.stringify([engine, voice.sha256, voice.text, style, text]))
     .digest('hex').slice(0, 32);
 }
 
@@ -39,10 +40,18 @@ async function remote(clips, job, scratch, log) {
   const jobFile = join(scratch, 'job.json');
   writeFileSync(jobFile, JSON.stringify({ ...job, clips }));
   const tar = join(scratch, 'result.tar');
-  await withGpu(session => runRemote(session, {
-    files: { 'job.py': join(directory, 'colab/omnivoice_job.py'), 'job.json': jobFile },
-    script: 'job.py', result: 'result.tar', local: tar, scratch, log,
-  }), { log });
+  try {
+    await withGpu(session => runRemote(session, {
+      files: { 'job.py': join(directory, 'colab/omnivoice_job.py'), 'job.json': jobFile },
+      script: 'job.py', result: 'result.tar', local: tar, scratch, log,
+    }), { log });
+  } catch (error) {
+    if (error.partial) {
+      execFileSync('tar', ['-xf', tar, '-C', scratch]);
+      error.partialDir = join(scratch, 'out');
+    }
+    throw error;
+  }
   execFileSync('tar', ['-xf', tar, '-C', scratch]);
   return join(scratch, 'out');
 }
@@ -70,14 +79,28 @@ export async function synthesize(requests, {
   mkdirSync(cache, { recursive: true });
   const scratch = mkdtempSync(join(tmpdir(), 'hangar-voz-'));
   try {
-    const out = await generate([...clips.values()], {
-      voice: { url: voice.url, sha256: voice.sha256, text: voice.text }, styles,
-    }, scratch, log);
-    for (const id of clips.keys()) {
-      const source = join(out, id + '.wav');
-      if (!existsSync(source)) throw new Error('O Colab não devolveu a fala ' + id);
-      copyFileSync(source, join(cache, id + '.wav'));
+    let out;
+    let failure;
+    try {
+      out = await generate([...clips.values()], {
+        package: engine, voice: { url: voice.url, sha256: voice.sha256, text: voice.text }, styles,
+      }, scratch, log);
+    } catch (error) {
+      failure = error;
+      out = error.partialDir;
     }
+    for (const id of out ? clips.keys() : []) {
+      const source = join(out, id + '.wav');
+      if (!existsSync(source)) {
+        if (failure) continue;
+        throw new Error('O Colab não devolveu a fala ' + id);
+      }
+      // Cópia interrompida não pode virar fala válida no cache.
+      const partial = join(cache, `${id}.wav.${process.pid}.tmp`);
+      copyFileSync(source, partial);
+      renameSync(partial, join(cache, id + '.wav'));
+    }
+    if (failure) throw failure;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

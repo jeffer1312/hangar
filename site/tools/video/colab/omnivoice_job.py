@@ -1,5 +1,6 @@
 """Narração OmniVoice numa VM do Colab, rodada em segundo plano por scripts/omnivoice.mjs."""
 import hashlib
+import importlib
 import json
 import os
 import subprocess
@@ -35,7 +36,8 @@ def main():
     except ImportError:
         # Só o Python do próprio Colab funcionou; um venv isolado quebrava o transformers.
         print('instalando omnivoice', flush=True)
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'omnivoice'], check=True)
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', job['package']], check=True)
+        importlib.invalidate_caches()
     import soundfile
     import torch
     from omnivoice import OmniVoice
@@ -63,13 +65,21 @@ def main():
         soundfile.write(os.path.join(OUT, clip['id'] + '.wav'), audio, RATE)
         print(f'fala {index + 1}/{len(clips)}', flush=True)
 
+    pack()
+    status(ok=True)
+
+
+def pack():
     with tarfile.open(os.path.join(WORK, 'result.tar'), 'w') as tar:
         tar.add(OUT, arcname='out')
-    status(ok=True)
 
 
 try:
     main()
 except BaseException as error:
     traceback.print_exc()
-    status(ok=False, error=f'{type(error).__name__}: {error}')
+    # As falas prontas antes da falha voltam para o cache local.
+    partial = os.path.isdir(OUT) and bool(os.listdir(OUT))
+    if partial:
+        pack()
+    status(ok=False, partial=partial, error=f'{type(error).__name__}: {error}')

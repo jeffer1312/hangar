@@ -19,8 +19,8 @@ if (!/^[a-z0-9][a-z0-9-]*$/.test(name ?? '')) {
 
 // O cliente OAuth público vem da própria CLI instalada, não do repositório.
 const colab = realpathSync(execFileSync('sh', ['-c', 'command -v colab']).toString().trim());
-const python = readFileSync(colab, 'utf8').split('\n')[0].replace(/^#!/, '').trim();
-const config = JSON.parse(execFileSync(python, ['-c',
+const [python, ...pythonArgs] = readFileSync(colab, 'utf8').split('\n')[0].replace(/^#!/, '').trim().split(/\s+/);
+const config = JSON.parse(execFileSync(python, [...pythonArgs, '-c',
   "from importlib import resources; print(resources.files('colab_cli').joinpath('oauth_config.json').read_text())",
 ]).toString()).installed;
 
@@ -61,11 +61,16 @@ const response = await fetch(config.token_uri, {
 });
 const token = await response.json().catch(() => ({}));
 if (!response.ok || !token.refresh_token) throw new Error(`Google recusou o login (HTTP ${response.status})`);
-const email = JSON.parse(Buffer.from(token.id_token?.split('.')[1] ?? 'e30', 'base64url')).email;
 const dir = join(colabHome(), name);
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 writeFileSync(join(dir, 'adc.json'), JSON.stringify({
   type: 'authorized_user', client_id: config.client_id, client_secret: config.client_secret,
   refresh_token: token.refresh_token,
 }), { mode: 0o600 });
-console.log(`Conta ${name} pronta${email ? ` (${email})` : ''}. As credenciais ficaram fora do repositório.`);
+let email = '';
+try {
+  email = ` (${JSON.parse(Buffer.from(token.id_token.split('.')[1], 'base64url')).email})`;
+} catch {
+  // O e-mail só confirma qual conta entrou; a credencial já está gravada.
+}
+console.log(`Conta ${name} pronta${email}. As credenciais ficaram fora do repositório.`);

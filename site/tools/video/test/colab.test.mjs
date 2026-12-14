@@ -84,6 +84,28 @@ test('interrupção pelo terminal desliga a GPU antes de sair', async () => {
   assert.equal(signals.listenerCount('SIGINT'), 0);
 });
 
+test('interrupção durante a alocação também desliga a máquina pedida', async () => {
+  const colab = fakeColab();
+  const signals = new EventEmitter();
+  const stopped = [];
+  signals.exit = () => {};
+  const run = async (account, args) => {
+    const reply = await colab.run(account, args);
+    if (args[0] === 'new') signals.emit('SIGTERM', 'SIGTERM');
+    return reply;
+  };
+  await withGpu(async () => {}, { ...quiet, run, signals, stopSync: (_, name) => stopped.push(name) });
+  assert.equal(stopped.length, 1);
+  assert.match(stopped[0], /^hangar-voz-/);
+});
+
+test('se o desligamento também falha, o erro da narração continua visível', async () => {
+  const colab = fakeColab();
+  const run = async (account, args) => (args[0] === 'stop' ? { ok: false, out: 'rede' } : colab.run(account, args));
+  await assert.rejects(withGpu(async () => { throw new Error('fala 3 falhou'); }, { ...quiet, run }),
+    error => /fala 3 falhou/.test(error.message) && /continua ligada/.test(error.message));
+});
+
 test('a conta padrão vem primeiro e cada conta extra precisa de credencial própria', () => {
   const home = mkdtempSync(join(tmpdir(), 'colab-contas-'));
   try {
