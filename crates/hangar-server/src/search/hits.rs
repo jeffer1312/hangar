@@ -392,7 +392,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let catalog = Account {dir, projects, config_dir:None};
         let index = Index::new(&home.join("idx"), Arc::new(move || Ok(vec![catalog.clone()])), Arc::new(|_,_|{}), Default::default());
-        let guest = Guest { id:"ana".into(), name:"ana".into(), root:home.clone(), sees_owner:false, owner_sees:false };
+        let guest = Guest { id:"ana".into(), name:"ana".into(), root:home.clone(), sees_owner:false, owner_sees:false, asks_approval:false };
         let store = Store::new(home.join("guests.json"));
         store.bind_memory(hangar.clone());
         let sid = "00000000-0000-4000-8000-000000000003";

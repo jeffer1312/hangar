@@ -180,7 +180,7 @@ pub fn scan_roots(home: &Path, env: &BTreeMap<String, String>, runtime: &Value) 
 /// `_allowed_scan_root`: a pasta da worktree mora numa raiz liberada (a do convidado, para ele).
 fn allowed_root(host: &dyn OpenHost, caller: &OpenCaller, cwd: &str, runtime: &Value) -> Result<PathBuf, OpenError> {
     let roots = match caller {
-        OpenCaller::Guest { root } => vec![root.clone()],
+        OpenCaller::Guest { root, .. } => vec![root.clone()],
         OpenCaller::Owner => scan_roots(host.home(), host.env(), runtime),
     };
     let target = Path::new(cwd).canonicalize().unwrap_or_else(|_| PathBuf::from(cwd));
@@ -446,8 +446,8 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
     orphan: Option<&super::fallen::Fallen>)
     -> Result<Opened, OpenError> {
     let Resolved { mut spec, mut warnings, provider_source, initial_prompt, remember_provider, previous_non_plan, resume, fork, restore } = resolved;
-    // A do convidado nunca volta num modo que age sozinho, nem pelo spec gravado.
-    if matches!(caller, OpenCaller::Guest { .. }) && spec.keep_guest_mode() {
+    // A do convidado marcado nunca volta num modo que age sozinho, nem pelo spec gravado.
+    if matches!(caller, OpenCaller::Guest { asks_approval: true, .. }) && spec.keep_guest_mode() {
         warnings.push("o modo gravado agia sem pedir aprovação; a sessão do convidado voltou ao que pergunta".into());
     }
     // A primeira chamada do agente pode anteceder o registro do convidado.
@@ -1276,7 +1276,7 @@ mod telemetry_tests {
         use hangar_telemetry::events::Event;
         let home = tempfile::tempdir().unwrap();
         let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
-        let guest = OpenCaller::Guest { root: "/x".into() };
+        let guest = OpenCaller::Guest { root: "/x".into(), asks_approval: false };
         let opening = || Opening { restore: false, prewarm: false, opened_by: opened_by(false, true), took: Duration::from_millis(50) };
         count_opened(Some(&*telemetry), &guest, &spec(), opening());
         assert!(telemetry.counters().is_empty(), "abertura de convidado não conta");
@@ -1294,7 +1294,7 @@ mod telemetry_tests {
         let home = tempfile::tempdir().unwrap();
         let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
         let in_use = OpenError::new(409, "erro_nome_em_uso", "x");
-        count_open_failed(Some(&*telemetry), &OpenCaller::Guest { root: "/x".into() }, "claude", &in_use, "s", Vec::new());
+        count_open_failed(Some(&*telemetry), &OpenCaller::Guest { root: "/x".into(), asks_approval: false }, "claude", &in_use, "s", Vec::new());
         assert!(telemetry.counters().is_empty(), "falha de convidado não conta");
         count_open_failed(Some(&*telemetry), &OpenCaller::Owner, "claude", &in_use, "s", Vec::new());
         assert_eq!(telemetry.counters().len(), 1);

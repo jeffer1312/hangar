@@ -72,6 +72,8 @@ pub struct Guest {
     pub root: PathBuf,
     pub sees_owner: bool,
     pub owner_sees: bool,
+    /// Marcado à mão pelo dono: as sessões dele só abrem nos modos que pedem aprovação.
+    pub asks_approval: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileStamp {
@@ -153,6 +155,7 @@ impl Store {
                         "token_hash",
                         "sees_owner",
                         "owner_sees",
+                        "asks_approval",
                     ]
                     .contains(&k.as_str())
                 }) && ["id", "name", "root", "token_hash"]
@@ -426,6 +429,7 @@ fn guest(v: &Value) -> Option<Guest> {
         root: v["root"].as_str()?.into(),
         sees_owner: truth(v.get("sees_owner"), false),
         owner_sees: truth(v.get("owner_sees"), true),
+        asks_approval: truth(v.get("asks_approval"), false),
     })
 }
 pub fn valid_root(root: &str) -> Result<String> {

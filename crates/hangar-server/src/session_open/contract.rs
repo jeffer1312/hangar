@@ -375,7 +375,8 @@ pub async fn run_with(scenario: &Value, root: &Path, env: BTreeMap<String, Strin
             let (runtime, server_projects, home) = (tokio::runtime::Handle::current(), host.server_projects(), home.clone());
             let body = if step["json"].is_null() { String::new() } else { step["json"].to_string() };
             let (p, s) = (project.clone(), sid.clone());
-            let caller = step["guest_root"].as_str().map_or(OpenCaller::Owner, |guest| OpenCaller::Guest { root: PathBuf::from(place(guest, root)) });
+            let caller = step["guest_root"].as_str().map_or(OpenCaller::Owner, |guest| OpenCaller::Guest {
+                root: PathBuf::from(place(guest, root)), asks_approval: step["guest_asks_approval"].as_bool().unwrap_or(false) });
             let open_caller = caller.clone();
             let planned = tokio::task::spawn_blocking(move || {
                 let local = super::facts::LocalFacts::new(crate::accounts::environment::AccountEnvironment::from_map(facts_env.clone()), runtime)
