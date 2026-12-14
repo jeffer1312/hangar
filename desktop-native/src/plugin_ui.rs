@@ -16,6 +16,7 @@ mod context_card;
 mod panel;
 mod strip;
 mod style;
+mod task_card;
 mod top_action;
 
 pub use top_action::{top_bar, TopButton, TopItem, TopOpen};
@@ -1173,6 +1174,7 @@ fn box_background(p: &Value, place: Hsla) -> Option<Hsla> {
 /// `Box` do Ink em flexbox do gpui. O padrão do Ink é linha, não coluna.
 fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if p["display"] == "none" { return div().into_any_element(); }
+    if let Some(card) = task_card::in_host(v) { return task_card::render(&card, c.view); }
     if c.site == BAND_SITE && let Some(spec) = strip::parse_direct(v) {
         return match strip::yield_to_cards(spec, &c.view.replaced_strips) {
             Some(spec) => strip::render(&spec, v, c.view, &c.spot(at)),

@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { chaveDe, contratoTarefas, PREFIXO_CONTRATO_TAREFAS } from './faixa'
-import type { Workflow } from './gh'
+import { chaveDe, contratoCartao, PREFIXO_CARTAO } from './faixa'
+import type { GhView, Pr, Workflow } from './gh'
 
 const LONGO = 'build (ubuntu-latest, linux-x86_64, x86_64-unknown-linux-gnu, true, target/x86_64-unknown-linux-gnu/release)'
 
@@ -87,33 +87,52 @@ test('faixa aberta detalha o run mais novo de cada workflow; ▾ recolhe numa li
   expect(recolhida).toContain('✕1')
 })
 
-test('cada workflow vira uma lista do hangar:tasks:v1, com os jobs como passos', () => {
+test('os workflows do commit viram um cartão só, com os jobs como subitens e o link de cada run', () => {
   const job = (nome: string, situacao: Workflow['situacao'], passo: string | null = null) =>
     ({ nome, situacao, passo, feitos: 0, total: 0, passos: [] })
   const ws: Workflow[] = [
-    { id: 1, nome: 'Native macOS', sha: 'd33d9330aa', situacao: 'falhou', url: 'u1', inicio: 0, fim: 60_000, jobs: [
+    { id: 1, nome: 'Native macOS', sha: 'd33d9330aa', situacao: 'falhou', url: 'https://github.com/a/b/actions/runs/1', inicio: 1_000, fim: 61_000, jobs: [
       job('build (macos-latest, aarch64)', 'cancelado'), job('lint', 'ok'), job('testes', 'falhou', 'Run cargo test')] },
-    { id: 2, nome: 'Package', sha: 'd33d9330aa', situacao: 'rodando', url: 'u2', inicio: 0, fim: null, jobs: [
+    { id: 2, nome: 'Package', sha: 'd33d9330aa', situacao: 'rodando', url: 'https://github.com/a/b/actions/runs/2', inicio: 1_000, fim: null, jobs: [
       job('pack', 'rodando', 'Run npm pack'), job('sign', 'esperando'), job('docs', 'pulado')] },
-    { id: 3, nome: 'Novo', sha: 'd33d9330aa', situacao: 'esperando', url: 'u3', inicio: null, fim: null, jobs: [] },
+    { id: 3, nome: 'Novo', sha: 'd33d9330aa', situacao: 'esperando', url: 'https://github.com/a/b/actions/runs/3', inicio: null, fim: null, jobs: [] },
   ]
-  const { lists } = JSON.parse(contratoTarefas(ws, 30_000))
-  expect(lists.map((l: { title: string; status: string }) => [l.title, l.status])).toEqual([
-    ['Native macOS d33d933', 'error'], ['Package d33d933', 'in_progress'], ['Novo d33d933', 'waiting'],
+  const v: GhView = { branch: 'feat/x', pr: null, workflows: ws }
+  const card = JSON.parse(contratoCartao(v, ws, 31_000))
+  expect(card.title).toBe('⎇ feat/x d33d933')
+  expect(card.status).toBe('error')
+  expect(card.note).toBe('Native macOS falhou em “cargo test”')
+  expect(card.url).toBe('https://github.com/a/b/actions?query=branch%3Afeat%2Fx')
+  expect(card.steps.map((s: { title: string; status: string; note?: string; url: string }) => [s.title, s.status, s.note, s.url])).toEqual([
+    ['Native macOS', 'failed', '3/3 · 1m 00s', 'https://github.com/a/b/actions/runs/1'],
+    ['Package', 'in_progress', '1/3 · 30s', 'https://github.com/a/b/actions/runs/2'],
+    ['Novo', 'pending', undefined, 'https://github.com/a/b/actions/runs/3'],
   ])
-  expect(lists[0].steps).toEqual([
-    { id: '0', title: 'build macos', status: 'failed', description: 'cancelado' },
-    { id: '1', title: 'lint', status: 'completed' },
-    { id: '2', title: 'testes', status: 'failed', description: 'falhou em “cargo test”' },
+  expect(card.steps[0].items).toEqual([
+    { title: 'build macos', status: 'failed', note: 'cancelado' },
+    { title: 'lint', status: 'completed' },
+    { title: 'testes', status: 'failed', note: 'falhou em “cargo test”' },
   ])
-  expect(lists[1].steps.map((s: { status: string }) => s.status)).toEqual(['in_progress', 'pending', 'skipped'])
-  expect(lists[1].steps[0].description).toBe('npm pack')
-  // Sem job ainda o app descartaria a lista: um passo de espera a mantém.
-  expect(lists[2].steps).toEqual([{ id: '0', title: 'aguardando os jobs', status: 'pending' }])
-  expect(lists[0].id).not.toBe(lists[1].id)
+  expect(card.steps[1].items.map((i: { status: string }) => i.status)).toEqual(['in_progress', 'pending', 'skipped'])
+  expect(card.steps[1].items[0].note).toBe('npm pack')
+  expect(card.steps[2].items).toEqual([])
+  expect(new Set(card.steps.map((s: { id: string }) => s.id)).size).toBe(3)
 })
 
-test('a faixa publica o marcador de tarefas num bloco só dos workflows, fora o cabeçalho', async ($, on) => {
+test('cartão de commit pronto aponta para o PR e resume o tempo de todos os workflows', () => {
+  const ok = (id: number, nome: string, fim: number): Workflow =>
+    ({ id, nome, sha: 'abcdef12', situacao: 'ok', url: `https://github.com/a/b/actions/runs/${id}`, inicio: 1_000, fim, jobs: [
+      { nome: 'job', situacao: 'ok', passo: null, feitos: 1, total: 1, passos: [] }] })
+  const ws = [ok(1, 'CI', 61_000), ok(2, 'Server', 121_000)]
+  const pr: Pr = { numero: 7, titulo: 't', url: 'https://github.com/a/b/pull/7', estado: 'OPEN', rascunho: false, revisao: null,
+    checks: { ok: 2, falhou: 0, rodando: 0 } }
+  const card = JSON.parse(contratoCartao({ branch: 'main', pr, workflows: ws }, ws, 500_000))
+  expect(card.status).toBe('completed')
+  expect(card.url).toBe('https://github.com/a/b/pull/7')
+  expect(card.note).toBe('2/2 jobs · 2m 00s')
+})
+
+test('a faixa põe todos os workflows num bloco só com o marcador do cartão, fora o cabeçalho', async ($, on) => {
   mock.clock(on, { now: 1_000 })
   mock.store(on, { 'commits:sid': { em: 1, commits: [{ sha: 'cccccccc', branch: 'feat/x' }] } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -132,24 +151,21 @@ test('a faixa publica o marcador de tarefas num bloco só dos workflows, fora o 
   const visitar = (n: unknown) => {
     if (!n || typeof n !== 'object') return
     const no = n as No
-    if ((no.children ?? []).some(f => (f as No)?.props?.key?.startsWith(PREFIXO_CONTRATO_TAREFAS))) anfitrioes.push(no)
+    if ((no.children ?? []).some(f => (f as No)?.props?.key?.startsWith(PREFIXO_CARTAO))) anfitrioes.push(no)
     for (const f of no.children ?? []) visitar(f)
   }
   visitar(await ui.drawn())
   expect(anfitrioes).toHaveLength(1)
   const bloco = textos(anfitrioes[0]).join('|')
-  // O app troca o bloco inteiro pelos cartões e só desenha cartão do que ainda roda: o PR, o workflow que já falhou
-  // e o botão de abrir o run em andamento ficam de fora dele.
+  // O app troca o bloco inteiro pelo cartão, que leva o que roda, o que falhou e o link de cada run; o PR fica fora.
   expect(bloco).toContain('Native')
+  expect(bloco).toContain('✕ passos')
   expect(bloco).not.toContain('PR #103')
-  expect(bloco).not.toContain('✕ passos')
-  const fora = textos(await ui.drawn()).join('|').replace(bloco, '')
-  expect(fora).toContain('✕ passos')
-  expect(fora).toContain('abrir Native')
-  const marcador = (anfitrioes[0]?.children ?? []).find(f => (f as No)?.props?.key?.startsWith(PREFIXO_CONTRATO_TAREFAS)) as No
+  const marcador = (anfitrioes[0]?.children ?? []).find(f => (f as No)?.props?.key?.startsWith(PREFIXO_CARTAO)) as No
   expect(marcador.props?.display).toBe('none')
-  const { lists } = JSON.parse(marcador.props!.key!.slice(PREFIXO_CONTRATO_TAREFAS.length))
-  expect(lists.map((l: { title: string }) => l.title)).toEqual(['Native ccccccc'])
+  const card = JSON.parse(marcador.props!.key!.slice(PREFIXO_CARTAO.length))
+  expect(card.steps.map((s: { title: string }) => s.title).sort()).toEqual(['CI', 'Native'])
+  expect(card.url).toBe('pr')
 })
 
 test('gh pr merge feito pela sessão passa a mostrar o build do commit de merge na base', async ($, on) => {

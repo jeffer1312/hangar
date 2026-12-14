@@ -197,37 +197,58 @@ export function chaveDe(tipo: 'wf' | 'job', nome: string): string {
   return `${tipo}-${h.toString(36)}-${nome.length}`
 }
 
-/** Marcador oculto do contrato de listas de passos: o app troca o bloco que o contém pelos cartões nativos. */
-export const PREFIXO_CONTRATO_TAREFAS = 'hangar:tasks:v1:'
+/** Marcador oculto do cartão da faixa: o app troca o bloco que o contém por um cartão nativo, em qualquer estado. */
+export const PREFIXO_CARTAO = 'hangar:card:v1:'
 
-const LISTA_CONTRATO: Record<Situacao, string> = {
-  ok: 'completed', pulado: 'completed', falhou: 'error', cancelado: 'error', rodando: 'in_progress', esperando: 'waiting',
-}
 const PASSO_CONTRATO: Record<Situacao, string> = {
   ok: 'completed', pulado: 'skipped', falhou: 'failed', cancelado: 'failed', rodando: 'in_progress', esperando: 'pending',
 }
 
-/** Um cartão por workflow, com os jobs como passos, no contrato `hangar:tasks:v1:`; o terminal não muda. */
-export function contratoTarefas(ws: readonly Workflow[], agora: number): string {
-  const lists = ws.map(w => {
+/** Onde o job parou ou o que faz agora; vazio quando não há o que dizer. */
+function detalheJob(j: Job): string {
+  if (j.situacao === 'cancelado') return 'cancelado'
+  if (j.situacao === 'falhou') return j.passo ? `falhou em “${passoCurto(j.passo)}”` : 'falhou'
+  return j.situacao === 'rodando' && j.passo ? passoCurto(j.passo) : ''
+}
+
+/** `2/4 · 39m 22s`: jobs terminados e o tempo do run, curto para caber ao lado do nome do workflow. */
+function notaCurta(w: Workflow, agora: number): string {
+  const feitos = w.jobs.filter(j => !emAndamento(j.situacao)).length
+  const fim = w.fim ?? (emAndamento(w.situacao) ? agora : null)
+  const tempo = w.inicio && fim !== null ? duracao(fim - w.inicio) : ''
+  return [w.jobs.length ? `${feitos}/${w.jobs.length}` : '', tempo].filter(Boolean).join(' · ')
+}
+
+/** A página de runs da branch, tirada do endereço de um run (`…/actions/runs/N`). */
+export function paginaDaBranch(url: string, branch: string): string | null {
+  const m = /^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/actions\/runs\//.exec(url)
+  return m && branch ? `${m[1]}/actions?query=${encodeURIComponent(`branch:${branch}`)}` : null
+}
+
+/** Um cartão só para os workflows do commit: cada workflow é um passo, com os jobs como subitens e o link do run. */
+export function contratoCartao(v: GhView, ws: readonly Workflow[], agora: number): string {
+  const falha = ws.find(w => w.situacao === 'falhou' || w.situacao === 'cancelado')
+  const rodando = ws.filter(w => emAndamento(w.situacao))
+  const jobFalho = falha?.jobs.find(j => j.situacao === 'falhou') ?? falha?.jobs.find(j => j.situacao === 'cancelado')
+  const note = falha ? `${falha.nome} ${jobFalho ? detalheJob(jobFalho) : 'falhou'}` : progresso(rodando.length ? rodando : ws, agora)
+  const url = v.pr?.url ?? paginaDaBranch(ws[0]?.url ?? '', v.branch)
+  const steps = ws.map(w => {
     const nomes = nomesJobs(w.jobs)
-    const steps = w.jobs.map((j, i) => {
-      const description = j.situacao === 'cancelado' ? 'cancelado'
-        : j.situacao === 'falhou' ? (j.passo ? `falhou em “${passoCurto(j.passo)}”` : 'falhou')
-          : j.situacao === 'rodando' && j.passo ? passoCurto(j.passo) : ''
-      return { id: String(i), title: nomes[i] ?? j.nome, status: PASSO_CONTRATO[j.situacao], ...(description ? { description } : {}) }
+    const items = w.jobs.map((j, i) => {
+      const nota = detalheJob(j)
+      return { title: nomes[i] ?? j.nome, status: PASSO_CONTRATO[j.situacao], ...(nota ? { note: nota } : {}) }
     })
-    const nota = progresso([w], agora)
-    return {
-      id: chaveDe('wf', w.nome),
-      title: `${w.nome} ${w.sha.slice(0, 7)}`,
-      status: LISTA_CONTRATO[w.situacao],
-      ...(nota ? { note: nota } : {}),
-      // Lista sem passo o app descarta, e o workflow sumiria até o primeiro job aparecer.
-      steps: steps.length ? steps : [{ id: '0', title: 'aguardando os jobs', status: 'pending' }],
-    }
+    const nota = notaCurta(w, agora)
+    return { id: chaveDe('wf', w.nome), title: w.nome, status: PASSO_CONTRATO[w.situacao], ...(nota ? { note: nota } : {}), url: w.url, items }
   })
-  return JSON.stringify({ lists })
+  return JSON.stringify({
+    id: chaveDe('wf', `cartao\n${v.branch}`),
+    title: `⎇ ${v.branch || 'GitHub'} ${ws[0]?.sha.slice(0, 7) ?? ''}`.trim(),
+    status: falha ? 'error' : rodando.length ? 'in_progress' : 'completed',
+    ...(note ? { note } : {}),
+    ...(url ? { url } : {}),
+    steps,
+  })
 }
 
 type Acoes = { abrir: (url: string) => void; alternar: () => void; alternarItem: (chave: string) => void }
@@ -302,16 +323,9 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
   // A barra fica sozinha na linha: no app a coluna é mais estreita que `colunas` e ela encolhe para caber,
   // o que empurrava para baixo o que viesse ao lado.
   const colunasBarra = Math.max(8, largura - 2)
-  // O app troca o bloco do marcador pelos cartões, mas só desenha cartão de lista que ainda anda: o workflow
-  // terminado fica fora do bloco, em texto, para a falha e o botão de abrir continuarem à vista.
-  // O critério é o do app: lista que não é erro e tem passo pendente ou rodando (o run segue "rodando" um pouco depois
-  // do último job, e um run já falhado pode trazer job ainda "rodando").
-  const anda = (w: Workflow) => emAndamento(w.situacao) && (w.jobs.length === 0 || w.jobs.some(j => emAndamento(j.situacao)))
-  const rodando = atual.filter(anda)
-  const linhasRodando: JSX.Element[] = []
-  const linhasTerminados: JSX.Element[] = []
+  // O app troca o bloco do marcador por um cartão nativo; o terminal e quem não conhece o marcador ficam com as linhas.
+  const linhas: JSX.Element[] = []
   for (const w of atual) {
-    const linhas = anda(w) ? linhasRodando : linhasTerminados
     const chaveWf = chaveDe('wf', w.nome)
     const wfAberto = o.abertos.includes(chaveWf)
     linhas.push(
@@ -386,25 +400,14 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
       )
     })
   }
-  if (rodando.length) {
+  if (atual.length) {
     corpo.push(
       <Box key="wfs" flexDirection="column">
-        <Box key={`${PREFIXO_CONTRATO_TAREFAS}${contratoTarefas(rodando, o.agora)}`} display="none" />
-        {linhasRodando}
+        <Box key={`${PREFIXO_CARTAO}${contratoCartao(v, atual, o.agora)}`} display="none" />
+        {linhas}
       </Box>,
     )
-    // O cartão não leva link: fora do terminal, os botões de abrir os runs em andamento ficam fora do bloco trocado.
-    if (o.superficie !== 'terminal') {
-      corpo.push(
-        <Box key="abrir-rodando" flexDirection="row" flexWrap="wrap" columnGap={1} width={largura}>
-          {rodando.map(w => (
-            <Button key={`abrir-cartao-${w.id}`} label={`abrir ${w.nome}`} dimColor onPress={() => acoes.abrir(w.url)} />
-          ))}
-        </Box>,
-      )
-    }
   }
-  corpo.push(...linhasTerminados)
   if (anteriores.length) {
     const r = rotulosAnteriores(anteriores)
     corpo.push(

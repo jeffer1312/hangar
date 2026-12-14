@@ -23,7 +23,7 @@ pub(super) fn verb(name: Option<&str>) -> String {
 }
 
 /// Plural de uma contagem pela chave `<key>_1` / `<key>` com `{n}`.
-pub(super) fn counted(key: &str, n: usize) -> String {
+pub(crate) fn counted(key: &str, n: usize) -> String {
     if n == 1 { tr(&format!("{key}_1")) } else { tr(key).replace("{n}", &n.to_string()) }
 }
 
@@ -784,7 +784,7 @@ fn line_piece<'a>(markdown: &'a str, starts: &[usize], from: usize, to: usize) -
 }
 
 /// Anel de progresso da lista de passos: em 0% desenha o contorno em contraste legível (a trilha padrão de 20% some no escuro).
-pub(super) fn steps_progress_ring(id: impl Into<SharedString>, size: f32, color: Hsla, done: usize, total: usize) -> AnyElement {
+pub(crate) fn steps_progress_ring(id: impl Into<SharedString>, size: f32, color: Hsla, done: usize, total: usize) -> AnyElement {
     let id: SharedString = id.into();
     if done == 0 && !theme::before_themes() {
         // O contorno leva o mesmo papel e rótulo do anel, para o leitor de tela continuar dizendo "0/N".
@@ -798,7 +798,7 @@ pub(super) fn steps_progress_ring(id: impl Into<SharedString>, size: f32, color:
 }
 
 /// Quantas colunas de passos cabem na largura útil da conversa sem espremer os títulos.
-pub(super) fn task_columns(available_width: f32, count: usize) -> usize {
+pub(crate) fn task_columns(available_width: f32, count: usize) -> usize {
     if count <= 1 || available_width < 560. { 1 }
     else if count == 2 || available_width < 880. { 2 }
     else { 3 }

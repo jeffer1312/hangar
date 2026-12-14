@@ -90,7 +90,7 @@ mod queue;
 mod linked_children;
 pub(crate) mod popup;
 mod rail;
-mod rows;
+pub(crate) mod rows;
 mod run;
 mod share;
 mod files;
