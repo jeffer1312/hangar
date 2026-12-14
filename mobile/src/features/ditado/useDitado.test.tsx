@@ -44,6 +44,11 @@ const { fakeRec, createRecorder, requestPermission, setAudioMode, appState, reco
   };
 });
 
+const sessionHold = vi.hoisted(() => ({
+  startsPlaying: true,
+  created: [] as { source: unknown; options: unknown; player: { loop: boolean; volume: number; play: () => void; release: () => void } }[],
+}));
+
 // O WAV que o gravador do iPhone escreve: dados a partir do byte 4096, 32 bytes por ms gravado.
 const wavFile = vi.hoisted(() => ({ writtenMs: 0, opened: 0, closed: 0 }));
 vi.mock('expo-file-system', () => ({
@@ -87,6 +92,17 @@ vi.mock('expo-audio', () => ({
   requestRecordingPermissionsAsync: requestPermission,
   requestNotificationPermissionsAsync: vi.fn(async () => ({ granted: true })),
   setAudioModeAsync: setAudioMode,
+  createAudioPlayer: (source: unknown, options: unknown) => {
+    const player = {
+      loop: false, volume: 1, play: vi.fn(), release: vi.fn(),
+      addListener: vi.fn((_event: string, listener: (status: { playing: boolean; error: string | null }) => void) => {
+        if (sessionHold.startsPlaying) queueMicrotask(() => listener({ playing: true, error: null }));
+        return { remove: () => {} };
+      }),
+    };
+    sessionHold.created.push({ source, options, player });
+    return player;
+  },
 }));
 
 const toastAviso = vi.hoisted(() => vi.fn());
@@ -167,6 +183,8 @@ beforeEach(() => {
   setAudioMode.mockReset().mockResolvedValue(undefined);
   recorderStatus.listener = null;
   removeStatusListener.mockClear();
+  sessionHold.created.length = 0;
+  sessionHold.startsPlaying = true;
   fakeRec.uri = 'file://fake.m4a';
   fakeRec.stop = vi.fn(async () => { emitRecordingStatus(); });
   fakeRec.prepareToRecordAsync = vi.fn(async () => {});
@@ -1046,6 +1064,55 @@ describe('useDitado — iPhone em WAV e pedaços durante a fala', () => {
     expect(transcribePiece).not.toHaveBeenCalled();
     expect(onFim.mock.calls[0][4] ?? null).toBeNull();
     expect((onFim.mock.calls[0][0] as File).name).toBe('ditado.m4a');
+    await h.unmount();
+  });
+});
+
+describe('useDitado — sessão de áudio do iPhone', () => {
+  it('um tocador mudo segura a sessão enquanto grava, para outro tocador que pausa não parar o gravador', async () => {
+    environment.os = 'ios';
+    const onFim = vi.fn();
+    const h = mountHook({ onFim });
+    await h.mount({ onFim });
+    await act(async () => { await h.getHook().iniciar(); });
+    expect(sessionHold.created).toHaveLength(1);
+    const [{ source, options, player }] = sessionHold.created;
+    // "UklGR" é o "RIFF" do cabeçalho WAV em base64.
+    expect(String(source)).toMatch(/^data:audio\/wav;base64,UklGR/);
+    expect(options).toEqual({ keepAudioSessionActive: true });
+    expect(player).toMatchObject({ loop: true, volume: 0 });
+    expect(player.play).toHaveBeenCalledTimes(1);
+    expect(player.release).not.toHaveBeenCalled();
+    await act(async () => { await h.getHook().parar('botao'); });
+    expect(player.release).toHaveBeenCalledTimes(1);
+    await h.unmount();
+  });
+
+  it('tocador mudo que não começa a tocar não segura o microfone além do prazo e fica no diário', async () => {
+    environment.os = 'ios';
+    sessionHold.startsPlaying = false;
+    const onFim = vi.fn();
+    const h = mountHook({ onFim });
+    await h.mount({ onFim });
+    let started = false;
+    await act(async () => { void h.getHook().iniciar().then(() => { started = true; }); });
+    expect(fakeRec.record).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(started).toBe(true);
+    expect(fakeRec.record).toHaveBeenCalledTimes(1);
+    expect(recordDiagnostic).toHaveBeenCalledWith({ evento: 'dictation.recording_failed', nivel: 'aviso',
+      codigo: 'session_hold_not_playing' }, undefined);
+    await act(async () => { await h.getHook().parar('botao'); });
+    await h.unmount();
+  });
+
+  it('fora do iPhone não toca nada durante a gravação', async () => {
+    const onFim = vi.fn();
+    const h = mountHook({ onFim });
+    await h.mount({ onFim });
+    await act(async () => { await h.getHook().iniciar(); });
+    await act(async () => { await h.getHook().parar('botao'); });
+    expect(sessionHold.created).toHaveLength(0);
     await h.unmount();
   });
 });
