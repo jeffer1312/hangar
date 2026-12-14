@@ -63,6 +63,11 @@ pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
     body.insert("link".into(), link.into());
     if let Some(prompt) = prompt { body.insert("initial_prompt".into(), prompt.into()); }
     let (me, attached) = identity::sender(cx, false, err);
+    // O cliente anexado é palpite: a filha não ganha pai por palpite.
+    if link && attached {
+        let _ = writeln!(err, "erro: --link não usa a identidade do cliente tmux anexado ('{me}'); rode de dentro da sessão pai");
+        return 2;
+    }
     let source = identity::message_source(cx, &me, attached);
     let path = format!("/api/sessions/{}/pair", path_segment(&me));
     let response = match send_with_source(cx, "POST", &path, Some(&Value::Object(body).to_string()), source, err) {

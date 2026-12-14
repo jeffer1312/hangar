@@ -867,7 +867,7 @@ pub async fn owner_join(st: &Arc<AppState>, groups: &Arc<GroupService>, mut ask:
         }
     }
     let linked: Vec<String> = plan.linked.iter().filter(|n| record.members.iter().any(|m| m.server == me && &&m.name == n)).cloned().collect();
-    if !linked.is_empty() { super::routes::record_linked(st, linked).await; }
+    if !linked.is_empty() { super::routes::record_linked(st, linked, false).await; }
     // Acesso de fora depois de tudo gravado, só a quem ficou; é disco, e a falha volta a quem pediu.
     let access_failed = grant_locals(st, groups, &me, &record).await;
     // O protocolo sai depois da resposta: uma sessão lenta faria quem pediu desistir do grupo já
@@ -1172,7 +1172,7 @@ pub async fn local_apply(st: &Arc<AppState>, groups: &Arc<GroupService>, gid: &s
         Applied::Ignored(version) => return Ok(json!({"protocol": PROTOCOL, "version": version, "members": [], "ignored": true})),
     };
     groups.changed();
-    if !linked.is_empty() { super::routes::record_linked(st, linked).await; }
+    if !linked.is_empty() { super::routes::record_linked(st, linked, false).await; }
     // Avisos depois da resposta: a dona espera a confirmação por pouco tempo, e uma sessão ocupada
     // a faria tirar do grupo quem já entrou. Falha vai ao diário daqui.
     let (st, groups, gid, reply) = (st.clone(), groups.clone(), gid.to_owned(), json!({"protocol": PROTOCOL, "version": version, "members": names}));

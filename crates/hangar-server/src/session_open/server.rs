@@ -546,7 +546,7 @@ async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, child: &str) -> O
         super::LinkPlan::Unlinked(code, detail) => return Some(json!({"code": code, "detail": detail})),
         super::LinkPlan::Join(parent) => parent,
     };
-    let code = match crate::groups::bridge::route(st.clone(), "POST", &parent, "pair", json!({"peer": child, "link": true})).await {
+    let code = match crate::groups::bridge::route(st.clone(), "POST", &parent, "pair", json!({"peer": child, "link": true, "just_opened": true})).await {
         Ok(reply) if reply["status"] == 200 => return None,
         Ok(reply) => {
             let detail = &reply["body"]["detail"];

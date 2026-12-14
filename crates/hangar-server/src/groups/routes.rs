@@ -229,6 +229,8 @@ struct PairBody {
     #[serde(default)] link: bool,
     /// A tarefa da filha já aberta, entregue depois da ligação (só com `link`).
     #[serde(default)] initial_prompt: String,
+    /// Os `peers` acabaram de abrir (só a abertura manda): sem isto, `link` liga sessão já aberta.
+    #[serde(default)] just_opened: bool,
 }
 
 pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -282,11 +284,13 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
             }
         }
     }
+    let adopting = body.link && !body.just_opened;
+    if adopting && federated {
+        return asked.refuse(StatusCode::BAD_REQUEST, "erro_link_remoto_existente",
+            "só sessão desta máquina, já aberta, vira filha ligada; a de outra máquina, abra ligada por new_session", json!({}));
+    }
+    if adopting && let Some(refused) = adoption_refusal(&asked, &others).await { return refused; }
     if federated {
-        if !prompt.is_empty() {
-            return asked.refuse(StatusCode::BAD_REQUEST, "erro_tarefa_link_remoto",
-                "a tarefa na ligação só vai a sessão desta máquina: ligue sem ela e mande por recado", json!({}));
-        }
         return super::federation::pair(asked, held, others, body.task, body.replace_task, body.orq, body.link).await;
     }
     let harness = match providers(&asked.st, &everyone).await {
@@ -320,7 +324,7 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     drop(held);
     if !children.is_empty() {
         super::link_orphans::relinked(&asked.st, &children).await;
-        record_linked(&asked.st, children.clone()).await;
+        record_linked(&asked.st, children.clone(), adopting).await;
     }
     let undelivered = if prompt.is_empty() { Vec::new() } else { deliver_linked_task(&asked.st, &asked.name, &children, &harness, &prompt).await };
     // Só quem estava solto recebe o protocolo; grupo de orquestração não recebe nada. A ligação também
@@ -358,6 +362,35 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     asked.reply(StatusCode::OK, json!({"ok": true, "members": members, "gid": gid, "warning": warning}))
 }
 
+/// Sessão já aberta que não vira filha de quem chama: já tem outro pai, ou é ancestral dele (as respostas
+/// iriam e voltariam entre as duas sem parar).
+async fn adoption_refusal(asked: &Asked, others: &[String]) -> Option<Response> {
+    for other in others {
+        match asked.groups.link(other).await {
+            Ok(s) => if let Some(parent) = s.as_ref().and_then(super::model::Sidecar::linked_parent).filter(|p| *p != asked.name) {
+                return Some(asked.refuse(StatusCode::CONFLICT, "erro_link_ja_tem_pai",
+                    &format!("'{other}' já é filha ligada de '{parent}'"), json!({"pai": parent})));
+            },
+            Err(error) => return Some(asked.store_failed(&error)),
+        }
+    }
+    let mut current = asked.name.clone();
+    // ponytail: teto de profundidade; cadeia mais longa que isto não existe na prática.
+    for _ in 0..32 {
+        let parent = match asked.groups.link(&current).await {
+            Ok(s) => s.as_ref().and_then(super::model::Sidecar::linked_parent).map(str::to_owned),
+            Err(error) => return Some(asked.store_failed(&error)),
+        };
+        let Some(parent) = parent else { return None };
+        if others.contains(&parent) {
+            return Some(asked.refuse(StatusCode::CONFLICT, "erro_link_ciclo",
+                &format!("'{parent}' é pai (direto ou acima) desta sessão; ligá-la como filha fecharia um ciclo"), json!({"pai": parent})));
+        }
+        current = parent;
+    }
+    None
+}
+
 /// A tarefa da filha já aberta: com a linha de filha na frente quando o provedor devolve a resposta sozinho,
 /// como na abertura (`session_open::prefix_child_line`); sem ela, como recado do pai.
 async fn deliver_linked_task(st: &AppState, parent: &str, children: &[String], harness: &BTreeMap<String, String>, prompt: &str) -> Vec<Value> {
@@ -383,11 +416,11 @@ pub(super) fn access_warning(denied: &[String]) -> Value {
 pub(super) const ACCESS_FAILED: &str = "erro_grupo_acesso_externo_falhou";
 
 /// `linked_at` das filhas em `link-returns.json`. Falhar não desfaz a ligação, que já está no grupo.
-pub(super) async fn record_linked(st: &AppState, children: Vec<String>) {
+pub(super) async fn record_linked(st: &AppState, children: Vec<String>, adopted: bool) {
     let dir = st.hangar_dir.clone();
     let now = crate::state::monitor::wall_now();
     let first = children.first().cloned().unwrap_or_default();
-    let written = super::link_state::blocking(move || super::link_state::record_linked(&dir, &children, now)).await;
+    let written = super::link_state::blocking(move || super::link_state::record_linked(&dir, &children, now, adopted)).await;
     if let Err(error) = written {
         tracing::warn!(code = "erro_link_registro", error = &error as &dyn std::error::Error, "groups: linked_at da filha não gravado");
         // Sem `linked_at` o retorno da filha não acha o começo: a falha vai ao diário, visível.
