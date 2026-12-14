@@ -549,7 +549,7 @@ fn record_before_snapshot(
     }
 }
 
-/// Uma promoção sempre cria nota nova: ID ocupado ou esquecido ganha sufixo, sem sobrescrever outra.
+/// ID livre para a nota promovida: ocupado ou esquecido ganha sufixo, sem sobrescrever outra.
 fn free_id(store: &Store, kind: Kind, slug: &str) -> Result<String, Error> {
     for n in 1..=32u32 {
         let suffix = (n > 1).then(|| n.to_string());
@@ -598,7 +598,26 @@ fn apply_actions(
                     _ => Kind::Note,
                 };
                 let target_slug = if topic.is_empty() { title } else { topic };
-                let target_id = free_id(store, kind, target_slug)?;
+                // Promover o mesmo tema de novo atualiza a nota que o Sonho criou, sem acumular
+                // cópias com sufixo; nota fixada ou escrita por outra pessoa nunca é sobrescrita.
+                let reuse = match store.get(&slug_id(kind, target_slug, None)) {
+                    Ok(note)
+                        if note.kind == kind
+                            && !note.pinned
+                            && note.validity == Validity::Current
+                            && note
+                                .evidence
+                                .as_deref()
+                                .is_some_and(|text| text.starts_with("Sonho ")) =>
+                    {
+                        Some(note)
+                    }
+                    _ => None,
+                };
+                let target_id = match &reuse {
+                    Some(note) => note.id.clone(),
+                    None => free_id(store, kind, target_slug)?,
+                };
                 let link_back = relative_link(&target_id, source_id);
                 let mut full_body = body.clone();
                 if !full_body.contains(&link_back) {
@@ -606,18 +625,24 @@ fn apply_actions(
                 }
                 let saved = store.save(Draft {
                     id: Some(target_id.clone()),
+                    expected_revision: reuse.as_ref().map_or(0, |note| note.revision),
                     title: title.clone(),
                     body: full_body,
                     kind,
                     evidence: Some(evidence_tag.to_owned()),
                     ..Draft::default()
                 })?;
+                if let Some(note) = &reuse {
+                    record_before_snapshot(change, note, saved.revision);
+                    counts.changed += 1;
+                } else {
+                    counts.new += 1;
+                }
                 change
                     .after
                     .insert(saved.id.clone(), format!("v{}", saved.revision));
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
-                counts.new += 1;
                 // Se a nota de origem veio de `inbox/` e não é fixada, marca como superada apontando para a promovida.
                 if src.kind == Kind::Inbox && !src.pinned && src.id != target_id {
                     let href = relative_link(&src.id, &target_id);

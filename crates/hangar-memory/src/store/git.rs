@@ -518,11 +518,13 @@ fn apply_undo_batch(
         rm_paths.push('\n');
     }
     // Na recuperação o arquivo pode já ter saído do índice Git, e `add` recusaria o pathspec.
-    run_with_stdin(
-        root,
-        &["rm", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-"],
-        rm_paths.as_bytes(),
-    )?;
+    if !rm_paths.is_empty() {
+        run_with_stdin(
+            root,
+            &["rm", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-"],
+            rm_paths.as_bytes(),
+        )?;
+    }
     let index_paths = write_indexes(root, indexes)?;
     write_log(
         root,

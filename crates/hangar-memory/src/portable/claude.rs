@@ -11,7 +11,7 @@ use hangar_dream::project::{canonical_root, sanitize};
 use hangar_dream::secrets::scrub;
 use serde::Serialize;
 
-use super::{MAX_ENTRIES, Preview, assign_ids, build_entry, finish, import};
+use super::{Entry, MAX_ENTRIES, Preview, assign_ids, build_entry, finish, import};
 use crate::store::{Kind, reject_symlink};
 use crate::{Error, fingerprint, project};
 
@@ -213,13 +213,16 @@ pub fn import_by_project(
         let mut failed_sources = Vec::new();
         let mut read_sources = Vec::new();
         for src in &srcs {
-            match preview_dir(home, &src.source_id) {
-                Ok(preview) => {
-                    combined_entries.extend(preview.entries);
+            match read_entries(home, &src.source_id) {
+                Ok(entries) => {
+                    combined_entries.extend(entries);
                     read_sources.push(src.source_id.clone());
                 }
                 Err(_) => failed_sources.push(src.source_id.clone()),
             }
+        }
+        if combined_entries.is_empty() && failed_sources.is_empty() {
+            continue;
         }
         assign_ids(&mut combined_entries);
         // A falha fica no relatório: sumir com o projeto pareceria uma importação sem novidades.
@@ -288,6 +291,13 @@ pub fn import_by_project(
 /// Retorna [Error::Invalid] para pasta inválida ou sem notas aproveitáveis,
 /// e [Error::NotFound] quando o diretório não existe.
 pub fn preview_dir(home: &Path, spec: &str) -> Result<Preview, Error> {
+    let mut entries = read_entries(home, spec)?;
+    assign_ids(&mut entries);
+    finish(entries)
+}
+
+// Pasta legível sem nota aproveitável devolve lista vazia: só leitura falha ou excesso viram erro.
+fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
     let (account, folder) = parse_source_spec(spec)?;
     let claude = home.join(account);
     let projects = claude.join("projects");
@@ -345,9 +355,7 @@ pub fn preview_dir(home: &Path, spec: &str) -> Result<Preview, Error> {
             entries.push(entry);
         }
     }
-
-    assign_ids(&mut entries);
-    finish(entries)
+    Ok(entries)
 }
 
 fn scan_all_sources(home: &Path, expected: Option<&BTreeSet<String>>) -> Vec<ClaudeSource> {
