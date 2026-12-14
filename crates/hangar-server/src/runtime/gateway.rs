@@ -2504,7 +2504,9 @@ impl RuntimeRegistry {
                 Ok(found)=>found,
                 Err(error)=>{
                     // O Claude que morre logo na partida sai antes de ser achado: a recusa vem do stderr que o cano guardou.
+                    // Só com a saída registrada: o cano vivo adotado guarda linhas de logins antigos.
                     if let Some(super::actor::RuntimeConnection::Cano(cano))=&connection
+                        && cano.snapshot.saiu.is_some()
                         && let Some(refusal)=hangar_claude_engine::crash_refusal(&cano.snapshot.stderr_tail) {
                         self.auth_failed(&target.name,target.metadata["config_dir"].as_str().map(PathBuf::from),refusal);
                     }
