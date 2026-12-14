@@ -66,14 +66,22 @@ pub(crate) fn icon(snapshot: Option<&StatusSnapshot>, down: bool) -> Icon {
 
 /// Bloco "Memória do PC" ou "CPU do PC" do popover: valor grande, nota, total à direita, barra e legenda das faixas.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Tile { pub value: String, pub note: String, pub total: String, pub bands: Bands, pub legend: [String; 3] }
+pub(crate) struct Tile {
+    pub value: String,
+    pub note: String,
+    pub total: String,
+    pub memory_percent: Option<String>,
+    pub free: String,
+    pub bands: Bands,
+    pub legend: [String; 3],
+}
 
 /// Uma das sessões que mais gastam; CPU em porcentagem de um núcleo, no texto da tabela da página.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Top { pub name: String, pub provider: String, pub cpu: f64, pub text: String, pub series: Vec<f64> }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Panel { pub health: Health, pub sessions: Option<u32>, pub memory: Option<Tile>, pub cpu: Option<Tile>, pub top: Vec<Top> }
+pub(crate) struct Panel { pub machine: String, pub health: Health, pub sessions: Option<u32>, pub memory: Option<Tile>, pub cpu: Option<Tile>, pub top: Vec<Top> }
 
 /// Se o retrato de uma máquina está na tela: o desta sempre; o de outra chegou, vem a caminho, a leitura falhou (ela
 /// segue de pé na lista desta) ou ela está fora do ar na lista desta.
@@ -153,6 +161,8 @@ pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
         let used = host.mem_total.saturating_sub(host.mem_available) as f64;
         Tile {
             value: mb(used),
+            memory_percent: Some(memory_pct(host).map_or_else(|| "—".to_owned(), |p| format!("{} %", p.round()))),
+            free: mb(host.mem_available as f64),
             note: fill(tr("status_pulse_memory_used"), &[("pct", &dec(memory_pct(host).unwrap_or(0.), 0))]),
             total: fill(tr("status_pulse_of"), &[("size", &format!("{} GB", gb_number(host.mem_total)))]),
             bands: memory_bands(pc, host),
@@ -163,6 +173,8 @@ pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
         let shares = [pc.hangar, pc.agents, pc.rest];
         Tile {
             value: cpu_used(pc, host).map_or_else(|| "—".to_owned(), pct_text),
+            memory_percent: None,
+            free: cpu_used(pc, host).map_or_else(|| "—".to_owned(), |p| pct_text((100. - p).max(0.))),
             note: tr("status_pulse_cpu_now"),
             total: host.map(|h| fill(tr("status_pulse_cores"), &[("n", &h.cpus.to_string())])).unwrap_or_default(),
             bands: cpu_bands(pc),
@@ -170,6 +182,7 @@ pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
         }
     });
     Panel {
+        machine: listed(snapshot).find(|m| m.this_machine).map(|m| m.label.clone()).unwrap_or_default(),
         health: health(snapshot),
         // O `open` conta as dormindo, como a rosca da página.
         sessions: snapshot.sessions.as_ref().map(|s| s.open),
@@ -180,7 +193,7 @@ pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
 }
 
 /// As três que mais gastam CPU agora; dormindo e sem leitura ficam fora.
-fn top_sessions(snapshot: &StatusSnapshot) -> Vec<Top> {
+pub(super) fn top_sessions(snapshot: &StatusSnapshot) -> Vec<Top> {
     let mut items: Vec<_> = snapshot.sessions.iter().flat_map(|s| s.items.iter().flatten())
         .filter(|item| !item.asleep).filter_map(|item| item.cpu_pct.map(|cpu| (item, cpu))).collect();
     items.sort_by(|a, b| b.1.total_cmp(&a.1));

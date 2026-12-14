@@ -159,8 +159,9 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'scheduled-machines', anchor: 'scheduled-machines', need: 'none', screen: 'settings' },
   // Mudar de máquina mora no ⋯ da conversa: só aparece para quem tem outra máquina no app.
   { id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' },
-  // As pílulas no topo do Status parecem só o nome desta máquina: a dica diz que tocar mostra a saúde da outra.
+  // Os anéis da lateral também servem para trocar a máquina exibida.
   { id: 'status-machines', anchor: 'status-machines', need: 'none', screen: 'settings' },
+  { id: 'status-tabs', anchor: 'status-tabs', need: 'none', screen: 'settings' },
   // Os MCPs que os agentes já usam ficam numa seção que ninguém procura dentro de Integrações.
   { id: 'integrations-found', anchor: 'settings-integrations-found', need: 'none', screen: 'settings' },
   // O botão da foto mora dentro da Empresa: quem já tem a empresa não volta à dica dela.
