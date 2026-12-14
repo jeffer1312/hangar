@@ -851,9 +851,8 @@ fn a_crash_without_login_asks_the_account_watcher() {
         refusals(&line(&mut engine,json!({"type":"cano_saiu","rc":rc}),12.0))
     };
     let code_mode = "Failed to resume session: This session is in Code Mode (experimental), which isn't available right now: Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help).";
-    for stderr in ["Not logged in · Please run /login",code_mode] {
-        assert_eq!(exit(stderr,1),vec!["authentication_failed".to_owned()],"{stderr}");
-    }
+    assert_eq!(exit("Not logged in · Please run /login",1),vec!["authentication_failed".to_owned()]);
+    assert_eq!(exit(code_mode,1),vec![hangar_claude_engine::POLICY_UNREAD.to_owned()],"a política ilegível pode ser a rede: o servidor confere o login do disco");
     assert!(exit("Error: ENOENT: no such file or directory",1).is_empty(),"queda sem sinal de login não troca de conta");
     assert!(exit("Not logged in · Please run /login",0).is_empty(),"saída limpa não é queda");
 }

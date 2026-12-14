@@ -1590,9 +1590,10 @@ impl ClaudeEngine {
                     self.problem_persisted = true;
                     effects.push(Effect::PersistClaude { operation_id:None,patch:json!({"problema":["headless_processo_caiu",detail]}) });
                     // Sem login o Claude cai, e com o Code Mode já na partida: a política da organização só se lê logado.
-                    // O vigia reabre na mesma conta se o login do disco estiver bom, ou passa para a conta logada de mais folga.
-                    if self.stderr_tail.iter().any(|line|refuses_login(line) || policy_unread(line)) {
+                    if self.stderr_tail.iter().any(|line|refuses_login(line)) {
                         effects.push(Effect::AuthFailed { code:"authentication_failed".into() });
+                    } else if self.stderr_tail.iter().any(|line|policy_unread(line)) {
+                        effects.push(Effect::AuthFailed { code:POLICY_UNREAD.into() });
                     }
                 }
                 for (operation_id,wire) in &mut self.wires {
@@ -2273,6 +2274,9 @@ const NORMAL_TERMINAL:[&str;5] = ["completed","aborted_streaming","aborted_tools
 
 /// Erros do CLI que dizem que a conta não pode usar a API; limite e sobrecarga têm tratamento próprio.
 pub const AUTH_ERRORS:[&str;4] = ["authentication_failed","oauth_org_not_allowed","account_on_hold","verification_required"];
+
+/// A queda só com a linha da política da organização: sem login, ou com a rede fora; quem decide é o login do disco.
+pub const POLICY_UNREAD:&str = "policy_unread";
 
 pub fn auth_error(error:Option<&str>,status:Option<u64>) -> Option<String> {
     error.filter(|error|AUTH_ERRORS.contains(error)).map(str::to_owned)
