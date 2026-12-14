@@ -1,0 +1,75 @@
+"""Narração OmniVoice numa VM do Colab, rodada em segundo plano por scripts/omnivoice.mjs."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import traceback
+import urllib.request
+
+WORK = sys.argv[1]
+OUT = os.path.join(WORK, 'out')
+RATE = 24000
+
+
+def status(**data):
+    with open(os.path.join(WORK, 'status.tmp'), 'w') as f:
+        json.dump(data, f)
+    os.replace(os.path.join(WORK, 'status.tmp'), os.path.join(WORK, 'status.json'))
+
+
+def samples(audio):
+    if isinstance(audio, (list, tuple)):
+        audio = audio[0]
+    if hasattr(audio, 'detach'):
+        audio = audio.detach().float().cpu().numpy()
+    return audio.squeeze()
+
+
+def main():
+    with open(os.path.join(WORK, 'job.json')) as f:
+        job = json.load(f)
+    try:
+        import omnivoice  # noqa: F401
+    except ImportError:
+        # Só o Python do próprio Colab funcionou; um venv isolado quebrava o transformers.
+        print('instalando omnivoice', flush=True)
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'omnivoice'], check=True)
+    import soundfile
+    import torch
+    from omnivoice import OmniVoice
+
+    voice = job['voice']
+    with urllib.request.urlopen(voice['url'], timeout=120) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != voice['sha256']:
+        raise RuntimeError('a referência baixada não confere com o sha256 esperado')
+    reference = os.path.join(WORK, 'reference.wav')
+    with open(reference, 'wb') as f:
+        f.write(data)
+
+    print('carregando o modelo', flush=True)
+    model = OmniVoice.from_pretrained('k2-fsa/OmniVoice', device_map='cuda:0', dtype=torch.float16)
+    prompt = model.create_voice_clone_prompt(ref_audio=reference, ref_text=voice['text'])
+
+    os.makedirs(OUT, exist_ok=True)
+    clips = job['clips']
+    for index, clip in enumerate(clips):
+        # O clone copia a entonação da referência; o instruct puxa o tom para o estilo pedido.
+        style = job['styles'][clip['style']]
+        extra = {'instruct': style['instruct']} if style.get('instruct') else {}
+        audio = samples(model.generate(text=clip['text'], voice_clone_prompt=prompt, **extra))
+        soundfile.write(os.path.join(OUT, clip['id'] + '.wav'), audio, RATE)
+        print(f'fala {index + 1}/{len(clips)}', flush=True)
+
+    with tarfile.open(os.path.join(WORK, 'result.tar'), 'w') as tar:
+        tar.add(OUT, arcname='out')
+    status(ok=True)
+
+
+try:
+    main()
+except BaseException as error:
+    traceback.print_exc()
+    status(ok=False, error=f'{type(error).__name__}: {error}')

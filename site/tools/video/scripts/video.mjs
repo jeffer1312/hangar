@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { asset, directory, ffmpeg, probe, root } from './media.mjs';
 import { formats, fps, prepare } from './story.mjs';
 import { soundtrack, takeVoiceKey } from './audio.mjs';
+import { synthesize, voiceSpec } from './omnivoice.mjs';
 
 const [mode, ...args] = process.argv.slice(2);
 const { values } = parseArgs({
@@ -12,10 +13,14 @@ const { values } = parseArgs({
     story: { type: 'string', default: 'examples/desktop.json' },
     catalog: { type: 'string', default: 'catalog.json' },
     voice: { type: 'boolean' }, narration: { type: 'string' }, music: { type: 'string' },
+    omnivoice: { type: 'string' }, style: { type: 'string', default: 'calmo' },
+    'music-volume': { type: 'string', default: '-12' },
   },
 });
 const key = takeVoiceKey(mode, values.voice, process.env);
 if (!['preview', 'render'].includes(mode)) throw new Error('Use preview ou render');
+if (values.omnivoice && mode !== 'render') throw new Error('preview não gera voz');
+if (values.omnivoice) voiceSpec(values.omnivoice);
 const preview = mode === 'preview';
 const read = file => JSON.parse(readFileSync(resolve(directory, file), 'utf8'));
 const scenes = prepare(read(values.story), read(values.catalog), file => probe(asset(file)));
@@ -55,7 +60,11 @@ try {
   }
   const mix = await soundtrack(scenes, {
     key, voice: process.env.VIDEO_VOICE_ID, model: process.env.VIDEO_VOICE_MODEL,
-    music: values.music, narration: values.narration,
+    music: values.music, narration: values.narration, musicVolume: Number(values['music-volume']),
+    omnivoice: values.omnivoice && {
+      style: values.style,
+      synthesize: requests => synthesize(requests, { voice: values.omnivoice }),
+    },
   }, output, frames / fps);
   for (const { id, composition, inputProps } of jobs) {
     const file = join(output, id + '.mp4');
@@ -71,6 +80,7 @@ try {
     ffmpeg(['-i', silent, ...audio, '-c', 'copy', '-movflags', '+faststart', file]);
     console.log(file);
   }
+  if (values.omnivoice) console.log('Crédito obrigatório na publicação:', voiceSpec(values.omnivoice).credit);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

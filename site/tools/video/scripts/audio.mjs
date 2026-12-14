@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import pronunciation from '../pronunciation.json' with { type: 'json' };
 import { asset, ffmpeg, probe } from './media.mjs';
 import { fps } from './story.mjs';
+import { cueTimes } from './omnivoice.mjs';
 
 export function takeVoiceKey(mode, requested, env) {
   const key = requested ? env.ELEVENLABS_API_KEY : undefined;
@@ -13,7 +14,7 @@ export function takeVoiceKey(mode, requested, env) {
   return key;
 }
 
-function spoken(line) {
+export function spoken(line) {
   for (const [brand, sound] of Object.entries(pronunciation)) {
     line = line.replaceAll(brand, sound);
   }
@@ -62,9 +63,34 @@ export function checkDuration(seconds, limit) {
   if (seconds > limit) throw new Error(`A fala (${seconds}s) excede o espaço disponível (${limit}s)`);
 }
 
-export async function soundtrack(scenes, { key, voice, model, music, narration }, output, duration) {
-  if (key && narration) throw new Error('Escolha --voice ou --narration');
-  if (!music && !narration && !key) return;
+export function musicLevel(volume = -12) {
+  if (!Number.isFinite(volume) || volume > 0 || volume < -40) {
+    throw new Error('--music-volume vai de -40 a 0 dB em relação à voz');
+  }
+  return -17 + volume;
+}
+
+// Cada trecho de legenda é uma fala própria: a duração real dela marca a troca da legenda.
+function joinClips(files, captions, path) {
+  const durations = files.map(file => probe(file, 'a:0').duration);
+  const { starts, end } = cueTimes(captions, durations);
+  const args = files.flatMap(file => ['-i', file]);
+  const pads = files.map((_, i) => `[${i}:a:0]aresample=48000,aformat=channel_layouts=mono,` +
+    `apad=pad_dur=${i < files.length - 1 ? starts[i + 1] - starts[i] - durations[i] : 0}[c${i}]`);
+  ffmpeg([...args, '-filter_complex',
+    pads.join(';') + ';' + files.map((_, i) => `[c${i}]`).join('') + `concat=n=${files.length}:v=0:a=1[out]`,
+    '-map', '[out]', '-c:a', 'pcm_s16le', path]);
+  return { starts, end: probe(path, 'a:0').duration };
+}
+
+export async function soundtrack(scenes, {
+  key, voice, model, music, narration, omnivoice, musicVolume,
+}, output, duration) {
+  if ([key, narration, omnivoice].filter(Boolean).length > 1) {
+    throw new Error('Escolha só uma entre --voice, --omnivoice e --narration');
+  }
+  if (!music && !narration && !key && !omnivoice) return;
+  const under = musicLevel(musicVolume);
   const bed = music && asset(music);
   if (bed) checkDuration(probe(bed, 'a:0').duration, Infinity);
   const tracks = [];
@@ -87,6 +113,25 @@ export async function soundtrack(scenes, { key, voice, model, music, narration }
     }
   }
 
+  if (omnivoice) {
+    const requests = scenes.flatMap(scene => scene.captions.map(caption => ({
+      text: spoken(caption), style: scene.style ?? omnivoice.style,
+    })));
+    const clips = await omnivoice.synthesize(requests);
+    const late = [];
+    let next = 0;
+    for (const [i, scene] of scenes.entries()) {
+      const file = join(output, `voice-${i + 1}.wav`);
+      const { starts, end } = joinClips(clips.slice(next, next += scene.captions.length), scene.captions, file);
+      if (end > scene.frames / fps) late.push(`cena ${i + 1}: fala de ${end.toFixed(2)} s em ${scene.frames / fps} s`);
+      scene.starts = starts;
+      scene.voiceEnd = end;
+      tracks.push({ file, delay: scene.from * (48000 / fps) });
+    }
+    // As falas ficam no cache: ajustar as durações e repetir não liga a GPU de novo.
+    if (late.length) throw new Error('A fala excede a cena. Aumente a duração: ' + late.join('; '));
+  }
+
   const args = [];
   const filters = [];
   const stereo = 'aformat=sample_rates=48000:channel_layouts=stereo';
@@ -103,7 +148,7 @@ export async function soundtrack(scenes, { key, voice, model, music, narration }
     args.push('-stream_loop', '-1', '-i', bed);
     const fade = Math.min(1.5, duration / 2);
     filters.push(`[${tracks.length}:a:0]atrim=duration=${duration},asetpts=PTS-STARTPTS,` +
-      `loudnorm=I=${tracks.length ? -24 : -17}:TP=-2:LRA=7,${stereo},afade=t=in:d=0.3,` +
+      `loudnorm=I=${tracks.length ? under : -17}:TP=-2:LRA=7,${stereo},afade=t=in:d=0.3,` +
       `afade=t=out:st=${duration - fade}:d=${fade}${tracks.length ? '[music]' : '[out]'}`);
     if (tracks.length) {
       filters.push('[music][key]sidechaincompress=threshold=0.03:ratio=5:attack=15:release=380[bed]',

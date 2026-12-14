@@ -1,0 +1,200 @@
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
+import { join } from 'node:path';
+
+const prefix = 'hangar-voz-';
+
+export function colabHome(env = process.env) {
+  return join(env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'hangar', 'video', 'colab');
+}
+
+// A conta padrão é a do chaveiro da CLI; as seguintes entram por ADC, uma pasta cada.
+export function accounts(home = colabHome()) {
+  const list = [{ name: 'padrão', args: [], env: {} }];
+  const names = existsSync(home) ? readdirSync(home).sort() : [];
+  for (const name of names) {
+    const credentials = join(home, name, 'adc.json');
+    if (!existsSync(credentials)) continue;
+    list.push({
+      name,
+      args: ['--auth', 'adc', '--config', join(home, name, 'sessions.json')],
+      env: { GOOGLE_APPLICATION_CREDENTIALS: credentials },
+    });
+  }
+  return list;
+}
+
+export function runColab(account, args, { timeout = 180000 } = {}) {
+  return new Promise(done => {
+    execFile('colab', [...account.args, ...args], {
+      env: { ...process.env, ...account.env }, timeout, maxBuffer: 64 * 1024 * 1024,
+    }, (error, stdout, stderr) => done({ ok: !error, out: String(stdout) + String(stderr) }));
+  });
+}
+
+function stopNow(account, name) {
+  try {
+    execFileSync('colab', [...account.args, 'stop', '-s', name], {
+      env: { ...process.env, ...account.env }, stdio: 'ignore', timeout: 60000,
+    });
+  } catch {}
+}
+
+export function parseSessions(out) {
+  return out.split('\n').flatMap(line => {
+    const match = /^\[(.+?)\] (\S+) \| Hardware: (\S+)/.exec(line.trim());
+    return match ? [{ name: match[1], endpoint: match[2], hardware: match[3] }] : [];
+  });
+}
+
+export function parseBalance(out) {
+  const match = /Current balance: ([\d.]+)/.exec(out);
+  return match ? Number(match[1]) : NaN;
+}
+
+const sessionHost = () => hostname().toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24);
+
+function isAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+}
+
+// Sessão nossa cujo processo morreu nesta máquina é sobra de execução interrompida.
+export function leftover(session, host = sessionHost(), alive = isAlive) {
+  const match = new RegExp(`^${prefix}(\\d+)-[a-z0-9]+-(.+)$`).exec(session.name);
+  return Boolean(match) && match[2] === host && !alive(Number(match[1]));
+}
+
+async function sweep(account, { run, log, host, alive }) {
+  const listed = await run(account, ['sessions']);
+  if (!listed.ok) return false;
+  for (const session of parseSessions(listed.out)) {
+    if (leftover(session, host, alive)) {
+      log(`Desligando sessão esquecida ${session.name} (${account.name})`);
+      await run(account, ['stop', '-s', session.name]);
+    } else if (session.hardware !== 'CPU') {
+      log(`Aviso: a conta ${account.name} tem outra sessão com GPU ligada: ${session.name} ${session.endpoint}`);
+    }
+  }
+  return true;
+}
+
+async function stop(account, name, { run, log }) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await run(account, ['stop', '-s', name]);
+    const listed = await run(account, ['sessions']);
+    if (listed.ok && !parseSessions(listed.out).some(s => s.name === name)) {
+      log(`GPU desligada: ${name}`);
+      return;
+    }
+  }
+  throw new Error(`A sessão ${name} da conta ${account.name} continua ligada. Rode colab stop -s ${name}`);
+}
+
+/**
+ * Liga uma GPU, entrega a sessão a `work` e desliga ao fim, também em erro ou sinal.
+ * Passa à conta seguinte quando falta saldo ou vaga nas GPUs pedidas.
+ */
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+// colab exec desiste após 30 s sem saída: o trabalho roda solto na VM e é consultado aos poucos.
+export async function runRemote(session, { files, script, args = [], result, local, log = console.log,
+  wait = 3000, limit = 40 * 60000, scratch }) {
+  const work = '/content/hangar-voz';
+  // A conexão com a VM cai às vezes; só repete o que pode rodar duas vezes sem efeito.
+  const exec = async (code, attempts = 4) => {
+    const file = join(scratch, `exec-${Math.random().toString(36).slice(2)}.py`);
+    writeFileSync(file, code);
+    for (let attempt = 1; ; attempt++) {
+      const done = await session.run(['exec', '-f', file], { timeout: 120000 });
+      if (done.ok) return done.out;
+      const reason = done.out.trim().split('\n').at(-1);
+      if (attempt >= attempts) throw new Error('colab exec falhou: ' + reason);
+      log(`Colab: ${reason}; tentando de novo`);
+      await sleep(wait * attempt);
+    }
+  };
+  await exec(`import os\nos.makedirs(${JSON.stringify(work)}, exist_ok=True)\n`);
+  for (const [name, path] of Object.entries(files)) {
+    let sent;
+    for (let attempt = 0; attempt < 3 && !sent?.ok; attempt++) {
+      sent = await session.run(['upload', path, `${work}/${name}`], { timeout: 300000 });
+    }
+    if (!sent.ok) throw new Error(`Falha ao enviar ${name} ao Colab`);
+  }
+  await exec([
+    'import subprocess, sys',
+    `log = open(${JSON.stringify(work + '/job.log')}, 'w')`,
+    `subprocess.Popen([sys.executable, ${JSON.stringify(work + '/' + script)}, ${JSON.stringify(work)}, ` +
+      `*${JSON.stringify(args)}], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)`,
+  ].join('\n') + '\n', 1);
+  const probe = [
+    'import json, os',
+    `w = ${JSON.stringify(work)}`,
+    "s = open(w + '/status.json').read() if os.path.exists(w + '/status.json') else 'null'",
+    "print('STATUS' + s)",
+    "print('LOG' + json.dumps(open(w + '/job.log').read()[-4000:]))",
+  ].join('\n') + '\n';
+  const started = Date.now();
+  let seen = '';
+  for (;;) {
+    await sleep(wait);
+    const out = await exec(probe);
+    const state = JSON.parse(/STATUS(.*)/.exec(out)?.[1] ?? 'null');
+    const tail = JSON.parse(/LOG(.*)/.exec(out)?.[1] ?? '""');
+    const last = tail.trim().split('\n').at(-1) ?? '';
+    if (last && last !== seen) log('Colab:', (seen = last));
+    if (state?.ok) break;
+    if (state) throw new Error('O trabalho no Colab falhou: ' + state.error + '\n' + tail.slice(-1500));
+    if (Date.now() - started > limit) throw new Error('O trabalho no Colab passou do tempo limite');
+  }
+  let got;
+  for (let attempt = 0; attempt < 3 && !got?.ok; attempt++) {
+    got = await session.run(['download', `${work}/${result}`, local], { timeout: 600000 });
+  }
+  if (!got.ok) throw new Error('Falha ao baixar o resultado do Colab');
+}
+
+export async function withGpu(work, {
+  run = runColab, list = accounts(), gpus = ['L4', 'G4', 'T4'], minUnits = 2,
+  log = console.log, host = sessionHost(), alive = isAlive, signals = process, stopSync = stopNow,
+} = {}) {
+  const reasons = [];
+  for (const account of list) {
+    if (!await sweep(account, { run, log, host, alive })) {
+      reasons.push(`${account.name}: sem acesso à CLI`);
+      continue;
+    }
+    const units = parseBalance((await run(account, ['usage'])).out);
+    if (!(units >= minUnits)) {
+      reasons.push(`${account.name}: saldo ${Number.isNaN(units) ? 'desconhecido' : units}`);
+      continue;
+    }
+    for (const gpu of gpus) {
+      const name = `${prefix}${process.pid}-${Math.random().toString(36).slice(2, 8)}-${host}`;
+      log(`Ligando ${gpu} na conta ${account.name} (${units} unidades)`);
+      const created = await run(account, ['new', '-s', name, '--gpu', gpu], { timeout: 600000 });
+      if (!created.ok) {
+        // Um tempo esgotado pode ter alocado a máquina mesmo assim.
+        stopSync(account, name);
+        reasons.push(`${account.name}/${gpu}: ${created.out.trim().split('\n').at(-1)}`);
+        continue;
+      }
+      const onSignal = signal => {
+        log(`${signal}: desligando ${name}`);
+        stopSync(account, name);
+        signals.exit(130);
+      };
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) signals.once(signal, onSignal);
+      const started = Date.now();
+      try {
+        return await work({ account, name, gpu, run: (args, options) => run(account, args, options) });
+      } finally {
+        for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) signals.off(signal, onSignal);
+        await stop(account, name, { run, log });
+        log(`GPU ${gpu} ligada por ${Math.round((Date.now() - started) / 1000)} s`);
+      }
+    }
+  }
+  throw new Error('Nenhuma conta do Colab conseguiu GPU: ' + reasons.join('; '));
+}

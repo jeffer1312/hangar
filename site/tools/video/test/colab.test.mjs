@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { accounts, leftover, withGpu } from '../scripts/colab.mjs';
+
+// Dublê da CLI do Colab: guarda as chamadas e mantém a lista de sessões ligadas.
+function fakeColab({ balance = { padrão: 50, reserva: 50 }, refuse = [], live = {} } = {}) {
+  const calls = [];
+  const sessions = { ...live };
+  const run = async (account, args) => {
+    calls.push([account.name, ...args]);
+    const [command] = args;
+    if (command === 'usage') return { ok: true, out: `Current balance: ${balance[account.name]} compute units\n` };
+    if (command === 'sessions') {
+      const lines = Object.entries(sessions).filter(([, s]) => s.account === account.name)
+        .map(([name, s]) => `[${name}] m-s-${name} | Hardware: ${s.hardware} | Shape: Standard`);
+      return { ok: true, out: lines.join('\n') || '[colab] No active sessions found on server.' };
+    }
+    if (command === 'new') {
+      const gpu = args[args.indexOf('--gpu') + 1];
+      if (refuse.includes(`${account.name}/${gpu}`)) return { ok: false, out: 'HTTP 503' };
+      sessions[args[2]] = { account: account.name, hardware: gpu };
+      return { ok: true, out: '' };
+    }
+    if (command === 'stop') delete sessions[args[2]];
+    return { ok: true, out: '' };
+  };
+  return { run, calls, sessions };
+}
+
+const list = [{ name: 'padrão', args: [] }, { name: 'reserva', args: ['--auth', 'adc'] }];
+const quiet = { list, log: () => {}, host: 'maquina', alive: () => true, signals: new EventEmitter(), stopSync: () => {} };
+
+test('desliga a GPU mesmo quando a narração falha', async () => {
+  const colab = fakeColab();
+  await assert.rejects(withGpu(async session => {
+    assert.ok(colab.sessions[session.name]);
+    throw new Error('falhou no meio');
+  }, { ...quiet, run: colab.run }), /falhou no meio/);
+  assert.deepEqual(colab.sessions, {});
+});
+
+test('cai para a próxima GPU e depois para a 2ª conta quando falta vaga ou saldo', async () => {
+  const colab = fakeColab({ refuse: ['padrão/L4', 'padrão/G4', 'padrão/T4'] });
+  const used = await withGpu(async session => `${session.account.name}/${session.gpu}`, { ...quiet, run: colab.run });
+  assert.equal(used, 'reserva/L4');
+  assert.deepEqual(colab.sessions, {});
+
+  const poor = fakeColab({ balance: { padrão: 0.5, reserva: 50 } });
+  assert.equal(await withGpu(async s => s.account.name, { ...quiet, run: poor.run }), 'reserva');
+  assert.ok(!poor.calls.some(([account, command]) => account === 'padrão' && command === 'new'));
+
+  const none = fakeColab({ balance: { padrão: 0, reserva: 0 } });
+  await assert.rejects(withGpu(async () => {}, { ...quiet, run: none.run }), /Nenhuma conta/);
+});
+
+test('antes de ligar, desliga só a sobra de execução morta desta máquina', async () => {
+  const colab = fakeColab({ live: {
+    'hangar-voz-111-abc123-maquina': { account: 'padrão', hardware: 'L4' },
+    'hangar-voz-222-def456-maquina': { account: 'padrão', hardware: 'L4' },
+    'hangar-voz-333-ghi789-outra': { account: 'padrão', hardware: 'L4' },
+    'treino': { account: 'padrão', hardware: 'T4' },
+  } });
+  await withGpu(async () => {}, { ...quiet, run: colab.run, alive: pid => pid === 222 });
+  assert.deepEqual(Object.keys(colab.sessions).sort(),
+    ['hangar-voz-222-def456-maquina', 'hangar-voz-333-ghi789-outra', 'treino']);
+  assert.equal(leftover({ name: 'treino' }, 'maquina', () => false), false);
+});
+
+test('interrupção pelo terminal desliga a GPU antes de sair', async () => {
+  const colab = fakeColab();
+  const signals = new EventEmitter();
+  const stopped = [];
+  let code;
+  signals.exit = value => { code = value; };
+  await withGpu(async session => {
+    signals.emit('SIGINT', 'SIGINT');
+    assert.deepEqual(stopped, [session.name]);
+  }, { ...quiet, run: colab.run, signals, stopSync: (_, name) => stopped.push(name) });
+  assert.equal(code, 130);
+  assert.equal(signals.listenerCount('SIGINT'), 0);
+});
+
+test('a conta padrão vem primeiro e cada conta extra precisa de credencial própria', () => {
+  const home = mkdtempSync(join(tmpdir(), 'colab-contas-'));
+  try {
+    for (const name of ['b-reserva', 'a-sem-login']) mkdirSync(join(home, name));
+    writeFileSync(join(home, 'b-reserva', 'adc.json'), '{}');
+    const found = accounts(home);
+    assert.deepEqual(found.map(a => a.name), ['padrão', 'b-reserva']);
+    assert.equal(found[1].env.GOOGLE_APPLICATION_CREDENTIALS, join(home, 'b-reserva', 'adc.json'));
+    assert.deepEqual(found[1].args.slice(0, 2), ['--auth', 'adc']);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
