@@ -435,7 +435,7 @@ describe('primeiro input', () => {
   it('anexo escolhido antes da sessão sobe direto do arquivo no disco e a primeira mensagem leva o caminho', async () => {
     calls.upload.mockResolvedValue({ path: '/up/pacote.zip' });
     const attachment = { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const };
-    await beginAttempt('server-a', { ...input, attachment });
+    await beginAttempt('server-a', { ...input, attachments: [attachment] });
     const created = attempt()!;
     await sendFirstInput('server-a', created.id);
     expect(calls.upload).toHaveBeenCalledExactlyOnceWith(serverA, created.sessionName,
@@ -448,7 +448,7 @@ describe('primeiro input', () => {
     calls.upload.mockResolvedValue({ path: '/up/v.mp4', media: 'pending', media_id: 'm1' });
     calls.media.mockResolvedValue({ frames: ['/up/q1.jpg'], transcript: 'oi\nvoce' });
     const attachment = { uri: 'file:///docs/draft-attachments/1-1.mp4', name: 'v.mp4', mime: 'video/mp4', kind: 'file' as const };
-    await beginAttempt('server-a', { ...input, attachment });
+    await beginAttempt('server-a', { ...input, attachments: [attachment] });
     const created = attempt()!;
     await sendFirstInput('server-a', created.id);
     expect(calls.media).toHaveBeenCalledExactlyOnceWith(serverA, created.sessionName, 'm1', undefined);
@@ -461,7 +461,7 @@ describe('primeiro input', () => {
   it('vídeo removido do rascunho durante a espera da mídia não volta para ele', async () => {
     calls.upload.mockResolvedValue({ path: '/up/v.mp4', media: 'pending', media_id: 'm1' });
     const attachment = { uri: 'file:///docs/draft-attachments/1-1.mp4', name: 'v.mp4', mime: 'video/mp4', kind: 'file' as const };
-    await beginAttempt('server-a', { ...input, text: '', attachment });
+    await beginAttempt('server-a', { ...input, text: '', attachments: [attachment] });
     const created = attempt()!;
     calls.media.mockImplementation(async () => {
       memory.delete(`draft.v1:server-a::${created.sessionName}`);
@@ -475,10 +475,109 @@ describe('primeiro input', () => {
     calls.upload.mockResolvedValue({ path: '/up/v.mp4', media: 'pending', media_id: 'm1' });
     calls.media.mockResolvedValue(null);
     const attachment = { uri: 'file:///docs/draft-attachments/1-1.mp4', name: 'v.mp4', mime: 'video/mp4', kind: 'file' as const };
-    await beginAttempt('server-a', { ...input, attachment });
+    await beginAttempt('server-a', { ...input, attachments: [attachment] });
     const created = attempt()!;
     await sendFirstInput('server-a', created.id);
     expect(calls.send.mock.calls[0][2]).toMatch(/\/up\/v\.mp4$/);
+  });
+
+  it('vários anexos sobem um por vez, na ordem da escolha, e a primeira mensagem cita todos', async () => {
+    calls.upload.mockImplementation(async (_server, _session, meta: { name: string }) => ({ path: `/up/${meta.name}` }));
+    const attachments = [
+      { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },
+      { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const },
+    ];
+    await beginAttempt('server-a', { ...input, attachments });
+    const created = attempt()!;
+    await sendFirstInput('server-a', created.id);
+    expect(calls.upload.mock.calls.map((call) => call[2].name)).toEqual(['pacote.zip', 'tela.png']);
+    expect(calls.send).toHaveBeenCalledExactlyOnceWith(serverA, created.sessionName,
+      `oi — 📎 ${m.board_arquivo()}: /up/pacote.zip 📎 ${m.board_imagem()}: /up/tela.png`);
+  });
+
+  it('o segundo anexo só começa a subir depois do primeiro, e a mensagem espera os dois', async () => {
+    const releases: Array<() => void> = [];
+    calls.upload.mockImplementation((_server, _session, meta: { name: string }) =>
+      new Promise((resolve) => { releases.push(() => resolve({ path: `/up/${meta.name}` })); }));
+    const attachments = [
+      { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },
+      { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const },
+    ];
+    await beginAttempt('server-a', { ...input, attachments });
+    const created = attempt()!;
+    const sending = sendFirstInput('server-a', created.id);
+    await vi.waitFor(() => expect(calls.upload).toHaveBeenCalledTimes(1));
+    releases[0]();
+    await vi.waitFor(() => expect(calls.upload).toHaveBeenCalledTimes(2));
+    expect(calls.send).not.toHaveBeenCalled();
+    releases[1]();
+    await sending;
+    expect(calls.send).toHaveBeenCalledOnce();
+  });
+
+  it('anexo tirado do rascunho da conversa não sobe nem entra na primeira mensagem', async () => {
+    calls.upload.mockImplementation(async (_server, _session, meta: { name: string }) => ({ path: `/up/${meta.name}` }));
+    const attachments = [
+      { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },
+      { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const },
+    ];
+    await beginAttempt('server-a', { ...input, attachments });
+    const created = attempt()!;
+    const draft = readDraft('server-a', created.sessionName!)!;
+    writeDraft('server-a', created.sessionName!, { ...draft, attachments: draft.attachments.filter((a) => a.name !== 'tela.png') });
+    await sendFirstInput('server-a', created.id);
+    const expected = `oi — 📎 ${m.board_arquivo()}: /up/pacote.zip`;
+    expect(calls.upload.mock.calls.map((call) => call[2].name)).toEqual(['pacote.zip']);
+    expect(calls.send).toHaveBeenCalledExactlyOnceWith(serverA, created.sessionName, expected);
+  });
+
+  it('com o rascunho apagado na conversa, o reenvio recria só com o que subiu', async () => {
+    calls.upload.mockImplementationOnce(async () => ({ path: '/up/pacote.zip' })).mockRejectedValueOnce(new Error('offline'));
+    const attachments = [
+      { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },
+      { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const },
+    ];
+    await beginAttempt('server-a', { ...input, attachments });
+    const created = attempt()!;
+    memory.delete(`draft.v1:server-a::${created.sessionName}`);
+    await sendFirstInput('server-a', created.id);
+    expect(calls.send).not.toHaveBeenCalled();
+    expect(readDraft('server-a', created.sessionName!)?.attachments.map((a) => a.name)).toEqual(['pacote.zip']);
+  });
+
+  it('um anexo que falha segura a mensagem; a repetição sobe só o que faltou', async () => {
+    const attachments = [
+      { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const },
+      { uri: 'file:///docs/draft-attachments/1-2.png', name: 'tela.png', mime: 'image/png', kind: 'image' as const },
+    ];
+    calls.upload.mockResolvedValueOnce({ path: '/up/pacote.zip' }).mockRejectedValueOnce(new Error('grande demais'));
+    await beginAttempt('server-a', { ...input, attachments });
+    const created = attempt()!;
+    await sendFirstInput('server-a', created.id);
+    expect(calls.send).not.toHaveBeenCalled();
+    expect(issue()).toEqual({ kind: 'local', message: m.nova_conversa_anexo_falhou({ erro: 'grande demais' }) });
+    expect(attempt()).toMatchObject({ phase: 'created', attachments });
+    expect(readDraft('server-a', created.sessionName!)?.attachments.map((a) => a.uri)).toEqual(attachments.map((a) => a.uri));
+
+    calls.upload.mockResolvedValueOnce({ path: '/up/tela.png' });
+    await sendFirstInput('server-a', created.id);
+    expect(calls.upload.mock.calls.map((call) => call[2].name)).toEqual(['pacote.zip', 'tela.png', 'tela.png']);
+    expect(calls.send).toHaveBeenCalledExactlyOnceWith(serverA, created.sessionName, expect.stringMatching(/\/up\/pacote\.zip .*\/up\/tela\.png$/));
+  });
+
+  it('tentativa gravada pela versão anterior, com um anexo só em `attachment`, ainda sobe e cita o anexo', async () => {
+    const attachment = { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const };
+    memory.set('create.attempt.v1:server-a', JSON.stringify({
+      id: 'legado', serverId: 'server-a', text: 'oi', phase: 'created', sessionName: 'mobile',
+      body: { name: 'mobile', cwd: '/repo/mobile', provider: 'codex' }, attachment,
+    }));
+    calls.upload.mockResolvedValue({ path: '/up/pacote.zip' });
+    expect(restoreAttempt('server-a')?.id).toBe('legado');
+    expect(readDraft('server-a', 'mobile')?.attachments).toEqual([attachment]);
+    await sendFirstInput('server-a', 'legado');
+    expect(calls.upload).toHaveBeenCalledExactlyOnceWith(serverA, 'mobile',
+      { name: 'pacote.zip', type: 'application/zip', size: 4096 }, { fromDisk: attachment.uri });
+    expect(calls.send).toHaveBeenCalledExactlyOnceWith(serverA, 'mobile', `oi — 📎 ${m.board_arquivo()}: /up/pacote.zip`);
   });
 
   it('persiste sessão antes do input; dois toques usam snapshot único e só ACK permite finalizar', async () => {
