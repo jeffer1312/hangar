@@ -448,6 +448,10 @@ pub fn update_config(
 }
 
 fn create_storage_dir(hangar_dir: &Path, path: &Path) -> Result<String, Error> {
+    // Recusa antes de criar, para a recusa não deixar pastas vazias para trás.
+    if reserved_area(hangar_dir, &planned_path(path)?)? {
+        return Err(Error::Invalid);
+    }
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -459,15 +463,7 @@ fn create_storage_dir(hangar_dir: &Path, path: &Path) -> Result<String, Error> {
         return Err(Error::Invalid);
     }
     let canonical = path.canonicalize().map_err(|_| Error::Invalid)?;
-    // Desligar a Memória apaga estas pastas; nelas, ou num pai onde um projeto pegaria o mesmo
-    // nome, as notas sumiriam junto.
-    let hangar = hangar_dir.canonicalize()?;
-    let root = hangar.join("memory");
-    if canonical == hangar
-        || canonical == root
-        || canonical.starts_with(root.join("depot"))
-        || canonical.starts_with(hangar.join("memory-approvals"))
-    {
+    if reserved_area(hangar_dir, &canonical)? {
         return Err(Error::Invalid);
     }
     // Criar e listar a pasta não prova que dá para gravar nela.
@@ -479,6 +475,32 @@ fn create_storage_dir(hangar_dir: &Path, path: &Path) -> Result<String, Error> {
         .map_err(|_| Error::Invalid)?;
     std::fs::remove_file(&probe)?;
     Ok(canonical.to_str().ok_or(Error::Invalid)?.to_owned())
+}
+
+// Desligar a Memória apaga estas pastas; nelas, ou num pai onde um projeto pegaria o mesmo
+// nome, as notas sumiriam junto.
+fn reserved_area(hangar_dir: &Path, candidate: &Path) -> Result<bool, Error> {
+    let hangar = hangar_dir.canonicalize()?;
+    let root = hangar.join("memory");
+    Ok(candidate == hangar.as_path()
+        || candidate == root.as_path()
+        || candidate.starts_with(root.join("depot"))
+        || candidate.starts_with(hangar.join("memory-approvals")))
+}
+
+// Caminho real que a pasta terá: o ancestral existente resolvido mais os nomes que faltam.
+fn planned_path(path: &Path) -> Result<PathBuf, Error> {
+    let mut existing = path;
+    let mut missing = Vec::new();
+    while !existing.try_exists()? {
+        missing.push(existing.file_name().ok_or(Error::Invalid)?);
+        existing = existing.parent().ok_or(Error::Invalid)?;
+    }
+    let mut planned = existing.canonicalize().map_err(|_| Error::Invalid)?;
+    for name in missing.iter().rev() {
+        planned.push(name);
+    }
+    Ok(planned)
 }
 
 // Trocar o resumidor interrompe a rodada, mas só desligar a beta desfaz os vínculos.
