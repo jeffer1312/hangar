@@ -9,6 +9,20 @@ use std::time::Duration;
 /// ppid → filhos, na ordem da varredura.
 pub type ChildrenMap = HashMap<i64, Vec<i64>>;
 
+/// ppid → filhos a partir de `(pid, ppid, nascimento)`, em ordem de pid, como o `psutil.process_iter`;
+/// sem pai fica sob 0, como lá. No Windows o órfão guarda o pid do pai morto: quem nasceu antes do
+/// dono atual desse pid é de um pai antigo (pid reaproveitado) e também fica sob 0, senão a árvore de
+/// um processo engole a do sistema. Nascimento 0 é ilegível e não decide nada.
+pub(crate) fn children_map(mut procs: Vec<(i64, i64, u64)>) -> ChildrenMap {
+    procs.sort_unstable();
+    let mut map = ChildrenMap::new();
+    for &(pid, ppid, start) in &procs {
+        let reused = start > 0 && procs.binary_search_by_key(&ppid, |p| p.0).is_ok_and(|i| procs[i].2 > start);
+        map.entry(if reused { 0 } else { ppid }).or_default().push(pid);
+    }
+    map
+}
+
 /// Acima da cadência do poll da lista (1,5 s): abaixo dela cada tique varreria de novo.
 pub const CHILDREN_TTL: Duration = Duration::from_secs(3);
 
@@ -381,21 +395,6 @@ mod other {
     }
 
     fn as_i64(pid: Pid) -> i64 { i64::from(pid.as_u32()) }
-
-    /// Em ordem de pid, como o `psutil.process_iter`; sem pai fica sob 0, como lá. No Windows o
-    /// órfão guarda o pid do pai morto: quem nasceu antes do dono atual desse pid é de um pai antigo
-    /// (pid reaproveitado) e também fica sob 0, senão a árvore de um processo engole a do sistema.
-    fn children_map(mut procs: Vec<(i64, i64, u64)>) -> ChildrenMap {
-        procs.sort_unstable();
-        let born: HashMap<i64, u64> = procs.iter().map(|(pid, _, start)| (*pid, *start)).collect();
-        let mut map = ChildrenMap::new();
-        for (pid, ppid, start) in procs {
-            let parent_born = born.get(&ppid).copied().unwrap_or(0);
-            let reused = start > 0 && parent_born > start;
-            map.entry(if reused { 0 } else { ppid }).or_default().push(pid);
-        }
-        map
-    }
 
     impl ProcessView for SysInfo {
         fn children(&self, max_age: Duration) -> io::Result<Arc<ChildrenMap>> {

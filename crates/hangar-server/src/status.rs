@@ -1087,14 +1087,9 @@ fn pool_environ(system: &mut sysinfo::System, children: &Children, pools: &[Shar
 }
 
 fn children_of(system: &sysinfo::System) -> Children {
-    let mut children: Children = HashMap::new();
-    for (pid, process) in system.processes() {
-        if process.thread_kind().is_some() { continue; }
-        if let Some(parent) = process.parent() {
-            children.entry(i64::from(parent.as_u32())).or_default().push(i64::from(pid.as_u32()));
-        }
-    }
-    children
+    crate::list::procs::children_map(system.processes().iter().filter(|(_, process)| process.thread_kind().is_none())
+        .map(|(pid, process)| (i64::from(pid.as_u32()), process.parent().map_or(0, |parent| i64::from(parent.as_u32())), process.start_time()))
+        .collect())
 }
 
 /// O servidor do tmux é o pai dos panes; no psmux não há um processo só.

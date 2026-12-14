@@ -74,7 +74,11 @@ fn tree_edges(root: u32) -> io::Result<BTreeMap<u32, u32>> {
     }
     let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (&pid, process) in system.processes() {
-        if let Some(parent) = process.parent() { children.entry(parent.as_u32()).or_default().push(pid.as_u32()); }
+        let Some(parent) = process.parent() else { continue };
+        // O órfão guarda o pid do pai morto: quem nasceu antes do dono atual desse pid não é filho dele.
+        let born = process.start_time();
+        if born > 0 && system.process(parent).is_some_and(|parent| parent.start_time() > born) { continue; }
+        children.entry(parent.as_u32()).or_default().push(pid.as_u32());
     }
     let mut seen = BTreeSet::from([root]);
     let mut edges = BTreeMap::new();
