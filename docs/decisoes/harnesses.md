@@ -160,7 +160,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `hangar-codex-transfer` quando a janela do modelo não vem informada). A estimativa em tokens inclui
   o dossiê e as instruções, sem consultar os catálogos de skills e ferramentas do destino
   ([medição da transferência](#orçamento-da-transferência-para-o-codex-12122026)). O Claude retoma uma conversa
-  preparada com texto atribuído; Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
+  preparada com texto atribuído; na volta de uma ida registrada que saiu do Claude na mesma sessão
+  (mesma chave), ele retoma a conversa original (`origin_meta.session_id`, com o arquivo copiado para a
+  conta de destino quando ela muda) e só os turnos do outro agente depois do corte entram, encadeados no fim
+  dela ([volta à conversa original](#volta-ao-claude-retoma-a-conversa-original-15122026)); Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
   por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
   para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
   combina a fonte integral com os turnos novos, sem a cópia injetada. O agendamento `when_idle` vale
@@ -1540,6 +1543,22 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `launch_bench_clean_pool`). Nos dois, a memória do Hangar recusa a sessão também pelas tools (`memory_*` do
   MCP e `hangar-send --memory` saem `memory_disabled`). Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
+
+## Volta ao Claude retoma a conversa original (15/12/2026)
+
+**Medição.** Três sessões que o login recusado levou ao Codex em 15/12/2026 voltaram ao Claude pela
+transferência e cada uma ganhou uma conversa nova, feita do resumo portátil: `transfer_to_claude` sempre
+gerava `new_session_id()` e ignorava o registro da ida em `~/.hangar/conversation-transfers/`, que guarda
+`origin_meta.session_id`, o `jsonl` e a conta originais. A conversa inteira só voltou à mão.
+
+**Decisão.** Com registro concluído da ida saída do Claude na mesma chave de sessão e o arquivo original
+presente, a volta retoma o `session_id` de antes: no mesmo caminho quando a conta é a mesma, copiado para a
+pasta da conta de destino quando muda. Só os turnos do outro agente depois do corte (os mesmos que a troca
+encadeada já separa pelo `boundary`) viram texto atribuído, encadeados na última mensagem da original
+(`parentUuid`), com uuids gerados pelo id da troca para não repetir os de uma volta anterior. O registro da
+volta não leva `source` nem `boundary`: o arquivo já tem a conversa inteira, e a próxima saída lê o arquivo
+como está. Falha no meio devolve o arquivo ao que era antes (ou o apaga, se a troca o criou). Sem registro,
+a volta continua criando conversa nova pelo resumo.
 
 ## Ambiente limpo da bancada (14/12/2026)
 
