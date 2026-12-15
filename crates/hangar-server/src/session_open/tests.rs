@@ -156,6 +156,7 @@ fn reopen_keeps_what_the_change_does_not_name() {
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
         auto_continue_off: false,
         scheduled_task: None,
+        bench_env: None,
     };
     let change = SessionChange { reason: ChangeReason::Bypass, surface: None, account: None,
         permission_mode: Some(PermissionMode::BypassPermissions), model: None, effort: None, service_tier: None };

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{Defaults, SessionOptions, SpentAccounts, SpentMark, ULTRAFAST_REFUSED, sanitize_session_name};
 
-use super::{Account, AccountSource, AgentProvider, OpenError, PermissionMode, SPEC_VERSION, ServiceTier, SessionOpenRequest,
+use super::{Account, AccountSource, AgentProvider, BenchEnv, OpenError, PermissionMode, SPEC_VERSION, ServiceTier, SessionOpenRequest,
     SessionSpec, Surface, WorktreeSpec};
 
 /// O que decide o provedor padrão (`_session_provider_catalog` + `choose_provider`).
@@ -245,10 +245,11 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
             }
         }
     };
-    // Code Mode omitido: o da tela Beta, que só vale com a conversa nova ligada.
+    let clean = request.bench_env == Some(BenchEnv::Clean);
+    // Code Mode omitido: o da tela Beta, que só vale com a conversa nova ligada. O limpo não leva padrão salvo.
     let code_mode = provider == AgentProvider::Claude && match request.code_mode {
         Some(asked) => asked,
-        None if guest => false,
+        None if guest || clean => false,
         None => match facts.session_options() {
             Ok(options) => options.is_some_and(|o| o.conversation_beta && o.code_mode),
             Err(reason) => {
@@ -431,6 +432,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
             "o Antigravity com terminal não abre no modo que pergunta antes de agir; use sem terminal ou outro modo"));
     }
     let model = validate(request, caller, provider, headless, config_dir.as_deref(), codex_account.as_deref(), permission.as_deref(), facts)?;
+    validate_bench(request, provider, headless)?;
     let raw = match &request.name {
         Some(raw) => raw.clone(),
         None => unique_name(&request.name_base.clone().unwrap_or_else(|| folder_base(&request.cwd)), request.take_reserved_name, facts)?,
@@ -508,21 +510,23 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         surface,
         account, account_source: source, model, effort: request.effort.clone(), service_tier,
         permission_mode, subagent_model: request.subagent_model.clone(), customizations: request.claude_customizations.clone(),
-        jev: request.jev.unwrap_or_else(|| facts.defaults().jev),
+        jev: request.jev.unwrap_or_else(|| !clean && facts.defaults().jev),
         code_mode, read_only: request.read_only,
         worktree: branch.map(|branch| WorktreeSpec { branch, new_branch: request.new_branch, base: request.base.clone(), path: None,
             fresh: request.placed && !guest, origin: None }),
         creator: request.creator.clone(), created_at: facts.now(), conversation: None,
         name_auto: Some(name_auto), rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
         description: None, description_suggestion: None, description_auto_done: false,
-        hooks_off: request.disable_hooks, auto_continue_off: false, scheduled_task: request.scheduled_task.clone(),
+        hooks_off: request.disable_hooks, auto_continue_off: request.bench_env.is_some(), scheduled_task: request.scheduled_task.clone(),
+        bench_env: request.bench_env,
     };
     // Nascer já no plano sem terminal deixaria a sessão sem modo de base. O ilegível vale bypass, como o
     // `modo_da_conta` do Python: o modo pedido já está escolhido, só a volta do plano depende dele.
     let previous_non_plan = (spec.surface == Surface::Headless && spec.permission_mode == Some(PermissionMode::Plan))
         .then(|| guest_mode.unwrap_or_else(|| account_mode(spec.account.config_dir(), facts).unwrap_or(PermissionMode::BypassPermissions)));
-    // Só a abertura do dono muda o provedor lembrado.
-    Ok(Resolved { spec, warnings, provider_source, initial_prompt: request.initial_prompt.clone(), remember_provider: request.remember_provider && !guest,
+    // Só a abertura do dono muda o provedor lembrado; a da bancada não grava preferência.
+    Ok(Resolved { spec, warnings, provider_source, initial_prompt: request.initial_prompt.clone(),
+        remember_provider: request.remember_provider && !guest && request.bench_env.is_none(),
         previous_non_plan, resume: None, fork: None, restore: false })
 }
 
@@ -846,6 +850,40 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
         return Err(OpenError::new(400, "erro_criacao_sessao", "branch nova sem nome").because("branch_name_missing"));
     }
     Ok(model)
+}
+
+/// A sessão da bancada só existe sem terminal (o ambiente limpo é montado no lançador sem terminal). O limpo só no
+/// Claude e no Codex: o `agy acp` não desliga skills, instruções globais nem MCP do usuário, e o limpo não aceita
+/// o que traz de volta o ambiente de alguém (plugins escolhidos, Code Mode, Jev) nem o grupo da criadora.
+fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headless: bool) -> Result<(), OpenError> {
+    let Some(env) = request.bench_env else { return Ok(()) };
+    if env == BenchEnv::Clean && !matches!(provider, AgentProvider::Claude | AgentProvider::Codex) {
+        return Err(OpenError::new(400, "bench_clean_unsupported",
+            format!("o ambiente limpo da bancada não existe no {}: ele não desliga as personalizações do usuário", provider.name()))
+            .with_params(json!({"provider": provider.name()})));
+    }
+    let conflict = if !headless {
+        Some("terminal")
+    } else if env == BenchEnv::User {
+        None
+    } else if request.read_only {
+        Some("read_only")
+    } else if request.claude_customizations.is_some() {
+        Some("claude_customizations")
+    } else if request.code_mode == Some(true) {
+        Some("code_mode")
+    } else if request.jev == Some(true) {
+        Some("jev")
+    } else if request.link {
+        Some("link")
+    } else {
+        None
+    };
+    match conflict {
+        Some(field) => Err(OpenError::new(400, "bench_env_conflict",
+            format!("bench_env {} não combina com {field}", env.name())).with_params(json!({"bench_env": env.name(), "field": field}))),
+        None => Ok(()),
+    }
 }
 
 /// Como cada resposta do catálogo do Codex recusa a abertura; `None` = segue.

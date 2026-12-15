@@ -156,6 +156,19 @@ impl Account {
 #[serde(rename_all = "lowercase")]
 pub enum AccountSource { Explicit, Inherited, Default, Quota }
 
+/// O ambiente de uma sessão da bancada (`hangar-bench`). `Clean`: só harness, modelo e instruções do
+/// repositório; `User`: o ambiente de quem roda. As duas param no limite sem trocar conta nem agente e
+/// não continuam sozinhas: a nota de uma execução não pode depender de outra conta nem de um "continue".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BenchEnv { Clean, User }
+
+impl BenchEnv {
+    pub fn name(self) -> &'static str {
+        match self { Self::Clean => "clean", Self::User => "user" }
+    }
+}
+
 impl AccountSource {
     /// `account_source` do `CreatedSessionInfo` (`models.py:224`): só herança e cota aparecem.
     pub fn wire(self) -> Option<&'static str> {
@@ -241,6 +254,9 @@ pub struct SessionOpenRequest {
     /// A conta pedida (`config_dir`/`codex_account`) fica mesmo com 95% ou mais de uso.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force_account: bool,
+    /// Sessão da bancada: ambiente limpo ou o do usuário, sem troca de conta no limite. Omitido = sessão normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_env: Option<BenchEnv>,
     /// `auto`: o servidor escolhe a máquina (`placement`); id de máquina: abre nela. Omitido, abre aqui.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
@@ -439,6 +455,9 @@ pub struct SessionSpec {
     /// A tarefa agendada que abriu a sessão: a lista marca a linha enquanto a tarefa existir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_task: Option<String>,
+    /// Sessão da bancada: vale em toda subida (religar, reabrir), não só na abertura.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_env: Option<BenchEnv>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

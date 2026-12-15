@@ -35,6 +35,7 @@ mod archive_list;
 mod ask_route;
 mod auth_unavailable;
 mod auto_report;
+mod bench_env;
 mod claude_models;
 mod cli_probe;
 mod client_api;

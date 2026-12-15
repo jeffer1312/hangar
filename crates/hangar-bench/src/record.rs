@@ -1,0 +1,584 @@
+//! O que a rodada deixa em disco: `run.json`, `events.jsonl` (append) e um `record.json` por execução.
+//! Contrato em `docs/bench/formato.md`.
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::grade::Score;
+use crate::suite::{Competitor, FORMAT, Harness};
+use crate::usage::{Cost, Tokens};
+
+/// Teto do nome de sessão no servidor.
+const SESSION_NAME_MAX: usize = 64;
+
+/// Pastas de uma rodada sob `~/.hangar/bench`.
+#[derive(Debug, Clone)]
+pub(crate) struct RunPaths {
+    pub root: PathBuf,
+    pub run_id: String,
+}
+
+impl RunPaths {
+    pub(crate) fn run_dir(&self) -> PathBuf {
+        self.root.join("runs").join(&self.run_id)
+    }
+
+    pub(crate) fn run_file(&self) -> PathBuf {
+        self.run_dir().join("run.json")
+    }
+
+    pub(crate) fn events_file(&self) -> PathBuf {
+        self.run_dir().join("events.jsonl")
+    }
+
+    pub(crate) fn exec_dir(&self, exec_id: &str) -> PathBuf {
+        self.run_dir().join("exec").join(exec_id)
+    }
+
+    /// `work/<run_id>/<exec_id>`, com `agent/` e `grade/` dentro.
+    pub(crate) fn work_dir(&self, exec_id: &str) -> PathBuf {
+        self.root.join("work").join(&self.run_id).join(exec_id)
+    }
+}
+
+/// Uma execução: um caso com um competidor. O `exec_id` é `<caso>__<competidor>`.
+#[must_use]
+pub(crate) fn exec_id(case: &str, competitor: &str) -> String {
+    format!("{case}__{competitor}")
+}
+
+/// `bench-<6 primeiros do run_id>-<caso>-<competidor>`, só com `[A-Za-z0-9_-]` (o servidor troca o resto) e
+/// até 64 caracteres. Passando do teto, o fim vira um resumo do nome inteiro: dois pares que dividem o começo
+/// não colidem, e a retomada acha o mesmo nome.
+#[must_use]
+pub(crate) fn session_name(run_id: &str, case: &str, competitor: &str) -> String {
+    let run6: String = run_id.chars().take(6).collect();
+    let full: String = format!("bench-{run6}-{case}-{competitor}")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+        .collect();
+    if full.len() <= SESSION_NAME_MAX {
+        return full;
+    }
+    let suffix = format!("-{:06x}", fnv1a(full.as_bytes()) & 0x00ff_ffff);
+    format!("{}{suffix}", full[..SESSION_NAME_MAX - suffix.len()].trim_end_matches('-'))
+}
+
+/// Trava de uma rodada (`runs/<id>/lock`, com o pid de quem roda): dois `run`/`--resume` da mesma rodada
+/// fechariam as sessões e apagariam as cópias um do outro. Sai quando o valor cai.
+#[derive(Debug)]
+pub(crate) struct RunLock {
+    path: PathBuf,
+}
+
+impl RunLock {
+    /// Cria a trava de forma exclusiva. Trava de um pid que não existe mais é velha (queda dura) e é assumida.
+    ///
+    /// # Errors
+    ///
+    /// Outro processo vivo com a rodada, ou a trava que não grava.
+    pub(crate) fn acquire(run_dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        let path = run_dir.join("lock");
+        for _ in 0..2 {
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    let pid = std::process::id().to_string();
+                    if let Err(error) = file.write_all(pid.as_bytes()).and_then(|()| file.flush()) {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(format!("{}: {error}", path.display()));
+                    }
+                    return Ok(Self { path });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    // Trava recém-criada, ainda sem o pid: o dono está vivo.
+                    let Ok(pid) = text.trim().parse::<u32>() else {
+                        return Err(format!("a rodada já está em uso (trava {} sem pid legível); se nenhum hangar-server bench roda, apague-a", path.display()));
+                    };
+                    match hangar_core::terminal_process::pid_alive(pid) {
+                        Ok(false) => {
+                            eprintln!("hangar-server bench: trava velha do pid {pid} (processo encerrado); assumindo a rodada");
+                            std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                        }
+                        Ok(true) => return Err(format!("a rodada já está rodando no processo {pid} (trava {})", path.display())),
+                        Err(error) => return Err(format!("não deu para conferir o processo {pid} da trava {}: {error}", path.display())),
+                    }
+                }
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            }
+        }
+        Err(format!("outro processo pegou a trava {} ao mesmo tempo", path.display()))
+    }
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_file(&self.path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("hangar-server bench: a trava {} não saiu: {error}", self.path.display());
+        }
+    }
+}
+
+/// Resumo estável entre versões do Rust (o `DefaultHasher` não promete isso).
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// `<6 hex>-<AAAAMMDD>-<HHMMSS>` em UTC: o começo distingue rodadas no nome das sessões; o resto situa no tempo.
+#[must_use]
+pub(crate) fn new_run_id() -> String {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(now.as_nanos());
+    hasher.write_u32(std::process::id());
+    let random = hasher.finish() & 0x00ff_ffff;
+    let (date, time) = utc_stamp(now.as_secs());
+    format!("{random:06x}-{date}-{time}")
+}
+
+/// `(AAAAMMDD, HHMMSS)` de segundos desde 1970, pelo calendário civil (Howard Hinnant).
+fn utc_stamp(secs: u64) -> (String, String) {
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rest = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (format!("{year:04}{month:02}{day:02}"), format!("{:02}{:02}{:02}", rest / 3600, rest % 3600 / 60, rest % 60))
+}
+
+/// Segundos desde 1970, com milissegundos: o `ts` dos eventos.
+#[must_use]
+pub(crate) fn now_ts() -> f64 {
+    let elapsed = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    (elapsed.as_secs_f64() * 1000.0).round() / 1000.0
+}
+
+/// `events.jsonl`: uma linha por evento, em append e com flush, para sobreviver à queda.
+pub(crate) struct EventLog {
+    file: Mutex<File>,
+}
+
+impl EventLog {
+    /// # Errors
+    ///
+    /// Pasta ou arquivo que não abre.
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        Ok(Self { file: Mutex::new(file) })
+    }
+
+    /// Grava `{"event", "exec_id", "ts", …extra}`. Falha de escrita vira aviso: a execução segue e o
+    /// `record.json` continua sendo a fonte.
+    pub(crate) fn emit(&self, event: &str, exec_id: &str, extra: Value) {
+        let mut line = json!({"event": event, "exec_id": exec_id, "ts": now_ts()});
+        if let (Some(fields), Value::Object(more)) = (line.as_object_mut(), extra) {
+            fields.extend(more);
+        }
+        let mut text = line.to_string();
+        text.push('\n');
+        let mut file = self.file.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = file.write_all(text.as_bytes()).and_then(|()| file.flush()) {
+            eprintln!("hangar-server bench: events.jsonl: {error} (evento {event} de {exec_id} perdido)");
+        }
+    }
+}
+
+/// O que os eventos já dizem de uma rodada: execuções com `recorded`, o último nome de sessão de cada uma e as
+/// sessões cujo último fechamento não se confirmou (`kill_unconfirmed` ou falha).
+#[derive(Debug, Default)]
+pub(crate) struct EventSummary {
+    pub recorded: BTreeSet<String>,
+    pub sessions: BTreeMap<String, String>,
+    pub unclosed: BTreeMap<String, String>,
+}
+
+/// Lê `events.jsonl`; linha ilegível (a última, cortada por uma queda) é pulada.
+///
+/// # Errors
+///
+/// Arquivo que existe e não abre.
+pub(crate) fn read_events(path: &Path) -> io::Result<EventSummary> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(EventSummary::default()),
+        Err(error) => return Err(error),
+    };
+    let mut summary = EventSummary::default();
+    for line in text.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(exec_id) = event["exec_id"].as_str() else { continue };
+        match event["event"].as_str() {
+            Some("recorded") => {
+                summary.recorded.insert(exec_id.to_owned());
+            }
+            Some("session_opened") => {
+                if let Some(name) = event["session"].as_str() {
+                    summary.sessions.insert(exec_id.to_owned(), name.to_owned());
+                }
+            }
+            Some("session_closed") => {
+                let Some(name) = event["session"].as_str() else { continue };
+                let result = event["result"].as_str().unwrap_or_default();
+                if result == "kill_unconfirmed" || result.starts_with("failed") {
+                    summary.unclosed.insert(exec_id.to_owned(), name.to_owned());
+                } else if summary.unclosed.get(exec_id).is_some_and(|open| open == name) {
+                    summary.unclosed.remove(exec_id);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(summary)
+}
+
+/// `time` do registro, em segundos inteiros. `setup_s` soma o preparo das duas cópias; `grade_s` é só o
+/// comando de nota. Fase que não rodou fica nula.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub(crate) struct Times {
+    pub agent_s: Option<u64>,
+    pub setup_s: Option<u64>,
+    pub grade_s: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct FileChange {
+    pub path: String,
+    /// `A`, `M` ou `D` do `git diff --name-status`.
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub(crate) struct EffectiveRecord {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission: Option<String>,
+    /// `false` no ambiente limpo (a abertura desliga); no do usuário, o padrão dele, que a bancada não lê.
+    pub code_mode: Option<bool>,
+    pub cli_version: Option<String>,
+}
+
+/// Leitura suspeita fora da cópia: o que casou, a ferramenta e um trecho da entrada dela.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct LeakSuspect {
+    /// `suite`, `bench_dir`, `repo` ou `solution_commit`.
+    pub kind: &'static str,
+    pub tool: String,
+    pub excerpt: String,
+}
+
+/// `record.json` de uma execução.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Record {
+    pub format: u32,
+    pub run_id: String,
+    pub exec_id: String,
+    pub case: String,
+    pub competitor: Value,
+    /// `clean`, `clean_partial` ou `user`.
+    pub env: String,
+    pub env_left_on: Vec<String>,
+    pub env_removed: Vec<String>,
+    pub status: &'static str,
+    pub invalid_reason: Option<String>,
+    pub score: Option<Score>,
+    pub failed: Vec<String>,
+    /// Nota dada apesar de um tropeço (`setup_failed_after_agent_diff`).
+    pub grade_note: Option<&'static str>,
+    pub time: Times,
+    pub tokens: Option<Tokens>,
+    pub tokens_scope: Option<&'static str>,
+    pub cost: Cost,
+    pub turns: Option<u64>,
+    pub files_changed: Vec<FileChange>,
+    pub effective: EffectiveRecord,
+    pub leak_suspects: Vec<LeakSuspect>,
+    pub session: Option<String>,
+    pub transcript: Option<String>,
+    pub base_sha: Option<String>,
+    pub reply_file: Option<&'static str>,
+}
+
+impl Record {
+    /// Registro de uma execução que ainda não passou por fase nenhuma.
+    pub(crate) fn new(run_id: &str, exec_id: &str, case: &str, competitor: &Competitor, env: &str) -> Self {
+        Self {
+            format: FORMAT,
+            run_id: run_id.to_owned(),
+            exec_id: exec_id.to_owned(),
+            case: case.to_owned(),
+            competitor: competitor_snapshot(competitor),
+            env: env.to_owned(),
+            env_left_on: Vec::new(),
+            env_removed: Vec::new(),
+            status: "agent_error",
+            invalid_reason: None,
+            score: None,
+            failed: Vec::new(),
+            grade_note: None,
+            time: Times::default(),
+            tokens: None,
+            tokens_scope: None,
+            cost: Cost { usd: None, source: "table", missing_models: Vec::new(), null_reason: Some("no_transcript") },
+            turns: None,
+            files_changed: Vec::new(),
+            effective: EffectiveRecord::default(),
+            leak_suspects: Vec::new(),
+            session: None,
+            transcript: None,
+            base_sha: None,
+            reply_file: None,
+        }
+    }
+
+    /// # Errors
+    ///
+    /// Pasta ou arquivo que não grava.
+    pub(crate) fn write(&self, exec_dir: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(exec_dir)?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        hangar_core::fs::atomic_write(&exec_dir.join("record.json"), &bytes)
+    }
+}
+
+/// O competidor como foi resolvido: vai no `run.json` e em cada registro.
+#[must_use]
+pub(crate) fn competitor_snapshot(competitor: &Competitor) -> Value {
+    serde_json::to_value(competitor).unwrap_or(Value::Null)
+}
+
+/// O competidor de volta do `run.json`, para a retomada rodar com o mesmo que a rodada resolveu.
+pub(crate) fn competitor_from_snapshot(value: &Value) -> Option<Competitor> {
+    let text = |key: &str| value[key].as_str().map(str::to_owned);
+    let harness = match value["harness"].as_str()? {
+        "claude" => Harness::Claude,
+        "codex" => Harness::Codex,
+        "antigravity" => Harness::Antigravity,
+        _ => return None,
+    };
+    Some(Competitor {
+        id: text("id")?,
+        name: text("name")?,
+        harness,
+        model: text("model")?,
+        effort: text("effort"),
+        account: text("account"),
+        engine: text("engine"),
+        engine_account: text("engine_account"),
+    })
+}
+
+/// `run.json`: o que a rodada é, para a retomada e o placar.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct RunFile {
+    pub format: u32,
+    pub run_id: String,
+    pub created_ts: f64,
+    pub suite: SuiteInfo,
+    pub cases: Vec<String>,
+    pub competitors: Vec<Value>,
+    pub env: &'static str,
+    /// `--repo`: nome do repositório e o clone.
+    pub repos: BTreeMap<String, String>,
+    pub parallel: usize,
+    pub keep_copies: bool,
+    /// Saída de `<cli> --version` por harness usado; nula quando o comando falhou.
+    pub versions: BTreeMap<String, Option<String>>,
+    pub estimate: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct SuiteInfo {
+    pub path: String,
+    pub commit: Option<String>,
+    pub dirty: bool,
+}
+
+impl RunFile {
+    /// # Errors
+    ///
+    /// Pasta ou arquivo que não grava.
+    pub(crate) fn write(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        hangar_core::fs::atomic_write(path, &bytes)
+    }
+}
+
+/// `run.json` lido de volta, só com o que a retomada usa.
+#[derive(Debug, Clone)]
+pub(crate) struct SavedRun {
+    pub suite_path: PathBuf,
+    pub suite_commit: Option<String>,
+    pub cases: Vec<String>,
+    pub competitors: Vec<Competitor>,
+    pub env: String,
+    pub repos: Vec<(String, PathBuf)>,
+    pub parallel: usize,
+    pub keep_copies: bool,
+    pub versions: BTreeMap<String, Option<String>>,
+}
+
+/// # Errors
+///
+/// Arquivo ausente, ilegível ou sem os campos da retomada.
+pub(crate) fn read_run(path: &Path) -> Result<SavedRun, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let raw: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bad = |field: &str| format!("{}: campo {field} ausente ou inválido", path.display());
+    let suite_path = raw["suite"]["path"].as_str().ok_or_else(|| bad("suite.path"))?.into();
+    let cases = raw["cases"].as_array().ok_or_else(|| bad("cases"))?.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    let competitors = raw["competitors"]
+        .as_array()
+        .ok_or_else(|| bad("competitors"))?
+        .iter()
+        .map(|value| competitor_from_snapshot(value).ok_or_else(|| bad("competitors")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let repos = raw["repos"]
+        .as_object()
+        .ok_or_else(|| bad("repos"))?
+        .iter()
+        .filter_map(|(name, clone)| clone.as_str().map(|clone| (name.clone(), PathBuf::from(clone))))
+        .collect();
+    let versions = raw["versions"]
+        .as_object()
+        .map(|versions| versions.iter().map(|(key, value)| (key.clone(), value.as_str().map(str::to_owned))).collect())
+        .unwrap_or_default();
+    Ok(SavedRun {
+        suite_path,
+        suite_commit: raw["suite"]["commit"].as_str().map(str::to_owned),
+        cases,
+        competitors,
+        env: raw["env"].as_str().ok_or_else(|| bad("env"))?.to_owned(),
+        repos,
+        parallel: raw["parallel"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(1).max(1),
+        keep_copies: raw["keep_copies"].as_bool().unwrap_or(false),
+        versions,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn competitor() -> Competitor {
+        Competitor {
+            id: "cc-haiku".into(),
+            name: "Claude · Haiku".into(),
+            harness: Harness::Claude,
+            model: "haiku".into(),
+            effort: None,
+            account: Some("~/.claude-x".into()),
+            engine: None,
+            engine_account: None,
+        }
+    }
+
+    #[test]
+    fn session_name_follows_the_pattern_and_fits_64() {
+        assert_eq!(session_name("a1b2c3-20261214-180000", "TOY-1", "cc-haiku"), "bench-a1b2c3-TOY-1-cc-haiku");
+        // O ponto vira hífen, como o servidor faria.
+        assert_eq!(session_name("a1b2c3-x", "v1.2", "c"), "bench-a1b2c3-v1-2-c");
+        let long_case = "C".repeat(40);
+        let (one, two) = (session_name("a1b2c3", &long_case, &"x".repeat(40)), session_name("a1b2c3", &long_case, &format!("{}y", "x".repeat(39))));
+        assert!(one.len() <= 64 && two.len() <= 64, "{one} {two}");
+        assert_ne!(one, two, "o resumo separa nomes que dividem o começo");
+        assert_eq!(one, session_name("a1b2c3", &long_case, &"x".repeat(40)), "estável para a retomada");
+    }
+
+    #[test]
+    fn run_id_starts_with_six_hex_and_carries_the_date() {
+        let id = new_run_id();
+        let (random, rest) = id.split_at(6);
+        assert!(random.bytes().all(|b| b.is_ascii_hexdigit()), "{id}");
+        assert_eq!(rest.len(), "-20261214-183012".len(), "{id}");
+        assert_eq!(utc_stamp(1_797_272_412), ("20261214".to_owned(), "182012".to_owned()));
+        assert_eq!(utc_stamp(951_782_400), ("20000229".to_owned(), "000000".to_owned()));
+    }
+
+    #[test]
+    fn events_append_and_summary_finds_recorded_and_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let log = EventLog::open(&path).unwrap();
+        log.emit("session_opened", "A__c", json!({"session": "bench-x-A-c"}));
+        log.emit("recorded", "A__c", json!({}));
+        log.emit("session_opened", "B__c", json!({"session": "bench-x-B-c"}));
+        drop(log);
+        // Linha cortada por uma queda no meio da escrita.
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{\"event\": \"rec").unwrap();
+        let summary = read_events(&path).unwrap();
+        assert_eq!(summary.recorded, BTreeSet::from(["A__c".to_owned()]));
+        assert_eq!(summary.sessions.get("B__c").map(String::as_str), Some("bench-x-B-c"));
+        let line: Value = serde_json::from_str(std::fs::read_to_string(&path).unwrap().lines().next().unwrap()).unwrap();
+        assert!(line["ts"].as_f64().is_some_and(|ts| ts > 1.0e9), "{line}");
+    }
+
+    #[test]
+    fn closing_that_did_not_confirm_stays_unclosed_until_a_later_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let log = EventLog::open(&path).unwrap();
+        log.emit("session_closed", "A__c", json!({"session": "s-a", "result": "kill_unconfirmed"}));
+        log.emit("session_closed", "B__c", json!({"session": "s-b", "result": "failed: HTTP 500"}));
+        log.emit("session_closed", "B__c", json!({"session": "s-b", "result": "closed", "phase": "resume"}));
+        drop(log);
+        let summary = read_events(&path).unwrap();
+        assert_eq!(summary.unclosed, BTreeMap::from([("A__c".to_owned(), "s-a".to_owned())]));
+    }
+
+    #[test]
+    fn lock_is_exclusive_while_alive_and_released_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = RunLock::acquire(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("lock")).unwrap(), std::process::id().to_string());
+        let error = RunLock::acquire(dir.path()).unwrap_err();
+        assert!(error.contains("já está rodando"), "{error}");
+        drop(lock);
+        assert!(!dir.path().join("lock").exists());
+        // Pid acima do teto do sistema, que não existe: trava velha de uma queda dura.
+        std::fs::write(dir.path().join("lock"), "999999999").unwrap();
+        let _taken = RunLock::acquire(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("lock")).unwrap(), std::process::id().to_string());
+    }
+
+    #[test]
+    fn competitor_survives_the_snapshot() {
+        let original = competitor();
+        assert_eq!(competitor_from_snapshot(&competitor_snapshot(&original)), Some(original));
+        assert_eq!(competitor_from_snapshot(&json!({"id": "x", "name": "X", "harness": "cursor", "model": "m"})), None);
+    }
+
+    #[test]
+    fn record_has_the_contract_fields() {
+        let record = Record::new("r", "A__c", "A", &competitor(), "clean");
+        let value = serde_json::to_value(&record).unwrap();
+        for key in ["format", "run_id", "exec_id", "case", "competitor", "env", "env_left_on", "env_removed", "status",
+            "invalid_reason", "score", "failed", "time", "tokens", "cost", "turns", "files_changed", "effective",
+            "leak_suspects", "session", "transcript", "base_sha", "reply_file", "grade_note"] {
+            assert!(value.get(key).is_some(), "falta {key}: {value}");
+        }
+        assert_eq!(value["cost"]["usd"], Value::Null);
+        assert_eq!(value["cost"]["null_reason"], "no_transcript");
+        assert_eq!(value["time"], json!({"agent_s": null, "setup_s": null, "grade_s": null}));
+    }
+}

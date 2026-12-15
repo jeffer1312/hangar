@@ -3075,7 +3075,8 @@ async fn relaunch(
             for (key,value) in fields { meta.insert(key.clone(),value.clone()); }
         }
     }
-    if target.provider == "codex" && super::codex_pool::enabled() && let Some(codex_pool) = codex_pool {
+    // A bancada limpa volta ao lançamento próprio, com as `-c` dela: o pool a recusaria.
+    if super::codex_launch::shared_pool(&target.provider,&target.metadata,super::codex_pool::enabled()) && let Some(codex_pool) = codex_pool {
         let outcome = super::gateway::acquire_codex_pool(&policy,&codex_pool,&mut target,&sidecar_dir,&known_threads,kill,false)
             .await
             .map_err(|error|(error,patch.clone()))?;

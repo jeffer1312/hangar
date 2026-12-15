@@ -1,0 +1,1154 @@
+//! A rodada: para cada execução (caso × competidor), cópia → `setup` → sessão no servidor → espera →
+//! resposta → fechamento → diff → nota → uso → `record.json`, com um evento por fase. No máximo
+//! `parallel` sessões vivas; Ctrl+C ou SIGTERM fecham as vivas antes de sair.
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hangar_costs::pricing::Pricing;
+use serde_json::{Value, json};
+use tokio::task::JoinSet;
+
+use crate::copy::{self, PreparedCopy};
+use crate::driver::{self, BenchEnv, Closed, Driver, DriverError, OpenSpec};
+use crate::error::ExecError;
+use crate::grade;
+use crate::junit::Results;
+use crate::leak::{self, Patterns};
+use crate::record::{EffectiveRecord, EventLog, EventSummary, FileChange, Record, RunPaths, exec_id, session_name};
+use crate::suite::{Case, Competitor, Suite};
+use crate::usage::{self, EffortCheck};
+
+/// Ritmo da espera. Os testes encurtam tudo.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Timing {
+    /// Intervalo entre leituras da lista.
+    pub poll: Duration,
+    /// Tempo seguido em `idle`, depois de trabalhar, para dar a execução por terminada.
+    pub settle: Duration,
+    /// Espera antes de ler o transcript: o harness ainda grava a última resposta.
+    pub read_delay: Duration,
+    /// Leituras seguidas sem a sessão na lista para dá-la por caída.
+    pub missing_polls: u32,
+}
+
+impl Timing {
+    pub(crate) const REAL: Self =
+        Self { poll: Duration::from_secs(5), settle: Duration::from_secs(10), read_delay: usage::READ_DELAY, missing_polls: 6 };
+}
+
+/// Tudo que a rodada precisa, já resolvido e conferido.
+pub(crate) struct Plan {
+    pub paths: RunPaths,
+    pub suite: Suite,
+    pub cases: Vec<Case>,
+    pub competitors: Vec<Competitor>,
+    pub env: BenchEnv,
+    pub repos: Vec<(String, PathBuf)>,
+    pub parallel: usize,
+    pub keep_copies: bool,
+    /// `<cli> --version` por harness (`run.json`).
+    pub versions: BTreeMap<String, Option<String>>,
+    pub timing: Timing,
+    pub pricing: Arc<Pricing>,
+}
+
+/// Uma execução da fila.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Exec {
+    pub case: usize,
+    pub competitor: usize,
+    pub id: String,
+    pub session: String,
+}
+
+/// Fim de uma execução, para o resumo impresso.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ExecResult {
+    pub exec_id: String,
+    /// `None`: não chegou ao `record.json` (a retomada refaz).
+    pub status: Option<&'static str>,
+    pub pct: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Summary {
+    pub results: Vec<ExecResult>,
+    pub interrupted: bool,
+    /// Sessões que não fecharam no fim (o servidor recusou ou não confirmou).
+    pub left_open: Vec<String>,
+}
+
+/// Ordem da fila: caso a caso, os competidores intercalados (com `--parallel 2` e dois competidores, os dois
+/// rodam o mesmo caso ao mesmo tempo).
+#[must_use]
+pub(crate) fn plan_execs(plan: &Plan) -> Vec<Exec> {
+    let mut out = Vec::with_capacity(plan.cases.len() * plan.competitors.len());
+    for (case_index, case) in plan.cases.iter().enumerate() {
+        for (competitor_index, competitor) in plan.competitors.iter().enumerate() {
+            out.push(Exec {
+                case: case_index,
+                competitor: competitor_index,
+                id: exec_id(&case.id, &competitor.id),
+                session: session_name(&plan.paths.run_id, &case.id, &competitor.id),
+            });
+        }
+    }
+    out
+}
+
+/// Ctrl+C ou SIGTERM; sem como ouvir, nunca.
+pub(crate) async fn interrupted() {
+    #[cfg(unix)]
+    {
+        let terminate = async {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut signal) => {
+                    signal.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => if result.is_err() { std::future::pending::<()>().await },
+            () = terminate => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// O que todas as execuções dividem.
+struct Shared<D> {
+    driver: Arc<D>,
+    plan: Arc<Plan>,
+    events: EventLog,
+    /// Sessões abertas e ainda não fechadas: nome → execução. Entra antes do pedido de abertura, para o
+    /// Ctrl+C no meio dele também fechar.
+    live: Mutex<BTreeMap<String, String>>,
+}
+
+impl<D> Shared<D> {
+    fn live(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, String>> {
+        self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// O que a retomada fez antes de rodar.
+#[derive(Debug, Default)]
+pub(crate) struct Leftovers {
+    /// Execuções sem registro que não podem recomeçar: a sessão delas não fechou, e a cópia fica.
+    pub blocked: BTreeSet<String>,
+    /// Sessões de execuções já registradas que tinham ficado sem fechar e agora fecharam (a cópia saiu).
+    pub closed_late: Vec<String>,
+    /// Sessões que continuam sem fechar.
+    pub still_open: Vec<String>,
+}
+
+/// Retomada: fecha, pelo nome, a sessão de cada execução sem `recorded` que ainda está no servidor, e também
+/// a de execução registrada cujo último fechamento não se confirmou; esta, fechada, leva a cópia do agente.
+pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary: &EventSummary) -> Leftovers {
+    let events = match EventLog::open(&plan.paths.events_file()) {
+        Ok(events) => Some(events),
+        Err(error) => {
+            eprintln!("hangar-server bench: events.jsonl: {error}");
+            None
+        }
+    };
+    let emit = |event: &str, exec: &str, extra: Value| {
+        if let Some(events) = &events {
+            events.emit(event, exec, extra);
+        }
+    };
+    let mut listed = None;
+    for _ in 0..plan.timing.missing_polls.max(1) {
+        match driver.list().await {
+            Ok(rows) => {
+                listed = Some(rows.into_iter().map(|row| row.name).collect::<BTreeSet<_>>());
+                break;
+            }
+            Err(_) => tokio::time::sleep(plan.timing.poll).await,
+        }
+    }
+    let mut out = Leftovers::default();
+    for exec in plan_execs(plan) {
+        let recorded = summary.recorded.contains(&exec.id);
+        let unclosed = summary.unclosed.get(&exec.id);
+        if recorded && unclosed.is_none() {
+            continue;
+        }
+        let mut names = BTreeSet::new();
+        if !recorded {
+            names.insert(exec.session.clone());
+            if let Some(name) = summary.sessions.get(&exec.id) {
+                names.insert(name.clone());
+            }
+        }
+        if let Some(name) = unclosed {
+            names.insert(name.clone());
+        }
+        let mut all_closed = true;
+        for name in names {
+            // Fora da lista já fechou; sem a lista, fecha às cegas (nome que não existe volta como `Gone`).
+            let closed = if listed.as_ref().is_some_and(|listed| !listed.contains(&name)) { Closed::Gone } else { driver.close(&name).await };
+            emit("session_closed", &exec.id, json!({"session": name, "result": closed_label(&closed), "phase": "resume"}));
+            if matches!(closed, Closed::KillUnconfirmed | Closed::Failed(_)) {
+                all_closed = false;
+                emit("failed", &exec.id, json!({"phase": "resume", "error": format!("a sessão {name} da tentativa anterior não fechou; a cópia fica")}));
+                out.still_open.push(name);
+            } else if recorded {
+                out.closed_late.push(name);
+            }
+        }
+        if !recorded && !all_closed {
+            out.blocked.insert(exec.id.clone());
+        }
+        // A execução registrada tinha guardado a cópia só porque a sessão podia seguir mexendo nela.
+        if recorded && all_closed && !plan.keep_copies {
+            let work = plan.paths.work_dir(&exec.id);
+            if let Err(error) = copy::remove_entry(&work) {
+                eprintln!("hangar-server bench: {}: a cópia {} não saiu: {error}", exec.id, work.display());
+                emit("failed", &exec.id, json!({"phase": "cleanup", "error": error.to_string()}));
+            }
+        }
+    }
+    out
+}
+
+/// Roda as execuções que não estão em `skip`. `interrupt` resolvido = Ctrl+C: as tarefas caem (os processos de
+/// `setup` e nota com elas), as sessões vivas fecham e a rodada volta com `interrupted`.
+///
+/// # Errors
+///
+/// `events.jsonl` que não abre.
+pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTreeSet<String>, interrupt: impl Future<Output = ()>) -> std::io::Result<Summary> {
+    let events = EventLog::open(&plan.paths.events_file())?;
+    let shared = Arc::new(Shared { driver, plan: plan.clone(), events, live: Mutex::new(BTreeMap::new()) });
+    let mut queue: VecDeque<Exec> = plan_execs(&plan).into_iter().filter(|exec| !skip.contains(&exec.id)).collect();
+    let total = queue.len();
+    let mut summary = Summary::default();
+    let mut set = JoinSet::new();
+    // A execução de cada tarefa, para a que cair entrar no resumo com o nome.
+    let mut tasks: std::collections::HashMap<tokio::task::Id, String> = std::collections::HashMap::new();
+    tokio::pin!(interrupt);
+    loop {
+        while set.len() < plan.parallel.max(1) {
+            let Some(exec) = queue.pop_front() else { break };
+            eprintln!("hangar-server bench: começando {} (sessão {})", exec.id, exec.session);
+            let id = exec.id.clone();
+            tasks.insert(set.spawn(run_exec(shared.clone(), exec)).id(), id);
+        }
+        if set.is_empty() {
+            break;
+        }
+        tokio::select! {
+            joined = set.join_next() => match joined {
+                Some(Ok(result)) => {
+                    eprintln!("hangar-server bench: [{}/{total}] {}", summary.results.len() + 1, result_line(&result));
+                    summary.results.push(result);
+                }
+                Some(Err(error)) => {
+                    let exec_id = tasks.get(&error.id()).cloned().unwrap_or_default();
+                    shared.events.emit("failed", &exec_id, json!({"phase": "panic", "error": error.to_string()}));
+                    let result = ExecResult { exec_id, status: None, pct: None, error: Some(format!("a tarefa caiu: {error}")) };
+                    eprintln!("hangar-server bench: [{}/{total}] {}", summary.results.len() + 1, result_line(&result));
+                    summary.results.push(result);
+                }
+                None => {}
+            },
+            () = &mut interrupt => {
+                eprintln!("hangar-server bench: interrompido; fechando as sessões vivas");
+                set.abort_all();
+                while set.join_next().await.is_some() {}
+                summary.interrupted = true;
+                break;
+            }
+        }
+    }
+    // Também as de tarefa que caiu no meio.
+    let leftover: Vec<(String, String)> = shared.live().iter().map(|(name, exec)| (name.clone(), exec.clone())).collect();
+    for (name, exec) in leftover {
+        let closed = shared.driver.close(&name).await;
+        shared.events.emit("session_closed", &exec, json!({"session": name, "result": closed_label(&closed), "phase": "interrupt"}));
+        if matches!(closed, Closed::Closed | Closed::Gone) {
+            shared.live().remove(&name);
+        } else {
+            summary.left_open.push(name);
+        }
+    }
+    Ok(summary)
+}
+
+fn result_line(result: &ExecResult) -> String {
+    let status = result.status.unwrap_or("sem registro");
+    let pct = result.pct.map_or_else(String::new, |pct| format!(" {pct:.1}%"));
+    let error = result.error.as_deref().map_or_else(String::new, |error| format!(" — {}", error.lines().next().unwrap_or_default()));
+    format!("{}: {status}{pct}{error}", result.exec_id)
+}
+
+fn closed_label(closed: &Closed) -> String {
+    match closed {
+        Closed::Closed => "closed".to_owned(),
+        Closed::Gone => "gone".to_owned(),
+        Closed::KillUnconfirmed => "kill_unconfirmed".to_owned(),
+        Closed::Failed(detail) => format!("failed: {detail}"),
+    }
+}
+
+/// Problema que o Codex sem terminal mostra quando a conta bate no limite de uso.
+const CODEX_USAGE_LIMIT: &str = "codex_limite_uso";
+
+/// Como a espera terminou.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AgentEnd {
+    Done,
+    Asked,
+    Limited(Option<String>),
+    Error(String),
+    Timeout,
+}
+
+impl AgentEnd {
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Asked => "asked",
+            Self::Limited(_) => "account_limit",
+            Self::Error(_) => "agent_error",
+            Self::Timeout => "timeout",
+        }
+    }
+
+    /// Status do registro antes da nota; `None` = sem nota.
+    const fn graded_status(&self) -> Option<&'static str> {
+        match self {
+            Self::Done => Some("ok"),
+            Self::Asked => Some("asked"),
+            Self::Timeout => Some("timeout"),
+            Self::Limited(_) | Self::Error(_) => None,
+        }
+    }
+}
+
+/// Lê a lista até a sessão terminar. Terminou = `idle` por `settle` seguidos depois de ter trabalhado (estado
+/// `working` visto ou `last_reply_at` preenchido). 503 ou servidor fora = "não sei": tenta de novo até o prazo.
+/// Não depende do processo do agente terminar. `jsonl` fica com o último transcript que a linha mostrou.
+pub(crate) async fn wait<D: Driver>(driver: &D, name: &str, timeout: Duration, timing: &Timing, jsonl: &mut Option<String>) -> AgentEnd {
+    let deadline = Instant::now() + timeout;
+    let (mut worked, mut idle_since, mut missing) = (false, None::<Instant>, 0_u32);
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return AgentEnd::Timeout;
+        }
+        match driver.list().await {
+            Err(DriverError::Refused { status: 401 | 403, message, .. }) => return AgentEnd::Error(format!("lista recusada: {message}")),
+            Err(_) => {}
+            Ok(rows) => match rows.into_iter().find(|row| row.name == name) {
+                None => {
+                    missing += 1;
+                    if missing >= timing.missing_polls {
+                        return AgentEnd::Error("a sessão sumiu da lista".to_owned());
+                    }
+                }
+                Some(row) => {
+                    missing = 0;
+                    if row.jsonl.is_some() {
+                        jsonl.clone_from(&row.jsonl);
+                    }
+                    // O Codex sem terminal acusa a cota pelo problema, sem `limited`.
+                    if row.limited || row.problema.as_deref() == Some(CODEX_USAGE_LIMIT) {
+                        return AgentEnd::Limited(row.limit_reset);
+                    }
+                    match row.state.as_str() {
+                        "awaiting_input" => return AgentEnd::Asked,
+                        "working" => {
+                            worked = true;
+                            idle_since = None;
+                        }
+                        state => {
+                            if matches!(state, "dead" | "error") || row.problema.is_some() {
+                                let problem = row.problema.map_or_else(String::new, |code| format!(" ({code})"));
+                                return AgentEnd::Error(format!("sessão parada em {state}{problem}"));
+                            }
+                            worked |= row.last_reply_at.is_some();
+                            if worked {
+                                let since = *idle_since.get_or_insert_with(Instant::now);
+                                if since.elapsed() >= timing.settle {
+                                    return AgentEnd::Done;
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        }
+        tokio::time::sleep(timing.poll.min(deadline.saturating_duration_since(Instant::now()))).await;
+    }
+}
+
+/// Preâmbulo da suíte, enunciado e interface, nessa ordem.
+fn compose_prompt(suite: &Suite, case: &Case) -> Result<String, ExecError> {
+    let read = |path: &Path| std::fs::read_to_string(path).map_err(|source| copy::io_error(path, source));
+    let mut parts = Vec::new();
+    if let Some(preamble) = &suite.preamble {
+        parts.push(read(&suite.dir.join(preamble))?);
+    }
+    parts.push(read(&case.dir.join("prompt.md"))?);
+    let interface = case.dir.join("interface.md");
+    if interface.is_file() {
+        parts.push(read(&interface)?);
+    }
+    let parts: Vec<&str> = parts.iter().map(|part| part.trim()).filter(|part| !part.is_empty()).collect();
+    Ok(format!("{}\n", parts.join("\n\n")))
+}
+
+fn secs(duration: Duration) -> u64 {
+    u64::try_from((duration.as_millis() + 500) / 1000).unwrap_or(u64::MAX)
+}
+
+/// `git diff --name-status -z` contra a base (depois do `agent_diff`, que já pôs tudo no índice).
+async fn files_changed(copy: &PreparedCopy) -> Result<Vec<FileChange>, ExecError> {
+    let raw = copy::git(&copy.dir, ["diff", "--name-status", "-z", "--no-renames", copy.base_sha.as_str(), "--"]).await?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut parts = text.split('\0').filter(|part| !part.is_empty());
+    let mut out = Vec::new();
+    while let (Some(status), Some(path)) = (parts.next(), parts.next()) {
+        out.push(FileChange { path: path.to_owned(), status: status.to_owned() });
+    }
+    Ok(out)
+}
+
+/// Uma execução inteira. Nunca falha: o fim vira registro, ou fica sem `recorded` para a retomada.
+async fn run_exec<D: Driver>(shared: Arc<Shared<D>>, exec: Exec) -> ExecResult {
+    let plan = &shared.plan;
+    let case = &plan.cases[exec.case];
+    let competitor = &plan.competitors[exec.competitor];
+    let exec_dir = plan.paths.exec_dir(&exec.id);
+    let work = plan.paths.work_dir(&exec.id);
+    let mut record = Record::new(&plan.paths.run_id, &exec.id, &case.id, competitor, plan.env.as_str());
+    record.effective = EffectiveRecord {
+        code_mode: (plan.env == BenchEnv::Clean).then_some(false),
+        cli_version: plan.versions.get(competitor.harness.as_str()).cloned().flatten(),
+        ..EffectiveRecord::default()
+    };
+    let mut run = ExecRun { shared: &shared, exec: &exec, case, competitor, exec_dir, work, record, keep_agent_copy: false, error: None };
+    run.go().await;
+    run.finish()
+}
+
+struct ExecRun<'a, D> {
+    shared: &'a Shared<D>,
+    exec: &'a Exec,
+    case: &'a Case,
+    competitor: &'a Competitor,
+    exec_dir: PathBuf,
+    work: PathBuf,
+    record: Record,
+    /// A sessão não fechou com certeza: o agente pode seguir mexendo na cópia, que fica.
+    keep_agent_copy: bool,
+    error: Option<String>,
+}
+
+impl<D: Driver> ExecRun<'_, D> {
+    fn emit(&self, event: &str, extra: Value) {
+        self.shared.events.emit(event, &self.exec.id, extra);
+    }
+
+    /// Fase que falhou: o evento `failed` e o status do registro.
+    fn fail(&mut self, phase: &str, status: &'static str, error: &dyn std::fmt::Display) {
+        let message = error.to_string();
+        self.emit("failed", json!({"phase": phase, "status": status, "error": message}));
+        self.record.status = status;
+        self.error = Some(message);
+    }
+
+    async fn go(&mut self) {
+        let plan = &self.shared.plan;
+        // Sobra de uma tentativa interrompida: a sessão dela já foi fechada pela retomada.
+        for dir in [self.exec_dir.clone(), self.work.clone()] {
+            if let Err(error) = copy::remove_entry(&dir) {
+                return self.fail("reset", "setup_error", &error);
+            }
+        }
+        if let Err(source) = std::fs::create_dir_all(&self.exec_dir) {
+            let error = copy::io_error(&self.exec_dir, source);
+            return self.fail("reset", "setup_error", &error);
+        }
+        let Some(clone) = plan.repos.iter().find(|(name, _)| *name == self.case.repo).map(|(_, clone)| clone.clone()) else {
+            return self.fail("copy", "setup_error", &ExecError::MissingRepo { repo: self.case.repo.clone() });
+        };
+        let agent = match copy::prepare(&clone, self.case, &self.work.join("agent")).await {
+            Ok(agent) => agent,
+            Err(error) => return self.fail("copy", "setup_error", &error),
+        };
+        self.record.base_sha = Some(agent.base_sha.clone());
+        self.emit("copy_ready", json!({"base_sha": agent.base_sha, "copy": agent.dir}));
+        let started = Instant::now();
+        let setup = copy::run_setup(self.case, &agent.dir, &self.exec_dir.join("setup.log"), copy::SETUP_TIMEOUT).await;
+        let mut setup_time = started.elapsed();
+        self.record.time.setup_s = Some(secs(setup_time));
+        if let Err(error) = setup {
+            return self.fail("setup", "setup_error", &error);
+        }
+        let prompt = match compose_prompt(&plan.suite, self.case) {
+            Ok(prompt) => prompt,
+            Err(error) => return self.fail("prompt", "setup_error", &error),
+        };
+        if let Err(source) = std::fs::write(self.exec_dir.join("prompt.md"), &prompt) {
+            return self.fail("prompt", "setup_error", &copy::io_error(&self.exec_dir.join("prompt.md"), source));
+        }
+
+        let Some(end) = self.agent(&agent, &prompt).await else { return };
+
+        let Some(status) = end.graded_status() else {
+            self.record.status = if matches!(end, AgentEnd::Limited(_)) { "account_limit" } else { "agent_error" };
+            self.read_usage_and_leaks().await;
+            return;
+        };
+        self.record.status = status;
+        self.grade(&clone, &agent, &mut setup_time).await;
+        self.read_usage_and_leaks().await;
+    }
+
+    /// Abre, espera, lê a resposta e fecha. `None`: a sessão nem abriu (o registro já diz por quê).
+    async fn agent(&mut self, agent: &PreparedCopy, prompt: &str) -> Option<AgentEnd> {
+        let shared = self.shared;
+        let plan = &shared.plan;
+        let mut name = self.exec.session.clone();
+        shared.live().insert(name.clone(), self.exec.id.clone());
+        let cwd = agent.dir.to_string_lossy().into_owned();
+        let body = driver::open_body(&OpenSpec { name: &name, cwd: &cwd, competitor: self.competitor, env: plan.env, prompt });
+        let started = Instant::now();
+        let opened = match shared.driver.open(body).await {
+            Ok(opened) => opened,
+            Err(error) => {
+                // A abertura pode ter criado a sessão antes de falhar (prazo): fecha pelo nome.
+                self.close(&name).await;
+                self.fail("open", "agent_error", &error);
+                return None;
+            }
+        };
+        if opened.name != name {
+            let mut live = shared.live();
+            live.remove(&name);
+            live.insert(opened.name.clone(), self.exec.id.clone());
+            name.clone_from(&opened.name);
+        }
+        self.record.session = Some(name.clone());
+        if plan.env == BenchEnv::Clean && !opened.env_left_on.is_empty() {
+            self.record.env = "clean_partial".to_owned();
+        }
+        self.record.env_left_on.clone_from(&opened.env_left_on);
+        self.record.env_removed.clone_from(&opened.env_removed);
+        self.emit("session_opened", json!({"session": name, "env": self.record.env, "env_left_on": opened.env_left_on,
+            "env_removed": opened.env_removed}));
+
+        let mut jsonl = opened.jsonl.clone();
+        let timeout = Duration::from_secs(self.case.agent_timeout_s);
+        let end = wait(shared.driver.as_ref(), &name, timeout, &plan.timing, &mut jsonl).await;
+        self.record.time.agent_s = Some(secs(started.elapsed()));
+        let detail = match &end {
+            AgentEnd::Error(detail) => Some(detail.clone()),
+            AgentEnd::Limited(reset) => reset.clone(),
+            _ => None,
+        };
+        self.emit("agent_done", json!({"outcome": end.label(), "detail": detail}));
+        if let AgentEnd::Error(detail) = &end {
+            self.error = Some(detail.clone());
+        }
+
+        tokio::time::sleep(plan.timing.read_delay).await;
+        // O Codex sem terminal pode mostrar o transcript só depois da primeira resposta.
+        if let Ok(rows) = shared.driver.list().await
+            && let Some(path) = rows.into_iter().find(|row| row.name == name).and_then(|row| row.jsonl)
+        {
+            jsonl = Some(path);
+        }
+        self.record.transcript = jsonl;
+        let history_error = match shared.driver.history(&name).await {
+            Ok(events) => {
+                let reply = driver::last_reply(&events);
+                match std::fs::write(self.exec_dir.join("reply.md"), reply) {
+                    Ok(()) => {
+                        self.record.reply_file = Some("reply.md");
+                        None
+                    }
+                    Err(error) => Some(error.to_string()),
+                }
+            }
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(error) = history_error {
+            self.emit("failed", json!({"phase": "history", "error": error}));
+        }
+        self.close(&name).await;
+        Some(end)
+    }
+
+    /// Fecha e anota; sem confirmação, a cópia do agente fica e o nome segue na lista das vivas.
+    async fn close(&mut self, name: &str) {
+        let closed = self.shared.driver.close(name).await;
+        self.emit("session_closed", json!({"session": name, "result": closed_label(&closed)}));
+        match closed {
+            Closed::Closed | Closed::Gone => {
+                self.shared.live().remove(name);
+            }
+            Closed::KillUnconfirmed | Closed::Failed(_) => self.keep_agent_copy = true,
+        }
+    }
+
+    /// Diff, cópia da nota, `setup` dela e comando de nota.
+    async fn grade(&mut self, clone: &Path, agent: &PreparedCopy, setup_time: &mut Duration) {
+        let diff = match copy::agent_diff(agent).await {
+            Ok(diff) => diff,
+            Err(error) => return self.fail("diff", "grade_error", &error),
+        };
+        let diff_file = self.exec_dir.join("diff.patch");
+        if let Err(source) = std::fs::write(&diff_file, &diff) {
+            return self.fail("diff", "grade_error", &copy::io_error(&diff_file, source));
+        }
+        match files_changed(agent).await {
+            Ok(files) => self.record.files_changed = files,
+            Err(error) => self.emit("failed", json!({"phase": "files_changed", "error": error.to_string()})),
+        }
+        let grade_copy = match grade::prepare_copy(clone, self.case, &diff, &self.work.join("grade")).await {
+            Ok(copy) => copy,
+            Err(error) => return self.fail("grade_copy", "grade_error", &error),
+        };
+        let log = self.exec_dir.join("grade.log");
+        let started = Instant::now();
+        let setup = copy::run_setup(self.case, &grade_copy.dir, &log, copy::SETUP_TIMEOUT).await;
+        *setup_time += started.elapsed();
+        self.record.time.setup_s = Some(secs(*setup_time));
+        let results = match setup {
+            Ok(()) => {
+                let started = Instant::now();
+                let ran = grade::run_command(self.case, &grade_copy.dir, &self.exec_dir.join("junit.xml"), &log).await;
+                self.record.time.grade_s = Some(secs(started.elapsed()));
+                match ran {
+                    Ok(results) => results,
+                    Err(error) => return self.fail("grade", "grade_error", &error),
+                }
+            }
+            // A cópia do agente passou no mesmo `setup`: quem o quebrou foi o diff. Tudo conta como falha.
+            Err(error @ ExecError::Setup { .. }) => {
+                self.record.grade_note = Some("setup_failed_after_agent_diff");
+                self.emit("failed", json!({"phase": "grade_setup", "error": error.to_string(), "grade_note": "setup_failed_after_agent_diff"}));
+                Results::new()
+            }
+            Err(error) => return self.fail("grade_setup", "grade_error", &error),
+        };
+        let grading = grade::score(&self.case.tests, &results);
+        self.emit("graded", json!({"score": grading.score, "grade_note": self.record.grade_note}));
+        self.record.score = Some(grading.score);
+        self.record.failed = grading.failed;
+    }
+
+    /// Tokens, custo, turnos, efetivos e vazamento pelo transcript. O esforço pedido que não rodou invalida.
+    async fn read_usage_and_leaks(&mut self) {
+        let Some(transcript) = self.record.transcript.clone().map(PathBuf::from) else { return };
+        let plan = &self.shared.plan;
+        let harness = self.competitor.harness;
+        let engine = self.competitor.engine.is_some();
+        let pricing = plan.pricing.clone();
+        let patterns = Patterns {
+            suite: plan.suite.dir.clone(),
+            bench_root: plan.paths.root.clone(),
+            own_copy: self.work.join("agent"),
+            repos: plan.repos.iter().map(|(_, clone)| clone.clone()).collect(),
+            solution_commit: self.case.solution_commit.clone(),
+        };
+        let read = tokio::task::spawn_blocking(move || {
+            (usage::read(harness, &transcript, engine, &pricing), leak::scan(harness, &transcript, &patterns))
+        })
+        .await;
+        let (usage, leaks) = match read {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.emit("failed", json!({"phase": "usage", "error": error.to_string()}));
+                return;
+            }
+        };
+        match usage {
+            Ok(usage) => {
+                self.record.tokens = Some(usage.tokens);
+                self.record.tokens_scope = Some(usage.tokens_scope);
+                self.record.cost = usage.cost;
+                self.record.turns = Some(usage.turns);
+                self.record.effective.model = usage.effective.model;
+                self.record.effective.permission = usage.effective.permission;
+                let check = usage::check_effort(self.competitor.effort.as_deref(), usage.effective.effort.as_deref());
+                self.record.effective.effort = usage.effective.effort;
+                if check == EffortCheck::NotApplied && matches!(self.record.status, "ok" | "timeout" | "asked") {
+                    self.record.status = "invalid";
+                    self.record.invalid_reason = Some(usage::EFFORT_NOT_APPLIED.to_owned());
+                }
+            }
+            Err(error) => {
+                self.record.cost.null_reason = Some("transcript_unreadable");
+                self.emit("failed", json!({"phase": "usage", "error": error.to_string()}));
+            }
+        }
+        match leaks {
+            Ok(leaks) => self.record.leak_suspects = leaks,
+            Err(error) => self.emit("failed", json!({"phase": "leak", "error": error.to_string()})),
+        }
+    }
+
+    /// Grava o registro e apaga as cópias (a do agente só depois de a sessão fechar).
+    fn finish(mut self) -> ExecResult {
+        let written = self.record.write(&self.exec_dir);
+        let status = match written {
+            Ok(()) => {
+                self.emit("recorded", json!({"status": self.record.status}));
+                Some(self.record.status)
+            }
+            Err(error) => {
+                self.emit("failed", json!({"phase": "record", "error": error.to_string()}));
+                self.error.get_or_insert_with(|| format!("record.json: {error}"));
+                None
+            }
+        };
+        if !self.shared.plan.keep_copies {
+            let target = if self.keep_agent_copy { self.work.join("grade") } else { self.work.clone() };
+            if let Err(error) = copy::remove_entry(&target) {
+                eprintln!("hangar-server bench: {}: a cópia {} não saiu: {error}", self.exec.id, target.display());
+                self.emit("failed", json!({"phase": "cleanup", "error": error.to_string()}));
+            }
+        }
+        if self.keep_agent_copy {
+            eprintln!(
+                "hangar-server bench: {}: a sessão não fechou com certeza; cópia mantida em {} (o run --resume {} fecha a sessão e apaga a cópia)",
+                self.exec.id,
+                self.work.display(),
+                self.shared.plan.paths.run_id
+            );
+        }
+        ExecResult { exec_id: self.exec.id.clone(), status, pct: self.record.score.as_ref().map(|score| score.pct), error: self.error }
+    }
+}
+
+/// `<cli> --version` dos harness usados, com prazo; falhou, nulo.
+pub(crate) async fn cli_versions(harnesses: &BTreeSet<&'static str>) -> BTreeMap<String, Option<String>> {
+    let mut out = BTreeMap::new();
+    for harness in harnesses {
+        let program = match *harness {
+            "claude" => "claude",
+            "codex" => "codex",
+            _ => "agy",
+        };
+        let mut command = tokio::process::Command::new(program);
+        command.arg("--version").stdin(std::process::Stdio::null()).kill_on_drop(true);
+        let version = match tokio::time::timeout(Duration::from_secs(20), command.output()).await {
+            Ok(Ok(output)) if output.status.success() => {
+                String::from_utf8_lossy(&output.stdout).lines().next().map(|line| line.trim().to_owned()).filter(|line| !line.is_empty())
+            }
+            _ => None,
+        };
+        out.insert((*harness).to_owned(), version);
+    }
+    out
+}
+
+/// Commit da suíte e se ela tem mudança fora dele; pasta fora do git, commit nulo.
+pub(crate) async fn suite_commit(dir: &Path) -> (Option<String>, bool) {
+    let Ok(head) = copy::git(dir, ["rev-parse", "HEAD"]).await else { return (None, false) };
+    let commit = String::from_utf8_lossy(&head).trim().to_owned();
+    let dirty = copy::git(dir, ["status", "--porcelain"]).await.map_or(true, |status| !status.iter().all(u8::is_ascii_whitespace));
+    (Some(commit), dirty)
+}
+
+/// Os harness dos competidores, pelo nome do arquivo.
+pub(crate) fn harnesses(competitors: &[Competitor]) -> BTreeSet<&'static str> {
+    competitors.iter().map(|competitor| competitor.harness.as_str()).collect()
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::driver::{Opened, Row};
+    use crate::suite::Harness;
+    use crate::grade::tests::toy::{self, GRADE, NEW_DOBRO, NEW_SOMA, OLD, Toy};
+
+    const FAST: Timing = Timing { poll: Duration::from_millis(10), settle: Duration::from_millis(30), read_delay: Duration::ZERO, missing_polls: 3 };
+
+    /// Sessão falsa: o comportamento vem do `model` do competidor (ou de `override_model`).
+    struct FakeSession {
+        cwd: PathBuf,
+        model: String,
+        polls: u32,
+        jsonl: String,
+    }
+
+    #[derive(Default)]
+    struct FakeDriver {
+        sessions: Mutex<BTreeMap<String, FakeSession>>,
+        opened: Mutex<Vec<Value>>,
+        closed: Mutex<Vec<String>>,
+        transcripts: PathBuf,
+        kill_unconfirmed: std::sync::atomic::AtomicBool,
+        override_model: Mutex<Option<String>>,
+        peak: AtomicUsize,
+        /// Sinal para o "Ctrl+C" do teste: uma sessão `hang` abriu.
+        hang_opened: tokio::sync::Notify,
+    }
+
+    impl FakeDriver {
+        fn new(transcripts: PathBuf) -> Self {
+            Self { transcripts, ..Self::default() }
+        }
+
+        fn closed(&self) -> Vec<String> {
+            self.closed.lock().unwrap().clone()
+        }
+
+        fn live(&self) -> usize {
+            self.sessions.lock().unwrap().len()
+        }
+
+        /// Uma resposta do Claude com uso e esforço `high`.
+        fn transcript(&self, name: &str) -> String {
+            let path = self.transcripts.join(format!("{name}.jsonl"));
+            std::fs::create_dir_all(&self.transcripts).unwrap();
+            let line = json!({"type": "assistant", "timestamp": "2026-12-14T12:00:00.000Z", "requestId": "r1", "effort": "high",
+                "message": {"id": "m1", "model": "claude-opus-5-5", "role": "assistant", "content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}],
+                    "usage": {"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0, "output_tokens": 5}}});
+            std::fs::write(&path, format!("{line}\n")).unwrap();
+            path.to_string_lossy().into_owned()
+        }
+    }
+
+    impl Driver for FakeDriver {
+        async fn open(&self, body: Value) -> Result<Opened, DriverError> {
+            self.opened.lock().unwrap().push(body.clone());
+            let name = body["name"].as_str().unwrap().to_owned();
+            let model = self.override_model.lock().unwrap().clone().unwrap_or_else(|| body["model"].as_str().unwrap().to_owned());
+            let jsonl = self.transcript(&name);
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions.insert(name.clone(), FakeSession { cwd: PathBuf::from(body["cwd"].as_str().unwrap()), model, polls: 0, jsonl: jsonl.clone() });
+            self.peak.fetch_max(sessions.len(), Ordering::SeqCst);
+            if sessions[&name].model == "hang" {
+                self.hang_opened.notify_one();
+            }
+            Ok(Opened { name, jsonl: Some(jsonl), env_left_on: Vec::new(), env_removed: Vec::new() })
+        }
+
+        async fn list(&self) -> Result<Vec<Row>, DriverError> {
+            let mut sessions = self.sessions.lock().unwrap();
+            let mut rows = Vec::new();
+            for (name, session) in sessions.iter_mut() {
+                session.polls += 1;
+                let mut row = Row { name: name.clone(), state: "working".into(), jsonl: Some(session.jsonl.clone()), ..Row::default() };
+                match (session.model.as_str(), session.polls) {
+                    ("vanish", _) => continue,
+                    ("hang", _) | (_, 1) => {}
+                    ("ask", _) => row.state = "awaiting_input".into(),
+                    ("limit", _) => {
+                        row.state = "idle".into();
+                        row.limited = true;
+                        row.limit_reset = Some("18h".into());
+                    }
+                    (model, polls) => {
+                        if model == "solve" && polls == 2 {
+                            std::fs::write(session.cwd.join("soma.txt"), "certo\n").unwrap();
+                            std::fs::write(session.cwd.join("dobro.txt"), "certo\n").unwrap();
+                        }
+                        row.state = "idle".into();
+                        row.last_reply_at = Some(1.0);
+                    }
+                }
+                rows.push(row);
+            }
+            Ok(rows)
+        }
+
+        async fn history(&self, name: &str) -> Result<Vec<Value>, DriverError> {
+            let model = self.sessions.lock().unwrap().get(name).map(|session| session.model.clone());
+            assert_ne!(model.as_deref(), Some("panic"), "pânico de propósito no meio da execução");
+            Ok(vec![json!({"kind": "user_msg", "text": "faça"}), json!({"kind": "assistant_msg", "text": "pronto"})])
+        }
+
+        async fn close(&self, name: &str) -> Closed {
+            self.closed.lock().unwrap().push(name.to_owned());
+            if self.kill_unconfirmed.load(Ordering::SeqCst) {
+                return Closed::KillUnconfirmed;
+            }
+            match self.sessions.lock().unwrap().remove(name) {
+                Some(_) => Closed::Closed,
+                None => Closed::Gone,
+            }
+        }
+    }
+
+    fn competitor(id: &str, model: &str, effort: Option<&str>) -> Competitor {
+        Competitor {
+            id: id.into(),
+            name: id.into(),
+            harness: Harness::Claude,
+            model: model.into(),
+            effort: effort.map(str::to_owned),
+            account: None,
+            engine: None,
+            engine_account: None,
+        }
+    }
+
+    fn make_plan(toy: &Toy, competitors: Vec<Competitor>, parallel: usize, keep_copies: bool) -> Arc<Plan> {
+        let suite = Suite::load(&toy.root.path().join("suite")).unwrap();
+        Arc::new(Plan {
+            paths: RunPaths { root: toy.root.path().join("bench"), run_id: "abc123-20261214-120000".into() },
+            suite,
+            cases: vec![toy.case.clone()],
+            competitors,
+            env: BenchEnv::Clean,
+            repos: vec![("toy".into(), toy.clone.clone())],
+            parallel,
+            keep_copies,
+            versions: BTreeMap::from([("claude".to_owned(), Some("9.9.9 (Claude Code)".to_owned()))]),
+            timing: FAST,
+            pricing: Arc::new(Pricing::load(&toy.root.path().join("pricing"))),
+        })
+    }
+
+    fn record_of(plan: &Plan, exec: &str) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(plan.paths.exec_dir(exec).join("record.json")).unwrap()).unwrap()
+    }
+
+    fn events_of(plan: &Plan, exec: &str) -> Vec<String> {
+        std::fs::read_to_string(plan.paths.events_file())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["exec_id"] == exec)
+            .map(|event| event["event"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    async fn run_all(driver: &Arc<FakeDriver>, plan: &Arc<Plan>) -> Summary {
+        run(driver.clone(), plan.clone(), &BTreeSet::new(), std::future::pending()).await.unwrap()
+    }
+
+    #[test]
+    fn queue_interleaves_competitors_case_by_case() {
+        let toy = toy::standard();
+        let mut other = toy.case.clone();
+        other.id = "TOY-2".into();
+        let mut plan = Arc::into_inner(make_plan(&toy, vec![competitor("a", "solve", None), competitor("b", "solve", None)], 1, false)).unwrap();
+        plan.cases.push(other);
+        let ids: Vec<String> = plan_execs(&plan).into_iter().map(|exec| exec.id).collect();
+        assert_eq!(ids, ["TOY-1__a", "TOY-1__b", "TOY-2__a", "TOY-2__b"]);
+        assert_eq!(plan_execs(&plan)[0].session, "bench-abc123-TOY-1-a");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn solved_execution_leaves_a_complete_record_and_no_copy() {
+        let toy = toy::standard();
+        let plan = make_plan(&toy, vec![competitor("cc", "solve", Some("high"))], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        let summary = run_all(&driver, &plan).await;
+        assert_eq!(summary.results, [ExecResult { exec_id: "TOY-1__cc".into(), status: Some("ok"), pct: Some(100.0), error: None }]);
+        let record = record_of(&plan, "TOY-1__cc");
+        assert_eq!(record["status"], "ok");
+        assert_eq!(record["score"], json!({"new_ok": 2, "new_total": 2, "pct": 100.0, "regressions": 0, "missing_ids": 0}));
+        assert_eq!(record["files_changed"], json!([{"path": "dobro.txt", "status": "A"}, {"path": "soma.txt", "status": "M"}]));
+        assert_eq!(record["tokens"], json!({"input": 10, "cache_read": 100, "cache_write": 0, "output": 5}));
+        assert_eq!((record["turns"].as_u64(), record["env"].as_str()), (Some(1), Some("clean")));
+        assert_eq!(record["effective"]["effort"], "high");
+        assert_eq!(record["effective"]["code_mode"], false);
+        assert_eq!(record["effective"]["cli_version"], "9.9.9 (Claude Code)");
+        assert_eq!((record["session"].as_str(), record["reply_file"].as_str()), (Some("bench-abc123-TOY-1-cc"), Some("reply.md")));
+        assert!(record["base_sha"].as_str().is_some_and(|sha| sha.len() == 40), "{record}");
+        assert!(record["time"]["agent_s"].is_u64() && record["time"]["setup_s"].is_u64() && record["time"]["grade_s"].is_u64(), "{record}");
+        let exec_dir = plan.paths.exec_dir("TOY-1__cc");
+        assert_eq!(std::fs::read_to_string(exec_dir.join("reply.md")).unwrap(), "pronto");
+        assert!(std::fs::read_to_string(exec_dir.join("prompt.md")).unwrap().contains("Faça a soma e o dobro."));
+        assert!(exec_dir.join("diff.patch").is_file() && exec_dir.join("junit.xml").is_file());
+        assert_eq!(events_of(&plan, "TOY-1__cc"), ["copy_ready", "session_opened", "agent_done", "session_closed", "graded", "recorded"]);
+        assert!(!plan.paths.work_dir("TOY-1__cc").exists(), "cópia apagada depois da nota");
+        assert_eq!(driver.closed(), ["bench-abc123-TOY-1-cc"]);
+        let body = &driver.opened.lock().unwrap()[0];
+        assert_eq!((body["bench_env"].as_str(), body["headless"].as_bool()), (Some("clean"), Some(true)));
+        assert!(body["initial_prompt"].as_str().unwrap().contains("Faça a soma e o dobro."));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn parallel_limit_holds_and_each_competitor_gets_its_record() {
+        let toy = toy::standard();
+        let competitors = vec![competitor("a", "solve", None), competitor("b", "nothing", None), competitor("c", "nothing", None)];
+        let plan = make_plan(&toy, competitors, 2, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        let summary = run_all(&driver, &plan).await;
+        assert_eq!(summary.results.len(), 3);
+        assert!(driver.peak.load(Ordering::SeqCst) <= 2, "mais de 2 vivas");
+        assert_eq!(record_of(&plan, "TOY-1__b")["score"]["pct"], 0.0);
+        assert_eq!(record_of(&plan, "TOY-1__a")["score"]["pct"], 100.0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ask_limit_and_vanish_end_the_wait_with_their_status() {
+        let toy = toy::standard();
+        let competitors = vec![competitor("ask", "ask", None), competitor("lim", "limit", None), competitor("gone", "vanish", None)];
+        let plan = make_plan(&toy, competitors, 3, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        run_all(&driver, &plan).await;
+        let asked = record_of(&plan, "TOY-1__ask");
+        assert_eq!((asked["status"].as_str(), asked["score"]["new_total"].as_u64()), (Some("asked"), Some(2)), "asked dá nota");
+        let limited = record_of(&plan, "TOY-1__lim");
+        assert_eq!((limited["status"].as_str(), &limited["score"]), (Some("account_limit"), &Value::Null), "limite fica sem nota");
+        assert_eq!(record_of(&plan, "TOY-1__gone")["status"], "agent_error");
+        assert_eq!(driver.live(), 0, "todas fechadas");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn timeout_closes_and_grades_what_is_there() {
+        let tests = format!("[tests]\nnew = [\"{NEW_SOMA}\", \"{NEW_DOBRO}\"]\npassing = [\"{OLD}\"]\n");
+        let toy = toy::toy(&tests, "agent_timeout_s = 1\n", GRADE, 120);
+        let plan = make_plan(&toy, vec![competitor("cc", "hang", None)], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        run_all(&driver, &plan).await;
+        let record = record_of(&plan, "TOY-1__cc");
+        assert_eq!((record["status"].as_str(), record["score"]["pct"].as_f64()), (Some("timeout"), Some(0.0)));
+        assert_eq!(driver.closed(), ["bench-abc123-TOY-1-cc"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn setup_broken_by_the_diff_scores_zero_and_setup_broken_at_start_is_setup_error() {
+        let tests = format!("[tests]\nnew = [\"{NEW_SOMA}\", \"{NEW_DOBRO}\"]\npassing = [\"{OLD}\"]\n");
+        // Passa na partida; com o dobro.txt que o agente cria, falha.
+        let toy = toy::toy(&tests, "setup = [\"test ! -f dobro.txt\"]\n", GRADE, 120);
+        let plan = make_plan(&toy, vec![competitor("cc", "solve", None)], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        run_all(&driver, &plan).await;
+        let record = record_of(&plan, "TOY-1__cc");
+        assert_eq!((record["status"].as_str(), record["grade_note"].as_str()), (Some("ok"), Some("setup_failed_after_agent_diff")));
+        assert_eq!((record["score"]["pct"].as_f64(), record["score"]["regressions"].as_u64()), (Some(0.0), Some(1)));
+
+        let broken = toy::toy(&tests, "setup = [\"exit 3\"]\n", GRADE, 120);
+        let broken_plan = make_plan(&broken, vec![competitor("cc", "solve", None)], 1, false);
+        let driver = Arc::new(FakeDriver::new(broken.root.path().join("transcripts")));
+        run_all(&driver, &broken_plan).await;
+        assert_eq!(record_of(&broken_plan, "TOY-1__cc")["status"], "setup_error");
+        assert!(driver.opened.lock().unwrap().is_empty(), "sem sessão quando o setup da partida falha");
+        assert_eq!(events_of(&broken_plan, "TOY-1__cc"), ["copy_ready", "failed", "recorded"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn task_that_panics_is_an_execution_without_record_and_its_session_closes() {
+        let toy = toy::standard();
+        let plan = make_plan(&toy, vec![competitor("cc", "panic", None)], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        let summary = run_all(&driver, &plan).await;
+        assert_eq!(summary.results.len(), 1);
+        let result = &summary.results[0];
+        assert_eq!((result.exec_id.as_str(), result.status), ("TOY-1__cc", None));
+        assert!(result.error.as_deref().is_some_and(|error| error.starts_with("a tarefa caiu")), "{result:?}");
+        assert_eq!(driver.live(), 0, "a sessão da tarefa que caiu fecha no fim");
+        assert!(events_of(&plan, "TOY-1__cc").contains(&"failed".to_owned()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn effort_that_did_not_run_invalidates() {
+        let toy = toy::standard();
+        // O transcript falso grava `high`.
+        let plan = make_plan(&toy, vec![competitor("cc", "solve", Some("low"))], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        run_all(&driver, &plan).await;
+        let record = record_of(&plan, "TOY-1__cc");
+        assert_eq!((record["status"].as_str(), record["invalid_reason"].as_str()), (Some("invalid"), Some("esforço não aplicado")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kill_unconfirmed_keeps_the_agent_copy() {
+        let toy = toy::standard();
+        let plan = make_plan(&toy, vec![competitor("cc", "solve", None)], 1, false);
+        let driver = Arc::new(FakeDriver { kill_unconfirmed: true.into(), ..FakeDriver::new(toy.root.path().join("transcripts")) });
+        let summary = run_all(&driver, &plan).await;
+        assert!(plan.paths.work_dir("TOY-1__cc").join("agent").is_dir(), "a cópia fica");
+        assert!(!plan.paths.work_dir("TOY-1__cc").join("grade").exists());
+        assert_eq!(record_of(&plan, "TOY-1__cc")["status"], "ok");
+        // O fim da rodada tenta de novo e devolve o nome que não fechou.
+        assert_eq!(summary.left_open, ["bench-abc123-TOY-1-cc"]);
+
+        // A retomada fecha a sessão da execução já registrada e leva a cópia.
+        driver.kill_unconfirmed.store(false, Ordering::SeqCst);
+        let events = crate::record::read_events(&plan.paths.events_file()).unwrap();
+        assert_eq!(events.unclosed.get("TOY-1__cc").map(String::as_str), Some("bench-abc123-TOY-1-cc"));
+        let leftovers = close_leftovers(driver.as_ref(), &plan, &events).await;
+        assert_eq!((leftovers.closed_late.as_slice(), leftovers.blocked.len()), (["bench-abc123-TOY-1-cc".to_owned()].as_slice(), 0));
+        assert_eq!(driver.live(), 0);
+        assert!(!plan.paths.work_dir("TOY-1__cc").exists(), "a cópia saiu depois de a sessão fechar");
+        assert!(crate::record::read_events(&plan.paths.events_file()).unwrap().unclosed.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn interrupt_closes_live_sessions_and_resume_finishes_only_what_was_missing() {
+        let toy = toy::standard();
+        // Uma por vez: `b` só abre depois de `a` ter registro.
+        let plan = make_plan(&toy, vec![competitor("a", "nothing", None), competitor("b", "hang", None)], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        // "Ctrl+C" quando `b` abriu e segue trabalhando.
+        let interrupt = {
+            let driver = driver.clone();
+            async move { driver.hang_opened.notified().await }
+        };
+        let summary = run(driver.clone(), plan.clone(), &BTreeSet::new(), interrupt).await.unwrap();
+        assert!(summary.interrupted);
+        assert_eq!(driver.live(), 0, "a viva fechou antes de sair");
+        assert!(driver.closed().contains(&"bench-abc123-TOY-1-b".to_owned()));
+        assert!(plan.paths.exec_dir("TOY-1__a").join("record.json").is_file());
+        assert!(!plan.paths.exec_dir("TOY-1__b").join("record.json").exists());
+
+        // Queda dura depois: a sessão de `b` ficou aberta no servidor.
+        driver.open(json!({"name": "bench-abc123-TOY-1-b", "cwd": "/nada", "model": "hang"})).await.unwrap();
+        *driver.override_model.lock().unwrap() = Some("solve".into());
+        let events = crate::record::read_events(&plan.paths.events_file()).unwrap();
+        assert_eq!(events.recorded, BTreeSet::from(["TOY-1__a".to_owned()]));
+        let leftovers = close_leftovers(driver.as_ref(), &plan, &events).await;
+        assert!(leftovers.blocked.is_empty() && leftovers.still_open.is_empty());
+        assert_eq!(driver.live(), 0, "a retomada fechou a sobra pelo nome");
+        let opened_before = driver.opened.lock().unwrap().len();
+        let summary = run(driver.clone(), plan.clone(), &events.recorded, std::future::pending()).await.unwrap();
+        assert_eq!(summary.results.iter().map(|r| r.exec_id.as_str()).collect::<Vec<_>>(), ["TOY-1__b"]);
+        assert_eq!(driver.opened.lock().unwrap().len(), opened_before + 1, "só a que faltava abriu");
+        assert_eq!(record_of(&plan, "TOY-1__b")["score"]["pct"], 100.0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wait_treats_unknown_as_retry_and_needs_work_before_idle() {
+        struct Script(Mutex<VecDeque<Result<Vec<Row>, DriverError>>>);
+        impl Driver for Script {
+            async fn open(&self, _: Value) -> Result<Opened, DriverError> { unreachable!() }
+            async fn list(&self) -> Result<Vec<Row>, DriverError> {
+                self.0.lock().unwrap().pop_front().unwrap_or_else(|| Ok(vec![Row { name: "s".into(), state: "idle".into(), ..Row::default() }]))
+            }
+            async fn history(&self, _: &str) -> Result<Vec<Value>, DriverError> { unreachable!() }
+            async fn close(&self, _: &str) -> Closed { unreachable!() }
+        }
+        let row = |state: &str| Ok(vec![Row { name: "s".into(), state: state.into(), jsonl: Some("/t.jsonl".into()), ..Row::default() }]);
+        // Idle sem ter trabalhado não termina; 503 no meio não derruba.
+        let script = Script(Mutex::new(VecDeque::from([row("idle"), Err(DriverError::Unknown("503".into())), row("working"), row("idle")])));
+        let mut jsonl = None;
+        let end = wait(&script, "s", Duration::from_secs(5), &FAST, &mut jsonl).await;
+        assert_eq!((end, jsonl.as_deref()), (AgentEnd::Done, Some("/t.jsonl")));
+
+        let codex = Script(Mutex::new(VecDeque::from([Ok(vec![Row { name: "s".into(), state: "idle".into(),
+            problema: Some("codex_limite_uso".into()), ..Row::default() }])])));
+        assert_eq!(wait(&codex, "s", Duration::from_secs(5), &FAST, &mut None).await, AgentEnd::Limited(None), "a cota do Codex é limite, não erro");
+
+        let never = Script(Mutex::new(VecDeque::new()));
+        let end = wait(&never, "s", Duration::from_millis(200), &FAST, &mut None).await;
+        assert_eq!(end, AgentEnd::Timeout, "sem working nem resposta, idle não é fim");
+    }
+}

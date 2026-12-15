@@ -89,6 +89,15 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     let (parts, body) = req.into_parts();
     let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else { return too_large(&parts.headers) };
     let Some(terminal) = terminal_field(&parts.headers, &bytes) else { return invalid_body(&parts.headers) };
+    if terminal {
+        let (home, owned) = (st.accounts.env.home.clone(), name.clone());
+        if let Ok(Some(env)) = tokio::task::spawn_blocking(move || bench_env_of(&home, &owned)).await {
+            let mut response = json_response(StatusCode::BAD_REQUEST, super::detail_body("bench_env_conflict",
+                "a sessão da bancada só roda sem terminal", json!({"bench_env": env, "field": "terminal"})));
+            cors(&parts.headers, response.headers_mut());
+            return response;
+        }
+    }
     let panels = Some(st.term.clone());
     let (st2, owned) = (st.clone(), name.clone());
     let outcome = detached_relaunch(async move {
@@ -112,6 +121,16 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     let mut response = json_response(status, body);
     cors(&parts.headers, response.headers_mut());
     response
+}
+
+/// A marca da bancada da sessão `name` (Claude e Codex pelo spec vivo; Antigravity pelo registro da chave do sidecar):
+/// abrir o terminal nela tiraria o ambiente medido.
+fn bench_env_of(home: &std::path::Path, name: &str) -> Option<crate::session_open::BenchEnv> {
+    use crate::session_open::record;
+    if let Some(spec) = record::live(home, name).ok().flatten() { return spec.bench_env; }
+    let dir = crate::runtime::antigravity_sidecar::dir(home);
+    let meta = crate::runtime::codex_sidecar::read(&crate::runtime::codex_sidecar::path(&dir, name)).ok().flatten()?;
+    record::read(home, meta.get("key")?.as_str()?).ok().flatten()?.bench_env
 }
 
 /// O corpo opcional de `POST /recarregar`: vazio ou `{}` = recarga completa; `{"plugins_only": true}` (ou query
@@ -533,6 +552,21 @@ mod tests {
             bootstrap: String::new(), secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into() }));
         st.login_guests.store.create("Ana", home.to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
         st
+    }
+
+    /// Pedir o terminal numa sessão da bancada é recusado: a marca vem do registro, também com o sidecar sem ela.
+    #[test]
+    fn the_bench_mark_of_a_session_is_found_by_its_name() {
+        use crate::session_open::{BenchEnv, record};
+        let home = tempfile::tempdir().unwrap();
+        let key = "ef".repeat(16);
+        let meta = json!({"name": "banc", "key": key, "cwd": "/w", "session_id": "33333333-3333-4333-8333-333333333333", "bench_env": "user"});
+        record::write(home.path(), &record::claude_from_meta(&meta, "banc", 1.0).unwrap()).unwrap();
+        let sidecars = home.path().join(".hangar/claude-headless");
+        std::fs::create_dir_all(&sidecars).unwrap();
+        std::fs::write(sidecars.join("banc.json"), json!({"name": "banc", "key": key, "cwd": "/w"}).to_string()).unwrap();
+        assert_eq!(bench_env_of(home.path(), "banc"), Some(BenchEnv::User));
+        assert_eq!(bench_env_of(home.path(), "outra"), None);
     }
 
     /// A vida da sessão sem terminal é a chave do sidecar dela.

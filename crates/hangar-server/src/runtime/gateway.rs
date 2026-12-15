@@ -2374,9 +2374,9 @@ impl RuntimeRegistry {
         }
         let queue = QueueActor::start(store,lease);
         let shared_recorded = super::codex_pool::is_shared_cano(&target.metadata["cano"]);
-        let use_codex_pool = target.provider == "codex"
-            && launch.is_some()
-            && super::codex_pool::enabled()
+        // A bancada limpa leva `-c` próprias, que valem para o processo inteiro: app-server só dela.
+        let use_codex_pool = launch.is_some()
+            && super::codex_launch::shared_pool(&target.provider,&target.metadata,super::codex_pool::enabled())
             && !(target.binding.pid != 0
                 && !shared_recorded
                 && {
@@ -6018,7 +6018,7 @@ pub(crate) mod tests {
             worktree: None, creator: None, created_at: 1.0, conversation: None, name_auto: None,
             rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
             description: None, description_suggestion: None, description_auto_done: false,
-            hooks_off: false, auto_continue_off: false, scheduled_task: None,
+            hooks_off: false, auto_continue_off: false, scheduled_task: None, bench_env: None,
         };
         crate::session_open::record::write(home, &agy_spec).unwrap();
 

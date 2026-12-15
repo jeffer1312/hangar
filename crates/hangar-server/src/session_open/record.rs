@@ -14,7 +14,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 
-use super::{Account, AccountSource, AgentProvider, PermissionMode, SPEC_VERSION, ServiceTier, SessionSpec, Surface};
+use super::{Account, AccountSource, AgentProvider, BenchEnv, PermissionMode, SPEC_VERSION, ServiceTier, SessionSpec, Surface};
 
 pub fn dir(home: &Path) -> PathBuf { home.join(".hangar").join("session-specs") }
 
@@ -292,8 +292,12 @@ pub fn claude_live(home: &Path, meta: &Value, name: &str) -> io::Result<SessionS
     (spec.description, spec.description_suggestion, spec.description_auto_done) =
         (recorded.description, recorded.description_suggestion, recorded.description_auto_done);
     spec.auto_continue_off = recorded.auto_continue_off;
+    spec.bench_env = recorded.bench_env;
     Ok(spec)
 }
+
+/// A marca da bancada que o sidecar guarda junto do registro: um sidecar sem registro continua limpo.
+fn bench_env(meta: &Value) -> Option<BenchEnv> { serde_json::from_value(meta["bench_env"].clone()).ok() }
 
 /// Spec de uma sessão Claude sem terminal montado do sidecar dela; o sidecar sem `key` ou sem `cwd` é erro.
 pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result<SessionSpec> {
@@ -323,6 +327,7 @@ pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result
         hooks_off: meta["claude_settings"]["disableAllHooks"] == true,
         auto_continue_off: false,
         scheduled_task: None,
+        bench_env: bench_env(meta),
     })
 }
 
@@ -362,6 +367,7 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
         description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
         auto_continue_off: false,
         scheduled_task: None,
+        bench_env: bench_env(&meta),
     }))
 }
 

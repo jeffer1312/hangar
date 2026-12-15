@@ -1498,6 +1498,90 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   conversa criada noutra conta para na tela "This session belongs to another account" e a troca
   automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
   [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).
+- **Sessão de bancada com `bench_env: "clean"` leva só harness, modelo e instruções do repositório; o que o
+  harness não deixa desligar fica escrito no registro.** Claude: `--setting-sources project,local`,
+  `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, sem `--plugin-dir` e sem `--settings` com os
+  `claude_settings` do usuário, e `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` no ambiente; `settings.json`, hooks e skills do
+  projeto ficam (D2). `--bare` (só chave de API) e `--safe-mode` (tira também o `CLAUDE.md` do projeto) não servem.
+  Codex: app-server próprio, fora do pool, com `-c` `features.memories=false`, `features.external_agent_memory_import=false`,
+  `features.hooks=false` (desliga também os hooks do projeto: exceção ao "arquivos do repositório ficam", porque o Codex não desliga só os do usuário; o registro marca a falta), `features.apps=false`, `features.plugins=false`,
+  `developer_instructions=""`, `project_doc_fallback_filenames=[]`, `mcp_servers.<id>.enabled=false` para cada servidor
+  do `config.toml` da conta (`mcp_servers={}` não apaga nada: o `-c` mescla) e
+  `skills.config=[{path="<SKILL.md>",enabled=false},…]` para cada skill de `$CODEX_HOME/skills` (fora `.system`, que vem
+  com o Codex) e de `~/.agents/skills`. O Codex não tem forma suportada de ignorar o `AGENTS.md`/`AGENTS.override.md`
+  do `CODEX_HOME` nem o resto do `config.toml` no app-server (`--ignore-user-config` só existe no `codex exec`, e outro
+  `CODEX_HOME` exigiria copiar o `auth.json`, proibido): o limpo roda assim mesmo e o registro marca
+  `env: "clean_partial"` com o que ficou ligado (instruções globais do `CODEX_HOME` e as chaves do `config.toml` que
+  as `-c` não cobrem), decisão do dono (14/12/2026). Antigravity: o `agy acp` não desliga skills, `AGENTS.md` global,
+  MCP nem hooks do `~/.gemini`, então `clean` é 400 `bench_clean_unsupported` (D3). Ver
+  [ambiente limpo da bancada](#ambiente-limpo-da-bancada-14122026). No lançador: o Claude limpo também não leva a
+  memória do Hangar (`HANGAR_MEMORY_BETA`) nem o `--settings` com as escolhas da conversa; o Codex limpo nunca entra no
+  app-server compartilhado (`pool_launch_env` recusa com `launch_bench_clean_pool`), não leva o 1M de contexto do Hangar,
+  os hooks da memória nem o cabeçalho do MCP `hangar` no `thread/start`, e desliga cada skill pelo caminho do atalho e
+  pelo real (o Codex lista pelo real). A abertura do Codex limpo responde `env_left_on` (`codex_global_instructions` com
+  `AGENTS.override.md` ou `AGENTS.md` não vazio no `CODEX_HOME`, `codex_user_config` com `config.toml`, `codex_mcp:<nome>` para
+  o MCP com nome fora de `[A-Za-z0-9_-]`, que o `-c` não alcança) e `env_removed`
+  (`codex_project_hooks`).
+
+## Ambiente limpo da bancada (14/12/2026)
+
+Pergunta: que flags deixam uma sessão só com harness, modelo e instruções do repositório, sem tocar nos arquivos
+do usuário. Pasta `/tmp/bancada-task1/proj` (git) com `CLAUDE.md` e `AGENTS.md` marcados `MARCA-PROJETO`;
+processos com `env -i` (só `HOME`, `USER`, `PATH`, `LANG`) para não herdar as variáveis da sessão que mediu.
+Nenhum arquivo do usuário foi editado nem copiado.
+
+- **Claude Code 2.1.346, `--model haiku` (`claude-haiku-5-5`).** Comando:
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude -p --output-format stream-json --verbose --include-hook-events --model haiku
+  --no-session-persistence --permission-mode dontAsk --setting-sources project,local --strict-mcp-config
+  --mcp-config '{"mcpServers":{}}' "<pergunta de controle>"`. No `system/init`: `mcp_servers: []`; `plugins` só os
+  cinco `@builtin` do próprio Claude Code (`cc-plugin-agents-md`, `-telemetry`, `-privacy`, `-plugin-authoring`,
+  `-verbs`); `skills` só as 21 embutidas (`deep-research`, `design`, `dataviz`, `code-review`…); `agents` só os 6
+  embutidos; sem `memory_paths`; nenhum evento de hook. Resposta à pergunta de controle ("primeira linha do CLAUDE.md
+  global"): `(1) NENHUMA`, `(2) # MARCA-PROJETO: instrucoes do repositorio de teste (CLAUDE.md)`. Contraste, mesmo
+  comando com `--setting-sources user,project,local` e sem as flags de MCP e memória: 9 servidores MCP (do usuário), 13 plugins (8 do usuário), 57 agentes, 89 eventos de hook (`SessionStart`, `UserPromptSubmit`, `Stop`),
+  `memory_paths.auto` e a resposta trouxe a primeira linha do `~/.claude/CLAUDE.md`. `--bare` exige
+  `ANTHROPIC_API_KEY` (não lê o OAuth) e `--safe-mode` desliga também o `CLAUDE.md` do projeto. Sem `--plugin-dir`, a
+  sessão limpa fica sem a faixa de mods e sem a ponte do plugin do Hangar.
+- **Codex 0.177.3, `gpt-6-luna`: pergunta de controle não serve, vale o rollout.** Primeira tentativa por
+  `codex exec --json -m gpt-6-luna` com `-c features.memories=false -c features.external_agent_memory_import=false
+  -c 'mcp_servers={}' -c features.hooks=false -c features.apps=false -c features.plugins=false
+  -c 'developer_instructions=""'`: o rollout ainda tinha as ferramentas `mcp__` dos servidores do usuário e as skills de
+  `~/.codex/skills` e `~/.agents/skills` (o `-c mcp_servers={}` mescla, não substitui). O modelo respondeu "NENHUMA" à
+  pergunta das instruções globais, mas a mensagem `# AGENTS.md instructions for /tmp/bancada-task1/proj` do rollout
+  começava pela primeira linha do `~/.codex/AGENTS.override.md`.
+- **Codex pelo caminho da bancada (`codex app-server --stdio`).** Argumentos: `-c sandbox_mode="read-only"
+  -c approval_policy="never"`, as cinco `features.*=false` acima, `developer_instructions=""`,
+  `project_doc_fallback_filenames=[]` (o `config.toml` desta máquina acrescenta `CLAUDE.md`; o padrão do Codex lê só
+  `AGENTS.md`), `mcp_servers.<id>.enabled=false` para cada um dos sete `[mcp_servers.*]` do `config.toml` da conta e `skills.config` com os 129 `SKILL.md` de
+  `~/.codex/skills` (fora `.system`) e `~/.agents/skills` em `enabled=false`. Sem turno: `hooks/list` devolve
+  `hooks: []` (sem as flags, os do `~/.codex/hooks.json` com `source: "user"` e `trustStatus: "trusted"`);
+  `skills/list` só deixa ligadas as de `scope: system`; `mcpServerStatus/list` ainda lista os servidores do usuário,
+  com `tools: {}` e `serverInfo: null`, e os de plugin (`chrome-devtools`, `cloudflare`, `codex_apps`, `cua_repl`,
+  `daybreak-local`) somem. Com um turno, o rollout `rollout-2026-12-14T15-25-06-01a275cd-….jsonl`: a mensagem de skills
+  só tem a raiz `~/.codex/skills/.system` (`imagegen`, `openai-docs`, `skill-creator`, `skill-installer`), nenhuma
+  ferramenta `mcp__` do usuário, nenhuma seção de memória, nenhum item com `"hook":true` e `MARCA-PROJETO` presente;
+  a mensagem `# AGENTS.md instructions` (41.533 caracteres) continua começando pela primeira linha do arquivo global. O modelo respondeu
+  essa linha / `# MARCA-PROJETO: …` / `Servidores MCP: NENHUM; skills: imagegen, openai-docs, skill-creator,
+  skill-installer`. A memória não tem contraste: o rollout normal desta máquina também não traz seção de memória.
+- **Instruções globais do Codex não saem.** A documentação do Codex diz que ele lê o `AGENTS.override.md` do
+  `CODEX_HOME` ou, sem ele, o `AGENTS.md`, e não cita chave, variável ou flag para pular esse nível.
+  `--ignore-user-config` só existe no `codex exec` e só pula o `config.toml`; o `codex app-server` recusa
+  (`unexpected argument '--ignore-user-config'`). Outro `CODEX_HOME` exigiria copiar o `auth.json`. Decisão D7: o limpo
+  do Codex roda assim e o registro diz `clean_partial`, com o que ficou ligado. Além das instruções globais, fica o resto
+  do `config.toml` que as `-c` não cobrem (aqui, um `service_tier` que o `gpt-6-luna` não aceita e o Codex
+  só avisa, e `model_reasoning_effort`, `model_context_window` e os `[features]` ligados pelo usuário).
+- **Antigravity (`agy` 1.5.30).** O `agy acp --help` não tem flag que desligue as personalizações do usuário: a única
+  perto disso, `--include-default-customizations=false`, não muda nada. Com e sem ela, `initialize` +
+  `session/new` na pasta de teste (ambiente do Hangar: `SSH_CONNECTION` falso e `AGY_ACP_FORCE_FILE_STORAGE=1`)
+  devolvem o mesmo `available_commands_update` com 639 comandos, as skills do usuário entre eles. As personalizações moram no `~/.gemini/config` (`AGENTS.md` apontando para o
+  `~/.claude/CLAUDE.md`, `skills/`, `hooks.json`, `mcp_config.json`, `plugins/`), e o `--gemini-dir` de outra pasta
+  pede login próprio (copiar o token é proibido). Nenhum turno de modelo foi gasto. Decisão D3: `clean` recusado no
+  Antigravity. Fica de caminho possível, sem medição, uma conta adicional só da bancada, com login próprio e pasta sem
+  personalização.
+- **Custo.** Claude, pelo `total_cost_usd` da CLI: US$ 0,0019 (limpo) e US$ 0,0171 (contraste). Codex, pelo
+  `token_count` dos dois rollouts: 52.367 tokens de entrada (12.672 em cache) e 2.383 de saída; o `gpt-6-luna` não está
+  na tabela local de preços; mesmo a US$ 1,25 / US$ 10 por milhão, sem desconto de cache, daria US$ 0,09. Antigravity
+  sem turno. Total estimado abaixo de US$ 0,11, nas contas de assinatura desta máquina.
 
 ## App-server do Codex mudo e fila presa (13/12/2026)
 

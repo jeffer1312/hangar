@@ -483,6 +483,23 @@
      "title": "Forcar Conta",
      "type": "boolean"
     },
+    "bench_env": {
+     "anyOf": [
+      {
+       "enum": [
+        "clean",
+        "user"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Sessão da bancada (só sem terminal, nesta máquina): para no limite sem trocar de conta e não continua sozinha. clean (claude ou codex): sem MCP, plugins, skills, hooks e memória do usuário.",
+     "title": "Bench Env"
+    },
     "resume": {
      "anyOf": [
       {

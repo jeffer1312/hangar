@@ -50,6 +50,10 @@ fn main() -> std::process::ExitCode {
     if args.first().map(String::as_str) == Some("history") {
         return hangar_history_cli::cli(&args[1..], hangar_server::connectors_cli::local_server);
     }
+    // A bancada de agentes: casos, rodadas e notas; endereço e senha só para os comandos que abrem sessão.
+    if args.first().map(String::as_str) == Some("bench") {
+        return hangar_bench::cli(&args[1..], hangar_server::connectors_cli::local_server);
+    }
     if args.first().map(String::as_str) == Some("peers") {
         return hangar_server::machine_peers::cli::cli(&args[1..]);
     }
