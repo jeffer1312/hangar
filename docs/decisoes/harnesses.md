@@ -5170,14 +5170,16 @@ quanto na retomada, a requisição continha uma ocorrência do marcador de `CLAU
 beta desligada, havia também uma do marcador de `MEMORY.md` e zero do índice do Hangar.
 Com a beta ligada, as contagens ficaram em zero para `MEMORY.md` e uma para o Hangar.
 A injeção pelo envio do prompt podia reaparecer no histórico. Por isso só o evento
-`SessionStart` entrega o índice ao Claude. O orçamento é de oito notas vigentes e 4.096 bytes
-UTF-8, incluindo aviso de omissão e referências por ID.
+`SessionStart` entrega o índice ao Claude. O orçamento era de oito notas vigentes e 4.096 bytes
+UTF-8, incluindo aviso de omissão e referências por ID; desde 15/12/2026 a abertura tem três blocos
+e teto de 9.500 caracteres ([abertura em camadas](#abertura-da-memória-em-camadas-15122026)).
 
 O lançador define `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` antes da partida e conserva a escolha
 herdada para relançamentos com a beta desligada. A reserva sem identidade confirmada não
 pode receber o índice. O Hangar não altera os arquivos do Claude nem desinstala plugins.
 Pi e omp usam a ponte da conversa principal e o Antigravity usa o hook de abertura.
-Codex e Kimi consultam sob demanda pela integração disponível na sessão.
+O Kimi consulta sob demanda pela integração disponível na sessão; o Codex também consultava só
+assim até 15/12/2026, quando passou a receber a abertura pelo `SessionStart`.
 
 ## Abertura da memória em camadas (15/12/2026)
 
