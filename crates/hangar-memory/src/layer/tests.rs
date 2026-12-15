@@ -25,6 +25,9 @@ fn qualified_ids_round_trip_and_keep_project_ids_bare() {
     assert_eq!(Layer::parse("pessoal"), Some(Layer::Personal));
     assert_eq!(Layer::parse("conhecimento"), Some(Layer::Knowledge));
     assert_eq!(Layer::parse("equipe"), None);
+    for layer in [Layer::Project, Layer::Personal, Layer::Knowledge] {
+        assert_eq!(Layer::parse(layer.name()), Some(layer));
+    }
     let personal = Layer::Personal.id().expect("ID da camada Pessoal");
     assert_eq!(personal.len(), 64);
     assert_ne!(Some(personal), Layer::Knowledge.id());
@@ -40,7 +43,6 @@ fn empty_layer_reads_without_creating_and_writes_in_reserved_folder() {
     let root = temp.path();
     let store = open(root, Layer::Personal).expect("camada Pessoal");
     assert!(current_notes(&store).unwrap().is_empty());
-    assert!(topics(&store).unwrap().is_empty());
     assert!(!root.join("private/_pessoal").exists());
     assert!(matches!(open(root, Layer::Project), Err(Error::Invalid)));
 
@@ -60,10 +62,9 @@ fn knowledge_notes_live_under_their_topic() {
     store.save(draft(Some("rust/cargo-xwin"), "cargo xwin", "Compila para Windows.")).unwrap();
     store.save(draft(Some("rust/perfis"), "Perfis", "fat no dist.")).unwrap();
     store.save(draft(Some("kubectl/contexto"), "Contexto", "Use --context.")).unwrap();
-    assert_eq!(
-        topics(&store).unwrap(),
-        vec![("kubectl".to_owned(), 1), ("rust".to_owned(), 2)]
-    );
+    let mut ids: Vec<String> = current_notes(&store).unwrap().into_iter().map(|n| n.id).collect();
+    ids.sort();
+    assert_eq!(ids, ["kubectl/contexto", "rust/cargo-xwin", "rust/perfis"]);
     for topic in ["rust", "kubectl", "geral", "a-b-1"] {
         assert!(valid_topic(topic), "{topic}");
     }

@@ -162,7 +162,7 @@ fn handle(
     if event.hook_event_name == "SessionStart" {
         // Toda origem abre uma conversa nova para o modelo, inclusive o fork.
         let response = request(sid, json!({"action":"brief"}))?;
-        let text = response["context"].as_str().filter(|s| !s.trim().is_empty())?;
+        let text = hangar_agent_hooks::context_text(&response)?;
         return Some(json!({"hookSpecificOutput":{
             "hookEventName":"SessionStart","additionalContext":text
         }}));

@@ -149,23 +149,16 @@ fn qualify_hit(hit: &mut Value, which: Layer) {
             }
         }
     }
-    hit["layer"] = json!(match which {
-        Layer::Project => "projeto",
-        other => other.prefix(),
-    });
+    hit["layer"] = json!(which.name());
 }
 
 /// Acrescenta à busca do agente os acertos das camadas, depois dos do projeto.
 pub(super) fn append_search(root: &Path, query: &str, limit: usize, result: &mut Value) -> Result<(), Error> {
     let notes = result["notes"].as_array_mut().ok_or(Error::Unavailable)?;
     for note in notes.iter_mut() {
-        note["layer"] = json!("projeto");
+        note["layer"] = json!(Layer::Project.name());
     }
-    for which in Layer::EXTRA {
-        let store = layer::open(root, which)?;
-        if !store.path().is_dir() {
-            continue;
-        }
+    for (which, store) in layer::existing(root)? {
         for hit in store.search_hits(query, limit)? {
             let mut value = serde_json::to_value(hit).map_err(|_| Error::Unavailable)?;
             qualify_hit(&mut value, which);
@@ -185,22 +178,19 @@ pub(super) fn attach_related(root: &Path, project: &Store, saved: Layer, result:
     let (from, query) = (from.to_owned(), title.to_owned());
     let mut related = Vec::new();
     let mut add = |store: &Store, which: Layer| -> Result<(), Error> {
-        if !store.path().is_dir() {
-            return Ok(());
-        }
         for hit in store.search_hits(&query, RELATED + 1)? {
             let target = layer::qualify(which, &hit.note.id);
             if which == saved && hit.note.id == from {
                 continue;
             }
             let link = hangar_memory::layer::link(saved, &from, which, &hit.note.id);
-            related.push(json!({"id": target, "title": hit.note.title, "layer": which.prefix(), "link": link}));
+            related.push(json!({"id": target, "title": hit.note.title, "layer": which.name(), "link": link}));
         }
         Ok(())
     };
     add(project, Layer::Project)?;
-    for which in Layer::EXTRA {
-        add(&layer::open(root, which)?, which)?;
+    for (which, store) in layer::existing(root)? {
+        add(&store, which)?;
     }
     related.truncate(RELATED);
     result["related"] = Value::Array(related);

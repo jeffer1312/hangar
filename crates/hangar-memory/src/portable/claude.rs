@@ -494,7 +494,7 @@ fn user_rules(home: &Path, accounts: &BTreeSet<String>) -> Vec<Entry> {
 
 /// Seções `## ` com o título do documento na frente: "Respostas" sozinho não diz do que trata.
 fn rule_sections(raw: &str) -> Vec<(String, String)> {
-    let text = raw.replace("\r\n", "\n");
+    let text = raw.replace("\r\n", "\n").trim_start_matches('\u{feff}').to_owned();
     let mut document = None;
     let mut sections: Vec<(String, String)> = Vec::new();
     for line in text.lines() {

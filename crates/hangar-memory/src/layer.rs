@@ -1,10 +1,10 @@
 //! Camadas da memória além do projeto: Pessoal (vale em todo projeto e agente) e Conhecimento
 //! (referência por tema). Cada camada é um `Store` numa pasta reservada de `private/`; o `_`
 //! inicial nunca sai do `slugify`, então nenhum projeto colide com ela.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::store::{Store, Validity};
+use crate::store::Store;
 use crate::{Error, fingerprint};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -47,14 +47,17 @@ impl Layer {
         Some(fingerprint(format!("layer:{}", self.prefix()).as_bytes()))
     }
 
-    /// `projeto`, `pessoal` ou `conhecimento`, como as ferramentas recebem.
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "projeto" => Some(Layer::Project),
-            "pessoal" => Some(Layer::Personal),
-            "conhecimento" => Some(Layer::Knowledge),
-            _ => None,
+    /// `projeto`, `pessoal` ou `conhecimento`, como as ferramentas recebem e as respostas mostram.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Layer::Project => "projeto",
+            other => other.prefix(),
         }
+    }
+
+    /// Inverso de [Layer::name].
+    pub fn parse(name: &str) -> Option<Self> {
+        [Layer::Project, Layer::Personal, Layer::Knowledge].into_iter().find(|l| l.name() == name)
     }
 
     pub(crate) fn from_dir(dir: &str) -> Option<Self> {
@@ -98,6 +101,21 @@ pub fn open(memory_root: &Path, layer: Layer) -> Result<Store, Error> {
     Ok(Store::with_project(&private.join(dir), id, Some(layer.label().to_owned())))
 }
 
+/// As camadas que já têm pasta, abertas; camada que nunca recebeu nota fica de fora sem criar nada.
+///
+/// # Errors
+/// Como [open].
+pub fn existing(memory_root: &Path) -> Result<Vec<(Layer, Store)>, Error> {
+    let mut layers = Vec::new();
+    for layer in Layer::EXTRA {
+        let store = open(memory_root, layer)?;
+        if store.path().is_dir() {
+            layers.push((layer, store));
+        }
+    }
+    Ok(layers)
+}
+
 /// Link OKF relativo de `from` até `to`. Fora do mesmo store, sobe até `private/` e entra na
 /// pasta da camada de destino; o projeto não tem pasta fixa, então não é destino entre camadas.
 pub fn link(from_layer: Layer, from: &str, to_layer: Layer, to: &str) -> Option<String> {
@@ -109,13 +127,9 @@ pub fn link(from_layer: Layer, from: &str, to_layer: Layer, to: &str) -> Option<
     Some(format!("{}{dir}/{to}.md", "../".repeat(depth)))
 }
 
-/// Tema do Conhecimento: um segmento slug que não colide com as pastas de categoria.
+/// Tema do Conhecimento: a regra do Sonho e um segmento válido de caminho no store.
 pub fn valid_topic(topic: &str) -> bool {
-    const RESERVED: [&str; 7] = ["inbox", "sessions", "decisions", "notes", "solutions", "index", "log"];
-    (1..=48).contains(&topic.len())
-        && topic.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && crate::store::valid_segment(topic)
-        && !RESERVED.contains(&topic)
+    hangar_dream::run::review::valid_topic(topic) && crate::store::valid_segment(topic)
 }
 
 /// Notas vigentes da camada; camada que nunca recebeu nota devolve lista vazia sem criar a pasta.
@@ -127,23 +141,6 @@ pub fn current_notes(store: &Store) -> Result<Vec<crate::store::Note>, Error> {
         return Ok(Vec::new());
     }
     store.current_notes()
-}
-
-/// Temas com nota vigente e a contagem de cada um.
-///
-/// # Errors
-/// Falha de leitura do store.
-pub fn topics(store: &Store) -> Result<Vec<(String, usize)>, Error> {
-    let mut counts = BTreeMap::<String, usize>::new();
-    for note in current_notes(store)? {
-        if note.validity == Validity::Current
-            && let Some((topic, _)) = note.id.split_once('/')
-            && valid_topic(topic)
-        {
-            *counts.entry(topic.to_owned()).or_default() += 1;
-        }
-    }
-    Ok(counts.into_iter().collect())
 }
 
 const MARKERS: [(&str, &str); 14] = [

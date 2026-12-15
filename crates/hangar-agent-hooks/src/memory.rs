@@ -71,10 +71,11 @@ pub fn brief(
         json!({"action":"brief"}),
         BRIEF_TIMEOUT,
     )?;
-    content(&response)
+    context_text(&response)
 }
 
-fn content(result: &Value) -> Option<String> {
+/// O texto de contexto da resposta do servidor (abertura ou recall); vazio é ausência.
+pub fn context_text(result: &Value) -> Option<String> {
     result["context"]
         .as_str()
         .filter(|s| !s.trim().is_empty())

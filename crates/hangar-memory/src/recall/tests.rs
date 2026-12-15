@@ -65,6 +65,8 @@ fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
     );
     let refs = render(&store, &hits, "codex", &[]).unwrap();
     assert!(refs.contains("memory_read") && refs.contains(&note.id) && !refs.contains("Arquivar"));
+    // O Codex também recebe a abertura: a referência que ela já mostrou não se repete.
+    assert!(render(&store, &hits, "codex", &[(note.id.clone(), note.revision)]).unwrap().is_empty());
     assert!(
         render(&store, &hits, "pi", &[])
             .unwrap()

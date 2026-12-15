@@ -538,6 +538,10 @@ async fn memory_layer_tools_save_read_search_and_relate_across_layers() {
     let rule = related.iter().find(|r| r["id"] == "pessoal:decisions/sem-emojis").expect("regra Pessoal relacionada");
     assert_eq!(rule["link"], "../../_pessoal/decisions/sem-emojis.md");
     assert!(related.iter().all(|r| r["id"] != project["note"]["id"]));
+    assert_eq!(rule["layer"], "pessoal");
+    let readme = post(&api, save(json!({"title":"Emojis no README","body":"Tirar emojis do README.","kind":"decision"})), Some(SID), StatusCode::OK).await;
+    let sibling = readme["related"].as_array().unwrap().iter().find(|r| r["id"] == project["note"]["id"]).expect("nota do projeto relacionada");
+    assert_eq!(sibling["layer"], "projeto");
 
     let read = post(&api, json!({"action":"read","id":"pessoal:decisions/sem-emojis"}), Some(SID), StatusCode::OK).await;
     assert_eq!(read["note"]["body"], "Nunca usar emojis.");

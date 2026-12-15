@@ -22,24 +22,7 @@ pub fn opening(notes: &[Note]) -> (String, Vec<(String, u64)>) {
             omitted = true;
             break;
         }
-        let kind = match note.kind {
-            Kind::Note => "Nota",
-            Kind::Decision => "Decisão",
-            Kind::Solution => "Solução",
-            Kind::Summary => "Resumo",
-            Kind::Inbox => "Entrada",
-        };
-        let pin = match (note.pinned, note.kind) {
-            (false, _) => "",
-            (true, Kind::Summary) => " fixado",
-            (true, _) => " fixada",
-        };
-        let title = excerpt(&note.title, 128, &mut omitted);
-        let body = excerpt(&note.body, 244, &mut omitted);
-        let line = format!(
-            "\n- [{}, v{}] {kind}{pin} — {title} — {body}",
-            note.id, note.revision
-        );
+        let line = format!("\n{}", note_line(note, &mut omitted));
         if text.len() + line.len() + OMITTED.len() > MAX_BYTES {
             omitted = true;
             break;
@@ -79,7 +62,7 @@ pub fn layered(
         PERSONAL_MAX_CHARS,
     );
     let current: Vec<&Note> = project.iter().filter(|n| n.validity == Validity::Current).take(MAX_NOTES).collect();
-    out.block(Layer::Project, "Projeto:", current.iter().map(|n| (project_line(n), *n)), PROJECT_UNTIL_CHARS);
+    out.block(Layer::Project, "Projeto:", current.iter().map(|n| (note_line(n, &mut false), *n)), PROJECT_UNTIL_CHARS);
     let mut others = std::collections::BTreeMap::<&str, usize>::new();
     let mut topical = Vec::new();
     for note in knowledge.iter().filter(|n| indexable(n)) {
@@ -154,11 +137,11 @@ fn indexable(note: &Note) -> bool {
 }
 
 fn index_line(prefix: &str, note: &Note) -> String {
-    format!("- [{prefix}:{}] {} — {}", note.id, chars(&note.title, 80), chars(first_sentence(&note.body), 100))
+    format!("- [{prefix}:{}] {} — {}", note.id, chars(&note.title, 80), summary(&note.body, 100))
 }
 
-fn project_line(note: &Note) -> String {
-    let mut ignored = false;
+/// Linha de nota do projeto: ID, revisão, tipo, título e trecho do corpo.
+fn note_line(note: &Note, omitted: &mut bool) -> String {
     let kind = match note.kind {
         Kind::Note => "Nota",
         Kind::Decision => "Decisão",
@@ -166,13 +149,19 @@ fn project_line(note: &Note) -> String {
         Kind::Summary => "Resumo",
         Kind::Inbox => "Entrada",
     };
-    format!(
-        "- [{}, v{}] {kind} — {} — {}",
-        note.id,
-        note.revision,
-        excerpt(&note.title, 128, &mut ignored),
-        excerpt(&note.body, 244, &mut ignored)
-    )
+    let pin = match (note.pinned, note.kind) {
+        (false, _) => "",
+        (true, Kind::Summary) => " fixado",
+        (true, _) => " fixada",
+    };
+    let title = excerpt(&note.title, 128, omitted);
+    let body = excerpt(&note.body, 244, omitted);
+    format!("- [{}, v{}] {kind}{pin} — {title} — {body}", note.id, note.revision)
+}
+
+/// Primeira frase do corpo numa linha só, com até `limit` caracteres.
+pub fn summary(body: &str, limit: usize) -> String {
+    chars(first_sentence(body), limit)
 }
 
 fn first_sentence(body: &str) -> &str {

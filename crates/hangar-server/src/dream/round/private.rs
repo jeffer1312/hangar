@@ -472,6 +472,7 @@ async fn review(
             me: ctx.me,
             label: name(dir, pid),
             changes: BTreeMap::new(),
+            opened: BTreeMap::new(),
         };
 
         if !analysis.summary_markdown.is_empty() || !analysis.actions.is_empty() {
@@ -630,14 +631,36 @@ struct Layers<'a> {
     /// Nome do projeto revisado, para a origem da nota elevada.
     label: String,
     changes: BTreeMap<Layer, super::PlaceChange>,
+    /// Store e títulos das notas vigentes de cada camada, lidos uma vez por rodada.
+    opened: BTreeMap<Layer, Opened>,
+}
+
+struct Opened {
+    store: Store,
+    /// Título para o ID local da primeira nota vigente com ele.
+    titles: BTreeMap<String, String>,
 }
 
 impl Layers<'_> {
-    fn change(&mut self, which: Layer) -> &mut super::PlaceChange {
-        let root = format!("{PREFIX}{}", which.id().unwrap_or_default());
-        self.changes
+    /// A camada aberta e o registro do Desfazer dela.
+    fn open(&mut self, which: Layer) -> Result<(&mut Opened, &mut super::PlaceChange), Error> {
+        let opened = match self.opened.entry(which) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let store = layer::open(self.root, which)?;
+                let mut titles = BTreeMap::new();
+                for note in layer::current_notes(&store)? {
+                    titles.entry(note.title).or_insert(note.id);
+                }
+                entry.insert(Opened { store, titles })
+            }
+        };
+        let (me, root) = (self.me, format!("{PREFIX}{}", which.id().unwrap_or_default()));
+        let change = self
+            .changes
             .entry(which)
-            .or_insert_with(|| super::place(self.me, &root, None, BTreeMap::new()))
+            .or_insert_with(|| super::place(me, &root, None, BTreeMap::new()));
+        Ok((opened, change))
     }
 
     /// O registro da rodada: o projeto e cada camada que recebeu gravação.
@@ -658,12 +681,12 @@ impl Layers<'_> {
 fn catalog(root: &Path, sources: &BTreeMap<String, Source>) -> Result<BTreeMap<String, CatalogEntry>, Error> {
     let words: BTreeSet<String> = sources.values().flat_map(|s| terms(&s.title)).collect();
     let mut found = Vec::new();
-    for which in Layer::EXTRA {
-        for note in layer::current_notes(&layer::open(root, which)?)? {
+    for (which, store) in layer::existing(root)? {
+        for note in store.current_notes()? {
             if !matches!(note.kind, Kind::Decision | Kind::Solution | Kind::Note) {
                 continue;
             }
-            let description = first_sentence(&note.body);
+            let description = hangar_memory::brief::summary(&note.body, 160);
             let shared = terms(&note.title)
                 .chain(terms(&description))
                 .filter(|word| words.contains(word))
@@ -699,17 +722,10 @@ fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
-/// Primeira frase do corpo, até 160 caracteres.
-fn first_sentence(body: &str) -> String {
-    let line = body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
-    let sentence = line.split_once(". ").map_or(line, |(first, _)| first);
-    sentence.chars().take(160).collect()
-}
-
 /// Destino de link ou substituição: nota lida do projeto ou nota vigente de uma camada, com o
 /// título e o caminho relativo a partir de `from`.
 fn target_of(
-    layers: &Layers<'_>,
+    layers: &mut Layers<'_>,
     live: &BTreeMap<String, Note>,
     from: &str,
     to: &str,
@@ -719,7 +735,7 @@ fn target_of(
             .get(to)
             .map(|note| (note.id.clone(), note.title.clone(), relative_link(from, &note.id)))),
         (which, local) => {
-            let note = match layer::open(layers.root, which)?.get(local) {
+            let note = match layers.open(which)?.0.store.get(local) {
                 Ok(note) if note.validity == Validity::Current => note,
                 Ok(_) | Err(Error::NotFound) => return Ok(None),
                 Err(error) => return Err(error),
@@ -1185,23 +1201,22 @@ fn apply_actions(
                     // Conhecimento sem tema não tem onde ficar: a nota segue no projeto.
                     _ => continue,
                 };
-                let target = layer::open(layers.root, which)?;
+                // A origem fica no `evidence`, depois da marca da rodada que o Desfazer confere.
+                let origin = format!("{evidence_tag} (de {}: {id})", layers.label);
+                let (target, target_change) = layers.open(which)?;
                 // A camada já tem a nota: o projeto liga a ela em vez de criar outra cópia.
-                let present = layer::current_notes(&target)?
-                    .into_iter()
-                    .find(|note| note.title == src.title);
-                let (local, line, retire) = match present {
-                    Some(note) => {
-                        let href = layer::link(Layer::Project, &src.id, which, &note.id).ok_or(Error::Invalid)?;
-                        let qualified = layer::qualify(which, &note.id);
+                let (local, line, retire) = match target.titles.get(&src.title) {
+                    Some(present) => {
+                        let href = layer::link(Layer::Project, &src.id, which, present).ok_or(Error::Invalid)?;
+                        let qualified = layer::qualify(which, present);
                         if src.links.contains(&qualified) || src.body.contains(&href) {
                             continue;
                         }
-                        let line = format!("Relacionado: [{}]({href})", link_label(&note.title, &qualified));
-                        (note.id, line, false)
+                        let line = format!("Relacionado: [{}]({href})", link_label(&src.title, &qualified));
+                        (present.clone(), line, false)
                     }
                     None => {
-                        let local = target.allocate_id_in(folder, &src.title)?;
+                        let local = target.store.allocate_id_in(folder, &src.title)?;
                         let href = layer::link(Layer::Project, &src.id, which, &local).ok_or(Error::Invalid)?;
                         let line = format!(
                             "Elevada para [{}]({href}), na camada {}, pelo Sonho.",
@@ -1217,14 +1232,12 @@ fn apply_actions(
                     continue;
                 }
                 if retire {
-                    // A origem fica no `evidence`, depois da marca da rodada que o Desfazer confere.
-                    let origin = format!("{evidence_tag} (de {}: {id})", layers.label);
                     save_recorded(
-                        &target,
-                        layers.change(which),
+                        &target.store,
+                        target_change,
                         None,
                         Draft {
-                            id: Some(local),
+                            id: Some(local.clone()),
                             title: src.title.clone(),
                             body: src.body.clone(),
                             kind: src.kind,
@@ -1233,6 +1246,7 @@ fn apply_actions(
                         },
                         &origin,
                     )?;
+                    target.titles.insert(src.title.clone(), local);
                     counts.new += 1;
                 }
                 let saved = save_recorded(

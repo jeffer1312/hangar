@@ -16,6 +16,7 @@ fn layers_at(root: &std::path::Path) -> Layers<'_> {
         me: "local",
         label: "Projeto".into(),
         changes: BTreeMap::new(),
+        opened: BTreeMap::new(),
     }
 }
 

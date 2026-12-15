@@ -63,7 +63,7 @@ pub enum ConsolidationAction {
 }
 
 /// Nota de uma camada que a revisão de um projeto pode citar como destino de link ou substituição.
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub struct CatalogEntry {
     pub kind: String,
     pub title: String,
@@ -536,7 +536,9 @@ pub fn check_chains(
 }
 
 /// Tema do Conhecimento: o servidor confere de novo com a regra do Store.
-fn valid_topic(topic: &str) -> bool {
+/// Tema do Conhecimento: um segmento slug que não colide com as pastas de categoria. A memória
+/// acrescenta a recusa dos nomes reservados do sistema de arquivos.
+pub fn valid_topic(topic: &str) -> bool {
     const RESERVED: [&str; 7] = ["inbox", "sessions", "decisions", "notes", "solutions", "index", "log"];
     (1..=48).contains(&topic.len())
         && topic.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

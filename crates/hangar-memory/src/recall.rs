@@ -201,18 +201,21 @@ pub fn render(
 }
 
 fn render_notes(notes: &[Note], provider: &str, opened: &[(String, u64)]) -> String {
-    if provider == "claude" {
-        let fresh: Vec<_> = notes
-            .iter()
-            .filter(|n| !opened.iter().any(|(id, v)| n.id == *id && *v == n.revision))
-            .cloned()
-            .collect();
-        if !fresh.is_empty() {
-            return crate::brief::render(&fresh);
-        }
+    let fresh: Vec<_> = notes
+        .iter()
+        .filter(|n| !opened.iter().any(|(id, v)| n.id == *id && *v == n.revision))
+        .cloned()
+        .collect();
+    if provider == "claude" && !fresh.is_empty() {
+        return crate::brief::render(&fresh);
+    }
+    // Fora do Claude só vão referências, e as que a abertura já mostrou (Codex) ficam de fora.
+    let listed = if provider == "claude" { notes } else { fresh.as_slice() };
+    if listed.is_empty() {
+        return String::new();
     }
     let mut message="Memória privada do projeto no Hangar. Há referências históricas relacionadas ao pedido. Confira a fonte antes de agir.".to_owned();
-    for note in notes {
+    for note in listed {
         let method = match provider {
             "codex" | "claude" => format!("memory_read com id {}", note.id),
             "pi" | "omp" => format!("hangar-send --memory read {}", note.id),
@@ -234,9 +237,12 @@ pub fn select_layers(
     prompt: &Prompt,
     vector: Option<&[f32]>,
 ) -> Result<Vec<Hit>, Error> {
-    let layers = open_layers(memory_root)?;
+    let layers = crate::layer::existing(memory_root)?;
     let mut hits = select(project, prompt, vector)?;
     for (layer, store) in &layers {
+        if hits.len() >= MAX_HITS {
+            break;
+        }
         for mut hit in select(store, prompt, None)? {
             hit.id = qualify(*layer, &hit.id);
             hits.push(hit);
@@ -280,7 +286,7 @@ pub fn render_layers(
     provider: &str,
     opened: &[(String, u64)],
 ) -> Result<String, Error> {
-    let layers = open_layers(memory_root)?;
+    let layers = crate::layer::existing(memory_root)?;
     let mut notes = Vec::new();
     for hit in hits.iter().take(MAX_HITS + MAX_LINKED) {
         match resolve(project, &layers, &hit.id)? {
@@ -295,17 +301,6 @@ pub fn render_layers(
         }
     }
     Ok(render_notes(&notes, provider, opened))
-}
-
-fn open_layers(memory_root: &std::path::Path) -> Result<Vec<(Layer, Store)>, Error> {
-    let mut layers = Vec::new();
-    for layer in Layer::EXTRA {
-        let store = crate::layer::open(memory_root, layer)?;
-        if store.path().is_dir() {
-            layers.push((layer, store));
-        }
-    }
-    Ok(layers)
 }
 
 /// A nota com o ID qualificado no lugar do local; camada ausente ou nota apagada é `None`.
