@@ -5170,14 +5170,38 @@ quanto na retomada, a requisição continha uma ocorrência do marcador de `CLAU
 beta desligada, havia também uma do marcador de `MEMORY.md` e zero do índice do Hangar.
 Com a beta ligada, as contagens ficaram em zero para `MEMORY.md` e uma para o Hangar.
 A injeção pelo envio do prompt podia reaparecer no histórico. Por isso só o evento
-`SessionStart` entrega o índice ao Claude. O orçamento é de oito notas vigentes e 4.096 bytes
-UTF-8, incluindo aviso de omissão e referências por ID.
+`SessionStart` entrega o índice ao Claude. O orçamento era de oito notas vigentes e 4.096 bytes
+UTF-8, incluindo aviso de omissão e referências por ID; desde 15/12/2026 a abertura tem três blocos
+e teto de 9.500 caracteres ([abertura em camadas](#abertura-da-memória-em-camadas-15122026)).
 
 O lançador define `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` antes da partida e conserva a escolha
 herdada para relançamentos com a beta desligada. A reserva sem identidade confirmada não
 pode receber o índice. O Hangar não altera os arquivos do Claude nem desinstala plugins.
 Pi e omp usam a ponte da conversa principal e o Antigravity usa o hook de abertura.
-Codex e Kimi consultam sob demanda pela integração disponível na sessão.
+O Kimi consulta sob demanda pela integração disponível na sessão; o Codex também consultava só
+assim até 15/12/2026, quando passou a receber a abertura pelo `SessionStart`.
+
+## Abertura da memória em camadas (15/12/2026)
+
+A abertura passou a ter três blocos (Pessoal, Projeto e Conhecimento) e chega a todos os agentes
+com a memória do Hangar. O teto é de 9.500 caracteres: o Claude Code aceita até 10.000 no
+`additionalContext` do `SessionStart` e, acima disso, entrega ao modelo só uma prévia de 2.000.
+
+- **Codex:** ganhou a abertura que não tinha. A configuração da conversa que o Hangar abre declara
+  um hook `SessionStart` com o mesmo comando dos hooks de recall, prazo de 5 segundos (montar as
+  três camadas demora mais que os 2 do recall) e o `trusted_hash` calculado sobre o JSON canônico do
+  grupo. Toda origem pede a abertura (`startup`, `resume`, `clear`, `compact` e `fork`), porque cada
+  uma começa um contexto novo para o modelo. O evento não tem `turn_id`; a saída usa
+  `hookEventName: "SessionStart"`. O servidor guarda o que a abertura mostrou também para o Codex,
+  e o primeiro pedido não repete essas notas.
+- **Claude, Pi, omp e Antigravity:** recebem a abertura nova pelo mesmo caminho de antes (o hook
+  de abertura do Claude, a ponte da conversa principal no Pi e no omp, o hook de abertura do
+  Antigravity). O Kimi segue fora: não recebe `HANGAR_MEMORY_BETA` nem o MCP do Hangar.
+
+Prova com o Codex 0.177.3, `HOME` e `CODEX_HOME` isolados e o modelo trocado por um servidor HTTP
+local que só registra o pedido: o Codex confiou no hook pelo hash, rodou o `SessionStart` com o
+payload do schema (`cwd`, `hook_event_name`, `model`, `permission_mode`, `session_id`, `source` e
+`transcript_path`) e o texto devolvido chegou no pedido ao modelo.
 
 ## Memórias do Claude no Codex (11/09/2026, CLI 0.154.0)
 

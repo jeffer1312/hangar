@@ -4,11 +4,13 @@ use std::path::Path;
 
 use hangar_dream::run::{
     Model,
-    review::{Analysis, ConsolidationAction, Source},
+    review::{Analysis, CatalogEntry, ConsolidationAction, Source},
 };
 use hangar_memory::{
-    Error, project, replica, settings,
-    store::{Draft, Kind, Note, REVIEW_SOURCES, Store, Validity, relative_link, slug_id},
+    Error,
+    layer::{self, Layer},
+    project, replica, settings,
+    store::{Draft, Kind, Note, REVIEW_SOURCES, Store, Validity, category_dir, relative_link, slug_id},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,6 +25,8 @@ const SESSION_DREAM_PREFIX: &str = "sessions/dream-";
 const INPUT_BYTES: usize = 192 * 1024;
 // Mesmo teto do corpo que o Store aceita (`sanitize`).
 const NOTE_BODY_BYTES: usize = 64 * 1024;
+const CATALOG_ENTRIES: usize = 64;
+const CATALOG_BYTES: usize = 16 * 1024;
 
 /// O conteúdo de antes fica no histórico da nota: o registro guarda só revisões, e esquecer a nota
 /// não deixa cópia dela no Sonho.
@@ -54,6 +58,42 @@ pub(in crate::dream) fn project_id(value: &str) -> Option<&str> {
     value
         .strip_prefix(PREFIX)
         .filter(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Camada revisada como projeto, pelo ID fixo dela.
+fn layer_of(pid: &str) -> Option<Layer> {
+    let key = project_id(pid)?;
+    Layer::EXTRA.into_iter().find(|which| which.id().as_deref() == Some(key))
+}
+
+/// ID de camada que uma ação usa como destino de link ou substituição.
+fn layer_target(action: &ConsolidationAction) -> Option<&str> {
+    let to = match action {
+        ConsolidationAction::Supersede { new_id, .. } => new_id,
+        ConsolidationAction::Link { to_id, .. } => to_id,
+        _ => return None,
+    };
+    (layer::split(to).0 != Layer::Project).then_some(to.as_str())
+}
+
+/// As camadas são revisadas antes dos projetos: a nota que um projeto eleva nesta rodada só passa
+/// pela revisão da camada na próxima, e o Desfazer da elevação encontra a cópia como foi gravada.
+fn layers_first(list: &mut [(String, String)]) {
+    list.sort_by_key(|(id, _)| layer_of(id).is_none());
+}
+
+/// Projeto com o Sonho ligado. As camadas acompanham a beta: são revisadas enquanto algum projeto
+/// for, salvo se o dono as desligou.
+fn dreaming(state: &State, pid: &str) -> bool {
+    let saved = state.projects.get(pid);
+    if layer_of(pid).is_none() {
+        return saved.is_some_and(|p| p.enabled);
+    }
+    saved.is_none_or(|p| p.enabled)
+        && state
+            .projects
+            .iter()
+            .any(|(id, p)| p.enabled && project_id(id).is_some() && layer_of(id).is_none())
 }
 
 fn name(dir: &Path, id: &str) -> String {
@@ -92,20 +132,36 @@ fn with_store<T>(
     allow_paused: bool,
     action: impl FnOnce(&Store) -> Result<T, Error>,
 ) -> Result<T, String> {
+    with_root_store(dir, generation, pid, allow_paused, |_, store| action(store))
+}
+
+/// Como [with_store], com a raiz da memória para abrir as camadas sob a mesma trava.
+fn with_root_store<T>(
+    dir: &Path,
+    generation: u64,
+    pid: &str,
+    allow_paused: bool,
+    action: impl FnOnce(&Path, &Store) -> Result<T, Error>,
+) -> Result<T, String> {
     settings::with_enabled(dir, generation, |root| {
-        let private = settings::private_root(root)?;
-        let key = project_id(pid).ok_or(Error::UnknownProject)?;
-        if !allow_paused && settings::paused(root, key) {
-            return Err(Error::Disabled);
-        }
-        let path = project::project_dir(root, key, None)?;
-        if private.is_symlink() || path.is_symlink() || !path.is_dir() {
-            return Err(Error::UnknownProject);
-        }
-        let store = project::open_store(root, key, None)?;
-        action(&store)
+        let store = open_checked(root, pid, allow_paused)?;
+        action(root, &store)
     })
     .map_err(failure)
+}
+
+/// O store de `pid` (projeto ou camada), já sob a trava da memória.
+fn open_checked(root: &Path, pid: &str, allow_paused: bool) -> Result<Store, Error> {
+    let private = settings::private_root(root)?;
+    let key = project_id(pid).ok_or(Error::UnknownProject)?;
+    if !allow_paused && settings::paused(root, key) {
+        return Err(Error::Disabled);
+    }
+    let path = project::project_dir(root, key, None)?;
+    if private.is_symlink() || path.is_symlink() || !path.is_dir() {
+        return Err(Error::UnknownProject);
+    }
+    project::open_store(root, key, None)
 }
 
 pub(in crate::dream) fn status(
@@ -117,7 +173,7 @@ pub(in crate::dream) fn status(
     let mut result = Vec::new();
     for (id, label) in projects(dir, generation)? {
         let saved = state.projects.get(&id);
-        let enabled = saved.is_some_and(|p| p.enabled);
+        let enabled = dreaming(state, &id);
         let info = saved.cloned().unwrap_or_default();
         let pending = enabled
             .then(|| {
@@ -244,9 +300,9 @@ pub(super) async fn execute(
     let st = ctx.st;
     let mut list = projects(&st.hangar_dir, generation)?;
     list.retain(|(id, _)| {
-        opts.project.as_ref().is_none_or(|p| p == id)
-            && state.projects.get(id).is_some_and(|p| p.enabled)
+        opts.project.as_ref().is_none_or(|p| p == id) && dreaming(state, id)
     });
+    layers_first(&mut list);
     progress::begin(ctx.run_id, list.clone());
     let model = ctx.model();
     let initial = if list.is_empty() {
@@ -306,14 +362,21 @@ async fn review(
     idx: usize,
     model: &dyn Model,
 ) -> Result<Option<NoteCounts>, String> {
-    let Some(ps) = state.projects.get(pid).filter(|p| p.enabled).cloned() else {
+    if !dreaming(state, pid) {
         return Ok(None);
-    };
+    }
+    let ps = state.projects.get(pid).cloned().unwrap_or_default();
     let dir = &ctx.st.hangar_dir;
-    let (sources, pending) = with_store(dir, generation, pid, false, |store| {
+    let (sources, pending, catalog) = with_root_store(dir, generation, pid, false, |root, store| {
         // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
         store.ingest_inbox()?;
-        inputs(store, state, pid).map(select)
+        let (sources, pending) = inputs(store, state, pid).map(select)?;
+        // Só a revisão de um projeto recebe o catálogo e pode elevar; a de uma camada, não.
+        let catalog = match layer_of(pid) {
+            None if !sources.is_empty() => Some(catalog(root, &sources)?),
+            _ => None,
+        };
+        Ok((sources, pending, catalog))
     })?;
     if sources.is_empty() {
         return Ok(None);
@@ -332,7 +395,8 @@ async fn review(
     let inline = settings::read(dir)
         .ok()
         .filter(|s| s.summary != settings::SummaryMode::DreamApi);
-    let unified = match (serde_json::to_string(&sources), &inline) {
+    let payload = serde_json::to_string(&json!({"notes": &sources, "layers": &catalog}));
+    let unified = match (payload, &inline) {
         (Ok(payload), Some(configured)) => {
             let mut stop = progress::STOP.subscribe();
             tokio::select! {
@@ -347,10 +411,14 @@ async fn review(
     }
     let (analysis, cost) = match unified {
         Some(Ok(raw)) => {
-            let parsed = run::review::parse_reply(&sources, &raw).map_err(|e| e.to_string())?;
+            let parsed = run::review::parse_reply_with(&sources, catalog.as_ref(), &raw)
+                .map_err(|e| e.to_string())?;
             (parsed, 0.0)
         }
-        Some(Err(_)) | None => run_via_dream_payer(ctx, state, pid, idx, &ps, &sources, model).await?,
+        Some(Err(_)) | None => {
+            let reading = Reading { sources: &sources, catalog: catalog.as_ref() };
+            run_via_dream_payer(ctx, state, pid, idx, &ps, reading, model).await?
+        }
     };
     // Só aqui se sabe que a promoção pode reaproveitar uma nota lida, que entra nas cadeias.
     let chains = with_store(dir, generation, pid, false, |store| {
@@ -388,7 +456,7 @@ async fn review(
         deferred_before: Default::default(),
     };
     progress::project(idx, |p| p.status = Status::Writing);
-    let (counts, updated_revisions, partial) = with_store(dir, generation, pid, false, |store| {
+    let (counts, updated_revisions, partial) = with_root_store(dir, generation, pid, false, |root, store| {
         if progress::stopping() {
             return Err(Error::Disabled);
         }
@@ -413,6 +481,18 @@ async fn review(
                 return Err(Error::Conflict);
             }
         }
+        // O destino de camada citado pelo modelo ainda é a versão que o catálogo mostrou.
+        for target in analysis.actions.iter().filter_map(layer_target) {
+            let Some(read) = catalog.as_ref().and_then(|c| c.get(target)) else {
+                return Err(Error::Conflict);
+            };
+            let (which, local) = layer::split(target);
+            match layer::open(root, which)?.get(local) {
+                Ok(note) if note.revision == read.revision && note.validity == Validity::Current => {}
+                Ok(_) | Err(Error::NotFound) => return Err(Error::Conflict),
+                Err(error) => return Err(error),
+            }
+        }
         let versions = pending
             .iter()
             .map(|id| replica::version_hash(&live[id]))
@@ -422,6 +502,14 @@ async fn review(
         let mut updated_revisions: BTreeMap<String, u64> = BTreeMap::new();
         let mut change = super::place(ctx.me, pid, None, BTreeMap::new());
         let evidence_tag = format!("Sonho {}", ctx.run_id);
+        let mut layers = Layers {
+            root,
+            me: ctx.me,
+            label: name(dir, pid),
+            reviewing: layer_of(pid),
+            changes: BTreeMap::new(),
+            opened: BTreeMap::new(),
+        };
 
         if !analysis.summary_markdown.is_empty() || !analysis.actions.is_empty() {
             let review_id = format!("{SESSION_DREAM_PREFIX}{}", hangar_core::ids::random_hex(12));
@@ -440,6 +528,7 @@ async fn review(
                 &evidence_tag,
                 &mut live,
                 &mut change,
+                &mut layers,
                 &mut counts,
                 &mut updated_revisions,
             )
@@ -481,15 +570,16 @@ async fn review(
                     change.after.remove(&review_id);
                 }
                 change.written = !change.after.is_empty();
-                let written = change.written;
-                record.places = vec![change];
+                let places = layers.places(change);
+                let written = places.iter().any(|p| p.written);
+                record.places = places;
                 super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
                 return Ok((counts, updated_revisions, Some((failure(error), written))));
             }
             counts.new += 1;
 
             // Atualiza o registro final com todos os snapshots de desfazer das ações aplicadas.
-            record.places = vec![change];
+            record.places = layers.places(change);
             super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
         } else {
             super::save_record(ctx.paths, &record).map_err(|_| Error::Unavailable)?;
@@ -525,13 +615,19 @@ async fn review(
     Ok(Some(counts))
 }
 
+/// O que a revisão lê: as notas do lote e, num projeto, o catálogo das camadas.
+struct Reading<'a> {
+    sources: &'a BTreeMap<String, Source>,
+    catalog: Option<&'a BTreeMap<String, CatalogEntry>>,
+}
+
 async fn run_via_dream_payer(
     ctx: &Ctx<'_>,
     state: &mut State,
     pid: &str,
     idx: usize,
     ps: &hangar_dream::state::ProjectState,
-    sources: &BTreeMap<String, Source>,
+    reading: Reading<'_>,
     model: &dyn Model,
 ) -> Result<(Analysis, f64), String> {
     let limits = Limits {
@@ -560,12 +656,138 @@ async fn run_via_dream_payer(
     )
     .private();
     let payer = run::Payer::new(auth, &fallback).observed(&recorder);
-    let result = run::review::analyze_full(sources, tmp.path(), &payer, cap, model).await;
+    let result = run::review::analyze_full(reading.sources, reading.catalog, tmp.path(), &payer, cap, model).await;
     let spent = payer.spent();
     super::charge(ctx, state, &spent);
     let analysis = result.map_err(|e| e.to_string())?;
     let cost = spent.account_usd + spent.key_usd;
     Ok((analysis, cost))
+}
+
+/// Camadas que a revisão de um projeto alcança: cada uma grava num store próprio, com o registro
+/// do Desfazer dela.
+struct Layers<'a> {
+    root: &'a Path,
+    me: &'a str,
+    /// Nome do projeto revisado, para a origem da nota elevada.
+    label: String,
+    /// A camada em revisão, quando não é um projeto.
+    reviewing: Option<Layer>,
+    changes: BTreeMap<Layer, super::PlaceChange>,
+    /// Store e títulos das notas vigentes de cada camada, lidos uma vez por rodada.
+    opened: BTreeMap<Layer, Opened>,
+}
+
+struct Opened {
+    store: Store,
+    /// Título para o ID local da primeira nota vigente com ele.
+    titles: BTreeMap<String, String>,
+}
+
+impl Layers<'_> {
+    /// A camada aberta e o registro do Desfazer dela.
+    fn open(&mut self, which: Layer) -> Result<(&mut Opened, &mut super::PlaceChange), Error> {
+        let opened = match self.opened.entry(which) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let store = layer::open(self.root, which)?;
+                let mut titles = BTreeMap::new();
+                for note in layer::current_notes(&store)? {
+                    titles.entry(note.title).or_insert(note.id);
+                }
+                entry.insert(Opened { store, titles })
+            }
+        };
+        let (me, root) = (self.me, format!("{PREFIX}{}", which.id().unwrap_or_default()));
+        let change = self
+            .changes
+            .entry(which)
+            .or_insert_with(|| super::place(me, &root, None, BTreeMap::new()));
+        Ok((opened, change))
+    }
+
+    /// O registro da rodada: o projeto e cada camada que recebeu gravação.
+    fn places(&self, project: super::PlaceChange) -> Vec<super::PlaceChange> {
+        let mut places = vec![project];
+        for change in self.changes.values().filter(|c| !c.after.is_empty()) {
+            places.push(super::PlaceChange {
+                written: true,
+                ..change.clone()
+            });
+        }
+        places
+    }
+}
+
+/// Catálogo das camadas para a revisão de um projeto: as notas que mais dividem palavras com os
+/// títulos do lote vêm primeiro, dentro do teto de entradas e de bytes.
+fn catalog(root: &Path, sources: &BTreeMap<String, Source>) -> Result<BTreeMap<String, CatalogEntry>, Error> {
+    let words: BTreeSet<String> = sources.values().flat_map(|s| terms(&s.title)).collect();
+    let mut found = Vec::new();
+    for (which, store) in layer::existing(root)? {
+        for note in store.current_notes()? {
+            if !matches!(note.kind, Kind::Decision | Kind::Solution | Kind::Note) {
+                continue;
+            }
+            let description = hangar_memory::brief::summary(&note.body, 160);
+            let shared = terms(&note.title)
+                .chain(terms(&description))
+                .filter(|word| words.contains(word))
+                .count();
+            let entry = CatalogEntry {
+                kind: kind_label(note.kind).to_owned(),
+                title: note.title,
+                description,
+                revision: note.revision,
+            };
+            found.push((shared, layer::qualify(which, &note.id), entry));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut out = BTreeMap::new();
+    let mut bytes = 0;
+    for (_, id, entry) in found {
+        if out.len() == CATALOG_ENTRIES {
+            break;
+        }
+        let size = id.len() + entry.kind.len() + entry.title.len() + entry.description.len();
+        if bytes + size > CATALOG_BYTES {
+            continue;
+        }
+        bytes += size;
+        out.insert(id, entry);
+    }
+    Ok(out)
+}
+
+fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() > 3)
+        .map(str::to_lowercase)
+}
+
+/// Destino de link ou substituição: nota lida do projeto ou nota vigente de uma camada, com o
+/// título e o caminho relativo a partir de `from`.
+fn target_of(
+    layers: &mut Layers<'_>,
+    live: &BTreeMap<String, Note>,
+    from: &str,
+    to: &str,
+) -> Result<Option<(String, String, String)>, Error> {
+    match layer::split(to) {
+        (Layer::Project, _) => Ok(live
+            .get(to)
+            .map(|note| (note.id.clone(), note.title.clone(), relative_link(from, &note.id)))),
+        (which, local) => {
+            let note = match layers.open(which)?.0.store.get(local) {
+                Ok(note) if note.validity == Validity::Current => note,
+                Ok(_) | Err(Error::NotFound) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let href = layer::link(Layer::Project, from, which, local).ok_or(Error::Invalid)?;
+            Ok(Some((to.to_owned(), note.title, href)))
+        }
+    }
 }
 
 fn record_before_snapshot(
@@ -749,6 +971,7 @@ fn apply_actions(
     evidence_tag: &str,
     live: &mut BTreeMap<String, Note>,
     change: &mut super::PlaceChange,
+    layers: &mut Layers<'_>,
     counts: &mut NoteCounts,
     updated_revisions: &mut BTreeMap<String, u64>,
 ) -> Result<Vec<String>, Error> {
@@ -772,9 +995,16 @@ fn apply_actions(
                 let target_slug = if topic.is_empty() { title } else { topic };
                 // Promover o mesmo tema de novo atualiza a nota que o Sonho criou, sem acumular
                 // cópias com sufixo; nota fixada ou escrita por outra pessoa nunca é sobrescrita.
-                let reuse = reusable_target(store, sources, kind, target_slug)?;
+                // No Conhecimento a nota promovida fica no tema da origem: fora de um tema, ela não
+                // teria lugar na camada.
+                let knowledge = layers.reviewing == Some(Layer::Knowledge);
+                let reuse = if knowledge { None } else { reusable_target(store, sources, kind, target_slug)? };
                 let target_id = match &reuse {
                     Some(note) => note.id.clone(),
+                    None if knowledge => {
+                        let topic = src.id.split_once('/').map(|(t, _)| t).filter(|t| layer::valid_topic(t));
+                        store.allocate_id_in(topic.unwrap_or("geral"), target_slug)?
+                    }
                     None => free_id(store, kind, target_slug)?,
                 };
                 let link_back = relative_link(&target_id, source_id);
@@ -930,17 +1160,16 @@ fn apply_actions(
                 let Some(old) = live.get(old_id).cloned() else {
                     continue;
                 };
-                let Some(newer) = live.get(new_id).cloned() else {
+                let Some((newer, title, href)) = target_of(layers, live, &old.id, new_id)? else {
                     continue;
                 };
                 if old.pinned || old.validity != Validity::Current {
                     continue;
                 }
-                let href = relative_link(&old.id, &newer.id);
                 let next_body = format!(
                     "{}\n\nSuperada por [{}]({href}): {reason}",
                     old.body,
-                    link_label(&newer.title, &newer.id)
+                    link_label(&title, &newer)
                 );
                 if !fits(&next_body) {
                     refused.push(old_id.clone());
@@ -974,17 +1203,16 @@ fn apply_actions(
                 let Some(from) = live.get(from_id).cloned() else {
                     continue;
                 };
-                let Some(to) = live.get(to_id).cloned() else {
+                let Some((to, title, href)) = target_of(layers, live, &from.id, to_id)? else {
                     continue;
                 };
-                if from.pinned || from.validity != Validity::Current || from.links.contains(&to.id) {
+                if from.pinned || from.validity != Validity::Current || from.links.contains(&to) {
                     continue;
                 }
-                let href = relative_link(&from.id, &to.id);
                 if from.body.contains(&href) {
                     continue;
                 }
-                let line = format!("Relacionado: [{}]({href})", link_label(&to.title, &to.id));
+                let line = format!("Relacionado: [{}]({href})", link_label(&title, &to));
                 let next_body = format!("{}\n\n{line}", from.body);
                 if !fits(&next_body) {
                     refused.push(from_id.clone());
@@ -1011,6 +1239,87 @@ fn apply_actions(
                 counts.changed += 1;
                 linked.entry(from.id.clone()).or_default().push((href, line));
             }
+            ConsolidationAction::Elevate { id, layer: name, topic } => {
+                let Some(src) = live.get(id).cloned() else {
+                    continue;
+                };
+                if src.pinned || src.validity != Validity::Current {
+                    continue;
+                }
+                let (which, folder) = match (Layer::parse(name), topic.as_deref()) {
+                    (Some(Layer::Personal), _) => (Layer::Personal, category_dir(src.kind)),
+                    (Some(Layer::Knowledge), Some(topic)) if layer::valid_topic(topic) => (Layer::Knowledge, topic),
+                    // Conhecimento sem tema não tem onde ficar: a nota segue no projeto.
+                    _ => continue,
+                };
+                // A origem fica no `evidence`, depois da marca da rodada que o Desfazer confere.
+                let origin = format!("{evidence_tag} (de {}: {id})", layers.label);
+                let (target, target_change) = layers.open(which)?;
+                // A camada já tem a nota: o projeto liga a ela em vez de criar outra cópia.
+                let (local, line, retire) = match target.titles.get(&src.title) {
+                    Some(present) => {
+                        let href = layer::link(Layer::Project, &src.id, which, present).ok_or(Error::Invalid)?;
+                        let qualified = layer::qualify(which, present);
+                        if src.links.contains(&qualified) || src.body.contains(&href) {
+                            continue;
+                        }
+                        let line = format!("Relacionado: [{}]({href})", link_label(&src.title, &qualified));
+                        (present.clone(), line, false)
+                    }
+                    None => {
+                        let local = target.store.allocate_id_in(folder, &src.title)?;
+                        let href = layer::link(Layer::Project, &src.id, which, &local).ok_or(Error::Invalid)?;
+                        let line = format!(
+                            "Elevada para [{}]({href}), na camada {}, pelo Sonho.",
+                            link_label(&src.title, &local),
+                            which.label()
+                        );
+                        (local, line, true)
+                    }
+                };
+                let next_body = format!("{}\n\n{line}", src.body);
+                if !fits(&next_body) {
+                    refused.push(id.clone());
+                    continue;
+                }
+                if retire {
+                    save_recorded(
+                        &target.store,
+                        target_change,
+                        None,
+                        Draft {
+                            id: Some(local.clone()),
+                            title: src.title.clone(),
+                            body: src.body.clone(),
+                            kind: src.kind,
+                            evidence: Some(origin.clone()),
+                            ..Draft::default()
+                        },
+                        &origin,
+                    )?;
+                    target.titles.insert(src.title.clone(), local);
+                    counts.new += 1;
+                }
+                let saved = save_recorded(
+                    store,
+                    change,
+                    Some(&src),
+                    Draft {
+                        id: Some(src.id.clone()),
+                        expected_revision: src.revision,
+                        title: src.title.clone(),
+                        body: next_body,
+                        kind: src.kind,
+                        pinned: src.pinned,
+                        validity: if retire { Validity::Superseded } else { src.validity },
+                        evidence: Some(evidence_tag.to_owned()),
+                    },
+                    evidence_tag,
+                )?;
+                updated_revisions.insert(saved.id.clone(), saved.revision);
+                live.insert(saved.id.clone(), saved);
+                counts.changed += 1;
+            }
         }
     }
     Ok(refused)
@@ -1022,8 +1331,11 @@ pub(in crate::dream) fn show_review(
     generation: u64,
     record: &mut RunRecord,
 ) -> Result<(), String> {
-    with_store(dir, generation, &record.project, true, |store| {
-        for place in &mut record.places {
+    let run_id = record.run_id.clone();
+    for place in &mut record.places {
+        // Cada lugar é um store: o projeto ou uma camada que a rodada gravou.
+        let root = place.root.clone();
+        with_store(dir, generation, &root, true, |store| {
             // A tela recebe só os corpos, lidos do histórico; nota esquecida sai dos dois lados.
             let mut before = BTreeMap::new();
             let mut after = BTreeMap::new();
@@ -1043,7 +1355,7 @@ pub(in crate::dream) fn show_review(
                         .into_iter()
                         .find(|note| {
                             note.revision == 1
-                                && note.evidence == Some(format!("Sonho {}", record.run_id))
+                                && note.evidence == Some(format!("Sonho {}", run_id))
                         })
                         .ok_or(Error::Conflict)?;
                     after.insert(id.clone(), original.body);
@@ -1053,7 +1365,7 @@ pub(in crate::dream) fn show_review(
                     recorded_revision(text).map_or((None, false), |(r, u)| (Some(r), u));
                 for note in history {
                     // Revisão incerta pode ter sido ocupada por outra edição: só vale a da rodada.
-                    let ours = !unsettled || note.evidence == Some(format!("Sonho {}", record.run_id));
+                    let ours = !unsettled || by_run(note.evidence.as_deref(), &format!("Sonho {run_id}"));
                     if revision.is_none_or(|r| r == note.revision) && ours && !after.contains_key(id) {
                         after.insert(id.clone(), note.body);
                     } else if snap.as_ref().is_some_and(|s| s.before_revision == note.revision) {
@@ -1066,9 +1378,10 @@ pub(in crate::dream) fn show_review(
             }
             place.before = before;
             place.after = after;
-        }
-        Ok(())
-    })
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 pub(in crate::dream) fn undo(
@@ -1085,92 +1398,115 @@ pub(in crate::dream) fn undo(
     {
         return Err("dream_memory_changed".into());
     }
-    let [change] = record.places.as_slice() else {
-        return Err("dream_run_not_found".into());
-    };
-    if change.after.is_empty() {
+    // O projeto e cada camada em que a rodada gravou; a rodada que falhou depois de elevar pode ter
+    // gravado só na camada.
+    let places: Vec<&super::PlaceChange> = record.places.iter().filter(|p| !p.after.is_empty()).collect();
+    let ours = |root: &str| root == record.project || Layer::EXTRA.iter().any(|l| *root == format!("{PREFIX}{}", l.id().unwrap_or_default()));
+    if places.is_empty() || !places.iter().all(|p| ours(&p.root)) {
         return Err("dream_run_not_found".into());
     }
     let expected_evidence = format!("Sonho {}", record.run_id);
-    with_store(dir, generation, &record.project, true, |store| {
-        // 1) Valida primeiro que nenhuma nota tocada pelo Sonho foi alterada manualmente depois.
-        // O que um Desfazer interrompido já devolveu é reconhecido e pulado na nova tentativa.
-        let mut to_delete = Vec::new();
-        let mut to_restore: Vec<(String, u64, Note)> = Vec::new();
-        for (id, text) in &change.after {
-            let (expected_rev, is_unsettled) = recorded_revision(text).unwrap_or((1, false));
-            if let Some(raw_before) = change.before.get(id) {
-                let snap: UndoSnapshot =
-                    serde_json::from_str(raw_before).map_err(|_| Error::Unavailable)?;
-                let before = store
-                    .history(id)?
-                    .into_iter()
-                    .find(|note| note.revision == snap.before_revision)
-                    .ok_or(Error::Conflict)?;
-                let note = store.get(id)?;
-                if note.revision == snap.expected_after_revision
-                    && note.evidence.as_deref() == Some(expected_evidence.as_str())
-                {
-                    to_restore.push((id.clone(), snap.expected_after_revision, before));
-                } else if is_unsettled && note.revision == snap.before_revision {
-                    continue;
-                } else if is_unsettled
-                    && note.revision > snap.before_revision
-                    && note.revision < snap.expected_after_revision
-                    && note.evidence.as_deref() == Some(expected_evidence.as_str())
-                {
-                    to_restore.push((id.clone(), note.revision, before));
-                } else if !(note.revision == snap.expected_after_revision + 1
-                    // Restauração interrompida feita sobre uma revisão intermediária da gravação incerta.
-                    || (is_unsettled
-                        && note.revision > snap.before_revision + 1
-                        && note.revision <= snap.expected_after_revision))
-                    || note.title != before.title
-                    || note.body != before.body
-                    || note.kind != before.kind
-                    || note.pinned != before.pinned
-                    || note.validity != before.validity
-                    || note.evidence != before.evidence
-                {
-                    return Err(Error::Conflict);
-                }
-            } else {
-                let note = match store.get(id) {
-                    Ok(note) => note,
-                    Err(Error::NotFound) => {
-                        if store.is_deleted(id)? || is_unsettled {
-                            continue;
-                        }
-                        return Err(Error::NotFound);
-                    }
-                    Err(error) => return Err(error),
-                };
-                if note.revision != expected_rev
-                    || note.evidence.as_deref() != Some(expected_evidence.as_str())
-                {
-                    return Err(Error::Conflict);
-                }
-                to_delete.push((id.clone(), expected_rev));
-            }
+    // Uma trava só, da conferência à última gravação: edição de fora entra antes ou depois.
+    settings::with_enabled(dir, generation, |root| {
+        // 1) Confere todos os stores antes de gravar em qualquer um.
+        let mut plans = Vec::new();
+        for change in places {
+            let store = open_checked(root, &change.root, true)?;
+            let plan = undo_plan(&store, change, &expected_evidence)?;
+            plans.push((store, plan));
         }
         // 2) Reverte restaurações e apaga notas criadas pelo Sonho.
-        for (id, expected_revision, before) in to_restore {
-            store.save(Draft {
-                id: Some(id),
-                expected_revision,
-                title: before.title,
-                body: before.body,
-                kind: before.kind,
-                pinned: before.pinned,
-                validity: before.validity,
-                evidence: before.evidence,
-            })?;
-        }
-        for (id, revision) in to_delete {
-            store.delete(&id, revision)?;
+        for (store, (to_restore, to_delete)) in plans {
+            for (id, expected_revision, before) in to_restore {
+                store.save(Draft {
+                    id: Some(id),
+                    expected_revision,
+                    title: before.title,
+                    body: before.body,
+                    kind: before.kind,
+                    pinned: before.pinned,
+                    validity: before.validity,
+                    evidence: before.evidence,
+                })?;
+            }
+            for (id, revision) in to_delete {
+                store.delete(&id, revision)?;
+            }
         }
         Ok(())
     })
+    .map_err(failure)
+}
+
+/// Gravada pela rodada: a marca dela, sozinha ou seguida da origem de uma nota elevada.
+fn by_run(evidence: Option<&str>, expected: &str) -> bool {
+    evidence.is_some_and(|text| {
+        text == expected || text.strip_prefix(expected).is_some_and(|rest| rest.starts_with(" ("))
+    })
+}
+
+type UndoPlan = (Vec<(String, u64, Note)>, Vec<(String, u64)>);
+
+/// O que desfazer num store, validando que nenhuma nota tocada pelo Sonho foi alterada depois.
+/// O que um Desfazer interrompido já devolveu é reconhecido e pulado na nova tentativa.
+fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str) -> Result<UndoPlan, Error> {
+    let mut to_delete = Vec::new();
+    let mut to_restore: Vec<(String, u64, Note)> = Vec::new();
+    for (id, text) in &change.after {
+        let (expected_rev, is_unsettled) = recorded_revision(text).unwrap_or((1, false));
+        if let Some(raw_before) = change.before.get(id) {
+            let snap: UndoSnapshot =
+                serde_json::from_str(raw_before).map_err(|_| Error::Unavailable)?;
+            let before = store
+                .history(id)?
+                .into_iter()
+                .find(|note| note.revision == snap.before_revision)
+                .ok_or(Error::Conflict)?;
+            let note = store.get(id)?;
+            if note.revision == snap.expected_after_revision
+                && note.evidence.as_deref() == Some(expected_evidence)
+            {
+                to_restore.push((id.clone(), snap.expected_after_revision, before));
+            } else if is_unsettled && note.revision == snap.before_revision {
+                continue;
+            } else if is_unsettled
+                && note.revision > snap.before_revision
+                && note.revision < snap.expected_after_revision
+                && note.evidence.as_deref() == Some(expected_evidence)
+            {
+                to_restore.push((id.clone(), note.revision, before));
+            } else if !(note.revision == snap.expected_after_revision + 1
+                // Restauração interrompida feita sobre uma revisão intermediária da gravação incerta.
+                || (is_unsettled
+                    && note.revision > snap.before_revision + 1
+                    && note.revision <= snap.expected_after_revision))
+                || note.title != before.title
+                || note.body != before.body
+                || note.kind != before.kind
+                || note.pinned != before.pinned
+                || note.validity != before.validity
+                || note.evidence != before.evidence
+            {
+                return Err(Error::Conflict);
+            }
+        } else {
+            let note = match store.get(id) {
+                Ok(note) => note,
+                Err(Error::NotFound) => {
+                    if store.is_deleted(id)? || is_unsettled {
+                        continue;
+                    }
+                    return Err(Error::NotFound);
+                }
+                Err(error) => return Err(error),
+            };
+            if note.revision != expected_rev || !by_run(note.evidence.as_deref(), expected_evidence) {
+                return Err(Error::Conflict);
+            }
+            to_delete.push((id.clone(), expected_rev));
+        }
+    }
+    Ok((to_restore, to_delete))
 }
 
 #[cfg(test)]

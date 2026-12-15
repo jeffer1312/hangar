@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod brief;
+pub mod layer;
 pub mod portable;
 pub mod privacy;
 pub mod project;

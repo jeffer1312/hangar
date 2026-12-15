@@ -8,6 +8,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if path == "/api/memory/config" { return matches!(*method, Method::GET | Method::PUT); }
     if path == "/api/memory/claude/sources" { return *method == Method::GET; }
     if path == "/api/memory/claude/import" { return *method == Method::POST; }
+    if path == "/api/memory/layer" { return *method == Method::POST; }
     if path == "/api/memory" { return *method == Method::POST; }
     if crate::auxiliary::owns_path(path) { return true; }
     let workflow = path.strip_prefix("/api/sessions/").and_then(|rest| rest.split_once('/'))
