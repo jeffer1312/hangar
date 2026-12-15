@@ -66,6 +66,11 @@ fn settings(state: &AppState) -> Settings {
     state.assistant.store(&state.hangar_dir).unwrap().settings().unwrap()
 }
 
+/// O Beta ligado direto no banco, sem contar como o dono mexer.
+fn beta_on(state: &AppState) {
+    state.assistant.store(&state.hangar_dir).unwrap().save_settings(Settings { beta: true, ..Settings::default() }, now()).unwrap();
+}
+
 fn messages(state: &AppState) -> Vec<Message> {
     state.assistant.store(&state.hangar_dir).unwrap().messages(None, 50).unwrap()
 }
@@ -74,6 +79,7 @@ fn messages(state: &AppState) -> Vec<Message> {
 async fn assistant_enable_first_integration_turns_on_once() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
+    beta_on(&state);
     let fake = peer(Ok(json!({"enabled": false})));
 
     assert!(auto_enable(&state, &fake).await.unwrap(), "a primeira integração de leitura liga o Assistente");
@@ -95,6 +101,7 @@ async fn assistant_enable_first_integration_turns_on_once() {
 async fn assistant_enable_silent_peer_does_not_block() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
+    beta_on(&state);
 
     let fake = peer(Err("peer_unreachable".to_owned()));
     assert!(auto_enable(&state, &fake).await.unwrap(), "peer calado não bloqueia o liga-sozinho");
@@ -105,6 +112,7 @@ async fn assistant_enable_silent_peer_does_not_block() {
 async fn assistant_enable_peer_on_or_configured_keeps_it_off() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
+    beta_on(&state);
 
     let on = peer(Ok(json!({"enabled": true, "machine": "notebook"})));
     assert!(!auto_enable(&state, &on).await.unwrap());
@@ -117,11 +125,36 @@ async fn assistant_enable_peer_on_or_configured_keeps_it_off() {
 }
 
 #[tokio::test]
+async fn assistant_enable_stays_off_outside_the_beta() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+
+    assert!(!auto_enable(&state, &peer(Ok(json!({"enabled": false})))).await.unwrap(), "fora do Beta o liga-sozinho não roda");
+    assert!(!settings(&state).enabled);
+    assert!(messages(&state).is_empty());
+}
+
+#[tokio::test]
+async fn assistant_enable_beta_switch_does_not_count_as_the_owner_configuring() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+
+    let saved = save(&state, &store, Settings { beta: true, ..Settings::default() }, now()).unwrap();
+    assert!(saved.beta && !saved.enabled, "ligar o Beta não liga o Assistente");
+    assert!(!saved.configured, "o interruptor do Beta não é o dono mexendo no Assistente");
+    assert!(auto_enable(&state, &peer(Ok(json!({"enabled": false})))).await.unwrap(), "com o Beta, o liga-sozinho segue como antes");
+
+    let times = Settings { beta: true, enabled: true, times: vec!["09:00".into()], ..Settings::default() };
+    assert!(save(&state, &store, times, now()).unwrap().configured, "mudar outra coisa junto é o dono mexendo");
+}
+
+#[tokio::test]
 async fn assistant_enable_two_on_the_newer_turns_off() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
     let store = state.assistant.store(&state.hangar_dir).unwrap();
-    let mine = Settings { enabled: true, enabled_at: Some("2026-12-15T10:00:00Z".into()), ..Settings::default() };
+    let mine = Settings { enabled: true, beta: true, enabled_at: Some("2026-12-15T10:00:00Z".into()), ..Settings::default() };
     store.save_settings(mine, now()).unwrap();
 
     let newer = peer(Ok(json!({"enabled": true, "machine": "notebook", "settings": {"enabled_at": "2026-12-15T10:30:00Z"}})));
@@ -152,7 +185,7 @@ async fn assistant_enable_turning_on_by_hand_checks_the_machines_at_once() {
     // Relógio parado: ele só avança quando o laço já fez a primeira conferência e espera os 15 min.
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    save(&state, &store, Settings { enabled: true, ..Settings::default() }, now()).unwrap();
+    save(&state, &store, Settings { enabled: true, beta: true, ..Settings::default() }, now()).unwrap();
 
     tokio::time::timeout(Duration::from_secs(10), async {
         while settings(&state).enabled {

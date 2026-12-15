@@ -134,8 +134,8 @@ impl Dispatcher {
         last_scheduled: Option<&Round>,
         requested: Option<RoundTrigger>,
     ) -> Step {
-        if !settings.enabled {
-            // Desligado: o pedido feito antes não roda quando religar.
+        if !settings.enabled || !settings.beta {
+            // Desligado (ou fora do Beta): o pedido feito antes não roda quando religar.
             return Step::Sleep(MAX_SLEEP);
         }
         if let Some(trigger) = requested {

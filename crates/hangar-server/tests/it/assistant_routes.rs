@@ -159,6 +159,7 @@ impl Scene {
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         }).unwrap()
@@ -238,6 +239,33 @@ async fn assistant_routes_refuse_guests() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_stay_off_outside_the_beta() {
+    let scene = Scene::new().await;
+    let (_, body) = scene.call(Method::GET, "/api/assistant", None).await;
+    assert_eq!(body["settings"]["beta"], json!(false), "o Beta começa desligado");
+
+    let on = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5});
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(on.clone())).await;
+    assert_eq!((status, &saved["enabled"], &saved["beta"]), (200, &json!(true), &json!(false)), "{saved}");
+    for path in ["/api/assistant/messages", "/api/assistant/run"] {
+        let body = (path == "/api/assistant/messages").then(|| json!({"text": "oi"}));
+        let (status, reply) = scene.call(Method::POST, path, body).await;
+        assert_eq!((status, code(&reply)), (409, &json!("assistant_disabled")), "ligado fora do Beta: {path}");
+    }
+
+    let mut beta = on.clone();
+    beta["beta"] = json!(true);
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(beta)).await;
+    assert_eq!((status, &saved["beta"]), (200, &json!(true)), "{saved}");
+    // A tela de configurações do Assistente não manda o campo: o Beta fica como estava.
+    let (_, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(on)).await;
+    assert_eq!(saved["beta"], json!(true), "{saved}");
+    let (status, _) = scene.call(Method::POST, "/api/assistant/messages", Some(json!({"text": "oi"}))).await;
+    assert_eq!(status, 200);
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn assistant_routes_follow_the_client_contract() {
     let scene = Scene::new().await;
     let (status, body) = scene.call(Method::GET, "/api/assistant", None).await;
@@ -251,7 +279,7 @@ async fn assistant_routes_follow_the_client_contract() {
         assert_eq!((status, code(&reply)), (409, &json!("assistant_disabled")), "{path}");
     }
 
-    let settings = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5,
+    let settings = json!({"enabled": true, "beta": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5,
         "notes": [{"id": "n1", "text": "nota inventada pelo corpo", "at": "2026-12-15T10:00:00Z"}]});
     let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(settings)).await;
     assert_eq!(status, 200, "{saved}");
@@ -412,6 +440,7 @@ async fn assistant_status_sends_the_next_run_and_the_integrations() {
         pinned: false,
         projects: Vec::new(),
         allowed_tools: BTreeSet::new(),
+        account_label: None,
         created_at: 1.0,
         updated_at: 1.0,
     }).unwrap();

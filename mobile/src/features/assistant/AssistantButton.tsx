@@ -1,13 +1,16 @@
+import { useEffect } from 'react';
 import { Pressable, Text } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useIsFocused, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { haptic } from '../../ui/haptics';
 import { AssistantMark, usePopStyle } from './AssistantMark';
-import { openCardsTotal, useAssistantLive } from './model';
+import { useServers } from '../../stores/servers';
+import { openCardsTotal, refreshAssistantBeta, useAssistantBeta, useAssistantLive } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** Marca viva da barra da inicial, ao lado do ícone do Status: abre o Assistente com a contagem de cartões abertos. */
+/** Marca viva da barra da inicial, ao lado do ícone do Status: abre o Assistente com a contagem de cartões abertos. Só
+ * aparece com o Assistente (Beta) ligado na máquina dele. */
 export function AssistantButton() {
   const router = useRouter();
   const { theme } = useUnistyles();
@@ -15,6 +18,11 @@ export function AssistantButton() {
   const focused = useIsFocused();
   const open = useAssistantLive((s) => openCardsTotal(s.byServer));
   const pop = usePopStyle(open, focused);
+  const servers = useServers((s) => s.servers);
+  const activeId = useServers((s) => s.activeId);
+  const beta = useAssistantBeta((s) => s.beta);
+  useEffect(() => { void refreshAssistantBeta(servers, activeId); }, [servers, activeId]);
+  if (!beta) return null;
   return (
     <Pressable onPress={() => { haptic.selection(); router.push('/assistant' as never); }} style={styles.button} hitSlop={4}
       accessibilityRole="button" accessibilityLabel={m.assistant_title()}

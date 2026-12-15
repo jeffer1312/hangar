@@ -90,7 +90,7 @@ impl Probe for Machine {
     }
 }
 
-/// Liga o Assistente com a boas-vindas e a primeira rodada quando: o dono nunca mexeu na configuração, há
+/// Liga o Assistente com a boas-vindas e a primeira rodada quando: o Beta está ligado, o dono nunca mexeu na configuração, há
 /// `claude` e conta lida, há integração com ferramenta de leitura e nenhum peer o tem ligado nem configurado.
 /// Peer calado não bloqueia: se voltar ligado, a conferência das máquinas desliga a mais nova.
 /// `true` = ligou agora.
@@ -100,7 +100,7 @@ impl Probe for Machine {
 /// `assistant_unavailable` quando o banco falha.
 pub async fn auto_enable(st: &AppState, probe: &dyn Probe) -> Result<bool, Error> {
     let store = st.assistant.store(&st.hangar_dir)?;
-    let untouched = |s: &Settings| !s.enabled && !s.configured;
+    let untouched = |s: &Settings| s.beta && !s.enabled && !s.configured;
     if !untouched(&store.settings()?) || !probe.claude_ready().await || !probe.read_integration().await {
         return Ok(false);
     }
@@ -132,8 +132,9 @@ pub async fn auto_enable(st: &AppState, probe: &dyn Probe) -> Result<bool, Error
     Ok(true)
 }
 
-/// O `PUT /settings`: o dono mexeu (`configured`). Ligar grava quando, a boas-vindas e pede a primeira rodada,
-/// e a conferência das máquinas (`run`) roda na hora; desligar para a rodada em curso e mantém as mensagens.
+/// O `PUT /settings`: o dono mexeu (`configured`), menos quando só o Beta mudou, para o liga-sozinho seguir valendo.
+/// Ligar grava quando, a boas-vindas e pede a primeira rodada, e a conferência das máquinas (`run`) roda na hora;
+/// desligar (ou sair do Beta) para a rodada em curso e mantém as mensagens.
 ///
 /// # Errors
 ///
@@ -142,7 +143,9 @@ pub fn save(st: &AppState, store: &Store, mut settings: Settings, now: DateTime<
     let (before, saved) = {
         let _guard = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
         let before = store.settings()?;
-        settings.configured = true;
+        let beta_only = settings.beta != before.beta
+            && Settings { beta: before.beta, configured: before.configured, enabled_at: before.enabled_at.clone(), notes: before.notes.clone(), ..settings.clone() } == before;
+        settings.configured = before.configured || !beta_only;
         settings.enabled_at = match (before.enabled, settings.enabled) {
             (_, false) => None,
             (true, true) => before.enabled_at.clone(),
@@ -150,7 +153,7 @@ pub fn save(st: &AppState, store: &Store, mut settings: Settings, now: DateTime<
         };
         (before, store.save_settings(settings, now)?)
     };
-    if before.enabled && !saved.enabled {
+    if before.enabled && before.beta && !(saved.enabled && saved.beta) {
         st.assistant.stop_round();
     }
     st.assistant.mark_changed();
@@ -342,7 +345,7 @@ mod tests {
         tokio::spawn(dispatcher.run());
         let changed = st.assistant.changed();
 
-        let saved = super::save(&st, &store, Settings { enabled: true, ..Settings::default() }, now).unwrap();
+        let saved = super::save(&st, &store, Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
 
         assert!(saved.configured, "ligar à mão é o dono mexendo");
         assert_eq!(saved.enabled_at.as_deref(), Some("2026-12-15T11:00:00Z"));

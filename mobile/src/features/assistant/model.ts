@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AssistantCard, AssistantMessage, AssistantStatus } from '@hangar/core';
+import { discoverAssistant, getAssistant, type AssistantCard, type AssistantMessage, type AssistantStatus, type Server } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 
 /** Evento `assistant` da lista de cada servidor: cartões abertos e quantas vezes a conversa mudou. */
@@ -16,6 +16,30 @@ export function applyAssistantEvent(serverId: string, data: string): void {
   const next = { openCards: Math.max(0, open), changes: (prev?.changes ?? 0) + (changed === true ? 1 : 0) };
   if (prev && prev.openCards === next.openCards && prev.changes === next.changes) return;
   useAssistantLive.setState((s) => ({ byServer: { ...s.byServer, [serverId]: next } }));
+}
+
+/** O Beta da máquina do Assistente (ou da ativa): desligado, o botão, a tela e a abertura não aparecem. */
+export const useAssistantBeta = create<{ beta: boolean }>(() => ({ beta: false }));
+
+/** A máquina que decide o Beta e recebe o interruptor: a do Assistente ou, sem nenhuma ligada, a ativa (ou a primeira
+ * própria). `null` sem máquina com o recurso (servidor antigo responde 404). */
+export async function assistantBetaMachine(servers: readonly Server[], activeId: string | null): Promise<{ server: Server; status: AssistantStatus } | null> {
+  const found = await discoverAssistant(servers);
+  if (found.owner) return found.owner;
+  const own = servers.filter((s) => !s.invite && !s.disabled);
+  const target = own.find((s) => s.id === activeId) ?? own[0];
+  if (!target) return null;
+  try { return { server: target, status: await getAssistant(target) }; }
+  catch (e) { if (errorStatus(e) === 404) return null; throw e; }
+}
+
+/** Relê o Beta; sem resposta fica o último valor lido. Servidor sem o campo conta como fora do Beta. */
+export async function refreshAssistantBeta(servers: readonly Server[], activeId: string | null): Promise<boolean> {
+  try {
+    const beta = (await assistantBetaMachine(servers, activeId))?.status.settings.beta === true;
+    useAssistantBeta.setState({ beta });
+    return beta;
+  } catch { return useAssistantBeta.getState().beta; }
 }
 
 /** O Assistente roda numa máquina só: a soma é a contagem da dona. */

@@ -57,7 +57,7 @@ struct Setup {
 fn setup(now: DateTime<Utc>) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(&dir.path().join("assistant.sqlite3")).unwrap());
-    store.save_settings(Settings { enabled: true, ..Settings::default() }, now).unwrap();
+    store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
     let (sender, calls) = mpsc::unbounded_channel();
     let gate = Arc::new(Semaphore::new(0));
     let host = Arc::new(FakeHost { store: store.clone(), now, calls: sender, gate: gate.clone(), panic_next: AtomicBool::new(false) });
@@ -112,5 +112,20 @@ async fn dispatcher_survives_a_host_panic() {
     assert_eq!(s.calls.recv().await, Some((RoundTrigger::Manual, None)));
     handle.request(RoundTrigger::Owner);
     assert_eq!(s.calls.recv().await, Some((RoundTrigger::Owner, None)));
+    no_more_calls(&mut s.calls).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn dispatcher_runs_nothing_outside_the_beta() {
+    let mut s = setup(at("2026-12-15T10:00:00-03:00"));
+    s.store.save_settings(Settings { enabled: true, beta: false, ..Settings::default() }, at("2026-12-15T10:00:00-03:00")).unwrap();
+    // Uma rodada perdida e um pedido do dono: ligado, os dois rodariam.
+    let last = s.store.start_round(RoundTrigger::Schedule, None, at("2026-12-14T19:59:00-03:00")).unwrap();
+    s.store.finish_round(&last.id, RoundStatus::Done, None, Vec::new(), at("2026-12-14T20:00:00-03:00")).unwrap();
+    s.gate.add_permits(10);
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    tokio::spawn(dispatcher.run());
+
+    handle.request(RoundTrigger::Owner);
     no_more_calls(&mut s.calls).await;
 }

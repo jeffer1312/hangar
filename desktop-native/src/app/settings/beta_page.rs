@@ -30,10 +30,18 @@ impl Hangar {
                 next.central_beta = index == 1;
                 this.apply_appearance(next, true, cx);
             }, cx);
+        // O Assistente mora no servidor (é ele que liga sozinho e roda as rodadas): grava na máquina dele.
+        let assistant_on = self.assistant_beta(cx);
+        let assistant_target = self.assistant_beta_target().is_some();
+        let assistant = segments("assistant-beta", &[tr("settings_assistant_beta_off"), tr("settings_assistant_beta_on")],
+            assistant_on as usize, if assistant_target { 2 } else { 0 }, self.assistant_beta_saving(), tr("settings_next_version"),
+            |this: &mut Hangar, index, window: &mut Window, cx| this.set_assistant_beta(index == 1, window, cx), cx);
+        let assistant_hint = self.assistant.beta_error.clone().unwrap_or_else(|| tr("settings_assistant_beta_hint"));
         let hint = self.settings_ui.session_options_error.clone()
             .unwrap_or_else(|| tr(if from_settings { "settings_code_mode_settings" } else { "settings_code_mode_hint" }));
         let rows = settings_box()
             .child(self.row(IconName::LayoutDashboard, "settings_central_beta", Some(tr("settings_central_beta_hint")), true, central))
+            .child(self.row(IconName::Sparkles, "settings_assistant_beta", Some(assistant_hint), assistant_target, assistant))
             .child(self.row(IconName::MessageSquare, "settings_conversation_beta", Some(tr("settings_conversation_beta_hint")), true, conversation))
             .child(self.row(IconName::Code, "settings_code_mode", Some(hint), server_beta, code_mode));
         SettingsPage::new(self.page_top("settings_page_beta", tr("settings_beta_lead")), div().flex().flex_col().gap_3().child(self.private_memory(true, window, cx)).child(rows))

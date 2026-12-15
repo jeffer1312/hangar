@@ -23,12 +23,16 @@ export interface AssistantRound {
 export interface AssistantNote { id: string; text: string; at: string }
 export interface AssistantSettings {
   enabled: boolean; configured: boolean;
+  /** O Assistente em teste (Configurações › Beta): desligado, os clientes não mostram nada dele e o servidor não roda rodada.
+   * Servidor antigo não manda o campo: conta como desligado. */
+  beta?: boolean;
   /** Quando ligou (RFC 3339, UTC); com duas máquinas ligadas, fica a que ligou primeiro. */
   enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
   times: string[]; weekdays: number[]; model: string; budget_usd: number; notes: AssistantNote[];
 }
-/** O servidor marca `configured` e `enabled_at` e ignora `notes`; campo ausente voltaria ao padrão, por isso vai tudo. */
+/** O servidor marca `configured` e `enabled_at` e ignora `notes`; campo ausente voltaria ao padrão, por isso vai tudo,
+ * menos o `beta`: sem ele, o servidor mantém o gravado. */
 export type AssistantSettingsInput = Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>;
 export type AssistantIntegrationLogo = 'gmail' | 'googlecalendar' | 'slack';
 export type AssistantIntegrationStatus = 'connected' | 'auth_required' | 'disabled' | 'error' | 'not_connected';

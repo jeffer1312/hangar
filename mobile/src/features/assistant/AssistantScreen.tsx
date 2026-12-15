@@ -24,7 +24,7 @@ import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
 import {
-  cardLinkIds, catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantLive,
+  cardLinkIds, catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantBeta, useAssistantLive,
   type AssistantMessageView, type AssistantStatusView,
 } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -79,28 +79,39 @@ export function AssistantScreen() {
   const [intro, setIntro] = useState(false);
   const serversRef = useRef(servers);
   serversRef.current = servers;
+  const routerRef = useRef(router);
+  routerRef.current = router;
   // O evento `assistant` chega pelo stream da lista: com esta tela aberta ele fica ligado.
   useEffect(() => useSessions.getState().retain(), []);
 
   const discover = useCallback(async () => {
     setPhase({ kind: 'loading' });
+    // Fora do Beta (ou servidor sem o campo) a tela não abre: volta, sem abertura.
+    const leave = () => {
+      useAssistantBeta.setState({ beta: false });
+      const nav = routerRef.current;
+      if (nav.canGoBack()) nav.back(); else nav.replace('/');
+    };
     const list = serversRef.current;
     const asked = list.find((s) => s.id === wanted);
     if (asked) {
       try {
         const status = await getAssistant(asked);
-        if (status.enabled) { setPhase({ kind: 'on', server: asked, status }); return; }
+        if (status.enabled) { if (status.settings.beta !== true) leave(); else setPhase({ kind: 'on', server: asked, status }); return; }
       } catch { /* a descoberta abaixo pergunta a todas */ }
     }
     const found = await discoverAssistant(list);
-    if (found.owner) { setPhase({ kind: 'on', ...found.owner }); return; }
+    if (found.owner) { if (found.owner.status.settings.beta !== true) leave(); else setPhase({ kind: 'on', ...found.owner }); return; }
     if (found.unknown.length) { setPhase({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) }); return; }
     // Nenhuma ligada: liga na ativa (ou na primeira própria), que vira a máquina do Assistente.
     const own = ownServers(list).filter((s) => !s.disabled);
     const target = own.find((s) => s.id === activeId) ?? own[0] ?? null;
-    if (!target) { setPhase({ kind: 'off', server: null, status: null }); return; }
-    try { setPhase({ kind: 'off', server: target, status: await getAssistant(target) }); }
-    catch (e) { setPhase(errorStatus(e) === 404 ? { kind: 'off', server: null, status: null } : { kind: 'error', text: failText(e) }); }
+    if (!target) { leave(); return; }
+    let status: AssistantStatus;
+    try { status = await getAssistant(target); }
+    catch (e) { if (errorStatus(e) === 404) leave(); else setPhase({ kind: 'error', text: failText(e) }); return; }
+    if (status.settings.beta !== true) { leave(); return; }
+    setPhase({ kind: 'off', server: target, status });
   }, [wanted, activeId]);
   useEffect(() => { void discover(); }, [discover]);
 

@@ -102,6 +102,7 @@ impl Scene {
             pinned: false,
             projects: projects.iter().map(|p| (*p).to_owned()).collect(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         }).unwrap()

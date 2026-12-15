@@ -109,9 +109,21 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
         ("POST", ["cards", id, "approve"]) => approve(routes, store, id).await,
         ("GET", ["rounds", id]) => Ok(json!(store.round(id)?)),
         ("PUT", ["settings"]) => {
-            // Campo ausente volta ao padrão; `notes` é ignorado pelo banco.
-            let settings: Settings = body(req).await?;
-            Ok(json!(super::enable::save(st, &store, settings, Utc::now())?))
+            // Campo ausente volta ao padrão, menos o `beta`, que só o interruptor do Beta manda; `notes` é ignorado
+            // pelo banco.
+            let raw: Value = body(req).await?;
+            let sent_beta = raw.get("beta").is_some();
+            let mut settings: Settings = serde_json::from_value(raw).map_err(|_| invalid("corpo inválido"))?;
+            let before = store.settings()?;
+            if !sent_beta {
+                settings.beta = before.beta;
+            }
+            let saved = super::enable::save(st, &store, settings, Utc::now())?;
+            // Ligar o Beta não liga o Assistente: o liga-sozinho confere de novo se pode.
+            if saved.beta && !before.beta {
+                super::enable::integration_ready(st.clone());
+            }
+            Ok(json!(saved))
         }
         ("DELETE", ["notes", id]) => {
             store.delete_note(id)?;
@@ -166,7 +178,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
     for config in configs {
         let url = match &config.transport {
             Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-            Transport::LocalStdio { .. } => None,
+            Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
         };
         let logo = brand_for(config.preset.as_deref(), url).and_then(|brand| match brand.icon.as_str() {
             "gmail" => Some(IntegrationLogo::Gmail),
@@ -335,7 +347,8 @@ async fn admission(st: &AppState, api: &Router, integration: &str, tool: &str, p
 }
 
 fn enabled(store: &Store) -> Result<(), Error> {
-    if store.settings()?.enabled {
+    let settings = store.settings()?;
+    if settings.enabled && settings.beta {
         Ok(())
     } else {
         Err(Error { status: 409, code: "assistant_disabled", message: "O Assistente está desligado.".into() })

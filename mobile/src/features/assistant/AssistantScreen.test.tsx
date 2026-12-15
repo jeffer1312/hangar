@@ -29,7 +29,7 @@ import { AssistantScreen } from './AssistantScreen';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
-const settings = { enabled: true, configured: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5, notes: [] };
+const settings = { enabled: true, beta: true, configured: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5, notes: [] };
 const action = { id: 'k2', type: 'action', state: 'open', error: null, integration: 'Slack', tool: 'send_message', arguments: {}, preview: 'text: "Olho hoje à tarde."', config_fingerprint: 'f' };
 const task = { id: 'k1', type: 'task', state: 'open', error: null, title: 'Revisar o PR', context: 'O Ciclano pediu.', cwd: '/p/hangar', provider: 'claude', links: [] };
 const at = '2026-12-15T11:00:00Z';
@@ -51,7 +51,7 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.params = {};
+  h.push.mockReset(); h.back.mockReset(); h.params = {};
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   status = { enabled: true, settings, machine: 'jefferson-pc', running: false };
@@ -166,4 +166,17 @@ it('máquina que não responde vira erro com o nome dela e o tentar de novo', as
   await mount();
   await until(() => expect(button(m.assistant_retry())).toBeTruthy());
   expect(host.textContent).toContain('Casa');
+});
+
+it('fora do Beta a tela volta sem conversa nem convite para ligar', async () => {
+  status = { ...status, settings: { ...settings, beta: false } };
+  await mount();
+  await until(() => expect(h.back).toHaveBeenCalled());
+  expect(host.textContent).not.toContain(m.assistant_task_tag());
+  status = { ...status, enabled: false, settings: { ...settings, enabled: false, beta: false } };
+  h.back.mockReset();
+  await act(async () => { root.unmount(); root = createRoot(host); });
+  await mount();
+  await until(() => expect(h.back).toHaveBeenCalled());
+  expect(button(m.assistant_turn_on())).toBeUndefined();
 });

@@ -122,6 +122,9 @@ pub struct RoundCall {
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
+    /// O Assistente em teste (Configurações › Beta): desligado, nada roda nem aparece, mesmo com `enabled`. O `PUT` sem
+    /// o campo mantém o valor gravado.
+    pub beta: bool,
     /// O dono já mexeu na configuração: o ligar automático não a muda mais.
     pub configured: bool,
     /// Quando ligou (RFC 3339, UTC); com duas máquinas ligadas, fica a que ligou primeiro.
@@ -180,6 +183,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
+            beta: false,
             configured: false,
             enabled_at: None,
             times: ["08:00", "11:00", "14:00", "17:00", "20:00"]

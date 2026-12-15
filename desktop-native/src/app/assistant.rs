@@ -105,6 +105,12 @@ pub(super) struct Assistant {
     at_bottom: bool,
     /// A abertura já apareceu nesta execução.
     onboarding_shown: bool,
+    /// O Beta da máquina do Assistente (ou da ativa, sem nenhuma) na última descoberta: desligado, nada dele aparece.
+    pub(super) beta: bool,
+    /// A conexão e o número de máquinas da última descoberta: mudou, pergunta de novo.
+    checked: Option<(u64, usize)>,
+    /// A falha da última gravação do interruptor do Beta.
+    pub(super) beta_error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -344,7 +350,53 @@ impl Hangar {
         let changed = owner != a.owner;
         a.owner = owner;
         if changed { a.messages.reset(); a.rounds.clear(); }
-        if a.owner.is_some() { self.load_assistant_messages(cx); }
+        let beta = self.assistant_beta_machine().is_some_and(|m| matches!(&m.status, Some(Ok(Some(s))) if s.settings.beta));
+        self.assistant.beta = beta;
+        // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
+        if !beta { self.assistant.open = false; }
+        if self.assistant.owner.is_some() && self.assistant.open { self.load_assistant_messages(cx); }
+        cx.notify();
+    }
+
+    /// A máquina que decide o Beta e recebe o interruptor: a do Assistente ou, sem nenhuma, a ativa (ou a primeira).
+    fn assistant_beta_machine(&self) -> Option<&Machine> {
+        let a = &self.assistant;
+        if a.machines.iter().any(|m| m.status.is_none()) { return None; }
+        let active = self.active_key();
+        self.assistant_owner().or_else(|| a.machines.iter().find(|m| m.key == active).or_else(|| a.machines.first()))
+    }
+
+    /// O Assistente está no Beta: o botão da barra só aparece assim. Descobre de novo quando a conexão ou as máquinas
+    /// mudam; até a resposta vale o último valor lido.
+    pub(super) fn assistant_beta(&mut self, cx: &mut Context<Self>) -> bool {
+        let signature = (self.connection, self.servers.len());
+        if self.assistant.checked != Some(signature) {
+            self.assistant.checked = Some(signature);
+            self.discover_assistant(cx);
+        }
+        self.assistant.beta
+    }
+
+    pub(super) fn assistant_beta_saving(&self) -> bool { self.assistant.busy.contains("beta") }
+
+    /// Onde o interruptor do Beta grava, com a configuração que a máquina já tem; `None` sem resposta boa dela.
+    pub(super) fn assistant_beta_target(&self) -> Option<(Api, Settings)> {
+        let machine = self.assistant_beta_machine()?;
+        match &machine.status { Some(Ok(Some(s))) => Some((machine.api.clone(), s.settings.clone())), _ => None }
+    }
+
+    /// O interruptor do Beta: grava na máquina do Assistente e descobre de novo; a resposta lida é o que fica marcado.
+    pub(super) fn set_assistant_beta(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((api, mut settings)) = self.assistant_beta_target() else { return };
+        if settings.beta == on || !self.assistant.busy.insert("beta".into()) { return; }
+        settings.beta = on;
+        self.assistant.beta_error = None;
+        self.put_assistant_settings(api, settings, window, cx, |this, result, _, cx| {
+            this.assistant.busy.remove("beta");
+            if let Err(error) = result { this.assistant.beta_error = Some(Self::assistant_failure(&error)); }
+            this.discover_assistant(cx);
+        });
+        cx.notify();
     }
 
     fn assistant_owner(&self) -> Option<&Machine> {
