@@ -1222,7 +1222,7 @@ fn find_cards(jsonl: &Path, pages: &[(&str, u64)]) -> std::io::Result<(Vec<bool>
     let mut file = std::fs::File::open(jsonl)?;
     let start = pages.iter().map(|(_, from)| *from).min().unwrap_or(0).min(file.metadata()?.len());
     // O que fica do bloco anterior: um id cortado na borda aparece inteiro no seguinte.
-    let keep = pages.iter().map(|(id, _)| id.len()).max().unwrap_or(1) - 1;
+    let keep = pages.iter().map(|(id, _)| id.len()).max().unwrap_or(0).saturating_sub(1);
     let finders: Vec<_> = pages.iter().map(|(id, _)| memchr::memmem::Finder::new(id.as_bytes())).collect();
     let mut found = vec![false; pages.len()];
     file.seek(SeekFrom::Start(start))?;
@@ -1446,7 +1446,14 @@ impl Hubs {
         };
         if kept.is_empty() { return Vec::new(); }
         let wanted: Vec<(&str, u64)> = kept.iter().map(|(id, from, _)| (id.as_str(), *from)).collect();
-        let Ok((found, end)) = find_cards(jsonl, &wanted) else { return kept.into_iter().map(|(_, _, frame)| frame).collect() };
+        let (found, end) = match find_cards(jsonl, &wanted) {
+            Ok(read) => read,
+            Err(e) => {
+                // Sem ler o transcript, todas voltam: a antiga pode reaparecer no fim, e o diário diz por quê.
+                tracing::warn!(session = %name, error = %e, "reenvio das páginas sem ler o transcript");
+                return kept.into_iter().map(|(_, _, frame)| frame).collect();
+            }
+        };
         let (gone, out): (Vec<_>, Vec<_>) = kept.into_iter().zip(found).partition(|(_, card)| *card);
         // A próxima procura recomeça um id antes do fim, para pegar o que a borda cortou.
         let next = out.iter().map(|((id, _, _), _)| end.saturating_sub(id.len() as u64)).min().unwrap_or(end);
