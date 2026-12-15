@@ -273,8 +273,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   membros pelo caminho do wrapper na worktree e reaproveita as dependências externas entre elas.
   A cada 24 horas, durante um build, o script poda os intermediários marcados de worktrees que
   saíram do registro do Git e do disco, sob a trava de build, também no target configurado pelo
-  usuário. A cada hora, durante um build, acima de `HANGAR_CARGO_CACHE_GB` (padrão 20) nos intermediários marcados,
-  saem primeiro os compilados há mais tempo, nunca os da worktree que compila. Dependências externas
+  usuário. Cada build marca como usadas as unidades da própria worktree. A cada hora, acima de
+  `HANGAR_CARGO_CACHE_GB` (padrão 20) nos intermediários marcados, saem primeiro as unidades usadas há
+  mais tempo pelas outras worktrees deste clone; ficam as da worktree que compila, as de outro clone e
+  as usadas nas últimas 6 horas, que podem estar em teste fora da trava. Dependências externas
   ficam fora dessas podas. Sem a marca da worktree dona (target passado
   por `--target-dir`), o wrapper não entra.
   Com wrapper do usuário, fontes substituídas, dependência local fora do workspace ou Cargo anterior

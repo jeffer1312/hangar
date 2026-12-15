@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -65,45 +66,54 @@ def due(stamp, seconds):
 
 
 def disk_size(path):
-    return sum(entry.lstat().st_blocks for entry in path.rglob("*")) * 512
+    entries = (entry.lstat() for entry in path.rglob("*"))
+    # Arquivo com outro link (o executável publicado na worktree) não libera espaço ao sair do cache.
+    return sum(item.st_blocks for item in entries if item.st_nlink == 1 and not stat.S_ISDIR(item.st_mode)) * 512
 
 
-def prune_over_budget(cache):
-    if cache.is_symlink() or not cache.is_dir():
-        return
-    stamp = cache / ".hangar-budget-pruned"
-    # Medir o cache inteiro custa um lstat por arquivo: uma vez por hora basta para o ritmo em que ele cresce.
-    if not due(stamp, 3600):
-        return
-    limit = float(os.environ.get("HANGAR_CARGO_CACHE_GB", "20")) * 1024 ** 3
-    current = Path(os.environ["HANGAR_CARGO_CACHE_WORKTREE"]).resolve()
-    units = [(owner.stat().st_mtime, unit, disk_size(unit), Path(os.fsdecode(owner.read_bytes())).resolve())
-             for unit, owner in owned_units(cache)]
-    total = sum(size for _, _, size, _ in units)
-    # Cada worktree guarda uma cópia dos membros por configuração, e a poda por worktree removida não
-    # alcança as que continuam registradas: sai primeiro a cópia compilada há mais tempo.
-    for _, unit, size, checkout in sorted(units):
-        if total <= limit:
-            break
-        if checkout != current:
-            shutil.rmtree(unit)
-            total -= size
-    stamp.touch()
-
-
-def prune_removed_worktrees(cache):
-    if cache.is_symlink() or not cache.is_dir():
-        return
-    stamp = cache / ".hangar-pruned"
-    if not due(stamp, 86400):
-        return
-
+def active_worktrees():
     listing = subprocess.check_output(["git", "worktree", "list", "--porcelain", "-z"])
     active = {Path(os.fsdecode(item.removeprefix(b"worktree "))).resolve()
               for item in listing.split(b"\0") if item.startswith(b"worktree ")}
     current = Path(os.environ["HANGAR_CARGO_CACHE_WORKTREE"]).resolve()
     if current not in active:
         raise ValueError("lista de worktrees não contém o checkout atual")
+    return active, current
+
+
+def mark_used(cache, current):
+    # O wrapper só regrava a marca ao recompilar: a unidade reaproveitada também conta como usada agora.
+    for _, owner in owned_units(cache):
+        if Path(os.fsdecode(owner.read_bytes())).resolve() == current:
+            owner.touch()
+
+
+def prune_over_budget(cache, active, current):
+    stamp = cache / ".hangar-budget-pruned"
+    # Medir o cache inteiro custa um lstat por arquivo: uma vez por hora basta para o ritmo em que ele cresce.
+    if not due(stamp, 3600):
+        return
+    limit = float(os.environ.get("HANGAR_CARGO_CACHE_GB", "20")) * 1024 ** 3
+    now = time.time()
+    units = [(owner.stat().st_mtime, unit, disk_size(unit), Path(os.fsdecode(owner.read_bytes())).resolve())
+             for unit, owner in owned_units(cache)]
+    total = sum(size for _, _, size, _ in units)
+    # Cada worktree guarda uma cópia dos membros por configuração, e a poda por worktree removida não
+    # alcança as que continuam registradas: sai primeiro a cópia usada há mais tempo.
+    for mtime, unit, size, checkout in sorted(units):
+        if total <= limit:
+            break
+        # Outro clone pode dividir o target, e os testes rodam fora da trava: a unidade usada há pouco fica.
+        if checkout in active and checkout != current and now - mtime > 6 * 3600:
+            shutil.rmtree(unit)
+            total -= size
+    stamp.touch()
+
+
+def prune_removed_worktrees(cache, active):
+    stamp = cache / ".hangar-pruned"
+    if not due(stamp, 86400):
+        return
 
     for unit, owner in owned_units(cache):
         checkout = Path(os.fsdecode(owner.read_bytes()))
@@ -116,9 +126,19 @@ def prune_removed_worktrees(cache):
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "--prune":
-            prune_removed_worktrees(Path(sys.argv[2]))
-            prune_over_budget(Path(sys.argv[2]))
-            sys.exit(0)
+            cache = Path(sys.argv[2])
+            if cache.is_symlink() or not cache.is_dir():
+                sys.exit(0)
+            active, current = active_worktrees()
+            mark_used(cache, current)
+            failed = False
+            # Uma poda que falha não pode calar a outra.
+            for prune in (lambda: prune_removed_worktrees(cache, active), lambda: prune_over_budget(cache, active, current)):
+                try:
+                    prune()
+                except OSError:
+                    failed = True
+            sys.exit(1 if failed else 0)
         with Path(sys.argv[1]).open(encoding="utf-8") as metadata_file:
             mode = cache_mode(json.load(metadata_file))
         if mode is None:
