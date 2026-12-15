@@ -602,7 +602,6 @@ fn swatch_ring(selected: bool) -> Hsla { if selected { theme::text() } else { tr
 
 impl Hangar {
     pub(super) fn open_settings(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if page != Page::Manual { self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY); }
         self.cancel_session_numbers(cx);
         self.keyboard.cancel_edit();
         self.costs.view = None;

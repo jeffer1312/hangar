@@ -360,6 +360,7 @@ impl Hangar {
 
     /// Página aberta: pede o que ela mostra do servidor.
     pub(super) fn settings_opened(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page != Page::Manual { self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY); }
         // Outra página: a tentativa de login perde a tela (a navegação e a busca passam por aqui).
         if page != Page::Accounts { self.accounts_page_left(); }
         if page != Page::Sync { self.sync_page_left(); }
