@@ -112,6 +112,10 @@ pub(super) fn current_source(current:&Current,env:&crate::accounts::environment:
     }
 }
 
+fn codex_home_of(current: &Current) -> Option<&str> {
+    match &current.life { Life::Codex { meta, .. } => meta["codex_home"].as_str(), _ => None }
+}
+
 #[allow(dead_code)] // consumido por transfer_for_limit_switch (Task 4)
 pub(super) fn source_life_for_current(current: &Current) -> String {
     match &current.life {
@@ -372,12 +376,6 @@ fn compose_source_bytes(
         P::Codex => {
             if let Some(previous) = previous {
                 let raw = std::fs::read(source).map_err(|_| error("session_transfer_source_unreadable"))?;
-                let (mut rows, marker) =
-                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
-                        home,
-                        &previous.id,
-                    )
-                    .map_err(|_| error("session_transfer_history_invalid"))?;
                 let owner = codex_home
                     .or_else(|| {
                         previous
@@ -411,6 +409,12 @@ fn compose_source_bytes(
                 if only_new {
                     return only_new_rows(Some(raw), &new_rows);
                 }
+                let (mut rows, marker) =
+                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
+                        home,
+                        &previous.id,
+                    )
+                    .map_err(|_| error("session_transfer_history_invalid"))?;
                 if !new_rows.is_empty() {
                     rows.push(marker);
                     rows.extend(new_rows);
@@ -438,12 +442,6 @@ fn compose_source_bytes(
             };
             let raw = read_optional_source(source)?;
             if let Some(previous) = previous {
-                let (mut rows, marker) =
-                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
-                        home,
-                        &previous.id,
-                    )
-                    .map_err(|_| error("session_transfer_history_invalid"))?;
                 let new_rows = match raw.as_deref().filter(|b| !b.is_empty()) {
                     None => Vec::new(),
                     Some(bytes) => match hangar_conversation_transfer::normalize_source(sp, bytes, sid, cwd) {
@@ -463,6 +461,12 @@ fn compose_source_bytes(
                 if only_new {
                     return only_new_rows(raw, &new_rows);
                 }
+                let (mut rows, marker) =
+                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
+                        home,
+                        &previous.id,
+                    )
+                    .map_err(|_| error("session_transfer_history_invalid"))?;
                 if !new_rows.is_empty() {
                     rows.push(marker);
                     rows.extend(new_rows);
@@ -503,13 +507,12 @@ fn claude_origin(previous: &TransferRecord, key: &str) -> Option<(String, PathBu
 }
 
 /// Encadeia os turnos do outro agente depois da última mensagem da conversa original: o `--resume` segue a folha.
-fn append_to_original(original: &[u8], rows: &[u8], sid: &str) -> Result<Vec<u8>, TransferError> {
+fn append_to_original(mut out: Vec<u8>, rows: &[u8], sid: &str) -> Result<Vec<u8>, TransferError> {
     // O erro de API que parou a conversa fica num galho: os turnos novos seguem a última mensagem de verdade.
-    let mut parent = String::from_utf8_lossy(original).lines().rev()
+    let mut parent = String::from_utf8_lossy(&out).lines().rev()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .find(|line| crate::session_write::limit_switch::is_main_line(line) && line["isApiErrorMessage"] != true)
         .map_or(Value::Null, |line| line["uuid"].clone());
-    let mut out = original.to_vec();
     if !out.is_empty() && !out.ends_with(b"\n") {
         out.push(b'\n');
     }
@@ -2219,10 +2222,7 @@ impl RuntimeRegistry {
     async fn capture_transfer_source(&self, store:&Store, record:&mut TransferRecord, source:&Path, current:&Current) -> Result<bool,TransferError> {
         let env = self.codex_environment();
         let source_provider_str = current.spec.provider.name();
-        let codex_home = match &current.life {
-            Life::Codex { meta, .. } => meta["codex_home"].as_str(),
-            _ => None,
-        };
+        let codex_home = codex_home_of(current);
         let claude_config_dir = current
             .spec
             .account
@@ -2321,7 +2321,7 @@ impl RuntimeRegistry {
     async fn turns_after_cut(&self, store: &Store, record: &TransferRecord, source: &Path, current: &Current)
         -> Result<Option<hangar_conversation_transfer::ImportedContext>, TransferError> {
         let env = self.codex_environment();
-        let codex_home = match &current.life { Life::Codex { meta, .. } => meta["codex_home"].as_str(), _ => None };
+        let codex_home = codex_home_of(current);
         let SourceCapture::Normalized { normalized, .. } = compose_source_bytes(store, &env.home, &record.name, current.spec.provider, source,
             &current.sid, &current.spec.cwd, &source_life_for_current(current), codex_home, None, true)? else { return Ok(None) };
         let path = store.base().join(format!("{}.origin.jsonl", record.id));
@@ -2450,7 +2450,7 @@ impl RuntimeRegistry {
         let id = crate::session_open::open::new_session_id();
         // Volta de uma ida registrada: retoma a conversa Claude de antes em vez de abrir outra a partir do resumo.
         let back = if current.spec.provider == crate::session_open::AgentProvider::Claude { None } else {
-            let codex_home = match &current.life { Life::Codex { meta, .. } => meta["codex_home"].as_str(), _ => None };
+            let codex_home = codex_home_of(&current);
             find_previous_transfer(store,name,current.spec.provider,&source,&current.sid,&source_life_for_current(&current),codex_home)?
                 .and_then(|previous|claude_origin(&previous,&current.spec.key))
         };
@@ -2505,27 +2505,27 @@ impl RuntimeRegistry {
                 else { self.prepare_portable_context(store, &mut record, &source, &current).await? };
             let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
             if omitted_images > 0 && let Some(meta) = record.destination_meta.as_mut() {meta["images_omitted"] = json!(true);}
-            if let Some((_,original)) = &back {
-                let original = std::fs::read(original).map_err(|_|error("session_transfer_source_unreadable"))?;
+            let rows = match &context {
                 // Gerados com o id da troca, os uuids não repetem os de uma volta anterior para a mesma conversa.
-                let rows = match &context {
-                    Some(context) => hangar_conversation_transfer::claude_history(context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?,
-                    None => Vec::new(),
-                };
-                let raw = append_to_original(&original,&rows,&sid)?;
-                replaced = Some((std::fs::read(&destination).ok(),raw.clone()));
-                record.phase = TransferPhase::Imported; store.save(&record)?;
+                Some(context) => hangar_conversation_transfer::claude_history(context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?,
+                None => Vec::new(),
+            };
+            let raw = match &back {
+                Some((_,original)) => append_to_original(std::fs::read(original).map_err(|_|error("session_transfer_source_unreadable"))?,&rows,&sid)?,
+                None => {
+                    if !rows.is_empty() {
+                        record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:rows.len() as u64,
+                            imported_item_ids:Vec::new(),prefix_digest:Some(digest(&rows))});
+                    }
+                    rows
+                }
+            };
+            record.phase = TransferPhase::Imported; store.save(&record)?;
+            if back.is_some() || !raw.is_empty() {
+                let before = back.as_ref().and_then(|_|std::fs::read(&destination).ok());
                 super::super::queue::atomic_write(&destination,&raw).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
-                if std::fs::read(&destination).ok().as_deref() != Some(raw.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
-            } else if let Some(context) = &context {
-                let raw = hangar_conversation_transfer::claude_history(context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?;
-                record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:raw.len() as u64,
-                    imported_item_ids:Vec::new(),prefix_digest:Some(digest(&raw))});
-                record.phase = TransferPhase::Imported; store.save(&record)?;
-                super::super::queue::atomic_write(&destination,&raw).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
-                if std::fs::read(&destination).ok().as_deref() != Some(raw.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
-            } else {
-                record.phase = TransferPhase::Imported; store.save(&record)?;
+                let written = if back.is_some() { &replaced.insert((before,raw)).1 } else { &raw };
+                if std::fs::read(&destination).ok().as_deref() != Some(written.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
             }
             let start = self.prepare_start(name,&next,&current,&sid,None).await.map_err(destination_error)?;
             record.phase = TransferPhase::Publishing; store.save(&record)?;
@@ -3290,7 +3290,7 @@ esac
         let rows = format!("{}\n{}\n",
             json!({"uuid":"n1","parentUuid":null,"type":"user","sessionId":"troca"}),
             json!({"uuid":"n2","parentUuid":"n1","type":"assistant","sessionId":"troca"}));
-        let out = append_to_original(original.as_bytes(), rows.as_bytes(), "sid").unwrap();
+        let out = append_to_original(original.as_bytes().to_vec(), rows.as_bytes(), "sid").unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.starts_with(&original), "a original fica intacta");
         let added: Vec<Value> = out[original.len()..].lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -3298,7 +3298,7 @@ esac
         assert_eq!(added[0]["parentUuid"], "a1");
         assert_eq!(added[1]["parentUuid"], "n1");
         assert!(added.iter().all(|row| row["sessionId"] == "sid"));
-        assert_eq!(append_to_original(original.as_bytes(), b"", "sid").unwrap(), original.as_bytes(), "sem turno novo, a original como está");
+        assert_eq!(append_to_original(original.as_bytes().to_vec(), b"", "sid").unwrap(), original.as_bytes(), "sem turno novo, a original como está");
     }
 
     #[test]

@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { loginExpiringText, type LoginExpiringAccount, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
+import { useNow } from '../../ui/useNow';
 import { noticeStyles as styles } from './KeyringNotice';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -14,11 +14,7 @@ const TICK_MS = 60_000;
 // Some quando o evento `login_expiring` da máquina chega com a lista vazia (login refeito).
 export function LoginExpiringNotice({ server, accounts }: { server: Server; accounts: LoginExpiringAccount[] }) {
   const router = useRouter();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(true, TICK_MS);
 
   // A tela de Contas mostra a máquina ativa.
   const open = () => {

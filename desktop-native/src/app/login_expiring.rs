@@ -31,10 +31,6 @@ pub(crate) fn login_expiring_line(label: &str, left: f64) -> String {
 /// De quanto em quanto tempo a lista se redesenha enquanto há aviso: o "vence em N h" é calculado no desenho.
 const REDRAW_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn now() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.)
-}
-
 impl Hangar {
     /// Contas de uma máquina (evento `login_expiring`; lista vazia também na queda do stream). Devolve se mudou.
     pub(super) fn set_login_expiring(&mut self, key: &str, accounts: Vec<Expiring>, cx: &mut Context<Self>) -> bool {
@@ -52,11 +48,7 @@ impl Hangar {
         if self.login_expiring_redraw.is_some() { return; }
         self.login_expiring_redraw = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(REDRAW_EVERY).await;
-            if this.update(cx, |this, cx| {
-                if this.login_expiring.is_empty() { return false; }
-                this.redraw(panes::Area::Nav, cx);
-                true
-            }).ok() != Some(true) { break; }
+            if this.update(cx, |this, cx| this.redraw(panes::Area::Nav, cx)).is_err() { break; }
         }));
     }
 
@@ -70,7 +62,7 @@ impl Hangar {
 
     /// As frases do aviso de uma máquina, na hora do desenho: o servidor só reenvia quando a lista muda.
     pub(super) fn login_expiring_lines(&self, key: &str) -> Vec<String> {
-        let now = now();
+        let now = super::accounts::now();
         self.login_expiring.get(key).map(|accounts| accounts.iter().map(|account| line(account, now)).collect()).unwrap_or_default()
     }
 
