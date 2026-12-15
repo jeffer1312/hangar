@@ -16,7 +16,7 @@ use crate::wire::{MAX_COUNT, MAX_RECORD_FIELDS, MAX_RECORD_TRAIL, MAX_RECORDS, M
 const SCREEN_EVENTS: &[&str] = &[
     "acao", "activity.subagents_failed", "ai_consent.host_missing", "ai_consent.present_timeout", "ai_consent.save_failed",
     "anexos.cache_falhou", "anexos.entrega_falhou", "anexos.miniatura_falhou",
-    "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.oculto", "app.pronto",
+    "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.crash_report_failed", "app.oculto", "app.pronto",
     "app.visivel", "atualizacao.pronto", "atualizacao.sw_timeout", "atualizacao.tique", "atualizacao.tique.erro",
     "atualizar.reabrir_falhou", "auto_report.read_failed", "busca.arquivo_conta", "chat.opened", "chat.replay_dropped", "chat.reset", "chat.sincronia_falhou",
     "chat.vazio_no_fim", "connect.aparelho_falhou", "connect.aparelho_recusado", "connect.conta_ilegivel",
@@ -149,6 +149,11 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
             for (key, value) in [("client", text("cliente")), ("client_version", text("versao")),
                 ("runtime", runtime.strip_prefix("native-").unwrap_or(runtime)), ("panic_at", text("panic_at")), ("exit", text("exit"))] {
                 if let Some(value) = closed(CONTEXT, key, value).filter(|_| !value.is_empty()) { ctx.insert(key.into(), value); }
+            }
+            // Só as chaves `frame_N` da tabela `CONTEXT` saem: ela é o teto de quadros.
+            for (i, frame) in text("frames").split_whitespace().enumerate() {
+                let key = format!("frame_{i}");
+                if let Some(value) = closed(CONTEXT, &key, frame) { ctx.insert(key, value); }
             }
             device = Some(text("cli")).filter(|cli| !cli.is_empty()).map(str::to_owned);
             (event, screen, request.map(|(action, _)| action), stage, client_code(text("codigo")), description)
@@ -547,6 +552,29 @@ mod tests {
         assert_eq!((record.event.as_str(), record.fields.get("codigo").map(String::as_str)), ("app.crash", Some("native_crash")));
         assert_eq!((record.ctx_first["exit"].as_str(), record.ctx_first["runtime"].as_str()), ("sigabrt", "8"));
         assert_eq!(crash("Namespace SIGNAL, Code 6").records[0].ctx_first["exit"], "other", "texto do sistema não sai");
+    }
+
+    #[test]
+    fn telemetry_crash_report_failure_keeps_its_reason() {
+        for code in ["ack_mismatch", "record_invalid"] {
+            let detail = detail_of(&[line("2026-11-27T10:00:00Z", "owner_screen", "app.crash_report_failed", "aviso",
+                json!({"cliente": "ios", "codigo": code}))]);
+            let record = &detail.records[0];
+            assert_eq!((record.event.as_str(), record.fields.get("codigo").map(String::as_str)), ("app.crash_report_failed", Some(code)));
+        }
+    }
+
+    #[test]
+    fn telemetry_ios_native_crash_carries_the_app_frames() {
+        let frames: Vec<String> = ["React+0x2158a8", "Hangar+0x584c", "/Users/eu/x+0x1", "React+0xzz"].into_iter()
+            .map(str::to_owned).chain((0..10).map(|i| format!("React+0x{i:x}"))).collect();
+        let detail = detail_of(&[line("2026-11-27T10:00:00Z", "owner_screen", "app.crash", "erro",
+            json!({"cliente": "ios", "codigo": "native_crash", "exit": "sigabrt", "frames": frames.join(" ")}))]);
+        let ctx = &detail.records[0].ctx_first;
+        assert_eq!((ctx["frame_0"].as_str(), ctx["frame_1"].as_str()), ("react:2158a8", "hangar:584c"));
+        assert_eq!((ctx["frame_2"].as_str(), ctx["frame_3"].as_str()), ("other", "other"), "caminho e endereço inválido não saem");
+        assert_eq!(ctx["frame_7"], "react:3");
+        assert!(!ctx.contains_key("frame_8"), "até oito quadros");
     }
 
     #[test]

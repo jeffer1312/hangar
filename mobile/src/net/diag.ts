@@ -1,10 +1,11 @@
 import { AppState, Platform } from 'react-native';
 import { runtimeVersion, updateId } from 'expo-updates';
 import Constants from 'expo-constants';
-import { baseOf, configureDiag, criarTransporteDiag, getTelemetry, isOwnMachine, isServerParked, registrarDiag,
-  SETTINGS_CONSENT_SCOPE, subscribeRoutes, TELEMETRY_CONSENT_SCOPE, UNCONFIRMED_BASE, type EventoDiag, type Server, type TelemetrySetting } from '@hangar/core';
+import { baseOf, configureDiag, criarTransporteDiag, errorClass, getTelemetry, isOwnMachine, isServerParked, registrarDiag,
+  SETTINGS_CONSENT_SCOPE, subscribeRoutes, TELEMETRY_CONSENT_SCOPE, UNCONFIRMED_BASE, UNREACHABLE_DELAYS_MS, type EventoDiag, type Server,
+  type TelemetrySetting } from '@hangar/core';
 import { useServers } from '../stores/servers';
-import { fatalTelemetryEvent, onFatalErrorStored, replayFatalError } from './fatalErrors';
+import { fatalTelemetryEvent, onFatalErrorStored, replayFatalError, type FatalErrorReport } from './fatalErrors';
 import { setTelemetrySavedListener } from './telemetrySaved';
 import { holdDiagUploads, isDiagUploadHeld, releaseDiagHold, setDiagHoldFlushListener } from './diagHold';
 import { createForegroundReturnTracker } from './foregroundTracker';
@@ -103,35 +104,69 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
     transporte.registrar(base, { ...evento, ...build, cliente: client, cli, seq: ++seq, ts: new Date().toISOString() });
   };
   configureDiag({ registrar, novoReq: () => `${cli}-${(++seq).toString(36)}` });
+  // O motivo sai pelo envio comum, uma vez por motivo em cada abertura: as novas tentativas não enchem o diário.
+  const replayFailures = new Set<string>();
+  // Só a rede e o 5xx passam sozinhos e pedem nova tentativa pelo relógio; sem servidor ou rota, as inscrições
+  // abaixo chamam de novo, e a recusa do servidor (4xx, confirmação errada) não melhora repetindo.
+  let retryWanted = false;
+  const replayFailed = (codigo: string, retry: boolean, classe?: string) => {
+    if (retry) retryWanted = true;
+    if (replayFailures.has(codigo)) return;
+    replayFailures.add(codigo);
+    registrar({ evento: 'app.crash_report_failed', nivel: 'aviso', codigo, classe });
+  };
+  let replayAttempt = 0;
+  let replayTimer: ReturnType<typeof setTimeout> | undefined;
   const replay = () => {
-    void replayFatalError(async (report) => {
-      const server = ownActive();
-      if (!server || !server.token) return false;
-      const base = trimBase(baseOf(server));
-      if (base === UNCONFIRMED_BASE) return false;
-      const event = {
-        evento: 'js.fatal', nivel: 'erro', ts: report.timestamp, cli, seq: ++seq,
-        codigo: report.name, tela: report.route, detalhe: report.message.slice(0, 300),
-        pilha: (report.stack || report.componentStack).slice(0, 300),
-        operacao: [report.metadata.runtime, report.metadata.updateId].filter(Boolean).join(' · '),
-      };
-      // A queda pode ter sido noutro binário: o runtime é o do relatório, nunca o do app que a reenvia.
-      // A versão do app só vale quando a queda foi neste binário e nesta atualização; senão fica de fora.
-      const sameBuild = (report.metadata.runtime ?? null) === (runtimeVersion ?? null) && (report.metadata.updateId ?? null) === (updateId ?? null);
-      // A nativa traz a versão do binário que caiu, lida do próprio iOS.
-      const versao = report.kind === 'native' ? report.metadata.version : sameBuild ? build.versao : undefined;
-      const fatalBuild = { versao, runtime: report.metadata.runtime ?? undefined };
-      const crash = { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq };
-      // A queda nativa não tem mensagem nem tela do JS: vai só a linha de códigos fechados.
-      const eventos = report.kind === 'native' ? [crash] : [{ ...event, ...fatalBuild }, crash];
-      const response = await fetch(`${base}/api/diag`, {
+    clearTimeout(replayTimer);
+    retryWanted = false;
+    void replayFatalError(sendFatal).catch(() => {
+      // Só a leitura do registro guardado lança: ilegível não melhora sozinho, então não há nova tentativa.
+      console.warn('fatal_error_diary_replay_failed');
+      replayFailed('record_invalid', false);
+      retryWanted = false;
+    }).finally(() => {
+      if (!retryWanted) return;
+      // Sem isto, a queda que falhou ao sair só tentava de novo quando o servidor, a rota ou o primeiro plano mudassem.
+      replayTimer = setTimeout(maybeReplay, UNREACHABLE_DELAYS_MS[Math.min(replayAttempt++, UNREACHABLE_DELAYS_MS.length - 1)]);
+    });
+  };
+  const sendFatal = async (report: FatalErrorReport) => {
+    const server = ownActive();
+    if (!server || !server.token) return false;
+    const base = trimBase(baseOf(server));
+    if (base === UNCONFIRMED_BASE) return false;
+    const event = {
+      evento: 'js.fatal', nivel: 'erro', ts: report.timestamp, cli, seq: ++seq,
+      codigo: report.name, tela: report.route, detalhe: report.message.slice(0, 300),
+      pilha: (report.stack || report.componentStack).slice(0, 300),
+      operacao: [report.metadata.runtime, report.metadata.updateId].filter(Boolean).join(' · '),
+    };
+    // A queda pode ter sido noutro binário: o runtime é o do relatório, nunca o do app que a reenvia.
+    // A versão do app só vale quando a queda foi neste binário e nesta atualização; senão fica de fora.
+    const sameBuild = (report.metadata.runtime ?? null) === (runtimeVersion ?? null) && (report.metadata.updateId ?? null) === (updateId ?? null);
+    // A nativa traz a versão do binário que caiu, lida do próprio iOS.
+    const versao = report.kind === 'native' ? report.metadata.version : sameBuild ? build.versao : undefined;
+    const fatalBuild = { versao, runtime: report.metadata.runtime ?? undefined };
+    const crash = { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq };
+    // A queda nativa não tem mensagem nem tela do JS: vai só a linha de códigos fechados.
+    const eventos = report.kind === 'native' ? [crash] : [{ ...event, ...fatalBuild }, crash];
+    let response: Response;
+    try {
+      response = await fetch(`${base}/api/diag`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.token}` },
         body: JSON.stringify({ eventos }), signal: AbortSignal.timeout(8000),
       });
-      if (!response.ok) return false;
-      const ack: unknown = await response.json();
-      return !!ack && typeof ack === 'object' && 'gravadas' in ack && ack.gravadas === eventos.length;
-    }).catch(() => { console.warn('fatal_error_diary_replay_failed'); });
+    } catch (e) {
+      replayFailed(e instanceof Error ? e.name : 'erro', true, errorClass(e));
+      return false;
+    }
+    if (!response.ok) { replayFailed(String(response.status), response.status >= 500); return false; }
+    const ack: unknown = await response.json().catch(() => null);
+    const recorded = !!ack && typeof ack === 'object' && 'gravadas' in ack && ack.gravadas === eventos.length;
+    if (recorded) replayAttempt = 0;
+    else replayFailed('ack_mismatch', false);
+    return recorded;
   };
   const sendDiag = () => {
     if (isDiagUploadHeld()) {
