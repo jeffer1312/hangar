@@ -134,6 +134,39 @@ class RunLockedTests(unittest.TestCase):
                 waiter.wait(0.05)
             self.fail("o comando sobreviveu sem a trava")
 
+    def test_release_file_frees_the_lock_while_the_command_keeps_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            lock, release, log = tmp_path / "build.lock", tmp_path / "solta", tmp_path / "order.txt"
+            first_code = (
+                "import sys; open(sys.argv[1],'w').close(); print('solto', flush=True); "
+                "sys.stdin.readline(); open(sys.argv[2],'a').write('a')"
+            )
+            first = subprocess.Popen(
+                [sys.executable, str(SCRIPT), "--release-on", str(release), str(lock),
+                 sys.executable, "-c", first_code, str(release), str(log)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                self.assertEqual(first.stdout.readline().strip(), "solto")
+                second = subprocess.run(
+                    [sys.executable, str(SCRIPT), str(lock), sys.executable, "-c",
+                     "import sys; open(sys.argv[1],'a').write('b')", str(log)],
+                    timeout=60,
+                )
+                self.assertEqual(second.returncode, 0)
+                first.stdin.close()
+                self.assertEqual(first.wait(timeout=60), 0)
+                self.assertEqual(log.read_text(), "ba")
+            finally:
+                if first.stdin and not first.stdin.closed:
+                    first.stdin.close()
+                if first.poll() is None:
+                    first.kill()
+                    first.wait(timeout=15)
+
     def test_exit_code_of_the_command_is_returned(self):
         with tempfile.TemporaryDirectory() as tmp:
             done = subprocess.run(

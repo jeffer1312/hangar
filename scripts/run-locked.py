@@ -1,7 +1,9 @@
 """Roda um comando segurando uma trava exclusiva de arquivo: o `flock` de quem não tem `flock` (Git Bash).
 
-Uso: run-locked.py <arquivo-da-trava> <comando> [args...]
+Uso: run-locked.py [--release-on <arquivo>] <arquivo-da-trava> <comando> [args...]
      run-locked.py <arquivo-da-trava>   segura a trava, imprime `locked` e espera a entrada fechar
+Com --release-on, a trava sai quando o comando cria o arquivo, e o comando segue rodando (e morrendo
+junto com este processo).
 O sistema solta a trava quando o processo morre, então ela nunca fica presa por uma build interrompida.
 """
 import os
@@ -64,11 +66,15 @@ def die_together():
 
 
 def main():
-    path, *command = sys.argv[1:]
+    args = sys.argv[1:]
+    release = None
+    if args[:1] == ["--release-on"]:
+        release, args = args[1], args[2:]
+    path, *command = args
     if os.name == "nt":
         die_together()
     else:
-        # O `subprocess.call` mata o filho ao sair por exceção: o build não segue sem a trava.
+        # Sair por exceção mata o filho: o build não segue sem a trava.
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     lock = hold(path)
     try:
@@ -76,7 +82,16 @@ def main():
             print("locked", flush=True)
             sys.stdin.read()
             return 0
-        return subprocess.call(command)
+        with subprocess.Popen(command) as child:
+            try:
+                if release:
+                    while child.poll() is None and not os.path.exists(release):
+                        time.sleep(0.2)
+                    lock.close()
+                return child.wait()
+            except BaseException:
+                child.kill()
+                raise
     finally:
         lock.close()
 
