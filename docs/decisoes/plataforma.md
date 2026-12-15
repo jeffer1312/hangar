@@ -279,7 +279,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   inclusive sem unidade do pane. Só não entra a que o Hangar fechou (`restore::forget`) e a que a pessoa
   encerrou no próprio agente: o `session.end` do Claude com `prompt_input_exit`, que o plugin manda ao
   servidor. Agente sem esse aviso (Codex, Pi, omp, Kimi, Antigravity) fica na lista e se dispensa. O órfão
-  do psmux não é trocado pela morte comum do pane. Evidência em
+  do psmux não é trocado pela morte comum do pane, e o nome que um órfão segura fica só com a busca dos
+  órfãos. Quem mata o terminal de propósito sem reabrir chama `forget` (exclusão da conta, convidado sem dono). Evidência em
   [plataforma.md](#sessão-sumida-sem-fechamento-vira-caída-15122026).
 
 ### Grupos, filhas e orquestração

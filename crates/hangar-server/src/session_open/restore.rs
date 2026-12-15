@@ -371,15 +371,19 @@ fn vanished(prev: &Snapshot, next: &Snapshot, closed: &[String]) -> Vec<(String,
         .map(|(key, entry)| (key.clone(), entry.clone())).collect()
 }
 
+/// O instante em que o laço viu a sessão sumir: o fechamento de propósito depois dele vence a confirmação.
+fn vanish_seen() -> std::time::Instant { std::time::Instant::now() }
+
 /// A sessão sumida sem o fechamento pelo Hangar vira registro de caída, com o multiplexador confirmando que
 /// ela não existe e a máquina de pé. A causa vem do journal da unidade (`Failed with result`); sem a linha,
 /// ou sem a unidade, é `terminal_died`.
-async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String, entry: Entry) {
-    let started = std::time::Instant::now();
+async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String, entry: Entry, seen: std::time::Instant) {
     if super::fallen::left_by_user(&entry.name) {
         tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
         return;
     }
+    // O servidor do psmux órfão segura o nome: só a busca dos órfãos, com o vínculo comprovado, o põe na lista.
+    if super::orphans::holds(&entry.name) { return; }
     if stopping().await { return; }
     let mux = crate::state::capture::MuxProcess::new(&program, Duration::from_secs(5));
     match mux.has_session(&entry.name).await {
@@ -397,7 +401,7 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     // Fechada de propósito enquanto o journal era lido (a sessão nova com o nome, ou dispensada): não caiu. A
     // que voltou viva sai pelo `forget_live` do próximo tique.
     let name = entry.name.clone();
-    if super::fallen::insert_unless_forgotten(&home, &name, started, super::fallen::Fallen { key, provider: entry.provider,
+    if super::fallen::insert_unless_forgotten(&home, &name, seen, super::fallen::Fallen { key, provider: entry.provider,
         conversation: entry.conversation, permission_mode: entry.permission_mode, cwd, died_at: now(), cause: cause.clone(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None, guest: entry.guest }) {
         tracing::warn!(session = %name, %cause, unit = entry.unit.as_deref(), "a sessão sumiu sem ser fechada; ela fica na lista para reabrir");
     }
@@ -1204,7 +1208,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                         "conversa": entry.conversation, "detalhe": "a sessão saiu do multiplexador sem o fechamento pelo Hangar"})).collect();
                     if !gone.is_empty() { crate::diag::record_blocking(crate::diag::diary_dir().as_deref(), &gone, "sessão sumida"); }
                     for (key, entry) in fell {
-                        tokio::spawn(confirm_fallen(home.clone(), program.clone(), key, entry));
+                        tokio::spawn(confirm_fallen(home.clone(), program.clone(), key, entry, vanish_seen()));
                     }
                     drop_closed(&mut next, &mut closed);
                     if next != snap {
@@ -1764,7 +1768,7 @@ mod tests {
         let program = dir.path().join("tmux");
         // O multiplexador de pé, sem a sessão: `has-session` sai com 1.
         crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
-        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("caida-sem-linha", Some("c1"))).await;
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("caida-sem-linha", Some("c1")), vanish_seen()).await;
         let fallen = super::super::fallen::get(dir.path(), "caida-sem-linha").expect("a sumida fica na lista");
         assert_eq!((fallen.key.as_str(), fallen.conversation.as_deref(), fallen.problem()), ("k1", Some("c1"), super::super::fallen::OTHER));
     }
@@ -1780,10 +1784,36 @@ mod tests {
         super::super::fallen::note_state("saiu-pelo-exit", "fim", Some("prompt_input_exit"));
         super::super::fallen::note_state("derrubada", "fim", Some("other"));
         for name in ["saiu-pelo-exit", "derrubada"] {
-            confirm_fallen(dir.path().to_owned(), program.clone().into(), format!("k-{name}"), entry(name, None)).await;
+            confirm_fallen(dir.path().to_owned(), program.clone().into(), format!("k-{name}"), entry(name, None), vanish_seen()).await;
         }
         assert_eq!(super::super::fallen::get(dir.path(), "saiu-pelo-exit"), None, "/exit: a pessoa saiu");
         assert!(super::super::fallen::get(dir.path(), "derrubada").is_some(), "o pane derrubado fica");
+    }
+
+    /// Fechada de propósito depois de o laço vê-la sumir, antes de a confirmação começar: não fica na lista.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_closed_after_it_vanished_is_not_fallen() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        let seen = vanish_seen();
+        forget(dir.path(), "fechada-depois");
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("fechada-depois", None), seen).await;
+        assert_eq!(super::super::fallen::get(dir.path(), "fechada-depois"), None);
+    }
+
+    /// O nome que um servidor do psmux órfão segura não vira linha comum: só a busca dos órfãos, com o vínculo
+    /// comprovado, o põe na lista.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_held_by_a_psmux_orphan_is_left_to_the_orphan_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        super::super::orphans::hold_for_test("orfa-sem-vinculo");
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("orfa-sem-vinculo", None), vanish_seen()).await;
+        assert_eq!(super::super::fallen::get(dir.path(), "orfa-sem-vinculo"), None);
     }
 
     /// Restaurada é o pane com o agente de pé: o shell parado (o `config.fish` travado) não conta.
