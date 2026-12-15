@@ -12,6 +12,7 @@ use std::time::Duration;
 pub const COALESCE: Duration = Duration::from_secs(2);
 /// Tag constante: o service worker troca o card agregado em vez de empilhar.
 pub const COALESCE_TAG: &str = "cp-awaiting-coalesced";
+const ASSISTANT_SESSION: &str = "assistant";
 
 /// As frases do `push._MSG`; idioma desconhecido cai no pt (inscrição antiga).
 pub fn msg(locale: &str, key: &str) -> &'static str {
@@ -105,6 +106,7 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
         "cofre_pedido" => if en { "{origin} asks for {label}" } else { "{origin} pede {label}" },
         "whatsapp" => "WhatsApp",
         "whatsapp_draft" => if en { "WhatsApp draft awaiting approval" } else { "Rascunho de WhatsApp aguardando aprovação" },
+        "assistente" => if en { "Assistant" } else { "Assistente" },
         _ => "",
     }
 }
@@ -131,6 +133,8 @@ pub enum Notice {
     },
     /// Pedido do cofre esperando o dono; `label` é o nome da senha ou o rótulo do cadastro, nunca o valor.
     VaultRequest { server_id: String, request_id: String, origin: String, label: String },
+    /// A frase do Assistente ao fim da rodada.
+    Assistant(String),
 }
 
 impl Notice {
@@ -153,6 +157,7 @@ impl Notice {
                 text => text.replace("{reason}", reason),
             },
             Self::VaultRequest { origin, label, .. } => clip(&msg(locale, "cofre_pedido").replace("{origin}", origin).replace("{label}", label)),
+            Self::Assistant(text) => clip(text),
         }
     }
 }
@@ -162,6 +167,7 @@ impl Notice {
 pub enum Opens {
     Vault { server_id: String, request_id: String },
     WhatsAppDraft { server_id: String, draft_id: String },
+    Assistant { server_id: String, message_id: String },
 }
 
 impl Opens {
@@ -170,18 +176,19 @@ impl Opens {
         match self {
             Self::Vault { .. } => "request_id",
             Self::WhatsAppDraft { .. } => "whatsapp_draft_id",
+            Self::Assistant { .. } => "assistant_message_id",
         }
     }
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Vault { request_id: id, .. } | Self::WhatsAppDraft { draft_id: id, .. } => id,
+            Self::Vault { request_id: id, .. } | Self::WhatsAppDraft { draft_id: id, .. } | Self::Assistant { message_id: id, .. } => id,
         }
     }
 
     fn server_id(&self) -> &str {
         match self {
-            Self::Vault { server_id, .. } | Self::WhatsAppDraft { server_id, .. } => server_id,
+            Self::Vault { server_id, .. } | Self::WhatsAppDraft { server_id, .. } | Self::Assistant { server_id, .. } => server_id,
         }
     }
 }
@@ -221,6 +228,14 @@ impl Outgoing {
         Self { session: session.to_owned(), body: Box::new(|l| msg(l, "whatsapp_draft").to_owned()),
             title: Some(Box::new(|l| msg(l, "whatsapp").to_owned())), tag: None, url: Some("/".to_owned()),
             opens: Some(Opens::WhatsAppDraft { server_id, draft_id }) }
+    }
+
+    /// Mensagem do Assistente: sem sessão; `session` fixa faz o aviso novo trocar o anterior no service worker.
+    pub fn assistant(server_id: String, message_id: String, text: String) -> Self {
+        let notice = Notice::Assistant(text);
+        Self { session: ASSISTANT_SESSION.to_owned(), body: Box::new(move |l| notice.body(l)),
+            title: Some(Box::new(|l| msg(l, "assistente").to_owned())), tag: None, url: Some("/".to_owned()),
+            opens: Some(Opens::Assistant { server_id, message_id }) }
     }
 
     /// Várias sessões no mesmo ciclo: "N sessões aguardando: a, b", abre a lista.
@@ -443,6 +458,12 @@ impl Sender {
     /// Rascunho de WhatsApp esperando o dono.
     pub fn whatsapp_draft(self: &Arc<Self>, session: &str, server_id: String, draft_id: String) {
         self.urgent(session, Outgoing::whatsapp_draft(session, server_id, draft_id), "preferências incompatíveis; aviso do rascunho de WhatsApp segurado");
+    }
+
+    /// Mensagem do Assistente ao fim da rodada.
+    pub fn assistant(self: &Arc<Self>, server_id: &str, message_id: &str, text: &str) {
+        let out = Outgoing::assistant(server_id.to_owned(), message_id.to_owned(), text.to_owned());
+        self.urgent(ASSISTANT_SESSION, out, "preferências incompatíveis; aviso do Assistente segurado");
     }
 
     /// Aviso de quem está parado esperando o dono: só o horário de silêncio segura; o mudo da sessão que pediu, não.

@@ -116,3 +116,18 @@ fn the_vault_push_opens_its_sheet_by_the_subscription_server() {
     assert_eq!((&unnamed["server_id"], &unnamed["url"]), (&json!("casa"), &json!("/?server=casa&vault_request=r1")),
         "sem id na inscrição, o da máquina");
 }
+
+/// O app abre a conversa do Assistente pelo `assistant_message_id`; o corpo é a frase, cortada como as outras.
+#[test]
+fn the_assistant_push_opens_the_message_with_the_subscription_server() {
+    let out = |text: &str| Outgoing::assistant("casa".into(), "m1".into(), text.into());
+    let p = out("Chegou e-mail do banco").payload(&json!({"serverId": "notebook", "locale": "pt"})).unwrap();
+    assert_eq!(p["title"], json!("claude · Assistente"));
+    assert_eq!(p["body"], json!("Chegou e-mail do banco"));
+    assert_eq!(p["url"], json!("/"));
+    assert_eq!((&p["server_id"], &p["assistant_message_id"]), (&json!("notebook"), &json!("m1")));
+    let en = out("hi").payload(&json!({"locale": "en"})).unwrap();
+    assert_eq!((&en["title"], &en["server_id"]), (&json!("claude · Assistant"), &json!("casa")), "sem id na inscrição, o da máquina");
+    let long = out(&"a".repeat(300)).payload(&json!({})).unwrap();
+    assert_eq!(long["body"], json!(format!("{}…", "a".repeat(159))));
+}
