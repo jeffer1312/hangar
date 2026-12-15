@@ -644,11 +644,52 @@ async fn memory_choices_made_on_one_machine_reach_the_other() {
             .storage_dir
             .is_none()
     );
-    // Desligar numa máquina desliga na outra, e a mudança antiga não volta.
+    // Desligar numa máquina desliga na outra, e a escolha anterior não volta.
     configure(&b, json!({"enabled":true,"summary":"session"})).await;
+    crate::memory::shared::push(&b.st).await.unwrap();
     configure(&a, json!({"enabled":false})).await;
     crate::memory::shared::push(&a.st).await.unwrap();
     crate::memory::shared::push(&b.st).await.unwrap();
     assert!(!settings::read(&b.st.hangar_dir).unwrap().enabled);
     assert!(!settings::read(&a.st.hangar_dir).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn choices_made_in_the_same_millisecond_end_equal_on_both_machines() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(&a, json!({"enabled":true,"summary":"manual"})).await;
+    configure(&b, json!({"enabled":true,"summary":"session"})).await;
+    for machine in [&a, &b] {
+        let origin = machine.st.current_server_id();
+        fs::write(
+            machine.st.hangar_dir.join("memory/settings-sync.json"),
+            json!({"stamp":1_000,"origin":origin,"pushed":{}}).to_string(),
+        )
+        .unwrap();
+    }
+    crate::memory::shared::push(&a.st).await.unwrap();
+    crate::memory::shared::push(&b.st).await.unwrap();
+    assert_eq!(
+        settings::read(&a.st.hangar_dir).unwrap().summary,
+        settings::read(&b.st.hangar_dir).unwrap().summary
+    );
+}
+
+#[tokio::test]
+async fn meaning_search_chosen_on_one_machine_waits_for_the_key_on_the_other() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(&a, json!({"enabled":true})).await;
+    // A outra máquina não tem a chave do OpenRouter: a escolha fica guardada para quando tiver.
+    settings::set_semantic_all(&a.st.hangar_dir, true, true).unwrap();
+    crate::memory::shared::changed(&a.st.hangar_dir, "desktop").unwrap();
+    crate::memory::shared::push(&a.st).await.unwrap();
+    let there = settings::read(&b.st.hangar_dir).unwrap();
+    assert!(there.enabled);
+    assert!(there.semantic_all.is_some());
 }

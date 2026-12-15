@@ -89,9 +89,6 @@ async fn apply_change(
         }
         _ => {}
     }
-    if change.semantic == Some(true) && !embedding::available(st).await {
-        return Err(Error::Conflict);
-    }
     let destination = api_id;
     let default_on_enable = summary::default_summary_mode(apis);
     let home = st.accounts.env.home.clone();
@@ -178,10 +175,15 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let outcome = match change {
         Some(change) => {
             let shared = change.storage_dir.is_none() || change.summary.is_some();
-            let result = apply_change(&st, &apis, change).await;
+            // Sem a chave do OpenRouter nesta máquina, a escolha feita aqui não tem como valer.
+            let result = if change.semantic == Some(true) && !semantic_available {
+                Err(Error::Conflict)
+            } else {
+                apply_change(&st, &apis, change).await
+            };
             if result.is_ok() && shared {
                 // As outras máquinas do dono recebem a escolha na próxima volta da sincronização.
-                let _ = shared::changed(&st.hangar_dir);
+                let _ = shared::changed(&st.hangar_dir, &st.current_server_id());
                 st.memory_sync.wake.notify_one();
             }
             result

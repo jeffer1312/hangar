@@ -17,7 +17,7 @@ use hangar_memory::{Error, settings};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{AppState, Change, FallbackChange, embedding, failure, replication, summary};
+use super::{AppState, Change, FallbackChange, failure, replication, summary};
 
 pub(super) const PATH: &str = "/api/memory/settings/peer";
 const FILE: &str = "settings-sync.json";
@@ -26,6 +26,9 @@ const FILE: &str = "settings-sync.json";
 #[serde(deny_unknown_fields)]
 struct Stamp {
     stamp: i64,
+    /// A máquina que fez a escolha: desempata duas escolhas feitas no mesmo milissegundo.
+    #[serde(default)]
+    origin: String,
     pushed: BTreeMap<String, i64>,
 }
 
@@ -33,6 +36,7 @@ struct Stamp {
 #[serde(deny_unknown_fields)]
 pub(super) struct Shared {
     stamp: i64,
+    origin: String,
     enabled: bool,
     summary: settings::SummaryMode,
     summary_model: Option<String>,
@@ -57,13 +61,14 @@ fn write(hangar_dir: &Path, value: &Stamp) -> Result<(), Error> {
 }
 
 /// Marca uma escolha feita nesta máquina para ir às outras.
-pub(super) fn changed(hangar_dir: &Path) -> Result<(), Error> {
+pub(super) fn changed(hangar_dir: &Path, machine: &str) -> Result<(), Error> {
     let previous = read(hangar_dir)?.stamp;
     let now = chrono::Utc::now().timestamp_millis();
     write(
         hangar_dir,
         &Stamp {
             stamp: now.max(previous.saturating_add(1)),
+            origin: machine.to_owned(),
             pushed: BTreeMap::new(),
         },
     )
@@ -93,6 +98,7 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
     let current = settings::read(&st.hangar_dir)?;
     let shared = Shared {
         stamp: stamp.stamp,
+        origin: stamp.origin.clone(),
         enabled: current.enabled,
         summary: current.summary,
         summary_model: current.summary_model,
@@ -110,7 +116,8 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
         }
     }
     // Uma escolha mais nova pode ter chegado enquanto a entrega estava em andamento.
-    if delivered && read(&st.hangar_dir)?.stamp == stamp.stamp {
+    let now = read(&st.hangar_dir)?;
+    if delivered && (now.stamp, &now.origin) == (stamp.stamp, &stamp.origin) {
         write(&st.hangar_dir, &stamp)?;
     }
     Ok(())
@@ -130,7 +137,8 @@ pub(super) async fn receive_route(State(st): State<Arc<AppState>>, req: Request)
 /// Aplica a escolha de outra máquina quando ela é mais nova que a desta. Modo de resumo que
 /// depende de algo que esta máquina não tem (API, conta) fica como está aqui.
 pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, Error> {
-    if shared.stamp <= read(&st.hangar_dir)?.stamp {
+    let local = read(&st.hangar_dir)?;
+    if (shared.stamp, &shared.origin) <= (local.stamp, &local.origin) {
         return Ok(false);
     }
     let apis = summary::available_apis(st).await;
@@ -152,7 +160,6 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
             model: fb.model,
         },
     );
-    let semantic = (!shared.semantic || embedding::available(st).await).then_some(shared.semantic);
     // Ligar ou desligar vai sozinho: a gravação recusa trocar o estado e editar no mesmo pedido.
     if settings::read(&st.hangar_dir)?.enabled != shared.enabled {
         let toggle = Change {
@@ -174,7 +181,9 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
             summary_fallback: Some(fallback),
             api_id,
             storage_dir: None,
-            semantic,
+            // A escolha fica guardada mesmo sem a chave aqui: a busca por significado começa
+            // sozinha quando esta máquina tiver a chave do OpenRouter.
+            semantic: Some(shared.semantic),
         };
         super::apply_change(st, &apis, change).await?;
     }
@@ -188,6 +197,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
         &st.hangar_dir,
         &Stamp {
             stamp: shared.stamp,
+            origin: shared.origin,
             pushed,
         },
     )?;
