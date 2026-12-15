@@ -178,6 +178,7 @@ export function mergeHistoryWithLiveRetiring(
   const fresh = new Set(clean.filter(e => !onScreen.has(e.id)).map(e => e.id));
   current = current.filter(e => !removed.has(e.id));
   let merged: ChatEvent[];
+  let gone: (e: ChatEvent) => boolean = () => false;
   if (!hasSeam(clean, current)) {
     const live = options.preserveNoSeam
       ? current
@@ -188,7 +189,7 @@ export function mergeHistoryWithLiveRetiring(
   } else {
     const historyIds = new Set(clean.map(e => e.id));
     const stale = options.dropStaleQueued ? options.cachedEvents : undefined;
-    const gone = (e: ChatEvent) => !!stale?.has(e) && e.id.startsWith('queued-') && !historyIds.has(e.id);
+    gone = (e: ChatEvent) => !!stale?.has(e) && e.id.startsWith('queued-') && !historyIds.has(e.id);
     const positions = new Map(current.map((e, i) => [e.id, i]));
     const first = current.findIndex(e => historyIds.has(e.id));
     // A fila também chega por SSE; um eco novo não é parte do histórico anterior à cauda.
@@ -216,6 +217,8 @@ export function mergeHistoryWithLiveRetiring(
   }
   const events = merged.filter(e => !removed.has(e.id));
   // Filas que vieram no próprio REST podem ser posteriores às mensagens reais dele.
-  // A que sumiu da cauda não é aposentada: se ainda estiver na fila, o reenvio do SSE a traz de volta.
-  return retireQueuedCoveredBy(events, fresh, retiredBefore, options.retireQueuedFromCurrent ? onScreen : undefined);
+  // A que sumiu da cauda não é aposentada: se ainda estiver na fila, o reenvio do SSE a traz de volta. Ela segue
+  // como dona possível da mensagem real de mesmo texto, para não aposentar a outra no lugar dela.
+  const dropped = current.filter(gone);
+  return retireQueuedCoveredBy(events, fresh, [...retiredBefore, ...dropped], options.retireQueuedFromCurrent ? onScreen : undefined);
 }

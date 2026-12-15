@@ -3718,6 +3718,15 @@ impl RuntimeRegistry {
             None=>Some(self.waking_key(name).is_none() && self.asleep(name).await.is_some()),
         }
     }
+    /// O painel da fila tem botões? Sem terminal, tirar, editar e mover vão à fila do ator mesmo com o agente fora
+    /// do ar (`route_write`); com terminal, vale a saúde da escrita.
+    pub async fn queue_actions(&self,name:&str) -> Option<bool> {
+        let handle = self.entries.lock().await.values().filter(|e|e.name==name).max_by_key(|e|e.generation).map(|e|e.handle.clone());
+        match handle {
+            Some(handle) if !handle.has_terminal() => Some(true),
+            _ => self.write_health(name).await,
+        }
+    }
     /// A entrada mais nova do nome é de terminal? Sem retrato: serve a decisão que vem antes da porta.
     pub async fn is_terminal(&self,name:&str) -> bool {
         self.entries.lock().await.values().filter(|e|e.name==name).max_by_key(|e|e.generation)

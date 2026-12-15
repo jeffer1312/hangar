@@ -1177,6 +1177,10 @@ impl Hub {
                     Ok(pages) => frames.extend(pages),
                     Err(e) => tracing::error!(session = %self.name, panic = e.is_panic(), "reenvio das páginas caiu"),
                 }
+                // A conversa pode ter trocado durante a procura: os quadros juntos seriam da anterior.
+                if self.bound.lock().unwrap().as_ref().map(|current| current.generation) != Some(b.generation) {
+                    continue;
+                }
             }
             return Some(Attach { generation: b.generation, rx, frames, ui, has_ui, resent, resumed_at, backfill_failed });
         }

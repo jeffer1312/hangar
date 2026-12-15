@@ -284,6 +284,12 @@ describe('mergeHistoryWithLiveRetiring: fila que mudou com a tela fora (dropStal
     const givenUp = { ...waiting, desistiu: true };
     expect(mergeHistoryWithLiveRetiring([ev('a'), givenUp], current, { cachedEvents: new Set(current), dropStaleQueued: true }).events[1]).toBe(givenUp);
     expect(mergeHistoryWithLiveRetiring([ev('a'), { ...waiting }], current, { cachedEvents: new Set(current), dropStaleQueued: true }).events[1]).toBe(waiting);
+    // A descartada continua dona possível da real de mesmo texto: a outra bolha igual não é aposentada no lugar dela.
+    const twins = [ev('a'), { ...ev('queued-1'), text: 'ok' }, { ...ev('queued-2'), text: 'ok' }];
+    const real = { ...ev('r'), text: 'ok' };
+    const owned = mergeHistoryWithLiveRetiring([ev('a'), twins[2], real], twins, { cachedEvents: new Set(twins), dropStaleQueued: true, retireQueuedFromCurrent: true });
+    expect(ids(owned.events)).toEqual(['a', 'queued-2', 'r']);
+    expect(owned.retired).toEqual([]);
     // A que chegou ao vivo durante a leitura é mais nova que a cauda: fica a da tela.
     expect(mergeHistoryWithLiveRetiring([ev('a'), givenUp], current, { cachedEvents: new Set([current[0]]), dropStaleQueued: true }).events[1]).toBe(waiting);
   });

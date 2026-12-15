@@ -71,7 +71,7 @@ pub async fn watch(hub: Weak<Hub>, ctx: SideCtx, wake: Arc<Notify>) {
             let probe = ticked || read_key.is_none();
             let health = async {
                 match ctx.runtime.get() {
-                    Some(registry) if probe => Some(registry.write_health(&live.name).await.unwrap_or(actions)),
+                    Some(registry) if probe => Some(registry.queue_actions(&live.name).await.unwrap_or(actions)),
                     Some(_) => None,
                     None => Some(false),
                 }
@@ -83,7 +83,7 @@ pub async fn watch(hub: Weak<Hub>, ctx: SideCtx, wake: Arc<Notify>) {
                 Ok((_, None)) => {}
                 Ok((key, Some(Ok(fresh)))) => {
                     if !probe && let Some(registry) = ctx.runtime.get() {
-                        actions = registry.write_health(&live.name).await.unwrap_or(actions);
+                        actions = registry.queue_actions(&live.name).await.unwrap_or(actions);
                     }
                     start_ts = key.1;
                     read_key = Some(key);

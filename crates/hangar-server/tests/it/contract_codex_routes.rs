@@ -388,6 +388,8 @@ async fn the_queue_panel_of_a_dead_headless_codex_removes_the_waiting_message() 
     }).await.expect("o cano caiu");
     handle.queue("append".into(), hangar_server::runtime::queue::Action::Append { text: "como estamos aqui?".into(), delivered: false, ts: None,
         pre_transcript: false, entry_id: Some("e1".into()) }).await.unwrap();
+    // O painel mostra os botões da fila, e a escrita continua doente.
+    assert_eq!((registry.queue_actions("s").await, registry.write_health("s").await), (Some(true), Some(false)));
     let server = serve(registry.clone(), dir.path()).await;
     let remove = |server| async move { client().delete(format!("http://{server}/api/sessions/s/queue/e1?only_waiting=true"))
         .header("authorization", format!("Bearer {OWNER}")).send().await.unwrap() };

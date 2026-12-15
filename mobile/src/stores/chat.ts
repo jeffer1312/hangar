@@ -515,11 +515,15 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         for (const ev of merged.events.slice(atual.length)) ingest(ev);
         return;
       }
-      aplicarEvents(merged.events);
-      // O que entrou pela costura tem os efeitos da chegada pelo SSE: eco ligado à bolha da fila e prévia desligada.
+      // A lista reordenada sai inteira, mas o eco pendente só se reconcilia com o que chegou agora: uma mensagem
+      // antiga de mesmo texto não confirma o envio novo. O que entrou tem os efeitos da chegada pelo SSE.
+      const events = merged.events.filter((e) => !retiredQueuedIds.has(e.id));
       const shown = new Set(atual.map((event) => event.id));
-      for (const ev of merged.events) {
-        if (shown.has(ev.id)) continue;
+      const arrived = events.filter((e) => !shown.has(e.id));
+      const order = new Map(events.map((e, i) => [e.id, i]));
+      publishEvents(events, 'rebuild', { pending: arrived.reduce((p, e) => reconcilePending(p, e, order), useChatStore.getState().pending) });
+      confirmSubmission(arrived);
+      for (const ev of arrived) {
         const pending = useChatStore.getState().pending;
         const bound = pending.length && useChatStore.getState().queuePanel ? bindQueued(pending, ev) : pending;
         if (bound !== pending) { useChatStore.setState({ pending: bound }); settleEcho(ev.id); }
