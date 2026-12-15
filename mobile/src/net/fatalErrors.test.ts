@@ -448,11 +448,23 @@ it('a mesma queda nativa lida de novo não vai duas vezes à telemetria', async 
 it('a queda nativa vai à telemetria só com códigos fechados', async () => {
   const errors = await import('./fatalErrors');
   const event = (summary: object) => errors.fatalTelemetryEvent(errors.nativeCrashReport(summary, meta)!);
-  expect(event(crash)).toEqual({ evento: 'app.crash', nivel: 'erro', ts: crash.timestamp, codigo: 'native_crash', exit: 'sigabrt' });
+  expect(event(crash)).toEqual({ evento: 'app.crash', nivel: 'erro', ts: crash.timestamp, codigo: 'native_crash', exit: 'sigabrt',
+    frames: 'Hangar+0x1a2b3c' });
   expect(event({ ...crash, signal: 5 })).toMatchObject({ exit: 'sigtrap' });
   expect(event({ ...crash, signal: 31 })).toMatchObject({ exit: 'signal_other' });
   expect(event({ timestamp: crash.timestamp })).toMatchObject({ codigo: 'native_crash', exit: 'none' });
   expect(errors.nativeCrashReport({ ...crash, timestamp: 'ontem' }, meta)).toBeNull();
+});
+
+it('a queda nativa leva os quadros do código do app, sem os do sistema', async () => {
+  const errors = await import('./fatalErrors');
+  const frames = ['libsystem_kernel.dylib+0xb1fc', 'libc++abi.dylib+0x3d9c', 'libobjc.A.dylib+0x31414', 'CoreFoundation+0x25ca8',
+    'React+0x2158a8', 'React+0x227c64', 'libdispatch.dylib+0x1ccc', 'UIKitCore+0xbaaa4', 'Hangar+0x584c', 'dyld+0x5524'];
+  const event = errors.fatalTelemetryEvent(errors.nativeCrashReport({ ...crash, frames }, meta)!);
+  expect(event).toMatchObject({ frames: 'React+0x2158a8 React+0x227c64 Hangar+0x584c' });
+  const many = Array.from({ length: 12 }, (_, i) => `React+0x${(i + 1).toString(16)}`);
+  expect(errors.fatalTelemetryEvent(errors.nativeCrashReport({ ...crash, frames: many }, meta)!))
+    .toMatchObject({ frames: many.slice(0, 8).join(' ') });
 });
 
 it('o lado nativo que chega durante o envio do fatal do JS não pede outro envio', async () => {

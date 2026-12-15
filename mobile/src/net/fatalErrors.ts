@@ -319,14 +319,28 @@ export function installNativeCrashCapture(native: NativeCrashModule | null | und
 
 /** A queda para a telemetria: o nome do erro e o modelo da rota, nunca mensagem nem pilha. A nativa vai só com o sinal. */
 export function fatalTelemetryEvent(report: FatalErrorReport):
-  { evento: 'app.crash'; ts: string; codigo: string; tela: string } | { evento: 'app.crash'; nivel: 'erro'; ts: string; codigo: 'native_crash'; exit: string } {
+  { evento: 'app.crash'; ts: string; codigo: string; tela: string }
+  | { evento: 'app.crash'; nivel: 'erro'; ts: string; codigo: 'native_crash'; exit: string; frames?: string } {
   if (report.kind === 'native') {
     const signal = report.native?.signal;
+    const frames = appFrames(report.native?.frames ?? []);
     // Sem o js.fatal ao lado, é esta linha que leva a queda à telemetria do diário, que só lê linha com nível.
     return { evento: 'app.crash', nivel: 'erro', ts: report.timestamp, codigo: 'native_crash',
-      exit: signal === undefined ? 'none' : SIGNAL_EXITS[signal] ?? 'signal_other' };
+      exit: signal === undefined ? 'none' : SIGNAL_EXITS[signal] ?? 'signal_other', ...(frames ? { frames } : {}) };
   }
   return { evento: 'app.crash', ts: report.timestamp, codigo: report.name, tela: report.route };
+}
+
+// ponytail: bibliotecas da Apple que só lançam e despacham, escritas à mão; outra do sistema ocupa uma das vagas.
+const SYSTEM_BINARIES = new Set(['dyld', 'CoreFoundation', 'Foundation', 'UIKitCore', 'GraphicsServices', 'QuartzCore']);
+const APP_FRAMES_MAX = 8;
+
+/** Só endereços: com o mesmo binário, o dSYM diz a função; os quadros do sistema não se simbolizam fora do aparelho. */
+function appFrames(frames: readonly string[]): string {
+  return frames.filter((frame) => {
+    const binary = frame.slice(0, frame.lastIndexOf('+'));
+    return binary !== '?' && !binary.endsWith('.dylib') && !SYSTEM_BINARIES.has(binary);
+  }).slice(0, APP_FRAMES_MAX).join(' ');
 }
 
 export async function replayFatalError(send: (report: FatalErrorReport) => Promise<boolean>): Promise<void> {

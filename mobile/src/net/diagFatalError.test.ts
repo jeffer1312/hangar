@@ -78,7 +78,7 @@ it('não envia ao convidado e conserva o pendente em falha HTTP ou ACK inválido
   expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(false);
 }, 20000);
 
-it('a queda nativa do iPhone vai só como app.crash, com o sinal e sem texto do aparelho', async () => {
+it('a queda nativa do iPhone vai só como app.crash, com o sinal, os quadros do app e sem texto do aparelho', async () => {
   const native = { ...report, kind: 'native', name: 'SIGABRT', message: 'EXC_CRASH · SIGABRT', route: '', stack: 'Hangar+0x1a2b', componentStack: '',
     metadata: { platform: 'ios', version: '0.1.0', runtime: 'native-8' },
     native: { exceptionType: 10, signal: 6, terminationReason: 'Namespace SIGNAL, Code 6', exceptionClass: 'NSException', frames: ['Hangar+0x1a2b'] } };
@@ -92,8 +92,8 @@ it('a queda nativa do iPhone vai só como app.crash, com o sinal e sem texto do 
   expect(body.eventos).toHaveLength(1);
   const { cli, seq, ...crash } = body.eventos[0];
   expect(typeof cli).toBe('string'); expect(typeof seq).toBe('number');
-  expect(crash).toEqual({ evento: 'app.crash', nivel: 'erro', ts: report.timestamp, codigo: 'native_crash', exit: 'sigabrt', cliente: 'ios', runtime: 'native-8', versao: '0.1.0' });
-  for (const text of ['Hangar+0x', 'Namespace', 'NSException', 'SIGABRT']) expect(JSON.stringify(body)).not.toContain(text);
+  expect(crash).toEqual({ evento: 'app.crash', nivel: 'erro', ts: report.timestamp, codigo: 'native_crash', exit: 'sigabrt', frames: 'Hangar+0x1a2b', cliente: 'ios', runtime: 'native-8', versao: '0.1.0' });
+  for (const text of ['Namespace', 'NSException', 'SIGABRT']) expect(JSON.stringify(body)).not.toContain(text);
   expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(false);
 }, 20000);
 
