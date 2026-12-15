@@ -1257,7 +1257,9 @@ Com o cache aquecido e o diretório final separado, o script publicou o par na w
   `--`: depois dele chegavam ao executável de teste e o `-- <filtro>` quebrava.
 - **Prazo.** `timeout --foreground -k 30s`: o Ctrl-C chega ao teste, e o executável preso morre com
   TERM (KILL 30 s depois); processos que ele abriu podem sobrar. Os doctests ficam na trava e sem
-  prazo: o rustdoc apaga o executável deles logo depois de rodar.
+  prazo: o rustdoc apaga o executável deles logo depois de rodar. Doctest que falha encerra o comando
+  ali, antes dos outros testes e da publicação, mesmo com `--no-fail-fast`: o cargo sai com 101 e o
+  script não distingue isso de erro de compilação.
 - **Git Bash.** Sem `flock`, o script roda sob o `run-locked.py --release-on <arquivo>`, que solta a
   trava quando o script cria o arquivo e segue vivo até o fim: o Job do Windows ainda mata os testes
   se ele morrer. O `coproc` do `verificar-local` soltaria a trava com o cargo ainda rodando se o bash
