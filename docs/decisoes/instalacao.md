@@ -151,7 +151,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   local não tem canal e só troca por versão mais nova. Os `install-native.*` seguem na `native-latest`;
   manifesto legível sem o build deste sistema sai 3, sem marca, e o instalador com o app já instalado
   o mantém sem pendência, para a falha de um build do app não segurar a atualização do servidor. Sem
-  app instalado, ou com o manifesto ilegível, segue pendência. O motor `git` lê o 3 como aviso.
+  app instalado, ou com o manifesto ilegível, segue pendência. O motor `git` lê o 3 como aviso; o passo
+  de atualização que roda o script com `-Forcar` segue falhando com ele, por falta da prova.
 - **O botão Atualizar NÃO roda o instalador.** Sozinho ele faz dist do CI, `npm ci` por
   hash do lock, restart e prova de vida por **pid** (HTTP o processo velho também responde).
   Wrapper/tarefa/statusline só chegam por passo em `docs/atualizacoes/` — o pre-commit e o CI

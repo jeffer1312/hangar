@@ -934,6 +934,7 @@ else
   elif [ "$NATIVO_RC" = 3 ] && [ -e "$NATIVO_APP" ]; then
     falta "a release ainda não tem o app nativo deste sistema; o instalado continua na versão de antes"
     mark_item nativo ok "app do Hangar (versão anterior)"
+    echo "##HANGAR-AVISO## a release ainda nao tem o app nativo deste sistema; o instalado continua na versao de antes"
   else
     anota_problema "o app nativo não instalou — use o Hangar pelo navegador (tente: ./scripts/install-native.sh)"
     mark_item nativo pendente "app do Hangar"

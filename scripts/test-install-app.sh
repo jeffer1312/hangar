@@ -617,6 +617,7 @@ if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
   done
   expect_line "nativo-sem-build-com-app: app ok" "$ROOT/nativo-sem-build-com-app/out" '^##HANGAR-ITEM## nativo ok '
   expect_no "nativo-sem-build-com-app: sem pendência do app" "$ROOT/nativo-sem-build-com-app/out" '^##HANGAR-ITEM## nativo pendente'
+  expect_line "nativo-sem-build-com-app: aviso para o Atualizar" "$ROOT/nativo-sem-build-com-app/out" '^##HANGAR-AVISO## a release ainda nao tem o app nativo'
   expect_line "nativo-sem-build-sem-app: app pendente" "$ROOT/nativo-sem-build-sem-app/out" '^##HANGAR-ITEM## nativo pendente'
 fi
 
