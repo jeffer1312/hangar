@@ -43,14 +43,6 @@ fn take_callback(link: &str, now: Duration) -> Option<(Api, Vec<(String, String)
     (now.saturating_sub(at) < PENDING_TTL).then_some((api, query))
 }
 
-/// O texto do `<p>` da página que a rota devolve (o servidor escapa só estas cinco entidades).
-fn page_reason(status: u16, body: &str) -> String {
-    let Some(text) = body.split_once("<p>").and_then(|(_, rest)| rest.split_once("</p>")).map(|(text, _)| text) else {
-        return format!("HTTP {status}");
-    };
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#x27;", "'").replace("&amp;", "&")
-}
-
 impl Hangar {
     pub(super) fn finish_oauth_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((api, query)) = take_callback(link, now()) else {
@@ -58,16 +50,20 @@ impl Hangar {
             return;
         };
         window.push_notification(Notification::info(tr_shared("integrations_oauth_callback_working", &[])), cx);
+        let origin = api.clone();
         run(&self.runtime, async move {
             let query: Vec<(&str, &str)> = query.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-            api.server_page(&["integrations", "oauth", "callback"], &query, 30).await
-        }, window, cx, |this, result, window, cx| {
-            // Refeita na próxima vez que aparecer, a lista já mostra a conta ligada.
-            this.integrations_page = None;
+            api.server_send_query(reqwest::Method::GET, &["integrations", "oauth", "callback"], &query, None, 30).await
+        }, window, cx, move |this, result, window, cx| {
+            // A lista aberta deste mesmo servidor relê já e mostra a conta ligada; a de outro fica como está.
+            let same = this.api.as_ref().is_some_and(|api| api.same_credential(&origin));
+            let page = this.integrations_page.as_ref().filter(|(connection, _)| same && *connection == this.connection).map(|(_, page)| page.clone());
+            if let Some(page) = page { page.update(cx, |page, cx| page.reload_items(false, window, cx)); }
             let failed = |reason: &str| Notification::warning(tr_shared("integrations_oauth_callback_failed", &[("reason", reason)]));
             let note = match result {
-                Ok((status, _)) if (200..300).contains(&status) => Notification::success(tr_shared("integrations_oauth_callback_done", &[])),
-                Ok((status, body)) => failed(&page_reason(status, &body)),
+                Ok(reply) if reply.get("ok").and_then(Value::as_bool) == Some(true) =>
+                    Notification::success(tr_shared("integrations_oauth_callback_done", &[])),
+                Ok(_) => failed(&tr("invalid_response")),
                 Err(error) => failed(&super::integrations::integrations_failure(&error)),
             };
             window.push_notification(note, cx);
@@ -77,7 +73,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_callback, page_reason, remember_at, take_callback};
+    use super::{is_callback, remember_at, take_callback};
     use crate::api::Api;
     use std::time::Duration;
 
@@ -119,12 +115,5 @@ mod tests {
         assert!(take_callback("hangar://slack/callback?error=access_denied&state=oc-old", start).is_some());
         remember_at(&authorize("oc-old"), &api, start);
         assert!(take_callback("hangar://slack/callback?code=c&state=oc-old", start + Duration::from_secs(600)).is_none());
-    }
-
-    #[test]
-    fn refusal_reason_is_the_page_text_without_html() {
-        let page = "<!doctype html><html><body><h1>Falha</h1><p>invalid_grant: &lt;x&gt; &amp; &quot;y&quot; &#x27;z&#x27;</p></body></html>";
-        assert_eq!(page_reason(400, page), "invalid_grant: <x> & \"y\" 'z'");
-        assert_eq!(page_reason(502, "Bad Gateway"), "HTTP 502");
     }
 }

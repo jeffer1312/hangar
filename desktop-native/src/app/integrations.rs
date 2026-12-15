@@ -94,6 +94,14 @@ pub(super) struct CatalogPreset {
     pub setup_guide: Option<SetupGuide>,
     #[serde(default)]
     pub brand: Option<Brand>,
+    #[serde(default)]
+    pub hangar_app: Option<HangarApp>,
+}
+
+/// Login pelo app do Hangar: o serviço nativo que a integração criada usa.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(super) struct HangarApp {
+    pub service: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -216,6 +224,15 @@ impl IntegrationItem {
     /// Transporte ou login de um servidor mais novo: o card pede atualização e não abre edição.
     fn is_unknown(&self) -> bool {
         matches!(self.transport, Transport::Unknown) || matches!(self.auth, AuthConfig::Unknown)
+    }
+
+    /// Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar no serviço nativo.
+    fn is_oauth(&self) -> bool {
+        matches!(
+            (&self.transport, &self.auth),
+            (Transport::RemoteHttp { .. }, AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. })
+                | (Transport::Builtin { .. }, AuthConfig::OAuthHangarApp)
+        )
     }
 }
 
@@ -443,6 +460,8 @@ pub(super) struct IntegrationsPage {
     pending_tools_reload: HashSet<String>,
     open_tools: HashSet<String>,
     busy: HashSet<String>,
+    /// Presets do catálogo cuja integração está sendo criada pelo "Conectar".
+    creating: HashSet<String>,
     testing: HashSet<String>,
     feedback: HashMap<String, Feedback>,
     /// Integração recém-criada: a página rola até ela uma vez e o card acende e apaga.
@@ -554,6 +573,7 @@ impl IntegrationsPage {
             pending_tools_reload: HashSet::new(),
             open_tools: HashSet::new(),
             busy: HashSet::new(),
+            creating: HashSet::new(),
             testing: HashSet::new(),
             feedback: HashMap::new(),
             fresh: None,
@@ -685,7 +705,7 @@ impl IntegrationsPage {
         self.feedback.retain(|id, fb| !(matches!(fb, Feedback::Pending(_)) && settled.contains(id)));
     }
 
-    fn reload_items(&mut self, reconcile_tools: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reload_items(&mut self, reconcile_tools: bool, window: &mut Window, cx: &mut Context<Self>) {
         let seq = self.seq;
         let api = self.api.clone();
         run(
@@ -904,10 +924,8 @@ impl IntegrationsPage {
                             .unwrap_or_default();
                         let count = tools.len().to_string();
                         let ok = tr_shared("integrations_test_ok", &[("n", &count)]);
-                        // Conta que o teste leu no Slack: confirma em qual time e usuário entrou.
-                        let account = value.get("account").and_then(|a| {
-                            Some(format!("{} · {}", a.get("team")?.as_str()?, a.get("user")?.as_str()?))
-                        });
+                        // Conta que o teste leu: confirma em qual time e usuário entrou.
+                        let account = value.get("account_label").and_then(Value::as_str);
                         this.tools_errors.remove(&id);
                         this.bump_tools_seq(&id);
                         this.tools.insert(id.clone(), tools);
@@ -1014,8 +1032,8 @@ impl IntegrationsPage {
             cx.notify();
             return;
         };
-        let key = format!("catalog:{}", preset.id);
-        if !self.busy.insert(key.clone()) {
+        let key = preset.id.clone();
+        if !self.creating.insert(key.clone()) {
             return;
         }
         self.notice = None;
@@ -1026,7 +1044,7 @@ impl IntegrationsPage {
             window,
             cx,
             move |this: &mut Self, result, window, cx| {
-                this.busy.remove(&key);
+                this.creating.remove(&key);
                 let created = result.map_err(|e| integrations_failure(&e)).and_then(|v| {
                     v.get("integration")
                         .cloned()
@@ -1318,20 +1336,16 @@ impl IntegrationsPage {
         let (status_text, status_fg, status_bg) = status_presentation(item.status);
         let unknown = item.is_unknown();
         let transport_summary = match &item.transport {
-            _ if unknown => tr_shared("integrations_unknown_kind", &[]),
-            Transport::RemoteHttp { url, .. } => url.clone(),
-            Transport::LocalStdio { command, .. } => command.join(" "),
-            Transport::Builtin { .. } | Transport::Unknown => item
+            Transport::RemoteHttp { url, .. } if !unknown => url.clone(),
+            Transport::LocalStdio { command, .. } if !unknown => command.join(" "),
+            Transport::Builtin { .. } if !unknown => item
                 .account_label
                 .clone()
                 .unwrap_or_else(|| tr_shared("integrations_transport_builtin", &[])),
+            _ => tr_shared("integrations_unknown_kind", &[]),
         };
         let hangar_app = item.auth == AuthConfig::OAuthHangarApp;
-        let is_oauth = !unknown
-            && matches!(
-                item.auth,
-                AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } | AuthConfig::OAuthHangarApp
-            );
+        let is_oauth = item.is_oauth();
         let needs_auth = is_oauth
             && matches!(
                 item.status,
@@ -1832,7 +1846,7 @@ impl IntegrationsPage {
         let connected = existing.iter().filter(|item| item.preset.as_deref() == Some(preset.id.as_str())).count();
         let preset_cloned = preset.clone();
         let hangar_app = preset.auth_kind == PresetAuthKind::OAuthHangarApp;
-        let creating = self.busy.contains(&format!("catalog:{}", preset.id));
+        let creating = self.creating.contains(&preset.id);
         let connect = preset_connect_button(preset, connected > 0)
             .loading(creating)
             .disabled(creating || preset.auth_kind == PresetAuthKind::Unknown)
@@ -3846,6 +3860,7 @@ pub(crate) fn slack_app_card_view(connected: bool, details: bool, decorate: impl
         requires_loopback_redirect: false,
         setup_guide: None,
         brand: Some(Brand { icon: "slack".into(), color: "#4A154B".into() }),
+        hangar_app: None,
     };
     let connect = decorate(preset_connect_button(&preset, connected));
     preset_card_view(&preset, connected, details, connect)
@@ -3853,11 +3868,7 @@ pub(crate) fn slack_app_card_view(connected: bool, details: bool, decorate: impl
 
 /// Criação pelo app do Hangar: o preset dá tudo, a pessoa só aperta "Conectar".
 pub(super) fn hangar_app_create_body(preset: &CatalogPreset, existing: &[IntegrationItem]) -> Option<Value> {
-    // O preset não diz o serviço: este app só cria o que sabe servir; serviço novo pede atualização.
-    let service = match preset.id.as_str() {
-        "slack-app" => "slack",
-        _ => return None,
-    };
+    let service = &preset.hangar_app.as_ref()?.service;
     Some(json!({
         "id": suggest_preset_id(&preset.id, existing),
         "name": preset.name,
@@ -3899,13 +3910,7 @@ pub(super) fn suggest_preset_id(preset_id: &str, existing: &[IntegrationItem]) -
 }
 
 fn should_auto_start_oauth(created: bool, item: &IntegrationItem) -> bool {
-    created
-        && item.enabled
-        && matches!(
-            (&item.transport, &item.auth),
-            (Transport::RemoteHttp { .. }, AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. })
-                | (Transport::Builtin { .. }, AuthConfig::OAuthHangarApp)
-        )
+    created && item.enabled && item.is_oauth()
 }
 
 /// Conexão que vem do preset (app do Hangar): a edição só mexe em nome, política, fixar e projetos.
@@ -4954,7 +4959,7 @@ mod tests {
             "description": "Busca de mensagens.",
             "url": "https://slack.com",
             "auth_kind": "oauth_hangar_app",
-            "hangar_app": { "client_id": "12894633499463.12909866880946" }
+            "hangar_app": { "client_id": "12894633499463.12909866880946", "service": "slack" }
         }))
         .expect("preset do app do Hangar")
     }
@@ -4972,9 +4977,9 @@ mod tests {
                 "auth": { "kind": "oauth_hangar_app" },
             })
         );
-        let mut other = slack_preset();
-        other.id = "google-app".into();
-        assert_eq!(hangar_app_create_body(&other, &[]), None);
+        let mut old = slack_preset();
+        old.hangar_app = None;
+        assert_eq!(hangar_app_create_body(&old, &[]), None);
     }
 
     #[test]

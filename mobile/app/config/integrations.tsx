@@ -9,6 +9,7 @@ import {
   listCatalog,
   listIntegrations,
   registrarDiag,
+  supportsIntegrationOAuth,
   type AgentMcpScan,
   type AgentMcpServer,
   type IntegrationPreset,
@@ -208,7 +209,9 @@ export default function IntegrationsScreen() {
   }, [load]);
 
   // O retorno pelo link termina depois do `active` acima: a troca do código só acaba com a tela já de volta.
-  useEffect(() => onOAuthFinished(() => load({ silent: hasLoadedRef.current })), [load]);
+  useEffect(() => onOAuthFinished((serverId) => {
+    if (serverId === serverRef.current?.id) load({ silent: hasLoadedRef.current });
+  }), [load]);
 
   const q = fold(query.trim());
   const configuredShown = useMemo(() => {
@@ -428,16 +431,13 @@ export default function IntegrationsScreen() {
             });
             // Só abre detalhe/OAuth se esta gravação ainda pertencer à instância ativa do editor.
             if (activeEditorInstanceRef.current === activeEditor.instance) {
-              const isOAuth = saved.auth.kind === 'oauth_dcr'
-                || saved.auth.kind === 'oauth_manual_client'
-                || saved.auth.kind === 'oauth_hangar_app';
               // A integração nova abre na hora: a pessoa vê onde ela entrou e o que fazer em seguida (Testar, ou o login).
               if (isNew) {
                 setSelection({
                   serverKey: activeEditor.serverKey,
                   id: saved.id,
                   pendingNew: saved,
-                  autoStartOAuth: isOAuth,
+                  autoStartOAuth: supportsIntegrationOAuth(saved),
                 });
               }
             }

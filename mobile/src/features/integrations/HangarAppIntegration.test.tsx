@@ -16,8 +16,9 @@ const mocks = vi.hoisted(() => ({
   createIntegration: vi.fn(),
   listIntegrationTools: vi.fn(),
   startIntegrationOAuth: vi.fn(),
+  updateIntegration: vi.fn(),
   registrarDiag: vi.fn(),
-  oauthFinished: new Set<() => void>(),
+  oauthFinished: new Set<(serverId: string) => void>(),
 }));
 
 vi.mock('react-native', async (original) => {
@@ -34,7 +35,7 @@ vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
 vi.mock('expo-linking', () => ({ openURL: vi.fn(async () => true) }));
 vi.mock('../../stores/oauthPending', () => ({
   rememberPendingOAuth: vi.fn(),
-  onOAuthFinished: (listener: () => void) => { mocks.oauthFinished.add(listener); return () => { mocks.oauthFinished.delete(listener); }; },
+  onOAuthFinished: (listener: (serverId: string) => void) => { mocks.oauthFinished.add(listener); return () => { mocks.oauthFinished.delete(listener); }; },
 }));
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('@hangar/core', async (original) => ({
@@ -45,6 +46,7 @@ vi.mock('@hangar/core', async (original) => ({
   createIntegration: mocks.createIntegration,
   listIntegrationTools: mocks.listIntegrationTools,
   startIntegrationOAuth: mocks.startIntegrationOAuth,
+  updateIntegration: mocks.updateIntegration,
   registrarDiag: mocks.registrarDiag,
 }));
 vi.mock('../machines/parts', () => ({
@@ -68,6 +70,7 @@ const slackPreset: IntegrationPreset = {
   url: 'https://slack.com',
   url_editable: false,
   auth_kind: 'oauth_hangar_app',
+  hangar_app: { service: 'slack' },
   default_scopes: [],
   requires_loopback_redirect: false,
   setup_guide: null,
@@ -162,11 +165,29 @@ it('conectada mostra a conta, token vencido oferece Reconectar e tipo desconheci
   expect(button(m.integrations_reconnect())).not.toBeNull();
 });
 
-it('login concluído pelo link com a tela aberta lê a lista de novo', async () => {
+it('login concluído pelo link com a tela aberta lê a lista de novo, só se for o servidor dela', async () => {
   await renderScreen();
   expect(mocks.listIntegrations).toHaveBeenCalledTimes(1);
   mocks.listIntegrations.mockResolvedValue([slack({ status: 'ready', account_label: 'Hangar Teste · contato' })]);
-  await act(async () => { mocks.oauthFinished.forEach((listener) => listener()); });
+  await act(async () => { mocks.oauthFinished.forEach((listener) => listener('outro')); });
+  expect(mocks.listIntegrations).toHaveBeenCalledTimes(1);
+  await act(async () => { mocks.oauthFinished.forEach((listener) => listener(srv.id)); });
   expect(mocks.listIntegrations).toHaveBeenCalledTimes(2);
   expect(container.textContent).toContain('Hangar Teste · contato');
+});
+
+it('editar a do app do Hangar mostra só nome, política e projetos e não manda conexão', async () => {
+  mocks.listIntegrations.mockResolvedValue([slack({ status: 'ready' })]);
+  await renderScreen();
+  await act(async () => { button('Slack')!.click(); });
+  await act(async () => { button(m.integrations_edit())!.click(); });
+
+  expect(container.querySelector(`textarea[aria-label="${m.integrations_field_name()}"]`)).not.toBeNull();
+  expect(container.querySelector(`textarea[aria-label="${m.integrations_field_url()}"]`)).toBeNull();
+  expect(container.querySelector(`textarea[aria-label="${m.integrations_field_command()}"]`)).toBeNull();
+  expect(container.textContent).not.toContain(m.integrations_field_auth());
+
+  mocks.updateIntegration.mockResolvedValueOnce(slack({ status: 'ready' }));
+  await act(async () => { button(m.integrations_save())!.click(); });
+  expect(mocks.updateIntegration).toHaveBeenCalledWith(expect.anything(), 'slack-app', { name: 'Slack', pinned: false });
 });

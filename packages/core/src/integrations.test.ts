@@ -15,6 +15,7 @@ import {
   hangarAppIntegrationInput,
   isUnknownIntegration,
   integrationFailureText,
+  supportsIntegrationOAuth,
   isValidHeaderName,
   isValidIntegrationUrl,
   listCatalog,
@@ -171,7 +172,7 @@ describe('clientes HTTP de integrações', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'auth_expired', params: {}, msg: 'token expirado' } }), { status: 424 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'integration_disabled', params: {}, msg: 'desabilitada' } }), { status: 409 }));
 
-    await expect(testIntegration(server, 'notion')).resolves.toEqual({ status: 'ready', tools: [tool] });
+    await expect(testIntegration(server, 'notion')).resolves.toEqual({ status: 'ready', tools: [tool], account_label: null });
     await expect(testIntegration(server, 'notion')).resolves.toEqual({ status: 'auth_required', tools: [], reason: 'precisa autenticar' });
     await expect(testIntegration(server, 'notion')).resolves.toEqual({ status: 'auth_expired', tools: [], reason: 'token expirado' });
     await expect(testIntegration(server, 'notion')).rejects.toMatchObject({ status: 409, code: 'integration_disabled' });
@@ -577,7 +578,7 @@ describe('MCPs achados nos agentes', () => {
 
 describe('integração pelo app do Hangar', () => {
   it('Slack pelo app do Hangar é criado com transporte nativo e login sem segredo', () => {
-    expect(hangarAppIntegrationInput({ id: 'slack-app', name: 'Slack' }, 'slack-app-2')).toEqual({
+    expect(hangarAppIntegrationInput({ id: 'slack-app', name: 'Slack', hangar_app: { service: 'slack' } }, 'slack-app-2')).toEqual({
       id: 'slack-app-2',
       name: 'Slack',
       preset: 'slack-app',
@@ -586,8 +587,20 @@ describe('integração pelo app do Hangar', () => {
     });
   });
 
-  it('preset do app do Hangar de serviço que este app não conhece não vira criação', () => {
+  it('preset sem o serviço do app do Hangar não vira criação', () => {
     expect(hangarAppIntegrationInput({ id: 'google-app', name: 'Google' }, 'google-app')).toBeNull();
+    expect(hangarAppIntegrationInput({ id: 'google-app', name: 'Google', hangar_app: null }, 'google-app')).toBeNull();
+  });
+
+  it('só OAuth de MCP remoto e o app do Hangar no serviço nativo abrem login', () => {
+    const view = (transport: string, auth: string) =>
+      ({ transport: { kind: transport }, auth: { kind: auth } }) as unknown as IntegrationView;
+    expect(supportsIntegrationOAuth(view('builtin', 'oauth_hangar_app'))).toBe(true);
+    expect(supportsIntegrationOAuth(view('remote_http', 'oauth_dcr'))).toBe(true);
+    expect(supportsIntegrationOAuth(view('remote_http', 'oauth_manual_client'))).toBe(true);
+    expect(supportsIntegrationOAuth(view('remote_http', 'bearer'))).toBe(false);
+    expect(supportsIntegrationOAuth(view('local_stdio', 'none'))).toBe(false);
+    expect(supportsIntegrationOAuth(view('websocket', 'oauth_dcr'))).toBe(false);
   });
 
   it('transporte ou login de tipo que este app não conhece marcam a integração como desconhecida', () => {
@@ -598,16 +611,12 @@ describe('integração pelo app do Hangar', () => {
     expect(isUnknownIntegration({ ...slack, auth: { kind: 'passkey' } } as unknown as IntegrationView)).toBe(true);
   });
 
-  it('testIntegration repassa a conta do Slack que o teste leu', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
-      status: 'ready',
-      tools: [],
-      account: { team: 'Hangar Teste', user: 'contato' },
-    })));
+  it('testIntegration repassa o rótulo da conta que o teste leu', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'ready', tools: [], account_label: 'Hangar Teste · contato' })));
     await expect(testIntegration(server, 'slack-app')).resolves.toEqual({
       status: 'ready',
       tools: [],
-      account: { team: 'Hangar Teste', user: 'contato' },
-    });
-  });
+      account_label: 'Hangar Teste · contato',
+    });  });
 });

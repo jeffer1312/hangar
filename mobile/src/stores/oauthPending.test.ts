@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { memory, finish } = vi.hoisted(() => ({ memory: new Map<string, string>(), finish: vi.fn() }));
-vi.mock('@hangar/core', () => ({ finishIntegrationOAuth: finish }));
+vi.mock('@hangar/core', () => ({ finishIntegrationOAuth: finish, integrationFailureText: () => undefined }));
 vi.mock('./prefs', () => ({ prefs: {
   getString: (key: string) => memory.get(key),
   set: (key: string, value: string) => { memory.set(key, value); },
@@ -49,11 +49,11 @@ describe('logins pendentes do celular', () => {
     const { finishPendingOAuth, rememberPendingOAuth } = await import('./oauthPending');
     rememberPendingOAuth(authorize('s-ok'), work, 0);
     rememberPendingOAuth(authorize('s-bad'), work, 0);
-    finish.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, reason: 'invalid_grant' });
+    finish.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('400: invalid_grant'));
     await expect(finishPendingOAuth({ state: 's-ok', code: 'c1' }, [home, work], 1_000)).resolves.toEqual({ kind: 'done' });
     expect(finish).toHaveBeenCalledWith(work, { state: 's-ok', code: 'c1' });
     await expect(finishPendingOAuth({ state: 's-bad', error: 'access_denied' }, [home, work], 1_000))
-      .resolves.toEqual({ kind: 'failed', reason: 'invalid_grant' });
+      .resolves.toEqual({ kind: 'failed', reason: '400: invalid_grant' });
   });
 
   it('state desconhecido ou servidor apagado: login expirado, sem chamar servidor nenhum', async () => {
@@ -65,21 +65,21 @@ describe('logins pendentes do celular', () => {
     expect(finish).not.toHaveBeenCalled();
   });
 
-  it('avisa quem mostra a lista quando o servidor respondeu, e só então', async () => {
+  it('avisa quem mostra a lista, com o servidor que respondeu, e só então', async () => {
     const { finishPendingOAuth, onOAuthFinished, rememberPendingOAuth } = await import('./oauthPending');
     const heard = vi.fn();
     const stop = onOAuthFinished(heard);
     rememberPendingOAuth(authorize('s-ok'), work, 0);
     rememberPendingOAuth(authorize('s-bad'), work, 0);
-    finish.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, reason: 'invalid_grant' });
+    finish.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('400: invalid_grant'));
     await finishPendingOAuth({ state: 'inventado', code: 'c1' }, [work], 1_000);
     expect(heard).not.toHaveBeenCalled();
     await finishPendingOAuth({ state: 's-ok', code: 'c1' }, [work], 1_000);
     await finishPendingOAuth({ state: 's-bad', code: 'c1' }, [work], 1_000);
-    expect(heard).toHaveBeenCalledTimes(2);
+    expect(heard.mock.calls).toEqual([['work'], ['work']]);
     stop();
     rememberPendingOAuth(authorize('s-late'), work, 0);
-    finish.mockResolvedValueOnce({ ok: true });
+    finish.mockResolvedValueOnce(true);
     await finishPendingOAuth({ state: 's-late', code: 'c1' }, [work], 1_000);
     expect(heard).toHaveBeenCalledTimes(2);
   });

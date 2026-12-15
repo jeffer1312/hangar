@@ -1,12 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { finishIntegrationOAuth, parseOAuthCallback } from './oauthCallback';
+import { finishIntegrationOAuth, isOAuthCallbackLink, parseOAuthCallback } from './oauthCallback';
 
 const server = { id: 'a', label: 'Servidor A', baseUrl: 'https://a.test', token: 'token-a' };
-const page = (title: string, body: string) =>
-  `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1><p>${body}</p></body></html>`;
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 describe('retorno do login pelo app', () => {
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it('só hangar://slack/callback é o retorno do login', () => {
+    expect(isOAuthCallbackLink('hangar://slack/callback')).toBe(true);
+    expect(isOAuthCallbackLink('hangar://slack/callback?code=c1&state=s1')).toBe(true);
+    expect(isOAuthCallbackLink('hangar://slack/callback#x')).toBe(true);
+    expect(isOAuthCallbackLink('hangar://slack/callbackx?state=s1')).toBe(false);
+    expect(isOAuthCallbackLink('hangar://convite/h:8443/AB')).toBe(false);
+  });
 
   it('lê code, error e state só de hangar://slack/callback', () => {
     expect(parseOAuthCallback('hangar://slack/callback?code=c1&state=s1')).toEqual({ state: 's1', code: 'c1' });
@@ -17,37 +25,22 @@ describe('retorno do login pelo app', () => {
     expect(parseOAuthCallback('hangar://slack/outra?code=c1&state=s1')).toBeNull();
   });
 
-  it('repassa code e state ao servidor e entende a página de sucesso', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(page('Integração conectada', 'ok'), {
-      headers: { 'content-type': 'text/html; charset=utf-8' },
-    }));
-    await expect(finishIntegrationOAuth(server, { state: 's 1', code: 'c/1' })).resolves.toEqual({ ok: true });
-    const url = new URL(String(fetchMock.mock.calls[0][0]));
+  it('repassa code e state ao servidor pedindo JSON, e só {"ok":true} é sucesso', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ ok: true })).mockResolvedValueOnce(json({}));
+    await expect(finishIntegrationOAuth(server, { state: 's 1', code: 'c/1' })).resolves.toBe(true);
+    const [target, init] = fetchMock.mock.calls[0];
+    const url = new URL(String(target));
     expect(url.origin + url.pathname).toBe('https://a.test/api/integrations/oauth/callback');
     expect(Object.fromEntries(url.searchParams)).toEqual({ state: 's 1', code: 'c/1' });
+    expect((init?.headers as Record<string, string>).Accept).toBe('application/json');
+    await expect(finishIntegrationOAuth(server, { state: 's1', code: 'c1' })).resolves.toBe(false);
   });
 
-  it('200 em JSON não é a página de sucesso', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), {
-      headers: { 'content-type': 'application/json' },
-    }));
-    await expect(finishIntegrationOAuth(server, { state: 's1', code: 'c1' })).resolves.toMatchObject({ ok: false });
-  });
-
-  it('recusa em JSON traz o motivo do servidor', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+  it('recusa do servidor lança com o código e o motivo dele', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({
       detail: { code: 'integration_owner_only', params: {}, msg: 'só o dono administra integrações' },
-    }), { status: 403, headers: { 'content-type': 'application/json' } }));
-    const outcome = await finishIntegrationOAuth(server, { state: 's1', code: 'c1' });
-    expect(outcome.ok).toBe(false);
-    expect(outcome.ok ? '' : outcome.reason).toContain('só o dono administra integrações');
-  });
-
-  it('recusa do servidor vira o motivo escrito na página, sem HTML', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(
-      page('Falha ao conectar integração', 'invalid_grant: código &lt;x&gt; &amp; &quot;y&quot; &#x27;z&#x27;'),
-      { status: 400, headers: { 'content-type': 'text/html; charset=utf-8' } }));
+    }, 403));
     await expect(finishIntegrationOAuth(server, { state: 's1', error: 'access_denied' }))
-      .resolves.toEqual({ ok: false, reason: 'invalid_grant: código <x> & "y" \'z\'' });
+      .rejects.toMatchObject({ status: 403, code: 'integration_owner_only', message: expect.stringContaining('só o dono administra integrações') });
   });
 });

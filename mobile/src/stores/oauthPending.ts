@@ -1,6 +1,7 @@
 // Login OAuth aberto no navegador: qual servidor o começou, pelo `state`. Fica no aparelho porque o sistema
 // costuma matar o app enquanto o navegador está na frente.
 import { finishIntegrationOAuth, type Server } from '@hangar/core';
+import { integrationErrorText } from '../features/integrations/errors';
 import { prefs } from './prefs';
 
 const KEY = 'integrations.oauthPending';
@@ -32,10 +33,10 @@ export function takePendingOAuth(state: string, now = Date.now()): string | null
   return entry?.serverId ?? null;
 }
 
-const finished = new Set<() => void>();
+const finished = new Set<(serverId: string) => void>();
 
-/** Avisa quando o servidor respondeu a um retorno: a tela de Integrações, ainda montada atrás, relê a lista. */
-export function onOAuthFinished(listener: () => void): () => void {
+/** Avisa quando um servidor respondeu a um retorno: a tela de Integrações dele, ainda montada atrás, relê a lista. */
+export function onOAuthFinished(listener: (serverId: string) => void): () => void {
   finished.add(listener);
   return () => { finished.delete(listener); };
 }
@@ -49,7 +50,8 @@ export async function finishPendingOAuth(params: { state?: string; code?: string
   const serverId = state && (code || error) ? takePendingOAuth(state, now) : null;
   const server = servers.find((s) => s.id === serverId);
   if (!state || !server) return { kind: 'expired' };
-  const outcome = await finishIntegrationOAuth(server, { state, ...(code ? { code } : {}), ...(error ? { error } : {}) });
-  finished.forEach((listener) => listener());
-  return outcome.ok ? { kind: 'done' } : { kind: 'failed', reason: outcome.reason };
+  const reason = await finishIntegrationOAuth(server, { state, ...(code ? { code } : {}), ...(error ? { error } : {}) })
+    .then((ok) => (ok ? null : 'invalid_response'), integrationErrorText);
+  finished.forEach((listener) => listener(server.id));
+  return reason === null ? { kind: 'done' } : { kind: 'failed', reason };
 }

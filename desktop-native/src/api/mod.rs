@@ -1177,24 +1177,6 @@ impl Api {
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
-    /// Rota que responde página HTML (o fim do OAuth): status e texto da página, que diz o motivo mesmo fora de 2xx. Resposta em
-    /// JSON é a de outra trava (dono, convidado, rota): conferida como as leituras, e no 2xx não é a página esperada.
-    pub async fn server_page(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<(u16, String), Failure> {
-        let r = self.client.get(self.server_target(&Method::GET, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
-            .map_err(|e| Failure::lost("GET", &e, false))?;
-        let html = r.headers().get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).is_some_and(|kind| kind.starts_with("text/html"));
-        if !html {
-            self.checked(r, false).await?;
-            return Err(Failure::local("invalid_response"));
-        }
-        let (status, url) = (r.status().as_u16(), r.url().clone());
-        if !r.status().is_success() {
-            recent::record("GET", &url, status, None);
-            diary::http_failure(self, "GET", &url, status, None);
-        }
-        Ok((status, r.text().await.map_err(|_| Failure::transport(false))?))
-    }
-
     /// SSE avulso do servidor (o andamento do sonho), já conferido; quem chama lê os eventos.
     pub async fn server_events(&self, path: &[&str]) -> Result<Response, Failure> { self.server_events_query(path, &[]).await }
 
@@ -1277,7 +1259,8 @@ impl Api {
     /// `server_send` para uma URL já montada.
     async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64, source: Option<&str>) -> Result<Value, Failure> {
         let label = method.clone();
-        let mut req = self.client.request(method, target);
+        // A resposta é lida como JSON; o fim do OAuth responde a página do navegador a quem não pede JSON.
+        let mut req = self.client.request(method, target).header(header::ACCEPT, "application/json");
         if let Some(source) = source { req = req.header(MESSAGE_SOURCE, source); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
@@ -2099,38 +2082,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oauth_page_is_html_and_any_json_reply_is_a_checked_failure() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let replies = [
-            ("200 OK", "text/html; charset=utf-8", "<p>ok</p>"),
-            ("400 Bad Request", "text/html; charset=utf-8", "<p>invalid_grant</p>"),
-            ("403 Forbidden", "application/json", r#"{"detail":{"code":"integration_owner_only","params":{},"msg":"só o dono administra integrações"}}"#),
-            ("200 OK", "application/json", r#"{"ok":true}"#),
-        ];
-        let server = tokio::spawn(async move {
-            for (status, kind, body) in replies {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                loop {
-                    let mut line = String::new();
-                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
-                    if line == "\r\n" { break; }
-                }
-                let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                stream.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
-            }
-        });
-        let api = super::Api::new(&format!("http://{address}"), "fixture-owner").unwrap();
-        let page = |api: &super::Api| { let api = api.clone(); async move { api.server_page(&["integrations", "oauth", "callback"], &[("state", "s")], 5).await } };
-        assert_eq!(page(&api).await.unwrap(), (200, "<p>ok</p>".to_owned()));
-        assert_eq!(page(&api).await.unwrap(), (400, "<p>invalid_grant</p>".to_owned()));
-        let refused = page(&api).await.unwrap_err();
-        assert_eq!((refused.status, refused.code.as_deref()), (Some(403), Some("integration_owner_only")));
-        assert!(refused.detail.contains("só o dono administra integrações"), "{}", refused.detail);
-        assert_eq!(page(&api).await.unwrap_err().detail, "invalid_response");
-        server.await.unwrap();
+    async fn oauth_callback_request_asks_for_json() {
+        let (address, server) = post_server(input_reply("200 OK", r#"{"ok":true}"#)).await;
+        let api = Api::new(&address, "fixture-owner").unwrap();
+        let reply = api.server_send_query(Method::GET, &["integrations", "oauth", "callback"], &[("state", "s")], None, 5).await.unwrap();
+        assert_eq!(reply, json!({"ok": true}));
+        let (head, _) = server.await.unwrap();
+        assert!(head.starts_with("GET /api/integrations/oauth/callback?state=s "), "{head}");
+        assert!(head.to_ascii_lowercase().contains("accept: application/json\r\n"), "{head}");
     }
 
     #[tokio::test]

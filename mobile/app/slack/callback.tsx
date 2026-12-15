@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
+import { integrationErrorText } from '../../src/features/integrations/errors';
 import { finishPendingOAuth } from '../../src/stores/oauthPending';
 import { useServers } from '../../src/stores/servers';
 import { Screen } from '../../src/ui/Screen';
@@ -25,7 +26,7 @@ export default function OAuthCallbackRoute() {
     started.current = true;
     const request = { state: one(params.state), code: one(params.code), error: one(params.error) };
     void finishPendingOAuth(request, useServers.getState().servers)
-      .catch((e: unknown) => ({ kind: 'failed' as const, reason: e instanceof Error ? e.message : String(e) }))
+      .catch((e: unknown) => ({ kind: 'failed' as const, reason: integrationErrorText(e) }))
       .then((result) => {
         if (result.kind === 'done') toast.ok(m.integrations_oauth_callback_done());
         else toast.erro(result.kind === 'expired' ? m.integrations_oauth_callback_expired()

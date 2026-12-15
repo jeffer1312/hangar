@@ -4,6 +4,7 @@ import * as Linking from 'expo-linking';
 import {
   deleteIntegration,
   isUnknownIntegration,
+  supportsIntegrationOAuth,
   listIntegrationTools,
   openIntegrationOAuthOnDesktop,
   registrarDiag,
@@ -138,8 +139,7 @@ export function IntegrationDetailSheet({
   }, [refreshTools]);
 
   const hangarApp = view.transport.kind === 'builtin' && view.auth.kind === 'oauth_hangar_app';
-  const supportsOAuth = hangarApp || (view.transport.kind === 'remote_http'
-    && (view.auth.kind === 'oauth_dcr' || view.auth.kind === 'oauth_manual_client'));
+  const supportsOAuth = supportsIntegrationOAuth(view);
   const unknownKind = isUnknownIntegration(view);
 
   const startOAuth = useCallback(async () => {
@@ -235,7 +235,7 @@ export function IntegrationDetailSheet({
         setHandoff(null);
         setDesktopOpened(false);
         const ok = m.integrations_test_ok({ n: res.tools.length });
-        const msg = res.account ? `${ok} · ${res.account.team} · ${res.account.user}` : ok;
+        const msg = res.account_label ? `${ok} · ${res.account_label}` : ok;
         setTestSummary(msg);
         toast.ok(msg);
       } else {
