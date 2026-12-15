@@ -760,7 +760,6 @@ pub const FEATURE_ROUTES: &[(&str, &str, &str)] = &[
     ("DELETE", "/api/plugins/{id}", "plugins.uninstall"),
     ("POST", "/api/plugins/marketplaces", "plugins.marketplace_add"),
     ("POST", "/api/integrations", "integrations.add"),
-    ("GET", "/api/integrations/oauth/callback", "integrations.oauth_callback"),
     ("GET", "/api/resource-catalog", "resource_catalog"),
     ("POST", "/api/vault/entries", "vault.add"),
     ("POST", "/api/vault/use", "vault.use"),

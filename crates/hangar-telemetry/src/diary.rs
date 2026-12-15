@@ -51,6 +51,7 @@ const CLIENT_READS: &[(&str, &str, &str)] = &[
     ("POST", "/api/sessions/{name}/upload", SESSION_UPLOAD_FEATURE), ("POST", "/api/transcribe", "transcribe"),
     ("GET", "/api/me", "me"), ("GET", "/api/status", "status"), ("GET", "/api/status/peer/{id}", "status.peer"),
     ("GET", "/api/update/arrived", "update.arrived"),
+    ("GET", "/api/integrations/oauth/callback", "integrations.oauth_callback"),
 ];
 const SCREENS: &[&str] = &["chat", "lista", "sessions", "settings", "machines", "servers", "login", "board", "canvas", "archive", "search", "status", "mobile", "desktop", "celular",
     "anexos", "conversa", "integrations", "servidores", "work_review"];
