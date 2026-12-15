@@ -228,8 +228,9 @@ impl Hangar {
                 .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
                     .child(svg().path(crate::HANGAR_MARK).size(px(13.)).text_color(if central_active { theme::accent_text() } else { theme::muted() }))
                     .child(tr("central_title")))
-                .on_click(cx.listener(|this, _, window, cx| this.open_central(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| { this.close_assistant(window, cx); this.open_central(window, cx) }))
         });
+        let assistant = popup::anchor(control(self.render_assistant_button(online, cx)), crate::tour::anchors::TOPBAR_ASSISTANT);
         // Colada, a barra continua a lateral que está embaixo dela: a de conversas tem superfície própria.
         let page_open = self.page_open();
         let wall = if !page_open && appearance::get().navigation == appearance::Navigation::Conversations { theme::conversation_sidebar().0 }
@@ -264,6 +265,7 @@ impl Hangar {
                 .child(control(self.render_health_icon(30., true, cx)))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("brand")))))
             .children(central_btn.map(|btn| popup::anchor(control(btn), crate::tour::anchors::TOPBAR_CENTRAL)))
+            .child(assistant)
             .map(|el| {
                 let controls = div().flex().justify_end().gap(px(6.))
                     .children(cleanup.map(control))

@@ -225,6 +225,7 @@ mod work_review;
 mod visual;
 mod worktrees;
 mod reviews;
+mod assistant;
 mod artifacts;
 mod stats;
 mod search;
@@ -1504,6 +1505,7 @@ pub struct Hangar {
     costs: costs::Costs,
     worktrees: worktrees::Worktrees,
     reviews: reviews::Reviews,
+    assistant: assistant::Assistant,
     mission: mission::Mission,
     artifacts: artifacts::Artifacts,
     usage_stats: stats::UsageStats,
@@ -1881,7 +1883,7 @@ impl Hangar {
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
-            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
+            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
             window_tray: window_tray::WindowTray::new(tray_tx), presence: Default::default(), client_telemetry,
@@ -2080,7 +2082,7 @@ impl Hangar {
     /// Alguma página ocupa a janela (Configurações fora do modo ao vivo, Custos, Worktrees, Revisões, Mission Control).
     pub(super) fn page_open(&self) -> bool {
         self.settings.is_some() && !self.settings_live() || self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some()
-            || self.mission.open
+            || self.mission.open || self.assistant.open
     }
 
     pub(super) fn session_api(&self) -> Option<Api> { self.open_api.clone().or_else(|| self.api.clone()) }
@@ -3455,6 +3457,13 @@ impl Hangar {
                     notify_areas = Some(panes::AreaSet::NAV);
                     let server = self.active_key();
                     let read = self.set_whatsapp_outbox(&server, Some(&frame.data), cx);
+                    visible = read == Some(true);
+                    read.is_some()
+                }
+                else if frame.event == "assistant" {
+                    notify_areas = Some(panes::AreaSet::TOP);
+                    let server = self.active_key();
+                    let read = self.assistant_event(&server, &frame.data, cx);
                     visible = read == Some(true);
                     read.is_some()
                 }
@@ -12244,7 +12253,8 @@ impl Render for Hangar {
         let page = self.settings.filter(|_| !self.settings_ui.live);
         let costs_page = self.costs.view.is_some();
         // Worktrees, Revisões e Mission Control: páginas por cima da conversa, sem a lista ao lado.
-        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open;
+        self.assistant_yield();
+        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open;
         let navigation = appearance::get().navigation;
         let (tabs, bottom_tabs) = (navigation.tabs(), navigation == appearance::Navigation::BottomTabs);
         let cutout = chat_background && page.is_none() && !costs_page && !tool_page && (desktop_window || floating);
@@ -12635,6 +12645,7 @@ impl Render for Hangar {
                 if this.worktrees.view.is_some() { this.close_worktrees(window, cx); cx.stop_propagation(); return; }
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
+                if this.assistant.open { this.close_assistant(window, cx); cx.stop_propagation(); return; }
                 // O painel preso a um botão é a camada de cima: fecha antes de arquivos e terminal, e o foco volta ao campo.
                 // Com a página de configurações aberta nenhum painel está na tela; a flag das pastas fica para quando ela fechar.
                 if (this.settings.is_none() || this.settings_live()) && this.close_popups() {
@@ -12714,6 +12725,7 @@ impl Render for Hangar {
                 _ if self.worktrees.view.is_some() => el.child(self.render_worktrees(window, cx)),
                 _ if costs_page => el.child(self.render_costs(window, cx)),
                 _ if self.mission.open => el.child(self.render_mission(window, cx)),
+                _ if self.assistant.open => el.child(self.render_assistant(cx)),
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),
                 // Abas: a faixa em cima (ou embaixo), a conversa e o painel do outro lado, sem barra lateral.
                 (None, Some(bar)) if tabs => {

@@ -303,6 +303,8 @@ impl Hangar {
                         changed = valid && self.set_integration_requests(&key, Some(&frame.data), cx);
                         valid
                     }
+                    // O botão do Assistente na barra: a contagem dos cartões abertos dessa máquina.
+                    "assistant" => { changed = false; self.assistant_event(&key, &frame.data, cx).is_some() }
                     // `nav` é aberto por quem chama, que tem a janela: a lista não muda.
                     _ => { changed = false; true }
                 };
