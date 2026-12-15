@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn home_relative_forms_are_recognised() {
         let home = Path::new("/home/u");
-        assert_eq!(forms(&home.join(".hangar/bench"), Some(home)), ["/home/u/.hangar/bench", "~/.hangar/bench", "$HOME/.hangar/bench", "${HOME}/.hangar/bench"]);
+        assert_eq!(forms(Path::new("/home/u/.hangar/bench"), Some(home)), ["/home/u/.hangar/bench", "~/.hangar/bench", "$HOME/.hangar/bench", "${HOME}/.hangar/bench"]);
         assert_eq!(forms(Path::new("/srv/suite"), Some(home)), ["/srv/suite"]);
     }
 }
