@@ -40,6 +40,8 @@ export interface IntegrationPreset {
   brand?: IntegrationBrand | null;
   /** Login pelo app do Hangar: o serviço nativo que a integração criada usa. */
   hangar_app?: { service: string } | null;
+  /** Fora da lista de adicionar; vem só para editar a integração já criada com ele. */
+  hidden?: boolean;
 }
 
 export type IntegrationTransport =

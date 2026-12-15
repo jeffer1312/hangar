@@ -220,10 +220,13 @@ export default function IntegrationsScreen() {
     return integrations.filter((i) => fold(`${i.name} ${i.id} ${i.preset ?? ''}`).includes(q));
   }, [integrations, q]);
 
+  // Os escondidos ficam em `presets` só para o editor das integrações antigas.
+  const addablePresets = useMemo(() => presets.filter((p) => !p.hidden), [presets]);
+
   const presetsShown = useMemo(() => {
-    if (!q) return presets;
-    return presets.filter((p) => fold(`${p.name} ${p.id} ${p.description}`).includes(q));
-  }, [presets, q]);
+    if (!q) return addablePresets;
+    return addablePresets.filter((p) => fold(`${p.name} ${p.id} ${p.description}`).includes(q));
+  }, [addablePresets, q]);
 
   const foundShown = useMemo(() => {
     if (!found) return [];
@@ -353,7 +356,7 @@ export default function IntegrationsScreen() {
 
           <MachineHelp>{m.integrations_catalog_heading()}</MachineHelp>
           <InfoNotice text={m.integrations_catalog_hint()} />
-          {presets.length === 0 ? (
+          {addablePresets.length === 0 ? (
             <InfoNotice text={m.integrations_catalog_empty()} />
           ) : presetsShown.length === 0 ? (
             <InfoNotice text={m.native_settings_search_none()} />

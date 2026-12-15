@@ -660,7 +660,12 @@ async fn integrations_slack_app_is_served_once_and_keeps_its_preset() {
     let srv = spawn_test_server(Arc::new(MemoryKeyStore::new())).await;
     let (status, body, _) = call_owner(srv.addr, Method::GET, "/api/integrations/catalog", None).await;
     assert_eq!(status, 200);
-    let slack: Vec<&Value> = body["presets"].as_array().unwrap().iter().filter(|p| p["name"] == "Slack").collect();
+    let (legacy, slack): (Vec<&Value>, Vec<&Value>) =
+        body["presets"].as_array().unwrap().iter().filter(|p| p["name"] == "Slack").partition(|p| p["hidden"] == true);
+    // O Slack manual antigo continua servido, marcado, para quem o edita; a grade de adicionar mostra um só.
+    assert_eq!(legacy.len(), 1, "{body}");
+    assert_eq!(legacy[0]["id"], "slack");
+    assert_eq!(legacy[0]["url_editable"], false);
     assert_eq!(slack.len(), 1, "{body}");
     assert_eq!(slack[0]["auth_kind"], "oauth_hangar_app");
     assert!(slack[0].get("setup_guide").is_none());

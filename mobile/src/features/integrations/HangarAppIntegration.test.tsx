@@ -150,6 +150,21 @@ it('Slack do catálogo mostra só o aviso e o Conectar; conectar cria a nativa e
   expect(vi.mocked(rememberPendingOAuth).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(Linking.openURL).mock.invocationCallOrder[0]);
 });
 
+it('preset escondido (Slack manual antigo) fica fora da grade de adicionar', async () => {
+  const legacy: IntegrationPreset = {
+    ...slackPreset,
+    id: 'slack',
+    url: 'https://mcp.slack.com/mcp',
+    auth_kind: 'oauth_manual_client',
+    hangar_app: null,
+    hidden: true,
+  };
+  mocks.listCatalog.mockResolvedValue([legacy, slackPreset]);
+  await renderScreen();
+
+  expect(container.querySelectorAll('button[aria-label="Slack"]')).toHaveLength(1);
+});
+
 it('conectada mostra a conta, token vencido oferece Reconectar e tipo desconhecido pede atualização', async () => {
   mocks.listIntegrations.mockResolvedValue([
     slack({ status: 'ready', account_label: 'Hangar Teste · contato' }),

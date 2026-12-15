@@ -998,13 +998,17 @@ fn catalog_slack_app_preset_carries_the_public_hangar_app() {
 #[test]
 fn catalog_served_lists_slack_once_through_the_hangar_app() {
     let served = serde_json::to_value(catalog_for_port(8765)).expect("serializar catálogo servido");
-    let slack: Vec<&serde_json::Value> = served
+    let (legacy, slack): (Vec<&serde_json::Value>, Vec<&serde_json::Value>) = served
         .as_array()
         .expect("lista de presets")
         .iter()
         .filter(|p| p["name"] == "Slack")
-        .collect();
-    assert_eq!(slack.len(), 1, "Slack aparece uma vez só");
+        .partition(|p| p["hidden"] == true);
+    // O manual antigo vem marcado: os clientes o acham ao editar e o tiram da grade de adicionar.
+    assert_eq!(legacy.len(), 1);
+    assert_eq!(legacy[0]["id"], "slack");
+    assert_eq!(slack.len(), 1, "Slack aparece uma vez só para adicionar");
+    assert_eq!(slack[0]["hidden"], false);
     assert_eq!(slack[0]["id"], "slack-app");
     assert_eq!(slack[0]["auth_kind"], "oauth_hangar_app");
     assert!(slack[0].get("setup_guide").is_none());
@@ -1026,11 +1030,11 @@ fn catalog_for_port_fills_this_machine_redirect_in_loopback_guides() {
         .steps
         .iter()
         .any(|step| step.contains("http://127.0.0.1:8765/api/integrations/oauth/callback")));
-    // O preset escondido sai da lista servida, mas o guia continua no catálogo completo.
-    assert!(presets.iter().all(|p| p.id != "slack"));
-    assert!(find_preset("slack")
-        .and_then(|p| p.setup_guide.as_ref())
-        .is_some_and(|g| g.steps.iter().any(|step| step.contains("http://localhost:<porta>"))));
+    // O preset escondido também é servido, com o endereço desta máquina: quem edita a integração antiga ainda o lê.
+    assert!(guide("slack").is_some_and(|g| {
+        g.redirect_uri.as_deref() == Some("http://localhost:8765/api/integrations/oauth/callback")
+            && g.steps.iter().any(|step| step.contains("http://localhost:8765/api/integrations/oauth/callback"))
+    }));
     assert_eq!(guide("github").unwrap().redirect_uri, None);
     assert!(catalog_for_port(0)
         .iter()

@@ -96,6 +96,9 @@ pub(super) struct CatalogPreset {
     pub brand: Option<Brand>,
     #[serde(default)]
     pub hangar_app: Option<HangarApp>,
+    /// Fora da grade de adicionar; serve só para editar a integração já criada com ele.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// Login pelo app do Hangar: o serviço nativo que a integração criada usa.
@@ -1817,7 +1820,7 @@ impl IntegrationsPage {
                 .child(muted(tr_shared("integrations_loading", &[])))
                 .into_any_element(),
             Some(Err(err)) => alert_banner("integrations-catalog-error", err.clone()).into_any_element(),
-            Some(Ok(presets)) if presets.is_empty() => settings_box()
+            Some(Ok(presets)) if addable_presets(presets).next().is_none() => settings_box()
                 .px_4()
                 .py(px(14.))
                 .child(muted(tr_shared("integrations_catalog_empty", &[])))
@@ -1833,7 +1836,7 @@ impl IntegrationsPage {
                     .grid()
                     .grid_cols(columns)
                     .gap_3()
-                    .children(presets.iter().map(|preset| self.render_preset_card(preset, existing, cx)))
+                    .children(addable_presets(presets).map(|preset| self.render_preset_card(preset, existing, cx)))
                     .into_any_element()
             }
         };
@@ -3774,6 +3777,11 @@ pub(super) fn preset_auth_summary(kind: PresetAuthKind) -> String {
 const SLACK_APP_PRESET: &str = "slack-app";
 
 /// O "Conectar" do cartão, sem ação: a página liga o clique e a novidade só o desenha.
+/// Presets da grade de adicionar: os escondidos ficam só para editar as integrações antigas.
+fn addable_presets(presets: &[CatalogPreset]) -> impl Iterator<Item = &CatalogPreset> {
+    presets.iter().filter(|preset| !preset.hidden)
+}
+
 fn preset_connect_button(preset: &CatalogPreset, connected: bool) -> Button {
     let connect = Button::new(SharedString::from(format!("integrations-connect-{}", preset.id)))
         .small()
@@ -3861,6 +3869,7 @@ pub(crate) fn slack_app_card_view(connected: bool, details: bool, decorate: impl
         setup_guide: None,
         brand: Some(Brand { icon: "slack".into(), color: "#4A154B".into() }),
         hangar_app: None,
+        hidden: false,
     };
     let connect = decorate(preset_connect_button(&preset, connected));
     preset_card_view(&preset, connected, details, connect)
@@ -5007,6 +5016,20 @@ mod tests {
         ]}))
         .expect("catálogo com tipo desconhecido");
         assert_eq!(catalog.presets[0].auth_kind, PresetAuthKind::Unknown);
+    }
+
+    #[test]
+    fn hidden_preset_is_kept_for_editing_but_left_out_of_the_add_grid() {
+        let catalog: CatalogResponse = serde_json::from_value(json!({ "presets": [
+            { "id": "slack", "name": "Slack", "url": "https://mcp.slack.com/mcp",
+              "auth_kind": "oauth_manual_client", "hidden": true },
+            { "id": "slack-app", "name": "Slack", "url": "https://slack.com", "auth_kind": "oauth_hangar_app" }
+        ]}))
+        .expect("catálogo com preset escondido");
+
+        assert!(catalog.presets[0].hidden);
+        let addable: Vec<&str> = addable_presets(&catalog.presets).map(|preset| preset.id.as_str()).collect();
+        assert_eq!(addable, ["slack-app"]);
     }
 
     #[test]

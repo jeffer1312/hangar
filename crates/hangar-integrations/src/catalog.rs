@@ -85,8 +85,8 @@ pub struct CatalogPreset {
     pub brand: Option<Brand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hangar_app: Option<HangarAppOAuth>,
-    /// Fora da lista servida aos clientes; continua resolvível para as integrações já criadas com ele.
-    #[serde(default, skip_serializing)]
+    /// Fora da grade de adicionar dos clientes; continua servido para quem edita uma integração já criada com ele.
+    #[serde(default)]
     pub hidden: bool,
 }
 
@@ -102,13 +102,12 @@ pub fn catalog() -> &'static [CatalogPreset] {
     })
 }
 
-/// Catálogo servido aos clientes, sem os presets escondidos, como a pessoa deve segui-lo nesta máquina: no guia de quem exige redirecionamento local, o `<porta>` do
-/// texto vira a porta do servidor e `redirect_uri` traz o endereço pronto para copiar. Porta 0 (ainda não ligada)
-/// devolve o catálogo como está.
+/// Catálogo servido aos clientes, com os presets escondidos marcados, como a pessoa deve segui-lo nesta máquina: no
+/// guia de quem exige redirecionamento local, o `<porta>` do texto vira a porta do servidor e `redirect_uri` traz o
+/// endereço pronto para copiar. Porta 0 (ainda não ligada) devolve o catálogo como está.
 pub fn catalog_for_port(port: u16) -> Vec<CatalogPreset> {
     catalog()
         .iter()
-        .filter(|preset| !preset.hidden)
         .cloned()
         .map(|mut preset| {
             if port != 0 && preset.requires_loopback_redirect {
