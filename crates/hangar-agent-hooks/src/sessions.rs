@@ -16,14 +16,7 @@ const SIDECARS: [&str; 3] = ["claude-headless", "codex-sessions", "antigravity-s
 
 /// O texto da lista; `None` fora do `UserPromptSubmit`, em aviso do sistema ou sem sessão nenhuma.
 pub(crate) fn text(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Option<String> {
-    let event = input::parse(&input::decode(stdin))?;
-    if event.get("hook_event_name").and_then(Value::as_str) != Some("UserPromptSubmit") {
-        return None;
-    }
-    // Aviso automático (fim de subagente, tarefa em segundo plano) não é a pessoa citando sessão.
-    if nav::notification(&nav::prompt(stdin)) {
-        return None;
-    }
+    person_prompt(stdin)?;
     let (mut live, keys) = sidecars(context);
     let listing = panes.listing();
     let terminal = listing.into_iter().flat_map(nav::rows)
@@ -43,6 +36,23 @@ pub(crate) fn text(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Option
         format!("- {name}{you}{cwd}")
     }).collect();
     Some(format!("{HEADER}\n{}", lines.join("\n")))
+}
+
+/// O prompt da pessoa; `None` fora do `UserPromptSubmit` e em aviso automático (fim de subagente, tarefa em
+/// segundo plano), que não é a pessoa falando.
+pub(crate) fn person_prompt(stdin: &[u8]) -> Option<String> {
+    let event = input::parse(&input::decode(stdin))?;
+    if event.get("hook_event_name").and_then(Value::as_str) != Some("UserPromptSubmit") {
+        return None;
+    }
+    let prompt = nav::prompt(stdin);
+    (!nav::notification(&prompt)).then_some(prompt)
+}
+
+/// O nome atual desta sessão, pela mesma regra da lista.
+pub(crate) fn own_name(context: &Context, panes: &Panes<'_>) -> Option<String> {
+    let (_, keys) = sidecars(context);
+    me(context, &keys, panes.listing())
 }
 
 /// Nome → cwd e chave → nome das sessões sem terminal. Sidecar em escrita ou torto fica fora sem

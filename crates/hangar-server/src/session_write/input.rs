@@ -691,6 +691,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     };
     let Some(InputBody { text, steer, task, conversation: wants_conversation }) = parse_input(&bytes).filter(|_| json_content_type(ctx.headers()))
         else { return invalid_body(ctx.headers()) };
+    let noted = if owner { note_origin(&st, &ctx.name, ctx.headers(), peer, &text).await } else { None };
     if is_codex_clear(&ctx.target.provider, &text) {
         return answer(&ctx, super::codex::clear(&ctx.target, &text, Some(ctx.st.term.clone())).await);
     }
@@ -757,6 +758,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     };
     let (mut result, _) = send_with_entry(&ctx.st, &ctx.name, &ctx.target, &text, steer, conversation, expected_turn, false, count).await;
     if counted && !result.0.is_success() { crate::telemetry_hooks::speed_untouch(&ctx.name, &text); }
+    if let Some(at) = noted.filter(|_| !result.0.is_success()) { forget_origin(&st, &ctx.name, at).await; }
     // `false`: o pedido foi para a fila comum (Claude com terminal, Pi, omp, Kimi, Antigravity, comando de barra).
     if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(conversation); }
     if let Some(note) = note {
@@ -840,7 +842,43 @@ fn count_input(telemetry: Option<&hangar_telemetry::Telemetry>, message: Message
 }
 
 static COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^/[a-z][a-z0-9:_-]{0,30}$").unwrap());
-static FROM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*\[(de|grupo|de fora|painel):\s*([A-Za-z0-9._:-]{1,64})").unwrap());
+use hangar_agent_hooks::origin::RELAY as FROM;
+
+/// De onde o dono escreveu, para o `nav-hook` dizer ao agente. Grava antes da entrega, que dispara o hook; devolve
+/// a hora do registro, para tirá-lo se a entrega falhar.
+async fn note_origin(st: &AppState, name: &str, headers: &HeaderMap, peer: SocketAddr, text: &str) -> Option<f64> {
+    if is_relay(text) || text.trim_start().starts_with('/') { return None; }
+    let client = message_client(headers)?;
+    let local = hangar_core::auth::is_loopback(&st.cfg.trusted.resolve(peer.ip(), headers).0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or_default();
+    let (home, session, text) = (st.accounts.env.home.clone(), name.to_owned(), text.to_owned());
+    match tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::record(&home, &session, client, local, &text, now)).await {
+        Ok(Ok(())) => Some(now),
+        Ok(Err(e)) => { tracing::warn!(session = %name, "origem da mensagem não gravada: {e}"); None }
+        Err(e) => { tracing::error!(panic = e.is_panic(), "gravação da origem da mensagem interrompida"); None }
+    }
+}
+
+async fn forget_origin(st: &AppState, name: &str, at: f64) {
+    let (home, session) = (st.accounts.env.home.clone(), name.to_owned());
+    match tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::forget(&home, &session, at)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(session = %name, "origem da mensagem não entregue ficou gravada: {e}"),
+        Err(e) => tracing::error!(panic = e.is_panic(), "remoção da origem da mensagem interrompida"),
+    }
+}
+
+/// O app que mandou: `X-Hangar-Client` dos apps; sem ele (app anterior), o user-agent do app do celular.
+fn message_client(headers: &HeaderMap) -> Option<hangar_agent_hooks::origin::Client> {
+    use hangar_agent_hooks::origin::Client;
+    let agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
+    // `pwa` só sai de tela de toque (`deviceIdentity` da web); o navegador do PC não se identifica.
+    match headers.get("x-hangar-client").and_then(|v| v.to_str().ok()) {
+        Some("desktop") => Some(Client::Desktop),
+        Some("ios" | "android" | "pwa") => Some(Client::Phone),
+        _ => (agent.contains("cfnetwork") || agent.contains("okhttp")).then_some(Client::Phone),
+    }
+}
 
 /// Recado de outra sessão ou aviso do app (`[de: …]`, `[grupo: …]`, `[de fora: …]`, `[painel: …]`), não a pessoa.
 pub(crate) fn is_relay(text: &str) -> bool { FROM.is_match(text) }
