@@ -145,6 +145,15 @@ async fn connect(double: &SlackDouble, refresher: Option<Arc<dyn TokenRefresher>
     ().serve(stream).await.expect("cliente MCP abre a sessão com o servidor em memória")
 }
 
+/// Renovador que sempre falha com o erro dado.
+struct FailingRefresher(ClientError);
+
+impl TokenRefresher for FailingRefresher {
+    fn refresh<'a>(&'a self, _integration_id: &'a str) -> BoxFuture<'a, Result<String, ClientError>> {
+        Box::pin(async { Err(self.0.clone()) })
+    }
+}
+
 /// Chama a ferramenta e devolve (é erro, texto).
 async fn call(client: &RunningService<RoleClient, ()>, tool: &'static str, args: Value) -> (bool, String) {
     let args = args.as_object().cloned().expect("argumentos em objeto");
@@ -502,4 +511,40 @@ async fn list_channels_offers_only_public_and_private_channels() {
     );
     let description = format!("{} {}", list.description.as_deref().unwrap_or_default(), types["description"]);
     assert!(!description.contains("mpim"), "{description}");
+}
+
+#[tokio::test]
+async fn network_failure_while_renewing_is_a_tool_error_not_a_lost_login() {
+    let double = SlackDouble::start(vec![ok(json!({ "ok": false, "error": "invalid_auth" }))]).await;
+    let refresher = Arc::new(FailingRefresher(ClientError::Transport("conexão recusada".into())));
+    let client = connect(&double, Some(refresher)).await;
+
+    let (is_error, text) = call(&client, "user_info", json!({ "user": "U42" })).await;
+
+    assert!(is_error, "{text}");
+    assert!(text.contains("conexão recusada"), "{text}");
+}
+
+#[tokio::test]
+async fn account_tells_a_renewal_network_failure_from_a_lost_login() {
+    for (refusal, lost_login) in [
+        (ClientError::Transport("conexão recusada".into()), false),
+        (ClientError::AuthExpired("invalid_refresh_token".into()), true),
+        (ClientError::AuthRequired("sem refresh".into()), true),
+    ] {
+        let double = SlackDouble::start(vec![ok(json!({ "ok": false, "error": "invalid_auth" }))]).await;
+        let auth = BuiltinAuth {
+            integration_id: "slack-1".to_owned(),
+            access_token: Zeroizing::new("xoxp-atual".to_owned()),
+            refresher: Some(Arc::new(FailingRefresher(refusal))),
+        };
+
+        let error = slack_server(&BuiltinApi::with_slack_base(double.base.clone()), auth)
+            .account()
+            .await
+            .expect_err("auth.test recusado e renovação falha");
+
+        assert_eq!(matches!(error, ClientError::AuthExpired(_)), lost_login, "{error:?}");
+        assert_eq!(matches!(error, ClientError::Transport(_)), !lost_login, "{error:?}");
+    }
 }

@@ -226,10 +226,11 @@ impl SlackServer {
 }
 
 impl SlackError {
-    /// Token recusado sem renovação possível: a pessoa precisa entrar de novo.
+    /// Token recusado sem renovação possível: a pessoa precisa entrar de novo. Renovação que caiu na rede não
+    /// derruba o login: a próxima chamada tenta de novo.
     fn lost_login(&self) -> bool {
         match self {
-            Self::Refresh(_) => true,
+            Self::Refresh(error) => matches!(error, ClientError::AuthExpired(_) | ClientError::AuthRequired(_)),
             Self::Api(code) => is_auth_error(code) || is_revoked(code),
             _ => false,
         }
