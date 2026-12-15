@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Path, State};
@@ -12,6 +13,8 @@ use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::{RoleClient, RunningService};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
 use super::SlackServer;
 use crate::builtin::{BuiltinAuth, spawn};
@@ -33,6 +36,7 @@ struct Recorded {
 struct DoubleState {
     replies: Mutex<VecDeque<Reply>>,
     recorded: Mutex<Vec<Recorded>>,
+    arrived: tokio::sync::Notify,
 }
 
 /// Dublê HTTP da Web API do Slack: responde na ordem enfileirada e grava cada pedido.
@@ -52,6 +56,18 @@ impl SlackDouble {
             axum::serve(listener, app).await.expect("dublê do Slack atende");
         });
         Self { base: format!("http://{address}/api"), state, server }
+    }
+
+    /// Espera o dublê receber `count` pedidos, com teto só para o caso de travar.
+    async fn wait_requests(&self, count: usize) {
+        let arrived = async {
+            while self.state.recorded.lock().expect("trava do dublê").len() < count {
+                self.state.arrived.notified().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), arrived)
+            .await
+            .expect("o dublê recebe os pedidos esperados");
     }
 
     fn recorded(&self) -> Vec<Recorded> {
@@ -78,6 +94,7 @@ async fn answer(
         .to_owned();
     let form = form_urlencoded::parse(body.as_bytes()).into_owned().collect();
     state.recorded.lock().expect("trava do dublê").push(Recorded { method, authorization, form });
+    state.arrived.notify_one();
     let reply = state.replies.lock().expect("trava do dublê").pop_front().expect("pedido além do esperado");
     let mut response =
         (reply.status, [(header::CONTENT_TYPE, "application/json")], reply.body.to_string()).into_response();
@@ -91,22 +108,38 @@ fn ok(body: Value) -> Reply {
     Reply { status: StatusCode::OK, retry_after: None, body }
 }
 
-struct CountingRefresher {
+/// Renovador de teste: conta as chamadas e só devolve o token quando a porta tem licença.
+struct TestRefresher {
     calls: AtomicUsize,
+    token: &'static str,
+    gate: Semaphore,
 }
 
-impl TokenRefresher for CountingRefresher {
+impl TestRefresher {
+    fn new(token: &'static str) -> Arc<Self> {
+        Arc::new(Self { calls: AtomicUsize::new(0), token, gate: Semaphore::new(Semaphore::MAX_PERMITS) })
+    }
+
+    fn held() -> Arc<Self> {
+        Arc::new(Self { calls: AtomicUsize::new(0), token: "xoxp-renovado", gate: Semaphore::new(0) })
+    }
+}
+
+impl TokenRefresher for TestRefresher {
     fn refresh<'a>(&'a self, integration_id: &'a str) -> BoxFuture<'a, Result<String, ClientError>> {
         assert_eq!(integration_id, "slack-1");
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok("xoxp-renovado".to_owned()) })
+        Box::pin(async {
+            self.gate.acquire().await.expect("porta do renovador aberta").forget();
+            Ok(self.token.to_owned())
+        })
     }
 }
 
 async fn connect(double: &SlackDouble, refresher: Option<Arc<dyn TokenRefresher>>) -> RunningService<RoleClient, ()> {
     let auth = BuiltinAuth {
         integration_id: "slack-1".to_owned(),
-        access_token: "xoxp-atual".to_owned(),
+        access_token: Zeroizing::new("xoxp-atual".to_owned()),
         refresher,
     };
     let stream = spawn(SlackServer::new(&double.base, auth));
@@ -368,7 +401,7 @@ async fn invalid_auth_renews_the_token_once_and_repeats() {
         ok(json!({ "ok": true, "user": { "id": "U42", "name": "contato" } })),
     ])
     .await;
-    let refresher = Arc::new(CountingRefresher { calls: AtomicUsize::new(0) });
+    let refresher = TestRefresher::new("xoxp-renovado");
     let client = connect(&double, Some(refresher.clone())).await;
 
     let (is_error, text) = call(&client, "user_info", json!({ "user": "U42" })).await;
@@ -388,7 +421,7 @@ async fn token_refused_after_renewal_is_an_error_without_a_second_renewal() {
         ok(json!({ "ok": false, "error": "invalid_auth" })),
     ])
     .await;
-    let refresher = Arc::new(CountingRefresher { calls: AtomicUsize::new(0) });
+    let refresher = TestRefresher::new("xoxp-renovado");
     let client = connect(&double, Some(refresher.clone())).await;
 
     let (is_error, text) = call(&client, "user_info", json!({ "user": "U42" })).await;
@@ -397,4 +430,63 @@ async fn token_refused_after_renewal_is_an_error_without_a_second_renewal() {
     assert!(text.contains("invalid_auth"), "{text}");
     assert_eq!(refresher.calls.load(Ordering::SeqCst), 1);
     assert_eq!(double.recorded().len(), 2);
+}
+
+#[tokio::test]
+async fn parallel_calls_with_a_refused_token_renew_only_once() {
+    let user = json!({ "ok": true, "user": { "id": "U42", "name": "contato" } });
+    let double = SlackDouble::start(vec![
+        ok(json!({ "ok": false, "error": "token_expired" })),
+        ok(json!({ "ok": false, "error": "token_expired" })),
+        ok(user.clone()),
+        ok(user),
+    ])
+    .await;
+    let refresher = TestRefresher::held();
+    let client = connect(&double, Some(refresher.clone())).await;
+
+    let ((first_error, first), (second_error, second), ()) = tokio::join!(
+        call(&client, "user_info", json!({ "user": "U42" })),
+        call(&client, "user_info", json!({ "user": "U42" })),
+        async {
+            double.wait_requests(2).await;
+            refresher.gate.add_permits(2);
+        },
+    );
+
+    assert!(!first_error, "{first}");
+    assert!(!second_error, "{second}");
+    assert_eq!(refresher.calls.load(Ordering::SeqCst), 1);
+    let authorizations: Vec<String> = double.recorded().into_iter().map(|request| request.authorization).collect();
+    assert_eq!(&authorizations[2..], ["Bearer xoxp-renovado", "Bearer xoxp-renovado"]);
+}
+
+#[tokio::test]
+async fn empty_renewed_token_is_a_renewal_failure() {
+    let double = SlackDouble::start(vec![ok(json!({ "ok": false, "error": "invalid_auth" }))]).await;
+    let refresher = TestRefresher::new("  ");
+    let client = connect(&double, Some(refresher.clone())).await;
+
+    let (is_error, text) = call(&client, "user_info", json!({ "user": "U42" })).await;
+
+    assert!(is_error);
+    assert!(text.contains("renovação"), "{text}");
+    assert_eq!(double.recorded().len(), 1);
+}
+
+#[tokio::test]
+async fn list_channels_offers_only_public_and_private_channels() {
+    let double = SlackDouble::start(vec![]).await;
+    let client = connect(&double, None).await;
+
+    let tools = client.list_all_tools().await.expect("lista de ferramentas");
+    let list = tools.iter().find(|tool| tool.name == "list_channels").expect("list_channels na lista");
+    let types = &list.input_schema["properties"]["types"];
+
+    assert_eq!(
+        types["enum"],
+        json!(["public_channel,private_channel", "public_channel", "private_channel"])
+    );
+    let description = format!("{} {}", list.description.as_deref().unwrap_or_default(), types["description"]);
+    assert!(!description.contains("mpim"), "{description}");
 }

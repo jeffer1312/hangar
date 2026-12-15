@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use rmcp::{ServerHandler, ServiceExt};
 use tokio::io::DuplexStream;
+use zeroize::Zeroizing;
 
 use crate::client::TokenRefresher;
 use crate::model::BuiltinService;
@@ -15,7 +16,7 @@ const DUPLEX_BUFFER_BYTES: usize = 64 * 1024;
 /// Token de usuário de uma integração nativa e quem o renova quando o provedor o recusa.
 pub struct BuiltinAuth {
     pub integration_id: String,
-    pub access_token: String,
+    pub access_token: Zeroizing<String>,
     pub refresher: Option<Arc<dyn TokenRefresher>>,
 }
 

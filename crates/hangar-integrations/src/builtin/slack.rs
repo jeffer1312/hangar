@@ -1,6 +1,6 @@
 //! Ferramentas do Slack pela Web API, com o token de usuário da integração.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rmcp::model::{
@@ -10,6 +10,8 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Map, Value, json};
+use tokio::sync::Mutex;
+use zeroize::Zeroizing;
 
 use super::BuiltinAuth;
 use crate::client::{ClientError, TokenRefresher};
@@ -26,7 +28,7 @@ pub(super) struct SlackServer {
     api_base: String,
     http: reqwest::Client,
     integration_id: String,
-    token: Mutex<String>,
+    token: Mutex<Zeroizing<String>>,
     refresher: Option<Arc<dyn TokenRefresher>>,
 }
 
@@ -136,15 +138,28 @@ impl SlackServer {
 
     /// Chama o método e, se o Slack recusar o token, renova uma vez e repete.
     async fn call(&self, method: &str, form: Vec<(&str, String)>) -> Result<Value, SlackError> {
-        let token = self.token.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        match (self.post(method, &form, &token).await, &self.refresher) {
+        let used = self.token.lock().await.clone();
+        match (self.post(method, &form, &used).await, &self.refresher) {
             (Err(SlackError::Api(code)), Some(refresher)) if is_auth_error(&code) => {
-                let fresh = refresher.refresh(&self.integration_id).await.map_err(SlackError::Refresh)?;
-                *self.token.lock().unwrap_or_else(PoisonError::into_inner) = fresh.clone();
+                let fresh = self.renew(refresher.as_ref(), &used).await?;
                 self.post(method, &form, &fresh).await
             }
             (other, _) => other,
         }
+    }
+
+    /// A trava fica presa durante a renovação: chamadas paralelas com o mesmo token recusado
+    /// esperam e reusam o token novo, porque renovar de novo gastaria o refresh já trocado.
+    async fn renew(&self, refresher: &dyn TokenRefresher, failed: &str) -> Result<Zeroizing<String>, SlackError> {
+        let mut token = self.token.lock().await;
+        if token.as_str() == failed {
+            let fresh = Zeroizing::new(refresher.refresh(&self.integration_id).await.map_err(SlackError::Refresh)?);
+            if fresh.trim().is_empty() {
+                return Err(SlackError::Refresh(ClientError::AuthExpired("token renovado vazio".into())));
+            }
+            *token = fresh;
+        }
+        Ok(token.clone())
     }
 
     async fn post(&self, method: &str, form: &[(&str, String)], token: &str) -> Result<Value, SlackError> {
@@ -271,7 +286,11 @@ fn tools() -> Vec<Tool> {
             "list_channels",
             "Lista os canais a que a pessoa tem acesso, com id, nome, privacidade e número de membros.",
             json!({
-                "types": { "type": "string", "description": "Tipos separados por vírgula (padrão public_channel,private_channel; também im, mpim)" },
+                "types": {
+                    "type": "string",
+                    "enum": ["public_channel,private_channel", "public_channel", "private_channel"],
+                    "description": "Canais públicos, privados ou os dois (padrão)"
+                },
                 "cursor": { "type": "string", "description": "next_cursor da página anterior" }
             }),
             &[],
