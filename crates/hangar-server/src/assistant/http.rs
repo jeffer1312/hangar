@@ -112,9 +112,7 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
         }
         ("POST", ["run"]) => {
             enabled(&store)?;
-            let dispatch = st.assistant.dispatch().ok_or_else(|| {
-                Error { status: 503, code: "assistant_unavailable", message: "O despachante do Assistente não está rodando.".into() }
-            })?;
+            let dispatch = st.assistant.dispatch().ok_or_else(|| unavailable("O despachante do Assistente não está rodando.".into()))?;
             dispatch.request(RoundTrigger::Manual);
             Ok(json!({"ok": true}))
         }
@@ -141,9 +139,12 @@ fn change(st: &AppState, store: &Store, id: &str, next: CardState) -> Result<Val
 }
 
 /// O cartão vira `approved` antes de tudo: o segundo clique leva 409 e nada sai duas vezes. Depois dele o
-/// cartão só termina em `sent`, `failed` ou `uncertain`; a configuração que mudou desde a proposta dá
-/// `failed` e 409 `assistant_card_stale`, sem envio.
+/// cartão só termina em `sent`, `failed` ou `uncertain`. Sem envio, a configuração que mudou desde a
+/// proposta (também entre a conferência e o envio) dá `failed` e 409 `assistant_card_stale`, e o registro de
+/// integrações ilegível dá `failed` e 503 `assistant_unavailable`.
 async fn approve(routes: &Routes, store: Arc<Store>, id: &str) -> Result<Value, Error> {
+    // Registro ilegível antes de aprovar: o cartão fica aberto para outro clique.
+    routes.st.integrations.registry.load().map_err(|error| unavailable(checked::map_registry_error(error)))?;
     let card = store.set_card_state(id, CardState::Approved, None)?;
     routes.st.assistant.mark_changed();
     let (st, api) = (routes.st.clone(), routes.api.clone());
@@ -152,47 +153,76 @@ async fn approve(routes: &Routes, store: Arc<Store>, id: &str) -> Result<Value, 
         let CardBody::Action { integration, tool, arguments, config_fingerprint: proposed, .. } = card.body else {
             return Err(invalid("só cartão de ação se aprova"));
         };
-        let (state, error, stale) = match admission(&st, &api, &integration, &tool, &proposed).await {
-            Err(Refusal::Stale(reason)) => (CardState::Failed, Some(reason), true),
-            Err(Refusal::Failed(reason)) => (CardState::Failed, Some(reason), false),
+        let (state, answer) = match admission(&st, &api, &integration, &tool, &proposed).await {
+            Err(answer) => (CardState::Failed, answer),
             Ok((config, tool, fingerprint)) => {
                 let started = Arc::new(AtomicBool::new(false));
                 let sent = checked::admit_and_send(&st, &api, None, config, &tool, arguments, fingerprint, true, false,
                     started.clone()).await;
                 match sent {
-                    Ok(output) if !output.is_error => (CardState::Sent, None, false),
-                    Ok(output) => (CardState::Failed, Some(format!("o servidor da integração recusou: {}", output.text)), false),
+                    Ok(output) if !output.is_error => (CardState::Sent, Answer::Card(None)),
+                    Ok(output) => (CardState::Failed, Answer::Card(Some(format!("o servidor da integração recusou: {}", output.text)))),
                     // O pedido saiu: o efeito do outro lado é desconhecido, e o cartão não oferece reenviar.
-                    Err(reason) if started.load(Ordering::SeqCst) => (CardState::Uncertain, Some(reason), false),
-                    Err(reason) => (CardState::Failed, Some(reason), false),
+                    Err(reason) if started.load(Ordering::SeqCst) => (CardState::Uncertain, Answer::Card(Some(reason))),
+                    Err(reason) => (CardState::Failed, Answer::before_send(reason)),
                 }
             }
         };
-        let card = store.set_card_state(&card.id, state, error.as_deref());
+        let card = store.set_card_state(&card.id, state, answer.reason());
         st.assistant.mark_changed();
         let card = card?;
-        if stale {
-            return Err(Error { status: 409, code: "assistant_card_stale", message: card.error.unwrap_or_default() });
+        let message = || card.error.clone().unwrap_or_default();
+        match answer {
+            Answer::Card(_) => Ok(json!(card)),
+            Answer::Stale(_) => Err(Error { status: 409, code: "assistant_card_stale", message: message() }),
+            Answer::Unavailable(_) => Err(unavailable(message())),
         }
-        Ok(json!(card))
     })
     .await;
     sent.unwrap_or_else(|_| Err(Error { status: 500, code: "assistant_send_failed", message: "o envio do cartão caiu".into() }))
 }
 
-enum Refusal {
-    /// A integração não aceita mais a ação como foi proposta.
+/// Como a rota responde ao fim do Aprovar.
+enum Answer {
+    /// 200 com o cartão e o erro dele: enviado, recusado do outro lado, nada saiu (rede, autenticação) ou incerto.
+    Card(Option<String>),
+    /// 409: a integração não aceita mais a ação como foi proposta.
     Stale(String),
-    /// Nada saiu, por outro motivo (rede, autenticação).
-    Failed(String),
+    /// 503: o registro de integrações não se leu; nada saiu.
+    Unavailable(String),
+}
+
+impl Answer {
+    /// A recusa da admissão do envio (`admit_and_send`), que relê a configuração: o que mudou depois da
+    /// conferência daqui também é cartão vencido.
+    fn before_send(reason: String) -> Self {
+        let code = reason.split(':').next().unwrap_or_default();
+        match code {
+            "integration_not_found" | "integration_disabled" | "integration_config_changed" | "integration_project_denied"
+            | "integration_read_only" => Self::Stale(format!("a integração mudou durante o envio; nada foi enviado ({reason})")),
+            "integration_registry_io" | "integration_registry_corrupted" => Self::Unavailable(reason),
+            _ => Self::Card(Some(reason)),
+        }
+    }
+
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Card(reason) => reason.as_deref(),
+            Self::Stale(reason) | Self::Unavailable(reason) => Some(reason),
+        }
+    }
 }
 
 /// O que o `config_fingerprint` não cobre também se confere: ligada, sem restrição de projeto (o Assistente
 /// não roda dentro de um), a ferramenta ainda existe e a política ainda deixa escrever.
 async fn admission(st: &AppState, api: &Router, integration: &str, tool: &str, proposed: &str)
-    -> Result<(IntegrationConfig, DiscoveredTool, [u8; 32]), Refusal> {
-    let stale = |what: &str| Refusal::Stale(format!("{what} depois da proposta; nada foi enviado"));
-    let config = checked::load_integration(st, integration).map_err(|_| stale("a integração foi removida"))?;
+    -> Result<(IntegrationConfig, DiscoveredTool, [u8; 32]), Answer> {
+    let stale = |what: &str| Answer::Stale(format!("{what} depois da proposta; nada foi enviado"));
+    let config = match st.integrations.registry.get(integration) {
+        Ok(Some(config)) => config,
+        Ok(None) => return Err(stale("a integração foi removida")),
+        Err(error) => return Err(Answer::Unavailable(checked::map_registry_error(error))),
+    };
     let fingerprint = config_fingerprint(&config);
     if fingerprint.iter().map(|b| format!("{b:02x}")).collect::<String>() != proposed {
         return Err(stale("o destino ou a autenticação da integração mudou"));
@@ -206,8 +236,8 @@ async fn admission(st: &AppState, api: &Router, integration: &str, tool: &str, p
     let found = match st.integrations.tools_cache.get_tool(&config.id, tool) {
         Some(found) => Some(found),
         None => {
-            checked::check_local_auth_state(st, &config).await.map_err(Refusal::Failed)?;
-            let tools = checked::discover_tools_checked(st, api, &config.id, None).await.map_err(Refusal::Failed)?;
+            checked::check_local_auth_state(st, &config).await.map_err(|reason| Answer::Card(Some(reason)))?;
+            let tools = checked::discover_tools_checked(st, api, &config.id, None).await.map_err(|reason| Answer::Card(Some(reason)))?;
             tools.into_iter().find(|found| found.name == tool)
         }
     };
@@ -224,6 +254,10 @@ fn enabled(store: &Store) -> Result<(), Error> {
     } else {
         Err(Error { status: 409, code: "assistant_disabled", message: "O Assistente está desligado.".into() })
     }
+}
+
+fn unavailable(message: String) -> Error {
+    Error { status: 503, code: "assistant_unavailable", message }
 }
 
 fn invalid(message: &str) -> Error {

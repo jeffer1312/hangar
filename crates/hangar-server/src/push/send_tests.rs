@@ -125,6 +125,7 @@ fn the_assistant_push_opens_the_message_with_the_subscription_server() {
     assert_eq!(p["title"], json!("claude · Assistente"));
     assert_eq!(p["body"], json!("Chegou e-mail do banco"));
     assert_eq!(p["url"], json!("/"));
+    assert_eq!(p["tag"], json!("cp-assistant"), "não troca o aviso de uma sessão chamada assistant");
     assert_eq!((&p["server_id"], &p["assistant_message_id"]), (&json!("notebook"), &json!("m1")));
     let en = out("hi").payload(&json!({"locale": "en"})).unwrap();
     assert_eq!((&en["title"], &en["server_id"]), (&json!("claude · Assistant"), &json!("casa")), "sem id na inscrição, o da máquina");

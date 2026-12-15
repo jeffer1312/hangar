@@ -177,6 +177,40 @@ fn store_approved_card_ends_sent_uncertain_or_failed_and_never_reopens() {
     assert_eq!(states, [CardState::Uncertain]);
 }
 
+fn card_state(store: &Store, id: &str) -> CardState {
+    store
+        .messages(None, 200)
+        .unwrap()
+        .into_iter()
+        .filter_map(|m| m.card)
+        .find(|card| card.id == id)
+        .unwrap()
+        .state
+}
+
+/// Só a primeira abertura do banco no processo recupera: a segunda não toca na aprovação que está saindo, e o
+/// banco que outro processo deixou com uma aprovação no meio abre com ela incerta.
+#[test]
+fn store_open_recovers_only_the_first_time_in_the_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("assistant.sqlite3");
+    let store = Store::open(&path).unwrap();
+    let id = store
+        .add_message(MessageKind::Assistant, "", None, Some(action()), at("2026-12-15T12:00:00Z"))
+        .unwrap()
+        .card
+        .unwrap()
+        .id;
+    store.set_card_state(&id, CardState::Approved, None).unwrap();
+    let again = Store::open(&path).unwrap();
+    assert_eq!(card_state(&again, &id), CardState::Approved, "o envio deste processo segue");
+    drop((store, again));
+    // A cópia é o banco que a subida anterior deixou: este processo ainda não o abriu.
+    let restarted = dir.path().join("restarted.sqlite3");
+    std::fs::copy(&path, &restarted).unwrap();
+    assert_eq!(card_state(&Store::open(&restarted).unwrap(), &id), CardState::Uncertain);
+}
+
 #[test]
 fn store_drops_rounds_older_than_30_days() {
     let (_dir, store) = open();

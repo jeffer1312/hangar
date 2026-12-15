@@ -13,6 +13,8 @@ pub const COALESCE: Duration = Duration::from_secs(2);
 /// Tag constante: o service worker troca o card agregado em vez de empilhar.
 pub const COALESCE_TAG: &str = "cp-awaiting-coalesced";
 const ASSISTANT_SESSION: &str = "assistant";
+/// Tag própria: o aviso do Assistente troca o anterior dele, nunca o de uma sessão chamada "assistant".
+const ASSISTANT_TAG: &str = "cp-assistant";
 
 /// As frases do `push._MSG`; idioma desconhecido cai no pt (inscrição antiga).
 pub fn msg(locale: &str, key: &str) -> &'static str {
@@ -230,11 +232,11 @@ impl Outgoing {
             opens: Some(Opens::WhatsAppDraft { server_id, draft_id }) }
     }
 
-    /// Mensagem do Assistente: sem sessão; `session` fixa faz o aviso novo trocar o anterior no service worker.
+    /// Mensagem do Assistente: sem sessão; a `tag` fixa faz o aviso novo trocar o anterior no service worker.
     pub fn assistant(server_id: String, message_id: String, text: String) -> Self {
         let notice = Notice::Assistant(text);
         Self { session: ASSISTANT_SESSION.to_owned(), body: Box::new(move |l| notice.body(l)),
-            title: Some(Box::new(|l| msg(l, "assistente").to_owned())), tag: None, url: Some("/".to_owned()),
+            title: Some(Box::new(|l| msg(l, "assistente").to_owned())), tag: Some(ASSISTANT_TAG), url: Some("/".to_owned()),
             opens: Some(Opens::Assistant { server_id, message_id }) }
     }
 

@@ -25,16 +25,18 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::fake::{OWNER, client, config};
 
-/// O MCP de fora: `create_issue` escreve. Com `hang`, a chamada avisa que chegou e nunca responde.
+/// O MCP de fora: `create_issue` escreve. Com `hang`, a chamada avisa que chegou e nunca responde. Com
+/// `listing`, a lista das ferramentas avisa que chegou e espera o sinal abrir.
 #[derive(Clone, Default)]
 struct Upstream {
     calls: Arc<Mutex<Vec<String>>>,
     hang: Option<Arc<Notify>>,
+    listing: Option<(Arc<Notify>, watch::Receiver<bool>)>,
 }
 
 impl ServerHandler for Upstream {
@@ -43,6 +45,10 @@ impl ServerHandler for Upstream {
     }
 
     async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        if let Some((entered, open)) = &self.listing {
+            entered.notify_one();
+            let _ = open.clone().wait_for(|open| *open).await;
+        }
         let schema = Arc::new(json!({"type": "object", "properties": {"title": {"type": "string"}}}).as_object().unwrap().clone());
         Ok(ListToolsResult::with_all_items(vec![
             Tool::new("create_issue", "Cria issue", schema).with_annotations(ToolAnnotations::new().read_only(false)),
@@ -309,6 +315,47 @@ async fn assistant_routes_refuse_a_card_the_integration_no_longer_accepts() {
     }).unwrap();
     let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{read_only}/approve"), None).await;
     assert_eq!((status, code(&body)), (409, &json!("assistant_card_stale")), "{body}");
+    assert!(scene.calls().is_empty(), "nada saiu para fora");
+    scene.shutdown().await;
+}
+
+/// A conferência do Aprovar passa e a política muda antes do envio: o cartão venceu, e nada sai.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_refuse_a_card_whose_integration_changed_before_the_send() {
+    let entered = Arc::new(Notify::new());
+    let (open, listing) = watch::channel(false);
+    let scene = Scene::with_upstream(Upstream { listing: Some((entered.clone(), listing)), ..Default::default() }, false).await;
+    let gh = scene.register("gh", &scene.upstream_url);
+    let card = scene.propose(&gh);
+
+    let approve = {
+        let (addr, card) = (scene.addr, card.clone());
+        tokio::spawn(async move {
+            let resp = client().post(format!("http://{addr}/api/assistant/cards/{card}/approve")).bearer_auth(OWNER).send().await.unwrap();
+            (resp.status().as_u16(), resp.json::<Value>().await.unwrap())
+        })
+    };
+    // A conferência já leu a configuração e espera a lista das ferramentas: a integração passa a Somente leitura.
+    entered.notified().await;
+    scene.state.integrations.registry.update("gh", IntegrationUpdate { policy: Some(PermissionPolicy::ReadOnly), ..Default::default() }).unwrap();
+    open.send_replace(true);
+    let (status, body) = approve.await.unwrap();
+    assert_eq!((status, code(&body)), (409, &json!("assistant_card_stale")), "{body}");
+    assert_eq!(scene.card_state(&card).await, "failed");
+    assert!(scene.calls().is_empty(), "nada saiu para fora");
+    scene.shutdown().await;
+}
+
+/// Registro de integrações ilegível não é integração removida: 503, e o cartão continua aberto para outro clique.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_answer_unavailable_when_the_integrations_registry_is_unreadable() {
+    let scene = Scene::new().await;
+    let gh = scene.register("gh", &scene.upstream_url);
+    let card = scene.propose(&gh);
+    std::fs::write(scene.state.integrations.registry.path(), b"{").unwrap();
+    let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{card}/approve"), None).await;
+    assert_eq!((status, code(&body)), (503, &json!("assistant_unavailable")), "{body}");
+    assert_eq!(scene.card_state(&card).await, "open");
     assert!(scene.calls().is_empty(), "nada saiu para fora");
     scene.shutdown().await;
 }

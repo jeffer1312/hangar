@@ -22,11 +22,13 @@ export interface AssistantRound {
 export interface AssistantNote { id: string; text: string; at: string }
 export interface AssistantSettings {
   enabled: boolean; configured: boolean;
+  /** Quando ligou (RFC 3339, UTC); com duas máquinas ligadas, fica a que ligou primeiro. */
+  enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
   times: string[]; weekdays: number[]; model: string; budget_usd: number; notes: AssistantNote[];
 }
-/** O servidor marca `configured` e ignora `notes`; campo ausente voltaria ao padrão, por isso vai tudo. */
-export type AssistantSettingsInput = Omit<AssistantSettings, 'configured' | 'notes'>;
+/** O servidor marca `configured` e `enabled_at` e ignora `notes`; campo ausente voltaria ao padrão, por isso vai tudo. */
+export type AssistantSettingsInput = Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>;
 export interface AssistantStatus { enabled: boolean; settings: AssistantSettings; machine: string; running: boolean }
 /** Evento `assistant` do SSE da lista. */
 export interface AssistantListEvent { messages_changed: boolean; open_cards: number }

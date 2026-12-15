@@ -255,8 +255,8 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     whatsapp_outbox: Option<Arc<hangar_whatsapp::outbox::Feed>>,
     /// Host do último `connect` publicado; `None` antes do primeiro.
     connect: Option<Option<String>>,
-    /// Cartões abertos do último `assistant` publicado e se a última leitura falhou.
-    assistant: Option<usize>, assistant_failed: bool,
+    /// Cartões abertos do último `assistant` publicado; com a última leitura em falha, quando tentar de novo.
+    assistant: Option<usize>, assistant_retry: Option<tokio::time::Instant>,
     notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
     work_reviews_read: Option<(u64, Arc<Vec<SessionRow>>, Arc<crate::list::facts::ListFacts>)> }
@@ -347,8 +347,12 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
             // Aparelho novo acorda pelo `changed`; aqui a primeira publicação e o aviso lido com a trava ocupada (o
             // retrato igual não sai de novo).
             if let Some(json) = devices.current() { publish_devices(&hub.tx, &mut last, json); }
-            // Só a primeira volta: depois, quem publica é o `changed` do Assistente.
-            if last.assistant.is_none() { publish_assistant(&hub.tx, &mut last, assistant.as_ref(), false, &diag).await; }
+            // A primeira volta e, depois de uma leitura com falha, a volta seguinte ao prazo; no resto quem publica é o
+            // `changed` do Assistente. Depois da falha a conversa pode ter mudado sem aviso: a tela recarrega.
+            if last.assistant.is_none() || last.assistant_retry.is_some() {
+                let changed = last.assistant.is_some();
+                publish_assistant(&hub.tx, &mut last, assistant.as_ref(), changed, tokio::time::Instant::now(), &diag).await;
+            }
         }
         let tick = tokio::time::Instant::now() + list.tick();
         // Até o tique, escrita numa pasta de estado reclassifica só a sessão dela.
@@ -401,7 +405,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                     continue;
                 }
                 () = assistant_changed(&mut assistant), if clients > 0 => {
-                    publish_assistant(&hub.tx, &mut last, assistant.as_ref(), true, &diag).await;
+                    publish_assistant(&hub.tx, &mut last, assistant.as_ref(), true, tokio::time::Instant::now(), &diag).await;
                     continue;
                 }
                 w = files.recv() => w,
@@ -842,24 +846,29 @@ async fn assistant_changed(feed: &mut Option<AssistantFeed>) {
     std::future::pending().await
 }
 
+/// Espera depois de uma leitura com falha: banco que não abre não é reaberto a cada volta da lista.
+const ASSISTANT_RETRY: Duration = Duration::from_secs(60);
+
 /// Fora da rodada: `messages_changed` diz à tela que recarregue a conversa; a primeira publicação só conta
 /// os cartões. Toda gravação sai, mesmo com a contagem igual (mensagem nova sem cartão). Leitura com falha
-/// mantém o último publicado.
-async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, feed: Option<&AssistantFeed>, messages_changed: bool, diag: &DiagClient) {
+/// mantém o último publicado e nada é lido de novo antes de `ASSISTANT_RETRY`.
+async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, feed: Option<&AssistantFeed>, messages_changed: bool,
+    now: tokio::time::Instant, diag: &DiagClient) {
     let Some(feed) = feed else { return };
+    if last.assistant_retry.is_some_and(|at| now < at) { return }
     let (assistant, dir) = (feed.assistant.clone(), feed.dir.clone());
     let read = tokio::task::spawn_blocking(move || assistant.store(&dir).and_then(|store| store.open_cards()).map(|cards| cards.len())).await;
     let open_cards = match read {
         Ok(Ok(count)) => count,
         failed => {
             let code = match failed { Ok(Err(error)) => error.code, _ => "assistant_task_failed" };
-            if !std::mem::replace(&mut last.assistant_failed, true) {
+            if last.assistant_retry.replace(now + ASSISTANT_RETRY).is_none() {
                 diag.report("rust.list_assistant", "", code, "cartões do Assistente sem leitura; vale o último publicado");
             }
             return;
         }
     };
-    last.assistant_failed = false;
+    last.assistant_retry = None;
     let mut next = (**tx.borrow()).clone();
     next.assistant = Some(sse_frame("assistant", &json!({"messages_changed": messages_changed, "open_cards": open_cards}).to_string(), None));
     next.assistant_seq += 1;
@@ -1655,5 +1664,52 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "s1");
         assert_eq!(rows[0].state, "working");
+    }
+
+    fn assistant_feed(dir: &Path) -> AssistantFeed {
+        let assistant = Arc::new(crate::assistant::Assistant::default());
+        AssistantFeed { changed: assistant.changed(), assistant, dir: dir.into() }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_assistant_event_reaches_the_owner_list_and_never_a_guest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = crate::list::discover_other::Dirs { home: tmp.path().into(), claude: tmp.path().join(".claude"),
+            codex_home: tmp.path().join(".codex"), pi_sessions: tmp.path().join("pi"), omp_config: tmp.path().join("omp"),
+            omp_agent: tmp.path().join("omp/agent"), kimi_home: tmp.path().join("kimi") };
+        let share = crate::share::from_env(Some(tmp.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None).unwrap();
+        let hub = Arc::new(ListHub::default());
+        let feed = assistant_feed(&tmp.path().join("hangar"));
+        let paused = tokio::time::Instant::now();
+        publish_assistant(&hub.tx, &mut Last::default(), Some(&feed), false, paused, &DiagClient::new()).await;
+        let (owner_tx, owner_rx) = mpsc::channel(16);
+        tokio::spawn(client_loop(Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), owner: true }, owner_tx));
+        let (guest_tx, guest_rx) = mpsc::channel(16);
+        let rx = hub.tx.subscribe();
+        tokio::spawn(guest_loop(Subscription { hub, rx, owner: false }, share, "tok".into(), guest_tx));
+        let is_assistant = |f: &Bytes| f.starts_with(b"event: assistant\r\n");
+        assert!(drain(owner_rx).await.iter().any(is_assistant));
+        assert!(!drain(guest_rx).await.iter().any(is_assistant));
+    }
+
+    /// Banco que não abre: a lista só tenta de novo passado o prazo, e então publica. O relógio parado só dá a
+    /// base; cada volta recebe o instante dela.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_assistant_read_waits_before_opening_the_store_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Um arquivo no lugar da pasta do Hangar: a pasta do banco não se cria.
+        let dir = tmp.path().join("hangar");
+        std::fs::write(&dir, b"").unwrap();
+        let feed = assistant_feed(&dir);
+        let (tx, _rx) = watch::channel(Arc::new(Published::default()));
+        let (mut last, diag, t0) = (Last::default(), DiagClient::new(), tokio::time::Instant::now());
+        publish_assistant(&tx, &mut last, Some(&feed), false, t0, &diag).await;
+        assert!(tx.borrow().assistant.is_none(), "leitura com falha não publica");
+        std::fs::remove_file(&dir).unwrap();
+        publish_assistant(&tx, &mut last, Some(&feed), true, t0 + Duration::from_secs(59), &diag).await;
+        assert!(tx.borrow().assistant.is_none(), "antes do prazo nem tenta abrir, mesmo com o banco já bom");
+        publish_assistant(&tx, &mut last, Some(&feed), true, t0 + Duration::from_secs(60), &diag).await;
+        assert!(tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(b"event: assistant\r\ndata: {\"messages_changed\":true,\"open_cards\":0}")),
+            "passado o prazo, abre e publica");
     }
 }

@@ -357,9 +357,10 @@ impl Host for ServerHost {
     }
 }
 
-/// Sobe o despachante: recupera o que ficou no meio da parada anterior e então roda o laço. `None`
-/// quando o banco não abre.
+/// Sobe o despachante. `None` quando o banco não abre.
 pub fn spawn(st: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
+    // A recuperação da parada anterior é da primeira abertura do banco (`Store::open`), seja daqui ou de uma
+    // rota: as rotas já servem quando esta subida roda.
     let store = match st.assistant.store(&st.hangar_dir) {
         Ok(store) => store,
         Err(error) => {
@@ -368,14 +369,7 @@ pub fn spawn(st: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
         }
     };
     let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
-    let (handle, dispatcher) = Dispatcher::new(store.clone(), host);
+    let (handle, dispatcher) = Dispatcher::new(store, host);
     let _ = st.assistant.dispatch.set(handle);
-    Some(tokio::spawn(async move {
-        match tokio::task::spawn_blocking(move || store.recover(Utc::now())).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(code = error.code, "recuperação do Assistente falhou"),
-            Err(_) => tracing::warn!(code = "assistant_recover_panicked", "recuperação do Assistente interrompida"),
-        }
-        dispatcher.run().await;
-    }))
+    Some(tokio::spawn(async move { dispatcher.run().await }))
 }

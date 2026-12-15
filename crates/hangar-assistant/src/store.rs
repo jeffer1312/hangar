@@ -1,6 +1,7 @@
+use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -23,15 +24,23 @@ const BUDGET_MAX_USD: f64 = 10.0;
 const CALLS_MAX: usize = 200;
 const CALL_ARGUMENTS_MAX: usize = 2048;
 
+/// Bancos que este processo já recuperou: só a primeira abertura depois da subida recupera. A segunda (duas
+/// aberturas que correm, um teste que reabre) não marca como incerta a aprovação que este processo envia agora.
+static RECOVERED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
 pub struct Store {
     connection: Mutex<Connection>,
 }
 
 impl Store {
+    /// A primeira abertura do banco no processo roda o `recover`: o despachante e as rotas só o recebem
+    /// recuperado.
+    ///
     /// # Errors
     ///
-    /// `assistant_unavailable` quando a pasta ou o banco não abrem.
+    /// `assistant_unavailable` quando a pasta ou o banco não abrem, ou a recuperação falha.
     pub fn open(path: &Path) -> Result<Self, Error> {
+        let mut recovered = RECOVERED.lock().unwrap_or_else(PoisonError::into_inner);
         let parent = path.parent().ok_or_else(Error::unavailable)?;
         std::fs::create_dir_all(parent).map_err(|_| Error::unavailable())?;
         let mut options = OpenOptions::new();
@@ -51,12 +60,18 @@ impl Store {
                 "PRAGMA synchronous=FULL;
                 CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, card_id TEXT UNIQUE, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS rounds (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, started INTEGER NOT NULL, body TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);",
+                CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;",
             )
             .map_err(|_| Error::unavailable())?;
-        Ok(Self {
+        let store = Self {
             connection: Mutex::new(connection),
-        })
+        };
+        if !recovered.contains(path) {
+            store.recover(Utc::now())?;
+            recovered.insert(path.to_path_buf());
+        }
+        Ok(store)
     }
 
     /// Grava uma mensagem; o cartão dela nasce `open`. Texto vazio só com cartão.
@@ -144,7 +159,8 @@ impl Store {
         let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
         let messages: Vec<Message> = read_bodies(
             &connection,
-            "SELECT body FROM messages WHERE json_extract(body, '$.card.state') = 'open' ORDER BY seq",
+            // Pelo índice `messages_card_state`: a expressão e o `card_id IS NOT NULL` são os dele.
+            "SELECT body FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open' ORDER BY seq",
             [],
         )?;
         Ok(messages
@@ -308,8 +324,8 @@ impl Store {
         .pop())
     }
 
-    /// Depois de o servidor parar no meio: a ação aprovada vira `uncertain` (pode ter saído) e a rodada
-    /// `running` vira `failed`. Também apaga as rodadas de mais de 30 dias, mesmo com o Assistente desligado.
+    /// Depois de o servidor parar no meio (`open` chama na primeira abertura): a ação aprovada vira
+    /// `uncertain` (pode ter saído) e a rodada `running` vira `failed`. Também apaga as rodadas de mais de 30 dias, mesmo com o Assistente desligado.
     ///
     /// # Errors
     ///
@@ -318,7 +334,7 @@ impl Store {
         self.transaction(|tx| {
             let approved: Vec<Message> = read_bodies(
                 tx,
-                "SELECT body FROM messages WHERE json_extract(body, '$.card.state') = 'approved'",
+                "SELECT body FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'approved'",
                 [],
             )?;
             for mut message in approved {
