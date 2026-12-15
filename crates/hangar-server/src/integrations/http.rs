@@ -1366,6 +1366,11 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
             // Integração nativa lista as ferramentas sem falar com o provedor: o `auth.test` confere o token.
             let account = match state.integrations.clients.builtin_account(id).await {
                 Ok(account) => account,
+                // Texto nosso (código do Slack, espera do 429), sem eco do provedor: vale mostrar.
+                Err(ClientError::Transport(reason)) => {
+                    state.integrations.record_error(id, reason.clone());
+                    return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
+                }
                 Err(err) => return client_error(state, id, err),
             };
             state.integrations.clear_error(id);

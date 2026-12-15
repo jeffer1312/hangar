@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-use super::{BuiltinAccount, BuiltinAuth};
+use super::{AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinAuth};
 use crate::client::{ClientError, TokenRefresher};
 
 pub(super) const SLACK_API_BASE: &str = "https://slack.com/api";
@@ -137,12 +137,12 @@ impl SlackServer {
     }
 
     pub(super) async fn account(&self) -> Result<BuiltinAccount, ClientError> {
-        let body = self.call("auth.test", Vec::new()).await.map_err(|error| match error {
-            SlackError::Refresh(error) => error,
-            SlackError::Api(code) if is_auth_error(&code) => {
-                ClientError::AuthExpired(format!("o Slack recusou o token: {code}"))
+        let body = self.call("auth.test", Vec::new()).await.map_err(|error| {
+            if error.lost_login() {
+                ClientError::AuthExpired(error.to_string())
+            } else {
+                ClientError::Transport(error.to_string())
             }
-            other => ClientError::Transport(other.to_string()),
         })?;
         let text = |key: &str| body[key].as_str().unwrap_or_default().to_owned();
         Ok(BuiltinAccount { team: text("team"), user: text("user") })
@@ -211,6 +211,17 @@ impl SlackServer {
     }
 }
 
+impl SlackError {
+    /// Token recusado sem renovação possível: a pessoa precisa entrar de novo.
+    fn lost_login(&self) -> bool {
+        match self {
+            Self::Refresh(_) => true,
+            Self::Api(code) => is_auth_error(code) || is_revoked(code),
+            _ => false,
+        }
+    }
+}
+
 impl std::fmt::Display for SlackError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -251,6 +262,9 @@ impl ServerHandler for SlackServer {
         };
         let output = match result {
             Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
+            Err(error) if error.lost_login() => {
+                return Err(ErrorData::new(AUTH_EXPIRED_CODE, error.to_string(), None));
+            }
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         };
         Ok(CallToolResponse::Complete(output))
@@ -337,6 +351,11 @@ fn tool(name: &'static str, description: &'static str, properties: Value, requir
 
 fn is_auth_error(code: &str) -> bool {
     matches!(code, "invalid_auth" | "token_expired")
+}
+
+// Renovar não traz de volta app removido, token revogado ou conta desativada.
+fn is_revoked(code: &str) -> bool {
+    matches!(code, "token_revoked" | "account_inactive" | "not_authed")
 }
 
 fn network_error(error: reqwest::Error) -> SlackError {

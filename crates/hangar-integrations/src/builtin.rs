@@ -4,6 +4,7 @@ mod slack;
 
 use std::sync::Arc;
 
+use rmcp::model::ErrorCode;
 use rmcp::{ServerHandler, ServiceExt};
 use serde::Serialize;
 use tokio::io::DuplexStream;
@@ -13,6 +14,9 @@ use crate::client::{ClientError, TokenRefresher};
 use crate::model::BuiltinService;
 
 const DUPLEX_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Erro MCP do serviço nativo quando o login caiu; o gerenciador o traduz em [`ClientError::AuthExpired`].
+pub(crate) const AUTH_EXPIRED_CODE: ErrorCode = ErrorCode(-32_041);
 
 /// Token de usuário de uma integração nativa e quem o renova quando o provedor o recusa.
 pub struct BuiltinAuth {

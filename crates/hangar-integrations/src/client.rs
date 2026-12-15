@@ -35,7 +35,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use crate::builtin::{BuiltinAccount, BuiltinAuth, builtin_account, serve_builtin};
+use crate::builtin::{AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinAuth, builtin_account, serve_builtin};
 use crate::model::{AuthConfig, IntegrationConfig, Transport, config_fingerprint};
 use http_client::McpHttpClient;
 use crate::registry::{IntegrationRegistry, RegistryError};
@@ -495,7 +495,8 @@ impl McpClientManager {
         self.execute_with_oauth_retry_for(
             integration_id,
             expected_config_fp,
-            move |session, _config| {
+            move |session, config| {
+                let builtin = matches!(config.transport, Transport::Builtin { .. });
                 let params = params.clone();
                 let tool_name = tool_owned.clone();
                 let external_dispatched = external_dispatched.clone();
@@ -519,7 +520,7 @@ impl McpClientManager {
                     let response = handle
                         .await_response()
                         .await
-                        .map_err(|err| map_service_error(err, Some(&tool_name)))?;
+                        .map_err(|err| map_tool_error(err, &tool_name, builtin))?;
                     let result = match response {
                         ServerResult::CallToolResult(res) => res,
                         _ => {
@@ -2094,6 +2095,16 @@ fn map_init_error(error: ClientInitializeError) -> ConnectFailure {
         other => ConnectFailure::Other(ClientError::Protocol(sanitize_url_queries(
             &other.to_string(),
         ))),
+    }
+}
+
+/// Só o serviço nativo diz que o login caiu: servidor externo não marca a integração como expirada.
+fn map_tool_error(error: ServiceError, tool_name: &str, builtin: bool) -> OpError {
+    match error {
+        ServiceError::McpError(data) if builtin && data.code == AUTH_EXPIRED_CODE => {
+            OpError::Client(ClientError::AuthExpired(data.message.into_owned()))
+        }
+        other => map_service_error(other, Some(tool_name)),
     }
 }
 

@@ -2990,6 +2990,8 @@ async fn mcp_transport_failure_returns_the_wrapped_reason() {
 #[derive(Default)]
 struct FakeSlackApi {
     calls: StdMutex<Vec<(String, String)>>,
+    auth_test_reply: StdMutex<Option<(StatusCode, Value)>>,
+    refresh_error: StdMutex<Option<&'static str>>,
 }
 
 impl FakeSlackApi {
@@ -3007,6 +3009,14 @@ impl FakeSlackApi {
     fn calls(&self) -> Vec<(String, String)> {
         self.calls.lock().unwrap().clone()
     }
+
+    fn answer_auth_test(&self, status: StatusCode, body: Value) {
+        *self.auth_test_reply.lock().unwrap() = Some((status, body));
+    }
+
+    fn fail_refresh(&self, error: &'static str) {
+        *self.refresh_error.lock().unwrap() = Some(error);
+    }
 }
 
 async fn fake_slack_api(
@@ -3023,6 +3033,17 @@ async fn fake_slack_api(
     let form: std::collections::HashMap<String, String> =
         form_urlencoded::parse(&body).into_owned().collect();
     state.calls.lock().unwrap().push((method.clone(), bearer.clone()));
+    if method == "auth.test"
+        && let Some((status, body)) = state.auth_test_reply.lock().unwrap().clone()
+    {
+        return (status, [(header::RETRY_AFTER, "30")], body.to_string()).into_response();
+    }
+    if method == "oauth.v2.access"
+        && form.get("grant_type").map(String::as_str) == Some("refresh_token")
+        && let Some(error) = *state.refresh_error.lock().unwrap()
+    {
+        return (StatusCode::OK, json!({"ok": false, "error": error}).to_string()).into_response();
+    }
     // O Slack responde erro com HTTP 200 e `ok: false`.
     let reply = match (method.as_str(), form.get("grant_type").map(String::as_str)) {
         ("oauth.v2.access", Some("authorization_code")) => json!({
@@ -3213,4 +3234,99 @@ async fn slack_app_logs_in_through_the_callback_and_serves_its_tools_over_mcp() 
     })
     .await
     .expect("teste do Slack nativo excedeu o tempo");
+}
+
+
+/// Cria a integração `slack-app` e completa o login pelo retorno colado na rota de callback.
+async fn login_slack_app(addr: SocketAddr) {
+    let (status, created) = owner_json(
+        addr,
+        reqwest::Method::POST,
+        "/api/integrations",
+        Some(json!({
+            "id": "slack-app",
+            "name": "Slack",
+            "preset": "slack-app",
+            "transport": {"kind": "builtin", "service": "slack"},
+            "auth": {"kind": "oauth_hangar_app"}
+        })),
+    )
+    .await;
+    assert!((200..300).contains(&status), "criação: {status} {created}");
+    let (status, started) = owner_json(
+        addr,
+        reqwest::Method::POST,
+        "/api/integrations/slack-app/oauth/start",
+        Some(json!({"origin_client": "mobile"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let authorize_url = started["authorize_url"].as_str().unwrap();
+    let oauth_state = form_urlencoded::parse(authorize_url.split_once('?').unwrap().1.as_bytes())
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("code", "slack-code")
+        .append_pair("state", &oauth_state)
+        .finish();
+    let callback = client()
+        .get(format!("http://{addr}/api/integrations/oauth/callback?{query}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(callback.status(), 200, "{}", callback.text().await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slack_app_test_reports_a_revoked_token_as_expired_login_and_a_rate_limit_with_its_wait() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (slack_base, slack) = FakeSlackApi::start().await;
+        let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
+        login_slack_app(scene.addr).await;
+
+        slack.answer_auth_test(StatusCode::OK, json!({"ok": false, "error": "token_revoked"}));
+        let (status, revoked) =
+            owner_json(scene.addr, reqwest::Method::POST, "/api/integrations/slack-app/test", None).await;
+        assert_eq!(status, 424, "{revoked}");
+        assert_eq!(revoked["detail"]["code"], "auth_expired");
+        let refreshes = slack.calls().iter().filter(|(m, _)| m == "oauth.v2.access").count();
+        assert_eq!(refreshes, 1, "token revogado não gasta renovação: só a troca do login");
+
+        slack.answer_auth_test(StatusCode::TOO_MANY_REQUESTS, json!({"ok": false, "error": "ratelimited"}));
+        let (status, limited) =
+            owner_json(scene.addr, reqwest::Method::POST, "/api/integrations/slack-app/test", None).await;
+        assert_eq!(status, 502, "{limited}");
+        let msg = limited["detail"]["msg"].as_str().unwrap();
+        assert!(msg.contains("429") && msg.contains("30 s"), "{msg}");
+
+        scene.shutdown().await;
+    })
+    .await
+    .expect("teste do /test do Slack nativo excedeu o tempo");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slack_app_tool_call_with_failed_renewal_reports_expired_login_and_records_it() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (slack_base, slack) = FakeSlackApi::start().await;
+        let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
+        login_slack_app(scene.addr).await;
+        slack.fail_refresh("invalid_refresh_token");
+
+        let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
+        let failed = mcp
+            .call(
+                "integration_call",
+                json!({"integration": "slack-app", "tool": "search_messages", "arguments": {"query": "teste"}}),
+            )
+            .await;
+        assert!(is_error(&failed), "{failed}");
+        assert!(first_text(&failed).starts_with("integration_auth_expired:"), "{failed}");
+        assert!(scene.state.integrations.last_errors_snapshot().contains_key("slack-app"));
+
+        scene.shutdown().await;
+    })
+    .await
+    .expect("teste da renovação do Slack nativo excedeu o tempo");
 }

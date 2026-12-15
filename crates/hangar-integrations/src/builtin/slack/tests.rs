@@ -17,7 +17,7 @@ use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 use super::SlackServer;
-use crate::builtin::{BuiltinAuth, spawn};
+use crate::builtin::{AUTH_EXPIRED_CODE, BuiltinAuth, spawn};
 use crate::client::{ClientError, TokenRefresher};
 
 struct Reply {
@@ -160,6 +160,22 @@ async fn call(client: &RunningService<RoleClient, ()>, tool: &'static str, args:
         .collect::<Vec<_>>()
         .join("\n");
     (result.is_error.unwrap_or(false), text)
+}
+
+/// Chama a ferramenta esperando o erro MCP de login caído e devolve a mensagem.
+async fn call_lost_login(client: &RunningService<RoleClient, ()>, tool: &'static str, args: Value) -> String {
+    let args = args.as_object().cloned().expect("argumentos em objeto");
+    let error = client
+        .call_tool(CallToolRequestParams::new(tool).with_arguments(args))
+        .await
+        .expect_err("login caído vira erro MCP");
+    match error {
+        rmcp::ServiceError::McpError(data) => {
+            assert_eq!(data.code, AUTH_EXPIRED_CODE);
+            data.message.into_owned()
+        }
+        other => panic!("esperava erro MCP de login caído: {other}"),
+    }
 }
 
 fn parse(text: &str) -> Value {
@@ -424,9 +440,8 @@ async fn token_refused_after_renewal_is_an_error_without_a_second_renewal() {
     let refresher = TestRefresher::new("xoxp-renovado");
     let client = connect(&double, Some(refresher.clone())).await;
 
-    let (is_error, text) = call(&client, "user_info", json!({ "user": "U42" })).await;
+    let text = call_lost_login(&client, "user_info", json!({ "user": "U42" })).await;
 
-    assert!(is_error);
     assert!(text.contains("invalid_auth"), "{text}");
     assert_eq!(refresher.calls.load(Ordering::SeqCst), 1);
     assert_eq!(double.recorded().len(), 2);
@@ -467,9 +482,8 @@ async fn empty_renewed_token_is_a_renewal_failure() {
     let refresher = TestRefresher::new("  ");
     let client = connect(&double, Some(refresher.clone())).await;
 
-    let (is_error, text) = call(&client, "user_info", json!({ "user": "U42" })).await;
+    let text = call_lost_login(&client, "user_info", json!({ "user": "U42" })).await;
 
-    assert!(is_error);
     assert!(text.contains("renovação"), "{text}");
     assert_eq!(double.recorded().len(), 1);
 }
