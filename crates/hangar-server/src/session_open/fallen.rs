@@ -130,11 +130,12 @@ pub fn note_state(name: &str, conversation: &str, state: &str, reason: Option<&s
     if state == "fim" && reason == Some(USER_EXIT) { left.insert(name.to_owned(), (std::time::Instant::now(), conversation.to_owned())); } else { left.remove(name); }
 }
 
-/// A sessão sumida foi encerrada pela pessoa: a marca é da mesma conversa e de perto da saída. A vida nova com o
-/// nome, noutra conversa ou noutro agente, não a herda.
-pub fn left_by_user(name: &str, conversation: Option<&str>) -> bool {
-    LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name)
-        .is_some_and(|(at, left)| at.elapsed() < LEFT_FOR && Some(left.as_str()) == conversation)
+/// A sessão sumida foi encerrada pela pessoa: a marca é do Claude, de perto da saída e da mesma conversa (ou de
+/// conversa ainda não lida pela fotografia). A vida nova de outro agente não a herda, e a de outro Claude a
+/// apaga no primeiro estado que o plugin dela manda.
+pub fn left_by_user(name: &str, provider: AgentProvider, conversation: Option<&str>) -> bool {
+    provider == AgentProvider::Claude && LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name)
+        .is_some_and(|(at, left)| at.elapsed() < LEFT_FOR && conversation.is_none_or(|c| c == left))
 }
 
 const LEFT_FOR: Duration = Duration::from_secs(300);

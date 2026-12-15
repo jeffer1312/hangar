@@ -378,7 +378,7 @@ fn vanish_seen() -> std::time::Instant { std::time::Instant::now() }
 /// ela não existe e a máquina de pé. A causa vem do journal da unidade (`Failed with result`); sem a linha,
 /// ou sem a unidade, é `terminal_died`.
 async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String, entry: Entry, seen: std::time::Instant) {
-    if super::fallen::left_by_user(&entry.name, entry.conversation.as_deref()) {
+    if super::fallen::left_by_user(&entry.name, entry.provider, entry.conversation.as_deref()) {
         tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
         return;
     }
@@ -396,7 +396,7 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     }
     let cause = match &entry.unit { Some(unit) => super::fallen::cause(unit).await, None => super::fallen::OTHER.to_owned() };
     // O aviso do `session.end` pode chegar depois de o laço ver a sessão sumir.
-    if super::fallen::left_by_user(&entry.name, entry.conversation.as_deref()) {
+    if super::fallen::left_by_user(&entry.name, entry.provider, entry.conversation.as_deref()) {
         tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
         return;
     }
@@ -1822,6 +1822,23 @@ mod tests {
         super::super::fallen::note_state("reaberta-depois", "c-velha", "fim", Some("prompt_input_exit"));
         confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("reaberta-depois", Some("c-nova")), vanish_seen()).await;
         assert!(super::super::fallen::get(dir.path(), "reaberta-depois").is_some());
+    }
+
+    /// Sem a conversa na fotografia (saiu antes de o transcript ser lido), a saída pelo Claude ainda vale; a de
+    /// outro agente com o mesmo nome, que nunca tem a conversa ali, não.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_exit_mark_without_a_known_conversation_counts_only_for_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        super::super::fallen::note_state("saiu-cedo", "c1", "fim", Some("prompt_input_exit"));
+        confirm_fallen(dir.path().to_owned(), program.clone().into(), "k1".into(), entry("saiu-cedo", None), vanish_seen()).await;
+        assert_eq!(super::super::fallen::get(dir.path(), "saiu-cedo"), None, "o Claude que saiu antes do transcript");
+        super::super::fallen::note_state("virou-codex", "c1", "fim", Some("prompt_input_exit"));
+        let codex = Entry { provider: AgentProvider::Codex, ..entry("virou-codex", None) };
+        confirm_fallen(dir.path().to_owned(), program.into(), "k2".into(), codex, vanish_seen()).await;
+        assert!(super::super::fallen::get(dir.path(), "virou-codex").is_some(), "o Codex com o nome cai e fica na lista");
     }
 
     /// Fechada de propósito depois de o laço vê-la sumir, antes de a confirmação começar: não fica na lista.
