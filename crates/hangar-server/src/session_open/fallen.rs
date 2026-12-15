@@ -121,22 +121,20 @@ pub const USER_EXIT: &str = "prompt_input_exit";
 
 /// Quando cada nome avisou a saída pela pessoa. À parte do estado do plugin (`plugin::Store`), que a morte da
 /// sessão apaga antes de o laço do restore ver a sumida.
-static LEFT: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
+static LEFT: std::sync::Mutex<BTreeMap<String, (std::time::Instant, String)>> = std::sync::Mutex::new(BTreeMap::new());
 
-/// Cada estado que o plugin manda: `fim` com `USER_EXIT` marca a saída; qualquer outro a desfaz.
-pub fn note_state(name: &str, state: &str, reason: Option<&str>) {
+/// Cada estado que o plugin manda: `fim` com `USER_EXIT` marca a saída da conversa; qualquer outro a desfaz.
+pub fn note_state(name: &str, conversation: &str, state: &str, reason: Option<&str>) {
     let mut left = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    left.retain(|_, at| at.elapsed() < LEFT_FOR);
-    if state == "fim" && reason == Some(USER_EXIT) { left.insert(name.to_owned(), std::time::Instant::now()); } else { left.remove(name); }
+    left.retain(|_, (at, _)| at.elapsed() < LEFT_FOR);
+    if state == "fim" && reason == Some(USER_EXIT) { left.insert(name.to_owned(), (std::time::Instant::now(), conversation.to_owned())); } else { left.remove(name); }
 }
 
-/// O nome vai abrir outra vida: a saída da anterior não decide pela nova.
-pub fn forget_exit(name: &str) { LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name); }
-
-/// A sessão sumida foi encerrada pela pessoa. A marca só vale perto da saída, e o estado seguinte da vida nova
-/// com o mesmo nome a tira (`note_state`).
-pub fn left_by_user(name: &str) -> bool {
-    LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).is_some_and(|at| at.elapsed() < LEFT_FOR)
+/// A sessão sumida foi encerrada pela pessoa: a marca é da mesma conversa e de perto da saída. A vida nova com o
+/// nome, noutra conversa ou noutro agente, não a herda.
+pub fn left_by_user(name: &str, conversation: Option<&str>) -> bool {
+    LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name)
+        .is_some_and(|(at, left)| at.elapsed() < LEFT_FOR && Some(left.as_str()) == conversation)
 }
 
 const LEFT_FOR: Duration = Duration::from_secs(300);

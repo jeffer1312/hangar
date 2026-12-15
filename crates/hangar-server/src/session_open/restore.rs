@@ -378,7 +378,7 @@ fn vanish_seen() -> std::time::Instant { std::time::Instant::now() }
 /// ela não existe e a máquina de pé. A causa vem do journal da unidade (`Failed with result`); sem a linha,
 /// ou sem a unidade, é `terminal_died`.
 async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String, entry: Entry, seen: std::time::Instant) {
-    if super::fallen::left_by_user(&entry.name) {
+    if super::fallen::left_by_user(&entry.name, entry.conversation.as_deref()) {
         tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
         return;
     }
@@ -396,7 +396,7 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     }
     let cause = match &entry.unit { Some(unit) => super::fallen::cause(unit).await, None => super::fallen::OTHER.to_owned() };
     // O aviso do `session.end` pode chegar depois de o laço ver a sessão sumir.
-    if super::fallen::left_by_user(&entry.name) {
+    if super::fallen::left_by_user(&entry.name, entry.conversation.as_deref()) {
         tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
         return;
     }
@@ -1786,10 +1786,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("tmux");
         crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
-        super::super::fallen::note_state("saiu-pelo-exit", "fim", Some("prompt_input_exit"));
-        super::super::fallen::note_state("derrubada", "fim", Some("other"));
+        super::super::fallen::note_state("saiu-pelo-exit", "c1", "fim", Some("prompt_input_exit"));
+        super::super::fallen::note_state("derrubada", "c1", "fim", Some("other"));
         for name in ["saiu-pelo-exit", "derrubada"] {
-            confirm_fallen(dir.path().to_owned(), program.clone().into(), format!("k-{name}"), entry(name, None), vanish_seen()).await;
+            confirm_fallen(dir.path().to_owned(), program.clone().into(), format!("k-{name}"), entry(name, Some("c1")), vanish_seen()).await;
         }
         assert_eq!(super::super::fallen::get(dir.path(), "saiu-pelo-exit"), None, "/exit: a pessoa saiu");
         assert!(super::super::fallen::get(dir.path(), "derrubada").is_some(), "o pane derrubado fica");
@@ -1804,11 +1804,24 @@ mod tests {
         let program = dir.path().join("tmux");
         let gone = dir.path().join("gone");
         crate::write_test_executable(&program, format!("#!/bin/sh\n[ -e '{}' ] && exit 1\nexit 0\n", gone.display()));
-        super::super::fallen::note_state("saiu-devagar", "fim", Some("prompt_input_exit"));
-        confirm_fallen(dir.path().to_owned(), program.clone().into(), "k1".into(), entry("saiu-devagar", None), vanish_seen()).await;
+        super::super::fallen::note_state("saiu-devagar", "c1", "fim", Some("prompt_input_exit"));
+        confirm_fallen(dir.path().to_owned(), program.clone().into(), "k1".into(), entry("saiu-devagar", Some("c1")), vanish_seen()).await;
         std::fs::write(&gone, "").unwrap();
-        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("saiu-devagar", None), vanish_seen()).await;
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("saiu-devagar", Some("c1")), vanish_seen()).await;
         assert_eq!(super::super::fallen::get(dir.path(), "saiu-devagar"), None);
+    }
+
+    /// A saída pela pessoa vale só para a conversa em que ela saiu: a vida nova com o nome, noutra conversa ou
+    /// noutro agente, que cai fica na lista.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_exit_of_one_conversation_does_not_hide_another_with_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        super::super::fallen::note_state("reaberta-depois", "c-velha", "fim", Some("prompt_input_exit"));
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("reaberta-depois", Some("c-nova")), vanish_seen()).await;
+        assert!(super::super::fallen::get(dir.path(), "reaberta-depois").is_some());
     }
 
     /// Fechada de propósito depois de o laço vê-la sumir, antes de a confirmação começar: não fica na lista.
