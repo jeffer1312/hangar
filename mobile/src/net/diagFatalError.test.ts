@@ -129,6 +129,22 @@ it('o envio da queda que falha deixa o motivo no diário, uma vez por motivo', a
   expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(true);
 }, 20000);
 
+it('recusa que não passa sozinha (4xx ou confirmação errada) não tenta de novo pelo relógio', async () => {
+  state.own = true;
+  for (const reply of [() => new Response('{}', { status: 403 }), () => new Response('{"gravadas":0}')]) {
+    vi.resetModules();
+    disk.set('diagnostics.lastFatalError', JSON.stringify({ report, pending: true }));
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const eventos = JSON.parse((init as RequestInit).body as string).eventos as { evento: string }[];
+      return eventos.some((e) => e.evento === 'js.fatal') ? reply() : new Response(JSON.stringify({ gravadas: eventos.length }));
+    });
+    (await import('./diag')).iniciarDiag();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetch.mock.calls.filter(([, init]) => ((init as RequestInit).body as string).includes('js.fatal'))).toHaveLength(1);
+    fetch.mockRestore();
+  }
+}, 20000);
+
 it('registro de queda ilegível deixa o motivo no diário e não fica tentando de novo', async () => {
   state.own = true;
   disk.set('diagnostics.lastFatalError', '{"report":{}}');

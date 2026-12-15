@@ -11732,7 +11732,7 @@
   "native_last_error_privacy": "Diagnóstico salvo neste aparelho. Dados variáveis são ocultados. Pilhas de Release podem precisar do mapa da atualização indicada.",
   "native_last_error_native_privacy": "Queda do código nativo, entregue pelo iOS. Fica no aparelho só o tipo e o sinal, o motivo dado pelo sistema, a classe e o nome da exceção, e a pilha como nome da biblioteca e deslocamento. A mensagem da exceção não é guardada. Copiar e exportar levam esses mesmos campos.",
   "native_last_error_sent": "Já enviado ao diário do servidor.",
-  "native_last_error_not_sent": "Ainda não enviado ao servidor: o app tenta de novo sozinho.",
+  "native_last_error_not_sent": "Ainda não enviado ao servidor.",
   "native_last_error_native_exception": "Exceção: {value}",
   "native_last_error_native_signal": "Sinal: {value}",
   "native_last_error_native_reason": "Motivo do sistema: {value}",

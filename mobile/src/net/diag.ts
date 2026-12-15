@@ -106,10 +106,11 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
   configureDiag({ registrar, novoReq: () => `${cli}-${(++seq).toString(36)}` });
   // O motivo sai pelo envio comum, uma vez por motivo em cada abertura: as novas tentativas não enchem o diário.
   const replayFailures = new Set<string>();
-  // Só a falha do próprio envio pede nova tentativa; sem servidor ou rota, as inscrições abaixo chamam de novo.
+  // Só a rede e o 5xx passam sozinhos e pedem nova tentativa pelo relógio; sem servidor ou rota, as inscrições
+  // abaixo chamam de novo, e a recusa do servidor (4xx, confirmação errada) não melhora repetindo.
   let retryWanted = false;
-  const replayFailed = (codigo: string, classe?: string) => {
-    retryWanted = true;
+  const replayFailed = (codigo: string, retry: boolean, classe?: string) => {
+    if (retry) retryWanted = true;
     if (replayFailures.has(codigo)) return;
     replayFailures.add(codigo);
     registrar({ evento: 'app.crash_report_failed', nivel: 'aviso', codigo, classe });
@@ -122,7 +123,7 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
     void replayFatalError(sendFatal).catch(() => {
       // Só a leitura do registro guardado lança: ilegível não melhora sozinho, então não há nova tentativa.
       console.warn('fatal_error_diary_replay_failed');
-      replayFailed('record_invalid');
+      replayFailed('record_invalid', false);
       retryWanted = false;
     }).finally(() => {
       if (!retryWanted) return;
@@ -157,14 +158,14 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
         body: JSON.stringify({ eventos }), signal: AbortSignal.timeout(8000),
       });
     } catch (e) {
-      replayFailed(e instanceof Error ? e.name : 'erro', errorClass(e));
+      replayFailed(e instanceof Error ? e.name : 'erro', true, errorClass(e));
       return false;
     }
-    if (!response.ok) { replayFailed(String(response.status)); return false; }
+    if (!response.ok) { replayFailed(String(response.status), response.status >= 500); return false; }
     const ack: unknown = await response.json().catch(() => null);
     const recorded = !!ack && typeof ack === 'object' && 'gravadas' in ack && ack.gravadas === eventos.length;
     if (recorded) replayAttempt = 0;
-    else replayFailed('ack_mismatch');
+    else replayFailed('ack_mismatch', false);
     return recorded;
   };
   const sendDiag = () => {

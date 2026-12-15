@@ -52,9 +52,9 @@ let launch = 0;
 let nativeInstalled = false;
 let capturing = false;
 let route = '/startup';
-// A tela da vida anterior e quando aquela vida começou: só a queda de depois desse início aconteceu nela.
-let previousLife: { route: string; since: number } | undefined;
-const lifeStart = Date.now();
+// O iOS entrega a queda na abertura seguinte com a hora da entrega: a tela gravada é a da vida que caiu, a não ser
+// que a entrega atrase mais uma abertura.
+let previousRoute: string | undefined;
 let replaying = false;
 let replayAgain = false;
 const storedListeners = new Set<() => void>();
@@ -78,7 +78,7 @@ export function setFatalErrorRoute(segments: readonly string[]): void {
 }
 
 function saveRoute(): void {
-  try { prefs.set(ROUTE_KEY, JSON.stringify({ route, since: lifeStart })); } catch { /* sem a tela gravada, a queda nativa sai sem rota */ }
+  try { prefs.set(ROUTE_KEY, route); } catch { /* sem a tela gravada, a queda nativa sai sem rota */ }
 }
 
 function safeMessage(value: unknown): string {
@@ -259,7 +259,7 @@ export function nativeCrashReport(summary: unknown, metadata: FatalErrorMetadata
     timestamp: new Date(at).toISOString(), name: signal ?? exception ?? 'NativeCrash',
     message: [exception, signal].filter(Boolean).join(' · ') || '[redacted]',
     // De outro binário, a queda pode ser de uma vida anterior à última tela gravada.
-    route: s.sameBinary === true && previousLife && at >= previousLife.since ? previousLife.route : '', stack: native.frames.join('\n'), componentStack: '',
+    route: s.sameBinary === true ? previousRoute ?? '' : '', stack: native.frames.join('\n'), componentStack: '',
     // A atualização pelo ar da vida que caiu não chega no resumo; o runtime atual só vale se o binário é o mesmo.
     metadata: { platform: metadata.platform, version: build(s.appVersion) ?? metadata.version, runtime: s.sameBinary === true ? metadata.runtime : undefined },
     kind: 'native', native,
@@ -310,10 +310,7 @@ export function installNativeCrashCapture(native: NativeCrashModule | null | und
   nativeInstalled = true;
   // Antes da primeira tela desta abertura: o que está gravado ainda é a tela da vida anterior. Esta vida passa a
   // valer já como `/startup`, para a queda antes do primeiro quadro não herdar a tela de outra.
-  try {
-    const saved = JSON.parse(prefs.getString(ROUTE_KEY) ?? 'null') as { route?: unknown; since?: unknown } | null;
-    if (typeof saved?.route === 'string' && typeof saved.since === 'number') previousLife = { route: saved.route, since: saved.since };
-  } catch { /* tela ilegível: a queda sai sem rota */ }
+  try { previousRoute = prefs.getString(ROUTE_KEY) ?? ''; } catch { previousRoute = ''; }
   saveRoute();
   const take = () => {
     try {

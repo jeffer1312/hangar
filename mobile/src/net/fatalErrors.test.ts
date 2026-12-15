@@ -334,24 +334,18 @@ it('a queda nativa traz a tela da vida que caiu, não a desta abertura', async (
   } finally { vi.useRealTimers(); }
 });
 
-it('a queda nativa só leva a tela quando aconteceu na vida que a gravou', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  try {
-    vi.setSystemTime(new Date('2026-12-15T09:00:00.000Z'));
-    let errors = await import('./fatalErrors');
-    errors.installNativeCrashCapture(fakeNative(), meta);
-    errors.setFatalErrorRoute(['s', '[server]', '[name]']);
-    // A vida 2 cai na abertura, antes de desenhar a primeira tela.
-    vi.resetModules(); vi.setSystemTime(new Date('2026-12-15T09:10:00.000Z'));
-    errors = await import('./fatalErrors');
-    errors.installNativeCrashCapture(fakeNative(), meta);
-    vi.resetModules(); vi.setSystemTime(new Date('2026-12-15T09:20:00.000Z'));
-    errors = await import('./fatalErrors');
-    errors.installNativeCrashCapture(fakeNative(), meta);
-    expect(errors.nativeCrashReport({ ...crash, timestamp: '2026-12-15T09:10:05.000Z' }, meta)?.route).toBe('/startup');
-    // Entregue com atraso: a queda é da vida 1, e a última tela gravada é a da vida 2.
-    expect(errors.nativeCrashReport({ ...crash, timestamp: '2026-12-15T09:05:00.000Z' }, meta)?.route).toBe('');
-  } finally { vi.useRealTimers(); }
+it('a queda nativa antes da primeira tela sai como /startup, não com a tela de outra abertura', async () => {
+  let errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  errors.setFatalErrorRoute(['s', '[server]', '[name]']);
+  // A vida 2 cai na abertura, antes de desenhar a primeira tela.
+  vi.resetModules();
+  errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  vi.resetModules();
+  errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  expect(errors.nativeCrashReport(crash, meta)?.route).toBe('/startup');
 });
 
 it('a mesma queda nativa entregue de novo noutra abertura não entra outra vez na fila', async () => {
