@@ -167,7 +167,11 @@ fn tips(tailscale: bool) -> Div {
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(text))))
 }
 
-fn connect_offer() -> Div { div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("setup_phone_connect")) }
+fn connect_offer() -> Div {
+    div().flex().flex_col().gap_1()
+        .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("setup_phone_connect")))
+        .child(tutorials::connect().self_start())
+}
 
 fn recheck_button(id: &'static str, cx: &mut Context<SetupWizard>) -> AnyElement {
     Button::new(id).outline().small().label(tr("setup_recheck")).on_click(cx.listener(|w, _, window, cx| w.retry(window, cx))).into_any_element()
@@ -306,6 +310,7 @@ impl SetupWizard {
             let (title, lead) = screen_copy(self.viewing);
             header(tr("setup_eyebrow").replace("{n}", &n.to_string()).replace("{total}", &list.len().to_string()), title, lead)
         };
+        let head = head.when(self.viewing == Screen::Welcome, |el| el.child(tutorials::install().self_start()));
         let busy = self.agent.as_ref().is_some_and(|run| run.busy());
         let failure = self.failure.as_ref().filter(|f| f.screen == self.viewing).map(|f| {
             let mut lines: Vec<String> = self.runs.latest().map(|p| p.lines().cloned().collect()).unwrap_or_default();

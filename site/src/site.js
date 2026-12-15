@@ -192,6 +192,85 @@ function initLoopVideos() {
 }
 
 
+function initTutorials() {
+  const section = document.getElementById('tutorials');
+  const dialog = section?.querySelector('dialog');
+  if (!dialog?.showModal) return;
+  const player = dialog.querySelector('video');
+  const title = dialog.querySelector('h3');
+  const error = dialog.querySelector('.tutorial-error');
+  const cards = [...section.querySelectorAll('.tutorial')];
+  let active;
+
+  function open(card, fromClick) {
+    active = card;
+    for (const preview of section.querySelectorAll('.tutorial-cover video')) preview.pause();
+    const portrait = matchMedia('(orientation: portrait) and (max-width: 1024px)').matches;
+    const url = portrait ? card.dataset.vertical : card.href;
+    title.textContent = card.querySelector('.tutorial-title').textContent;
+    error.hidden = true;
+    error.querySelector('a').href = url;
+    dialog.classList.toggle('portrait', portrait);
+    player.poster = portrait ? card.dataset.cover : card.querySelector('img').src;
+    player.src = url;
+    if (!dialog.open) dialog.showModal();
+    if (!fromClick) requestAnimationFrame(() => {
+      if (dialog.open && !dialog.contains(document.activeElement)) dialog.querySelector('button').focus();
+    });
+    if (fromClick) player.play().catch((err) => {
+      // Os controles continuam disponíveis se o navegador exigir um toque no player.
+      if (err.name !== 'NotAllowedError' && err.name !== 'AbortError') error.hidden = false;
+    });
+  }
+
+  for (const card of cards) {
+    const preview = card.querySelector('video');
+    const stop = () => {
+      preview.pause();
+      preview.classList.remove('playing');
+    };
+    const play = () => {
+      if (active || reducedMotion() || navigator.connection?.saveData) return;
+      if (!preview.src) preview.src = preview.dataset.src;
+      preview.play().catch(stop);
+    };
+    preview.addEventListener('playing', () => preview.classList.add('playing'));
+    preview.addEventListener('pause', () => preview.classList.remove('playing'));
+    card.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') play(); });
+    card.addEventListener('pointerleave', stop);
+    card.addEventListener('focus', () => { if (card.matches(':focus-visible')) play(); });
+    card.addEventListener('blur', stop);
+    card.addEventListener('click', (e) => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      stop();
+      open(card, true);
+    });
+  }
+
+  player.addEventListener('error', () => { if (dialog.open) error.hidden = false; });
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener('close', () => {
+    if (dialog.open || !active) return;
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+    if (location.hash === '#' + active.id) {
+      history.replaceState(history.state, '', '#tutorials');
+      active.scrollIntoView({ block: 'nearest' });
+    }
+    active.focus({ preventScroll: true });
+    active = null;
+  });
+  function fromApp() {
+    const card = cards.find((item) => location.hash === '#' + item.id);
+    if (card) open(card, false);
+    else if (dialog.open) dialog.close();
+  }
+  addEventListener('hashchange', fromApp);
+  fromApp();
+}
+
 // entra uma vez quando aparece; sem JS ou com movimento reduzido tudo já nasce no lugar
 function initReveal() {
   const groups = [...document.querySelectorAll('[data-reveal]')];
@@ -237,6 +316,7 @@ if (typeof document !== 'undefined') {
     safe('install', () => document.querySelectorAll('[data-install]').forEach((el) => initInstall(el, platform)));
     safe('platform', () => initPlatform(platform, deviceFor(platform, navigator.userAgent)));
     safe('loopVideos', initLoopVideos);
+    safe('tutorials', initTutorials);
     safe('reveal', initReveal);
     // link de âncora dentro de popover não o fecha sozinho
     safe('menu', () => {
