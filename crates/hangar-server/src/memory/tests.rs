@@ -548,6 +548,8 @@ async fn memory_layer_tools_save_read_search_and_relate_across_layers() {
     let found = post(&api, json!({"action":"search","query":"emojis"}), Some(SID), StatusCode::OK).await;
     let layers: Vec<&str> = found["notes"].as_array().unwrap().iter().map(|n| n["layer"].as_str().unwrap()).collect();
     assert!(layers.contains(&"projeto") && layers.contains(&"pessoal") && layers.contains(&"conhecimento"), "{layers:?}");
+    let capped = post(&api, json!({"action":"search","query":"emojis","limit":1}), Some(SID), StatusCode::OK).await;
+    assert_eq!(capped["notes"].as_array().unwrap().len(), 1, "{capped}");
 
     let edited = post(&api, save(json!({"id":"pessoal:decisions/sem-emojis","expected_revision":1,"title":"Sem emojis","body":"Nunca usar emojis em nada."})), Some(SID), StatusCode::OK).await;
     assert_eq!(edited["note"]["revision"], 2);

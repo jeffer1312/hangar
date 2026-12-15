@@ -15,6 +15,7 @@ fn layers_at(root: &std::path::Path) -> Layers<'_> {
         root,
         me: "local",
         label: "Projeto".into(),
+        reviewing: None,
         changes: BTreeMap::new(),
         opened: BTreeMap::new(),
     }
@@ -1307,4 +1308,56 @@ async fn dream_private_refuses_a_layer_target_changed_while_the_model_worked() {
     let model = EditsTheRule(memory_root.clone());
     assert!(review(&ctx, &mut saved, &project, generation, 0, &model).await.is_err());
     assert_eq!(store.get("notes/regra").unwrap().validity, Validity::Current);
+}
+
+#[test]
+fn dream_private_promotion_in_the_knowledge_layer_stays_in_the_source_topic() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let entry = store
+        .save(Draft {
+            id: Some("geral/ideia".into()),
+            title: "Ideia".into(),
+            body: "Cache local.".into(),
+            kind: Kind::Inbox,
+            ..Draft::default()
+        })
+        .unwrap();
+    let source = Source {
+        revision: entry.revision,
+        pinned: false,
+        kind: kind_label(entry.kind).to_owned(),
+        title: entry.title.clone(),
+        body: entry.body.clone(),
+        evidence: None,
+        updated_at: entry.updated_at.to_rfc3339(),
+        links: Vec::new(),
+        backlinks: Vec::new(),
+    };
+    let sources = BTreeMap::from([(entry.id.clone(), source)]);
+    let mut live = BTreeMap::from([(entry.id.clone(), entry)]);
+    let mut change = super::super::place("local", "p", None, BTreeMap::new());
+    let mut layers = layers_at(dir.path());
+    layers.reviewing = Some(hangar_memory::layer::Layer::Knowledge);
+    let promote = [ConsolidationAction::Promote {
+        source_id: "geral/ideia".into(),
+        target_kind: "decision".into(),
+        topic: "cache-local".into(),
+        title: "Usar cache local".into(),
+        body: "Manter cache local com invalidação por mtime.".into(),
+    }];
+    apply_actions(
+        &store,
+        &promote,
+        &sources,
+        "Sonho r1",
+        &mut live,
+        &mut change,
+        &mut layers,
+        &mut NoteCounts::default(),
+        &mut BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(store.get("geral/cache-local").unwrap().title, "Usar cache local");
+    assert!(matches!(store.get("decisions/cache-local"), Err(Error::NotFound)));
 }

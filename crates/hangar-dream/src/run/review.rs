@@ -537,7 +537,6 @@ pub fn check_chains(
     Ok(())
 }
 
-/// Tema do Conhecimento: o servidor confere de novo com a regra do Store.
 /// Tema do Conhecimento: um segmento slug que não colide com as pastas de categoria. A memória
 /// acrescenta a recusa dos nomes reservados do sistema de arquivos.
 pub fn valid_topic(topic: &str) -> bool {

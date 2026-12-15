@@ -506,6 +506,7 @@ async fn review(
             root,
             me: ctx.me,
             label: name(dir, pid),
+            reviewing: layer_of(pid),
             changes: BTreeMap::new(),
             opened: BTreeMap::new(),
         };
@@ -670,6 +671,8 @@ struct Layers<'a> {
     me: &'a str,
     /// Nome do projeto revisado, para a origem da nota elevada.
     label: String,
+    /// A camada em revisão, quando não é um projeto.
+    reviewing: Option<Layer>,
     changes: BTreeMap<Layer, super::PlaceChange>,
     /// Store e títulos das notas vigentes de cada camada, lidos uma vez por rodada.
     opened: BTreeMap<Layer, Opened>,
@@ -992,9 +995,16 @@ fn apply_actions(
                 let target_slug = if topic.is_empty() { title } else { topic };
                 // Promover o mesmo tema de novo atualiza a nota que o Sonho criou, sem acumular
                 // cópias com sufixo; nota fixada ou escrita por outra pessoa nunca é sobrescrita.
-                let reuse = reusable_target(store, sources, kind, target_slug)?;
+                // No Conhecimento a nota promovida fica no tema da origem: fora de um tema, ela não
+                // teria lugar na camada.
+                let knowledge = layers.reviewing == Some(Layer::Knowledge);
+                let reuse = if knowledge { None } else { reusable_target(store, sources, kind, target_slug)? };
                 let target_id = match &reuse {
                     Some(note) => note.id.clone(),
+                    None if knowledge => {
+                        let topic = src.id.split_once('/').map(|(t, _)| t).filter(|t| layer::valid_topic(t));
+                        store.allocate_id_in(topic.unwrap_or("geral"), target_slug)?
+                    }
                     None => free_id(store, kind, target_slug)?,
                 };
                 let link_back = relative_link(&target_id, source_id);
@@ -1355,7 +1365,7 @@ pub(in crate::dream) fn show_review(
                     recorded_revision(text).map_or((None, false), |(r, u)| (Some(r), u));
                 for note in history {
                     // Revisão incerta pode ter sido ocupada por outra edição: só vale a da rodada.
-                    let ours = !unsettled || note.evidence == Some(format!("Sonho {}", run_id));
+                    let ours = !unsettled || by_run(note.evidence.as_deref(), &format!("Sonho {run_id}"));
                     if revision.is_none_or(|r| r == note.revision) && ours && !after.contains_key(id) {
                         after.insert(id.clone(), note.body);
                     } else if snap.as_ref().is_some_and(|s| s.before_revision == note.revision) {

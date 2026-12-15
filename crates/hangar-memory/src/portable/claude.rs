@@ -1394,6 +1394,8 @@ mod tests {
         let mem_home = source(home);
         fs::write(mem_home.join("feedback_emoji.md"), note("Sem emojis", "feedback", "Nunca usar emojis.")).unwrap();
         fs::write(mem_home.join("reference_kubectl.md"), note("Contexto do kubectl", "reference", "Use --context.")).unwrap();
+        let linked = "Ver [o contexto](reference_kubectl.md).";
+        fs::write(mem_home.join("reference_logs.md"), note("Logs do kubectl", "reference", linked)).unwrap();
         fs::create_dir_all(home.join(".claude/rules")).unwrap();
         fs::write(
             home.join(".claude/rules/memoria-do-usuario.md"),
@@ -1413,6 +1415,19 @@ mod tests {
             })
             .unwrap();
 
+        // A importação anterior também gravou na pasta da home a nota com link.
+        let home_id = project::resolve(&memory_root, home).unwrap();
+        let home_store = project::open_store(&memory_root, &home_id, Some(home)).unwrap();
+        home_store
+            .save(Draft {
+                id: Some("notes/logs-do-kubectl".into()),
+                title: "Logs do kubectl".into(),
+                body: linked.into(),
+                kind: Kind::Note,
+                ..Draft::default()
+            })
+            .unwrap();
+
         let report = import_by_project(home, &memory_root, None).unwrap();
         let private = crate::settings::private_root(&memory_root).unwrap();
         for path in [
@@ -1425,6 +1440,9 @@ mod tests {
         ] {
             assert!(private.join(path).is_file(), "{path}");
         }
+        // A nota com link para outra nota da memória também tem a cópia antiga trocada.
+        let logs = home_store.get("notes/logs-do-kubectl").unwrap();
+        assert_eq!(logs.validity, Validity::Superseded, "{}", logs.body);
         let copy = app_store.get("notes/papel-do-usuario").unwrap();
         assert_eq!(copy.validity, Validity::Superseded);
         assert!(copy.body.contains("](../../_pessoal/notes/papel-do-usuario.md)"), "{}", copy.body);

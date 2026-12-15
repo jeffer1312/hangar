@@ -152,14 +152,19 @@ fn qualify_hit(hit: &mut Value, which: Layer) {
     hit["layer"] = json!(which.name());
 }
 
-/// Acrescenta à busca do agente os acertos das camadas, depois dos do projeto.
+/// Acrescenta à busca do agente os acertos das camadas, depois dos do projeto e só no espaço que
+/// eles deixaram: a resposta inteira respeita o `limit`, como a busca do primeiro pedido.
 pub(super) fn append_search(root: &Path, query: &str, limit: usize, result: &mut Value) -> Result<(), Error> {
     let notes = result["notes"].as_array_mut().ok_or(Error::Unavailable)?;
     for note in notes.iter_mut() {
         note["layer"] = json!(Layer::Project.name());
     }
     for (which, store) in layer::existing(root)? {
-        for hit in store.search_hits(query, limit)? {
+        let room = limit.saturating_sub(notes.len());
+        if room == 0 {
+            break;
+        }
+        for hit in store.search_hits(query, room)? {
             let mut value = serde_json::to_value(hit).map_err(|_| Error::Unavailable)?;
             qualify_hit(&mut value, which);
             notes.push(value);
