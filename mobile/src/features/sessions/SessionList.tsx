@@ -740,8 +740,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   )) : null;
   const keyringNotices = byServer.filter((bucket) => bucket.keyringLocked)
     .map((bucket) => <KeyringNotice key={bucket.server.id} server={bucket.server} />);
-  // Como o chaveiro, o aviso de máquina fora do ar não aparece.
-  const loginNotices = byServer.filter((bucket) => bucket.error !== 'offline' && loginExpiring[bucket.server.id]?.accounts.length)
+  // Máquina com erro não mostra o aviso: o último evento dela pode estar velho.
+  const loginNotices = byServer.filter((bucket) => !bucket.error && loginExpiring[bucket.server.id]?.accounts.length)
     .map((bucket) => <LoginExpiringNotice key={bucket.server.id} server={bucket.server} accounts={loginExpiring[bucket.server.id].accounts} />);
 
   let corpo: ReactNode;

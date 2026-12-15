@@ -541,7 +541,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
   [Medição](accounts-uploads-rust.md#renovação-do-claude-só-na-margem-do-cli-02122026).
-- **Login Claude que vence em até 24 h aparece numa faixa por servidor, no nativo e no Expo.** O servidor
+- **Login Claude que vence em até 12 h aparece numa faixa por servidor, no nativo e no Expo.** O servidor
   relê a credencial das contas no máximo uma vez por minuto e publica o evento `login_expiring`
   (`{accounts:[{label, expires_at}]}`, só na lista do dono, `list/login_expiring.rs`); a faixa leva à tela
   de Contas e some quando o login é refeito. [Motivo](#login-recusado-não-troca-de-agente-15122026).
@@ -998,7 +998,7 @@ folga") para uma ida ao Codex.
 logada com folga no mesmo agente, a sessão para com `limit_switch_login_lost`, que pede o `/login`. A ida
 a outro agente no limite grava `transferred` no diário, separada de `switched`. Para a pessoa refazer o
 login antes da queda, a lista do dono traz o evento `login_expiring` com as contas cuja renovação vence em
-até 24 h (prazo escolhido pelo dono), e nativo e Expo mostram a faixa. O aviso não é "condição que some
+até 12 h (prazo escolhido pelo dono), e nativo e Expo mostram a faixa. O aviso não é "condição que some
 sozinha": só o `/login` o resolve.
 
 ## Worker Python da narração no Colab (14/12/2026)

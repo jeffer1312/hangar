@@ -334,7 +334,8 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 last.login_expiring_read = Some(tokio::time::Instant::now());
                 let (home, claude) = (dirs.home.clone(), dirs.claude.clone());
                 match tokio::task::spawn_blocking(move || super::login_expiring::read(&home, &claude, crate::state::monitor::wall_now())).await {
-                    Ok(accounts) => publish_login_expiring(&hub.tx, &mut last, json!({"accounts": accounts})),
+                    Ok(Some(accounts)) => publish_login_expiring(&hub.tx, &mut last, json!({"accounts": accounts})),
+                    Ok(None) => {}
                     Err(_) => diag.report("rust.list_failed", "", "login_expiring_task_failed", "leitura do login das contas caiu"),
                 }
             }

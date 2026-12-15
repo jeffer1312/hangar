@@ -504,7 +504,10 @@ fn claude_origin(previous: &TransferRecord, key: &str) -> Option<(String, PathBu
 
 /// Encadeia os turnos do outro agente depois da última mensagem da conversa original: o `--resume` segue a folha.
 fn append_to_original(original: &[u8], rows: &[u8], sid: &str) -> Result<Vec<u8>, TransferError> {
-    let mut parent = crate::session_write::limit_switch::last_main_line(&String::from_utf8_lossy(original))
+    // O erro de API que parou a conversa fica num galho: os turnos novos seguem a última mensagem de verdade.
+    let mut parent = String::from_utf8_lossy(original).lines().rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| crate::session_write::limit_switch::is_main_line(line) && line["isApiErrorMessage"] != true)
         .map_or(Value::Null, |line| line["uuid"].clone());
     let mut out = original.to_vec();
     if !out.is_empty() && !out.ends_with(b"\n") {
@@ -2489,7 +2492,7 @@ impl RuntimeRegistry {
             current.previous_non_plan = Some(prev.to_owned());
         }
         // O destino de antes da volta e o que foi gravado: a falha desfaz só o que esta troca escreveu.
-        let mut replaced:Option<(Option<Vec<u8>>,String)> = None;
+        let mut replaced:Option<(Option<Vec<u8>>,Vec<u8>)> = None;
         let outcome = async {
             self.stop_claude(name,&current,next.surface).await.map_err(|_|error("session_transfer_source_not_stopped"))?;
             private["source_stopped"] = json!(true); store.write_runtime(&id,&private)?;
@@ -2510,7 +2513,7 @@ impl RuntimeRegistry {
                     None => Vec::new(),
                 };
                 let raw = append_to_original(&original,&rows,&sid)?;
-                replaced = Some((std::fs::read(&destination).ok(),digest(&raw)));
+                replaced = Some((std::fs::read(&destination).ok(),raw.clone()));
                 record.phase = TransferPhase::Imported; store.save(&record)?;
                 super::super::queue::atomic_write(&destination,&raw).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
                 if std::fs::read(&destination).ok().as_deref() != Some(raw.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
@@ -2535,13 +2538,15 @@ impl RuntimeRegistry {
             Ok(json!({"ok":true,"provider":"claude","conta":request.credential_id,"model":next.model,"effort":next.effort,"transfer_id":id,"warnings":warnings,"images_omitted":omitted_images > 0}))
         }.await;
         if let Err(cause) = outcome {
+            record.error_code = Some(cause.code.clone());
+            let restored = self.restore_transfer_record(store,&mut record).await;
+            // Depois de parar o destino: o que ele acrescentou ao que a troca gravou também sai.
             if let Some((before,written)) = &replaced
-                && std::fs::read(&destination).is_ok_and(|raw|digest(&raw) == *written) {
+                && std::fs::read(&destination).is_ok_and(|raw|raw.starts_with(written)) {
                 let undone = match before { Some(raw)=>super::super::queue::atomic_write(&destination,raw), None=>std::fs::remove_file(&destination) };
                 if let Err(e) = undone { tracing::warn!(transfer=%id,kind=?e.kind(),"volta ao Claude falhou e a conversa original não voltou ao que era"); }
             }
-            record.error_code = Some(cause.code.clone());
-            self.restore_transfer_record(store,&mut record).await?;
+            restored?;
             return Err(cause);
         }
         outcome
@@ -3275,9 +3280,10 @@ esac
 
     #[test]
     fn the_other_agent_turns_hang_after_the_last_message_of_the_original() {
-        let original = format!("{}\n{}\n{}\n",
+        let original = format!("{}\n{}\n{}\n{}\n",
             json!({"uuid":"u1","parentUuid":null,"type":"user","sessionId":"sid","message":{"role":"user","content":"oi"}}),
             json!({"uuid":"a1","parentUuid":"u1","type":"assistant","sessionId":"sid","message":{"role":"assistant","content":"olá"}}),
+            json!({"uuid":"e1","parentUuid":"a1","type":"assistant","isApiErrorMessage":true,"sessionId":"sid","message":{"role":"assistant","content":"Please run /login"}}),
             json!({"type":"last-prompt","sessionId":"sid"}));
         let rows = format!("{}\n{}\n",
             json!({"uuid":"n1","parentUuid":null,"type":"user","sessionId":"troca"}),

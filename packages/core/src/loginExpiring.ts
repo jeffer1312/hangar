@@ -1,4 +1,4 @@
-// Evento `login_expiring` da lista do dono: contas Claude cujo login vence em até 24 h ou já venceu.
+// Evento `login_expiring` da lista do dono: contas Claude cujo login vence em até 12 h ou já venceu.
 import * as m from './paraglide/messages';
 
 export interface LoginExpiringAccount { label: string; expires_at: number }
