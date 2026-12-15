@@ -2411,6 +2411,7 @@ dependencies = [
  "hangar-antigravity",
  "hangar-api",
  "hangar-archive-resume",
+ "hangar-assistant",
  "hangar-auth",
  "hangar-auto-continue",
  "hangar-boot",

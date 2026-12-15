@@ -225,7 +225,7 @@ async fn ensure_project_allowed(
     }
 }
 
-fn load_integration(st: &AppState, id: &str) -> Result<IntegrationConfig, String> {
+pub(crate) fn load_integration(st: &AppState, id: &str) -> Result<IntegrationConfig, String> {
     match st.integrations.registry.get(id) {
         Ok(Some(cfg)) => Ok(cfg),
         Ok(None) => Err(format!(
@@ -236,7 +236,7 @@ fn load_integration(st: &AppState, id: &str) -> Result<IntegrationConfig, String
 }
 
 /// Garante que integrações marcadas como expiradas localmente não sejam chamadas sem reconexão.
-async fn check_local_auth_state(st: &AppState, config: &IntegrationConfig) -> Result<(), String> {
+pub(crate) async fn check_local_auth_state(st: &AppState, config: &IntegrationConfig) -> Result<(), String> {
     let secrets = st
         .integrations
         .secrets
@@ -325,7 +325,7 @@ pub(super) async fn integrations_list(
     Ok(json!({ "integrations": out }))
 }
 
-async fn discover_tools_checked(
+pub(crate) async fn discover_tools_checked(
     st: &AppState,
     api: &Router,
     integration_id: &str,
@@ -586,7 +586,7 @@ impl Drop for CancelWarningGuard<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_checked_call(
+pub(crate) async fn execute_checked_call(
     st: &AppState,
     api: &Router,
     server_id: &str,
@@ -640,6 +640,13 @@ async fn execute_checked_call(
         discovered.read_only_hint,
         &discovered.name,
     );
+    // O Assistente só lê; a escrita dele vira cartão para o dono aprovar.
+    if origin == Origin::Assistant && access != ToolAccess::Read {
+        return Err(format!(
+            "assistant_read_only: a ferramenta '{}' da integração '{}' pode alterar dados; proponha com assistant_propose_action",
+            discovered.name, config.id
+        ));
+    }
 
     let mut waited_for_approval = false;
     match access {
@@ -1226,7 +1233,7 @@ async fn resolve_approval_session_key(
     truncate_preview_chars(&format!("session:{}", caller_name.replace('\0', "")), 256)
 }
 
-fn map_registry_error(err: RegistryError) -> String {
+pub(crate) fn map_registry_error(err: RegistryError) -> String {
     match err {
         RegistryError::Validation(v) => format!("integration_invalid: {v}"),
         RegistryError::AlreadyExists(id) => {
@@ -1244,7 +1251,7 @@ fn map_registry_error(err: RegistryError) -> String {
     }
 }
 
-fn map_secret_store_error(err: SecretStoreError) -> String {
+pub(crate) fn map_secret_store_error(err: SecretStoreError) -> String {
     match err {
         SecretStoreError::InvalidId => {
             "integration_invalid: identificador de integração inválido".into()

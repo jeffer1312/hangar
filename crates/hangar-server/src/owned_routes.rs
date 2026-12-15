@@ -29,7 +29,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if crate::ui::matches(method, path) || crate::dictation::http::matches(method, path)
         || crate::speech::http::matches(method, path) { return true; }
     // O serviço MCP responde também aos métodos recusados, sem repasse ao Python.
-    if matches!(path, "/mcp" | "/mcp/") { return true; }
+    if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/") { return true; }
     if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
     if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
     if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
@@ -321,6 +321,7 @@ mod tests {
                 assert!(rust_route(&method, path), "MCP já pertence ao Rust: {method} {path}");
             }
         }
+        assert!(rust_route(&Method::POST, "/mcp/assistant/") && rust_route(&Method::POST, "/mcp/assistant"), "MCP da rodada do Assistente");
         assert!(!rust_route(&Method::POST, "/mcp/unknown"));
         for (method, path) in [
             (Method::GET, "/"), (Method::HEAD, "/assets/app.js"),

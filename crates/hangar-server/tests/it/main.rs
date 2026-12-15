@@ -24,6 +24,7 @@ mod voice_support;
 mod workspace_fixture;
 
 mod accounts_catalog;
+mod assistant_mcp;
 mod baton;
 mod browser_host;
 mod btw;

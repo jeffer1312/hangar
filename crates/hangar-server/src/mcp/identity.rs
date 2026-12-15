@@ -8,6 +8,8 @@
 //! - `X-Hangar-Pane`: dono da sessão com terminal (o rename não troca o pane id). Id que aparece em
 //!   mais de uma sessão (o psmux numera por sessão) não resolve: nome errado é pior que nenhum.
 //! - `X-Hangar-Session`: o carimbo do nascimento, só se a sessão ainda se chama assim.
+//!
+//! O Assistente não é sessão: a origem dele vem do token da rodada em `/mcp/assistant/` (`assistant::mcp`).
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -22,11 +24,11 @@ pub const HINT: &str = "nenhum cabeçalho de identidade resolveu uma sessão viv
 (CP_SESSION_KEY), X-Hangar-Pane (TMUX_PANE) ou X-Hangar-Session (CP_SESSION_NAME)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin { Voice, Key, Pane, Name }
+pub enum Origin { Voice, Key, Pane, Name, Assistant }
 
 impl Origin {
     pub fn as_str(self) -> &'static str {
-        match self { Origin::Voice => VOICE, Origin::Key => "chave", Origin::Pane => "pane", Origin::Name => "nome" }
+        match self { Origin::Voice => VOICE, Origin::Key => "chave", Origin::Pane => "pane", Origin::Name => "nome", Origin::Assistant => "assistente" }
     }
 }
 
