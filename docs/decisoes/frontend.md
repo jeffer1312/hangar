@@ -175,18 +175,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
 - **Endereço de app da máquina (`slack:`, `mailto:`, `zoommtg:`, `tel:`) vai ao sistema, sem perguntar, e a página não
-  sai do lugar.** No Chromium sem janela, deixá-lo navegar abre o "Abrir este app?", modal da aba e invisível: a aba
-  para de receber tecla e clique (só `Input.insertText` passa) até o navegador fechar. Medido: `Fetch` não pausa esse
-  pedido. Por isso o script `EXTERNAL_SCHEMES` (engine.rs) cancela na página a navegação (link, `location`, formulário,
-  `target`, `window.open`, `iframe`), que o `Page.frameScheduledNavigation` entrega ao app, e o redirecionamento do
-  servidor sai da pausa de resposta do `Fetch` (`Aborted`; 204 ainda travava). Sem `Runtime.enable` nem binding na
-  página de site. Ficam de fora o iframe de outro site que navega sozinho (outro alvo, sem o script) e o iframe com
-  `src` externo escrito no HTML (não passa pelo setter). Nenhuma página abre `ms-*`, `search-ms:`, `smb:`,
-  `vbscript:` e `jar:` (rodam código ou entregam a credencial da rede no Windows): a navegação só é cancelada. No Windows, o
-  handler de navegação do wry e o `new_window_req_handler` fazem o mesmo. Quem abre é o `cx.open_url` da GPUI, menos
-  `hangar://` (retorno de login de integração), que entra na fila dos links do próprio app (`AppLinks`, a mesma do link
-  aberto pelo sistema). `hangar://convite/` e `hangar://par/` vindos de página são recusados (só o link que a pessoa
-  abriu ou colou põe o diálogo na frente), e a fila só abre o diálogo de convite para esses dois.
+  sai do lugar.** Deixado ao Chromium sem janela, ele abre um diálogo invisível que trava tecla e clique da aba. Nenhuma
+  página abre `ms-*`, `search-ms:`, `smb:`, `vbscript:` e `jar:`, nem manda `hangar://convite/` ou `hangar://par/`;
+  o resto do `hangar://` volta à fila de links do próprio app.
+  [Decisão](#navegador-embutido-endereço-de-app-da-máquina-vai-ao-sistema-15122026).
 - **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
   O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
   teto antes de recusar. [Medição](#arquivo-para-a-página-do-navegador-embutido-vai-por-caminho-28112026).
@@ -2062,3 +2054,23 @@ Decisão:
   só com o que a tela já tem cai no histórico inteiro; o teto de 45 s vira "tocar pra tentar".
 - Cortar o resultado dos comandos foi descartado: o app lê o resultado inteiro para a contagem de
   linhas, o cartão de página HTML e o id do subagente no fim do retorno do Agent.
+
+## Navegador embutido: endereço de app da máquina vai ao sistema (15/12/2026)
+
+- **Caso.** O login do Slack no navegador embutido redirecionou para `slack://…/magic-login/…` e, noutra vez, para
+  `hangar://slack/callback`. No Chromium sem janela, o Chrome abriu o "Abrir este app?", modal da aba e invisível: a
+  aba passou a descartar todo `Input.dispatchKeyEvent` e `Input.dispatchMouseEvent` (só `Input.insertText` passava)
+  até o navegador fechar. Medido num Chrome 158 isolado: `location`, iframe, formulário e redirecionamento travam;
+  `Fetch` não pausa o pedido de esquema externo; a flag `--disable-external-intent-requests` não muda nada.
+- **Mecanismo.** O script `EXTERNAL_SCHEMES` (engine.rs, com a lista de `model::BROWSER_SCHEMES`) cancela na página a
+  navegação externa (link com e sem `target`, clique do meio, `location`, formulário, `window.open`, `iframe`), e o
+  `Page.frameScheduledNavigation` entrega o endereço ao app. O redirecionamento do servidor sai da pausa de resposta
+  do `Fetch` com `Aborted` (com 204 a aba ainda travava). Sem `Runtime.enable` nem binding: site que detecta
+  automação veria o Runtime ligado. Quem abre é o `cx.open_url` da GPUI; `hangar://` entra na fila `AppLinks`, a
+  mesma do link aberto pelo sistema. No Windows, o handler de navegação do wry e o `new_window_req_handler`.
+- **Medição.** Nos 11 casos (location, replace, iframe criado, iframe que navega, window.open, link `_blank`, link
+  comum, clique do meio, formulário, 302 → 302, 302 → `slack://`) a aba segue recebendo tecla e o endereço chega ao
+  app. O salto de redirecionamento chega na fase de pedido sem `responseStatusCode` (com `redirectedRequestId`), então
+  o `allowed_request` continua valendo para ele.
+- **Fica de fora.** O iframe de outro site que navega sozinho (outro alvo, sem o script) e o iframe com `src` externo
+  escrito no HTML. Não testado no Windows. Cada documento de site paga mais uma pausa do `Fetch` (fase de resposta).

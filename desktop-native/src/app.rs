@@ -1666,12 +1666,11 @@ impl Hangar {
                 let alive = this.update_in(cx, |this, window, cx| {
                     this.show_from_tray(window, cx);
                     // Retorno de login (`hangar://slack/callback?code=…`) não é convite: sem destino ainda, fica no log, sem o código.
-                    match link.strip_prefix("hangar://") {
-                        Some(path) if !path.starts_with("convite/") && !path.starts_with("par/") => {
-                            crate::log_line(&format!("links: hangar://{} sem destino no app", path.split(['?', '#']).next().unwrap_or("")));
-                        }
-                        _ if !link.is_empty() => this.open_invite_dialog(Some(link), window, cx),
-                        _ => {}
+                    if link.is_empty() {
+                    } else if invite::opens_invite_dialog(&link) {
+                        this.open_invite_dialog(Some(link), window, cx);
+                    } else {
+                        crate::log_line(&format!("links: {} sem destino no app", link.split(['?', '#']).next().unwrap_or("")));
                     }
                 });
                 if alive.is_err() { break; }

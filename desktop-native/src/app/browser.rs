@@ -4101,10 +4101,10 @@ impl BrowserPanel {
 /// Endereço de app da máquina pedido pela página: `hangar://` (retorno de login) volta a este app pela mesma fila do link
 /// aberto pelo sistema; o resto, o sistema abre.
 fn open_external(url: &str, cx: &mut App) {
-    if let Some(path) = url.strip_prefix("hangar://") {
+    if url.starts_with("hangar://") {
         // Convite e par só entram pelo link que a pessoa abriu ou colou: a página não põe o diálogo na frente dela.
-        if path.starts_with("convite/") || path.starts_with("par/") {
-            return crate::log_line(&format!("nav: link hangar:// de convite vindo de pagina recusado ({})", path.split('/').next().unwrap_or("")));
+        if super::invite::opens_invite_dialog(url) {
+            return crate::log_line("nav: link hangar:// de convite ou par vindo de pagina recusado");
         }
         if let Some(links) = cx.try_global::<crate::AppLinks>() { let _ = links.0.try_send(url.to_owned()); }
         return;

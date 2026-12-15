@@ -7,7 +7,7 @@ use std::{
     pin::pin,
     rc::Rc,
     sync::{
-        Arc, Condvar, Mutex, OnceLock, PoisonError,
+        Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -50,8 +50,8 @@ const FRAME_WORKERS: usize = 2;
 /// tecla e clique até o navegador fechar. Link, `location`, formulário, `target`, `window.open` e `iframe` viram uma
 /// navegação cancelada aqui, que o `Page.frameScheduledNavigation` entrega ao app. Sem `Runtime.enable` nem binding:
 /// site que detecta automação veria o Runtime ligado.
-const EXTERNAL_SCHEMES: &str = r#"(() => {
-    const kept = /^(https?|about|data|blob|file|javascript|wss?|filesystem|view-source|devtools|chrome|chrome-extension|chrome-untrusted|edge):$/i;
+const EXTERNAL_SCHEMES_JS: &str = r#"(() => {
+    const kept = new RegExp('^(' + __KEPT__ + '):$', 'i');
     const outside = (u) => { try { return !kept.test(new URL(u, location.href).protocol); } catch { return false; } };
     const go = (u) => { const r = navigation.navigate(new URL(u, location.href).href); r.committed.catch(() => {}); r.finished.catch(() => {}); };
     if (!globalThis.navigation) return;
@@ -63,13 +63,17 @@ const EXTERNAL_SCHEMES: &str = r#"(() => {
     const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
     Object.defineProperty(HTMLIFrameElement.prototype, 'src', { ...src, set(v) { if (outside(String(v))) return go(String(v)); src.set.call(this, v); } });
     const setAttribute = Element.prototype.setAttribute;
-    Element.prototype.setAttribute = function (name, value) {
-        if (this instanceof HTMLIFrameElement && String(name).toLowerCase() === 'src' && outside(String(value))) return go(String(value));
+    HTMLIFrameElement.prototype.setAttribute = function (name, value) {
+        if (String(name).toLowerCase() === 'src' && outside(String(value))) return go(String(value));
         return setAttribute.call(this, name, value);
     };
     const open = window.open;
     window.open = function (u, ...rest) { if (u != null && outside(String(u))) { go(String(u)); return null; } return open.call(this, u, ...rest); };
 })();"#;
+
+/// O script com a lista de `model::BROWSER_SCHEMES`: uma lista só decide o que fica na página e o que vai ao sistema.
+static EXTERNAL_SCHEMES: LazyLock<String> =
+    LazyLock::new(|| EXTERNAL_SCHEMES_JS.replace("__KEPT__", &format!("'{}'", model::BROWSER_SCHEMES.join("|"))));
 
 /// Pool compartilhado de decodificação de quadros PNG: mantém poucas threads fixas em vez de uma por aba/cartão.
 struct FramePool {
@@ -779,7 +783,7 @@ impl Starter {
         let mut patterns = vec![json!({"resourceType": "Document", "requestStage": "Request"})];
         let external = document.is_none().then(|| {
             patterns.push(json!({"resourceType": "Document", "requestStage": "Response"}));
-            session.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": EXTERNAL_SCHEMES, "runImmediately": true}))
+            session.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": &*EXTERNAL_SCHEMES, "runImmediately": true}))
         });
         // Com SOCKS, `0.0.0.0` e `[::]` iriam direto a este computador: todo pedido a eles para e vira `localhost`.
         if proxied { patterns.extend(["*://0.0.0.0*", "*://[::]*"].map(|p| json!({"urlPattern": p, "requestStage": "Request"}))); }
@@ -1733,6 +1737,13 @@ mod tests {
             json!(["Fetch.continueRequest", {"requestId": "R2"}]),
             json!(["Fetch.continueRequest", {"requestId": "R3"}]),
         ]);
+    }
+
+    /// A página cancela exatamente o que o app manda ao sistema: o script leva a lista do `model`.
+    #[test]
+    fn the_page_script_keeps_the_same_schemes_the_app_keeps() {
+        assert!(!super::EXTERNAL_SCHEMES.contains("__KEPT__"));
+        assert!(super::EXTERNAL_SCHEMES.contains(&crate::browser::model::BROWSER_SCHEMES.join("|")));
     }
 
     #[test]

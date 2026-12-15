@@ -122,8 +122,8 @@ pub fn allowed_request(address: &str) -> bool {
     allowed_navigation(address) || ["about:", "blob:", "data:"].iter().any(|p| address.starts_with(p))
 }
 
-/// Esquemas que ficam no navegador: web, documentos dele e páginas internas.
-const BROWSER_SCHEMES: [&str; 16] = ["http", "https", "about", "data", "blob", "file", "javascript", "ws", "wss", "filesystem",
+/// Esquemas que ficam no navegador: web, documentos dele e páginas internas. O script da página usa a mesma lista.
+pub const BROWSER_SCHEMES: [&str; 16] = ["http", "https", "about", "data", "blob", "file", "javascript", "ws", "wss", "filesystem",
     "view-source", "devtools", "chrome", "chrome-extension", "chrome-untrusted", "edge"];
 
 /// Esquemas que nenhuma página abre: no Windows rodam código ou entregam a credencial da rede sem outra pergunta
