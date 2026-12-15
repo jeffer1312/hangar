@@ -207,6 +207,11 @@ export function wheelZoom(pending: number, deltaY: number): { action: PageZoomAc
   return { action: total < 0 ? 'in' : 'out', pending: 0 };
 }
 
+// Endereço que só existe na máquina da sessão: o celular abriria o próprio 127.0.0.1.
+export function localSiteUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|[^/?#:]+\.localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|\[::1?\])(:\d+)?([/?#]|$)/i.test(url);
+}
+
 // Site (modo URL) só vive no nativo; fora dele o cartão abre o endereço e não há o que ampliar.
 export function pageExpandable(ref: HtmlPageRef, state: PageFetchState): boolean {
   return !ref.url && state === 'ready';

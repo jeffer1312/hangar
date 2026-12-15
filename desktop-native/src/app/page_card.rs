@@ -2,6 +2,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
+    net::IpAddr,
     rc::{Rc, Weak},
 };
 
@@ -9,6 +10,9 @@ use serde::Deserialize;
 
 use super::*;
 use crate::browser::{Engine, Pointer};
+
+mod site;
+use site::{loopback_site, swap_origin};
 
 pub const LIVE_MAX: usize = 4;
 const MIN: u32 = 80;
@@ -408,9 +412,25 @@ struct PageView {
     pressed: bool,
     /// Recolhida: só o cabeçalho, sem motor nem quadro guardado, para liberar memória e CPU.
     collapsed: bool,
+    /// Site local de sessão de outra máquina: (origem de lá, origem do repasse aqui). A mesma nos dois lados quando o
+    /// repasse descobriu que a máquina é esta.
+    tunnel: Option<(String, String)>,
+    /// Motivo do erro do cartão, quando o app sabe (o repasse que não abriu).
+    error: Option<String>,
 }
 
 impl PageView {
+    /// O endereço que o Chromium desta máquina abre: na origem do repasse, quando há.
+    fn local_url(&self, url: &str) -> String {
+        self.tunnel.as_ref().map_or_else(|| url.to_owned(), |(there, here)| swap_origin(url, there, here))
+    }
+
+    /// O endereço na máquina da sessão: o que o cartão mostra e guarda, e o que o painel com o SOCKS dela abre.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
+    fn remote_url(&self, url: &str) -> String {
+        self.tunnel.as_ref().map_or_else(|| url.to_owned(), |(there, here)| swap_origin(url, here, there))
+    }
+
     /// As imagens da visão que sai, para o atlas soltar.
     fn images(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + use<> {
         self.last_frame.take().into_iter().chain(self.shot.take().map(|(_, _, image)| image))
@@ -764,6 +784,7 @@ impl Hangar {
     fn drive_page(&mut self, id: &str, cx: &mut Context<Self>) {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return };
         let width = self.pages.width.get();
+        let remote = self.session_is_remote();
         let Some(view) = self.pages.views.get_mut(id) else { return };
         if view.busy || matches!(view.state, ViewState::Error | ViewState::Expired) { return; }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -790,7 +811,12 @@ impl Hangar {
                     });
                 }).detach();
             } else if view.running.is_none() && !view.parked {
-                self.start_page_engine(id, cx);
+                let forward = view.page.url.clone().filter(|_| remote && view.tunnel.is_none())
+                    .and_then(|site| loopback_site(&site).map(|(port, host)| (site, port, host)));
+                match forward {
+                    Some((site, port, host)) => self.forward_site(id, site, port, host, cx),
+                    None => self.start_page_engine(id, cx),
+                }
             }
             return;
         }
@@ -834,7 +860,7 @@ impl Hangar {
     fn start_page_engine(&mut self, id: &str, cx: &mut Context<Self>) {
         let (handle, width) = (self.pages.window, self.pages.width.get());
         let Some(view) = self.pages.views.get_mut(id) else { return };
-        let (url, html) = (view.page.url.clone(), view.html.clone());
+        let (url, html) = (view.page.url.as_deref().map(|url| view.local_url(url)), view.html.clone());
         if url.is_none() && html.is_none() { return; }
         // Tema próprio nasce no branco; seguindo o app, usa o fundo sólido do cartão quando há superfície opaca atrás.
         let style = view.page.style(card_background(view.page.own_theme));
@@ -987,7 +1013,7 @@ impl Hangar {
             if view.running.is_some() { Engine::hold_pages_idle(cx); }
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             if let Some(running) = view.running.take() && view.page.url.is_some() && let Some(at) = running.at {
-                view.page.url = Some(at);
+                view.page.url = Some(view.remote_url(&at));
             }
             let cover = view.last_frame.take();
             (view.parked, view.pressed) = (false, false);
@@ -1004,11 +1030,54 @@ impl Hangar {
         if let Some(view) = self.pages.views.get_mut(id) {
             let shot = view.shot.take().map(|(_, _, image)| image);
             (view.state, view.busy, view.html, view.no_image) = (ViewState::Loading, false, None, false);
+            (view.tunnel, view.error) = (None, None);
             view.live = self.pages.live;
             release(shot.into_iter().collect(), cx);
         }
         self.remeasure_page(id);
         cx.notify();
+    }
+
+    /// Site local de sessão de outra máquina: abre o repasse da porta (o mesmo da seção Portas) e guarda as duas origens.
+    /// Enquanto isso o cartão fica carregando; a falha vira o erro do cartão, com o motivo. Sem motor, abre no navegador
+    /// do sistema quando o repasse sobe.
+    fn forward_site(&mut self, id: &str, site: String, port: u16, host: Option<IpAddr>, cx: &mut Context<Self>) {
+        let (server, session) = (self.open_server(), self.side_key());
+        let opening = self.forward_port_for(&server, port, host, session, false, cx);
+        let Some(view) = self.pages.views.get_mut(id) else { return };
+        let Some(opening) = opening else {
+            (view.state, view.error) = (ViewState::Error, Some(tr("ports_err_network")));
+            return;
+        };
+        view.busy = true;
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = opening.wait().await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(view) = this.pages.views.get_mut(&id) else { return };
+                view.busy = false;
+                let scheme = site.split_once("://").map_or("http", |(scheme, _)| scheme);
+                match result {
+                    Some(Ok(local)) => view.tunnel = Some((site.clone(), format!("{scheme}://localhost:{local}"))),
+                    Some(Err(crate::port_forward::OpenError::SameMachine)) => view.tunnel = Some((site.clone(), site.clone())),
+                    Some(Err(error)) => (view.state, view.error) = (ViewState::Error, Some(super::ports_panel::open_text(error))),
+                    // Parado antes de abrir (Parar em Portas): para o cartão é o repasse que caiu.
+                    None => (view.state, view.error) = (ViewState::Error, Some(super::ports_panel::forward_text(crate::port_forward::ForwardError::Dropped))),
+                }
+                let outside = (!view.live && view.tunnel.is_some()).then(|| view.local_url(&site));
+                if let Some(url) = outside { cx.open_url(&url); }
+                this.remeasure_page(&id);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// "Abrir no navegador" do site sem motor: local de sessão de outra máquina vai pelo repasse, como em Portas.
+    fn open_site_outside(&mut self, id: &str, url: String, cx: &mut Context<Self>) {
+        match self.session_is_remote().then(|| loopback_site(&url)).flatten() {
+            Some((port, host)) => if !self.pages.views.get(id).is_some_and(|v| v.busy) { self.forward_site(id, url, port, host, cx) },
+            None => cx.open_url(&url),
+        }
     }
 
     /// Baixa a casca isolada pelo `Api` (token no cabeçalho, nunca na URL), grava numa cópia privada e a abre.
@@ -1039,7 +1108,7 @@ impl Hangar {
         let Some(view) = self.pages.views.get(id) else { return };
         if !expandable(view.state, view.live, view.page.url.is_some(), view.no_image) { return; }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        let start = view.page.url.clone().map(|url| view.running.as_ref().and_then(|r| r.at.clone()).unwrap_or(url));
+        let start = view.page.url.as_deref().map(|url| view.running.as_ref().and_then(|r| r.at.clone()).unwrap_or_else(|| view.local_url(url)));
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let start = None;
         let source = page_fullscreen::Source { page: view.page.clone(), html: view.html.clone(), live: view.live, start, plain: false };
@@ -1083,6 +1152,7 @@ impl Hangar {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             running: None,
             parked: false, last_frame: None, shot: None, no_image: false, focus: cx.focus_handle(), gesture: None, origin: Rc::default(), pressed: false, collapsed: false,
+            tunnel: None, error: None,
         }).row = row;
         if let Some(view) = self.pages.views.get(&id).filter(|v| v.collapsed) {
             let title = div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(view.page.title.clone());
@@ -1112,10 +1182,13 @@ impl Hangar {
             ViewState::Expired => return note(tr_shared("page_expired", &[])).into_any_element(),
             ViewState::Error => {
                 let retry = id.clone();
-                return h_flex().id(SharedString::from(format!("page-error-{id}"))).gap_2().role(Role::Alert)
-                    .child(note(tr_shared("page_error", &[("title", &title)])))
-                    .child(Button::new(SharedString::from(format!("page-retry-{id}"))).ghost().xsmall().label(tr_shared("page_retry", &[]))
-                        .on_click(cx.listener(move |this, _, _, cx| this.retry_page(&retry, cx))))
+                let reason = view.error.clone().map(|reason| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(reason));
+                return v_flex().id(SharedString::from(format!("page-error-{id}"))).role(Role::Alert)
+                    .child(h_flex().gap_2()
+                        .child(note(tr_shared("page_error", &[("title", &title)])))
+                        .child(Button::new(SharedString::from(format!("page-retry-{id}"))).ghost().xsmall().label(tr_shared("page_retry", &[]))
+                            .on_click(cx.listener(move |this, _, _, cx| this.retry_page(&retry, cx)))))
+                    .children(reason)
                     .into_any_element();
             }
             _ => {}
@@ -1128,7 +1201,7 @@ impl Hangar {
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(url.clone()))
                     .child(Button::new(SharedString::from(format!("page-open-{id}"))).ghost().xsmall().icon(IconName::ExternalLink)
                         .label(tr_shared("page_open_browser", &[]))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))))
+                        .on_click({ let id = id.clone(); cx.listener(move |this, _, _, cx| this.open_site_outside(&id, url.clone(), cx)) }))
                     .child(toggle_button(&id, false, cx)))
                 .into_any_element();
         }
@@ -1162,7 +1235,9 @@ impl Hangar {
             let framed = view.running.as_ref().is_some_and(|r| r.framed);
             // O site tem altura fixa e rola por dentro: a roda é sempre dele.
             let inside = view.page.url.is_some() || scrolls_inside(&view.page, width, view.reported, cap);
-            let site = view.page.url.clone().map(|start| view.running.as_ref().and_then(|r| r.at.clone()).unwrap_or(start));
+            // Mostra o endereço de lá; o painel do Linux tem o SOCKS da sessão e abre o de lá, o do Windows abre o repasse.
+            let site = view.page.url.clone().map(|start| view.running.as_ref().and_then(|r| r.at.as_deref()).map_or(start, |at| view.remote_url(at)));
+            let panel = site.as_deref().map(|at| if cfg!(target_os = "linux") { at.to_owned() } else { view.local_url(at) });
             let (paint, origin, width_cell, mark) = (self.pages.paint.clone(), view.origin.clone(), self.pages.width.clone(), id.clone());
             let shown = if self.window_tray.hidden { None } else { engine.clone() };
             let latch = self.pages.wheel_latch.clone();
@@ -1229,12 +1304,12 @@ impl Hangar {
                 }));
             let strip = match site {
                 Some(at) => {
-                    let panel = at.clone();
+                    let panel = panel.unwrap_or_else(|| at.clone());
                     h_flex().gap_2()
                         .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(at))
                         .child(Button::new(SharedString::from(format!("page-panel-{id}"))).ghost().xsmall().icon(IconName::PanelRight)
                             .label(tr("page_open_panel"))
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_in_browser_panel(panel.clone(), window, cx))))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_port_page(panel.clone(), window, cx))))
                 }
                 None => h_flex().gap_2().child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(title)),
             };

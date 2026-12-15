@@ -11339,6 +11339,7 @@
   "page_retry": "Tentar de novo",
   "page_expired": "Esta página foi apagada quando a sessão foi encerrada",
   "page_open_browser": "Abrir no navegador",
+  "page_site_local": "Endereço local do computador da sessão: abre no app desktop, não no celular.",
   "page_no_image": "Sem prévia: o servidor não tem Chromium",
   "page_fullscreen": "Tela cheia",
   "page_fullscreen_title": "{title} em tela cheia",

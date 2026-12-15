@@ -598,6 +598,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Conteúdo da conversa
 
+- **A sessão sabe de onde o dono escreveu, sem marca na conversa.** O envio da pessoa leva
+  `X-Hangar-Client` (`desktop`, `ios`, `android`, `pwa`; sem ele, o user-agent do app do celular), e o
+  `/input` do dono grava a origem em `~/.hangar/origem-mensagens.json` (`hangar_agent_hooks::origin`)
+  ANTES da entrega. O `nav-hook` põe uma linha só no contexto do agente: celular, desktop desta ou de
+  outra máquina; recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
+  prefixo. `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o
+  celular só avisa, e a tool avisa a sessão; o recado de pergunta de filha leva os caminhos que ela
+  citou. Evidência em [plataforma.md](#origem-da-mensagem-do-dono-14122026).
 - **Arquivo citado na conversa é LEGÍVEL e EDITÁVEL; a citação é o consentimento.** Fora da raiz
   da sessão a política de caminho é a citação no transcript verificado, não a raiz — e é a mesma
   para o `GET` e para o `POST` de `/file/text`. Leitura e escrita usam o núcleo Rust:
@@ -8558,3 +8566,26 @@ O Codex sem terminal e o Antigravity recebem o mesmo auxiliar pelo proxy (`jev_a
 por `jev_pairs` e `codex_launch::jev_env`); o `JEV_TEXTO_*`/`JEV_AUX_*` que o ambiente do servidor trouxer
 sai antes, porque o `JEV_TEXTO_*` posto venceria o do proxy no `hangar-preview`. As chamadas que caem para
 a sessão (#739) não entram na soma.
+
+## Origem da mensagem do dono (14/12/2026)
+
+Caso que motivou: o dono acompanhava pelo celular uma sessão filha que mostrou um mock por `html_render`
+com `url` `http://127.0.0.1:<porta>` e citou os prints só dentro da pergunta. O cartão do celular abria o
+127.0.0.1 do próprio celular; o desktop noutra máquina abria o `localhost` dela ("conexão recusada"); e a
+pergunta repassada pelo pai chegou sem as imagens. O servidor já sabia o aparelho (o diário mostrava
+`Hangar/<build> CFNetwork … Darwin` em cada mensagem do iPhone), mas nada disso chegava à sessão.
+
+Decisão: a origem vai ao agente pelo `nav-hook`, que já põe contexto em cada prompt e é invisível na
+conversa (o leitor do transcript trata `hook_additional_context` como anexo silencioso). Descartados:
+
+- Prefixo no texto (`[origem: celular]`): apareceria nos três apps e quebraria a confirmação da fila,
+  que casa o texto cru da mensagem com o transcript.
+- Presença (que app está com a sessão aberta agora): o dono costuma ter celular e desktop abertos juntos;
+  a última mensagem diz melhor onde ele está.
+
+O registro guarda as 40 mensagens mais novas do dono com sessão, app, se o app está na máquina da sessão
+(pedido de loopback sem `X-Forwarded-For`) e o começo da mensagem (80 caracteres, espaços juntados). O
+gancho casa a mensagem do prompt pelo começo (mensagem curta casa inteira) na sessão dele, até um dia
+atrás; sem casar, não diz nada (mensagem digitada no terminal não passa pelo `/input`). Gravar antes da
+entrega é o que faz o gancho, disparado pela entrega, já achar a linha. O navegador do PC não se
+identifica (o `deviceIdentity` da web só existe em tela de toque) e fica sem linha.

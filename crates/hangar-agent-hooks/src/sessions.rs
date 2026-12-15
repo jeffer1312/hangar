@@ -45,6 +45,12 @@ pub(crate) fn text(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Option
     Some(format!("{HEADER}\n{}", lines.join("\n")))
 }
 
+/// O nome atual desta sessão, pela mesma regra da lista.
+pub(crate) fn own_name(context: &Context, panes: &Panes<'_>) -> Option<String> {
+    let (_, keys) = sidecars(context);
+    me(context, &keys, panes.listing())
+}
+
 /// Nome → cwd e chave → nome das sessões sem terminal. Sidecar em escrita ou torto fica fora sem
 /// esconder os outros.
 fn sidecars(context: &Context) -> (BTreeMap<String, String>, BTreeMap<String, String>) {

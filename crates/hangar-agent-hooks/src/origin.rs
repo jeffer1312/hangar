@@ -1,0 +1,132 @@
+//! De onde o dono mandou cada mensagem: o servidor grava no `/input` (`record`) e o `nav-hook` põe uma linha
+//! no contexto do prompt (`text`). A linha vai só ao agente, como a lista de sessões; a conversa não a mostra.
+use regex::Regex;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+/// Mensagens lembradas: a fila entrega bem antes de 40 mensagens novas do dono chegarem.
+const KEEP: usize = 40;
+/// O começo da mensagem que a identifica no prompt que o agente recebe.
+const START_CHARS: usize = 80;
+/// Mensagem do dono casa com registro de até um dia (a fila pode segurar uma mensagem por horas).
+const MATCH_SECS: f64 = 24.0 * 3600.0;
+/// Recado de outra sessão diz onde o dono falou por último, se foi há menos disso.
+const LAST_SEEN_SECS: f64 = 6.0 * 3600.0;
+const FAR: &str = "Lá não abre endereço local desta máquina (127.0.0.1, localhost): página vai pelo `html_render` com `html`, \
+    nunca com `url` local; imagem vai pelo caminho absoluto numa linha de texto da resposta, nunca só dentro da pergunta.";
+const OTHER_DESKTOP: &str = "Endereço local desta máquina (127.0.0.1, localhost) só abre lá pela `url` do `html_render`, que o \
+    app repassa; link solto para ele não abre.";
+
+/// Um gravador por vez: o `/input` de duas sessões ao mesmo tempo não perde a linha de uma delas.
+static WRITE: Mutex<()> = Mutex::new(());
+static RELAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\[(de|grupo|de fora|painel):").unwrap());
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client { Phone, Desktop }
+
+impl Client {
+    fn as_str(self) -> &'static str {
+        match self { Self::Phone => "celular", Self::Desktop => "desktop" }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value { "celular" => Some(Self::Phone), "desktop" => Some(Self::Desktop), _ => None }
+    }
+}
+
+fn file(home: &Path) -> PathBuf { home.join(".hangar").join("origem-mensagens.json") }
+
+fn start(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(START_CHARS).collect() }
+
+fn read(path: &Path) -> Vec<Value> {
+    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| value.as_array().cloned()).unwrap_or_default()
+}
+
+/// Grava a mensagem do dono à sessão `session`; `local` = o app está na máquina da sessão.
+pub fn record(home: &Path, session: &str, client: Client, local: bool, text: &str, now: f64) -> std::io::Result<()> {
+    let _one = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    let path = file(home);
+    let mut entries = read(&path);
+    entries.push(json!({"sessao": session, "cliente": client.as_str(), "local": local, "inicio": start(text), "ts": now}));
+    let kept = &entries[entries.len().saturating_sub(KEEP)..];
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
+    hangar_core::fs::atomic_write(&path, &serde_json::to_vec(kept).map_err(std::io::Error::other)?)
+}
+
+/// Mensagem curta casa inteira ("sim" não casa com "sim, pode"); a longa, pelo começo gravado.
+fn same_message(wanted: &str, start: &str) -> bool {
+    !start.is_empty() && if start.chars().count() < START_CHARS { wanted == start } else { wanted.starts_with(start) }
+}
+
+fn ts(entry: &Value) -> f64 { entry["ts"].as_f64().unwrap_or(0.0) }
+
+fn origin(entry: &Value) -> Option<(Client, bool)> {
+    Some((Client::parse(entry["cliente"].as_str()?)?, entry["local"].as_bool().unwrap_or(false)))
+}
+
+fn describe((client, local): (Client, bool)) -> (&'static str, Option<&'static str>) {
+    match (client, local) {
+        (Client::Phone, _) => ("pelo celular", Some(FAR)),
+        (Client::Desktop, true) => ("pelo app desktop desta máquina", None),
+        (Client::Desktop, false) => ("pelo app desktop de outra máquina", Some(OTHER_DESKTOP)),
+    }
+}
+
+fn line(head: String, advice: Option<&str>) -> String {
+    match advice { Some(advice) => format!("{head} {advice}"), None => head }
+}
+
+/// A linha do contexto para o prompt `prompt` da sessão `me`; `None` sem registro que diga a origem.
+pub(crate) fn text(prompt: &str, me: Option<&str>, home: &Path, now: f64) -> Option<String> {
+    let entries = read(&file(home));
+    if RELAY.is_match(prompt) {
+        let last = entries.iter().rev().find(|entry| now - ts(entry) < LAST_SEEN_SECS)?;
+        let (how, advice) = describe(origin(last)?);
+        let minutes = ((now - ts(last)) / 60.0).round().max(0.0) as u64;
+        return Some(line(format!("[hangar] Recado de sessão, não do dono. O dono falou por último {how}, há {minutes} min."), advice));
+    }
+    let wanted = start(prompt);
+    if wanted.is_empty() { return None; }
+    let found = entries.iter().rev().filter(|entry| now - ts(entry) < MATCH_SECS)
+        .filter(|entry| me.is_none_or(|me| entry["sessao"].as_str() == Some(me)))
+        .find(|entry| entry["inicio"].as_str().is_some_and(|start| same_message(&wanted, start)))?;
+    let (how, advice) = describe(origin(found)?);
+    Some(line(format!("[hangar] O dono mandou esta mensagem {how}."), advice))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_message_gets_the_far_advice_and_desktop_here_gets_none() {
+        let home = tempfile::tempdir().unwrap();
+        record(home.path(), "s1", Client::Phone, false, "faz o mock   da tela", 100.0).unwrap();
+        record(home.path(), "s2", Client::Desktop, true, "outra coisa", 110.0).unwrap();
+        let phone = text("faz o mock da tela", Some("s1"), home.path(), 120.0).unwrap();
+        assert!(phone.contains("pelo celular") && phone.contains("127.0.0.1"), "{phone}");
+        assert_eq!(text("outra coisa", Some("s2"), home.path(), 120.0).as_deref(),
+            Some("[hangar] O dono mandou esta mensagem pelo app desktop desta máquina."));
+        assert_eq!(text("faz o mock da tela", Some("s2"), home.path(), 120.0), None, "registro de outra sessão não vale");
+        assert_eq!(text("digitada no terminal", Some("s1"), home.path(), 120.0), None);
+    }
+
+    #[test]
+    fn relay_says_where_the_owner_spoke_last() {
+        let home = tempfile::tempdir().unwrap();
+        record(home.path(), "pai", Client::Phone, false, "oi", 0.0).unwrap();
+        let relay = text("[de: pai] faça X", Some("filha"), home.path(), 600.0).unwrap();
+        assert!(relay.starts_with("[hangar] Recado de sessão, não do dono. O dono falou por último pelo celular, há 10 min."), "{relay}");
+        assert_eq!(text("[de: pai] faça X", Some("filha"), home.path(), LAST_SEEN_SECS + 1.0), None);
+    }
+
+    #[test]
+    fn only_the_last_entries_are_kept() {
+        let home = tempfile::tempdir().unwrap();
+        for n in 0..KEEP + 5 { record(home.path(), "s", Client::Desktop, false, &format!("m{n}"), n as f64).unwrap(); }
+        assert_eq!(read(&file(home.path())).len(), KEEP);
+        assert_eq!(text("m0", Some("s"), home.path(), 50.0), None);
+    }
+}

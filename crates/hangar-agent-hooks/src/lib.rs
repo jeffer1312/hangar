@@ -10,6 +10,7 @@ pub mod log;
 mod marker;
 mod memory;
 pub mod nav;
+pub mod origin;
 pub mod preview;
 mod sessions;
 pub mod state;
@@ -89,11 +90,20 @@ fn nav_hook(stdin: &[u8], context: &Context) -> Outcome {
     let panes = nav::Panes::new(context);
     let hint = nav::hint_or_log(stdin, context, &panes);
     let roster = sessions::text(stdin, context, &panes);
-    let text = match (hint, roster) {
-        (Some(hint), Some(roster)) => Some(format!("{hint}\n\n{roster}")),
-        (hint, roster) => hint.or(roster),
-    };
-    nav::output(text.as_deref())
+    let origin = origin_text(stdin, context, &panes);
+    let text = [origin, hint, roster].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    nav::output(Some(text.as_str()).filter(|text| !text.is_empty()))
+}
+
+/// A origem da mensagem do dono (`origin`); aviso automático não tem dono.
+fn origin_text(stdin: &[u8], context: &Context, panes: &nav::Panes<'_>) -> Option<String> {
+    if input::parse(&input::decode(stdin))?.get("hook_event_name").and_then(serde_json::Value::as_str) != Some("UserPromptSubmit") {
+        return None;
+    }
+    let prompt = nav::prompt(stdin);
+    if nav::notification(&prompt) { return None; }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    origin::text(&prompt, sessions::own_name(context, panes).as_deref(), context.home.as_ref()?, now)
 }
 
 /// O subcomando inteiro: stdin do agente, ambiente do processo, saídas e código.
