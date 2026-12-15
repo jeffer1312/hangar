@@ -273,14 +273,17 @@ pub(crate) async fn route_write(runtime: &RuntimeRegistry, name: &str, route: Wr
     if decide(route, provider, target.terminal) == Owner::Refused {
         return Write::Failed(RuntimeError::new(ROUTE_UNAVAILABLE, "esta ação não existe para este tipo de sessão; nada foi enviado"));
     }
+    // Sem retrato no prazo: o ator pode estar preso, e nada que espere a resposta dele passa adiante.
+    let unanswered = target.busy;
     if target.busy { target.healthy = runtime.settle_busy(name, &target).await; }
     // Exceção da entrada doente: o modo de permissão do Codex sem terminal cujo processo caiu e não voltou
     // é lido e gravado no arquivo da sessão, e vale na próxima subida (como no Python).
     if !target.healthy && route == WriteRoute::CodexPermission && dead_headless_codex(&target).await { return Write::Rust(pass_in, target); }
     // Tirar, editar e mover na fila sem terminal mexem só na fila do ator, que atende com o agente fora do ar:
     // sem isto, a mensagem de uma sessão que não consegue reabrir não sai da fila. Sem pedir a reabertura aqui:
-    // ela pararia o ator e cancelaria a ação já admitida; os outros caminhos de escrita e o SSE a pedem.
-    if !target.healthy && !target.terminal && route.queue_only() { return Write::Rust(pass_in, target); }
+    // ela pararia o ator e cancelaria a ação já admitida; os outros caminhos de escrita e o SSE a pedem. Só com o
+    // ator respondendo: preso, a ação ficaria esperando sem prazo.
+    if !target.healthy && !target.terminal && !unanswered && route.queue_only() { return Write::Rust(pass_in, target); }
     if !target.healthy {
         // O 503 fica; a reabertura que o Python fazia antes de entregar é pedida agora.
         runtime.request_reopen(name);

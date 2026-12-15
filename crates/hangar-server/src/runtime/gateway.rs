@@ -3723,7 +3723,8 @@ impl RuntimeRegistry {
     pub async fn queue_actions(&self,name:&str) -> Option<bool> {
         let handle = self.entries.lock().await.values().filter(|e|e.name==name).max_by_key(|e|e.generation).map(|e|e.handle.clone());
         match handle {
-            Some(handle) if !handle.has_terminal() => Some(true),
+            // Só com o ator respondendo ao retrato; sem resposta, o painel fica como estava.
+            Some(handle) if !handle.has_terminal() => probe(&handle).await.map(|_| true),
             _ => self.write_health(name).await,
         }
     }

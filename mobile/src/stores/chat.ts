@@ -869,7 +869,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         // Entrada já consumida que a tela não tem vem do reenvio da fila, de um trecho não carregado: no fim da
         // conversa ela ficaria fora do lugar, que é o do /history.
         if (ev.id.startsWith('queued-') && ev.queued_consumed && !ev.queued_confirmed && !idIndex.has(ev.id)
-          && !useChatStore.getState().pending.length) return;
+          && !useChatStore.getState().pending.some((p) => sameMessage(p.text, ev.text ?? ''))) return;
         ingest(ev);
         noteApplied(pos);
       } catch {

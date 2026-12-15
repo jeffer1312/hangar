@@ -1224,7 +1224,10 @@ fn find_cards(jsonl: &Path, pages: &[(&str, u64)]) -> std::io::Result<(Vec<bool>
     use std::io::{Read, Seek, SeekFrom};
     const BLOCK: usize = 1 << 20;
     let mut file = std::fs::File::open(jsonl)?;
-    let start = pages.iter().map(|(_, from)| *from).min().unwrap_or(0).min(file.metadata()?.len());
+    // Transcript regravado menor: a procura de cada página recomeça no fim atual dele.
+    let len = file.metadata()?.len();
+    let pages: Vec<(&str, u64)> = pages.iter().map(|(id, from)| (*id, (*from).min(len))).collect();
+    let start = pages.iter().map(|(_, from)| *from).min().unwrap_or(0);
     // O que fica do bloco anterior: um id cortado na borda aparece inteiro no seguinte.
     let keep = pages.iter().map(|(id, _)| id.len()).max().unwrap_or(0).saturating_sub(1);
     let finders: Vec<_> = pages.iter().map(|(id, _)| memchr::memmem::Finder::new(id.as_bytes())).collect();
@@ -1454,7 +1457,9 @@ impl Hubs {
             Ok(read) => read,
             Err(e) => {
                 // Sem ler o transcript, todas voltam: a antiga pode reaparecer no fim, e o diário diz por quê.
-                tracing::warn!(session = %name, error = %e, "reenvio das páginas sem ler o transcript");
+                if crate::warn_limit::allow(Some(name), "page_replay_unreadable") {
+                    tracing::warn!(session = %name, error = %e, "reenvio das páginas sem ler o transcript");
+                }
                 return kept.into_iter().map(|(_, _, frame)| frame).collect();
             }
         };

@@ -219,6 +219,8 @@ export function mergeHistoryWithLiveRetiring(
   // Filas que vieram no próprio REST podem ser posteriores às mensagens reais dele.
   // A que sumiu da cauda não é aposentada: se ainda estiver na fila, o reenvio do SSE a traz de volta. Ela segue
   // como dona possível da mensagem real de mesmo texto, para não aposentar a outra no lugar dela.
-  const dropped = current.filter(gone);
+  // Só as que saíram da tela, e só as que chegaram ao agente: a descartada nunca vira mensagem real.
+  const shownAfter = new Set(events);
+  const dropped = current.filter((e) => gone(e) && !shownAfter.has(e) && (e.queued_delivered === true || !!e.queued_consumed));
   return retireQueuedCoveredBy(events, fresh, [...retiredBefore, ...dropped], options.retireQueuedFromCurrent ? onScreen : undefined);
 }
