@@ -953,6 +953,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
+- **O worker de narração da ferramenta de vídeo é o único Python fora das ferramentas de git e CI.**
+  `site/tools/video/colab/omnivoice_job.py` roda só numa VM do Google Colab, mandado pela
+  `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
+  Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Worker Python da narração no Colab (14/12/2026)
+
+PR #988. A segunda voz da ferramenta de vídeo é o OmniVoice (k2-fsa), que só existe como pacote Python sobre
+torch e precisa de GPU. Ele roda numa VM do Google Colab, ligada pela CLI `colab` só durante a síntese, e o worker
+que gera as falas é Python porque roda dentro desse interpretador. No Colab, o `pip install omnivoice` no Python
+do sistema funcionou como no notebook oficial; num venv próprio, a instalação quebrou com conflito de
+`transformers` e com erro 429 do Hugging Face. O orquestrador local (contas, GPU, cache, mistura) é Node, como o
+resto da ferramenta. Nada disso chega ao servidor, ao pacote nem aos instaladores, que seguem sem Python.
 
 ## Lote de despacho da fila sem fsync (11/12/2026)
 

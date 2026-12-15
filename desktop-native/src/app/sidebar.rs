@@ -2096,8 +2096,9 @@ pub(super) fn menu_style(menu: PopupMenu) -> PopupMenu {
         .surface_style(menu_surface_look())
         .list_style(menu_list_look())
         .item_height(menu_item_height())
+        .fit_window()
         .item_style(menu_item_look())
-        .separator_style(StyleRefinement::default().border_b_0().h(px(1.)).mx(px(-popup::INSET)).my(px(2.)).bg(theme::border()))
+        .separator_style(StyleRefinement::default().flex_shrink_0().border_b_0().h(px(1.)).mx(px(-popup::INSET)).my(px(2.)).bg(theme::border()))
         .label_renderer(|label, _, _| menu_label(label.to_string()))
         .key_renderer(|key, _, _| popup::key_hint("").child(key.appearance(false))))
 }
@@ -2111,7 +2112,8 @@ pub(crate) fn menu_surface_look() -> StyleRefinement {
 pub(crate) fn menu_list_look() -> StyleRefinement { StyleRefinement::default().p(px(popup::INSET)).gap(px(2.)) }
 
 pub(crate) fn menu_item_look() -> StyleRefinement {
-    StyleRefinement::default().px(px(8.)).rounded(px(7.)).text_size(px(13.)).line_height(relative(1.25))
+    // Num menu que rola, o item não encolhe para caber: a rolagem leva ao resto.
+    StyleRefinement::default().flex_shrink_0().px(px(8.)).rounded(px(7.)).text_size(px(13.)).line_height(relative(1.25))
 }
 
 pub(crate) fn menu_item_height() -> Pixels { px(28.25) }
@@ -3396,4 +3398,27 @@ mod tests {
         assert_eq!(machine_error_rows(&bare, "host", |_| Some("x".into())), vec![("nb".to_owned(), "host".to_owned(), "x".to_owned())], "sem entrada salva, o nome da conexão");
     }
 
+
+    #[gpui::test]
+    fn styled_long_menu_opens_whole_when_it_fits_the_window(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, div, px, size};
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        struct Host(Entity<PopupMenu>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(div().debug_selector(|| "menu".into()).child(self.0.clone()))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            Host(PopupMenu::build(window, cx, |menu, _, _| {
+                (0..22).fold(super::menu_style(menu), |menu, i| menu.item(PopupMenuItem::new(format!("Item {i}"))))
+            }))
+        });
+        cx.simulate_resize(size(px(600.), px(800.)));
+        cx.update(|window, cx| { let _ = window.draw(cx); });
+        let height = cx.debug_bounds("menu").unwrap().size.height;
+        // Acima de 20 itens o kit rola o menu; com a janela alta ele abre inteiro, sem encolher as linhas.
+        assert!(height >= px(22. * 28.25), "altura do menu: {height:?}");
+    }
 }

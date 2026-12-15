@@ -204,7 +204,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   e a ponte sai do catálogo para não cobrar contexto de quem abre depois.
 - **Nada nasce no Python: o servidor, o pacote e os instaladores não têm Python.** O `backend/app/`
   foi apagado; rota, ponte, poller, integração e qualquer recurso novo vão para o Rust (`crates/`).
-  Python só em ferramenta do fluxo git e do CI (`scripts/`, só biblioteca padrão). Código Python que
+  Python só em ferramenta do fluxo git e do CI (`scripts/`, só biblioteca padrão) e no worker que a ferramenta de vídeo roda numa VM do Colab (`site/tools/video/colab/`). Código Python que
   volte ao servidor, ao pacote ou aos instaladores é perguntado ao usuário ANTES de escrever, dizendo
   o que é, por que o Rust sozinho não basta e o que se perde sem ele. Vale para migração, correção e
   subagente (que para e pergunta pela sessão); sem essa autorização é defeito na revisão. O

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { reviewMemoryCard, syncProblem, type MemorySync } from './memorySync';
-import { memoryMetadata, memoryScope, memoryCorrection, memorySummaryChoices, memorySettings, memorySemanticDescription, memorySemanticCost, projectMemory } from './privateMemory';
+import { memoryMetadata, memoryScope, memoryCorrection, memorySummaryChoices, sameSummaryMode, memorySettings, memorySemanticDescription, memorySemanticCost, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
@@ -30,6 +30,20 @@ it('só oferece API configurada e usa a conta do catálogo mesmo com apelido', (
   const option = memorySummaryChoices(destination,[],[]).find(c=>c.mode==='api');
   expect(option?.label).toContain(destination.api_label);
   expect(option?.api_id).toBe('destino');
+});
+
+it('oferece os modos novos só quando o servidor os anuncia e distingue harness de conta', () => {
+  const harness = {harness:{provider:'claude' as const}};
+  const account = {account:{provider:'claude' as const, account:'trabalho'}};
+  const modes = memorySummaryChoices({dream_api_available:true, openrouter_available:true,
+    claude_harness_available:true, codex_harness_available:false},[],[]).map(c=>c.mode);
+  expect(modes).toEqual(['manual','session','dream_api','openrouter',harness]);
+  expect(memorySummaryChoices({},[],[]).map(c=>c.mode)).toEqual(['manual','session']);
+  expect(sameSummaryMode(harness,{harness:{provider:'claude'}})).toBe(true);
+  expect(sameSummaryMode(harness,account)).toBe(false);
+  expect(sameSummaryMode(account,harness)).toBe(false);
+  expect(sameSummaryMode(account,{account:{provider:'claude', account:'trabalho'}})).toBe(true);
+  expect(sameSummaryMode('dream_api','openrouter')).toBe(false);
 });
 
 it('confere a ativação, recusa o servidor antigo e envia a revisão correta ao salvar', async () => {
@@ -252,4 +266,5 @@ it('distingue versões com conteúdo igual e fixação, origem ou instante difer
   expect(label).toContain(choice.hash);
   expect(label).not.toContain(m.memory_beta_star());
   expect(memoryMetadata({...choice,pinned:true})).toContain(m.memory_beta_star());
+  expect(memoryMetadata({...choice,kind:'inbox'})).toContain(m.memory_beta_inbox());
 });

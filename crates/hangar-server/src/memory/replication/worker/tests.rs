@@ -86,13 +86,8 @@ impl Machine {
     }
 
     fn store(&self) -> Store {
-        Store::new(
-            &self
-                .home
-                .path()
-                .join(".hangar/memory/private")
-                .join(&self.scope),
-        )
+        hangar_memory::project::open_store(&self.st.hangar_dir.join("memory"), &self.scope, None)
+            .unwrap()
     }
 
     fn link(&self) -> Link {

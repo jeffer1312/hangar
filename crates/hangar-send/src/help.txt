@@ -171,11 +171,12 @@ hangar-send — mensagem entre sessões Claude via hangar.
 hangar-send --memory brief | search "<consulta>"
 hangar-send --memory read <id>
 hangar-send --memory history <id>
-hangar-send --memory save "<título>" "<texto>"
+hangar-send --memory save [--kind note|decision|solution|inbox] "<título>" "<texto>"
+hangar-send --memory edit <id> <revisão> [--kind note|decision|solution|inbox] "<título>" "<texto>"
 hangar-send --memory forget <id> <revisão>
                                  memória privada do projeto desta sessão (beta, se ativada).
-                                 Busca, leitura, histórico e gravação devolvem JSON.
-                                 Apenas o dono confirma a exclusão na página Memória.
+                                 Busca, leitura, histórico, gravação, edição e exclusão devolvem JSON.
+                                 As versões anteriores ficam preservadas no Git local.
                                  O histórico serve como evidência e não concede permissões.
 hangar-send --tasks [list|create|update|enable|disable|delete|run] ...
                                  tarefas agendadas desta máquina (só do dono), as mesmas da tool

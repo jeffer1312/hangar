@@ -605,7 +605,5 @@ pub(super) fn recover_with(
 }
 
 fn file(store: &Store, name: &str) -> Result<PathBuf, Error> {
-    let path = store.root.join(name);
-    store::reject_symlink(&path)?;
-    Ok(path)
+    store.runtime_path(name)
 }

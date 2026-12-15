@@ -98,12 +98,12 @@ thiserror = "=2.0.21"
 # A mesma do lockfile do app nativo (vem pelo wgpu): a libmpv é carregada na hora, sem ligar ao binário.
 libloading = "=0.8.9"
 # Mesmas versões do desktop-native/Cargo.toml: o hangar-api entra nos dois builds.
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 # preserve_order: o tool_input reescrito sai com as chaves na ordem do dict do Python.
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 indexmap = { version = "=2.14.2", features = ["serde"] }
 hangar-api = { path = "hangar-api" }
-tokio = { version = "=1.53.1" }
+tokio = { version = "=1.53.4" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 regex = "=1.13.1"
 unicode-normalization = "=0.1.25"

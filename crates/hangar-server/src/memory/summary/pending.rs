@@ -100,6 +100,7 @@ pub(super) async fn enqueue(
         if !info.is_file() {
             return Err(Error::UnknownProject);
         }
+        super::remember_project(&dir, key, &scope.cwd);
         let (project, _) = super::in_scope(&dir, &scope, None, |_| Ok(()))?;
         let folder = location(&dir)?;
         fs::create_dir_all(&folder)?;

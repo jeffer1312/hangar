@@ -451,6 +451,19 @@ fn free_port_takes_the_tree_and_escalates_to_kill() {
     assert_eq!(*linux.host.signals.borrow(), vec![(48211, false)]);
 }
 
+/// O órfão guarda o pid do pai morto no Windows: quem nasceu antes de quem segura a porta não é filho
+/// dele e não sai junto.
+#[test]
+fn free_port_leaves_an_orphan_older_than_the_reused_parent_pid() {
+    let dir = tempfile::tempdir().unwrap();
+    let windows = LocalServer { os: Os::Windows, ..server(dir.path(), Fake::default().reply("powershell", 0, "48211\n")
+        .process(48211, "python.exe", ME, 500).child(48300, Some(48211), "node.exe", ME, 600)
+        .child(48400, Some(48211), "explorer.exe", ME, 100)) };
+    let _ = windows.free_port(&PortHolder { pid: 48211, name: "python.exe".into(), same_user: true, start_time: 500 });
+    assert!(windows.host.ran("taskkill /PID 48300 /F"));
+    assert!(!windows.host.ran("taskkill /PID 48400"));
+}
+
 /// O filho saiu com o pedido e o pid dele foi para outro processo na espera: o `SIGKILL` não vai.
 #[test]
 fn free_port_never_kills_a_reused_child_pid() {

@@ -204,7 +204,7 @@ fn invalid_publication_destination_keeps_local_history_and_writes_no_pending_bat
     std::fs::create_dir(&obstacle).unwrap();
     assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
     assert!(!b.root.join("a.md").exists());
-    assert!(!b.root.join("replica.pending").exists());
+    assert!(!b.root.join(".hangar/replica.pending").exists());
     assert_eq!(received(&b, CHANNEL).unwrap(), Cursor::default());
     assert_eq!(b.history("c").unwrap()[0].body, "Local");
     std::fs::remove_dir(&obstacle).unwrap();
@@ -220,10 +220,10 @@ fn interrupted_publication_recovers_before_acknowledging_or_accepting_a_new_edit
     edit(&a, "b", 0, "Segunda");
     let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
     status(&b).unwrap();
-    let obstacle = b.root.join("index.sqlite3");
+    let obstacle = b.root.join(".hangar/index.sqlite3");
     std::fs::create_dir(&obstacle).unwrap();
     assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
-    assert!(b.root.join("replica.pending").is_file());
+    assert!(b.root.join(".hangar/replica.pending").is_file());
     assert!(received(&b, CHANNEL).is_err());
     std::fs::remove_dir(obstacle).unwrap();
     let reopened = Store::new(&b.root);
@@ -246,7 +246,7 @@ fn interrupted_publication_retries_directory_sync_before_confirming_the_batch() 
     edit(&b, "c", 0, "Local");
     let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
     status(&b).unwrap();
-    let obstacle = b.root.join("index.sqlite3");
+    let obstacle = b.root.join(".hangar/index.sqlite3");
     if obstacle.exists() {
         fs::remove_file(&obstacle).unwrap();
     }
@@ -265,10 +265,10 @@ fn interrupted_publication_retries_directory_sync_before_confirming_the_batch() 
     });
     assert!(reached.get());
     assert!(matches!(recovery, Err(Error::Unavailable)));
-    assert!(b.root.join("replica.pending").is_file());
+    assert!(b.root.join(".hangar/replica.pending").is_file());
     assert_eq!(received(&b, CHANNEL).unwrap(), transfer.end);
     assert_eq!(b.history("b").unwrap().len(), 1);
-    assert!(!b.root.join("replica.pending").exists());
+    assert!(!b.root.join(".hangar/replica.pending").exists());
 }
 
 #[test]

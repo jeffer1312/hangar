@@ -265,7 +265,7 @@ fn paint_tunnel(bounds: Bounds<Pixels>, t: f32, yaw: f32, pitch: f32, look: Tunn
     // Linhas de constelação entre partículas próximas do mesmo arco num único path (um lote de desenho por quadro).
     let max_dist = (scale * 0.28).clamp(9., 15.);
     let max_dist_sq = max_dist * max_dist;
-    let options = StrokeOptions::default().with_line_width(0.65).with_line_cap(LineCap::Round);
+    let options = StrokeOptions { line_width: 0.65, line_cap: LineCap::Round, ..Default::default() };
     let mut path = PathBuilder::stroke(px(0.65)).with_style(PathStyle::Stroke(options));
     let mut any_edge = false;
     for i in 0..projected.len() {
