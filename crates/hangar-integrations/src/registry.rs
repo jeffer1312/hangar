@@ -253,6 +253,35 @@ impl IntegrationRegistry {
         })
     }
 
+    /// Grava o rótulo da conta conectada (sem segredo), sem mexer no resto da configuração.
+    ///
+    /// # Errors
+    ///
+    /// Retorna [`RegistryError::Validation`] para rótulo inválido, [`RegistryError::NotFound`] se a
+    /// integração não existir, ou erros de corrupção/E/S.
+    pub fn set_account_label(
+        &self,
+        id: &str,
+        label: Option<String>,
+    ) -> Result<IntegrationConfig, RegistryError> {
+        self.mutate(|file| {
+            let entry = file
+                .integrations
+                .iter_mut()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
+            if entry.account_label == label {
+                return Ok((entry.clone(), false));
+            }
+            let mut next = entry.clone();
+            next.account_label = label;
+            next.updated_at = now_secs();
+            next.validate()?;
+            *entry = next.clone();
+            Ok((next, true))
+        })
+    }
+
     /// Remove uma ferramenta da lista `allowed_tools` da integração.
     ///
     /// # Errors
@@ -411,6 +440,7 @@ fn transport_destination_changed(old: &Transport, new: &Transport) -> bool {
                 ..
             },
         ) => old_cmd != new_cmd || old_cwd != new_cwd,
+        (Transport::Builtin { service: old }, Transport::Builtin { service: new }) => old != new,
         _ => true,
     }
 }

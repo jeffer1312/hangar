@@ -9,6 +9,7 @@ import {
   listCatalog,
   listIntegrations,
   registrarDiag,
+  supportsIntegrationOAuth,
   type AgentMcpScan,
   type AgentMcpServer,
   type IntegrationPreset,
@@ -26,6 +27,7 @@ import { IntegrationEditorSheet } from '../../src/features/integrations/Integrat
 import { integrationErrorText } from '../../src/features/integrations/errors';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { useServers } from '../../src/stores/servers';
+import { onOAuthFinished } from '../../src/stores/oauthPending';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type EditorDraft =
@@ -206,6 +208,11 @@ export default function IntegrationsScreen() {
     return () => sub.remove();
   }, [load]);
 
+  // O retorno pelo link termina depois do `active` acima: a troca do código só acaba com a tela já de volta.
+  useEffect(() => onOAuthFinished((serverId) => {
+    if (serverId === serverRef.current?.id) load({ silent: hasLoadedRef.current });
+  }), [load]);
+
   const q = fold(query.trim());
   const configuredShown = useMemo(() => {
     if (!integrations) return [];
@@ -213,10 +220,13 @@ export default function IntegrationsScreen() {
     return integrations.filter((i) => fold(`${i.name} ${i.id} ${i.preset ?? ''}`).includes(q));
   }, [integrations, q]);
 
+  // Os escondidos ficam em `presets` só para o editor das integrações antigas.
+  const addablePresets = useMemo(() => presets.filter((p) => !p.hidden), [presets]);
+
   const presetsShown = useMemo(() => {
-    if (!q) return presets;
-    return presets.filter((p) => fold(`${p.name} ${p.id} ${p.description}`).includes(q));
-  }, [presets, q]);
+    if (!q) return addablePresets;
+    return addablePresets.filter((p) => fold(`${p.name} ${p.id} ${p.description}`).includes(q));
+  }, [addablePresets, q]);
 
   const foundShown = useMemo(() => {
     if (!found) return [];
@@ -346,20 +356,25 @@ export default function IntegrationsScreen() {
 
           <MachineHelp>{m.integrations_catalog_heading()}</MachineHelp>
           <InfoNotice text={m.integrations_catalog_hint()} />
-          {presets.length === 0 ? (
+          {addablePresets.length === 0 ? (
             <InfoNotice text={m.integrations_catalog_empty()} />
           ) : presetsShown.length === 0 ? (
             <InfoNotice text={m.native_settings_search_none()} />
           ) : (
             <MachineGroup>
-              {presetsShown.map((preset) => (
-                <CatalogPresetRow
-                  key={preset.id}
-                  preset={preset}
-                  connectedCount={countByPreset.get(preset.id) ?? 0}
-                  onPress={(picked) => openEditor({ mode: 'preset', preset: picked })}
-                />
-              ))}
+              {presetsShown.map((preset) => {
+                const row = (
+                  <CatalogPresetRow
+                    key={preset.id}
+                    preset={preset}
+                    connectedCount={countByPreset.get(preset.id) ?? 0}
+                    onPress={(picked) => openEditor({ mode: 'preset', preset: picked })}
+                  />
+                );
+                return preset.id === 'slack-app'
+                  ? <TourAnchor key={preset.id} id="settings-integrations-slack">{row}</TourAnchor>
+                  : row;
+              })}
             </MachineGroup>
           )}
         </>
@@ -419,14 +434,13 @@ export default function IntegrationsScreen() {
             });
             // Só abre detalhe/OAuth se esta gravação ainda pertencer à instância ativa do editor.
             if (activeEditorInstanceRef.current === activeEditor.instance) {
-              const isOAuth = saved.auth.kind === 'oauth_dcr' || saved.auth.kind === 'oauth_manual_client';
               // A integração nova abre na hora: a pessoa vê onde ela entrou e o que fazer em seguida (Testar, ou o login).
               if (isNew) {
                 setSelection({
                   serverKey: activeEditor.serverKey,
                   id: saved.id,
                   pendingNew: saved,
-                  autoStartOAuth: isOAuth,
+                  autoStartOAuth: supportsIntegrationOAuth(saved),
                 });
               }
             }

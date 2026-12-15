@@ -27,7 +27,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "dictation.ceiling_stale", "dictation.pieces_fallback", "dictation.recording_failed", "dictation.upload_failed",
     "dictation.wav_unavailable", "docs.refresh_failed", "esfriamento.estado_invalido", "esfriamento.reconexao_falhou",
     "esfriamento.sem_armazem", "gallery.meta_failed", "guests.legacy_unreadable", "integrations.oauth_browser_opened",
-    "integrations.tools_refresh_failed", "js.erro", "js.fatal", "js.promessa", "leitura", "lista.abrir",
+    "integrations.oauth_pending_failed", "integrations.tools_refresh_failed", "js.erro", "js.fatal", "js.promessa", "leitura", "lista.abrir",
     "lista.falhou", "lista.identificador_falhou", "lista.par_ligar_falhou", "lista.pares_falhou", "lista.reconectar",
     "lista.retentativa", "lista.voltou", "login.camera_request_failed", "login.concluido", "login.falhou", "login.iniciado", "login.restaurado",
     "login.validacao", "machines.request_failed", "machines.warning_unreadable", "rede.offline", "rede.voltou",
@@ -51,6 +51,7 @@ const CLIENT_READS: &[(&str, &str, &str)] = &[
     ("POST", "/api/sessions/{name}/upload", SESSION_UPLOAD_FEATURE), ("POST", "/api/transcribe", "transcribe"),
     ("GET", "/api/me", "me"), ("GET", "/api/status", "status"), ("GET", "/api/status/peer/{id}", "status.peer"),
     ("GET", "/api/update/arrived", "update.arrived"),
+    ("GET", "/api/integrations/oauth/callback", "integrations.oauth_callback"),
 ];
 const SCREENS: &[&str] = &["chat", "lista", "sessions", "settings", "machines", "servers", "login", "board", "canvas", "archive", "search", "status", "mobile", "desktop", "celular",
     "anexos", "conversa", "integrations", "servidores", "work_review"];

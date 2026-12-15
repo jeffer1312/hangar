@@ -190,6 +190,7 @@ fn existing(id: &str, url: &str) -> IntegrationConfig {
         pinned: false,
         projects: vec![],
         allowed_tools: Default::default(),
+        account_label: None,
         created_at: 0.0,
         updated_at: 0.0,
     }

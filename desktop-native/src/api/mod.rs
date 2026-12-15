@@ -1267,7 +1267,8 @@ impl Api {
     /// `server_send` para uma URL já montada.
     async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64, source: Option<&str>) -> Result<Value, Failure> {
         let label = method.clone();
-        let mut req = self.client.request(method, target);
+        // A resposta é lida como JSON; o fim do OAuth responde a página do navegador a quem não pede JSON.
+        let mut req = self.client.request(method, target).header(header::ACCEPT, "application/json");
         if let Some(source) = source { req = with_source(req, source); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
@@ -2086,6 +2087,17 @@ mod tests {
             Some("/home/u/.hangar/uploads/p-1a/s1/ditado.wav"), "o caminho absoluto vai inteiro, para valer depois do /clear");
         let fresh = api.transcribe_url(Some("s"), None, false, Some("prosa"));
         assert_eq!(fresh.query(), Some("limpar=0"), "sem limpar o estilo não vai, e áudio novo não leva nome");
+    }
+
+    #[tokio::test]
+    async fn oauth_callback_request_asks_for_json() {
+        let (address, server) = post_server(input_reply("200 OK", r#"{"ok":true}"#)).await;
+        let api = Api::new(&address, "fixture-owner").unwrap();
+        let reply = api.server_send_query(Method::GET, &["integrations", "oauth", "callback"], &[("state", "s")], None, 5).await.unwrap();
+        assert_eq!(reply, json!({"ok": true}));
+        let (head, _) = server.await.unwrap();
+        assert!(head.starts_with("GET /api/integrations/oauth/callback?state=s "), "{head}");
+        assert!(head.to_ascii_lowercase().contains("accept: application/json\r\n"), "{head}");
     }
 
     #[tokio::test]

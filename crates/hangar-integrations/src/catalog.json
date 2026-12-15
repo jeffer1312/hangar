@@ -121,6 +121,7 @@
   {
     "id": "slack",
     "name": "Slack",
+    "hidden": true,
     "category": "productivity",
     "description": "Busca de mensagens, leitura de canais e contexto do workspace no Slack.",
     "url": "https://mcp.slack.com/mcp",
@@ -137,6 +138,41 @@
       ],
       "docs_hint": "api.slack.com/apps → OAuth & Permissions → Redirect URLs",
       "docs_url": "https://api.slack.com/apps"
+    },
+    "brand": {
+      "icon": "slack",
+      "color": "#4A154B"
+    }
+  },
+  {
+    "id": "slack-app",
+    "name": "Slack",
+    "category": "productivity",
+    "description": "Busca, leitura e envio de mensagens no Slack com um clique, sem criar app.",
+    "url": "https://slack.com",
+    "url_editable": false,
+    "auth_kind": "oauth_hangar_app",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": null,
+    "hangar_app": {
+      "service": "slack",
+      "client_id": "12894633499463.12909866880946",
+      "authorize_url": "https://slack.com/oauth/v2/authorize",
+      "token_url": "https://slack.com/api/oauth.v2.access",
+      "redirect_uri": "hangar://slack/callback",
+      "scope_param": "user_scope",
+      "scopes": [
+        "search:read",
+        "channels:history",
+        "groups:history",
+        "im:history",
+        "mpim:history",
+        "channels:read",
+        "groups:read",
+        "users:read",
+        "chat:write"
+      ]
     },
     "brand": {
       "icon": "slack",
