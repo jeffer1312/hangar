@@ -156,7 +156,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Mesma raiz git de sessão aberta e trabalho não publicado ficam; regras do dono vencem a carga;
   limite, não pontuação. O id da máquina é o `CP_SERVER_ID` que ela informa nos fatos. O pedido
   encaminhado vai com `machine` fixada e a herança só da criadora, lida aqui sem a resolução da abertura.
-  Prazos: fatos 2 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
+  Prazos: fatos 10 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
   `~/.hangar/placement.json`, gravadas pela tela em todas as máquinas.
   [Decisão](#balanceamento-de-sessões-entre-máquinas-27112026).
 - **Trocar o nome da sessão é do Rust (`session_rename/`), com desfazer.** Tudo que recusa vem antes
@@ -804,18 +804,21 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
 - **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
-  depende de autorização específica dentro da busca por significado do projeto.
+  depende de uma escolha própria, junto da busca por significado, que vale para todos os projetos.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
-- **Sincronização da memória privada exige vínculo por projeto.** O dono confere os cartões
-  das duas máquinas antes da troca. Só o destinatário confirma a gravação. Um terceiro
-  servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
-  [Contrato e provas](#sincronização-da-memória-privada-13122026).
+- **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
+  liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
+  concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
+  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Um
+  terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  [Contrato e provas](#sincronização-da-memória-privada-13122026) e
+  [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
   distinta. O registro fica fora da memória privada, da captura e do Sonho.
   [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
-- **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
-  o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
+- **Busca por significado na memória privada é uma escolha só.** O dono escolhe entre só texto
+  e texto e significado nas configurações da memória, para todos os projetos. A consulta e a
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
@@ -1218,7 +1221,7 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   núcleos; Windows: uso na hora pelo sysinfo), repositórios conhecidos (worktrees, pastas recentes
   de 30 dias e um nível da pasta de clone, com o `origin` normalizado) e a pasta de clone. Nada roda
   em segundo plano: a consulta só sai quando a local está acima do limite ou uma regra aponta outra
-  máquina, em paralelo, 2 s cada; quem não responde ou está `enabled: false` sai. Rota inexistente
+  máquina, em paralelo, 10 s cada; quem não responde ou está `enabled: false` sai. Rota inexistente
   lá (404 sem código) é versão sem o balanceamento: entra como incapaz, e a tela diz isso.
 - **Mesma pasta.** A raiz git do pedido igual (comparação exata) ao `git_cwd` de uma sessão aberta;
   a pasta pessoal não conta. Pasta sem git que não é a pessoal fica aqui. Uma reserva de 30 s
@@ -1242,13 +1245,24 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   temporária e renomeia no fim; `origin` começando por `-` ou pasta relativa são recusados
   (`placement_clone_invalid`). Clone que falha (inclusive repositório privado sem credencial lá) é
   erro visível e a sessão não abre.
-- **Prazos.** Fatos: 2 s por máquina. Abertura lá: 150 s (`OPEN_TIMEOUT`), divididos com a busca no
+- **Prazos.** Fatos: 10 s por máquina (emenda de 15/12, abaixo). Abertura lá: 150 s (`OPEN_TIMEOUT`), divididos com a busca no
   remoto, que leva no máximo 60 s: preparar a conta, buscar e criar a worktree passa dos 30 s, e a
   criação não manda nada antes de terminar. Clone: o `git clone` tem 600 s lá, e quem espera tem
   660 s (`CLONE_TIMEOUT`), para não desistir com o clone ainda correndo. Cliente: o MCP passou a ser
   registrado com 900 s (`TOOL_TIMEOUT_S` do `mcp-register`, antes 660 s, que o cofre ainda cabe) e
   o `hangar-send --new` espera 900 s com máquina pedida (`auto` ou id) e 120 s sem ela. O pior
-  caso, 2 × 2 s + 660 s + 150 s = 814 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
+  caso, 2 × 10 s + 660 s + 150 s = 830 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
+- **Emenda de 15/12/2026: fatos em 10 s, e "não respondeu a tempo" separado de "desligada".** Com 2 s, a
+  abertura num notebook ligado e ocupado (processador em 56%, fatos em 2,9 s) falhou quatro vezes seguidas com
+  `placement_peer_unavailable` e o texto "confira se ela está ligada". A separação vem do erro, não do tempo: o
+  `call_unsent` do `PeerClient` diz se a conexão abriu. Abriu e a leitura passou do prazo (8 s do cliente) ou caiu:
+  `placement_peer_slow`, "conectou mas não respondeu a tempo: pode estar ocupada". Respondeu com corpo que não serve:
+  `placement_peer_unreadable`. Não abriu: `placement_peer_unreachable`, "confira se ela está ligada", com a causa.
+  Os 10 s daqui acabaram com o cliente ainda tentando (duas rotas em série podem passar disso): `placement_peer_timeout`,
+  que não afirma nada ("pode estar desligada, ocupada ou com a rede lenta"). `FACTS_WAIT` fica acima do
+  `READ_TIMEOUT` do cliente (um teste confere) para o erro dele chegar primeiro. Custo: com uma máquina muda, a
+  escolha automática espera até 10 s em vez de 2 s, e as telas (core e desktop) esperam a sugestão por 20 s, não
+  mais 10.
 - **Perguntar.** No agente, `ask` devolve 409 `placement_ask` com a sugestão, só quando ela sai desta
   máquina (a que fica aqui abre direto); o agente pergunta à pessoa e abre de novo com a máquina escolhida. Na tela, `ask` ainda não tem desenho: a Nova
   conversa abre sem máquina marcada.
@@ -7411,7 +7425,8 @@ O teto é 180 KiB por lote antes de cifrar e 512 KiB por corpo HTTP. O destinat�
 as revisões Markdown, invalida o índice e persiste o cursor antes de confirmar. Uma
 interrupção deixa um registro de recuperação que a próxima abertura conclui. Uma lacuna
 devolve o último cursor contínuo. Se o hash divergir, o remetente volta ao início.
-Edições concorrentes continuam no histórico, com escolha explícita das alternativas.
+Edições concorrentes terminam na versão mais recente pela data e, no empate, pelo hash; a
+outra continua no histórico.
 O marcador de exclusão continua no diário mesmo durante uma cópia completa.
 
 O Sonho identifica até 128 fontes por hashes do conteúdo portátil, além da evidência
@@ -7428,6 +7443,42 @@ pendentes por vínculo. A coleta descarta arquivos vencidos após sete dias na p
 rodada ou operação. Revogar tenta limpar as caixas. Se o depósito estiver indisponível,
 a expiração limita a retenção. Um intermediário que omite ou apaga lotes pode atrasar a
 entrega. A cópia local continua disponível para reenvio.
+
+### Máquinas do dono sem cartão (15/12/2026)
+
+As máquinas pessoais são do mesmo dono e já se controlam pelo token da frota (`peers.json`),
+então o cartão conferido à mão por projeto não protegia nada que esse token não alcance. A cada
+volta do sincronizador, a máquina lista os projetos e as camadas da memória (os de captura pausada
+ficam de fora), guarda o próprio cartão e o oferece a cada máquina ligada da frota pela rota de dono
+`POST /api/memory/link`, com a credencial de dono da máquina de destino que as outras guardam no
+`peers.json`. Quem recebe confere que a memória está ligada, que o cartão se diz de uma máquina
+ligada da frota diferente dela e que é para ela. O cartão não prova sozinho de qual máquina veio:
+quem tem a credencial de dono já grava e apaga notas por outras rotas; abre o mesmo projeto pelo identificador
+(o projeto nasce do remoto do Git, igual nas duas máquinas) e responde com o próprio cartão. As duas
+ofertas ao mesmo tempo terminam no mesmo canal. O depósito é escolhido por máquina: vale para
+todos os projetos e camadas ligados a ela, e o projeto novo já nasce com ele; o primeiro vínculo de um
+projeto ainda pede a resposta direta da outra máquina. A cifra dos envelopes, os recibos e o depósito não
+mudam. Trocar o nome desta máquina na frota refaz os vínculos com um cartão novo. Tirar a máquina do `peers.json` faz a outra recusar os lotes e novas ofertas dela.
+
+Duas versões concorrentes da mesma nota não esperam mais escolha: as duas máquinas escolhem a de
+data mais recente (empate pelo hash) e gravam a mesma entrada de junção, e a outra versão fica no
+histórico da nota. Versões em conflito gravadas antes disso se resolvem do mesmo jeito no próximo
+lote recebido ou ao consultar o estado da sincronização.
+
+As escolhas da memória (ligada, modo, modelo e reserva dos resumos, busca por significado e envio
+do primeiro pedido) vão às outras máquinas por `POST /api/memory/settings/peer`, com carimbo em
+milissegundos e a máquina de origem para desempatar; vale a escolha mais nova. Um modo de resumo
+que depende do que a outra máquina não tem (API, conta, CLI) fica como estava lá, com o modelo dela; quem
+recebe repassa a escolha às demais como chegou e confirma só as máquinas a que entregou. Cada versão
+guarda o conteúdo completo, e uma escolha feita depois troca nele só os campos que mudou, sem apagar
+nas outras o que esta máquina não aplicou. A busca por significado
+escolhida chega também à máquina sem a chave do OpenRouter, que continua só com texto até ter a
+chave; as camadas Pessoal e Conhecimento continuam só com texto e não são indexadas. A pasta das memórias é
+de cada máquina. Logo depois da atualização, sem carimbo em nenhuma máquina, a que tem a memória ligada
+manda as escolhas dela na primeira volta como linha de base, que perde para qualquer escolha feita depois.
+A tela que troca a busca com a memória já desligada recebe recusa, e o carimbo que falha ao ser gravado
+volta como erro. As permissões antigas por projeto que o `semantic.json` ainda traz são apagadas sozinhas,
+e trocar só o envio do primeiro pedido mantém a autorização da indexação em andamento.
 
 ## Decisões da equipe por projeto (13/12/2026)
 
@@ -7470,10 +7521,12 @@ locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor
 
 ## Busca por significado na memória privada (13/12/2026)
 
-A API do dono em `/api/memory` usa `semantic_status` para a prévia e `semantic` para
-autorizar ou revogar. O aceite depende da vida e do projeto resolvidos no servidor, do
-acervo mostrado, da ativação da beta e do perfil exato. O MCP e a CLI podem consultar,
-mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
+A escolha é uma só, em `PUT /api/memory/config` (`semantic` e `first_prompt`), e vale para todos
+os projetos e camadas; cada projeto deriva dela o próprio aceite. A API do dono em `/api/memory`
+usa `semantic_status` para o estado do projeto; a ação antiga `semantic`, de autorizar projeto a
+projeto, saiu. A autorização antiga por projeto também deixou de valer: quem a tinha escolhe uma
+vez nas configurações. O aceite depende da vida e do projeto resolvidos no servidor, da ativação
+da beta e do perfil exato. O MCP e a CLI podem consultar, mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
 em `query_consent`. Assim, um cliente antigo não envia sem querer um rascunho ao voltar
 da leitura. O servidor resolve primeiro a chave OpenRouter vinculada a `memory_semantic` no
 cadastro central de Chaves de API (`api-keys.json`, `0600`) e, sem vínculo, mantém leitura

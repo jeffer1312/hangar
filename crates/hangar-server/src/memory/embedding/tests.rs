@@ -101,56 +101,38 @@ async fn preview(api: &axum::Router) -> Value {
     .await
 }
 
+async fn choose(api: &axum::Router, change: Value) -> Value {
+    super::super::tests::config_request(api, Some(change), StatusCode::OK).await
+}
+
 async fn switch(st: &Arc<AppState>, active: bool) -> (String, Value) {
     let api = super::super::router(st.clone());
-    let before = preview(&api).await;
-    let id = before["scope_id"].as_str().unwrap().to_owned();
-    let status = post(
-        &api,
-        json!({"action":"semantic","enabled":active,"scope_id":id,
-        "consent_id":before["semantic"]["consent_id"]}),
-        None,
-        StatusCode::OK,
-    )
-    .await;
+    choose(&api, json!({"enabled":true,"semantic":active})).await;
+    let status = preview(&api).await;
     assert_eq!(status["semantic"]["enabled"], active);
-    (id, status)
+    (status["scope_id"].as_str().unwrap().to_owned(), status)
 }
 
 #[tokio::test]
-async fn memory_embedding_consent_is_bound_to_snapshot_and_scope() {
+async fn memory_embedding_choice_reaches_every_project_and_stops_on_disable() {
     let dir = tempfile::tempdir().unwrap();
     let st = Arc::new(setup(dir.path()));
     let api = super::super::router(st.clone());
-    let initial = preview(&api).await;
-    let stale = json!({"action":"semantic","enabled":true,"scope_id":initial["scope_id"],
-        "consent_id":initial["semantic"]["consent_id"]});
     create(&st, "alteração");
-    post(&api, stale, None, StatusCode::CONFLICT).await;
-    let latest = preview(&api).await;
-    assert!(latest["semantic"]["estimated_usd"].as_f64().unwrap() > 0.);
-    let approved = json!({"action":"semantic","enabled":true,"scope_id":latest["scope_id"],
-        "consent_id":latest["semantic"]["consent_id"]});
     let (id, enabled) = switch(&st, true).await;
     assert_eq!(enabled["semantic"]["state"], "indexing");
     let grant = permission(&st, &id).unwrap();
     let settings = settings::read(&st.hangar_dir).unwrap();
+    // A escolha vale para todos os projetos desta máquina.
+    headless(dir.path(), "beta");
+    let other = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
+    assert_eq!(other["semantic"]["enabled"], true);
+    headless(dir.path(), "alpha");
+    switch(&st, false).await;
     headless(dir.path(), "beta");
     let other = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
     assert_eq!(other["semantic"]["enabled"], false);
     headless(dir.path(), "alpha");
-    let previous = enabled["semantic"]["consent_id"].clone();
-    headless(dir.path(), "beta");
-    switch(&st, true).await;
-    headless(dir.path(), "alpha");
-    post(
-        &api,
-        json!({"action":"semantic","scope_id":id,"enabled":false,"consent_id":previous}),
-        None,
-        StatusCode::OK,
-    )
-    .await;
-    post(&api, approved, None, StatusCode::CONFLICT).await;
     assert!(matches!(
         advance(&st, settings.generation, &id, &grant).await,
         Err(Error::Disabled)
@@ -460,16 +442,14 @@ async fn memory_first_prompt_only_uses_vectors_with_the_specific_permission() {
         let st = Arc::new(app);
         let api = super::super::router(st.clone());
         let note = create(&st, "Acervo da biblioteca");
+        let active = choose(
+            &api,
+            json!({"enabled":true,"semantic":true,"first_prompt":enabled}),
+        )
+        .await;
+        assert_eq!(active["first_prompt"], enabled);
         let consent = preview(&api).await;
-        assert_eq!(consent["semantic"]["first_prompt_supported"], true);
         let id = consent["scope_id"].as_str().unwrap();
-        let mut change = json!({"action":"semantic","enabled":true,"scope_id":id,
-            "consent_id":consent["semantic"]["consent_id"]});
-        if enabled {
-            change["first_prompt"] = json!(true);
-        }
-        let active = post(&api, change, None, StatusCode::OK).await;
-        assert_eq!(active["semantic"]["first_prompt"], enabled);
         let grant = permission(&st, id).unwrap();
         let generation = settings::read(&st.hangar_dir).unwrap().generation;
         advance(&st, generation, id, &grant).await.unwrap();
@@ -579,4 +559,42 @@ async fn memory_embedding_cascade_skips_remote_on_confident_local_and_escalates_
     assert_eq!(semantic_hit["search_mode"], "hybrid");
     assert_eq!(semantic_hit["notes"][0]["id"], prazo);
     assert_eq!(REMOTE_QUERIES.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn one_settings_choice_turns_on_meaning_search_for_every_project_but_not_the_layers() {
+    let temp = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(temp.path()));
+    create(&st, "Entrega");
+    let root = st.hangar_dir.join("memory");
+    let personal = hangar_memory::layer::Layer::Personal;
+    settings::with_enabled(
+        &st.hangar_dir,
+        settings::read(&st.hangar_dir).unwrap().generation,
+        |root| {
+            hangar_memory::layer::open(root, personal)?.save(Draft {
+                title: "Resposta direta".into(),
+                body: "Responder primeiro.".into(),
+                ..Default::default()
+            })
+        },
+    )
+    .unwrap();
+    let api = super::super::router(st.clone());
+    let body = choose(&api, json!({"enabled":true,"semantic":true})).await;
+    assert_eq!(body["semantic"], true);
+    let config = settings::read(&st.hangar_dir).unwrap();
+    let ids: Vec<String> = granted(&st, &config)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let projects = hangar_memory::project::list_projects(&root).unwrap();
+    assert_eq!(ids.len(), projects.len() - 1);
+    // A camada é buscada só por texto: indexá-la pagaria vetores que nenhuma busca usa.
+    assert!(!ids.contains(&personal.id().unwrap()));
+    // O primeiro pedido só entra com a escolha própria, também única para todos os projetos.
+    assert_eq!(body["first_prompt"], false);
+    choose(&api, json!({"enabled":true,"first_prompt":true})).await;
+    let config = settings::read(&st.hangar_dir).unwrap();
+    assert!(config.semantic_grant(&ids[0]).unwrap().first_prompt);
 }

@@ -2,7 +2,7 @@
 mod openrouter;
 mod search;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -297,83 +297,50 @@ fn permission(st: &AppState, project: &str) -> Option<SemanticGrant> {
         return None;
     }
     current
-        .semantic_projects
-        .get(project)
+        .semantic_grant(project)
         .filter(|grant| grant.profile == PROFILE && !grant.nonce.is_empty())
-        .cloned()
 }
 
 pub(super) fn enabled_for(st: &AppState, project: &str) -> bool {
     permission(st, project).is_some()
 }
 
-pub(super) fn status(
-    st: &AppState,
-    store: &Store,
-    preview: bool,
-    available: bool,
-) -> Result<Value, Error> {
+pub(super) fn status(st: &AppState, store: &Store, available: bool) -> Result<Value, Error> {
     let id = store.project_id()?;
     let config = settings::read(&st.hangar_dir)?;
     let grant = config
-        .semantic_projects
-        .get(id)
+        .semantic_grant(id)
         .filter(|grant| grant.profile == PROFILE);
-    let enabled = grant.is_some();
+    let grant = grant.as_ref();
     let paused = settings::paused(&st.hangar_dir.join("memory"), id);
-    let (mut total, mut indexed, mut bytes) = (0, 0, 0);
-    let mut fingerprint = String::new();
-    let state = if let Some(grant) = grant {
-        if paused {
-            "paused"
-        } else if !available {
-            "no_key"
-        } else if let Ok(plan) = semantic::plan(store) {
-            total = plan.total;
-            indexed = plan.indexed;
-            bytes = plan.pending_bytes;
-            match blocked(st, grant) {
-                Some(Failure::InvalidKey) => "invalid_key",
-                Some(Failure::Quota) => "quota",
-                Some(Failure::Unavailable) => "unavailable",
-                Some(Failure::Rejected | Failure::Unconfirmed) => "suspended",
-                None if plan.ready => "ready",
-                None => "indexing",
+    let (mut total, mut indexed) = (0, 0);
+    let state = match grant {
+        Some(_) if paused => "paused",
+        Some(_) if !available => "no_key",
+        Some(grant) => match semantic::plan(store) {
+            Ok(plan) => {
+                total = plan.total;
+                indexed = plan.indexed;
+                match blocked(st, grant) {
+                    Some(Failure::InvalidKey) => "invalid_key",
+                    Some(Failure::Quota) => "quota",
+                    Some(Failure::Unavailable) => "unavailable",
+                    Some(Failure::Rejected | Failure::Unconfirmed) => "suspended",
+                    None if plan.ready => "ready",
+                    None => "indexing",
+                }
             }
-        } else {
-            "unavailable"
-        }
-    } else if paused {
-        "paused"
-    } else if !available || !preview {
-        "off"
-    } else {
-        (total, bytes, fingerprint) = semantic::estimate(store)?;
-        "off"
+            Err(_) => "unavailable",
+        },
+        None if paused => "paused",
+        None => "off",
     };
-    let consent = if let Some(grant) = grant {
-        active_consent(id, grant)
-    } else if fingerprint.is_empty() {
-        String::new()
-    } else {
-        hangar_core::ids::sha256_hex(
-            format!(
-                "{id}\0{PROFILE}\0{}\0{}\0{fingerprint}\0{}",
-                config.generation,
-                config.semantic_revision,
-                openrouter::PRICE_PER_MILLION
-            )
-            .as_bytes(),
-        )
-    };
-    // O orçamento usa um token por byte UTF-8 e reserva para delimitadores por unidade.
-    let tokens = bytes.saturating_add(total.saturating_sub(indexed).saturating_mul(8));
+    let consent = grant
+        .map(|grant| active_consent(id, grant))
+        .unwrap_or_default();
     Ok(
-        json!({"enabled":enabled,"available":available,"state":state,
-        "first_prompt_supported":true,"first_prompt":grant.is_some_and(|g|g.first_prompt),
-        "total":total,"indexed":indexed,"profile":PROFILE,"consent_id":consent,
-        "estimated_usd":tokens as f64 * openrouter::PRICE_PER_MILLION/1_000_000.0,
-        "cost_per_million_usd":openrouter::PRICE_PER_MILLION}),
+        json!({"enabled":grant.is_some(),"available":available,"state":state,
+        "total":total,"indexed":indexed,"profile":PROFILE,"consent_id":consent}),
     )
 }
 
@@ -386,9 +353,9 @@ pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, 
         return;
     };
     let grant = config
-        .semantic_projects
-        .get(id)
+        .semantic_grant(id)
         .filter(|grant| grant.profile == PROFILE);
+    let grant = grant.as_ref();
     let key = StatusKey {
         stamp: store.status_stamp(),
         generation: config.generation,
@@ -409,7 +376,7 @@ pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, 
         response["semantic"] = cached_val.clone();
         return;
     }
-    if let Ok(value) = status(st, store, false, available) {
+    if let Ok(value) = status(st, store, available) {
         st.embeddings
             .status_cache
             .lock()
@@ -419,49 +386,41 @@ pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, 
     }
 }
 
-pub(super) fn configure(
-    st: &AppState,
-    store: &Store,
-    enabled: bool,
-    consent_id: &str,
-    available: bool,
-    first_prompt: bool,
-) -> Result<Value, Error> {
-    let id = store.project_id()?;
-    if enabled && !available {
-        return Err(Error::Invalid);
+/// Projetos e camadas com envio autorizado pela escolha única.
+fn granted(st: &AppState, config: &settings::Settings) -> Vec<(String, SemanticGrant)> {
+    if config.semantic_all.is_none() {
+        return Vec::new();
     }
-    if enabled {
-        let current = status(st, store, true, available)?;
-        if consent_id.is_empty()
-            || current["consent_id"] != consent_id
-            || current["enabled"] == true
-        {
-            return Err(Error::Conflict);
-        }
-    } else {
-        let config = settings::read(&st.hangar_dir)?;
-        let grant = config.semantic_projects.get(id).ok_or(Error::Conflict)?;
-        if grant.profile != PROFILE || active_consent(id, grant) != consent_id {
-            return Err(Error::Conflict);
-        }
-    }
-    settings::set_semantic(&st.hangar_dir, id, enabled, first_prompt)?;
-    if !enabled {
-        // A revogação já foi publicada. Mesmo sem o SQLite não existe pedido a retomar.
-        let _ = semantic::clear_pending(store);
-    }
-    st.embeddings.changed();
-    Ok(json!({"semantic":status(st, store, false,available)?}))
+    let Ok(projects) = hangar_memory::project::list_projects(&st.hangar_dir.join("memory")) else {
+        return Vec::new();
+    };
+    projects
+        .into_iter()
+        .filter_map(|project| {
+            let grant = config.semantic_grant(&project.id)?;
+            Some((project.id, grant))
+        })
+        .collect()
 }
 
 pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut wait = Duration::ZERO;
+        // Entre lotes seguidos, só os projetos que ainda têm o que indexar; um aviso de mudança
+        // ou a volta normal revisam todos.
+        let mut busy: Option<HashSet<String>> = None;
+        // Os passes rápidos não adiam para sempre um projeto que saiu de um bloqueio vencido.
+        let mut full_pass = Instant::now();
         loop {
-            tokio::select! {
-                _ = tokio::time::sleep(wait) => (),
-                _ = st.embeddings.wake.notified() => (),
+            let woken = tokio::select! {
+                _ = tokio::time::sleep(wait) => false,
+                _ = st.embeddings.wake.notified() => true,
+            };
+            let only = busy
+                .take()
+                .filter(|_| !woken && full_pass.elapsed() < Duration::from_secs(30));
+            if only.is_none() {
+                full_pass = Instant::now();
             }
             wait = Duration::from_secs(30);
             let Ok(config) = settings::read(&st.hangar_dir) else {
@@ -470,7 +429,16 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             if !config.enabled {
                 continue;
             }
-            for (id, grant) in config.semantic_projects {
+            if only.is_none()
+                && let Err(error) = settings::forget_legacy_grants(&st.hangar_dir)
+            {
+                tracing::debug!(?error, "Permissões antigas da busca ainda não apagadas");
+            }
+            let mut next = HashSet::new();
+            for (id, grant) in granted(&st, &config) {
+                if only.as_ref().is_some_and(|ids| !ids.contains(&id)) {
+                    continue;
+                }
                 if grant.profile != PROFILE
                     || matches!(
                         blocked(&st, &grant),
@@ -480,8 +448,12 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     continue;
                 }
                 if matches!(advance(&st, config.generation, &id, &grant).await, Ok(true)) {
-                    wait = Duration::from_millis(50);
+                    next.insert(id);
                 }
+            }
+            if !next.is_empty() {
+                wait = Duration::from_millis(50);
+                busy = Some(next);
             }
         }
     })
@@ -498,7 +470,7 @@ fn with_project<T>(
         if id.len() != 64
             || !id.bytes().all(|v| v.is_ascii_hexdigit())
             || grant.profile != PROFILE
-            || settings::read(&st.hangar_dir)?.semantic_projects.get(id) != Some(grant)
+            || !same_grant(settings::read(&st.hangar_dir)?.semantic_grant(id), grant)
         {
             return Err(Error::Disabled);
         }
@@ -518,7 +490,11 @@ async fn advance(
     id: &str,
     grant: &SemanticGrant,
 ) -> Result<bool, Error> {
-    if matches!(blocked(st, grant), Some(Failure::InvalidKey | Failure::Quota)) && !available(st).await {
+    if matches!(
+        blocked(st, grant),
+        Some(Failure::InvalidKey | Failure::Quota)
+    ) && !available(st).await
+    {
         return Err(Error::Disabled);
     }
     if !valid(st, generation, id, grant) {
@@ -625,9 +601,15 @@ fn admit(
     })
 }
 
+/// A indexação vale enquanto a autorização for a mesma: trocar só o envio do primeiro pedido
+/// não descarta o lote em andamento, que já foi cobrado.
+fn same_grant(current: Option<SemanticGrant>, grant: &SemanticGrant) -> bool {
+    current.is_some_and(|now| now.profile == grant.profile && now.nonce == grant.nonce)
+}
+
 fn valid(st: &AppState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {
     settings::read(&st.hangar_dir).is_ok_and(|s| {
-        s.generation == generation && s.enabled && s.semantic_projects.get(id) == Some(grant)
+        s.generation == generation && s.enabled && same_grant(s.semantic_grant(id), grant)
     }) && grant.profile == PROFILE
         && !settings::paused(&st.hangar_dir.join("memory"), id)
         && blocked(st, grant).is_none()

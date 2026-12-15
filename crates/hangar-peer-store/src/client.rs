@@ -11,7 +11,9 @@ use zeroize::Zeroizing;
 
 use hangar_transcript::py::py_str;
 
-const READ_TIMEOUT: Duration = Duration::from_secs(8);
+/// Conexão e cada leitura do `call`: quem espera mais que isso por uma resposta recebe o erro do transporte, e o
+/// `call_unsent` diz se a conexão chegou a abrir.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(8);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(16);
 /// Quanto o caminho que atendeu no lugar do preferido fica à frente antes de o preferido ser tentado de novo.
 const CONNECT_RETRY: Duration = Duration::from_secs(300);
@@ -34,6 +36,7 @@ const SECRET_RESERVE: usize = 128 * 1024;
 pub const MAX_BODY: usize = 1 << 20;
 /// Texto do erro de sucesso acima de `MAX_BODY`; quem lê pode pedir menos.
 pub const TOO_LARGE: &str = "resposta maior que 1 MiB";
+const UNREADABLE: &str = "respondeu corpo ilegível";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerCfg { pub base_url: String, pub token: String, pub connect: Option<ConnectRoute> }
@@ -137,6 +140,10 @@ pub enum PeerError {
 
 impl PeerError {
     pub fn is_transport(&self) -> bool { matches!(self, PeerError::Transport(_)) }
+    /// A máquina respondeu, mas com corpo que não serve (grande demais ou que não é JSON): não é falha de rede.
+    pub fn is_unreadable_answer(&self) -> bool {
+        matches!(self, PeerError::Transport(text) if text == TOO_LARGE || text.contains(UNREADABLE))
+    }
 
     /// O tipo da falha num código fechado, para a telemetria.
     pub fn code(&self) -> &'static str {
@@ -712,7 +719,7 @@ async fn request_observed(agent: Option<&str>, message_source: Option<&str>, htt
     }
     let text = String::from_utf8_lossy(&raw);
     let result=if text.trim().is_empty(){Ok((status.as_u16(),None))}else{
-        serde_json::from_str(&text).map(|v| (status.as_u16(), Some(v))).map_err(|e| PeerError::Transport(format!("{label} respondeu corpo ilegível: {e}")))
+        serde_json::from_str(&text).map(|v| (status.as_u16(), Some(v))).map_err(|e| PeerError::Transport(format!("{label} {UNREADABLE}: {e}")))
     };
     if let Some(operation)=operation{operation.result(&method,Some(status.as_u16()),result.as_ref().err().map(|_|("resposta_json_ilegivel","JSONDecodeError")));}
     result.map_err(Failed::sent)
@@ -840,6 +847,28 @@ mod connect_route_tests {
         let refused = Failed::refused(reqwest::StatusCode::NOT_FOUND, b"{}", true);
         let _ = client.after("lab", Route::Saved, "dono", true, false, Err::<(), _>(refused)).await;
         assert_eq!(client.attempts("lab", &cfg, true)[0].0, Route::Saved, "o salvo respondeu");
+    }
+
+    /// Resposta 200 que não é JSON: chegou de lá, então não é "nada chegou" nem falha de rede.
+    #[tokio::test]
+    async fn an_answer_that_is_not_json_is_an_unreadable_answer_from_a_reached_machine() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let _ = stream.read(&mut [0; 4096]).await;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n<html>").await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("peers.json");
+        std::fs::write(&file, serde_json::json!({"lab": {"base_url": format!("http://{addr}"), "token": "dono"}}).to_string()).unwrap();
+        let client = PeerClient::new(PeerBook::new(Some(file)));
+        let (error, unsent) = client.call_unsent("lab", reqwest::Method::GET, "/x", None).await.unwrap_err();
+        assert!(!unsent && error.is_transport() && error.is_unreadable_answer(), "{error:?} {unsent}");
+        assert!(PeerError::Transport(TOO_LARGE.into()).is_unreadable_answer());
+        assert!(!PeerError::Transport("lab inacessível: operation timed out".into()).is_unreadable_answer());
     }
 
     #[tokio::test]

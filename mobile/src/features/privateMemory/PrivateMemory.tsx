@@ -1,12 +1,14 @@
 import { useCallback, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { getCodexAccountsForServer, listClaudeConfigsForServer, memoryScope, memorySettings, memorySummaryChoices,
-  sameSummaryMode, type MemoryConfig, type Server, type SummaryMode } from '@hangar/core';
+  sameSummaryMode, type MemoryConfig, type MemoryConfigChange, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { PickerRow, PlainRow, SwitchRow, TapRow } from '../dream/rows';
+import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
+import { TourAnchor } from '../tour/TourAnchor';
 import { Notes } from './Notes';
 
 export function PrivateMemory({onChanged}: {onChanged: () => Promise<void>}) {
@@ -26,7 +28,7 @@ function Controls({server,onChanged}: {server: Server; onChanged: () => Promise<
   const seq = useRef(0);
   const config = state?.server === server ? state.config : undefined;
 
-  const request = useCallback(async (patch?: {enabled: boolean; summary?: SummaryMode; api_id?: string}) => {
+  const request = useCallback(async (patch?: MemoryConfigChange) => {
     const id = ++seq.current;
     setError(undefined);
     setBusy(true);
@@ -85,12 +87,41 @@ function Controls({server,onChanged}: {server: Server; onChanged: () => Promise<
         }} />
     </MachineGroup>
     <MachineHelp>{m.memory_beta_hint()}</MachineHelp>
+    {config.enabled ? <Search server={server} config={config} busy={busy} request={request} /> : null}
     {config.enabled ? <>
       <MachineGroup><TapRow title={m.memory_beta_notes()} description={m.memory_beta_review()} disabled={busy}
         onPress={() => setShowNotes(value => !value)} /></MachineGroup>
       {showNotes ? <Project key={config.generation} server={server}/> : null}
     </> : null}
   </>;
+}
+
+/** Uma escolha só, para todos os projetos, que vai junto para as outras máquinas. */
+function Search({server, config, busy, request}: {
+  server: Server; config: MemoryConfig; busy: boolean; request: (patch?: MemoryConfigChange) => Promise<void>;
+}) {
+  const semantic = config.semantic === true;
+  const meaning = semantic || config.semantic_available === true;
+  const description = [m.memory_search_hint(), m.memory_semantic_policy()];
+  if (semantic && !config.semantic_available) description.push(m.memory_search_key_missing());
+  else if (!meaning) description.push(m.memory_search_needs_key());
+  return <MachineGroup>
+    <PickerRow title={m.memory_search_title()} description={description.join('\n\n')} disabled={busy}
+      value={semantic ? m.memory_search_meaning() : m.memory_search_text()}
+      options={[
+        {id:'text', title:m.memory_search_text(), selected:!semantic},
+        {id:'meaning', title:m.memory_search_meaning(), selected:semantic, disabled:!meaning},
+      ]}
+      onPick={id => void request({enabled:true, semantic:id === 'meaning'})} />
+    <ApiKeyPickerRow server={server} feature="memory_semantic" title={m.api_keys_semantic_key_label()}
+      description={m.api_keys_semantic_key_hint()} noneLabel={m.api_keys_semantic_disabled()} disabled={busy}
+      onChanged={() => void request()} />
+    {semantic ? <TourAnchor id="settings-memory-first-prompt">
+      <SwitchRow title={m.memory_first_prompt_title()} value={config.first_prompt === true} disabled={busy}
+        description={[m.memory_first_prompt_hint(), m.memory_first_prompt_local()].join('\n\n')}
+        onChange={first_prompt => void request({enabled:true, first_prompt})} />
+    </TourAnchor> : null}
+  </MachineGroup>;
 }
 
 function Project({server}: {server: Server}) {

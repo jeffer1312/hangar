@@ -294,7 +294,7 @@ async fn memory_http_unbind_recovers_after_a_folder_becomes_a_repository() {
 }
 
 #[tokio::test]
-async fn memory_embedding_only_the_owner_can_consent_to_a_specific_project() {
+async fn memory_meaning_search_is_refused_without_the_key() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     headless(home, "alpha");
@@ -306,12 +306,30 @@ async fn memory_embedding_only_the_owner_can_consent_to_a_specific_project() {
     assert_eq!(status["state"], "off");
     assert_eq!(status["available"], false);
     assert_eq!(status["enabled"], false);
-    let mut change = json!({"action":"semantic","enabled":true,"consent_id":status["consent_id"]});
-    post(&app, change.clone(), Some(SID), StatusCode::FORBIDDEN).await;
-    change["scope_id"] = initial["scope_id"].clone();
-    post(&app, change.clone(), None, StatusCode::BAD_REQUEST).await;
+    config_request(
+        &app,
+        Some(json!({"enabled":true,"semantic":true})),
+        StatusCode::CONFLICT,
+    )
+    .await;
     let read = post(&app, search, None, StatusCode::OK).await;
     assert_eq!(read["semantic"]["enabled"], false);
+}
+
+#[tokio::test]
+async fn a_search_choice_from_a_screen_opened_before_the_memory_was_turned_off_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless(home, "alpha");
+    let app = app(home);
+    config_request(&app, Some(json!({"enabled":false})), StatusCode::OK).await;
+    for change in [
+        json!({"enabled":true,"semantic":false}),
+        json!({"enabled":true,"first_prompt":true}),
+    ] {
+        config_request(&app, Some(change), StatusCode::CONFLICT).await;
+    }
+    assert!(!hangar_memory::settings::read(home).unwrap().enabled);
 }
 
 #[tokio::test]
@@ -613,7 +631,11 @@ async fn memory_first_prompt_finds_a_personal_note() {
     assert!(text.contains("pessoal:notes/lista-de-encomendas") && text.contains("Confirmar o pacote"), "{text}");
 }
 
-async fn config_request(app: &Router, body: Option<Value>, expected: StatusCode) -> Value {
+pub(in crate::memory) async fn config_request(
+    app: &Router,
+    body: Option<Value>,
+    expected: StatusCode,
+) -> Value {
     let req = match body {
         Some(payload) => Request::put("/api/memory/config")
             .header("content-type", "application/json")

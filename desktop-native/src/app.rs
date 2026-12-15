@@ -1666,9 +1666,19 @@ impl Hangar {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(link) = links.recv().await {
                 let alive = this.update_in(cx, |this, window, cx| {
-                    this.show_from_tray(window, cx);
-                    if oauth_callback::is_callback(&link) { this.finish_oauth_link(&link, window, cx); }
-                    else if !link.is_empty() { this.open_invite_dialog(Some(link), window, cx); }
+                    // Link sem destino conhecido fica no log, sem o resto da URL, e não tira o app da bandeja (uma página poderia
+                    // mandá-lo a cada segundo).
+                    if link.is_empty() {
+                        this.show_from_tray(window, cx);
+                    } else if oauth_callback::is_callback(&link) {
+                        this.show_from_tray(window, cx);
+                        this.finish_oauth_link(&link, window, cx);
+                    } else if invite::opens_invite_dialog(&link) {
+                        this.show_from_tray(window, cx);
+                        this.open_invite_dialog(Some(link), window, cx);
+                    } else {
+                        crate::log_line(&format!("links: {} sem destino no app", link.split(['?', '#']).next().unwrap_or("")));
+                    }
                 });
                 if alive.is_err() { break; }
             }
