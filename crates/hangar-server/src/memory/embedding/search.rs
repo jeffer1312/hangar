@@ -204,6 +204,24 @@ pub(in crate::memory) fn results_with_local(
     Ok(json!({"notes": local.hits, "search_mode": mode}))
 }
 
+// Constante do RRF. Com 60, o 1º e o 10º lugar de uma lista quase empatam, e a nota que aparece
+// em posição mediana nas duas listas passa à frente do 1º lugar da busca por significado.
+const RRF_K: f64 = 10.0;
+// Resumos de sessão cobrem muitos assuntos e aparecem nas duas listas: contam metade na fusão.
+const SUMMARY_WEIGHT: f64 = 0.5;
+
+fn fusion_weight(id: &str) -> f64 {
+    let summaries = hangar_memory::store::category_dir(hangar_memory::store::Kind::Summary);
+    if id
+        .strip_prefix(summaries)
+        .is_some_and(|rest| rest.starts_with('/'))
+    {
+        SUMMARY_WEIGHT
+    } else {
+        1.0
+    }
+}
+
 // FTS e cosseno têm escalas diferentes. Em empate, a posição por palavras decide.
 fn fuse(
     store: &Store,
@@ -214,10 +232,12 @@ fn fuse(
 ) -> Result<Vec<SearchHit>, Error> {
     let mut scores = BTreeMap::<String, (f64, usize)>::new();
     for (i, hit) in text.iter().enumerate() {
-        scores.insert(hit.note.id.clone(), (1.0 / (61 + i) as f64, i));
+        let score = fusion_weight(&hit.note.id) / (RRF_K + 1.0 + i as f64);
+        scores.insert(hit.note.id.clone(), (score, i));
     }
     for (i, id) in vector.into_iter().enumerate() {
-        scores.entry(id).or_insert((0.0, usize::MAX)).0 += vector_weight / (61 + i) as f64;
+        let score = fusion_weight(&id) * vector_weight / (RRF_K + 1.0 + i as f64);
+        scores.entry(id).or_insert((0.0, usize::MAX)).0 += score;
     }
     let mut ranked: Vec<_> = scores.into_iter().collect();
     ranked.sort_by(|(_, a), (_, b)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -243,7 +263,7 @@ fn fuse(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hangar_memory::store::Draft;
+    use hangar_memory::store::{Draft, Kind};
 
     #[test]
     fn memory_embedding_fusion_uses_both_positions_and_keeps_text_on_bad_id() {
@@ -272,6 +292,46 @@ mod tests {
                 .map(|hit| hit.note.id)
                 .collect::<Vec<_>>(),
             [b, a, c]
+        );
+    }
+
+    #[test]
+    fn memory_embedding_fusion_keeps_semantic_top_over_summary_in_both_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let add = |id: &str, kind: Kind| {
+            store
+                .save(Draft {
+                    id: Some(id.into()),
+                    title: id.into(),
+                    body: "Conteúdo".into(),
+                    kind,
+                    ..Draft::default()
+                })
+                .unwrap()
+                .id
+        };
+        let lexical = add("notes/palavras-iguais", Kind::Note);
+        let summary = add("sessions/resumo-longo", Kind::Summary);
+        let target = add("notes/nota-certa", Kind::Note);
+        let mut text = vec![
+            store.read_hit(&lexical).unwrap(),
+            store.read_hit(&summary).unwrap(),
+        ];
+        let merged = fuse(
+            &store,
+            &mut text,
+            vec![target.clone(), summary.clone()],
+            3,
+            2.5,
+        )
+        .unwrap();
+        assert_eq!(
+            merged
+                .into_iter()
+                .map(|hit| hit.note.id)
+                .collect::<Vec<_>>(),
+            [target, summary, lexical]
         );
     }
 }
