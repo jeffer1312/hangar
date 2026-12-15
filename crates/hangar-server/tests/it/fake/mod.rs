@@ -204,15 +204,13 @@ pub async fn spawn_state(mut state: hangar_server::routes::AppState) -> SocketAd
     hangar_server::accounts::quotas::disable_open_network_read();
     hangar_server::diag::disable_diary();
     // Teste que não escolheu pasta: sem isto, a limpeza de worktrees do servidor lê as configurações do HOME real.
-    let real_home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let is_real_home = |path: &Path| real_home.as_deref() == Some(path.as_os_str());
     let empty_home = std::env::temp_dir().join("hangar-test-empty-home");
-    if is_real_home(&state.origins_home) {
+    if std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).is_some_and(|home| state.origins_home.as_os_str() == home) {
         state.origins_home = empty_home.clone();
     }
     // Lista que o teste não trocou é a da máquina: o tmux de verdade e as conversas do HOME real, lidas
-    // numa tarefa bloqueante que segura o fim do runtime do teste.
-    if state.list.env().dirs.as_ref().is_some_and(|dirs| is_real_home(&dirs.home)) {
+    // numa tarefa bloqueante que segura o fim do runtime do teste. O filho que isola o HOME fica com a dele.
+    if state.list.env().dirs.as_ref().is_some_and(|dirs| account_home().is_some_and(|home| dirs.home == home)) {
         state.list = empty_list(&empty_home);
         state.list.set_costs(state.costs.clone());
         state.list.set_permissions(state.state.permissions.clone());
@@ -223,6 +221,27 @@ pub async fn spawn_state(mut state: hangar_server::routes::AppState) -> SocketAd
     tokio::spawn(hangar_server::routes::serve_with_state(listener, state));
     addr
 }
+
+/// A pasta da conta no banco de usuários do sistema, que o `HOME` de um processo filho isolado não muda.
+#[cfg(unix)]
+#[allow(unsafe_code)] // O std não expõe a consulta por uid.
+fn account_home() -> Option<&'static Path> {
+    use std::{ffi::{CStr, OsStr}, os::unix::ffi::OsStrExt, path::PathBuf, sync::OnceLock};
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let mut storage = vec![0u8; 16 * 1024];
+        let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut result = std::ptr::null_mut();
+        // Os buffers pertencem à chamada e só são lidos após a confirmação do sistema.
+        let code = unsafe { libc::getpwuid_r(libc::getuid(), record.as_mut_ptr(), storage.as_mut_ptr().cast(), storage.len(), &mut result) };
+        if code != 0 || result.is_null() { return None; }
+        let record = unsafe { record.assume_init() };
+        (!record.pw_dir.is_null()).then(|| PathBuf::from(OsStr::from_bytes(unsafe { CStr::from_ptr(record.pw_dir) }.to_bytes())))
+    }).as_deref()
+}
+
+#[cfg(not(unix))]
+fn account_home() -> Option<&'static Path> { None }
 
 /// As pastas dos agentes dentro de `home`, no formato do `HANGAR_LIST_DIRS`.
 pub fn dirs_json(home: &Path) -> String {
