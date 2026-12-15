@@ -148,41 +148,38 @@ pub(super) fn summary_frame(content: Div) -> Div {
 
 impl Hangar {
     /// O texto da mensagem com os cartões citados no lugar dos links.
-    pub(super) fn render_assistant_blocks(&mut self, message: &str, blocks: Vec<Block>, cards: &HashMap<String, Card>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_assistant_blocks(&mut self, message: &str, blocks: &[Block], feed: &FeedCache, cx: &mut Context<Self>) -> Div {
         let mut column = div().flex().flex_col().gap(px(10.));
-        for (n, block) in blocks.into_iter().enumerate() {
+        for (n, block) in blocks.iter().enumerate() {
             column = match block {
                 Block::Text(text) => {
-                    let view = self.assistant_text_view(&format!("{message}#{n}"), &text, cx);
+                    let view = self.assistant_text_view(&format!("{message}#{n}"), text, cx);
                     column.child(chat_text(&view, cx))
                 }
-                Block::Cited { card, title, why } => column.child(self.render_cited(&format!("{message}#{n}"), &card, title, why, cards.get(&card), cx)),
+                Block::Cited { card, title, why } => column.child(self.render_cited(&format!("{message}#{n}"), card, title, why, feed.card(card), cx)),
             };
         }
         column
     }
 
     /// Um cartão citado: o título é o link (abre o cartão inteiro embaixo) e a ação aparece ao passar o mouse.
-    fn render_cited(&self, key: &str, id: &str, title: String, why: Vec<String>, card: Option<&Card>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_cited(&self, key: &str, id: &str, title: &str, why: &[String], card: Option<&Card>, cx: &mut Context<Self>) -> AnyElement {
         let expanded = self.assistant.cited_open.contains(key);
         let busy = self.assistant.busy.contains(id);
         let toggle = key.to_owned();
         let link = div().id(SharedString::from(format!("assistant-cite-{key}"))).min_w_0().text_color(theme::link()).underline()
-            .font_weight(FontWeight::MEDIUM).whitespace_normal().child(title)
+            .font_weight(FontWeight::MEDIUM).whitespace_normal().child(title.to_owned())
             .when(card.is_some(), |el| el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                 if !this.assistant.cited_open.remove(&toggle) { this.assistant.cited_open.insert(toggle.clone()); }
                 cx.notify();
             })));
         let action = card.filter(|c| card_open(c)).map(|c| {
-            let task = c.clone();
+            let go = c.id.clone();
             let label = match c.body { CardBody::Task { .. } => tr("assistant_start"), CardBody::Action { .. } => tr("assistant_approve") };
             div().flex_shrink_0().opacity(0.).group_hover(CITE_GROUP, |s| s.opacity(1.)).when(busy, |el| el.opacity(1.))
                 .child(Button::new(SharedString::from(format!("assistant-cite-go-{key}"))).xsmall().outline().rounded(px(10.)).label(label)
                     .loading(busy).disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| match task.body {
-                        CardBody::Task { .. } => this.start_assistant_card(&task, window, cx),
-                        CardBody::Action { .. } => this.assistant_card_action(task.id.clone(), "approve", cx),
-                    })))
+                    .on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go, window, cx))))
         });
         let state = card.and_then(state_text).map(|text| div().flex_shrink_0().text_xs().text_color(theme::muted()).child(text));
         let error = card.and_then(|c| self.assistant.card_errors.get(&c.id)).cloned()
@@ -191,7 +188,7 @@ impl Hangar {
             .child(div().mt(px(9.)).size(px(5.)).flex_shrink_0().rounded_full().bg(theme::faint()))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
                 .child(div().flex().flex_wrap().items_center().gap(px(8.)).child(link).children(action).children(state))
-                .children(why.into_iter().map(|line| div().text_sm().text_color(theme::muted()).whitespace_normal().child(line)))
+                .children(why.iter().map(|line| div().text_sm().text_color(theme::muted()).whitespace_normal().child(line.clone())))
                 .children(error)
                 .children(card.filter(|_| expanded).map(|card| div().pt(px(6.)).child(self.render_assistant_card(card, cx)))))
             .into_any_element()

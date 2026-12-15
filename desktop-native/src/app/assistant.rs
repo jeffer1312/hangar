@@ -15,43 +15,37 @@ use feed::{Block, cited_ids, money, split_cited, summary_frame};
 use mark::{AssistantMark, MarkMode};
 use std::time::Instant;
 use super::device::Remote;
-use chrono::{Datelike, Local, NaiveDateTime, NaiveTime};
+use chrono::{Local, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::switch::Switch;
-use hangar_api::assistant::{Card, CardBody, CardState, Integration, Message, MessageKind, Round, Settings};
+use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, Message, MessageKind, Round, Settings, Status, owner_key};
 use serde::Deserialize;
+use std::rc::Rc;
 
 const TIMEOUT: u64 = 15;
 const PAGE: &str = "200";
 /// Os modelos que a rodada aceita, com o nome mostrado.
 const MODELS: [(&str, &str); 3] = [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")];
 
-/// `GET /api/assistant`.
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct Status {
-    pub enabled: bool,
-    pub settings: Settings,
-    pub machine: String,
-    #[serde(default)]
-    pub running: bool,
-    /// A próxima rodada no fuso da máquina dona. Fora (servidor antigo) é `None`; `Some(None)` é sem rodada marcada.
-    #[serde(default, deserialize_with = "present")]
-    pub next_run_at: Option<Option<String>>,
-    #[serde(default)]
-    pub integrations: Vec<Integration>,
+/// A resposta de `GET /api/assistant` de uma máquina.
+enum Probe {
+    Loading,
+    /// Servidor sem o recurso (404): conta como desligado.
+    Absent,
+    /// Sem resposta útil.
+    Failed,
+    Ready(Status),
 }
 
-/// Distingue o campo ausente do `null`.
-fn present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(value).map(Some)
+impl Probe {
+    fn ready(&self) -> Option<&Status> { match self { Self::Ready(status) => Some(status), _ => None } }
 }
 
 struct Machine {
     key: String,
     label: String,
     api: Api,
-    /// `None` lendo; `Ok(None)` servidor sem o recurso (404, conta como desligado); `Err` sem resposta útil.
-    status: Option<Result<Option<Status>, String>>,
+    status: Probe,
 }
 
 /// O formulário do diálogo de configurações.
@@ -75,7 +69,10 @@ pub(super) struct Assistant {
     machines: Vec<Machine>,
     /// A máquina dona (`key`).
     owner: Option<String>,
-    messages: Remote<Vec<Message>>,
+    messages: Remote<Rc<Vec<Message>>>,
+    /// A última mensagem lida do servidor: o evento pede só o que veio depois dela. A enviada daqui não conta.
+    cursor: Option<String>,
+    feed: Option<Rc<FeedCache>>,
     /// Chamadas das rodadas sem novidade já pedidas: `Ok(None)` é rodada apagada (404).
     rounds: HashMap<String, Remote<Option<Round>>>,
     /// Faixas de rodadas sem novidade abertas, pela primeira mensagem de cada uma.
@@ -113,17 +110,35 @@ pub(super) struct Assistant {
     pub(super) beta_error: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Event { #[serde(default)] messages_changed: bool, #[serde(default)] open_cards: usize }
+/// O que o desenho da conversa tira da lista, refeito só quando ela muda.
+struct FeedCache {
+    /// A lista de onde saiu: outra (`Rc::ptr_eq`), refaz.
+    list: Rc<Vec<Message>>,
+    /// A posição na lista da mensagem de cada cartão.
+    cards: HashMap<String, usize>,
+    /// Cartão citado por alguma mensagem não aparece de novo solto.
+    cited: HashSet<String>,
+    /// O texto das mensagens que não são do dono, cortado nos cartões citados.
+    blocks: HashMap<String, Vec<Block>>,
+}
+
+impl FeedCache {
+    fn new(list: Rc<Vec<Message>>) -> Self {
+        let cards = list.iter().enumerate().filter_map(|(n, m)| m.card.as_ref().map(|c| (c.id.clone(), n))).collect();
+        let others = || list.iter().filter(|m| m.kind != MessageKind::Owner);
+        let cited = others().flat_map(|m| cited_ids(&m.text)).collect();
+        let blocks = others().filter(|m| !m.text.trim().is_empty()).map(|m| (m.id.clone(), split_cited(&m.text))).collect();
+        Self { list, cards, cited, blocks }
+    }
+
+    fn card(&self, id: &str) -> Option<&Card> { self.cards.get(id).and_then(|n| self.list[*n].card.as_ref()) }
+}
+
+/// O que a volta do `after` acrescenta lê até este tanto; cheio, pode ter mais e a conversa é relida inteira.
+const NEWS_PAGE: usize = 50;
 
 /// O que a página mostra.
 enum View<'a> { Loading, NoMachine, Unreachable(Vec<String>), Off, Ready(&'a Machine, &'a Status) }
-
-/// A dona entre as respostas: a ligada primeiro (`enabled_at`), como o servidor decide; empate fica com a ordem da lista.
-fn pick_owner(enabled: &[Option<Option<&str>>]) -> Option<usize> {
-    enabled.iter().enumerate().filter_map(|(i, at)| at.map(|at| (i, at.unwrap_or("~"))))
-        .min_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(&b.0))).map(|(i, _)| i)
-}
 
 /// "8:00, 14:00 17:00" → ["08:00", "14:00", "17:00"], ordenados e sem repetir; algum inválido ou nenhum é `None`.
 fn parse_times(text: &str) -> Option<Vec<String>> {
@@ -137,19 +152,20 @@ fn parse_times(text: &str) -> Option<Vec<String>> {
 }
 
 /// "0,50" ou "0.5" → 0.5; zero, negativo ou texto é `None`.
-fn parse_budget(text: &str) -> Option<f64> {
-    text.trim().trim_start_matches("US$").trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.)
+fn parse_budget(text: &str) -> Option<f64> { super::settings::memory_dream::cap(text.trim().trim_start_matches("US$").trim()) }
+
+/// Põe `fresh`, o que o servidor tem depois de `after`, logo depois dela: a mensagem posta daqui pelo envio volta no
+/// lugar que o servidor deu. Sem `after` na lista, nada muda.
+fn append_after(list: &mut Vec<Message>, after: &str, fresh: Vec<Message>) -> bool {
+    let Some(at) = list.iter().position(|m| m.id == after) else { return false };
+    list.truncate(at + 1);
+    list.extend(fresh);
+    true
 }
 
-/// A próxima rodada marcada depois de `now` (hora local da máquina; domingo = 0), na próxima semana no máximo.
-fn next_round(times: &[String], weekdays: &[u32], now: NaiveDateTime) -> Option<NaiveDateTime> {
-    let mut times: Vec<NaiveTime> = times.iter().filter_map(|t| NaiveTime::parse_from_str(t, "%H:%M").ok()).collect();
-    times.sort();
-    (0..8).flat_map(|day| {
-        let date = now.date() + chrono::Duration::days(day);
-        let on = weekdays.contains(&date.weekday().num_days_from_sunday());
-        times.iter().filter(move |_| on).map(move |t| date.and_time(*t))
-    }).find(|at| *at > now)
+/// O corpo de `GET /api/assistant/messages`.
+fn parse_messages(value: &Value) -> Result<Vec<Message>, String> {
+    Vec::<Message>::deserialize(&value["messages"]).map_err(|_| tr("invalid_response"))
 }
 
 /// A hora da mensagem como a das sessões (`stamp`): "14:03" hoje, com o dia antes em outro dia.
@@ -188,9 +204,7 @@ fn quiet_title(times: &[String], single: Option<&str>) -> String {
 
 /// Dias da semana em ordem de segunda a domingo; trechos seguidos de três ou mais viram "seg a sex".
 fn days_label(weekdays: &[u32]) -> String {
-    const KEYS: [&str; 7] = ["scheduled_weekday_sun", "scheduled_weekday_mon", "scheduled_weekday_tue", "scheduled_weekday_wed",
-        "scheduled_weekday_thu", "scheduled_weekday_fri", "scheduled_weekday_sat"];
-    let name = |day: u32| tr_shared(KEYS[day as usize % 7], &[]).to_lowercase();
+    let name = |day: u32| super::scheduled::weekday(day as usize).to_lowercase();
     let order: Vec<u32> = [1, 2, 3, 4, 5, 6, 0].into_iter().filter(|d| weekdays.contains(d)).collect();
     let mut runs: Vec<Vec<u32>> = Vec::new();
     for day in order {
@@ -223,7 +237,7 @@ fn state_text(card: &Card) -> Option<String> {
 
 /// O agente do cartão entre os que o diálogo conhece.
 pub(super) fn known_provider(provider: &str) -> Option<&'static str> {
-    ["claude", "codex", "pi", "omp", "kimi", "antigravity"].into_iter().find(|p| *p == provider)
+    super::create::PROVIDERS.into_iter().find(|p| *p == provider)
 }
 
 fn call_text(call: &hangar_api::assistant::RoundCall) -> String {
@@ -231,32 +245,12 @@ fn call_text(call: &hangar_api::assistant::RoundCall) -> String {
 }
 
 impl Hangar {
-    /// Como `assistant_call`, com a janela na volta (fechar diálogo, mexer no campo).
-    fn assistant_call_in<T: Send + 'static>(&self, job: impl std::future::Future<Output = T> + Send + 'static, window: &mut Window,
-        cx: &mut Context<Self>, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static) {
-        let job = self.runtime.spawn(job);
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(value) = job.await else { return };
-            let _ = this.update_in(cx, |this, window, cx| { done(this, value, window, cx); cx.notify(); });
-        }).detach();
-    }
-
-    /// Roda `job` no runtime e entrega o resultado na thread da tela.
-    fn assistant_call<T: Send + 'static>(&self, job: impl std::future::Future<Output = T> + Send + 'static, cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static) {
-        let job = self.runtime.spawn(job);
-        cx.spawn(async move |this, cx| {
-            let Ok(value) = job.await else { return };
-            let _ = this.update(cx, |this, cx| { done(this, value, cx); cx.notify(); });
-        }).detach();
-    }
-
     /// Cartões abertos somados das máquinas: só a dona costuma ter algum.
     pub(super) fn assistant_open_cards(&self) -> usize { self.assistant.open_cards.values().sum() }
 
     /// Evento `assistant` da lista da máquina `server`; `None` é corpo inválido.
     pub(super) fn assistant_event(&mut self, server: &str, data: &Value, cx: &mut Context<Self>) -> Option<bool> {
-        let event: Event = serde_json::from_value(data.clone()).ok()?;
+        let event = ListEvent::deserialize(data).ok()?;
         let total = self.assistant_open_cards();
         let before = self.assistant.open_cards.insert(server.to_owned(), event.open_cards);
         let changed = before != Some(event.open_cards);
@@ -265,7 +259,8 @@ impl Hangar {
             self.assistant.ping = Some((seq, Instant::now()));
         }
         if event.messages_changed && self.assistant.open && self.assistant.owner.as_deref() == Some(server) {
-            self.load_assistant_messages(cx);
+            self.load_assistant_news(cx);
+            // O evento não diz se a rodada começou ou acabou (o "lendo…"): o estado é relido a cada um.
             self.reload_assistant_owner(cx);
         }
         if changed { cx.notify(); }
@@ -321,36 +316,37 @@ impl Hangar {
         self.assistant.seq += 1;
         let seq = self.assistant.seq;
         self.assistant.machines = self.worktree_sources().into_iter()
-            .map(|(key, label, api)| Machine { key, label, api, status: None }).collect();
+            .map(|(key, label, api)| Machine { key, label, api, status: Probe::Loading }).collect();
         for machine in &self.assistant.machines {
             let (key, api) = (machine.key.clone(), machine.api.clone());
-            self.assistant_call(async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this, result, cx| {
+            run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
                 if this.assistant.seq != seq { return; }
                 let status = match result {
-                    Ok(value) => serde_json::from_value::<Status>(value).map(Some).map_err(|_| tr("invalid_response")),
-                    Err(error) if error.status == Some(404) => Ok(None),
-                    Err(error) => Err(Self::failure(&error)),
+                    Ok(value) => serde_json::from_value::<Status>(value).map_or(Probe::Failed, Probe::Ready),
+                    Err(error) if error.status == Some(404) => Probe::Absent,
+                    Err(_) => Probe::Failed,
                 };
                 let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) else { return };
-                machine.status = Some(status);
+                machine.status = status;
                 this.assistant_settle_owner(cx);
             });
         }
     }
 
+    /// Alguma máquina ainda não respondeu.
+    fn assistant_probing(&self) -> bool { self.assistant.machines.iter().any(|m| matches!(m.status, Probe::Loading)) }
+
     /// Com todas as respostas, escolhe a dona e lê a conversa dela.
     fn assistant_settle_owner(&mut self, cx: &mut Context<Self>) {
+        if self.assistant_probing() { return; }
         let a = &mut self.assistant;
-        if a.machines.iter().any(|m| m.status.is_none()) { return; }
-        let enabled: Vec<_> = a.machines.iter().map(|m| match &m.status {
-            Some(Ok(Some(s))) if s.enabled => Some(s.settings.enabled_at.as_deref()),
-            _ => None,
-        }).collect();
-        let owner = pick_owner(&enabled).map(|i| a.machines[i].key.clone());
+        let owner = a.machines.iter()
+            .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (owner_key(&s.settings, &s.machine), &m.key)))
+            .min().map(|(_, key)| key.clone());
         let changed = owner != a.owner;
         a.owner = owner;
-        if changed { a.messages.reset(); a.rounds.clear(); }
-        let beta = self.assistant_beta_machine().is_some_and(|m| matches!(&m.status, Some(Ok(Some(s))) if s.settings.beta));
+        if changed { a.messages.reset(); a.cursor = None; a.rounds.clear(); }
+        let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
         self.assistant.beta = beta;
         // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
         if !beta { self.assistant.open = false; }
@@ -360,8 +356,8 @@ impl Hangar {
 
     /// A máquina que decide o Beta e recebe o interruptor: a do Assistente ou, sem nenhuma, a ativa (ou a primeira).
     fn assistant_beta_machine(&self) -> Option<&Machine> {
+        if self.assistant_probing() { return None; }
         let a = &self.assistant;
-        if a.machines.iter().any(|m| m.status.is_none()) { return None; }
         let active = self.active_key();
         self.assistant_owner().or_else(|| a.machines.iter().find(|m| m.key == active).or_else(|| a.machines.first()))
     }
@@ -382,7 +378,7 @@ impl Hangar {
     /// Onde o interruptor do Beta grava, com a configuração que a máquina já tem; `None` sem resposta boa dela.
     pub(super) fn assistant_beta_target(&self) -> Option<(Api, Settings)> {
         let machine = self.assistant_beta_machine()?;
-        match &machine.status { Some(Ok(Some(s))) => Some((machine.api.clone(), s.settings.clone())), _ => None }
+        machine.status.ready().map(|s| (machine.api.clone(), s.settings.clone()))
     }
 
     /// O interruptor do Beta: grava na máquina do Assistente e descobre de novo; a resposta lida é o que fica marcado.
@@ -407,19 +403,19 @@ impl Hangar {
     fn assistant_view(&self) -> View<'_> {
         let a = &self.assistant;
         if a.machines.is_empty() { return View::NoMachine; }
-        if a.machines.iter().any(|m| m.status.is_none()) { return View::Loading; }
-        if let Some(owner) = self.assistant_owner() && let Some(Ok(Some(status))) = &owner.status { return View::Ready(owner, status); }
-        let failed: Vec<String> = a.machines.iter().filter(|m| matches!(m.status, Some(Err(_)))).map(|m| m.label.clone()).collect();
+        if self.assistant_probing() { return View::Loading; }
+        if let Some(owner) = self.assistant_owner() && let Some(status) = owner.status.ready() { return View::Ready(owner, status); }
+        let failed: Vec<String> = a.machines.iter().filter(|m| matches!(m.status, Probe::Failed)).map(|m| m.label.clone()).collect();
         if failed.is_empty() { View::Off } else { View::Unreachable(failed) }
     }
 
     fn reload_assistant_owner(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.assistant_owner() else { return };
         let (key, api) = (owner.key.clone(), owner.api.clone());
-        self.assistant_call(async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this, result, cx| {
+        run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
             let Ok(Ok(status)) = result.map(serde_json::from_value::<Status>) else { return };
-            let off = !status.enabled;
-            if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) { m.status = Some(Ok(Some(status))); }
+            let off = !status.settings.active();
+            if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) { m.status = Probe::Ready(status); }
             // Desligada por fora (outra tela, outra máquina): a escolha da dona recomeça.
             if off { this.assistant.owner = None; this.assistant_settle_owner(cx); }
         });
@@ -428,25 +424,58 @@ impl Hangar {
     fn load_assistant_messages(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
         let seq = self.assistant.messages.start();
-        self.assistant_call(async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, cx,
-            move |this, result, _| {
-                let value = result.map_err(|e| Self::failure(&e)).and_then(|v| {
-                    serde_json::from_value::<Vec<Message>>(v["messages"].clone()).map_err(|_| tr("invalid_response"))
-                });
-                let before: Option<HashSet<String>> = this.assistant.messages.ok().map(|list| list.iter().map(|m| m.id.clone()).collect());
+        run_no_window(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, cx,
+            move |this: &mut Self, result, _| {
+                let value = result.map_err(|e| Self::failure(&e)).and_then(|v| parse_messages(&v)).map(Rc::new);
+                let before = this.assistant_ids();
                 if !this.assistant.messages.finish(seq, value) { return; }
-                let Some(list) = this.assistant.messages.ok() else { return };
-                let fresh: Vec<&Message> = list.iter().filter(|m| before.as_ref().is_none_or(|seen| !seen.contains(&m.id))).collect();
-                // Na primeira leitura entram só as últimas, uma de cada vez; depois, as que chegaram.
-                let staggered = if before.is_none() { &fresh[fresh.len().saturating_sub(6)..] } else { &fresh[..] };
-                let step = motion::ASSISTANT_STAGGER.as_millis() as u64;
-                let arrivals: Vec<(String, u64)> = staggered.iter().enumerate().map(|(n, m)| (m.id.clone(), n.min(6) as u64 * step)).collect();
-                let news = fresh.iter().filter(|m| m.kind != MessageKind::Quiet && m.kind != MessageKind::Owner).count();
-                let own = fresh.iter().any(|m| m.kind == MessageKind::Owner);
-                this.assistant.arrival.extend(arrivals);
-                if before.is_none() || own || this.assistant.at_bottom { this.assistant.scroll.scroll_to_bottom(); this.assistant.unseen = 0; }
-                else { this.assistant.unseen += news; }
+                this.assistant.cursor = this.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
+                this.assistant_arrived(before);
             });
+    }
+
+    /// O evento da dona: pede só o que veio depois da última mensagem lida. Volta sem nada é mudança no lugar (estado
+    /// de cartão), e aí a conversa é relida inteira.
+    fn load_assistant_news(&mut self, cx: &mut Context<Self>) {
+        let (Some(api), Some(after)) = (self.assistant_owner().map(|m| m.api.clone()), self.assistant.cursor.clone()) else {
+            return self.load_assistant_messages(cx);
+        };
+        let query = after.clone();
+        let limit = NEWS_PAGE.to_string();
+        run_no_window(&self.runtime, async move {
+            api.server_read(&["assistant", "messages"], &[("after", &query), ("limit", &limit)], TIMEOUT).await
+        }, cx, move |this: &mut Self, result, cx| {
+            // Outra leitura já passou do cursor: ela traz o que esta trouxe.
+            if this.assistant.cursor.as_deref() != Some(after.as_str()) { return; }
+            let fresh = result.ok().and_then(|v| parse_messages(&v).ok()).filter(|fresh| !fresh.is_empty() && fresh.len() < NEWS_PAGE);
+            let before = this.assistant_ids();
+            let merged = fresh.is_some_and(|fresh| match this.assistant.messages.value.as_mut() {
+                Some(Ok(list)) if list.iter().any(|m| m.id == after) => append_after(Rc::make_mut(list), &after, fresh),
+                _ => false,
+            });
+            if !merged { return this.load_assistant_messages(cx); }
+            this.assistant.cursor = this.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
+            this.assistant_arrived(before);
+        });
+    }
+
+    fn assistant_ids(&self) -> Option<HashSet<String>> {
+        self.assistant.messages.ok().map(|list| list.iter().map(|m| m.id.clone()).collect())
+    }
+
+    /// As mensagens fora de `before` entram animadas; a conversa desce junto, ou conta as novidades se estava rolada
+    /// para cima. Sem `before` (primeira leitura) entram só as últimas, uma de cada vez.
+    fn assistant_arrived(&mut self, before: Option<HashSet<String>>) {
+        let Some(list) = self.assistant.messages.ok() else { return };
+        let fresh: Vec<&Message> = list.iter().filter(|m| before.as_ref().is_none_or(|seen| !seen.contains(&m.id))).collect();
+        let staggered = if before.is_none() { &fresh[fresh.len().saturating_sub(6)..] } else { &fresh[..] };
+        let step = motion::ASSISTANT_STAGGER.as_millis() as u64;
+        let arrivals: Vec<(String, u64)> = staggered.iter().enumerate().map(|(n, m)| (m.id.clone(), n.min(6) as u64 * step)).collect();
+        let news = fresh.iter().filter(|m| m.kind != MessageKind::Quiet && m.kind != MessageKind::Owner).count();
+        let own = fresh.iter().any(|m| m.kind == MessageKind::Owner);
+        self.assistant.arrival.extend(arrivals);
+        if before.is_none() || own || self.assistant.at_bottom { self.assistant.scroll.scroll_to_bottom(); self.assistant.unseen = 0; }
+        else { self.assistant.unseen += news; }
     }
 
     fn send_assistant_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -458,13 +487,13 @@ impl Hangar {
         self.assistant.notice = None;
         input.update(cx, |input, cx| input.set_value("", window, cx));
         let body = json!({"text": text});
-        self.assistant_call_in(async move { api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await }, window, cx,
-            move |this, result, window, cx| {
+        run(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await }, window, cx,
+            move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
                 match result {
                     Ok(value) => if let Ok(message) = serde_json::from_value::<Message>(value)
                         && let Some(Ok(list)) = this.assistant.messages.value.as_mut() && !list.iter().any(|m| m.id == message.id) {
-                        list.push(message);
+                        Rc::make_mut(list).push(message);
                         this.assistant.scroll.scroll_to_bottom();
                     },
                     Err(error) => {
@@ -492,8 +521,8 @@ impl Hangar {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
         if !self.assistant.busy.insert("run".into()) { return; }
         self.assistant.notice = None;
-        self.assistant_call(async move { api.server_send(reqwest::Method::POST, &["assistant", "run"], None, TIMEOUT).await }, cx,
-            move |this, result, cx| {
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "run"], None, TIMEOUT).await }, cx,
+            move |this: &mut Self, result, cx| {
                 this.assistant.busy.remove("run");
                 match result {
                     Ok(_) => this.reload_assistant_owner(cx),
@@ -509,11 +538,15 @@ impl Hangar {
     /// mostra como ficou.
     fn assistant_card_action(&mut self, card: String, action: &'static str, cx: &mut Context<Self>) {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
+        self.assistant_card_action_on(api, card, action, cx);
+    }
+
+    fn assistant_card_action_on(&mut self, api: Api, card: String, action: &'static str, cx: &mut Context<Self>) {
         if !self.assistant.busy.insert(card.clone()) { return; }
         self.assistant.card_errors.remove(&card);
         let id = card.clone();
-        self.assistant_call(async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, action], None, TIMEOUT).await }, cx,
-            move |this, result, cx| {
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, action], None, TIMEOUT).await }, cx,
+            move |this: &mut Self, result, cx| {
                 this.assistant.busy.remove(&card);
                 match result {
                     Ok(value) => match serde_json::from_value::<Card>(value) {
@@ -532,31 +565,38 @@ impl Hangar {
 
     fn assistant_replace_card(&mut self, updated: Card) {
         let Some(Ok(list)) = self.assistant.messages.value.as_mut() else { return };
-        for card in list.iter_mut().filter_map(|m| m.card.as_mut()).filter(|c| c.id == updated.id) { *card = updated.clone(); }
+        if !list.iter().any(|m| m.card.as_ref().is_some_and(|c| c.id == updated.id)) { return; }
+        for card in Rc::make_mut(list).iter_mut().filter_map(|m| m.card.as_mut()).filter(|c| c.id == updated.id) { *card = updated.clone(); }
+    }
+
+    /// O cartão `id` na conversa, achado na hora do clique.
+    fn assistant_card(&self, id: &str) -> Option<&Card> {
+        self.assistant.messages.ok()?.iter().rev().find_map(|m| m.card.as_ref().filter(|c| c.id == id))
+    }
+
+    /// A ação principal do cartão: Iniciar na tarefa, Aprovar na ação.
+    fn assistant_card_go(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.assistant_card(id) else { return };
+        match card.body {
+            CardBody::Task { .. } => self.start_assistant_card(id, window, cx),
+            CardBody::Action { .. } => self.assistant_card_action(id.to_owned(), "approve", cx),
+        }
     }
 
     /// Iniciar: o diálogo de nova sessão na máquina dona, com pasta, agente e o pedido do cartão.
-    fn start_assistant_card(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(server), CardBody::Task { title, context, cwd, provider, links }) = (self.assistant.owner.clone(), &card.body) else { return };
+    fn start_assistant_card(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(server), Some(CardBody::Task { title, context, cwd, provider, links })) =
+            (self.assistant.owner.clone(), self.assistant_card(id).map(|c| &c.body)) else { return };
         let mut prompt = format!("{title}\n\n{context}");
         if !links.is_empty() { prompt = format!("{prompt}\n\n{}", links.join("\n")); }
-        self.open_assistant_task(super::create::AssistantTask { server, card: card.id.clone(), prompt }, cwd.clone(),
-            provider.as_deref().and_then(known_provider), window, cx);
+        let (cwd, provider) = (cwd.clone(), provider.as_deref().and_then(known_provider));
+        self.open_assistant_task(super::create::AssistantTask { server, card: id.to_owned(), prompt }, cwd, provider, window, cx);
     }
 
     /// A sessão do Iniciar nasceu: só agora o cartão vira `started` (cancelar o diálogo não marca nada).
     pub(super) fn assistant_task_started(&mut self, server: &str, card: String, cx: &mut Context<Self>) {
         let Some(api) = self.assistant.machines.iter().find(|m| m.key == server).map(|m| m.api.clone()).or_else(|| self.machine_api(server)) else { return };
-        let id = card.clone();
-        self.assistant_call(async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, "start"], None, TIMEOUT).await }, cx,
-            move |this, result, cx| match result {
-                Ok(value) => match serde_json::from_value::<Card>(value) {
-                    Ok(updated) => this.assistant_replace_card(updated),
-                    Err(_) => this.load_assistant_messages(cx),
-                },
-                Err(error) if error.code.as_deref() == Some("assistant_card_not_open") => this.load_assistant_messages(cx),
-                Err(error) => { this.assistant.card_errors.insert(card, Self::assistant_failure(&error)); }
-            });
+        self.assistant_card_action_on(api, card, "start", cx);
     }
 
     /// Abre ou fecha a faixa de rodadas sem novidade; aberta, pede as chamadas das rodadas que ainda não vieram.
@@ -574,7 +614,7 @@ impl Hangar {
         let seq = remote.start();
         self.assistant.rounds.insert(round.clone(), remote);
         let id = round.clone();
-        self.assistant_call(async move { api.server_read(&["assistant", "rounds", &id], &[], TIMEOUT).await }, cx, move |this, result, _| {
+        run_no_window(&self.runtime, async move { api.server_read(&["assistant", "rounds", &id], &[], TIMEOUT).await }, cx, move |this: &mut Self, result, _| {
             let value = match result {
                 Ok(value) => serde_json::from_value::<Round>(value).map(Some).map_err(|_| tr("invalid_response")),
                 Err(error) if error.status == Some(404) => Ok(None),
@@ -588,7 +628,7 @@ impl Hangar {
     fn put_assistant_settings(&mut self, api: Api, settings: Settings, window: &mut Window, cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Result<(), Failure>, &mut Window, &mut Context<Self>) + 'static) {
         let body = serde_json::to_value(&settings).unwrap_or_default();
-        self.assistant_call_in(async move { api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(body), TIMEOUT).await.map(|_| ()) },
+        run(&self.runtime, async move { api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(body), TIMEOUT).await.map(|_| ()) },
             window, cx, then);
     }
 
@@ -604,7 +644,7 @@ impl Hangar {
         let active = self.active_key();
         let a = &self.assistant;
         let Some(target) = a.machines.iter().find(|m| m.key == active).or_else(|| a.machines.first()) else { return };
-        let mut settings = match &target.status { Some(Ok(Some(s))) => s.settings.clone(), _ => Settings::default() };
+        let mut settings = target.status.ready().map(|s| s.settings.clone()).unwrap_or_default();
         settings.enabled = true;
         let api = target.api.clone();
         if !self.assistant.busy.insert("enable".into()) { return; }
@@ -622,11 +662,11 @@ impl Hangar {
         let busy = format!("note:{note}");
         if !self.assistant.busy.insert(busy.clone()) { return; }
         let id = note.clone();
-        self.assistant_call(async move { api.server_send(reqwest::Method::DELETE, &["assistant", "notes", &id], None, TIMEOUT).await }, cx,
-            move |this, result, _| {
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::DELETE, &["assistant", "notes", &id], None, TIMEOUT).await }, cx,
+            move |this: &mut Self, result, _| {
                 this.assistant.busy.remove(&busy);
                 match result {
-                    Ok(_) => if let Some(Machine { status: Some(Ok(Some(status))), .. }) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
+                    Ok(_) => if let Some(Machine { status: Probe::Ready(status), .. }) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
                         status.settings.notes.retain(|n| n.id != note);
                     },
                     Err(error) => if let Some(form) = this.assistant.form.as_mut() { form.error = Some(Self::assistant_failure(&error)); },
@@ -636,10 +676,10 @@ impl Hangar {
 
     /// O seletor de modelo do compositor grava direto na configuração da dona.
     fn set_assistant_model(&mut self, model: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((api, Some(Ok(Some(status))))) = self.assistant_owner().map(|m| (m.api.clone(), m.status.clone())) else { return };
-        if status.settings.model == model || !self.assistant.busy.insert("model".into()) { return; }
+        let Some((api, settings)) = self.assistant_owner().and_then(|m| Some((m.api.clone(), m.status.ready()?.settings.clone()))) else { return };
+        if settings.model == model || !self.assistant.busy.insert("model".into()) { return; }
         self.assistant.notice = None;
-        let settings = Settings { model: model.into(), ..status.settings };
+        let settings = Settings { model: model.into(), ..settings };
         self.put_assistant_settings(api, settings, window, cx, |this, result, _, cx| {
             this.assistant.busy.remove("model");
             match result {
@@ -650,9 +690,7 @@ impl Hangar {
     }
 
     fn open_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((key, settings)) = self.assistant_owner().and_then(|m| match &m.status {
-            Some(Ok(Some(s))) => Some((m.key.clone(), s.settings.clone())), _ => None,
-        }) else { return };
+        let Some((key, settings)) = self.assistant_owner().and_then(|m| Some((m.key.clone(), m.status.ready()?.settings.clone()))) else { return };
         let times = cx.new(|cx| InputState::new(window, cx).placeholder("08:00, 14:00"));
         times.update(cx, |input, cx| input.set_value(settings.times.join(", "), window, cx));
         let budget = cx.new(|cx| InputState::new(window, cx).placeholder("0.50"));
@@ -681,7 +719,7 @@ impl Hangar {
     fn save_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.assistant_owner() else { return };
         let (owner_key, owner_api) = (owner.key.clone(), owner.api.clone());
-        let Some(Ok(Some(current))) = owner.status.clone() else { return };
+        let Some(current) = owner.status.ready().map(|s| s.settings.clone()) else { return };
         let Some(form) = self.assistant.form.as_mut() else { return };
         let times = parse_times(&form.times.read(cx).value());
         let budget = parse_budget(&form.budget.read(cx).value());
@@ -694,7 +732,7 @@ impl Hangar {
         let (Some(times), Some(budget), None) = (times, budget, &form.error) else { cx.notify(); return };
         let mut weekdays = form.weekdays.clone();
         weekdays.sort();
-        let settings = Settings { enabled: form.enabled, times, weekdays, model: form.model.clone(), budget_usd: budget, ..current.settings };
+        let settings = Settings { enabled: form.enabled, times, weekdays, model: form.model.clone(), budget_usd: budget, ..current };
         form.saving = true;
         let target = form.machine.clone();
         let moving = target != owner_key && settings.enabled;
@@ -746,7 +784,7 @@ fn field(label: String, control: impl IntoElement) -> Div {
 impl Hangar {
     /// O botão da barra de cima: ✦ Assistente e os cartões abertos.
     pub(super) fn render_assistant_button(&self, online: bool, cx: &mut Context<Self>) -> AnyElement {
-        let running = self.assistant_owner().is_some_and(|m| matches!(&m.status, Some(Ok(Some(s))) if s.running)) || self.assistant.busy.contains("run");
+        let running = self.assistant_owner().and_then(|m| m.status.ready()).is_some_and(|s| s.running) || self.assistant.busy.contains("run");
         topbar_button(self.assistant.open, self.assistant_open_cards(), running, self.assistant.ping, online, cx)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)))
             .into_any_element()
@@ -799,11 +837,15 @@ impl Hangar {
             View::NoMachine => (Some(assistant_error(tr("assistant_err_no_machine"), retry).into_any_element()), None),
             View::Unreachable(labels) => (Some(assistant_error(tr("assistant_err_unreachable").replace("{maquinas}", &labels.join(", ")), retry).into_any_element()), None),
             View::Off => (Some(self.render_assistant_off(cx)), None),
-            View::Ready(_, status) => (None, Some((*status).clone())),
+            // O que depende do estado sai aqui, emprestado: a conversa, que mexe na página, vem depois.
+            View::Ready(_, status) => {
+                let typing = (status.running || self.assistant.busy.contains("run")).then(|| self.render_assistant_typing(status));
+                (None, Some((self.render_assistant_apps(status, cx), typing, self.render_assistant_composer(status, window, cx))))
+            }
         };
         let (body, bottom) = match (body, ready) {
             (Some(body), _) => (body, None),
-            (None, Some(status)) => (self.render_assistant_feed(&status, window, cx), Some(self.render_assistant_composer(&status, window, cx))),
+            (None, Some((apps, typing, composer))) => (self.render_assistant_feed(apps, typing, window, cx), Some(composer)),
             (None, None) => (div().into_any_element(), None),
         };
         page_frame(div().size_full().flex().flex_col().child(header)
@@ -868,34 +910,53 @@ impl Hangar {
             .into_any_element()
     }
 
-    fn render_assistant_feed(&mut self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// A lista que o desenho usa: a guardada, ou refeita (e o que era de mensagem que saiu, podado) quando a lista mudou.
+    fn assistant_feed(&mut self, list: &Rc<Vec<Message>>) -> Rc<FeedCache> {
+        if let Some(feed) = &self.assistant.feed && Rc::ptr_eq(&feed.list, list) { return feed.clone(); }
+        let feed = Rc::new(FeedCache::new(list.clone()));
+        let ids: HashSet<&str> = list.iter().map(|m| m.id.as_str()).collect();
+        // `texts` e `cited_open` guardam `<id>` e `<id>#<n>`.
+        let live = |key: &String| ids.contains(key.rsplit_once('#').map_or(key.as_str(), |(id, _)| id)) || ids.contains(key.as_str());
+        let a = &mut self.assistant;
+        a.texts.retain(|key, _| live(key));
+        a.cited_open.retain(|key| live(key));
+        a.arrival.retain(|key, _| ids.contains(key.as_str()));
+        a.feed = Some(feed.clone());
+        feed
+    }
+
+    fn render_assistant_feed(&mut self, apps: Option<AnyElement>, typing: Option<AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // No fim (ou sem rolagem): o que chegar desce junto e as novidades contadas somem.
         let (offset, max) = (self.assistant.scroll.offset().y, self.assistant.scroll.max_offset().y);
         self.assistant.at_bottom = max <= px(1.) || -offset >= max - px(32.);
         if self.assistant.at_bottom { self.assistant.unseen = 0; }
-        let mut rows: Vec<AnyElement> = self.render_assistant_apps(status, cx).into_iter().collect();
-        match self.assistant.messages.value.clone() {
-            None => rows.push(in_column(div().py_2().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element()),
-            Some(Err(error)) => rows.push(assistant_error(error, cx.listener(|this, _, _, cx| this.load_assistant_messages(cx))).into_any_element()),
-            Some(Ok(list)) if list.is_empty() => rows.push(in_column(div().py_2().text_sm().text_color(theme::muted()).whitespace_normal()
-                .child(tr("assistant_empty"))).into_any_element()),
-            Some(Ok(list)) => {
-                let cards: HashMap<String, Card> = list.iter().filter_map(|m| m.card.clone()).map(|c| (c.id.clone(), c)).collect();
-                // Cartão citado por alguma mensagem não aparece de novo solto.
-                let cited: HashSet<String> = list.iter().filter(|m| m.kind != MessageKind::Owner).flat_map(|m| cited_ids(&m.text).collect::<Vec<_>>()).collect();
-                for entry in entries(&list) {
-                    let (key, items) = match entry {
-                        Entry::Quiet(run) => (run[0].id.clone(), vec![self.render_assistant_quiet(&run, window, cx)]),
-                        Entry::Message(m) => (m.id.clone(), self.render_assistant_message(m, &cards, &cited, cx)),
-                    };
-                    if items.is_empty() { continue; }
-                    let delay = self.assistant.arrival.get(&key).copied().unwrap_or(0);
-                    let shown = motion::enter(SharedString::from(format!("assistant-in-{key}")), motion::ASSISTANT_ENTER.after(delay), window, cx);
-                    rows.push(motion::rise_in(div().w_full().flex().flex_col().children(items), shown).into_any_element());
-                }
+        let mut rows: Vec<AnyElement> = apps.into_iter().collect();
+        let list = match &self.assistant.messages.value {
+            None => { rows.push(in_column(div().py_2().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element()); None }
+            Some(Err(error)) => {
+                rows.push(assistant_error(error.clone(), cx.listener(|this, _, _, cx| this.load_assistant_messages(cx))).into_any_element());
+                None
+            }
+            Some(Ok(list)) if list.is_empty() => {
+                rows.push(in_column(div().py_2().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("assistant_empty"))).into_any_element());
+                None
+            }
+            Some(Ok(list)) => Some(list.clone()),
+        };
+        if let Some(list) = list {
+            let feed = self.assistant_feed(&list);
+            for entry in entries(&feed.list) {
+                let (key, items) = match entry {
+                    Entry::Quiet(run) => (&run[0].id, vec![self.render_assistant_quiet(&run, window, cx)]),
+                    Entry::Message(m) => (&m.id, self.render_assistant_message(m, &feed, cx)),
+                };
+                if items.is_empty() { continue; }
+                let delay = self.assistant.arrival.get(key).copied().unwrap_or(0);
+                let shown = motion::enter(SharedString::from(format!("assistant-in-{key}")), motion::ASSISTANT_ENTER.after(delay), window, cx);
+                rows.push(motion::rise_in(div().w_full().flex().flex_col().children(items), shown).into_any_element());
             }
         }
-        if status.running || self.assistant.busy.contains("run") { rows.push(self.render_assistant_typing(status)); }
+        rows.extend(typing);
         let news = self.render_assistant_news(cx);
         div().relative().flex_1().min_h_0().flex().flex_col()
             .child(div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
@@ -921,18 +982,18 @@ impl Hangar {
 
     /// A mensagem como na conversa da sessão: a do dono na bolha do usuário, a do Assistente (e a de boas-vindas) como
     /// o texto do agente, com hora e copiar ao passar o mouse; o cartão vem embaixo, no material das perguntas.
-    fn render_assistant_message(&mut self, m: &Message, cards: &HashMap<String, Card>, cited: &HashSet<String>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_assistant_message(&mut self, m: &Message, feed: &FeedCache, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let user = m.kind == MessageKind::Owner;
         if !m.text.trim().is_empty() {
             let dotted = !user && appearance::get().tool_look == appearance::ToolLook::Terminal;
-            let blocks = if user { Vec::new() } else { split_cited(&m.text) };
+            let blocks = feed.blocks.get(&m.id).map(Vec::as_slice).unwrap_or_default();
             let plain = !m.summary && blocks.iter().all(|b| matches!(b, Block::Text(_)));
             let content = if user || plain {
                 let view = self.assistant_text_view(&m.id, &m.text, cx);
                 conversation_text(div().flex().flex_col().gap_2(), user).child(chat_text(&view, cx))
             } else {
-                let body = self.render_assistant_blocks(&m.id, blocks, cards, cx);
+                let body = self.render_assistant_blocks(&m.id, blocks, feed, cx);
                 // O resumo da manhã vai no cartão dele, com o desenho no canto.
                 conversation_text(div().flex().flex_col().gap_2(), false).child(if m.summary { summary_frame(body) } else { body })
             };
@@ -947,7 +1008,7 @@ impl Hangar {
                 .child(actions);
             out.push(row_frame(row.into_any_element(), true, None).into_any_element());
         }
-        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !cited.contains(&c.id)) { out.push(self.render_assistant_card(card, cx)); }
+        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, cx)); }
         out
     }
 
@@ -1001,13 +1062,10 @@ impl Hangar {
     fn render_assistant_card(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.assistant.busy.contains(&card.id);
         let error = self.assistant.card_errors.get(&card.id).cloned();
-        let (hide, act, task) = (card.id.clone(), card.id.clone(), card.clone());
+        let (hide, go_id) = (card.id.clone(), card.id.clone());
         card_view(card, busy, error, |hide_button, go| [
             hide_button.on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))),
-            go.on_click(cx.listener(move |this, _, window, cx| match task.body {
-                CardBody::Task { .. } => this.start_assistant_card(&task, window, cx),
-                CardBody::Action { .. } => this.assistant_card_action(act.clone(), "approve", cx),
-            })),
+            go.on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go_id, window, cx))),
         ])
     }
 }
@@ -1052,7 +1110,7 @@ pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: im
 impl Hangar {
     /// O compositor da sessão (cartão, campo, seletor de modelo e Enviar) sem o que o Assistente não tem: pasta,
     /// organização, permissão, anexo e ditado. O rodapé troca pasta, branch e contexto pela agenda dele.
-    fn render_assistant_composer(&mut self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_assistant_composer(&self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(input) = self.assistant.input.clone() else { return div().into_any_element() };
         let beta = appearance::conversation_beta();
         let empty = input.read(cx).value().trim().is_empty();
@@ -1102,11 +1160,9 @@ impl Hangar {
             .map(|el| if beta { el.text_size(px(13.)) } else { el.text_xs() }).text_color(ink)
             .child(chrome::small_icon(icon, 14., ink)).child(div().max_w(px(240.)).truncate().child(text));
         let settings = &status.settings;
-        // A próxima rodada vem da máquina dona, no fuso dela; servidor antigo sem o campo: a conta daqui, no fuso deste PC.
-        let next = match &status.next_run_at {
-            Some(at) => at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Local).naive_local()),
-            None => next_round(&settings.times, &settings.weekdays, Local::now().naive_local()),
-        };
+        // A próxima rodada vem da máquina dona, contada no fuso dela.
+        let next = status.next_run_at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.with_timezone(&Local).naive_local());
         let next = next.map(|next| {
             let at = if next.date() == Local::now().date_naive() { next.format("%H:%M").to_string() } else { next.format("%d/%m %H:%M").to_string() };
             tr("assistant_next_round").replace("{hora}", &at)
@@ -1123,20 +1179,17 @@ impl Hangar {
             .child(item(IconName::Lightbulb, cards))
     }
 
-    fn render_assistant_settings(&mut self, cx: &mut Context<Self>) -> Div {
-        let notes = self.assistant_owner().and_then(|m| match &m.status { Some(Ok(Some(s))) => Some(s.settings.notes.clone()), _ => None }).unwrap_or_default();
-        let machines: Vec<(String, String)> = self.assistant.machines.iter().filter(|m| matches!(m.status, Some(Ok(Some(_)))))
-            .map(|m| (m.key.clone(), m.label.clone())).collect();
-        let busy = self.assistant.busy.clone();
+    fn render_assistant_settings(&self, cx: &mut Context<Self>) -> Div {
+        let notes = self.assistant_owner().and_then(|m| m.status.ready()).map(|s| s.settings.notes.as_slice()).unwrap_or_default();
+        let machines = self.assistant.machines.iter().filter(|m| m.status.ready().is_some());
+        let busy = &self.assistant.busy;
         let Some(form) = self.assistant.form.as_ref() else { return div() };
         let enabled = Switch::new("assistant-enabled").checked(form.enabled).disabled(form.saving).accessibility_label(tr("assistant_enabled"))
             .on_click(cx.listener(|this, on: &bool, _, cx| { if let Some(form) = this.assistant.form.as_mut() { form.enabled = *on; } cx.notify(); }));
         let days = div().flex().flex_wrap().gap(px(6.)).children([1u32, 2, 3, 4, 5, 6, 0].into_iter().map(|day| {
-            let key = ["scheduled_weekday_sun", "scheduled_weekday_mon", "scheduled_weekday_tue", "scheduled_weekday_wed",
-                "scheduled_weekday_thu", "scheduled_weekday_fri", "scheduled_weekday_sat"][day as usize];
             let on = form.weekdays.contains(&day);
             Button::new(SharedString::from(format!("assistant-day-{day}"))).small().map(|b| if on { b } else { b.outline() }).selected(on)
-                .label(tr_shared(key, &[]))
+                .label(super::scheduled::weekday(day as usize))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(form) = this.assistant.form.as_mut() {
                         if form.weekdays.contains(&day) { form.weekdays.retain(|d| *d != day) } else { form.weekdays.push(day) }
@@ -1149,14 +1202,14 @@ impl Hangar {
             Button::new(SharedString::from(format!("assistant-model-{id}"))).small().map(|b| if on { b } else { b.outline() }).selected(on).label(name)
                 .on_click(cx.listener(move |this, _, _, cx| { if let Some(form) = this.assistant.form.as_mut() { form.model = id.into(); } cx.notify(); }))
         }));
-        let machine_row = div().flex().flex_wrap().gap(px(6.)).children(machines.into_iter().map(|(key, label)| {
-            let on = form.machine == key;
+        let machine_row = div().flex().flex_wrap().gap(px(6.)).children(machines.map(|m| {
+            let (key, on) = (m.key.clone(), form.machine == m.key);
             Button::new(SharedString::from(format!("assistant-machine-{key}"))).small().map(|b| if on { b } else { b.outline() }).selected(on)
-                .icon(IconName::Server).label(label)
+                .icon(IconName::Server).label(m.label.clone())
                 .on_click(cx.listener(move |this, _, _, cx| { if let Some(form) = this.assistant.form.as_mut() { form.machine = key.clone(); } cx.notify(); }))
         }));
         let note_list = if notes.is_empty() { faint_line(tr("assistant_notes_empty")) } else {
-            div().flex().flex_col().gap(px(4.)).children(notes.into_iter().map(|note| {
+            div().flex().flex_col().gap(px(4.)).children(notes.iter().map(|note| {
                 let deleting = busy.contains(&format!("note:{}", note.id));
                 let id = note.id.clone();
                 div().flex().items_center().gap(px(8.)).p(px(8.)).rounded(px(8.)).bg(theme::inset())
@@ -1185,11 +1238,24 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Card, CardBody, CardState, Entry, Message, MessageKind, NaiveDateTime, Value, card_open, entries, known_provider, next_round, parse_budget,
-        parse_times, pick_owner, state_text, tr};
-    use chrono::NaiveDate;
+    use super::{Card, CardBody, CardState, Entry, Message, MessageKind, Value, append_after, card_open, entries, known_provider, parse_budget, parse_times,
+        state_text, tr};
 
-    fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime { NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(h, min, 0).unwrap() }
+    fn msg(id: &str, kind: MessageKind) -> Message {
+        Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false }
+    }
+
+    fn ids(list: &[Message]) -> Vec<&str> { list.iter().map(|m| m.id.as_str()).collect() }
+
+    #[test]
+    fn news_after_the_cursor_take_the_place_of_the_message_sent_from_here() {
+        // "x" foi enviada daqui depois do cursor "b"; o servidor gravou "y" antes dela.
+        let mut list = vec![msg("a", MessageKind::Assistant), msg("b", MessageKind::Assistant), msg("x", MessageKind::Owner)];
+        assert!(append_after(&mut list, "b", vec![msg("y", MessageKind::Assistant), msg("x", MessageKind::Owner)]));
+        assert_eq!(ids(&list), ["a", "b", "y", "x"]);
+        assert!(!append_after(&mut list, "gone", vec![msg("z", MessageKind::Quiet)]), "cursor fora da lista: relê inteira");
+        assert_eq!(ids(&list), ["a", "b", "y", "x"]);
+    }
 
     #[test]
     fn times_are_normalized_sorted_and_checked() {
@@ -1209,25 +1275,6 @@ mod tests {
     }
 
     #[test]
-    fn next_round_skips_past_times_and_off_days() {
-        let times = vec!["08:00".to_owned(), "17:00".to_owned()];
-        let weekdays = [1, 2, 3, 4, 5];
-        // 2026-12-15 é terça.
-        assert_eq!(next_round(&times, &weekdays, at(2026, 12, 15, 9, 0)), Some(at(2026, 12, 15, 17, 0)));
-        // Sexta depois das 17h: segunda às 8h.
-        assert_eq!(next_round(&times, &weekdays, at(2026, 12, 18, 18, 0)), Some(at(2026, 12, 21, 8, 0)));
-        assert_eq!(next_round(&times, &[], at(2026, 12, 15, 9, 0)), None);
-    }
-
-    #[test]
-    fn owner_is_the_machine_enabled_first() {
-        assert_eq!(pick_owner(&[None, Some(Some("2026-12-02T10:00:00Z")), Some(Some("2026-12-01T10:00:00Z"))]), Some(2));
-        assert_eq!(pick_owner(&[Some(None), Some(None)]), Some(0), "sem data, vale a ordem da lista");
-        assert_eq!(pick_owner(&[Some(None), Some(Some("2026-12-01T10:00:00Z"))]), Some(1), "com data vence quem não tem");
-        assert_eq!(pick_owner(&[None, None]), None);
-    }
-
-    #[test]
     fn only_open_cards_have_buttons_and_uncertain_says_so() {
         let card = |state| Card { id: "c".into(), state, error: Some("timeout".into()),
             body: CardBody::Action { integration: "slack".into(), tool: "send_message".into(), arguments: Value::Null, preview: String::new(),
@@ -1241,7 +1288,6 @@ mod tests {
 
     #[test]
     fn quiet_rounds_in_a_row_become_one_entry() {
-        let msg = |id: &str, kind| Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false };
         let list = [msg("a", MessageKind::Quiet), msg("b", MessageKind::Quiet), msg("c", MessageKind::Assistant), msg("d", MessageKind::Quiet)];
         let shape: Vec<String> = entries(&list).iter().map(|e| match e {
             Entry::Message(m) => m.id.clone(),

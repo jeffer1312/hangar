@@ -609,12 +609,30 @@ fn conversation_line(user: bool) -> f32 {
 fn run<V: 'static, T: Send + 'static, F>(runtime: &Runtime, request: F, window: &mut Window, cx: &mut Context<V>,
     then: impl FnOnce(&mut V, Result<T, Failure>, &mut Window, &mut Context<V>) + 'static)
 where F: Future<Output = Result<T, Failure>> + Send + 'static {
-    let (done, result) = tokio::sync::oneshot::channel();
-    runtime.spawn(async move { let _ = done.send(request.await); });
+    let result = spawn_request(runtime, request);
     cx.spawn_in(window, async move |this, cx| {
-        let result = result.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+        let result = result.await;
         let _ = this.update_in(cx, |this, window, cx| { then(this, result, window, cx); cx.notify(); });
     }).detach();
+}
+
+/// Como `run`, para a volta que não mexe na janela (e pode partir de onde não há uma).
+fn run_no_window<V: 'static, T: Send + 'static, F>(runtime: &Runtime, request: F, cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, Result<T, Failure>, &mut Context<V>) + 'static)
+where F: Future<Output = Result<T, Failure>> + Send + 'static {
+    let result = spawn_request(runtime, request);
+    cx.spawn(async move |this, cx| {
+        let result = result.await;
+        let _ = this.update(cx, |this, cx| { then(this, result, cx); cx.notify(); });
+    }).detach();
+}
+
+/// Põe o pedido no runtime já; a resposta vem pelo futuro devolvido, ou `network_error` se o runtime o largar.
+fn spawn_request<T: Send + 'static, F>(runtime: &Runtime, request: F) -> impl Future<Output = Result<T, Failure>> + use<T, F>
+where F: Future<Output = Result<T, Failure>> + Send + 'static {
+    let (done, result) = tokio::sync::oneshot::channel();
+    runtime.spawn(async move { let _ = done.send(request.await); });
+    async move { result.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) }
 }
 const DETAIL_MAX: usize = 20_000;
 const LIVE_THINKING_TAIL: usize = 1_500;
