@@ -1,6 +1,6 @@
 // Login OAuth aberto no navegador: qual servidor o começou, pelo `state`. Fica no aparelho porque o sistema
 // costuma matar o app enquanto o navegador está na frente.
-import type { Server } from '@hangar/core';
+import { finishIntegrationOAuth, type Server } from '@hangar/core';
 import { prefs } from './prefs';
 
 const KEY = 'integrations.oauthPending';
@@ -30,4 +30,17 @@ export function takePendingOAuth(state: string, now = Date.now()): string | null
   delete all[state];
   prefs.set(KEY, JSON.stringify(all));
   return entry?.serverId ?? null;
+}
+
+export type OAuthCallbackResult = { kind: 'done' } | { kind: 'expired' } | { kind: 'failed'; reason: string };
+
+/** Repassa o retorno ao servidor que começou o login; `state` desconhecido, vencido ou de servidor apagado não chama ninguém. */
+export async function finishPendingOAuth(params: { state?: string; code?: string; error?: string }, servers: Server[],
+  now = Date.now()): Promise<OAuthCallbackResult> {
+  const { state, code, error } = params;
+  const serverId = state && (code || error) ? takePendingOAuth(state, now) : null;
+  const server = servers.find((s) => s.id === serverId);
+  if (!state || !server) return { kind: 'expired' };
+  const outcome = await finishIntegrationOAuth(server, { state, ...(code ? { code } : {}), ...(error ? { error } : {}) });
+  return outcome.ok ? { kind: 'done' } : { kind: 'failed', reason: outcome.reason };
 }

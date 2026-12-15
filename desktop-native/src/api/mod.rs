@@ -1177,6 +1177,14 @@ impl Api {
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
+    /// Rota que responde página HTML (o fim do OAuth): o status e o texto, sem tratar o status como falha.
+    pub async fn server_page(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<(u16, String), Failure> {
+        let r = self.client.get(self.server_target(&Method::GET, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
+            .map_err(|e| Failure::lost("GET", &e, false))?;
+        let status = r.status().as_u16();
+        Ok((status, r.text().await.map_err(|_| Failure::transport(false))?))
+    }
+
     /// SSE avulso do servidor (o andamento do sonho), já conferido; quem chama lê os eventos.
     pub async fn server_events(&self, path: &[&str]) -> Result<Response, Failure> { self.server_events_query(path, &[]).await }
 

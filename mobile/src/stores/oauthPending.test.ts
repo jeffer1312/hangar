@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { memory } = vi.hoisted(() => ({ memory: new Map<string, string>() }));
+const { memory, finish } = vi.hoisted(() => ({ memory: new Map<string, string>(), finish: vi.fn() }));
+vi.mock('@hangar/core', () => ({ finishIntegrationOAuth: finish }));
 vi.mock('./prefs', () => ({ prefs: {
   getString: (key: string) => memory.get(key),
   set: (key: string, value: string) => { memory.set(key, value); },
@@ -11,7 +12,7 @@ const home = { id: 'home', label: 'Casa', baseUrl: 'https://home.test', token: '
 const work = { id: 'work', label: 'Trabalho', baseUrl: 'https://work.test', token: 'outro' };
 
 describe('logins pendentes do celular', () => {
-  beforeEach(() => { memory.clear(); vi.resetModules(); });
+  beforeEach(() => { memory.clear(); finish.mockReset(); vi.resetModules(); });
 
   it('o state volta ao servidor que começou o login, mesmo depois de o app reabrir', async () => {
     const { rememberPendingOAuth } = await import('./oauthPending');
@@ -43,5 +44,24 @@ describe('logins pendentes do celular', () => {
     const { rememberPendingOAuth } = await import('./oauthPending');
     rememberPendingOAuth('https://slack.com/oauth/v2/authorize?client_id=1', home, 0);
     expect(memory.size).toBe(0);
+  });
+  it('o retorno vai ao servidor do login e devolve o resultado dele', async () => {
+    const { finishPendingOAuth, rememberPendingOAuth } = await import('./oauthPending');
+    rememberPendingOAuth(authorize('s-ok'), work, 0);
+    rememberPendingOAuth(authorize('s-bad'), work, 0);
+    finish.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, reason: 'invalid_grant' });
+    await expect(finishPendingOAuth({ state: 's-ok', code: 'c1' }, [home, work], 1_000)).resolves.toEqual({ kind: 'done' });
+    expect(finish).toHaveBeenCalledWith(work, { state: 's-ok', code: 'c1' });
+    await expect(finishPendingOAuth({ state: 's-bad', error: 'access_denied' }, [home, work], 1_000))
+      .resolves.toEqual({ kind: 'failed', reason: 'invalid_grant' });
+  });
+
+  it('state desconhecido ou servidor apagado: login expirado, sem chamar servidor nenhum', async () => {
+    const { finishPendingOAuth, rememberPendingOAuth } = await import('./oauthPending');
+    rememberPendingOAuth(authorize('s-gone'), work, 0);
+    await expect(finishPendingOAuth({ state: 'inventado', code: 'c1' }, [home, work], 1_000)).resolves.toEqual({ kind: 'expired' });
+    await expect(finishPendingOAuth({ state: 's-gone', code: 'c1' }, [home], 1_000)).resolves.toEqual({ kind: 'expired' });
+    await expect(finishPendingOAuth({}, [home, work], 1_000)).resolves.toEqual({ kind: 'expired' });
+    expect(finish).not.toHaveBeenCalled();
   });
 });

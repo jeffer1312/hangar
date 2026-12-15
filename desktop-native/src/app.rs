@@ -56,6 +56,7 @@ pub(crate) mod ext_float;
 mod plugins;
 mod integrations;
 mod integration_requests;
+mod oauth_callback;
 mod vault;
 mod api_keys;
 mod vault_requests;
@@ -1659,13 +1660,15 @@ impl Hangar {
             this.update(cx, |this, cx| this.hide_to_tray(window, cx));
             false
         });
-        // Link `hangar://` desta ou de outra execução: abre o diálogo preenchido e traz a janela para a frente. Cada link entra
-        // por um update novo, nunca de dentro de outro update do Hangar (reentrar dá pânico no GPUI).
+        // Link `hangar://` desta ou de outra execução: o retorno do login vai ao servidor dele, o resto abre o diálogo
+        // preenchido; a janela vem para a frente. Cada link entra por um update novo, nunca de dentro de outro update do
+        // Hangar (reentrar dá pânico no GPUI).
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(link) = links.recv().await {
                 let alive = this.update_in(cx, |this, window, cx| {
                     this.show_from_tray(window, cx);
-                    if !link.is_empty() { this.open_invite_dialog(Some(link), window, cx); }
+                    if oauth_callback::is_callback(&link) { this.finish_oauth_link(&link, window, cx); }
+                    else if !link.is_empty() { this.open_invite_dialog(Some(link), window, cx); }
                 });
                 if alive.is_err() { break; }
             }
