@@ -219,6 +219,26 @@ fn days_label(weekdays: &[u32]) -> String {
     } else { run.iter().map(|d| name(*d)).collect() }).collect::<Vec<_>>().join(", ")
 }
 
+/// Os cartões abertos da dona: uma máquina que deixou de ser pode ainda ter cartões abertos, e eles não contam.
+fn owner_open_cards(open_cards: &HashMap<String, usize>, owner: Option<&str>) -> usize {
+    owner.and_then(|key| open_cards.get(key)).copied().unwrap_or(0)
+}
+
+/// A máquina que decide o Beta e recebe o interruptor: a dona; sem ela, a que tem o Assistente ligado mesmo fora do Beta
+/// (é ela que rodaria), pela mesma ordem da dona; sem nenhuma, a ativa (ou a primeira).
+fn beta_machine<'a>(machines: &'a [Machine], owner: Option<&str>, active: &str) -> Option<&'a Machine> {
+    let by_key = |key: &str| machines.iter().find(|m| m.key == key);
+    owner.and_then(by_key)
+        .or_else(|| machines.iter()
+            .filter_map(|m| m.status.ready().filter(|s| s.settings.enabled).map(|s| (owner_key(&s.settings, &s.machine), m)))
+            .min_by_key(|(key, _)| *key).map(|(_, m)| m))
+        .or_else(|| by_key(active))
+        .or_else(|| machines.first())
+}
+
+/// O corpo de `PUT /api/assistant/beta`: só o Beta, nunca o resto da configuração.
+fn beta_body(on: bool) -> Value { json!({ "beta": on }) }
+
 /// Só o cartão aberto tem botões; `uncertain` nunca ganha um reenviar.
 fn card_open(card: &Card) -> bool { card.state == CardState::Open }
 
@@ -245,8 +265,7 @@ fn call_text(call: &hangar_api::assistant::RoundCall) -> String {
 }
 
 impl Hangar {
-    /// Cartões abertos somados das máquinas: só a dona costuma ter algum.
-    pub(super) fn assistant_open_cards(&self) -> usize { self.assistant.open_cards.values().sum() }
+    pub(super) fn assistant_open_cards(&self) -> usize { owner_open_cards(&self.assistant.open_cards, self.assistant.owner.as_deref()) }
 
     /// Evento `assistant` da lista da máquina `server`; `None` é corpo inválido.
     pub(super) fn assistant_event(&mut self, server: &str, data: &Value, cx: &mut Context<Self>) -> Option<bool> {
@@ -354,12 +373,9 @@ impl Hangar {
         cx.notify();
     }
 
-    /// A máquina que decide o Beta e recebe o interruptor: a do Assistente ou, sem nenhuma, a ativa (ou a primeira).
     fn assistant_beta_machine(&self) -> Option<&Machine> {
         if self.assistant_probing() { return None; }
-        let a = &self.assistant;
-        let active = self.active_key();
-        self.assistant_owner().or_else(|| a.machines.iter().find(|m| m.key == active).or_else(|| a.machines.first()))
+        beta_machine(&self.assistant.machines, self.assistant.owner.as_deref(), &self.active_key())
     }
 
     /// O Assistente está no Beta: o botão da barra só aparece assim. Descobre de novo quando a conexão ou as máquinas
@@ -375,23 +391,25 @@ impl Hangar {
 
     pub(super) fn assistant_beta_saving(&self) -> bool { self.assistant.busy.contains("beta") }
 
-    /// Onde o interruptor do Beta grava, com a configuração que a máquina já tem; `None` sem resposta boa dela.
-    pub(super) fn assistant_beta_target(&self) -> Option<(Api, Settings)> {
+    /// Onde o interruptor do Beta grava e o Beta que ela tem; `None` sem resposta boa dela.
+    pub(super) fn assistant_beta_target(&self) -> Option<(Api, bool)> {
         let machine = self.assistant_beta_machine()?;
-        machine.status.ready().map(|s| (machine.api.clone(), s.settings.clone()))
+        machine.status.ready().map(|s| (machine.api.clone(), s.settings.beta))
     }
 
-    /// O interruptor do Beta: grava na máquina do Assistente e descobre de novo; a resposta lida é o que fica marcado.
+    /// O interruptor do Beta: grava só o Beta na máquina do Assistente e descobre de novo; a resposta lida é o que fica
+    /// marcado. Mandar a configuração inteira gravaria por cima o que outra tela mudou desde a leitura.
     pub(super) fn set_assistant_beta(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((api, mut settings)) = self.assistant_beta_target() else { return };
-        if settings.beta == on || !self.assistant.busy.insert("beta".into()) { return; }
-        settings.beta = on;
+        let Some((api, beta)) = self.assistant_beta_target() else { return };
+        if beta == on || !self.assistant.busy.insert("beta".into()) { return; }
         self.assistant.beta_error = None;
-        self.put_assistant_settings(api, settings, window, cx, |this, result, _, cx| {
-            this.assistant.busy.remove("beta");
-            if let Err(error) = result { this.assistant.beta_error = Some(Self::assistant_failure(&error)); }
-            this.discover_assistant(cx);
-        });
+        let body = beta_body(on);
+        run(&self.runtime, async move { api.server_send(reqwest::Method::PUT, &["assistant", "beta"], Some(body), TIMEOUT).await }, window, cx,
+            |this: &mut Self, result, _, cx| {
+                this.assistant.busy.remove("beta");
+                if let Err(error) = result { this.assistant.beta_error = Some(Self::assistant_failure(&error)); }
+                this.discover_assistant(cx);
+            });
         cx.notify();
     }
 
@@ -1238,8 +1256,37 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Card, CardBody, CardState, Entry, Message, MessageKind, Value, append_after, card_open, entries, known_provider, parse_budget, parse_times,
-        state_text, tr};
+    use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, append_after, beta_body,
+        beta_machine, card_open, entries, known_provider, owner_open_cards, parse_budget, parse_times, state_text, tr};
+    use serde_json::json;
+
+    fn machine(key: &str, enabled: bool, beta: bool) -> Machine {
+        let status = Status { machine: key.into(), settings: Settings { enabled, beta, ..Settings::default() }, ..Status::default() };
+        Machine { key: key.into(), label: key.into(), api: Api::new("http://127.0.0.1:1", "t").expect("endereço válido"), status: Probe::Ready(status) }
+    }
+
+    #[test]
+    fn beta_switch_targets_the_enabled_machine_even_off_the_beta() {
+        let machines = [machine("ativa", false, true), machine("ligada", true, false)];
+        assert_eq!(beta_machine(&machines, None, "ativa").map(|m| m.key.as_str()), Some("ligada"));
+        assert_eq!(beta_machine(&machines, Some("ativa"), "ativa").map(|m| m.key.as_str()), Some("ativa"), "a dona vem primeiro");
+        let off = [machine("a", false, false), machine("b", false, true)];
+        assert_eq!(beta_machine(&off, None, "b").map(|m| m.key.as_str()), Some("b"));
+        assert_eq!(beta_machine(&off, None, "sumiu").map(|m| m.key.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn beta_switch_sends_only_the_beta() {
+        assert_eq!(beta_body(true), json!({ "beta": true }));
+    }
+
+    #[test]
+    fn open_cards_count_only_the_owner() {
+        let cards = HashMap::from([("casa".to_owned(), 1), ("antiga".to_owned(), 3)]);
+        assert_eq!(owner_open_cards(&cards, Some("casa")), 1);
+        assert_eq!(owner_open_cards(&cards, Some("vps")), 0);
+        assert_eq!(owner_open_cards(&cards, None), 0);
+    }
 
     fn msg(id: &str, kind: MessageKind) -> Message {
         Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false }
