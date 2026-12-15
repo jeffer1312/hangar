@@ -627,4 +627,17 @@ async fn one_settings_choice_turns_on_meaning_search_for_every_project_and_layer
     let projects = hangar_memory::project::list_projects(&root).unwrap();
     assert_eq!(ids.len(), projects.len());
     assert!(ids.contains(&personal.id().unwrap()));
+    // O primeiro pedido só entra com a escolha própria, também única para todos os projetos.
+    assert_eq!(body["first_prompt"], false);
+    let request = axum::http::Request::put("/api/memory/config")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"enabled":true,"first_prompt":true}).to_string(),
+        ))
+        .unwrap();
+    let api = super::super::router(st.clone());
+    let response = tower::ServiceExt::oneshot(api, request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let config = settings::read(&st.hangar_dir).unwrap();
+    assert!(config.semantic_grant(&personal.id().unwrap()).unwrap().first_prompt);
 }

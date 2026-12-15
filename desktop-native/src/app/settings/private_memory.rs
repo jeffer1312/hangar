@@ -46,6 +46,12 @@ struct Config {
     storage_dir: Option<String>,
     #[serde(default)]
     effective_storage_dir: Option<String>,
+    #[serde(default)]
+    semantic: bool,
+    #[serde(default)]
+    semantic_available: bool,
+    #[serde(default)]
+    first_prompt: bool,
 }
 
 struct NewsTarget {
@@ -210,7 +216,6 @@ impl Panel {
         };
         self.notes = Some(cx.new(|cx| {
             Notebook::new(
-                self.owner.clone(),
                 self.api.clone(),
                 self.runtime.clone(),
                 scope,
@@ -697,6 +702,89 @@ impl Panel {
         Some(row.into_any_element())
     }
 
+    /// Uma escolha só, para todos os projetos e camadas, que vai junto para as outras máquinas.
+    fn search_rows(&self, config: &Config, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let selector = segments_where(
+            "private-memory-search",
+            &[t("memory_search_text"), t("memory_search_meaning")],
+            &[],
+            config.semantic as usize,
+            &[true, config.semantic_available || config.semantic],
+            self.saving,
+            t("memory_search_needs_key"),
+            |this: &mut Self, index, window, cx| {
+                this.configure(Some(json!({"enabled":true,"semantic":index==1})), window, cx)
+            },
+            cx,
+        );
+        let missing_key = config.semantic && !config.semantic_available;
+        let hint = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .whitespace_normal()
+            .child(t("memory_search_hint"))
+            .child(muted(t("memory_semantic_policy")))
+            .when(missing_key, |el| {
+                el.child(div().text_color(theme::danger_text()).child(t("memory_search_key_missing")))
+            });
+        let mut rows = vec![
+            setting_row_plain(false, t("memory_search_title"), hint, true, selector).into_any_element(),
+        ];
+        let weak = cx.entity().downgrade();
+        let reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+            let _ = weak.update(cx, |this, cx| this.configure(None, window, cx));
+        });
+        let picker = self.owner.update(cx, |h, cx| {
+            h.render_api_key_picker(
+                "private-memory-semantic-key",
+                super::super::api_keys::Feature::MemorySemantic,
+                tr_shared("api_keys_semantic_disabled", &[]),
+                Some(reload),
+                cx,
+            )
+        });
+        if let Ok(picker) = picker {
+            rows.push(
+                setting_row_plain(
+                    false,
+                    tr_shared("api_keys_semantic_key_label", &[]),
+                    div().child(tr_shared("api_keys_semantic_key_hint", &[])),
+                    true,
+                    picker,
+                )
+                .into_any_element(),
+            );
+        }
+        if config.semantic {
+            let first_prompt = config.first_prompt;
+            let checkbox = Checkbox::new("private-memory-first-prompt")
+                .label(t("memory_first_prompt_title"))
+                .checked(first_prompt)
+                .disabled(self.saving)
+                .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                    this.configure(Some(json!({"enabled":true,"first_prompt":*checked})), window, cx)
+                }));
+            let consent = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .whitespace_normal()
+                .child(checkbox)
+                .child(muted(t("memory_first_prompt_hint")))
+                .child(muted(t("memory_first_prompt_local")));
+            rows.push(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .child(popup::anchor(consent, crate::tour::anchors::MEMORY_FIRST_PROMPT))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
     fn scan_claude_global(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.claude_busy {
             return;
@@ -1085,6 +1173,9 @@ impl Render for Panel {
                 true,
                 fallback_picker,
             ));
+        }
+        if config.enabled {
+            panel = panel.children(self.search_rows(config, cx));
         }
         let enabled = config.enabled;
         let has_custom_storage = config

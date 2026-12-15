@@ -198,8 +198,6 @@ impl Notebook {
             panel.send(json!({"op":"status"}), window, cx);
             panel
         }));
-        self.review = false;
-        self.include_first_prompt = false;
         cx.notify();
     }
 }

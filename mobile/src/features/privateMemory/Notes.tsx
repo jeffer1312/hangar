@@ -25,7 +25,6 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
   const [draft,setDraft] = useState<Draft>();
   const [history,setHistory] = useState<MemoryNote[]>([]);
   const [confirm,setConfirm] = useState(false);
-  const [reviewing,setReviewing] = useState(false);
   const [transfer,setTransfer] = useState<Import>();
   const [teamSeed, setTeamSeed] = useState<MemoryNote | null>();
   const [batch,setBatch] = useState<string>();
@@ -51,7 +50,6 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
     const g = scopeGen.current;
     pending.current=true;
     setBusy(true);
-    setReviewing(false);
     setError(undefined);
     setInvalidDraft(false);
     setNotice(undefined);
@@ -248,22 +246,13 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
       {list.team_supported ? <TourAnchor id="settings-memory-team">
         <MachineRow title={m.memory_team_title()} description={m.memory_team_intro()} disabled={busy} onPress={() => {
           setNotice(undefined);
-          setReviewing(false);
           setTeamSeed(null);
         }} />
       </TourAnchor> : null}
-      {semantic ? <SemanticSearch server={server} status={semantic} busy={busy} paused={list.paused} reviewing={reviewing}
-        onCancel={() => setReviewing(false)}
-        onRefreshStatus={refreshSemantic}
-        onAction={(enabled, firstPrompt) => void request(async () => {
-          const result = enabled === undefined ? await api.semanticStatus() : await api.semantic(enabled, semantic, firstPrompt);
-          setList({...list, semantic:result.semantic});
-          setReviewing(enabled === undefined && !semantic.enabled && !result.semantic.enabled);
-        }, 'semantic')}/> : null}
+      {semantic ? <SemanticSearch status={semantic} busy={busy} onRefresh={refreshSemantic}/> : null}
       {list.sync_supported ? <TourAnchor id="settings-memory-sync">
         <MachineRow title={m.memory_sync_title()} description={m.memory_sync_intro()} disabled={busy} onPress={() => {
           setNotice(undefined);
-          setReviewing(false);
           setSyncOpen(true);
         }} />
       </TourAnchor> : null}

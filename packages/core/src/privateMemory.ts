@@ -1,7 +1,6 @@
 import { apiFetchForServer } from './api';
 import type { CodexAccount } from './credenciais';
 import { claudeAccountFolder } from './format';
-import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
 import type { MemoryChoice, MemorySync, SyncCommand } from './memorySync';
 import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
@@ -23,6 +22,17 @@ export interface MemoryConfig {
   openrouter_available?: boolean;
   claude_harness_available?: boolean;
   codex_harness_available?: boolean;
+  /** Busca por texto e significado em todos os projetos e camadas. */
+  semantic?: boolean;
+  semantic_available?: boolean;
+  first_prompt?: boolean;
+}
+export interface MemoryConfigChange {
+  enabled: boolean;
+  summary?: SummaryMode;
+  api_id?: string;
+  semantic?: boolean;
+  first_prompt?: boolean;
 }
 export interface MemoryNote {
   id: string;
@@ -74,14 +84,6 @@ export function memorySemanticDescription(status: MemorySemantic) {
   }
 }
 
-export function memorySemanticCost(status: MemorySemantic) {
-  const format = new Intl.NumberFormat(intlLocale(), { maximumFractionDigits: 6 });
-  const dollars = (value: number) => format.format(Math.ceil(value * 1e6) / 1e6);
-  const rate = dollars(status.cost_per_million_usd);
-  return status.available && status.state === 'off'
-    ? m.memory_semantic_price({estimate: dollars(status.estimated_usd), rate})
-    : m.memory_semantic_rate({rate});
-}
 
 export interface MemoryScope { session: string; lifecycle_id: string }
 export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[] }
@@ -146,7 +148,7 @@ export function memoryMetadata(note: MemoryNote | MemoryChoice) {
 
 const configPath = '/api/memory/config';
 
-export async function memorySettings(server: Server, patch?: {enabled:boolean; summary?:SummaryMode; api_id?:string}): Promise<MemoryConfig> {
+export async function memorySettings(server: Server, patch?: MemoryConfigChange): Promise<MemoryConfig> {
   const config = await apiFetchForServer<MemoryConfig>(server, configPath, patch && {method:'PUT', body: JSON.stringify(patch)});
   if (typeof config?.enabled !== 'boolean' || !Number.isSafeInteger(config.generation) || !config.summary) throw new Error('memory_invalid');
   return config;
@@ -172,11 +174,6 @@ export function projectMemory(server: Server, scope: MemoryScope) {
       query_consent: query.trim() && submitted?.enabled && submitted.consent_id ? submitted.consent_id : undefined,
     }),
     sync: (command:SyncCommand) => post<MemorySync>('sync', {command}),
-    semantic: (enabled:boolean, status:Pick<MemorySemantic, 'consent_id' | 'first_prompt_supported'>, firstPrompt = false) =>
-      post<{semantic:MemorySemantic}>('semantic', {
-        enabled, consent_id:status.consent_id,
-        first_prompt:enabled && status.first_prompt_supported === true && firstPrompt ? true : undefined,
-      }),
     semanticStatus: () => post<{semantic:MemorySemantic}>('semantic_status'),
     team: async (request:TeamRequest, binding:TeamBinding | null) =>
       checkedTeamStatus(await post<TeamStatus>('team', {command:teamCommand(request,binding)}, 90_000)),

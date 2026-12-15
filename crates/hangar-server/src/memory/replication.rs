@@ -292,17 +292,6 @@ async fn locked<T: Send + 'static>(
     .map_err(|_| Error::Unavailable)?
 }
 
-fn display_code(card: &Card) -> String {
-    let hash = card.fingerprint();
-    format!(
-        "{} {} {} {}",
-        &hash[..8],
-        &hash[8..16],
-        &hash[16..24],
-        &hash[24..32]
-    )
-}
-
 fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Result<(), Error> {
     if relay
         .as_ref()
@@ -410,7 +399,7 @@ pub(super) fn manage(
             .find(|item| item.attempt.is_none())
             .map_or(0, |item| item.end.seq);
         links.push(json!({
-            "peer":link.local.peer(),"card":link.local.encode()?,"fingerprint":display_code(&link.local),
+            "peer":link.local.peer(),"card":link.local.encode()?,
             "approved":link.remote.is_some(),"blocked":blocked(link),"relay":link.relay,
             "confirmed":confirmed,"deposited":deposited,"pending":stats.head.seq.saturating_sub(confirmed),
             "received":received,"problem":link.problem

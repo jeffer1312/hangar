@@ -42,6 +42,7 @@ pub(super) struct Shared {
     summary_model: Option<String>,
     summary_fallback: Option<settings::SummaryFallback>,
     semantic: bool,
+    first_prompt: bool,
 }
 
 fn read(hangar_dir: &Path) -> Result<Stamp, Error> {
@@ -104,6 +105,10 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
         summary_model: current.summary_model,
         summary_fallback: current.summary_fallback,
         semantic: current.semantic_all.is_some(),
+        first_prompt: current
+            .semantic_all
+            .as_ref()
+            .is_some_and(|grant| grant.first_prompt),
     };
     let mut delivered = false;
     for peer in missing {
@@ -170,6 +175,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
             api_id: api_id.clone(),
             storage_dir: None,
             semantic: None,
+            first_prompt: None,
         };
         super::apply_change(st, &apis, toggle).await?;
     }
@@ -184,6 +190,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
             // A escolha fica guardada mesmo sem a chave aqui: a busca por significado começa
             // sozinha quando esta máquina tiver a chave do OpenRouter.
             semantic: Some(shared.semantic),
+            first_prompt: Some(shared.first_prompt),
         };
         super::apply_change(st, &apis, change).await?;
     }

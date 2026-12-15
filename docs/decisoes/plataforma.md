@@ -804,18 +804,21 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
 - **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
-  depende de autorização específica dentro da busca por significado do projeto.
+  depende de uma escolha própria, junto da busca por significado, que vale para todos os projetos.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
-- **Sincronização da memória privada exige vínculo por projeto.** O dono confere os cartões
-  das duas máquinas antes da troca. Só o destinatário confirma a gravação. Um terceiro
-  servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
-  [Contrato e provas](#sincronização-da-memória-privada-13122026).
+- **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
+  liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
+  concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
+  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Um
+  terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  [Contrato e provas](#sincronização-da-memória-privada-13122026) e
+  [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
   distinta. O registro fica fora da memória privada, da captura e do Sonho.
   [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
-- **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
-  o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
+- **Busca por significado na memória privada é uma escolha só.** O dono escolhe entre só texto
+  e texto e significado nas configurações da memória, para todos os projetos e camadas. A consulta e a
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
@@ -7411,7 +7414,8 @@ O teto é 180 KiB por lote antes de cifrar e 512 KiB por corpo HTTP. O destinat�
 as revisões Markdown, invalida o índice e persiste o cursor antes de confirmar. Uma
 interrupção deixa um registro de recuperação que a próxima abertura conclui. Uma lacuna
 devolve o último cursor contínuo. Se o hash divergir, o remetente volta ao início.
-Edições concorrentes continuam no histórico, com escolha explícita das alternativas.
+Edições concorrentes terminam na versão mais recente pela data e, no empate, pelo hash; a
+outra continua no histórico.
 O marcador de exclusão continua no diário mesmo durante uma cópia completa.
 
 O Sonho identifica até 128 fontes por hashes do conteúdo portátil, além da evidência
@@ -7428,6 +7432,29 @@ pendentes por vínculo. A coleta descarta arquivos vencidos após sete dias na p
 rodada ou operação. Revogar tenta limpar as caixas. Se o depósito estiver indisponível,
 a expiração limita a retenção. Um intermediário que omite ou apaga lotes pode atrasar a
 entrega. A cópia local continua disponível para reenvio.
+
+### Máquinas do dono sem cartão (15/12/2026)
+
+As máquinas pessoais são do mesmo dono e já se controlam pelo token da frota (`peers.json`),
+então o cartão conferido à mão por projeto não protegia nada que esse token não alcance. A cada
+volta do sincronizador, a máquina lista os projetos e as camadas da memória (os de captura pausada
+ficam de fora), guarda o próprio cartão e o oferece a cada máquina ligada da frota pela rota de dono
+`POST /api/memory/link`. Quem recebe confere que a memória está ligada, que a origem é uma máquina
+ligada da frota e diferente dela, e que o cartão é para ela; abre o mesmo projeto pelo identificador
+(o projeto nasce do remoto do Git, igual nas duas máquinas) e responde com o próprio cartão. As duas
+ofertas ao mesmo tempo terminam no mesmo canal. A cifra dos envelopes, os recibos e o depósito não
+mudam. Tirar a máquina do `peers.json` faz a outra recusar os lotes e novas ofertas dela.
+
+Duas versões concorrentes da mesma nota não esperam mais escolha: as duas máquinas escolhem a de
+data mais recente (empate pelo hash) e gravam a mesma entrada de junção, e a outra versão fica no
+histórico da nota.
+
+As escolhas da memória (ligada, modo, modelo e reserva dos resumos, busca por significado e envio
+do primeiro pedido) vão às outras máquinas por `POST /api/memory/settings/peer`, com carimbo em
+milissegundos e a máquina de origem para desempatar; vale a escolha mais nova. Um modo de resumo
+que depende do que a outra máquina não tem (API, conta) fica como estava lá. A busca por significado
+escolhida chega também à máquina sem a chave do OpenRouter, que continua só com texto até ter a
+chave. A pasta das memórias é de cada máquina.
 
 ## Decisões da equipe por projeto (13/12/2026)
 
@@ -7470,8 +7497,10 @@ locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor
 
 ## Busca por significado na memória privada (13/12/2026)
 
-A API do dono em `/api/memory` usa `semantic_status` para a prévia e `semantic` para
-autorizar ou revogar. O aceite depende da vida e do projeto resolvidos no servidor, do
+A escolha é uma só, em `PUT /api/memory/config` (`semantic` e `first_prompt`), e vale para todos
+os projetos e camadas; cada projeto deriva dela o próprio aceite. A API do dono em `/api/memory`
+usa `semantic_status` para o estado do projeto, e `semantic` continua aceito para clientes antigos,
+com o mesmo efeito em todos os projetos. O aceite depende da vida e do projeto resolvidos no servidor, do
 acervo mostrado, da ativação da beta e do perfil exato. O MCP e a CLI podem consultar,
 mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
 em `query_consent`. Assim, um cliente antigo não envia sem querer um rascunho ao voltar

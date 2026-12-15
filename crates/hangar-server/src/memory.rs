@@ -46,6 +46,9 @@ struct Change {
     /// Busca por significado em todos os projetos e camadas desta máquina.
     #[serde(default)]
     semantic: Option<bool>,
+    /// Inclui termos do primeiro pedido de cada conversa na busca por significado.
+    #[serde(default)]
+    first_prompt: Option<bool>,
 }
 
 pub(crate) fn router(st: Arc<AppState>) -> Router {
@@ -93,7 +96,7 @@ async fn apply_change(
     let default_on_enable = summary::default_summary_mode(apis);
     let home = st.accounts.env.home.clone();
     let hangar_dir = st.hangar_dir.clone();
-    let reindex = change.storage_dir.is_some() || change.semantic.is_some();
+    let reindex = change.storage_dir.is_some() || change.semantic.is_some() || change.first_prompt.is_some();
     let value = tokio::task::spawn_blocking(move || {
         let summary_model = change.summary_model.map(|raw| {
             let trimmed = raw.trim();
@@ -135,15 +138,18 @@ async fn apply_change(
             destination,
             storage,
         )?;
-        match change.semantic {
-            Some(semantic) if updated.enabled => {
-                settings::with_enabled(&hangar_dir, updated.generation, |_| {
-                    settings::set_semantic_all(&hangar_dir, semantic, true)
-                })?;
-                settings::read(&hangar_dir)
-            }
-            _ => Ok(updated),
+        if !updated.enabled || change.semantic.is_none() && change.first_prompt.is_none() {
+            return Ok(updated);
         }
+        let current = updated.semantic_all.as_ref();
+        let semantic = change.semantic.unwrap_or(current.is_some());
+        let first_prompt = change
+            .first_prompt
+            .unwrap_or(current.is_some_and(|grant| grant.first_prompt));
+        settings::with_enabled(&hangar_dir, updated.generation, |_| {
+            settings::set_semantic_all(&hangar_dir, semantic, first_prompt)
+        })?;
+        settings::read(&hangar_dir)
     })
     .await
     .map_err(|_| Error::Unavailable)??;
@@ -232,6 +238,7 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
                     "api_id": api_id,
                     "api_label": api_label,
                     "semantic": value.semantic_all.is_some(),
+                    "first_prompt": value.semantic_all.as_ref().is_some_and(|grant| grant.first_prompt),
                     "semantic_available": semantic_available,
                     "storage_dir": value.storage_dir,
                     "effective_storage_dir": effective_storage.to_string_lossy(),
