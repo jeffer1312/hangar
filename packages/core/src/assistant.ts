@@ -32,8 +32,8 @@ export interface AssistantSettings {
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
   times: string[]; weekdays: number[]; model: string; budget_usd: number; notes: AssistantNote[];
 }
-/** O servidor marca `configured` e `enabled_at` e ignora `notes`; campo ausente voltaria ao padrão, por isso vai tudo,
- * menos o `beta`: sem ele, o servidor mantém o gravado. */
+/** O servidor marca `configured` e `enabled_at` e ignora `notes` e `beta` (o Beta só muda por `putAssistantBeta`);
+ * campo ausente voltaria ao padrão, por isso vai tudo. */
 export type AssistantSettingsInput = Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>;
 export type AssistantIntegrationLogo = 'gmail' | 'googlecalendar' | 'slack';
 export type AssistantIntegrationStatus = 'connected' | 'auth_required' | 'disabled' | 'error' | 'not_connected';
