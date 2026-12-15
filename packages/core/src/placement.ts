@@ -39,8 +39,9 @@ export interface Placement { server: string; reason: PlacementReason; clone: { d
 /** O que a tela usa de `GET /api/placement/facts`. */
 export interface PlacementFacts { server_id: string; version: string; repos: { project: string; root: string }[]; clone_dir: string | null }
 
-// A escolha espera até 2 s pelos fatos de cada máquina: o prazo cobre isso e a ida e volta.
 const WAIT = 5000;
+// A escolha espera até 10 s pelos fatos das outras máquinas (`FACTS_WAIT` do servidor): o prazo cobre isso e a ida e volta.
+const SUGGEST_WAIT = 20000;
 
 /** Servidor sem o limite de abertas: a tela mostra o padrão que o servidor novo usaria. */
 const DEFAULT_OPEN = 10;
@@ -62,7 +63,7 @@ export function getPlacementFacts(server: Server): Promise<PlacementFacts> {
 
 /** A escolha para um pedido de abertura, sem criar nada. */
 export function suggestPlacement(server: Server, body: Record<string, unknown> = { cwd: '~', machine: 'auto' }): Promise<Placement> {
-  return apiFetchForServer<Placement>(server, '/api/placement/suggest', { method: 'POST', body: JSON.stringify(body) }, WAIT * 2);
+  return apiFetchForServer<Placement>(server, '/api/placement/suggest', { method: 'POST', body: JSON.stringify(body) }, SUGGEST_WAIT);
 }
 
 /** A sugestão só marca a máquina com a tela em "sugerir" e o pedido dentro do balanceamento. */
