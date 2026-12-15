@@ -411,6 +411,7 @@ fn transport_destination_changed(old: &Transport, new: &Transport) -> bool {
                 ..
             },
         ) => old_cmd != new_cmd || old_cwd != new_cwd,
+        (Transport::Builtin { service: old }, Transport::Builtin { service: new }) => old != new,
         _ => true,
     }
 }

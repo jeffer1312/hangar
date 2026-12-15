@@ -656,6 +656,38 @@ async fn catalog_returns_presets_offline_and_handles_cors_preflight() {
 }
 
 #[tokio::test]
+async fn integrations_slack_app_is_served_once_and_keeps_its_preset() {
+    let srv = spawn_test_server(Arc::new(MemoryKeyStore::new())).await;
+    let (status, body, _) = call_owner(srv.addr, Method::GET, "/api/integrations/catalog", None).await;
+    assert_eq!(status, 200);
+    let slack: Vec<&Value> = body["presets"].as_array().unwrap().iter().filter(|p| p["name"] == "Slack").collect();
+    assert_eq!(slack.len(), 1, "{body}");
+    assert_eq!(slack[0]["auth_kind"], "oauth_hangar_app");
+    assert!(slack[0].get("setup_guide").is_none());
+
+    let create = |preset: &str| json!({
+        "id": "slack", "name": "Slack", "preset": preset,
+        "transport": { "kind": "builtin", "service": "slack" },
+        "auth": { "kind": "oauth_hangar_app" }
+    });
+    let (status, _, _) = call_owner(srv.addr, Method::POST, "/api/integrations", Some(create("slack"))).await;
+    assert_eq!(status, 422, "preset sem app do Hangar é recusado");
+    let (status, created, raw) = call_owner(srv.addr, Method::POST, "/api/integrations", Some(create("slack-app"))).await;
+    assert_eq!(status, 201, "{raw}");
+    assert_eq!(created["integration"]["transport"], json!({ "kind": "builtin", "service": "slack" }));
+    assert_eq!(created["integration"]["status"], "auth_required");
+    assert_eq!(created["integration"]["brand"]["icon"], "slack");
+
+    for preset in [json!("slack"), json!(null)] {
+        let (status, _, _) = call_owner(srv.addr, Method::PATCH, "/api/integrations/slack", Some(json!({ "preset": preset }))).await;
+        assert_eq!(status, 422);
+    }
+    let (status, _, _) = call_owner(srv.addr, Method::PATCH, "/api/integrations/slack", Some(json!({ "name": "Slack do time" }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(srv.state.integrations.registry.get("slack").unwrap().unwrap().preset.as_deref(), Some("slack-app"));
+}
+
+#[tokio::test]
 async fn admin_routes_and_callback_reject_strangers_guests_and_guest_port() {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1076,6 +1108,7 @@ async fn secrets_store_errors_are_surfaced_without_masking() {
             pinned: false,
             projects: vec![],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         })
@@ -1941,6 +1974,7 @@ async fn connect_port_allows_oauth_callback_with_state_and_rejects_without_state
                 pinned: false,
                 projects: vec![],
                 allowed_tools: BTreeSet::new(),
+                account_label: None,
                 created_at: 1.0,
                 updated_at: 1.0,
             })

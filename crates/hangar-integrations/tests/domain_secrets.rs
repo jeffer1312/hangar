@@ -6,7 +6,7 @@ use hangar_integrations::guard::{
     MAX_RESPONSE_BYTES, TRUNCATION_NOTICE, truncate_utf8, wrap_external_result,
 };
 use hangar_integrations::model::{
-    ApprovalDecision, AuthConfig, IntegrationConfig, IntegrationStatus, PermissionPolicy,
+    ApprovalDecision, AuthConfig, BuiltinService, IntegrationConfig, IntegrationStatus, PermissionPolicy,
     ToolAccess, ToolSummary, Transport, ValidationError,
 };
 use hangar_integrations::registry::{IntegrationRegistry, IntegrationUpdate, RegistryError};
@@ -37,6 +37,7 @@ fn gmail_instance(id: &str, name: &str, url: &str) -> IntegrationConfig {
         pinned: false,
         projects: vec![],
         allowed_tools: BTreeSet::new(),
+        account_label: None,
         created_at: 1_700_000_000.0,
         updated_at: 1_700_000_000.0,
     }
@@ -72,6 +73,7 @@ fn domain_types_serialize_as_snake_case_and_validate_boundaries() {
         pinned: true,
         projects: vec!["/home/user/app".to_owned()],
         allowed_tools: BTreeSet::from(["read_query".to_owned()]),
+        account_label: None,
         created_at: 10.0,
         updated_at: 10.0,
     };
@@ -1150,4 +1152,72 @@ fn config_fingerprint_distinguishes_trailing_slash_in_mcp_path() {
         hangar_integrations::config_fingerprint(&trailing_slash),
         "caminhos `/mcp` e `/mcp/` devem gerar fingerprints distintos"
     );
+}
+
+fn slack_app_instance() -> IntegrationConfig {
+    serde_json::from_value(json!({
+        "id": "slack",
+        "name": "Slack",
+        "preset": "slack-app",
+        "transport": {"kind": "builtin", "service": "slack"},
+        "auth": {"kind": "oauth_hangar_app"},
+        "created_at": 1.0,
+        "updated_at": 1.0,
+    }))
+    .expect("contrato JSON da integração nativa deve ser lido")
+}
+
+#[test]
+fn model_builtin_transport_and_hangar_app_auth_follow_the_json_contract() {
+    let config = slack_app_instance();
+    assert_eq!(
+        config.transport,
+        Transport::Builtin {
+            service: BuiltinService::Slack
+        }
+    );
+    assert_eq!(config.auth, AuthConfig::OAuthHangarApp);
+    assert_eq!(config.account_label, None);
+
+    let encoded = serde_json::to_value(&config).expect("serializar integração nativa");
+    assert_eq!(encoded["transport"], json!({"kind": "builtin", "service": "slack"}));
+    assert_eq!(encoded["auth"], json!({"kind": "oauth_hangar_app"}));
+    assert!(encoded.get("account_label").is_none(), "sem login, o rótulo não aparece");
+
+    let mut labeled = config;
+    labeled.account_label = Some("Hangar Teste · contato".to_owned());
+    assert_eq!(
+        serde_json::to_value(&labeled).unwrap()["account_label"],
+        json!("Hangar Teste · contato")
+    );
+}
+
+#[test]
+fn model_builtin_and_hangar_app_auth_only_go_together_with_a_hangar_app_preset() {
+    slack_app_instance().validate().expect("Slack nativo com preset slack-app é válido");
+
+    let mut builtin_without_app_auth = slack_app_instance();
+    builtin_without_app_auth.auth = AuthConfig::None;
+    assert!(builtin_without_app_auth.validate().is_err());
+
+    let mut app_auth_over_http = slack_app_instance();
+    app_auth_over_http.transport = Transport::RemoteHttp {
+        url: "https://mcp.slack.com/mcp".to_owned(),
+        header_names: vec![],
+    };
+    assert!(app_auth_over_http.validate().is_err());
+
+    for preset in [None, Some("slack"), Some("nao-existe")] {
+        let mut config = slack_app_instance();
+        config.preset = preset.map(str::to_owned);
+        assert_eq!(
+            config.validate(),
+            Err(ValidationError::InvalidPreset),
+            "preset {preset:?} não tem app do Hangar"
+        );
+    }
+
+    let mut blank_label = slack_app_instance();
+    blank_label.account_label = Some("  ".to_owned());
+    assert_eq!(blank_label.validate(), Err(ValidationError::InvalidAccountLabel));
 }

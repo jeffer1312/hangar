@@ -18,7 +18,7 @@ use hangar_integrations::{
     AuthConfig, ClientConfig, IntegrationConfig, IntegrationRegistry, IntegrationSecrets,
     IntegrationStatus, IntegrationUpdate, McpClientManager, MemoryKeyStore, OAUTH_CALLBACK_PATH,
     OAuthError, OAuthManager, OAuthOrigin, OAuthStartInput, OAuthStartOutcome, OAuthTokens,
-    PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
+    HangarAppOAuth, PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
     compute_status, find_preset,
 };
 use ring::digest::{SHA256, digest};
@@ -95,6 +95,7 @@ fn remote_config(
         pinned: false,
         projects: vec![],
         allowed_tools: BTreeSet::new(),
+        account_label: None,
         created_at: 1_700_000_000.0,
         updated_at: 1_700_000_000.0,
     }
@@ -722,9 +723,9 @@ fn query_params(url: &str) -> HashMap<String, String> {
 }
 
 #[test]
-fn catalog_exposes_all_12_presets_with_expected_urls_auth_and_guides() {
+fn catalog_exposes_all_13_presets_with_expected_urls_auth_and_guides() {
     let items = catalog();
-    assert_eq!(items.len(), 12, "catálogo pronto deve conter 12 presets");
+    assert_eq!(items.len(), 13, "catálogo completo deve conter 13 presets");
 
     let expected = [
         (
@@ -774,6 +775,14 @@ fn catalog_exposes_all_12_presets_with_expected_urls_auth_and_guides() {
             false,
             true,
             true,
+        ),
+        (
+            "slack-app",
+            "https://slack.com",
+            PresetAuthKind::OAuthHangarApp,
+            false,
+            false,
+            false,
         ),
         (
             "figma",
@@ -942,8 +951,63 @@ fn brand_comes_from_the_preset_or_from_a_known_service_address() {
     // googleapis.com serve três presets: sem host exato, não dá para escolher.
     assert_eq!(icon(None, Some("https://other.googleapis.com/mcp")), None);
     assert_eq!(icon(None, Some("https://example.com/mcp")), None);
+    // slack.com serve dois presets com a mesma marca: o domínio continua bastando.
+    assert_eq!(icon(None, Some("https://api.slack.com/mcp")).as_deref(), Some("slack"));
+    assert_eq!(icon(Some("slack-app"), None).as_deref(), Some("slack"));
     assert_eq!(icon(None, None), None);
     assert!(catalog().iter().all(|p| p.brand.as_ref().is_some_and(|b| b.color.starts_with('#') && b.color.len() == 7)));
+}
+
+#[test]
+fn catalog_slack_app_preset_carries_the_public_hangar_app() {
+    let preset = find_preset("slack-app").expect("preset slack-app");
+    assert_eq!(preset.name, "Slack");
+    assert_eq!(preset.auth_kind, PresetAuthKind::OAuthHangarApp);
+    assert_eq!(preset.setup_guide, None);
+    assert_eq!(preset.brand.as_ref().map(|b| b.icon.as_str()), Some("slack"));
+    assert_eq!(
+        preset.hangar_app,
+        Some(HangarAppOAuth {
+            client_id: "12894633499463.12909866880946".to_owned(),
+            authorize_url: "https://slack.com/oauth/v2/authorize".to_owned(),
+            token_url: "https://slack.com/api/oauth.v2.access".to_owned(),
+            redirect_uri: "hangar://slack/callback".to_owned(),
+            scope_param: "user_scope".to_owned(),
+            scopes: [
+                "search:read",
+                "channels:history",
+                "groups:history",
+                "im:history",
+                "mpim:history",
+                "channels:read",
+                "groups:read",
+                "users:read",
+                "chat:write",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        })
+    );
+    // O Slack manual antigo continua resolvível para quem já o tem.
+    let legacy = find_preset("slack").expect("preset slack antigo");
+    assert!(legacy.hidden);
+    assert_eq!(legacy.auth_kind, PresetAuthKind::OAuthManualClient);
+}
+
+#[test]
+fn catalog_served_lists_slack_once_through_the_hangar_app() {
+    let served = serde_json::to_value(catalog_for_port(8765)).expect("serializar catálogo servido");
+    let slack: Vec<&serde_json::Value> = served
+        .as_array()
+        .expect("lista de presets")
+        .iter()
+        .filter(|p| p["name"] == "Slack")
+        .collect();
+    assert_eq!(slack.len(), 1, "Slack aparece uma vez só");
+    assert_eq!(slack[0]["id"], "slack-app");
+    assert_eq!(slack[0]["auth_kind"], "oauth_hangar_app");
+    assert!(slack[0].get("setup_guide").is_none());
+    assert_eq!(slack[0]["hangar_app"]["redirect_uri"], "hangar://slack/callback");
 }
 
 #[test]
@@ -960,10 +1024,11 @@ fn catalog_for_port_fills_this_machine_redirect_in_loopback_guides() {
         .steps
         .iter()
         .any(|step| step.contains("http://127.0.0.1:8765/api/integrations/oauth/callback")));
-    assert_eq!(
-        guide("slack").unwrap().redirect_uri.as_deref(),
-        Some("http://localhost:8765/api/integrations/oauth/callback")
-    );
+    // O preset escondido sai da lista servida, mas o guia continua no catálogo completo.
+    assert!(presets.iter().all(|p| p.id != "slack"));
+    assert!(find_preset("slack")
+        .and_then(|p| p.setup_guide.as_ref())
+        .is_some_and(|g| g.steps.iter().any(|step| step.contains("http://localhost:<porta>"))));
     assert_eq!(guide("github").unwrap().redirect_uri, None);
     assert!(catalog_for_port(0)
         .iter()

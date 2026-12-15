@@ -20,7 +20,7 @@ pub use approvals::{
     OpenApprovalRequest, format_arguments_preview, format_origin, truncate_preview_chars,
 };
 pub use catalog::{
-    Brand, CatalogPreset, PresetAuthKind, SetupGuide, brand_for, catalog, catalog_for_port, find_preset,
+    Brand, CatalogPreset, HangarAppOAuth, PresetAuthKind, SetupGuide, brand_for, catalog, catalog_for_port, find_preset,
 };
 pub use client::{
     ClientConfig, ClientError, DEFAULT_CALL_TIMEOUT, DEFAULT_CONNECT_TIMEOUT, DEFAULT_EXIT_GRACE,
@@ -28,7 +28,7 @@ pub use client::{
 };
 pub use guard::{MAX_RESPONSE_BYTES, TRUNCATION_NOTICE, truncate_utf8, wrap_external_result};
 pub use model::{
-    ApprovalDecision, AuthConfig, IntegrationConfig, IntegrationStatus, PermissionPolicy,
+    ApprovalDecision, AuthConfig, BuiltinService, IntegrationConfig, IntegrationStatus, PermissionPolicy,
     ToolAccess, ToolSummary, Transport, ValidationError, config_fingerprint,
     validate_config_and_secrets,
 };

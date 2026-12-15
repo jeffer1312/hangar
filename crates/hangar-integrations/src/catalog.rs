@@ -21,6 +21,21 @@ pub enum PresetAuthKind {
     OAuthDcr,
     #[serde(rename = "oauth_manual_client")]
     OAuthManualClient,
+    /// App público do Hangar no provedor (ver [`HangarAppOAuth`]).
+    #[serde(rename = "oauth_hangar_app")]
+    OAuthHangarApp,
+}
+
+/// OAuth do app público do Hangar: PKCE S256 sem segredo, com retorno pelo esquema `hangar://` dos apps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HangarAppOAuth {
+    pub client_id: String,
+    pub authorize_url: String,
+    pub token_url: String,
+    pub redirect_uri: String,
+    /// Parâmetro da URL de autorização que leva os escopos (o Slack pede `user_scope` para token de usuário).
+    pub scope_param: String,
+    pub scopes: Vec<String>,
 }
 
 /// Guia curto de configuração em português para provedores com `Client ID` manual.
@@ -64,6 +79,11 @@ pub struct CatalogPreset {
     pub setup_guide: Option<SetupGuide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brand: Option<Brand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hangar_app: Option<HangarAppOAuth>,
+    /// Fora da lista servida aos clientes; continua resolvível para as integrações já criadas com ele.
+    #[serde(default, skip_serializing)]
+    pub hidden: bool,
 }
 
 /// Retorna todos os presets embutidos no catálogo pronto.
@@ -78,12 +98,13 @@ pub fn catalog() -> &'static [CatalogPreset] {
     })
 }
 
-/// Catálogo como a pessoa deve segui-lo nesta máquina: no guia de quem exige redirecionamento local, o `<porta>` do
+/// Catálogo servido aos clientes, sem os presets escondidos, como a pessoa deve segui-lo nesta máquina: no guia de quem exige redirecionamento local, o `<porta>` do
 /// texto vira a porta do servidor e `redirect_uri` traz o endereço pronto para copiar. Porta 0 (ainda não ligada)
 /// devolve o catálogo como está.
 pub fn catalog_for_port(port: u16) -> Vec<CatalogPreset> {
     catalog()
         .iter()
+        .filter(|preset| !preset.hidden)
         .cloned()
         .map(|mut preset| {
             if port != 0 && preset.requires_loopback_redirect {
@@ -117,11 +138,11 @@ pub fn brand_for(preset: Option<&str>, url: Option<&str>) -> Option<Brand> {
     let domain = registrable(&host);
     let mut same_domain = catalog()
         .iter()
-        .filter(|p| host_of(&p.url).is_some_and(|h| registrable(&h) == domain));
-    match (same_domain.next(), same_domain.next()) {
-        (Some(only), None) => only.brand.clone(),
-        _ => None,
-    }
+        .filter(|p| host_of(&p.url).is_some_and(|h| registrable(&h) == domain))
+        .map(|p| p.brand.as_ref());
+    // Vários presets do mesmo serviço (o Slack antigo e o do app) dividem a marca; serviços diferentes, não.
+    let first = same_domain.next()??;
+    same_domain.all(|brand| brand == Some(first)).then(|| first.clone())
 }
 
 fn host_of(url: &str) -> Option<String> {

@@ -18,7 +18,8 @@ use hangar_integrations::{
     ApprovalDecision, ApprovalError, AuthConfig, CancelOutcome, ClientError, IntegrationConfig,
     IntegrationSecrets, IntegrationStatus, IntegrationUpdate, OAuthError, OAuthOrigin,
     OAuthStartInput, OAuthStartOutcome, PermissionPolicy, RegistryError, SecretKeyError,
-    SecretStoreError, ToolsCache, Transport, config_fingerprint, validate_config_and_secrets,
+    SecretStoreError, ToolsCache, Transport, ValidationError, config_fingerprint,
+    validate_config_and_secrets,
 };
 use http_body_util::BodyExt;
 use serde::de::DeserializeOwned;
@@ -261,7 +262,7 @@ fn build_view(
     }
     let url = match &config.transport {
         hangar_integrations::Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-        hangar_integrations::Transport::LocalStdio { .. } => None,
+        hangar_integrations::Transport::LocalStdio { .. } | hangar_integrations::Transport::Builtin { .. } => None,
     };
     let brand = hangar_integrations::brand_for(config.preset.as_deref(), url);
     let can_reuse_google_credentials = google_credentials(&config, secrets).is_some().then_some(true);
@@ -628,6 +629,7 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
         pinned: body.pinned,
         projects: body.projects,
         allowed_tools: body.allowed_tools,
+        account_label: None,
         created_at: now,
         updated_at: now,
     };
@@ -717,7 +719,7 @@ fn manual_client_id(auth: &AuthConfig) -> Option<&str> {
 fn remote_url(transport: &Transport) -> Option<&str> {
     match transport {
         Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-        Transport::LocalStdio { .. } => None,
+        Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
     }
 }
 
@@ -847,6 +849,10 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
     }
     for tool in &remove_tools {
         candidate_config.allowed_tools.remove(tool);
+    }
+    // O preset é a fonte do Client ID e dos endpoints do login: trocá-lo mudaria a conta por baixo do token.
+    if matches!(existing.auth, AuthConfig::OAuthHangarApp) && candidate_config.preset != existing.preset {
+        return registry_error(RegistryError::Validation(ValidationError::InvalidPreset));
     }
 
     let remote_url_changed = remote_url(&existing.transport) != remote_url(&candidate_config.transport);

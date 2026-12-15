@@ -275,11 +275,13 @@ impl OAuthManager {
             .ok_or_else(|| OAuthError::NotFound(integration_id.to_owned()))?;
         let mcp_url = match &config.transport {
             Transport::RemoteHttp { url, .. } => url.as_str(),
-            Transport::LocalStdio { .. } => return Err(OAuthError::UnsupportedAuth),
+            Transport::LocalStdio { .. } | Transport::Builtin { .. } => {
+                return Err(OAuthError::UnsupportedAuth);
+            }
         };
         if !matches!(
             config.auth,
-            AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. }
+            AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } | AuthConfig::OAuthHangarApp
         ) {
             return Err(OAuthError::UnsupportedAuth);
         }
@@ -503,11 +505,13 @@ impl OAuthManager {
             .ok_or_else(|| OAuthError::NotFound(integration_id.to_owned()))?;
         let mcp_url = match &config.transport {
             Transport::RemoteHttp { url, .. } => url.as_str(),
-            Transport::LocalStdio { .. } => return Err(OAuthError::UnsupportedAuth),
+            Transport::LocalStdio { .. } | Transport::Builtin { .. } => {
+                return Err(OAuthError::UnsupportedAuth);
+            }
         };
         if !matches!(
             config.auth,
-            AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. }
+            AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } | AuthConfig::OAuthHangarApp
         ) {
             return Err(OAuthError::UnsupportedAuth);
         }
@@ -535,7 +539,9 @@ impl OAuthManager {
         }
 
         let (client_id, client_secret) = match &config.auth {
-            AuthConfig::None | AuthConfig::Bearer => return Err(OAuthError::UnsupportedAuth),
+            AuthConfig::None | AuthConfig::Bearer | AuthConfig::OAuthHangarApp => {
+                return Err(OAuthError::UnsupportedAuth);
+            }
             AuthConfig::OAuthManualClient { client_id, .. } => {
                 let cid = client_id.trim();
                 if cid.is_empty() {
@@ -1100,7 +1106,9 @@ impl OAuthManager {
                     is_dcr: true,
                 })
             }
-            AuthConfig::None | AuthConfig::Bearer => Err(OAuthError::UnsupportedAuth),
+            AuthConfig::None | AuthConfig::Bearer | AuthConfig::OAuthHangarApp => {
+                Err(OAuthError::UnsupportedAuth)
+            }
         }
     }
 
@@ -1311,7 +1319,7 @@ pub fn compute_status(
                 IntegrationStatus::AuthRequired
             }
         }
-        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } => {
+        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } | AuthConfig::OAuthHangarApp => {
             let Some(oauth) = secrets.and_then(|s| s.oauth.as_ref()) else {
                 return IntegrationStatus::AuthRequired;
             };
@@ -1349,10 +1357,10 @@ fn ensure_oauth_config_matches(
     config: &IntegrationConfig,
     expected_fingerprint: [u8; 32],
 ) -> Result<(), OAuthError> {
-    if !matches!(config.transport, Transport::RemoteHttp { .. })
+    if !matches!(config.transport, Transport::RemoteHttp { .. } | Transport::Builtin { .. })
         || !matches!(
             config.auth,
-            AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. }
+            AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } | AuthConfig::OAuthHangarApp
         )
     {
         return Err(OAuthError::UnsupportedAuth);
@@ -1946,6 +1954,7 @@ mod tests {
             pinned: false,
             projects: vec![],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         }

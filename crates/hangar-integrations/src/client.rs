@@ -1415,11 +1415,16 @@ impl SessionFingerprint {
                     update_len_prefixed(&mut ctx, key.as_bytes());
                 }
             }
+            Transport::Builtin { service } => {
+                update_len_prefixed(&mut ctx, b"builtin");
+                update_len_prefixed(&mut ctx, service.as_str().as_bytes());
+            }
         }
         match &config.auth {
             AuthConfig::None => update_len_prefixed(&mut ctx, b"auth_none"),
             AuthConfig::Bearer => update_len_prefixed(&mut ctx, b"auth_bearer"),
             AuthConfig::OAuthDcr => update_len_prefixed(&mut ctx, b"auth_oauth_dcr"),
+            AuthConfig::OAuthHangarApp => update_len_prefixed(&mut ctx, b"auth_oauth_hangar_app"),
             AuthConfig::OAuthManualClient { client_id, scopes } => {
                 update_len_prefixed(&mut ctx, b"auth_oauth_manual");
                 update_len_prefixed(&mut ctx, client_id.trim().as_bytes());
@@ -1552,6 +1557,10 @@ async fn connect_transport(
             let config_fp = config_fingerprint(config);
             connect_http(url, &config.auth, config_fp, secrets, override_oauth_token).await
         }
+        Transport::Builtin { service } => Err(ConnectFailure::Other(ClientError::Transport(format!(
+            "serviço nativo {} indisponível nesta versão",
+            service.as_str()
+        )))),
     }
 }
 
@@ -1574,6 +1583,7 @@ async fn resolve_references(
             .chain(cwd.iter().filter_map(|dir| dir.to_str()))
             .collect(),
         Transport::RemoteHttp { url, .. } => vec![url.as_str()],
+        Transport::Builtin { .. } => vec![],
     };
     let mut names: Vec<&str> = inline.iter().flat_map(|text| crate::env_refs::names_inline(text)).collect();
     let secret_refs = secrets
@@ -1622,6 +1632,7 @@ async fn resolve_references(
             url: inline(url)?,
             header_names: header_names.clone(),
         },
+        Transport::Builtin { service } => Transport::Builtin { service: *service },
     };
     if secret_refs == 0 {
         return Ok(Resolved { transport: Some(transport), secrets: None });
@@ -1760,7 +1771,7 @@ async fn connect_http(
 fn is_oauth_auth(auth: &AuthConfig) -> bool {
     matches!(
         auth,
-        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. }
+        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } | AuthConfig::OAuthHangarApp
     )
 }
 
@@ -1780,7 +1791,7 @@ fn resolve_http_auth_header(
             };
             Ok(Some(token.as_str().to_owned()))
         }
-        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } => {
+        AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } | AuthConfig::OAuthHangarApp => {
             if let Some(token) = override_oauth_token.filter(|t| !t.is_empty()) {
                 return Ok(Some(token.to_owned()));
             }
@@ -2135,6 +2146,7 @@ mod tests {
             pinned: false,
             projects: vec![],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         }

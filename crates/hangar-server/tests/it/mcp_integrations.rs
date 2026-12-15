@@ -760,6 +760,7 @@ impl TestScene {
             pinned,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 100.0,
             updated_at: 100.0,
         })
@@ -975,6 +976,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -992,6 +994,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1009,6 +1012,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1026,6 +1030,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1125,6 +1130,7 @@ async fn mcp_pinned_fallback_works_after_restart_without_prior_list_tools() {
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1179,6 +1185,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1196,6 +1203,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1213,6 +1221,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1230,6 +1239,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1274,6 +1284,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1422,6 +1433,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1467,6 +1479,7 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1610,6 +1623,7 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
                 pinned: false,
                 projects: Vec::new(),
                 allowed_tools: BTreeSet::new(),
+                account_label: None,
                 created_at: 1.0,
                 updated_at: 1.0,
             })
@@ -1792,6 +1806,7 @@ async fn project_filter_body() {
             pinned: true,
             projects: vec![proj_slug],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1809,6 +1824,7 @@ async fn project_filter_body() {
             pinned: true,
             projects: vec![proj_str],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1826,6 +1842,7 @@ async fn project_filter_body() {
             pinned: true,
             projects: vec![feature_str],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1957,6 +1974,7 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1974,6 +1992,7 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1991,6 +2010,7 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -2223,6 +2243,7 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -2240,6 +2261,7 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             pinned: true,
             projects: vec![proj.to_string_lossy().into_owned()],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -2257,6 +2279,7 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
