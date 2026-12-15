@@ -112,7 +112,7 @@ impl Hangar {
                 let toggle = weak.clone();
                 menu.separator()
                     .item(PopupMenuItem::new(tr_shared("tutorials_all", &[])).icon(IconName::Play)
-                        .on_click(|_, _, cx| cx.open_url(&tutorials::url("tutorials"))))
+                        .on_click(|_, window, cx| tutorials::open_gallery(window, cx)))
                     .item(PopupMenuItem::new(tr("tour_tips_show")).checked(tips_on)
                         .on_click(move |_, _, cx| { let _ = toggle.update(cx, |this, cx| this.set_tips_shown(!tips_on, cx)); }))
             })

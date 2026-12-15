@@ -89,6 +89,7 @@ mod tour;
 mod tours_by_area;
 mod tree_actions;
 mod updates_manual;
+mod tutorial_gallery;
 mod visual_card_dismiss;
 mod visual_screens;
 mod worktree_fresh;
@@ -161,6 +162,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
         "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
         "atualizacoes-e-manual" => Some(updates_manual::render),
+        "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
         "memory-team" => Some(private_memory::team),

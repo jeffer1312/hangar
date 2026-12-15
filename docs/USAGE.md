@@ -266,6 +266,15 @@ válido (Let's Encrypt) → escaneie o QR / preencha o token → **Adicionar à 
 
 ## 4. Operar o chat
 
+### Tutoriais no computador
+
+Na barra superior, clique em **? → Tutoriais em vídeo** e escolha uma capa. O vídeo abre
+sobre a conversa. Pressione **Esc** para voltar. Se o computador não conseguir tocar o
+vídeo, clique em **Abrir no site**.
+
+Em **Configurações → Tutoriais → Começar**, os vídeos de instalação, primeira conversa e
+conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias de todas as categorias.
+
 ### Idioma
 - O app fala **português e inglês** e segue o idioma do sistema por padrão. Para trocar
   manualmente: **Configurações → Geral → Idioma · Language** (o app recarrega ao trocar).
