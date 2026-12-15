@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use hangar_core::http::json_response;
+use hangar_memory::layer::Layer;
 use hangar_memory::{
     Error, access, portable, privacy, project, settings,
     store::{Draft, Store},
@@ -687,6 +688,11 @@ pub(crate) async fn for_agent(
     execute(st, &name, &life, action, Caller::Agent { key, sid }).await
 }
 
+/// Notas vigentes de uma camada; camada nunca usada não cria pasta.
+fn layer_notes(root: &Path, layer: Layer) -> Result<Vec<hangar_memory::store::Note>, Error> {
+    hangar_memory::layer::current_notes(&hangar_memory::layer::open(root, layer)?)
+}
+
 async fn execute(
     st: Arc<AppState>,
     name: &str,
@@ -853,7 +859,10 @@ async fn execute(
             };
             let result = if matches!(other,Action::Brief) {
                 let notes=store.search("",hangar_memory::brief::MAX_NOTES+1)?;
-                let (context,refs)=hangar_memory::brief::opening(&notes);
+                let personal=layer_notes(&root,Layer::Personal)?;
+                let knowledge=layer_notes(&root,Layer::Knowledge)?;
+                let matched=hangar_memory::layer::detect_topics(&path);
+                let (context,refs)=hangar_memory::brief::layered(&notes,&personal,&knowledge,&matched);
                 shown=refs;
                 json!({"context":context})
             } else {

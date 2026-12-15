@@ -492,6 +492,33 @@ async fn memory_first_prompt_does_not_repeat_an_opening_note() {
     assert!(text.contains(saved["note"]["id"].as_str().unwrap()));
 }
 
+#[tokio::test]
+async fn memory_brief_layers_personal_index_and_knowledge_of_the_folder() {
+    use hangar_memory::layer::{Layer, open};
+    use hangar_memory::store::{Draft, Kind};
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    fs::write(tmp.path().join("alpha/Cargo.toml"), "").unwrap();
+    let root = tmp.path().join(".hangar/memory");
+    let draft = |id: Option<&str>, title: &str, body: &str| Draft {
+        id: id.map(str::to_owned),
+        title: title.into(),
+        body: body.into(),
+        kind: Kind::Decision,
+        ..Draft::default()
+    };
+    open(&root, Layer::Personal).unwrap().save(draft(None, "Sem emojis", "Nunca usar emojis.")).unwrap();
+    let knowledge = open(&root, Layer::Knowledge).unwrap();
+    knowledge.save(draft(Some("rust/xwin"), "cargo xwin", "Compila para Windows.")).unwrap();
+    knowledge.save(draft(Some("kubectl/ctx"), "Contexto", "Use --context.")).unwrap();
+    let api = app(tmp.path());
+    let start = post(&api, json!({"action":"brief"}), Some(SID), StatusCode::OK).await;
+    let text = start["context"].as_str().unwrap();
+    assert!(text.contains("[pessoal:decisions/sem-emojis] Sem emojis — Nunca usar emojis."), "{text}");
+    assert!(text.contains("[conhecimento:rust/xwin] cargo xwin"), "{text}");
+    assert!(!text.contains("kubectl/ctx") && text.contains("Outros temas: kubectl (1)"), "{text}");
+}
+
 async fn config_request(app: &Router, body: Option<Value>, expected: StatusCode) -> Value {
     let req = match body {
         Some(payload) => Request::put("/api/memory/config")
