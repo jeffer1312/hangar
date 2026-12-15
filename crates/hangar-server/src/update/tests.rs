@@ -118,8 +118,8 @@ impl StepRunner for FakeSteps {
 #[derive(Clone, Default)]
 struct FakeRestart {
     count: Arc<AtomicUsize>,
-    /// O primeiro reinício falha.
-    fail_first: bool,
+    /// O primeiro reinício falha com este erro.
+    fail_first: Option<String>,
     /// Instalação na mão: ninguém reinicia.
     manual: bool,
 }
@@ -127,7 +127,7 @@ struct FakeRestart {
 impl Restarter for FakeRestart {
     async fn restart(&self, _why: stop_intent::RestartIntent) -> Result<(), String> {
         let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
-        if self.fail_first && n == 1 { return Err("systemctl saiu com 1".into()); }
+        if let Some(error) = self.fail_first.as_ref().filter(|_| n == 1) { return Err(error.clone()); }
         Ok(())
     }
     fn manual(&self) -> bool { self.manual }
@@ -623,22 +623,65 @@ async fn update_health_404_after_restart_is_a_failure() {
     assert_eq!(machine.current(), old);
 }
 
+/// Reinício que falha volta para a versão anterior. Recusado antes de parar qualquer processo (WMI do
+/// Windows fora do ar), a volta só devolve o `current` e confere que a versão anterior, que nunca caiu,
+/// responde: sem segundo reinício e com código próprio, que não segura nem relata. Se ela não responder,
+/// a volta reinicia como sempre e a falha é a de sempre.
 #[tokio::test]
-async fn update_restart_error_swaps_back() {
+async fn update_restart_refused_before_stopping_rolls_back_without_restarting() {
+    let refused = format!("{}: WMI nao respondeu em 2 tentativa(s) de 30 s", crate::update::RESTART_UNTOUCHED);
+    let old_never_fell = |_| rust(100, OLD);
+    let old_fell_meanwhile = |n| match n { 0 => rust(100, OLD), 1 => Reading::Down("recusado".into()), _ => rust(102, OLD) };
+    let other_old_process = |n: usize| rust(100 + n as u32, OLD);
+    for (case, error, reading, restarts, codigo) in [
+        ("outro erro", "systemctl saiu com 1".to_owned(), Box::new(served) as Box<dyn Fn(usize) -> Reading + Send + Sync>, 2, "update_restart_failed"),
+        ("recusado antes de parar", refused.clone(), Box::new(old_never_fell), 1, "update_restart_wmi_unavailable"),
+        ("recusado, mas a anterior caiu", refused.clone(), Box::new(old_fell_meanwhile), 2, "update_restart_failed"),
+        ("recusado, mas outro processo da anterior responde", refused, Box::new(other_old_process), 2, "update_restart_failed"),
+    ] {
+        let fake = FakeRelease::new().await;
+        let machine = Machine::new();
+        let old = machine.current();
+        let (bytes, _) = new_package(&machine, "touch {proof}");
+        fake.publish(NEW, &bytes, None);
+        let release = fake.release();
+        let restart = FakeRestart { fail_first: Some(error.clone()), ..FakeRestart::default() };
+        let health = FakeHealth { restarts: restart.count.clone(), reading };
+
+        let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+
+        let Outcome::Failed { voltou, no_ar, erro } = outcome else { panic!("{case}: {outcome:?}") };
+        assert!(voltou && no_ar && erro.contains(&error), "{case}: {erro}");
+        assert_eq!(machine.current(), old, "{case}");
+        assert_eq!(restart.count.load(Ordering::SeqCst), restarts, "{case}: reinícios");
+        assert_eq!(machine.state()["codigo"], codigo, "{case}");
+    }
+}
+
+/// O WMI recusando rodada após rodada: as duas primeiras recusas seguidas não seguram; a terceira segura e
+/// relata como falha de reinício, ainda sem reiniciar a versão anterior. Depois dela a contagem recomeça.
+#[tokio::test]
+async fn update_third_refusal_in_a_row_before_stopping_holds_and_reports() {
+    let refused = format!("{}: WMI nao respondeu em 2 tentativa(s) de 30 s", crate::update::RESTART_UNTOUCHED);
     let fake = FakeRelease::new().await;
     let machine = Machine::new();
     let old = machine.current();
     let (bytes, _) = new_package(&machine, "touch {proof}");
     fake.publish(NEW, &bytes, None);
     let release = fake.release();
-    let restart = FakeRestart { fail_first: true, ..FakeRestart::default() };
-    let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(served) };
+    for (round, codigo, recusas) in [(1, "update_restart_wmi_unavailable", 1), (2, "update_restart_wmi_unavailable", 2),
+        (3, "update_restart_failed", 3), (4, "update_restart_wmi_unavailable", 1)] {
+        let restart = FakeRestart { fail_first: Some(refused.clone()), ..FakeRestart::default() };
+        let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(100, OLD)) };
 
-    let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
+        let outcome = run(&machine.job(&release), Arc::new(FakeSteps::default()), &restart, &health, Arc::new(NeverInUse)).await;
 
-    let Outcome::Failed { voltou, no_ar, erro } = outcome else { panic!("{outcome:?}") };
-    assert!(voltou && no_ar && erro.contains("systemctl saiu com 1"), "{erro}");
-    assert_eq!(machine.current(), old);
+        let Outcome::Failed { voltou, no_ar, .. } = outcome else { panic!("rodada {round}: {outcome:?}") };
+        assert!(voltou && no_ar, "rodada {round}");
+        assert_eq!(machine.current(), old, "rodada {round}");
+        assert_eq!(restart.count.load(Ordering::SeqCst), 1, "rodada {round}: a versão anterior não reinicia");
+        assert_eq!((machine.state()["codigo"].as_str(), machine.state().get("recusas_wmi").and_then(Value::as_u64)), (Some(codigo), Some(recusas)), "rodada {round}");
+    }
 }
 
 /// Download que falha e pacote que não abre: nada muda, como no sha errado.

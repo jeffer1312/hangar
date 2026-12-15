@@ -240,7 +240,9 @@ function Restart-HangarTask([string]$name, [int]$port, [string]$directory, [swit
         if (-not $locked) { throw "Outra recuperacao de $name esta em andamento" }
         $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
         if (-not $task.Settings.Enabled) { throw "A tarefa $name esta desabilitada" }
-        $rows = Get-HangarProcessTable -Retry
+        # Nada parou ainda: com a linha fixa, o atualizador volta sem reiniciar o backend que segue no ar.
+        try { $rows = Get-HangarProcessTable -Retry }
+        catch { if ($name -eq 'hangar-backend') { Write-Output 'hangar-reinicio: recusado antes de parar' }; throw }
         $candidates = @(Get-HangarTaskProcesses $rows $name $directory)
         # Na versao pelo Python o hangar-server e filho dele e segura a porta publica: entra na parada
         # depois do pai (ele sai sozinho quando o cano do stdin fecha; se ainda estiver vivo, cai aqui).

@@ -678,9 +678,9 @@ fn keep_swap(layout: &Layout, state: &StateFile) {
 
 /// O processo que reprovou: quem responder depois da volta tem que ser outro. O da versão anterior
 /// (`expected`) que nunca caiu (reinício recusado) já é a volta.
-async fn failed_pid<H: HealthProbe>(health: &H, expected: Option<&Manifest>) -> Option<u32> {
-    match health.read().await {
-        Reading::Rust { pid, commit, .. } if commit.as_deref() != expected.map(|m| m.commit.as_str()) => pid,
+fn failed_pid(reading: &Reading, expected: Option<&Manifest>) -> Option<u32> {
+    match reading {
+        Reading::Rust { pid, commit, .. } if commit.as_deref() != expected.map(|m| m.commit.as_str()) => *pid,
         _ => None,
     }
 }
@@ -704,18 +704,29 @@ pub const INTERRUPTED: &str = "update_interrupted";
 /// `codigo` do índice da release que a rede ou o servidor não entregou: nada foi baixado nem trocado.
 pub const INDEX_UNREACHABLE: &str = "update_index_unreachable";
 
+/// `codigo` do reinício que o WMI do Windows não deixou começar, com a versão anterior de volta no ar.
+pub const RESTART_WMI_UNAVAILABLE: &str = "update_restart_wmi_unavailable";
+
+/// Começo do erro do reinício recusado antes de parar qualquer processo (`hangar-reinicio: recusado antes
+/// de parar` do `windows-tasks.ps1`): a versão anterior segue no ar.
+pub const RESTART_UNTOUCHED: &str = "o reinício recusou antes de parar qualquer processo";
+
+/// Recusas seguidas do WMI que ainda não seguram: a seguinte segura 24 h e relata, para o WMI parado de
+/// vez não repetir a rodada inteira toda hora sem ninguém saber.
+const WMI_REFUSALS_FREE: u64 = 2;
+
 /// Todo `codigo` que uma atualização de pacote grava: os de `UpdateError::code()`, os do pacote,
-/// `RESTART_FAILED`, `ABANDONED` e `INTERRUPTED`. A telemetria só conta estes.
+/// `RESTART_FAILED`, `RESTART_WMI_UNAVAILABLE`, `ABANDONED` e `INTERRUPTED`. A telemetria só conta estes.
 pub const FAILURE_CODES: &[&str] = &[
     "update_locked", "update_io", "update_index_unavailable", INDEX_UNREACHABLE, "update_no_platform", "update_download_failed",
-    "update_sha_mismatch", "update_step_failed", "update_swap_failed", RESTART_FAILED, ABANDONED, INTERRUPTED,
+    "update_sha_mismatch", "update_step_failed", "update_swap_failed", RESTART_FAILED, RESTART_WMI_UNAVAILABLE, ABANDONED, INTERRUPTED,
     "package_manifest_invalid", "package_sha_mismatch", "package_unsafe_path", "package_existing_differs",
     "package_rename_failed", "package_io",
 ];
 
-/// Falha passageira que não trocou nada: não segura a atualização automática por 24 h nem sai como
-/// relatório automático. O tique seguinte lê o índice de novo antes de lançar.
-pub fn is_harmless(code: &str) -> bool { code == INTERRUPTED || code == INDEX_UNREACHABLE }
+/// Falha passageira que deixou a versão anterior no ar: não segura a atualização automática por 24 h
+/// nem sai como relatório automático. O tique seguinte lê o índice de novo antes de lançar.
+pub fn is_harmless(code: &str) -> bool { [INTERRUPTED, INDEX_UNREACHABLE, RESTART_WMI_UNAVAILABLE].contains(&code) }
 
 /// Quanto cada etapa levou: o desfecho grava em `duracoes` (ms por etapa) para o servidor de pé contar,
 /// porque o executor é outro processo.
@@ -756,12 +767,14 @@ async fn failed_before<H: HealthProbe>(state: &StateFile, timeline: &Timeline, h
 
 /// Falha depois da troca: o `current` volta para `previous`, o servidor reinicia e a resposta é
 /// medida. `voltou` só com a volta inteira: troca, reinício e a versão anterior (`expected`)
-/// respondendo, com outro pid, como a prova da ida.
+/// respondendo, com outro pid, como a prova da ida. `kept_up`: a recusa seguida número n antes de parar
+/// qualquer processo, com o servidor de antes no ar; a volta não o reinicia e grava
+/// `RESTART_WMI_UNAVAILABLE`, que não segura nem relata, até passar de `WMI_REFUSALS_FREE`.
 /// Passo de máquina aplicado nesta rodada continua registrado: ele é compatível com a versão
 /// anterior e não volta; o aviso diz quais.
 #[allow(clippy::too_many_arguments)]
 async fn roll_back<R: Restarter, H: HealthProbe>(job: &Job<'_>, state: &StateFile, previous: Option<PathBuf>, expected: Option<&Manifest>,
-    applied_now: &[String], why: String, code: &'static str, timeline: &Timeline, restarter: &R, health: &H) -> Outcome {
+    applied_now: &[String], why: String, code: &'static str, kept_up: Option<u64>, timeline: &Timeline, restarter: &R, health: &H) -> Outcome {
     tracing::warn!("update: voltando para a versão anterior: {why}");
     // A etapa que falhou termina aqui: a volta não entra na duração dela.
     let took = timeline.durations();
@@ -769,11 +782,12 @@ async fn roll_back<R: Restarter, H: HealthProbe>(job: &Job<'_>, state: &StateFil
     if !applied_now.is_empty() {
         state.warn(&format!("passos de máquina aplicados nesta rodada continuam valendo na versão anterior: {}", applied_now.join(", ")));
     }
-    let failed_pid = failed_pid(health, expected).await;
+    let failed_pid = failed_pid(&health.read().await, expected);
     let old = previous.clone();
     let back = Instant::now();
     let failure = match put_back(job.layout, previous).await {
         Err(e) => Some(format!("{why}; e não consegui voltar para a versão anterior: {e}")),
+        Ok(()) if kept_up.is_some() => None,
         Ok(()) => {
             let intent = stop_intent::RestartIntent::new(hangar_api::status::ExitKind::Update, "rollback")
                 .between(None, expected.map(|m| m.version.as_str()));
@@ -791,7 +805,8 @@ async fn roll_back<R: Restarter, H: HealthProbe>(job: &Job<'_>, state: &StateFil
         state.write(json!({"fase": "pronto", "ok": false, "erro": erro, "voltou": false, "no_ar": no_ar, "codigo": code, "duracoes": took}));
         return Outcome::Failed { voltou: false, no_ar, erro };
     }
-    if let Err(unconfirmed) = wait_previous(&trail, expected, failed_pid, &job.settings).await {
+    let confirmed = if kept_up.is_some() { Ok(()) } else { wait_previous(&trail, expected, failed_pid, &job.settings).await };
+    if let Err(unconfirmed) = confirmed {
         let mut lines = vec![format!("volta: a versão anterior não se confirmou em {}: {unconfirmed}", secs(back.elapsed()))];
         lines.extend(trail.lines("prova da volta"));
         detail(lines, old).await;
@@ -800,7 +815,12 @@ async fn roll_back<R: Restarter, H: HealthProbe>(job: &Job<'_>, state: &StateFil
         state.write(json!({"fase": "pronto", "ok": false, "erro": erro, "voltou": false, "no_ar": no_ar, "codigo": code, "duracoes": took}));
         return Outcome::Failed { voltou: false, no_ar, erro };
     }
-    state.write(json!({"fase": "pronto", "ok": false, "erro": why, "voltou": true, "no_ar": true, "codigo": code, "duracoes": took}));
+    let (code, why) = match kept_up {
+        Some(n) if n > WMI_REFUSALS_FREE => (code, format!("{why} ({n}ª recusa seguida antes de parar)")),
+        Some(_) => (RESTART_WMI_UNAVAILABLE, why),
+        None => (code, why),
+    };
+    state.write(json!({"fase": "pronto", "ok": false, "erro": why, "voltou": true, "no_ar": true, "codigo": code, "recusas_wmi": kept_up, "duracoes": took}));
     Outcome::Failed { voltou: true, no_ar: true, erro: why }
 }
 
@@ -963,13 +983,17 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         return failed_before(&state, &timeline, health, UpdateError::Io(why)).await;
     }
     let before = installed(job.layout);
+    let refusals = {
+        let last = state.read();
+        if last.get("codigo").and_then(Value::as_str) == Some(RESTART_WMI_UNAVAILABLE) { last.get("recusas_wmi").and_then(Value::as_u64).unwrap_or(1) } else { 0 }
+    };
     if let Err(error)=state.try_write(executor::round_start(executor::TASK_UPDATE, json!({"fase": "rodando", "ok": null, "erro": null,
         "resgate": null, "voltou": null, "no_ar": null,
         "commit_de": before.as_ref().map_or("", |m| m.commit.as_str()), "versao_de": before.as_ref().map(|m| m.version.clone()),
         "pid": std::process::id(), "backend_pid": null, "reiniciar_manual": false, "shell_mudou": false,
         "waiting_for_server_build": false, "request_id": null, "log": [], "avisos": [], "passos_invalidos": [],
         "origem": job.origin.map(executor::Origin::as_str), "canal": job.release.channel, "codigo": null, "duracoes": null,
-        "passo_falhou": null, "passo_saida": null}))) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
+        "passo_falhou": null, "passo_saida": null, "recusas_wmi": null}))) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
     for note in &job.notes { state.warn(note); }
 
     timeline.step(&state, "baixar");
@@ -1050,7 +1074,7 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
                 };
                 if restarted && !restarter.manual() {
                     let applied_now: Vec<String> = self::steps::applied(job.state_dir).unwrap_or_default().difference(&applied_before).cloned().collect();
-                    return roll_back(job, &state, previous, before.as_ref(), &applied_now, e.to_string(), e.code(), &timeline, restarter, health).await;
+                    return roll_back(job, &state, previous, before.as_ref(), &applied_now, e.to_string(), e.code(), None, &timeline, restarter, health).await;
                 }
                 let e = match put_back(job.layout, previous).await {
                     Ok(()) => e,
@@ -1085,6 +1109,11 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         .between(before.as_ref().map(|m| m.version.as_str()), Some(manifest.version.as_str()));
     let restarted = restarter.restart(intent).await;
     let restart_took = restarting.elapsed();
+    // Recusado antes de parar: o mesmo processo da versão anterior responde e não precisa reiniciar.
+    let kept_up = (restarted.as_ref().is_err_and(|e| e.starts_with(RESTART_UNTOUCHED)) && match (pid_before, before.as_ref()) {
+        (Some(_), Some(m)) => matches!(health.read().await, Reading::Rust { pid, commit, .. } if pid == pid_before && commit.as_deref() == Some(m.commit.as_str())),
+        _ => false,
+    }).then_some(refusals + 1);
     let proved = match restarted {
         Err(e) => Err(format!("o servidor não reiniciou: {e}")),
         Ok(()) => wait_rust(&trail, &manifest, pid_before, &job.settings).await,
@@ -1098,7 +1127,7 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
             lines.extend(trail.lines("prova"));
             log_failure_detail(lines, mark, job.home, port, Some(dir.clone()), previous.clone()).await;
         }
-        return roll_back(job, &state, previous, before.as_ref(), &applied_now, why, RESTART_FAILED, &timeline, restarter, health).await;
+        return roll_back(job, &state, previous, before.as_ref(), &applied_now, why, RESTART_FAILED, kept_up, &timeline, restarter, health).await;
     }
     keep_swap(job.layout, &state);
 
