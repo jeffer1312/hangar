@@ -111,6 +111,7 @@ export * from './status';
 export * from './workReview';
 export * from './visual';
 export * from './integrations';
+export * from './oauthCallback';
 export * from './placement';
 export * from './orgs';
 export * from './webhooks';

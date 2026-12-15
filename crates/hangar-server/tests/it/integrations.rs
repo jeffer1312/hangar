@@ -656,6 +656,71 @@ async fn catalog_returns_presets_offline_and_handles_cors_preflight() {
 }
 
 #[tokio::test]
+async fn integrations_slack_app_is_served_once_and_keeps_its_preset() {
+    let srv = spawn_test_server(Arc::new(MemoryKeyStore::new())).await;
+    let (status, body, _) = call_owner(srv.addr, Method::GET, "/api/integrations/catalog", None).await;
+    assert_eq!(status, 200);
+    let (legacy, slack): (Vec<&Value>, Vec<&Value>) =
+        body["presets"].as_array().unwrap().iter().filter(|p| p["name"] == "Slack").partition(|p| p["hidden"] == true);
+    // O Slack manual antigo continua servido, marcado, para quem o edita; a grade de adicionar mostra um só.
+    assert_eq!(legacy.len(), 1, "{body}");
+    assert_eq!(legacy[0]["id"], "slack");
+    assert_eq!(legacy[0]["url_editable"], false);
+    assert_eq!(slack.len(), 1, "{body}");
+    assert_eq!(slack[0]["auth_kind"], "oauth_hangar_app");
+    assert!(slack[0].get("setup_guide").is_none());
+
+    let create = |preset: &str| json!({
+        "id": "slack", "name": "Slack", "preset": preset,
+        "transport": { "kind": "builtin", "service": "slack" },
+        "auth": { "kind": "oauth_hangar_app" }
+    });
+    let (status, _, _) = call_owner(srv.addr, Method::POST, "/api/integrations", Some(create("slack"))).await;
+    assert_eq!(status, 422, "preset sem app do Hangar é recusado");
+    let (status, created, raw) = call_owner(srv.addr, Method::POST, "/api/integrations", Some(create("slack-app"))).await;
+    assert_eq!(status, 201, "{raw}");
+    assert_eq!(created["integration"]["transport"], json!({ "kind": "builtin", "service": "slack" }));
+    assert_eq!(created["integration"]["status"], "auth_required");
+    assert_eq!(created["integration"]["brand"]["icon"], "slack");
+
+    for preset in [json!("slack"), json!(null)] {
+        let (status, _, _) = call_owner(srv.addr, Method::PATCH, "/api/integrations/slack", Some(json!({ "preset": preset }))).await;
+        assert_eq!(status, 422);
+    }
+    let (status, _, _) = call_owner(srv.addr, Method::PATCH, "/api/integrations/slack", Some(json!({ "name": "Slack do time" }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(srv.state.integrations.registry.get("slack").unwrap().unwrap().preset.as_deref(), Some("slack-app"));
+}
+
+#[tokio::test]
+async fn integrations_slack_app_oauth_start_opens_slack_from_the_phone() {
+    let srv = spawn_test_server(Arc::new(MemoryKeyStore::new())).await;
+    let create = json!({
+        "id": "slack", "name": "Slack", "preset": "slack-app",
+        "transport": { "kind": "builtin", "service": "slack" },
+        "auth": { "kind": "oauth_hangar_app" }
+    });
+    let (status, _, raw) = call_owner(srv.addr, Method::POST, "/api/integrations", Some(create)).await;
+    assert_eq!(status, 201, "{raw}");
+
+    let start = json!({ "origin_client": "mobile" });
+    let (status, body, raw) = call_owner(srv.addr, Method::POST, "/api/integrations/slack/oauth/start", Some(start)).await;
+    assert_eq!(status, 200, "{raw}");
+    assert_eq!(body["mode"], "open_url", "o celular abre o Slack direto, sem passar pelo desktop");
+    assert_eq!(body["redirect_uri"], "hangar://slack/callback");
+    let url = body["authorize_url"].as_str().unwrap();
+    assert!(url.starts_with("https://slack.com/oauth/v2/authorize?"), "{url}");
+    for part in [
+        "client_id=12894633499463.12909866880946",
+        "user_scope=search%3Aread%2C",
+        "redirect_uri=hangar%3A%2F%2Fslack%2Fcallback",
+        "code_challenge_method=S256",
+    ] {
+        assert!(url.contains(part), "{part}: {url}");
+    }
+}
+
+#[tokio::test]
 async fn admin_routes_and_callback_reject_strangers_guests_and_guest_port() {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1076,6 +1141,7 @@ async fn secrets_store_errors_are_surfaced_without_masking() {
             pinned: false,
             projects: vec![],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         })
@@ -1314,6 +1380,7 @@ async fn oauth_flow_uses_bound_local_port_handoff_browser_callback_test_and_expi
     let (st_t1, t1_body, raw_t1) = call_owner(owner_addr, Method::POST, "/api/integrations/mock-oauth/test", None).await;
     assert_eq!(st_t1, 200, "{raw_t1}");
     assert_eq!(t1_body["status"], "ready");
+    assert!(t1_body["account_label"].is_null(), "MCP remoto devolve o rótulo gravado, sem auth.test: {raw_t1}");
     let tools = t1_body["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "echo_oauth" && t["effective_access"] == "read"));
     assert!(tools.iter().any(|t| t["name"] == "write_oauth" && t["effective_access"] == "ask_write"));
@@ -1941,6 +2008,7 @@ async fn connect_port_allows_oauth_callback_with_state_and_rejects_without_state
                 pinned: false,
                 projects: vec![],
                 allowed_tools: BTreeSet::new(),
+                account_label: None,
                 created_at: 1.0,
                 updated_at: 1.0,
             })

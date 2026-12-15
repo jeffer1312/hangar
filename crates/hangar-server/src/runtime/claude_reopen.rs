@@ -571,7 +571,7 @@ fn spec_of(procs:&dyn ProcessView,pid:i64,key:&str,name:&str,cwd:String,created:
         subagent_model:if engine {None} else {env("CLAUDE_CODE_SUBAGENT_MODEL")},customizations:None,
         jev:env("HANGAR_JEV").as_deref()==Some("on"),code_mode:env(crate::session_open::claude::CODE_MODE_ENV).is_some_and(|v|crate::config_sync::runtime::env_value_on(&Value::from(v))),
         read_only:env("HANGAR_ORQ_READ_ONLY").as_deref()==Some("1"),
-        worktree:None,creator:None,created_at:created,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None };
+        worktree:None,creator:None,created_at:created,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None,bench_env:None };
     Ok((spec,settings))
 }
 
@@ -1084,6 +1084,10 @@ impl RuntimeRegistry {
             _=>BusyCheck::Refuse,
         };
         let mut current=self.claude_current(name,check,resume.is_some()).await.map_err(ReopenFailure::refused)?;
+        // A sessão da bancada só roda sem terminal, por qualquer caminho de reabertura.
+        if change.surface==Some(Surface::Terminal) && current.spec.bench_env.is_some() {
+            return Err(ReopenFailure::refused(refused("bench_env_conflict","a sessão da bancada só roda sem terminal")));
+        }
         if let Some(source) = provider_source {
             self.check_provider_source(&current, source, meta.as_ref()).map_err(ReopenFailure::refused)?;
         }
@@ -1933,7 +1937,7 @@ mod tests {
             provider:crate::session_open::AgentProvider::Claude,surface:Surface::Terminal,account:Account::Default,
             account_source:crate::session_open::AccountSource::Explicit,model:None,effort:None,service_tier:None,permission_mode:None,
             subagent_model:None,customizations:None,jev:false,code_mode:false,read_only:false,worktree:None,creator:None,created_at:0.0,conversation:None,
-            name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None };
+            name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None,bench_env:None };
         let adopted = format!("terminal_{}", "e6".repeat(32));
         assert!(SwitchMark::write(home.path(),&spec(&adopted)).unwrap().is_none());
         let key = "0123456789abcdef0123456789abcdef";

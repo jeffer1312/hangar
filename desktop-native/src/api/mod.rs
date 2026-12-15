@@ -19,6 +19,14 @@ use url::Url;
 use dto::{ChatEvent, CommandInfo, Delivery, MediaGap, PairResult, SessionInfo, UploadFile, Uploaded};
 
 const MESSAGE_SOURCE: &str = "X-Hangar-Message-Source";
+/// Só nas mensagens da pessoa: o servidor diz de qual app ela escreveu.
+const CLIENT: &str = "X-Hangar-Client";
+
+/// A origem do pedido; a da pessoa leva junto o app, para o servidor dizer à sessão de onde ela escreveu.
+fn with_source(req: reqwest::RequestBuilder, source: &str) -> reqwest::RequestBuilder {
+    let req = req.header(MESSAGE_SOURCE, source);
+    if source == "person" { req.header(CLIENT, "desktop") } else { req }
+}
 
 /// Só para medir a abertura de uma sessão: `HANGAR_NATIVE_OPEN_TRACE=1` escreve no stderr cada etapa, em ms desde o
 /// clique (`open_trace_start`). Sem a variável, nada é formatado nem escrito.
@@ -585,7 +593,7 @@ impl Api {
     // Texto vai direto ao turno em voo (Codex, sem terminal); a resposta não traz `delivered`.
     pub async fn steer_text(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
         let mut req = self.client.post(self.endpoint(Some(name), Some("steer")));
-        if !text.trim().is_empty() { req = req.header(MESSAGE_SOURCE, "person"); }
+        if !text.trim().is_empty() { req = with_source(req, "person"); }
         let r = req.json(&json!({"text": text})).timeout(Duration::from_secs(60))
             .send_by(self).await.map_err(|_| Failure::transport(true))?;
         let value: Value = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
@@ -620,7 +628,7 @@ impl Api {
     }
 
     async fn post_input(&self, name: &str, body: &Value, source: &'static str) -> Result<Response, Failure> {
-        self.client.post(self.endpoint(Some(name), Some("input"))).header(MESSAGE_SOURCE, source)
+        with_source(self.client.post(self.endpoint(Some(name), Some("input"))), source)
             .json(body).timeout(Duration::from_secs(60))
             .send_by(self).await.map_err(|e| if input_not_sent(&e) { Failure::not_sent() } else { Failure::transport(true) })
     }
@@ -1020,7 +1028,7 @@ impl Api {
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         let label = method.clone();
         let mut req = self.client.request(method, url);
-        if label == Method::POST && path == ["answer"] { req = req.header(MESSAGE_SOURCE, "person"); }
+        if label == Method::POST && path == ["answer"] { req = with_source(req, "person"); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
@@ -1259,8 +1267,9 @@ impl Api {
     /// `server_send` para uma URL já montada.
     async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64, source: Option<&str>) -> Result<Value, Failure> {
         let label = method.clone();
-        let mut req = self.client.request(method, target);
-        if let Some(source) = source { req = req.header(MESSAGE_SOURCE, source); }
+        // A resposta é lida como JSON; o fim do OAuth responde a página do navegador a quem não pede JSON.
+        let mut req = self.client.request(method, target).header(header::ACCEPT, "application/json");
+        if let Some(source) = source { req = with_source(req, source); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
@@ -2081,6 +2090,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oauth_callback_request_asks_for_json() {
+        let (address, server) = post_server(input_reply("200 OK", r#"{"ok":true}"#)).await;
+        let api = Api::new(&address, "fixture-owner").unwrap();
+        let reply = api.server_send_query(Method::GET, &["integrations", "oauth", "callback"], &[("state", "s")], None, 5).await.unwrap();
+        assert_eq!(reply, json!({"ok": true}));
+        let (head, _) = server.await.unwrap();
+        assert!(head.starts_with("GET /api/integrations/oauth/callback?state=s "), "{head}");
+        assert!(head.to_ascii_lowercase().contains("accept: application/json\r\n"), "{head}");
+    }
+
+    #[tokio::test]
     async fn review_regression_reader_asset_keeps_root_and_citation_scopes_separate_from_external_auth() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2276,6 +2296,7 @@ mod tests {
         let (head, bytes) = server.await.unwrap();
         assert!(head.starts_with("POST /api/sessions/a/input "));
         assert!(head.to_ascii_lowercase().contains("x-hangar-message-source: hangar\r\n"));
+        assert!(!head.to_ascii_lowercase().contains("x-hangar-client"), "automático não leva o cliente");
         assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"text":"oi","steer":false}));
     }
 
@@ -2292,6 +2313,8 @@ mod tests {
                 .filter(|(key, _)| key.eq_ignore_ascii_case("X-Hangar-Message-Source"))
                 .map(|(_, value)| value.trim()).collect();
             assert_eq!(sources, source.as_slice(), "{path}");
+            let client = head.to_ascii_lowercase().contains("x-hangar-client: desktop\r\n");
+            assert_eq!(client, source == Some("person"), "{path}: X-Hangar-Client só na mensagem da pessoa");
             assert_eq!(if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() }, body);
         }
 

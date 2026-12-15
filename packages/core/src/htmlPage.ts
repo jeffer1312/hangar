@@ -1,6 +1,7 @@
 // Página publicada pelo agente (tool html_render do MCP hangar), desenhada no lugar da chamada.
 // `ownTheme`: a página leva as próprias cores e o app não lhe passa o tema.
 // `url`: site de verdade (modo URL); não há HTML para buscar, o app abre o endereço.
+import { isLocalMachineUrl } from './machineImport';
 import type { ChatEvent } from './types';
 
 export type HtmlPageRef = { id: string; title: string; height: number | null; heights: Record<string, number>; ownTheme: boolean; url?: string };
@@ -205,6 +206,11 @@ export function wheelZoom(pending: number, deltaY: number): { action: PageZoomAc
   const total = pending + deltaY;
   if (Math.abs(total) < PAGE_ZOOM_WHEEL_STEP) return { action: null, pending: total };
   return { action: total < 0 ? 'in' : 'out', pending: 0 };
+}
+
+// Endereço que só existe na máquina da sessão: o celular abriria o próprio 127.0.0.1.
+export function localSiteUrl(url: string): boolean {
+  try { return /^https?:/i.test(url) && isLocalMachineUrl(url); } catch { return false; }
 }
 
 // Site (modo URL) só vive no nativo; fora dele o cartão abre o endereço e não há o que ampliar.

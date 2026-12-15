@@ -62,8 +62,7 @@ pub(in crate::dream) fn project_id(value: &str) -> Option<&str> {
 
 /// Camada revisada como projeto, pelo ID fixo dela.
 fn layer_of(pid: &str) -> Option<Layer> {
-    let key = project_id(pid)?;
-    Layer::EXTRA.into_iter().find(|which| which.id().as_deref() == Some(key))
+    Layer::from_id(project_id(pid)?)
 }
 
 /// ID de camada que uma ação usa como destino de link ou substituição.

@@ -509,6 +509,7 @@ pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> Sessi
         .ok()
         .and_then(PermissionMode::codex)
         .or(Some(PermissionMode::AskForApproval));
+    let bench_env = crate::session_open::BenchEnv::of_meta(meta);
     SessionSpec {
         version: crate::session_open::SPEC_VERSION,
         key: key.to_owned(),
@@ -539,8 +540,10 @@ pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> Sessi
         description_suggestion: None,
         description_auto_done: false,
         hooks_off: false,
-        auto_continue_off: false,
+        // A marca da bancada vem do sidecar: sem ela o `Switcher` trocaria a conta da sessão medida.
+        auto_continue_off: bench_env.is_some(),
         scheduled_task: None,
+        bench_env,
     }
 }
 
@@ -585,6 +588,7 @@ pub(super) fn kimi_spec_from_info(
         hooks_off: false,
         auto_continue_off: false,
         scheduled_task: None,
+        bench_env: None,
     }
 }
 

@@ -1,0 +1,23 @@
+#!/bin/sh
+# hangar-bench — bancada de agentes: roda competidores nos casos de uma suíte, dá a nota e mostra o placar.
+# O comando inteiro é o `hangar-server bench` (uso: `hangar-bench --help`; formato: docs/bench/formato.md).
+# Este atalho acha o binário pela regra única (hangar-server-lookup).
+# Não renomeie nem mova: o instalador usa este caminho.
+set -u
+self=$0
+while [ -L "$self" ]; do
+    dir=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
+    link=$(readlink -- "$self")
+    case $link in /*) self=$link ;; *) self=$dir/$link ;; esac
+done
+root=$(CDPATH= cd -P -- "$(dirname -- "$self")/.." && pwd -P)
+. "$root/scripts/hangar-server-lookup"
+if ! hangar_server_find "$root"; then
+    if [ "$HANGAR_SERVER_MISSING" = env ]; then
+        echo 'hangar: CP_RUST_SERVER_BIN não é um executável' >&2
+    else
+        echo 'hangar: hangar-server não encontrado; instale o Hangar ou configure CP_RUST_SERVER_BIN' >&2
+    fi
+    exit 126
+fi
+exec "$HANGAR_SERVER_BIN" bench "$@"

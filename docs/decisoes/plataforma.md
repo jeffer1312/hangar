@@ -34,6 +34,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (pedido pelo desktop) ou a sugestão de nome com veredito `boa`; só grava com veredito explícito. Todo `PUT`,
   apagar inclusive, marca `description_auto_done` e o preenchimento não volta.
   [Decisão](#descrição-da-sessão-no-cabeçalho-01122026).
+- **Sessão da bancada (`bench_env`) só sem terminal, para no limite e não continua sozinha.** `bench_env: "clean" | "user" | "user_no_memory"`
+  no `POST /api/sessions` (`--bench-env` no `hangar-send`, `bench_env` no `new_session`) fica no `SessionSpec` e no
+  sidecar e vale em toda subida; omitido = sessão normal, e nenhum padrão salvo a liga. Nos três valores:
+  `auto_continue_off`, o `Switcher` não troca conta nem agente no limite nem no login recusado
+  (`limit_switch_bench`), o provedor lembrado não muda, `hangar-send` e MCP não pedem a escolha de máquina e a
+  subida de novo do Codex limpo ou sem memória nunca cai no app-server compartilhado. Com terminal (na abertura ou na troca para o
+  terminal), ou `clean` com `read_only`, `claude_customizations`, `code_mode: true`, `jev: true` ou `link`: 400
+  `bench_env_conflict`; `clean` fora do Claude e do Codex: 400 `bench_clean_unsupported`; `user_no_memory` fora deles:
+  400 `bench_no_memory_unsupported`. A resposta do `clean` traz `env_left_on` e `env_removed`. A memória privada do
+  Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`) recusa a sessão `clean` ou `user_no_memory`
+  (`memory_disabled`). O que o limpo e o sem memória desligam em cada harness:
+  [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -156,7 +168,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Mesma raiz git de sessão aberta e trabalho não publicado ficam; regras do dono vencem a carga;
   limite, não pontuação. O id da máquina é o `CP_SERVER_ID` que ela informa nos fatos. O pedido
   encaminhado vai com `machine` fixada e a herança só da criadora, lida aqui sem a resolução da abertura.
-  Prazos: fatos 2 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
+  Prazos: fatos 10 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
   `~/.hangar/placement.json`, gravadas pela tela em todas as máquinas.
   [Decisão](#balanceamento-de-sessões-entre-máquinas-27112026).
 - **Trocar o nome da sessão é do Rust (`session_rename/`), com desfazer.** Tudo que recusa vem antes
@@ -519,7 +531,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   fonte que levou 429 espera 10 min antes de insistir.
 - **Conta Claude que ninguém escolheu vai para a de mais folga por hora até o reset semanal.** Uma ordem só, o crate
   `hangar-quota-priority` (servidor e nativo; o core TS repete em `cotaResumo.ts`), para a sugestão da nova conversa, a abertura sem conta (omitida ou
-  herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora.
+  herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora, e a
+  sessão da bancada (`bench_env`) para no limite sem troca.
   [Decisão](#conta-claude-não-escolhida-vai-para-a-de-mais-folga-por-hora-até-o-reset-05122026).
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
@@ -599,6 +612,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Conteúdo da conversa
 
+- **A sessão sabe de onde o dono escreveu, sem marca na conversa.** O envio da pessoa leva
+  `X-Hangar-Client` (`desktop`, `ios`, `android`, `pwa`; sem ele, o user-agent do app do celular), e o
+  `/input` do dono grava a origem em `~/.hangar/origem-mensagens.json` (`hangar_agent_hooks::origin`)
+  ANTES da entrega; cada registro vale para uma mensagem só (o gancho o consome, entrega que falha o
+  tira). O `nav-hook` põe uma linha só no contexto do agente: celular, desktop desta ou de
+  outra máquina; recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
+  prefixo. `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o
+  celular só avisa, e a tool avisa a sessão; o recado de pergunta de filha leva os caminhos que ela
+  citou. Evidência em [plataforma.md](#origem-da-mensagem-do-dono-14122026).
 - **Arquivo citado na conversa é LEGÍVEL e EDITÁVEL; a citação é o consentimento.** Fora da raiz
   da sessão a política de caminho é a citação no transcript verificado, não a raiz — e é a mesma
   para o `GET` e para o `POST` de `/file/text`. Leitura e escrita usam o núcleo Rust:
@@ -804,18 +826,21 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
 - **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
-  depende de autorização específica dentro da busca por significado do projeto.
+  depende de uma escolha própria, junto da busca por significado, que vale para todos os projetos.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
-- **Sincronização da memória privada exige vínculo por projeto.** O dono confere os cartões
-  das duas máquinas antes da troca. Só o destinatário confirma a gravação. Um terceiro
-  servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
-  [Contrato e provas](#sincronização-da-memória-privada-13122026).
+- **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
+  liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
+  concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
+  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Um
+  terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  [Contrato e provas](#sincronização-da-memória-privada-13122026) e
+  [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
   distinta. O registro fica fora da memória privada, da captura e do Sonho.
   [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
-- **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
-  o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
+- **Busca por significado na memória privada é uma escolha só.** O dono escolhe entre só texto
+  e texto e significado nas configurações da memória, para todos os projetos. A consulta e a
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
@@ -1218,7 +1243,7 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   núcleos; Windows: uso na hora pelo sysinfo), repositórios conhecidos (worktrees, pastas recentes
   de 30 dias e um nível da pasta de clone, com o `origin` normalizado) e a pasta de clone. Nada roda
   em segundo plano: a consulta só sai quando a local está acima do limite ou uma regra aponta outra
-  máquina, em paralelo, 2 s cada; quem não responde ou está `enabled: false` sai. Rota inexistente
+  máquina, em paralelo, 10 s cada; quem não responde ou está `enabled: false` sai. Rota inexistente
   lá (404 sem código) é versão sem o balanceamento: entra como incapaz, e a tela diz isso.
 - **Mesma pasta.** A raiz git do pedido igual (comparação exata) ao `git_cwd` de uma sessão aberta;
   a pasta pessoal não conta. Pasta sem git que não é a pessoal fica aqui. Uma reserva de 30 s
@@ -1242,13 +1267,24 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   temporária e renomeia no fim; `origin` começando por `-` ou pasta relativa são recusados
   (`placement_clone_invalid`). Clone que falha (inclusive repositório privado sem credencial lá) é
   erro visível e a sessão não abre.
-- **Prazos.** Fatos: 2 s por máquina. Abertura lá: 150 s (`OPEN_TIMEOUT`), divididos com a busca no
+- **Prazos.** Fatos: 10 s por máquina (emenda de 15/12, abaixo). Abertura lá: 150 s (`OPEN_TIMEOUT`), divididos com a busca no
   remoto, que leva no máximo 60 s: preparar a conta, buscar e criar a worktree passa dos 30 s, e a
   criação não manda nada antes de terminar. Clone: o `git clone` tem 600 s lá, e quem espera tem
   660 s (`CLONE_TIMEOUT`), para não desistir com o clone ainda correndo. Cliente: o MCP passou a ser
   registrado com 900 s (`TOOL_TIMEOUT_S` do `mcp-register`, antes 660 s, que o cofre ainda cabe) e
   o `hangar-send --new` espera 900 s com máquina pedida (`auto` ou id) e 120 s sem ela. O pior
-  caso, 2 × 2 s + 660 s + 150 s = 814 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
+  caso, 2 × 10 s + 660 s + 150 s = 830 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
+- **Emenda de 15/12/2026: fatos em 10 s, e "não respondeu a tempo" separado de "desligada".** Com 2 s, a
+  abertura num notebook ligado e ocupado (processador em 56%, fatos em 2,9 s) falhou quatro vezes seguidas com
+  `placement_peer_unavailable` e o texto "confira se ela está ligada". A separação vem do erro, não do tempo: o
+  `call_unsent` do `PeerClient` diz se a conexão abriu. Abriu e a leitura passou do prazo (8 s do cliente) ou caiu:
+  `placement_peer_slow`, "conectou mas não respondeu a tempo: pode estar ocupada". Respondeu com corpo que não serve:
+  `placement_peer_unreadable`. Não abriu: `placement_peer_unreachable`, "confira se ela está ligada", com a causa.
+  Os 10 s daqui acabaram com o cliente ainda tentando (duas rotas em série podem passar disso): `placement_peer_timeout`,
+  que não afirma nada ("pode estar desligada, ocupada ou com a rede lenta"). `FACTS_WAIT` fica acima do
+  `READ_TIMEOUT` do cliente (um teste confere) para o erro dele chegar primeiro. Custo: com uma máquina muda, a
+  escolha automática espera até 10 s em vez de 2 s, e as telas (core e desktop) esperam a sugestão por 20 s, não
+  mais 10.
 - **Perguntar.** No agente, `ask` devolve 409 `placement_ask` com a sugestão, só quando ela sai desta
   máquina (a que fica aqui abre direto); o agente pergunta à pessoa e abre de novo com a máquina escolhida. Na tela, `ask` ainda não tem desenho: a Nova
   conversa abre sem máquina marcada.
@@ -7411,7 +7447,8 @@ O teto é 180 KiB por lote antes de cifrar e 512 KiB por corpo HTTP. O destinat�
 as revisões Markdown, invalida o índice e persiste o cursor antes de confirmar. Uma
 interrupção deixa um registro de recuperação que a próxima abertura conclui. Uma lacuna
 devolve o último cursor contínuo. Se o hash divergir, o remetente volta ao início.
-Edições concorrentes continuam no histórico, com escolha explícita das alternativas.
+Edições concorrentes terminam na versão mais recente pela data e, no empate, pelo hash; a
+outra continua no histórico.
 O marcador de exclusão continua no diário mesmo durante uma cópia completa.
 
 O Sonho identifica até 128 fontes por hashes do conteúdo portátil, além da evidência
@@ -7428,6 +7465,42 @@ pendentes por vínculo. A coleta descarta arquivos vencidos após sete dias na p
 rodada ou operação. Revogar tenta limpar as caixas. Se o depósito estiver indisponível,
 a expiração limita a retenção. Um intermediário que omite ou apaga lotes pode atrasar a
 entrega. A cópia local continua disponível para reenvio.
+
+### Máquinas do dono sem cartão (15/12/2026)
+
+As máquinas pessoais são do mesmo dono e já se controlam pelo token da frota (`peers.json`),
+então o cartão conferido à mão por projeto não protegia nada que esse token não alcance. A cada
+volta do sincronizador, a máquina lista os projetos e as camadas da memória (os de captura pausada
+ficam de fora), guarda o próprio cartão e o oferece a cada máquina ligada da frota pela rota de dono
+`POST /api/memory/link`, com a credencial de dono da máquina de destino que as outras guardam no
+`peers.json`. Quem recebe confere que a memória está ligada, que o cartão se diz de uma máquina
+ligada da frota diferente dela e que é para ela. O cartão não prova sozinho de qual máquina veio:
+quem tem a credencial de dono já grava e apaga notas por outras rotas; abre o mesmo projeto pelo identificador
+(o projeto nasce do remoto do Git, igual nas duas máquinas) e responde com o próprio cartão. As duas
+ofertas ao mesmo tempo terminam no mesmo canal. O depósito é escolhido por máquina: vale para
+todos os projetos e camadas ligados a ela, e o projeto novo já nasce com ele; o primeiro vínculo de um
+projeto ainda pede a resposta direta da outra máquina. A cifra dos envelopes, os recibos e o depósito não
+mudam. Trocar o nome desta máquina na frota refaz os vínculos com um cartão novo. Tirar a máquina do `peers.json` faz a outra recusar os lotes e novas ofertas dela.
+
+Duas versões concorrentes da mesma nota não esperam mais escolha: as duas máquinas escolhem a de
+data mais recente (empate pelo hash) e gravam a mesma entrada de junção, e a outra versão fica no
+histórico da nota. Versões em conflito gravadas antes disso se resolvem do mesmo jeito no próximo
+lote recebido ou ao consultar o estado da sincronização.
+
+As escolhas da memória (ligada, modo, modelo e reserva dos resumos, busca por significado e envio
+do primeiro pedido) vão às outras máquinas por `POST /api/memory/settings/peer`, com carimbo em
+milissegundos e a máquina de origem para desempatar; vale a escolha mais nova. Um modo de resumo
+que depende do que a outra máquina não tem (API, conta, CLI) fica como estava lá, com o modelo dela; quem
+recebe repassa a escolha às demais como chegou e confirma só as máquinas a que entregou. Cada versão
+guarda o conteúdo completo, e uma escolha feita depois troca nele só os campos que mudou, sem apagar
+nas outras o que esta máquina não aplicou. A busca por significado
+escolhida chega também à máquina sem a chave do OpenRouter, que continua só com texto até ter a
+chave; as camadas Pessoal e Conhecimento continuam só com texto e não são indexadas. A pasta das memórias é
+de cada máquina. Logo depois da atualização, sem carimbo em nenhuma máquina, a que tem a memória ligada
+manda as escolhas dela na primeira volta como linha de base, que perde para qualquer escolha feita depois.
+A tela que troca a busca com a memória já desligada recebe recusa, e o carimbo que falha ao ser gravado
+volta como erro. As permissões antigas por projeto que o `semantic.json` ainda traz são apagadas sozinhas,
+e trocar só o envio do primeiro pedido mantém a autorização da indexação em andamento.
 
 ## Decisões da equipe por projeto (13/12/2026)
 
@@ -7470,10 +7543,12 @@ locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor
 
 ## Busca por significado na memória privada (13/12/2026)
 
-A API do dono em `/api/memory` usa `semantic_status` para a prévia e `semantic` para
-autorizar ou revogar. O aceite depende da vida e do projeto resolvidos no servidor, do
-acervo mostrado, da ativação da beta e do perfil exato. O MCP e a CLI podem consultar,
-mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
+A escolha é uma só, em `PUT /api/memory/config` (`semantic` e `first_prompt`), e vale para todos
+os projetos e camadas; cada projeto deriva dela o próprio aceite. A API do dono em `/api/memory`
+usa `semantic_status` para o estado do projeto; a ação antiga `semantic`, de autorizar projeto a
+projeto, saiu. A autorização antiga por projeto também deixou de valer: quem a tinha escolhe uma
+vez nas configurações. O aceite depende da vida e do projeto resolvidos no servidor, da ativação
+da beta e do perfil exato. O MCP e a CLI podem consultar, mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
 em `query_consent`. Assim, um cliente antigo não envia sem querer um rascunho ao voltar
 da leitura. O servidor resolve primeiro a chave OpenRouter vinculada a `memory_semantic` no
 cadastro central de Chaves de API (`api-keys.json`, `0600`) e, sem vínculo, mantém leitura
@@ -8641,3 +8716,29 @@ O Codex sem terminal e o Antigravity recebem o mesmo auxiliar pelo proxy (`jev_a
 por `jev_pairs` e `codex_launch::jev_env`); o `JEV_TEXTO_*`/`JEV_AUX_*` que o ambiente do servidor trouxer
 sai antes, porque o `JEV_TEXTO_*` posto venceria o do proxy no `hangar-preview`. As chamadas que caem para
 a sessão (#739) não entram na soma.
+
+## Origem da mensagem do dono (14/12/2026)
+
+Caso que motivou: o dono acompanhava pelo celular uma sessão filha que mostrou um mock por `html_render`
+com `url` `http://127.0.0.1:<porta>` e citou os prints só dentro da pergunta. O cartão do celular abria o
+127.0.0.1 do próprio celular; o desktop noutra máquina abria o `localhost` dela ("conexão recusada"); e a
+pergunta repassada pelo pai chegou sem as imagens. O servidor já sabia o aparelho (o diário mostrava
+`Hangar/<build> CFNetwork … Darwin` em cada mensagem do iPhone), mas nada disso chegava à sessão.
+
+Decisão: a origem vai ao agente pelo `nav-hook`, que já põe contexto em cada prompt e é invisível na
+conversa (o leitor do transcript trata `hook_additional_context` como anexo silencioso). Descartados:
+
+- Prefixo no texto (`[origem: celular]`): apareceria nos três apps e quebraria a confirmação da fila,
+  que casa o texto cru da mensagem com o transcript.
+- Presença (que app está com a sessão aberta agora): o dono costuma ter celular e desktop abertos juntos;
+  a última mensagem diz melhor onde ele está.
+
+O registro guarda as 40 mensagens mais novas do dono com sessão, app, se o app está na máquina da sessão
+(cliente de loopback pela regra de proxy confiável do servidor) e o começo da mensagem (80 caracteres, espaços juntados). O
+gancho casa a mensagem do prompt pelo começo (mensagem curta casa inteira) na sessão dele, até um dia
+atrás; sem casar, não diz nada (mensagem digitada no terminal não passa pelo `/input`). Gravar antes da
+entrega é o que faz o gancho, disparado pela entrega, já achar a linha. O registro vale para uma mensagem
+só: o gancho o consome ao usar (trava de arquivo dividida com o servidor), e o servidor o tira quando a
+entrega falha. Sem isso, um "sim" digitado no terminal à tarde herdava a origem do "sim" mandado pelo
+celular de manhã. Sem o nome da própria sessão o gancho também não diz nada. O navegador do PC não se
+identifica (o `deviceIdentity` da web só existe em tela de toque) e fica sem linha.

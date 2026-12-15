@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::BuiltinService;
+
 const RAW_CATALOG: &str = include_str!("catalog.json");
 
 static CATALOG: OnceLock<Vec<CatalogPreset>> = OnceLock::new();
@@ -21,6 +23,23 @@ pub enum PresetAuthKind {
     OAuthDcr,
     #[serde(rename = "oauth_manual_client")]
     OAuthManualClient,
+    /// App público do Hangar no provedor (ver [`HangarAppOAuth`]).
+    #[serde(rename = "oauth_hangar_app")]
+    OAuthHangarApp,
+}
+
+/// OAuth do app público do Hangar: PKCE S256 sem segredo, com retorno pelo esquema `hangar://` dos apps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HangarAppOAuth {
+    /// Serviço nativo que a integração criada por este preset usa.
+    pub service: BuiltinService,
+    pub client_id: String,
+    pub authorize_url: String,
+    pub token_url: String,
+    pub redirect_uri: String,
+    /// Parâmetro da URL de autorização que leva os escopos (o Slack pede `user_scope` para token de usuário).
+    pub scope_param: String,
+    pub scopes: Vec<String>,
 }
 
 /// Guia curto de configuração em português para provedores com `Client ID` manual.
@@ -64,6 +83,11 @@ pub struct CatalogPreset {
     pub setup_guide: Option<SetupGuide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brand: Option<Brand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hangar_app: Option<HangarAppOAuth>,
+    /// Fora da grade de adicionar dos clientes; continua servido para quem edita uma integração já criada com ele.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// Retorna todos os presets embutidos no catálogo pronto.
@@ -78,9 +102,9 @@ pub fn catalog() -> &'static [CatalogPreset] {
     })
 }
 
-/// Catálogo como a pessoa deve segui-lo nesta máquina: no guia de quem exige redirecionamento local, o `<porta>` do
-/// texto vira a porta do servidor e `redirect_uri` traz o endereço pronto para copiar. Porta 0 (ainda não ligada)
-/// devolve o catálogo como está.
+/// Catálogo servido aos clientes, com os presets escondidos marcados, como a pessoa deve segui-lo nesta máquina: no
+/// guia de quem exige redirecionamento local, o `<porta>` do texto vira a porta do servidor e `redirect_uri` traz o
+/// endereço pronto para copiar. Porta 0 (ainda não ligada) devolve o catálogo como está.
 pub fn catalog_for_port(port: u16) -> Vec<CatalogPreset> {
     catalog()
         .iter()
@@ -101,7 +125,7 @@ pub fn catalog_for_port(port: u16) -> Vec<CatalogPreset> {
 }
 
 /// Marca de uma integração: a do preset dela; sem preset conhecido, a do serviço cujo endereço é o mesmo host ou, se
-/// só um preset usa aquele domínio, o mesmo domínio.
+/// todos os presets daquele domínio têm a mesma marca, o mesmo domínio.
 pub fn brand_for(preset: Option<&str>, url: Option<&str>) -> Option<Brand> {
     if let Some(brand) = preset.and_then(find_preset).and_then(|p| p.brand.clone()) {
         return Some(brand);
@@ -117,11 +141,11 @@ pub fn brand_for(preset: Option<&str>, url: Option<&str>) -> Option<Brand> {
     let domain = registrable(&host);
     let mut same_domain = catalog()
         .iter()
-        .filter(|p| host_of(&p.url).is_some_and(|h| registrable(&h) == domain));
-    match (same_domain.next(), same_domain.next()) {
-        (Some(only), None) => only.brand.clone(),
-        _ => None,
-    }
+        .filter(|p| host_of(&p.url).is_some_and(|h| registrable(&h) == domain))
+        .map(|p| p.brand.as_ref());
+    // Vários presets do mesmo serviço (o Slack antigo e o do app) dividem a marca; serviços diferentes, não.
+    let first = same_domain.next()??;
+    same_domain.all(|brand| brand == Some(first)).then(|| first.clone())
 }
 
 fn host_of(url: &str) -> Option<String> {

@@ -96,6 +96,9 @@ pub enum Event {
     /// Atalho de aba (Ctrl+T, Ctrl+W, Ctrl+Tab) dentro da página nativa (Windows): a GPUI não o vê.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     TabKey(TabKey),
+    /// Endereço de app da máquina (`slack://…`, `mailto:…`) que a página pediu: a página fica onde está e o sistema
+    /// o abre (`model::external_url`).
+    External(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

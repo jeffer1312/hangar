@@ -294,7 +294,7 @@ async fn memory_http_unbind_recovers_after_a_folder_becomes_a_repository() {
 }
 
 #[tokio::test]
-async fn memory_embedding_only_the_owner_can_consent_to_a_specific_project() {
+async fn memory_meaning_search_is_refused_without_the_key() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     headless(home, "alpha");
@@ -306,12 +306,30 @@ async fn memory_embedding_only_the_owner_can_consent_to_a_specific_project() {
     assert_eq!(status["state"], "off");
     assert_eq!(status["available"], false);
     assert_eq!(status["enabled"], false);
-    let mut change = json!({"action":"semantic","enabled":true,"consent_id":status["consent_id"]});
-    post(&app, change.clone(), Some(SID), StatusCode::FORBIDDEN).await;
-    change["scope_id"] = initial["scope_id"].clone();
-    post(&app, change.clone(), None, StatusCode::BAD_REQUEST).await;
+    config_request(
+        &app,
+        Some(json!({"enabled":true,"semantic":true})),
+        StatusCode::CONFLICT,
+    )
+    .await;
     let read = post(&app, search, None, StatusCode::OK).await;
     assert_eq!(read["semantic"]["enabled"], false);
+}
+
+#[tokio::test]
+async fn a_search_choice_from_a_screen_opened_before_the_memory_was_turned_off_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless(home, "alpha");
+    let app = app(home);
+    config_request(&app, Some(json!({"enabled":false})), StatusCode::OK).await;
+    for change in [
+        json!({"enabled":true,"semantic":false}),
+        json!({"enabled":true,"first_prompt":true}),
+    ] {
+        config_request(&app, Some(change), StatusCode::CONFLICT).await;
+    }
+    assert!(!hangar_memory::settings::read(home).unwrap().enabled);
 }
 
 #[tokio::test]
@@ -613,7 +631,11 @@ async fn memory_first_prompt_finds_a_personal_note() {
     assert!(text.contains("pessoal:notes/lista-de-encomendas") && text.contains("Confirmar o pacote"), "{text}");
 }
 
-async fn config_request(app: &Router, body: Option<Value>, expected: StatusCode) -> Value {
+pub(in crate::memory) async fn config_request(
+    app: &Router,
+    body: Option<Value>,
+    expected: StatusCode,
+) -> Value {
     let req = match body {
         Some(payload) => Request::put("/api/memory/config")
             .header("content-type", "application/json")
@@ -969,6 +991,22 @@ async fn memory_http_claude_global_sources_and_import_routes_by_project() {
     assert!(private.join("repo-a/decisions/regra-a.md").is_file());
     assert!(private.join("repo-b/solutions/solucao-b.md").is_file());
     assert!(private.join("index.md").is_file());
+}
+
+/// A bancada sem memória (e a limpa) não alcança a memória do Hangar nem pelas tools; as outras sessões alcançam.
+#[test]
+fn a_bench_session_without_memory_is_kept_out_of_the_memory() {
+    let home = tempfile::tempdir().unwrap();
+    let sidecars = home.path().join(".hangar/claude-headless");
+    fs::create_dir_all(&sidecars).unwrap();
+    let cases = [("semmem", Some("user_no_memory"), true), ("limpa", Some("clean"), true), ("dono", Some("user"), false), ("normal", None, false)];
+    for (i, (name, bench, without)) in cases.into_iter().enumerate() {
+        let mut meta = json!({"name": name, "key": format!("{i:032x}"), "cwd": "/w", "session_id": "44444444-4444-4444-8444-444444444444"});
+        if let Some(bench) = bench { meta["bench_env"] = json!(bench); }
+        fs::write(sidecars.join(format!("{name}.json")), meta.to_string()).unwrap();
+        assert_eq!(super::bench_without_memory(home.path(), name), without, "{name}");
+    }
+    assert!(!super::bench_without_memory(home.path(), "ausente"));
 }
 
 #[test]

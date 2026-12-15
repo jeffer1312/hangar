@@ -31,16 +31,6 @@ pub struct Plan {
     pub ready: bool,
 }
 
-/// Estima o acervo inteiro sem criar ou modificar o índice vetorial.
-///
-/// # Errors
-/// Recusa um projeto ilegível ou revisões inválidas.
-pub fn estimate(store: &Store) -> Result<(usize, usize, String), Error> {
-    let _lock = store.lock()?;
-    let manifest = Source::read(store)?.manifest(store)?;
-    Ok((manifest.distinct, manifest.bytes, manifest.fingerprint))
-}
-
 /// Normaliza inclusive vetores cuja soma dos quadrados não cabe em f32.
 ///
 /// # Errors

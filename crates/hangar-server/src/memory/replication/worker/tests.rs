@@ -41,7 +41,26 @@ impl Machine {
             }
         }
         fs::write(home.path().join("peers.json"), peers.to_string()).unwrap();
-        let scope = project::resolve(&st.hangar_dir.join("memory"), &home.path().join(id)).unwrap();
+        // O mesmo repositório nas duas máquinas, em pastas diferentes: o escopo vem do remoto.
+        let repo = home.path().join(id);
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "config",
+                "remote.origin.url",
+                "https://example.com/dono/tema.git",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let scope = project::resolve(&st.hangar_dir.join("memory"), &repo).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let st = Arc::new(st);
@@ -94,7 +113,13 @@ impl Machine {
         Book::read(&self.st.hangar_dir.join("memory"), self.generation())
             .unwrap()
             .links
-            .remove(0)
+            .into_iter()
+            .find(|link| link.remote.is_some())
+            .unwrap()
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.st.hangar_dir.join("memory")
     }
 
     async fn tick(&self) -> Result<bool, &'static str> {
@@ -135,35 +160,39 @@ impl Machine {
 }
 
 async fn pair(a: &Machine, b: &Machine, relay: Option<&str>) {
-    let first = a.command(json!({"op":"offer","peer":"notebook"})).await;
-    let second = b.command(json!({"op":"offer","peer":"desktop"})).await;
-    let acard = &first["links"][0]["card"];
-    let bcard = &second["links"][0]["card"];
-    let view = a
-        .command(json!({"op":"inspect","peer":"notebook","card":bcard}))
-        .await;
-    assert_eq!(view["preview"]["scope"], b.scope);
-    assert_ne!(a.scope, b.scope);
-    for (machine, peer, local, remote) in
-        [(a, "notebook", acard, bcard), (b, "desktop", bcard, acard)]
-    {
-        let approved = machine
-            .command(
-                json!({"op":"approve","local_card":local,"card":remote,"peer":peer,"relay":relay}),
-            )
-            .await;
-        assert_eq!(approved["links"][0]["approved"], true);
+    // O vínculo nasce pela frota; depois cada teste volta às rotas que tinha.
+    let routes = [
+        a.home.path().join("peers.json"),
+        b.home.path().join("peers.json"),
+    ];
+    let saved: Vec<_> = routes.iter().map(|path| fs::read(path).unwrap()).collect();
+    // Escopo sem pasta ainda não tem o que sincronizar; o teste liga antes da primeira nota.
+    fs::create_dir_all(a.store().path()).unwrap();
+    a.connect(b);
+    b.connect(a);
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    assert_eq!(a.link().channel().unwrap(), b.link().channel().unwrap());
+    for (path, data) in routes.iter().zip(saved) {
+        fs::write(path, data).unwrap();
+    }
+    if let Some(relay) = relay {
+        for (machine, peer) in [(a, "notebook"), (b, "desktop")] {
+            let card = machine.link().local.encode().unwrap();
+            machine
+                .command(json!({"op":"relay","peer":peer,"local_card":card,"relay":relay}))
+                .await;
+        }
     }
 }
 
 #[tokio::test]
-async fn direct_machines_require_approval_and_reject_old_envelopes() {
+async fn only_fleet_machines_link_and_exchange() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;
     a.connect(&b);
     b.connect(&a);
     a.send(
-        json!({"op":"offer","peer":"notebook"}),
+        json!({"op":"status"}),
         "192.0.2.5:8811",
         StatusCode::FORBIDDEN,
     )
@@ -182,22 +211,21 @@ async fn direct_machines_require_approval_and_reject_old_envelopes() {
     assert_eq!(a.link().confirmed.seq, 1);
     b.tick().await.unwrap();
     assert_eq!(a.store().history(&id).unwrap().len(), 1);
-    let file = b.st.hangar_dir.join("memory/sync.json");
-    let backup = fs::read(&file).unwrap();
-    let card = b.link().local.encode().unwrap();
-    b.command(json!({"op":"pause","peer":"desktop","local_card":card,"paused":true}))
-        .await;
-    assert!(protocol::receive(&b.st, old.clone(), None).await.is_err());
-    b.command(json!({"op":"revoke","peer":"desktop","local_card":card}))
-        .await;
-    fs::write(file, backup).unwrap();
-    assert!(
-        b.command(json!({"op":"status"})).await["links"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    // Uma máquina que saiu da frota não entrega mais nem vincula de novo.
+    let path = b.home.path().join("peers.json");
+    let mut peers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    peers.as_object_mut().unwrap().remove("desktop");
+    fs::write(&path, peers.to_string()).unwrap();
     assert!(protocol::receive(&b.st, old, None).await.is_err());
+    let card = a.key().card("desktop", "notebook", &a.scope).unwrap();
+    let offer = protocol::Offer {
+        card: card.encode().unwrap(),
+        label: "tema".into(),
+    };
+    assert!(matches!(
+        protocol::accept(&b.st, offer).await,
+        Err(Error::Invalid)
+    ));
     assert_eq!(b.store().get(&id).unwrap().revision, 1);
 }
 
@@ -305,12 +333,10 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
             .receipt(a.key(), &ticket(&next).unwrap(), ack.clone())
             .is_err()
     );
+    // As duas perderam os vínculos (restauração sem o estado da sincronização) e se ligam de novo.
     for node in [&a, &b] {
-        let local = node.link().local;
-        node.command(
-            json!({"op":"revoke","local_card":local.encode().unwrap(),"peer":local.peer()}),
-        )
-        .await;
+        fs::remove_file(node.root().join("sync.json")).unwrap();
+        fs::remove_dir_all(node.st.hangar_dir.join("memory-approvals")).unwrap();
     }
     pair(&a, &b, None).await;
     assert_ne!(pair_before.channel().unwrap(), a.link().channel().unwrap());
@@ -378,24 +404,6 @@ async fn capture_pause_disables_recovery_and_keeps_the_last_receipt() {
     )
     .await;
     assert_eq!(a.link().confirmed.seq, 1);
-}
-
-#[tokio::test]
-async fn revoking_a_restored_offer_also_invalidates_its_approved_backup() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    let file = a.st.hangar_dir.join("memory/sync.json");
-    let offer = a.command(json!({"op":"offer","peer":"notebook"})).await;
-    let local = &offer["links"][0]["card"];
-    let pending = fs::read(&file).unwrap();
-    let remote = b.command(json!({"op":"offer","peer":"desktop"})).await;
-    a.command(json!({"op":"approve","peer":"notebook","local_card":local,"card":remote["links"][0]["card"]})).await;
-    let approved = fs::read(&file).unwrap();
-    fs::write(&file, pending).unwrap();
-    a.command(json!({"op":"revoke","peer":"notebook","local_card":local}))
-        .await;
-    fs::write(&file, approved).unwrap();
-    assert_eq!(a.command(json!({"op":"status"})).await["links"], json!([]));
 }
 
 #[tokio::test]
@@ -510,4 +518,387 @@ async fn missing_ticket_rebuilds_the_batch_without_forgotten_content() {
     b.tick().await.unwrap();
     assert!(b.store().is_deleted(&id).unwrap());
     assert!(b.store().search("lacre", 1).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn fleet_machines_link_every_scope_without_approval() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    let id = a.save();
+    let personal = hangar_memory::layer::open(&a.root(), hangar_memory::layer::Layer::Personal)
+        .unwrap()
+        .save(Draft {
+            title: "Resposta direta".into(),
+            body: "Responder primeiro o que foi perguntado.".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    // Um projeto que só existe nesta máquina nasce na outra com o mesmo nome.
+    let only_here = project::open_store_with_label(
+        &a.root(),
+        &hangar_core::ids::sha256_hex(b"so-aqui"),
+        Some("so-aqui"),
+    )
+    .unwrap();
+    let lonely = only_here
+        .save(Draft {
+            title: "Só aqui".into(),
+            body: "Nota de um projeto sem par.".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    let approved: Vec<_> = book
+        .links
+        .iter()
+        .filter(|link| link.remote.is_some() && link.local.peer() == "notebook")
+        .collect();
+    assert_eq!(approved.len(), 3);
+    for link in approved {
+        run(&a.st, a.generation(), a.key(), link).await.unwrap();
+    }
+    assert_eq!(a.scope, b.scope);
+    assert_eq!(b.store().get(&id).unwrap().title, "Entrega");
+    let layer =
+        hangar_memory::layer::open(&b.root(), hangar_memory::layer::Layer::Personal).unwrap();
+    assert_eq!(layer.get(&personal).unwrap().title, "Resposta direta");
+    let copy =
+        project::open_store(&b.root(), &hangar_core::ids::sha256_hex(b"so-aqui"), None).unwrap();
+    assert_eq!(copy.get(&lonely).unwrap().title, "Só aqui");
+    assert_eq!(
+        project::label(&b.root(), &hangar_core::ids::sha256_hex(b"so-aqui")),
+        "so-aqui"
+    );
+}
+
+#[tokio::test]
+async fn a_scope_paused_on_the_other_machine_does_not_hold_back_the_rest() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    for name in ["outro", "mais-um"] {
+        let id = hangar_core::ids::sha256_hex(name.as_bytes());
+        project::open_store_with_label(&a.root(), &id, Some(name))
+            .unwrap()
+            .save(Draft {
+                title: name.into(),
+                body: "Nota de outro projeto.".into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let projects = project::list_projects(&a.root()).unwrap();
+    // Só o último da lista fica livre na outra máquina: os recusados vêm antes dele.
+    let (wanted, refused) = projects.split_last().unwrap();
+    assert!(!refused.is_empty());
+    for project in refused {
+        settings::pause(&b.root(), &project.id, true).unwrap();
+    }
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    let approved: Vec<_> = book
+        .links
+        .iter()
+        .filter(|link| link.remote.is_some())
+        .map(|link| link.local.scope().to_owned())
+        .collect();
+    assert_eq!(approved, vec![wanted.id.clone()]);
+}
+
+#[tokio::test]
+async fn machines_offering_the_same_scope_at_once_end_on_one_channel() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    b.store()
+        .save(Draft {
+            title: "Rota".into(),
+            body: "Conferir a rota do caminhão.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let (first, second) = tokio::join!(
+        link_fleet(&a.st, a.generation()),
+        link_fleet(&b.st, b.generation())
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(a.link().channel().unwrap(), b.link().channel().unwrap());
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    assert_eq!(a.store().current_notes().unwrap().len(), 2);
+    assert_eq!(b.store().current_notes().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_relay_chosen_for_a_machine_reaches_every_scope_linked_to_it() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    let lote = |name: &str| {
+        let id = hangar_core::ids::sha256_hex(name.as_bytes());
+        project::open_store_with_label(&a.root(), &id, Some(name))
+            .unwrap()
+            .save(Draft {
+                title: name.into(),
+                body: "Nota de outro projeto.".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        id
+    };
+    lote("outro");
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let card = Book::read(&a.root(), a.generation())
+        .unwrap()
+        .links
+        .into_iter()
+        .find(|link| link.local.scope() == a.scope)
+        .unwrap()
+        .local
+        .encode()
+        .unwrap();
+    a.command(json!({"op":"relay","peer":"notebook","local_card":card,"relay":"relay"}))
+        .await;
+    // O projeto que aparece depois já nasce com o mesmo depósito.
+    let later = lote("depois");
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    let scopes: Vec<_> = book
+        .links
+        .iter()
+        .filter(|link| link.local.peer() == "notebook")
+        .map(|link| (link.local.scope().to_owned(), link.relay.clone()))
+        .collect();
+    assert_eq!(scopes.len(), 3);
+    assert!(scopes.iter().any(|(scope, _)| *scope == later));
+    assert!(
+        scopes
+            .iter()
+            .all(|(_, relay)| relay.as_deref() == Some("relay"))
+    );
+}
+
+#[tokio::test]
+async fn after_the_update_a_machine_with_the_memory_on_sends_its_choices() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(&a, json!({"enabled":true,"summary":"manual"})).await;
+    configure(&b, json!({"enabled":true,"summary":"session"})).await;
+    // Como na primeira volta depois da atualização: ninguém tem carimbo ainda.
+    for machine in [&a, &b] {
+        fs::remove_file(machine.st.hangar_dir.join("memory/settings-sync.json")).unwrap();
+    }
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert_eq!(
+        settings::read(&b.st.hangar_dir).unwrap().summary,
+        settings::SummaryMode::Manual
+    );
+}
+
+#[tokio::test]
+async fn a_choice_made_before_the_update_loses_to_one_made_after_it() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(&a, json!({"enabled":true,"summary":"manual"})).await;
+    configure(&b, json!({"enabled":true,"summary":"session"})).await;
+    // A outra máquina volta da atualização sem carimbo, depois da escolha feita aqui.
+    fs::remove_file(b.st.hangar_dir.join("memory/settings-sync.json")).unwrap();
+    crate::memory::shared::push(&b.st).await.unwrap();
+    crate::memory::shared::push(&a.st).await.unwrap();
+    for machine in [&a, &b] {
+        assert_eq!(
+            settings::read(&machine.st.hangar_dir).unwrap().summary,
+            settings::SummaryMode::Manual
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_choice_received_from_one_machine_goes_on_unchanged_to_the_next() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let c = Machine::new("relay").await;
+    // A primeira máquina não alcança a terceira: só a do meio a entrega.
+    a.connect(&b);
+    b.connect(&a);
+    b.connect(&c);
+    c.connect(&b);
+    for machine in [&a, &b, &c] {
+        configure(machine, json!({"enabled":true,"summary":"session"})).await;
+    }
+    configure(
+        &a,
+        json!({"enabled":true,"summary":"manual",
+        "summary_fallback":{"provider":"claude","model":"haiku"}}),
+    )
+    .await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    crate::memory::shared::push(&b.st).await.unwrap();
+    assert_eq!(
+        settings::read(&c.st.hangar_dir).unwrap().summary,
+        settings::SummaryMode::Manual
+    );
+    // A do meio não tem a CLI do Claude e não aplicou a reserva, mas a repassa como chegou.
+    let relayed: Value = serde_json::from_slice(
+        &fs::read(c.st.hangar_dir.join("memory/settings-sync.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(relayed["choices"]["summary_fallback"]["provider"], "claude");
+}
+
+#[tokio::test]
+async fn a_choice_made_where_the_reserve_did_not_apply_keeps_it_on_the_other_machine() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(
+        &a,
+        json!({"enabled":true,"summary":"manual",
+        "summary_fallback":{"provider":"claude","model":"haiku"}}),
+    )
+    .await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert!(
+        settings::read(&b.st.hangar_dir)
+            .unwrap()
+            .summary_fallback
+            .is_none()
+    );
+    // A outra máquina, sem a CLI, muda só o primeiro pedido.
+    configure(&b, json!({"enabled":true,"first_prompt":true})).await;
+    crate::memory::shared::push(&b.st).await.unwrap();
+    let here = settings::read(&a.st.hangar_dir).unwrap();
+    assert_eq!(
+        here.summary_fallback.map(|fb| fb.provider).as_deref(),
+        Some("claude")
+    );
+}
+
+#[tokio::test]
+async fn a_renamed_machine_offers_a_new_card_and_clears_what_the_old_one_left() {
+    let a = Machine::new("desktop").await;
+    let mut book = Book::default();
+    let (old, created) = book.offer(a.key(), "desktop", "notebook", &a.scope).unwrap();
+    assert!(created);
+    // O vínculo antigo estava aprovado e com lotes num depósito.
+    book.links[0].remote = Some(old.clone());
+    book.links[0].relay = Some("relay".into());
+    let (new, created) = book.offer(a.key(), "desktop2", "notebook", &a.scope).unwrap();
+    assert!(created && new != old);
+    assert_eq!(book.links.len(), 1);
+    assert_eq!(book.links[0].relay.as_deref(), Some("relay"));
+    assert_eq!(book.take_retired().len(), 1);
+    let (again, created) = book.offer(a.key(), "desktop2", "notebook", &a.scope).unwrap();
+    assert!(!created && again == new);
+}
+
+#[test]
+fn the_label_offered_fits_what_the_other_machine_accepts() {
+    assert_eq!(super::offer_label("um\nprojeto"), "um projeto");
+    let long = "ç".repeat(200);
+    let offered = super::offer_label(&long);
+    assert!(offered.len() <= 256 && long.starts_with(&offered));
+}
+
+async fn configure(machine: &Machine, change: Value) {
+    let app = memory::router(machine.st.clone());
+    memory::tests::config_request(&app, Some(change), StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn memory_choices_made_on_one_machine_reach_the_other() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(
+        &a,
+        json!({"enabled":true,"summary":"manual","summary_model":"haiku",
+        "summary_fallback":{"provider":"claude","model":"haiku"}}),
+    )
+    .await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    let there = settings::read(&b.st.hangar_dir).unwrap();
+    assert_eq!(there.summary, settings::SummaryMode::Manual);
+    assert_eq!(there.summary_model.as_deref(), Some("haiku"));
+    // A outra máquina não tem a CLI do Claude: a reserva dela fica como estava.
+    assert!(there.summary_fallback.is_none());
+    // A pasta é de cada máquina.
+    configure(&b, json!({"enabled":true,"storage_dir":"~/Outra"})).await;
+    crate::memory::shared::push(&b.st).await.unwrap();
+    assert!(
+        settings::read(&a.st.hangar_dir)
+            .unwrap()
+            .storage_dir
+            .is_none()
+    );
+    // Desligar numa máquina desliga na outra, e a escolha anterior não volta.
+    configure(&b, json!({"enabled":true,"summary":"session"})).await;
+    crate::memory::shared::push(&b.st).await.unwrap();
+    configure(&a, json!({"enabled":false})).await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    crate::memory::shared::push(&b.st).await.unwrap();
+    assert!(!settings::read(&b.st.hangar_dir).unwrap().enabled);
+    assert!(!settings::read(&a.st.hangar_dir).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn choices_made_in_the_same_millisecond_end_equal_on_both_machines() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(&a, json!({"enabled":true,"summary":"manual"})).await;
+    configure(&b, json!({"enabled":true,"summary":"session"})).await;
+    for machine in [&a, &b] {
+        let origin = machine.st.current_server_id();
+        fs::write(
+            machine.st.hangar_dir.join("memory/settings-sync.json"),
+            json!({"stamp":1_000,"origin":origin,"pushed":{}}).to_string(),
+        )
+        .unwrap();
+    }
+    crate::memory::shared::push(&a.st).await.unwrap();
+    crate::memory::shared::push(&b.st).await.unwrap();
+    assert_eq!(
+        settings::read(&a.st.hangar_dir).unwrap().summary,
+        settings::read(&b.st.hangar_dir).unwrap().summary
+    );
+}
+
+#[tokio::test]
+async fn meaning_search_chosen_on_one_machine_waits_for_the_key_on_the_other() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(&a, json!({"enabled":true})).await;
+    // A outra máquina não tem a chave do OpenRouter: a escolha fica guardada para quando tiver.
+    settings::set_semantic_all(&a.st.hangar_dir, true, true).unwrap();
+    let semantic = crate::memory::shared::Touched {
+        semantic: true,
+        ..Default::default()
+    };
+    crate::memory::shared::changed(&a.st.hangar_dir, "desktop", semantic).unwrap();
+    crate::memory::shared::push(&a.st).await.unwrap();
+    let there = settings::read(&b.st.hangar_dir).unwrap();
+    assert!(there.enabled);
+    assert!(there.semantic_all.is_some());
 }
