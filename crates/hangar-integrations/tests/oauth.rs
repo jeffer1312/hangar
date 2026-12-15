@@ -3933,7 +3933,7 @@ async fn late_auth_test_of_an_older_login_does_not_overwrite_the_newer_account_n
         let oauth = oauth.clone();
         async move { oauth.handle_callback(&state, Some("slack-code"), None, None).await }
     });
-    arrived.notified().await;
+    tokio::time::timeout(Duration::from_secs(10), arrived.notified()).await.expect("o login não chegou ao auth.test");
     relogin_as(&env, "xoxp-novo", "Nova · eu").await;
     gate.notify_one();
     callback.await.unwrap().unwrap();
@@ -3943,7 +3943,7 @@ async fn late_auth_test_of_an_older_login_does_not_overwrite_the_newer_account_n
     let clients = env.client_manager(oauth.clone()).with_builtin_api(BuiltinApi::with_slack_base(format!("http://{addr}/api")));
     let cfg = env.registry.get("slack").unwrap().unwrap();
     let testing = tokio::spawn(async move { clients.builtin_account(&cfg, BuiltinService::Slack).await });
-    arrived.notified().await;
+    tokio::time::timeout(Duration::from_secs(10), arrived.notified()).await.expect("o login não chegou ao auth.test");
     relogin_as(&env, "xoxp-mais-novo", "Mais nova · eu").await;
     gate.notify_one();
     testing.await.unwrap().unwrap();

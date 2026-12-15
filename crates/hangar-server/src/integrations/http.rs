@@ -1073,9 +1073,22 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
                 }
                 return secret_store_error(err);
             }
-            // Sem credencial não há conta conectada para nomear.
-            match state.integrations.registry.set_account_label(id, None) {
-                Ok(cfg) => updated = cfg,
+            // Sem credencial não há conta para nomear; conferido sob a trava do cofre para não apagar o
+            // nome de uma reconexão que terminou logo depois da exclusão.
+            let registry = state.integrations.registry.clone();
+            let label_id = id.to_owned();
+            let cleared = state
+                .integrations
+                .secrets
+                .update_with(id, move |slot| {
+                    let reconnected = slot.as_ref().is_some_and(|secrets| secrets.oauth.is_some());
+                    Ok((!reconnected).then(|| registry.set_account_label(&label_id, None)))
+                })
+                .await;
+            match cleared {
+                Ok(Some(Ok(cfg))) => updated = cfg,
+                Ok(None) => {}
+                Ok(Some(Err(error))) => tracing::warn!(%error, "credenciais apagadas e o nome da conta ficou"),
                 Err(error) => tracing::warn!(%error, "credenciais apagadas e o nome da conta ficou"),
             }
             None
