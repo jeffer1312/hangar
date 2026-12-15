@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   warning: vi.fn(), error: vi.fn(), screens: {} as Record<string, Record<string, unknown>>,
   connected: null as null | ((server: any) => void),
   savedFatal: undefined as string | undefined,
+  prefs: new Map<string, string>(),
 }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: mocks.read, setItemAsync: vi.fn(async () => {}) }));
 vi.mock('expo-blur', async () => { const { View } = await import('react-native'); return { BlurTargetView: View, BlurView: View }; });
@@ -31,7 +32,10 @@ vi.mock('./importMachines', () => ({ discoverSavedMachines: mocks.discover }));
 vi.mock('react-native-url-polyfill/auto', () => ({}));
 vi.mock('../../theme/unistyles', () => ({}));
 vi.mock('../../net/configureCore', () => ({ configureCore: () => {} }));
-vi.mock('../../stores/prefs', () => ({ prefs: { getString: () => mocks.savedFatal, getBoolean: () => undefined, set: (_k: string, v: string) => { mocks.savedFatal = v; } } }));
+// Uma chave por valor, como o MMKV: a tela gravada a cada troca não pode apagar o relatório guardado.
+vi.mock('../../stores/prefs', () => ({ prefs: {
+  getString: (k: string) => (k === 'diagnostics.lastFatalError' ? mocks.savedFatal : mocks.prefs.get(k)), getBoolean: () => undefined,
+  set: (k: string, v: string) => { if (k === 'diagnostics.lastFatalError') mocks.savedFatal = v; else mocks.prefs.set(k, v); } } }));
 vi.mock('../../stores/chat', () => ({ setChatsForeground: () => {}, syncChatTranscripts: () => {} }));
 vi.mock('../../stores/sessions', () => ({
   useSessions: { getState: () => ({ setForeground: () => {}, rows: [] }), subscribe: () => () => {} },
@@ -72,6 +76,7 @@ let el: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks(); mocks.segments = ['importar']; mocks.appState = null;
   mocks.savedFatal = undefined;
+  mocks.prefs.clear();
   mocks.read.mockResolvedValue(null); mocks.discover.mockResolvedValue({ added: [], issues: [] });
   useServers.setState({ servers: [], activeId: null, ready: false, vaultReadable: false, aviso: null });
   el = document.createElement('div'); document.body.appendChild(el); root = createRoot(el);
