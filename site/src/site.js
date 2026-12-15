@@ -165,10 +165,14 @@ function initInstall(root, platform) {
 
 function initPlatform(platform, device) {
   const key = `label${platform[0].toUpperCase()}${platform.slice(1)}`;
+  const mobile = `${device[0].toUpperCase()}${device.slice(1)}`;
   document.querySelectorAll('[data-cta-os]').forEach((a) => {
-    a.querySelector('.cta-text').textContent = a.dataset[key];
-    if (platform === 'phone') a.setAttribute('href', '#celular');
+    // no celular o botão leva direto à loja do aparelho
+    const own = platform === 'phone' && a.dataset[`href${mobile}`];
+    a.querySelector('.cta-text').textContent = own ? a.dataset[`label${mobile}`] : a.dataset[key];
+    if (platform === 'phone') a.setAttribute('href', own || '#celular');
   });
+  if (platform === 'phone') document.querySelectorAll('[data-hide-on-phone]').forEach((el) => { el.hidden = true; });
   const mine = [...document.querySelectorAll('[data-platform]')].filter((c) => c.dataset.platform === device);
   mine.forEach((c) => c.classList.add('is-mine'));
   // o navegador não diz se o Mac é Intel ou Apple Silicon: com dois cartões, o selo seria palpite
@@ -187,6 +191,120 @@ function initLoopVideos() {
   vids.forEach((v) => io.observe(v));
 }
 
+
+function initTutorials() {
+  const section = document.getElementById('tutorials');
+  const dialog = section?.querySelector('dialog');
+  if (!dialog?.showModal) return;
+  const player = dialog.querySelector('video');
+  const title = dialog.querySelector('h3');
+  const error = dialog.querySelector('.tutorial-error');
+  const cards = [...section.querySelectorAll('.tutorial')];
+  let active;
+
+  function open(card, fromClick) {
+    active = card;
+    for (const preview of section.querySelectorAll('.tutorial-cover video')) preview.pause();
+    const portrait = matchMedia('(orientation: portrait) and (max-width: 1024px)').matches;
+    const url = portrait ? card.dataset.vertical : card.href;
+    title.textContent = card.querySelector('.tutorial-title').textContent;
+    error.hidden = true;
+    error.querySelector('a').href = url;
+    dialog.classList.toggle('portrait', portrait);
+    player.poster = portrait ? card.dataset.cover : card.querySelector('img').src;
+    player.src = url;
+    if (!dialog.open) dialog.showModal();
+    if (!fromClick) requestAnimationFrame(() => {
+      if (dialog.open && !dialog.contains(document.activeElement)) dialog.querySelector('button').focus();
+    });
+    if (fromClick) player.play().catch((err) => {
+      // Os controles continuam disponíveis se o navegador exigir um toque no player.
+      if (err.name !== 'NotAllowedError' && err.name !== 'AbortError') error.hidden = false;
+    });
+  }
+
+  for (const card of cards) {
+    const preview = card.querySelector('video');
+    const stop = () => {
+      preview.pause();
+      preview.classList.remove('playing');
+    };
+    const play = () => {
+      if (active || reducedMotion() || navigator.connection?.saveData) return;
+      if (!preview.src) preview.src = preview.dataset.src;
+      preview.play().catch(stop);
+    };
+    preview.addEventListener('playing', () => preview.classList.add('playing'));
+    preview.addEventListener('pause', () => preview.classList.remove('playing'));
+    card.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') play(); });
+    card.addEventListener('pointerleave', stop);
+    card.addEventListener('focus', () => { if (card.matches(':focus-visible')) play(); });
+    card.addEventListener('blur', stop);
+    card.addEventListener('click', (e) => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      stop();
+      open(card, true);
+    });
+  }
+
+  player.addEventListener('error', () => { if (dialog.open) error.hidden = false; });
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener('close', () => {
+    if (dialog.open || !active) return;
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+    if (location.hash === '#' + active.id) {
+      history.replaceState(history.state, '', '#tutorials');
+      active.scrollIntoView({ block: 'nearest' });
+    }
+    active.focus({ preventScroll: true });
+    active = null;
+  });
+  function fromApp() {
+    const card = cards.find((item) => location.hash === '#' + item.id);
+    if (card) open(card, false);
+    else if (dialog.open) dialog.close();
+  }
+  addEventListener('hashchange', fromApp);
+  fromApp();
+}
+
+// entra uma vez quando aparece; sem JS ou com movimento reduzido tudo já nasce no lugar
+function initReveal() {
+  const groups = [...document.querySelectorAll('[data-reveal]')];
+  if (reducedMotion() || typeof IntersectionObserver === 'undefined') return;
+  document.documentElement.classList.add('can-reveal');
+  document.querySelectorAll('[data-reveal] [data-count] b').forEach((b) => { b.textContent = b.textContent.replace(/\d/g, '0'); });
+  const io = new IntersectionObserver((entries) => entries.forEach((e) => {
+    if (!e.isIntersecting) return;
+    io.unobserve(e.target);
+    e.target.classList.add('is-in');
+    e.target.querySelectorAll('[data-count]').forEach(countUp);
+    // bloco mais alto que a tela nunca chega a uma fração dele: basta o topo entrar
+  }), { threshold: 0, rootMargin: '0px 0px -12% 0px' });
+  groups.forEach((g) => io.observe(g));
+}
+
+function countUp(el) {
+  const out = el.querySelector('b');
+  const end = Number(el.dataset.count);
+  if (!out || !Number.isFinite(end)) return;
+  const final = String(end).replace('.', out.textContent.includes(',') ? ',' : '.');
+  const shown = out.textContent;
+  const digits = (shown.split(/[.,]/)[1] || '').length;
+  const sep = shown.includes(',') ? ',' : '.';
+  const t0 = performance.now();
+  const step = (now) => {
+    const p = Math.min(1, Math.max(0, (now - t0) / 700));
+    const v = end * (1 - (1 - p) ** 3);
+    out.textContent = p < 1 ? v.toFixed(digits).replace('.', sep) : final;
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 if (typeof document !== 'undefined') {
   document.addEventListener('DOMContentLoaded', () => {
     const platform = detectPlatform(navigator.userAgent, navigator.platform, navigator.maxTouchPoints);
@@ -198,6 +316,8 @@ if (typeof document !== 'undefined') {
     safe('install', () => document.querySelectorAll('[data-install]').forEach((el) => initInstall(el, platform)));
     safe('platform', () => initPlatform(platform, deviceFor(platform, navigator.userAgent)));
     safe('loopVideos', initLoopVideos);
+    safe('tutorials', initTutorials);
+    safe('reveal', initReveal);
     // link de âncora dentro de popover não o fecha sozinho
     safe('menu', () => {
       const menu = document.getElementById('site-menu');

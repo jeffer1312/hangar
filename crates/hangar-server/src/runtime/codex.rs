@@ -252,6 +252,17 @@ pub struct Engine {
     /// Modo a gravar com o processo caído: (patch, operação, modo). Vale só depois de gravado; até lá a
     /// vista o leva (o patch confere contra ela) e `permission_mode` segue o salvo.
     mode_write:Option<(RequestId,String,String)>,
+    /// Sem terminal: o ok do `turn/steer` só põe a entrada no buffer do turno, e o fim do turno sem a leitura
+    /// apaga o buffer. A leitura chega como mensagem do usuário no turno.
+    unread:Vec<Unread>,
+    /// Último evento desta conversa vindo do Codex (a conferência do turno calado não conta).
+    last_turn_event:f64,
+    /// Ferramentas abertas no turno: espera legítima sem evento.
+    open_items:BTreeSet<String>,
+    /// O turno que o Hangar já mandou parar por ficar calado.
+    stall_stopped:Option<String>,
+    /// Mensagens do usuário que o turno já leu: a leitura pode chegar antes do ok do `turn/steer`.
+    read_texts:Vec<String>,
 }
 
 fn error(message:&str) -> RuntimeError { RuntimeError::new("codex_command",message) }
@@ -331,6 +342,9 @@ const UNSUBSCRIBED_TURN_TTL:f64 = 300.0;
 /// Turno sem nenhum evento por este tempo é conferido por `thread/read`: um `turn/completed` perdido com a
 /// conexão viva deixava a sessão trabalhando para sempre (o Python destravava pelo marcador do hook).
 const TURN_PROBE_AFTER:f64 = 60.0;
+/// Turno sem evento nenhum, sem ferramenta nem pedido em aberto: o Codex já desiste sozinho do stream calado
+/// (`stream_idle_timeout`) e avisa; passado isto sem nada, o turno travou e sai pelo Parar.
+const TURN_STALL_AFTER:f64 = 360.0;
 
 /// Thread sem turno ainda não tem rollout: o `resume` a recusa até o primeiro turno gravar o arquivo.
 fn missing_rollout(message:&str) -> bool { message.contains("no rollout found") }
@@ -344,6 +358,18 @@ const OUTPUT_TAIL:usize = 16_000;
 const OUTPUT_EVERY:f64 = 0.15;
 
 struct RunningCommand { turn:String, process:String, command:String, started_at:f64, tail:String }
+
+/// Entrada que o `turn/steer` pôs no buffer do turno e o Codex ainda não leu.
+struct Unread { operation_id:String, text:String }
+
+/// O texto que um `turn/steer` mandou, como o Codex o devolve na mensagem do usuário.
+fn steer_text(params:&Value) -> String {
+    params["input"].as_array().into_iter().flatten().filter(|block|block["type"] == "text").filter_map(|block|block["text"].as_str()).collect()
+}
+
+fn user_text(content:&[wire::UserInput]) -> String {
+    content.iter().filter_map(|block|match block { wire::UserInput::Text { text }=>Some(text.as_str()),_=>None }).collect()
+}
 
 /// Falhas seguidas de um hook: a primeira vai à conversa, as outras só somam até ele passar ou o turno acabar.
 struct HookStreak { notice:&'static str, detail:String, count:u32 }
@@ -541,7 +567,8 @@ impl Engine {
             preview:LiveBuffer::default(),response_started:false,first_response_start:None,compacting:false,
             running_commands:BTreeMap::new(),hook_streaks:BTreeMap::new(),notices_seen:BTreeSet::new(),hook_trust_settled:false,early_trust_unanswered:false,permission_resync:false,permission_resync_at:0.0,permission_resync_failures:0,permission_restarting:false,output_due:None,thinking:LiveBuffer::default(),was_working:metadata["in_progress"] == true,
             rpc:BTreeMap::new(),server_requests:Vec::new(),
-            request_epochs:BTreeMap::new(),answering:BTreeSet::new(),lost_requests:BTreeSet::new(),wires:BTreeMap::new(),policies:BTreeMap::new(),last_format_request:None,format_gate:FormatGate::default(),reported_formats:BTreeSet::new(),async_questions,subagents:saved_agents,subagent_revision,subagent_epoch:Arc::new(subagents::FamilyEpoch::default()),reservations:Vec::new(),skill_preparations:BTreeMap::new(),skips:BTreeMap::new(),last_event:clock.monotonic_s,mode_write:None,metadata }
+            request_epochs:BTreeMap::new(),answering:BTreeSet::new(),lost_requests:BTreeSet::new(),wires:BTreeMap::new(),policies:BTreeMap::new(),last_format_request:None,format_gate:FormatGate::default(),reported_formats:BTreeSet::new(),async_questions,subagents:saved_agents,subagent_revision,subagent_epoch:Arc::new(subagents::FamilyEpoch::default()),reservations:Vec::new(),skill_preparations:BTreeMap::new(),skips:BTreeMap::new(),last_event:clock.monotonic_s,mode_write:None,
+            unread:Vec::new(),last_turn_event:clock.monotonic_s,open_items:BTreeSet::new(),stall_stopped:None,read_texts:Vec::new(),metadata }
     }
 
     pub fn view(&self) -> Value {
@@ -2084,6 +2111,8 @@ impl Engine {
                 else if line["type"] == "cano_saiu" {
                     super::actor::report_crash("headless_caiu",&self.state.session,&line,self.in_progress);
                     self.alive = false; self.in_progress = false; self.ready = false; self.clear_preview(&mut effects);
+                    for unread in std::mem::take(&mut self.unread) { effects.push(Effect::Redeliver { operation_id:unread.operation_id,text:unread.text }); }
+                    self.open_items.clear();
                     self.connected = false; self.subscribed = false; self.subscribe_due = None;
                     // Os comandos morrem com o app-server: o Encerrar deles não teria a quem pedir.
                     self.running_commands.clear(); self.publish_output(&mut effects);
@@ -2236,6 +2265,14 @@ impl Engine {
                 if self.subscribe_due.is_some_and(|due|clock.monotonic_s >= due) {
                     self.subscribe(&mut effects);
                     self.changed(&mut effects,false);
+                }
+                if self.stall_due().is_some_and(|due|clock.monotonic_s >= due) && let Some(turn) = self.turn_id.clone() {
+                    tracing::warn!(session=%self.state.session,turn=%turn,"codex: turno sem evento nenhum; parando para entregar o que ficou");
+                    self.stall_stopped = Some(turn.clone());
+                    self.counter += 1;
+                    let operation_id = format!("stall:{}:{}",self.generation,self.counter);
+                    let next = self.terminate_after(&turn);
+                    self.send(operation_id,ClientRequest::TurnInterrupt(wire::TurnInterruptParams { thread_id:self.thread_id.clone(),turn_id:turn }),next,&mut effects);
                 }
                 if self.turn_probe_due().is_some_and(|due|clock.monotonic_s >= due) {
                     self.last_event = clock.monotonic_s;
@@ -2514,12 +2551,23 @@ impl Engine {
                 if rpc.state_revision == self.state_revision {
                     let response:wire::TurnStartResponse = self.decode_reply(&rpc.method,&result,effects);
                     self.turn_id = Some(response.turn.id).filter(|id|!id.is_empty()); self.in_progress = true; self.state_revision += 1;
+                    self.last_turn_event = self.clock.monotonic_s;
                     if !self.headless { self.in_progress_since = Some(self.clock.monotonic_s); }
                 }
             }
             "turn/steer" => {
                 if let Some(entry) = reserved_entry(&rpc) { self.finish_reservation(&entry); }
-                if !rpc.operation_id.is_empty() {
+                if self.headless {
+                    if !rpc.operation_id.is_empty() {
+                        let text = steer_text(&rpc.params);
+                        if let Some(index) = self.read_texts.iter().position(|read|read.trim() == text.trim()) {
+                            self.read_texts.remove(index);
+                            effects.push(Effect::InputConsumed { operation_id: rpc.operation_id.clone() });
+                        } else {
+                            self.unread.push(Unread { operation_id:rpc.operation_id.clone(),text });
+                        }
+                    }
+                } else if !rpc.operation_id.is_empty() {
                     effects.push(Effect::InputConsumed { operation_id: rpc.operation_id.clone() });
                 }
                 if self.ready_async_answer_entry().is_some() { effects.push(Effect::WakeQueue); }
@@ -2770,6 +2818,8 @@ impl Engine {
         let foreign = params["threadId"].as_str().filter(|thread|*thread != self.thread_id);
         if foreign.is_some() && !line.get("id").is_some_and(|id|!id.is_null()) && method != "serverRequest/resolved" { return Ok(()); }
         self.last_event = self.clock.monotonic_s;
+        // O aviso da conta que o processo compartilhado repassa a todas as sessões não é evento desta conversa.
+        if params["threadId"].as_str() == Some(self.thread_id.as_str()) { self.last_turn_event = self.clock.monotonic_s; }
         if let Some(id) = line.get("id").filter(|id|!id.is_null()) {
             let request_id:RequestId = serde_json::from_value(id.clone()).map_err(|_|error("ID de pedido do servidor inválido"))?;
             if self.server_requests.iter().any(|(id,request)|id == &request_id && request == &line) { return Ok(()); }
@@ -2839,6 +2889,7 @@ impl Engine {
                 self.first_response_start = self.turn_id.clone().map(|id|(id,self.clock.monotonic_s));
                 self.response_started = false; self.state.codex_buffering = false; self.clear_preview(effects);
                 self.state.problema = None; self.state.problema_detalhe = None;
+                self.open_items.clear(); self.stall_stopped = None; self.read_texts.clear();
                 // Sem limpar `running_commands`: o comando que sobra do turno só recebe `item/completed` quando sai.
                 self.lost_requests.clear();
                 self.usage_limited = false;
@@ -2879,6 +2930,9 @@ impl Engine {
                 if std::mem::take(&mut self.usage_limited) && n.turn.status == "failed" {
                     effects.push(Effect::UsageLimit { limit:codex_usage_limit(&self.rate_limits) });
                 }
+                // O fim do turno apaga o buffer: a entrada que o Codex não leu volta para a fila e sai depois.
+                for unread in std::mem::take(&mut self.unread) { effects.push(Effect::Redeliver { operation_id:unread.operation_id,text:unread.text }); }
+                self.open_items.clear(); self.stall_stopped = None; self.read_texts.clear();
                 effects.push(Effect::TurnStopped { kind:stop,line_id:stop_turn,at:self.clock.epoch_s });
                 self.changed(effects,true); effects.push(Effect::WakeQueue); return Ok(());
             }
@@ -2958,6 +3012,19 @@ impl Engine {
                     crate::telemetry_hooks::terminal::codex(&self.state.session, &self.thread_id, &line);
                 }
                 self.async_questions.observe(&self.thread_id,&n.item,&params["item"]);
+                if self.headless && current && let wire::ThreadItem::UserMessage { content,.. } = &n.item {
+                    let text = user_text(content);
+                    if let Some(index) = self.unread.iter().position(|unread|unread.text.trim() == text.trim()) {
+                        effects.push(Effect::InputConsumed { operation_id:self.unread.remove(index).operation_id });
+                    } else if started && self.rpc.values().any(|rpc|rpc.method == "turn/steer" && !rpc.timed_out && steer_text(&rpc.params).trim() == text.trim()) {
+                        // Só a leitura de um steer ainda sem ok: a mensagem que abriu o turno não é a dele.
+                        self.read_texts.push(text);
+                    }
+                }
+                let kind = params["item"]["type"].as_str().unwrap_or("");
+                if current && !matches!(kind,"agentMessage" | "reasoning" | "userMessage") && let Some(id) = params["item"]["id"].as_str() {
+                    if started { self.open_items.insert(id.into()); } else { self.open_items.remove(id); }
+                }
                 match &n.item {
                     wire::ThreadItem::ContextCompaction { .. } => self.compacting = started,
                     wire::ThreadItem::AgentMessage { .. } => self.clear_preview(effects),
@@ -3056,7 +3123,7 @@ impl Engine {
     pub fn next_deadline(&self) -> Option<f64> {
         self.preview.deadline().into_iter().chain(self.thinking.deadline()).chain(self.rpc.values().filter(|rpc|!rpc.timed_out).map(|rpc|rpc.deadline))
             .chain(self.service_tier_pending.as_ref().map(|pending|pending.deadline)).chain(self.subscribe_due).chain(self.unsubscribed_turn_due())
-            .chain(self.turn_probe_due()).chain(self.output_due).chain(self.permission_resync_due()).min_by(f64::total_cmp)
+            .chain(self.turn_probe_due()).chain(self.stall_due()).chain(self.output_due).chain(self.permission_resync_due()).min_by(f64::total_cmp)
     }
 
     /// Reaplicação pendente e enviável vence já: sessão parada não teria outro `Tick` para fazê-la.
@@ -3081,6 +3148,14 @@ impl Engine {
         self.counter += 1;
         effects.push(Effect::Respawn { operation_id:format!("permission_resync:{}:{}",self.generation,self.counter),reason:"restart".into(),
             patch:Value::Null,reply:json!({}) });
+    }
+
+    /// Turno sem terminal calado sem nada legítimo esperando (comando, ferramenta, pedido, compactação).
+    fn stall_due(&self) -> Option<f64> {
+        let waiting = self.compacting || !self.server_requests.is_empty() || !self.open_items.is_empty()
+            || self.running_commands.values().any(|command|self.turn_id.as_deref() == Some(command.turn.as_str()));
+        (self.headless && self.alive && self.in_progress && !waiting && self.turn_id.is_some() && self.stall_stopped != self.turn_id)
+            .then_some(self.last_turn_event + TURN_STALL_AFTER)
     }
 
     /// Conferência do turno calado: só com a assinatura (ou o cano) entregando eventos e nenhuma em voo.

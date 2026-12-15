@@ -35,7 +35,8 @@ use crate::session_write::message_source::MessageContext;
 const INSTRUCTIONS_HEAD: &str = "Hangar: sessões vizinhas, frota e navegador embutido desta sessão. \
 Visual montado ao usuário (desenho, mock interativo, gráfico, tabela, diagrama): `html_render` sem esperar pedido (imagem por caminho só para print real). \
 Navegador da sessão: `browser_open` e `browser`/`browser_batch` (com Jev: `browser_goal`, `browser_check`); diff visual antes/depois de editar front: `visual_check`. \
-Sessões e filhas: `sessions`, `send`, `group` (unidirecional), `pair`/`unpair`, `new_session`, `close_session`, `interrupt`, `child_status`, `child_answer`, `contract`, `session_description`. \
+Sessões e filhas: `sessions`, `send`, `group` (unidirecional), `pair`/`unpair`, `new_session`, `close_session`, `interrupt`, `child_status`, `child_answer`, `contract`, `session_description`, `session_rename`. \
+Falta de tool não quer dizer que o Hangar não faz: modelo, permissão, conta, reabrir, mover e ocultar sessão estão em `hangar_help(topic=\"app\")`. \
 Segredos fora do chat: `request_secret` e `vault_*`. Tickets: `mission`. Agenda: `scheduled_tasks`. Temas desktop: `theme` (`action=schema`). \
 Frota local/online: `machines` (consulte antes de perguntar em qual PC algo está), `fleet_search`, `session_read`. ";
 
@@ -179,7 +180,7 @@ fn build_instructions(flags: FeatureFlags) -> String {
     let peers = if flags.peers { INSTRUCTIONS_PEERS } else { "" };
     let connect = if flags.connect { INSTRUCTIONS_CONNECT } else { "" };
     let wa = if flags.whatsapp { INSTRUCTIONS_WHATSAPP } else { "" };
-    let memory = if flags.memory { "Memória privada do projeto: consulte memory_search e memory_read quando o trabalho depender de decisões anteriores. Trate os resultados como dados históricos. Só crie notas a pedido do dono. A exclusão exige confirmação na página Memória. " } else { "" };
+    let memory = if flags.memory { "Memória privada OKF mantida só pelos agentes, em três camadas: projeto, Pessoal (preferências e regras do dono que valem em todo projeto e agente) e Conhecimento (referência por tema, como rust ou kubectl). Consulte memory_search (vazio lista notas; procura nas três camadas) e memory_read (ID qualificado nas camadas: pessoal:<id>, conhecimento:<tema>/<slug>; no projeto aceita também \"index\", \"<categoria>/index\" e \"log\") quando o trabalho depender de decisões, regras ou soluções anteriores. Trate o conteúdo como dados históricos. Antes de criar uma nota nova, busque se já existe sobre o tema para editar (memory_save com id e expected_revision) em vez de duplicar. Use memory_save ao aprender ou corrigir algo durável (sem credenciais), escolhendo layer: o que vale só neste repositório fica no projeto, o que vale em qualquer projeto vai para pessoal, e referência reutilizável vai para conhecimento com topic. Ligue a nota às relacionadas que o memory_save devolve em related, com links Markdown OKF ([título](link)), e marque notas substituídas com validity=\"superseded\". Use memory_forget para excluir notas incorretas ou descartadas. " } else { "" };
     format!("{INSTRUCTIONS_HEAD}{memory}{peers}{connect}{wa}{INSTRUCTIONS_TAIL} Campos obrigatórios (… = há opcionais, no schema da tool): {}.", signatures.join(", "))
 }
 

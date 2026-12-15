@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from '../config/colors';
+import { TutorialLink } from '../tutorials/TutorialLink';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
@@ -72,6 +73,7 @@ export function ConnectHero({ notice, onCreate, onLogin }: { notice?: string; on
     <Pressable accessibilityRole="button" onPress={() => { haptic.selection(); onLogin(); }} style={[styles.secondary, { borderColor: c.borderStrong }]}>
       <Text style={[styles.secondaryText, { color: c.text }]}>{m.connect_have_account()}</Text>
     </Pressable>
+    <TutorialLink topic="tutorial-connect" />
   </View>;
 }
 

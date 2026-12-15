@@ -11,7 +11,7 @@ const ROUTE: &str = "/api/memory";
 static UUID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[[:xdigit:]]{8}-(?:[[:xdigit:]]{4}-){3}[[:xdigit:]]{12}\z").unwrap()
 });
-const USAGE: &str = "uso: hangar-send --memory brief | search <consulta> | read <id> | history <id> | save <título> <texto> | forget <id> <revisão>";
+const USAGE: &str = "uso: hangar-send --memory brief | search <consulta> | read <id> | history <id> | save [--kind note|decision|solution|inbox] [--layer projeto|pessoal|conhecimento] [--topic <tema>] <título> <texto> | edit <id> <revisão> [--kind note|decision|solution|inbox] <título> <texto> | forget <id> <revisão>";
 
 pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -68,7 +68,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         "brief" => reply["context"].is_string(),
         "search" | "history" => reply["notes"].is_array(),
         "read" | "save" => reply["note"].is_object(),
-        "forget" => reply["deleted"] == false && reply["confirmation_required"] == true,
+        "forget" => reply["deleted"] == true,
         _ => false,
     };
     if !valid {
@@ -111,13 +111,50 @@ fn request(args: &[&str]) -> Option<Value> {
         ["brief"] => json!({"action":"brief"}),
         ["search", query] => json!({"action":"search", "query":query}),
         [action @ ("read" | "history"), id] => json!({"action":action, "id":id}),
-        ["save", title, body] => json!({"action":"save", "note":{"title":title, "body":body}}),
+        ["save", rest @ ..] => {
+            let (mut note, title, body) = options(rest, true)?;
+            note.insert("title".into(), json!(title));
+            note.insert("body".into(), json!(body));
+            json!({"action":"save", "note":note})
+        }
+        ["edit", id, revision, rest @ ..] => {
+            let revision = revision.parse::<std::num::NonZeroU64>().ok()?;
+            let (options, title, body) = options(rest, false)?;
+            let mut note = serde_json::Map::from_iter([
+                ("id".to_owned(), json!(id)),
+                ("expected_revision".to_owned(), json!(revision)),
+            ]);
+            note.extend(options);
+            note.insert("title".into(), json!(title));
+            note.insert("body".into(), json!(body));
+            json!({"action":"save", "note":note})
+        }
         ["forget", id, revision] => {
             let revision = revision.parse::<std::num::NonZeroU64>().ok()?;
-            json!({"action":"forget", "id":id, "expected_revision":revision, "confirm":false})
+            json!({"action":"forget", "id":id, "expected_revision":revision, "confirm":true})
         }
         _ => return None,
     })
+}
+
+/// `[--kind K] [--layer L] [--topic T] <título> <texto>`, cada opção uma vez; tema só em nota nova.
+fn options<'a>(args: &[&'a str], creating: bool) -> Option<(serde_json::Map<String, Value>, &'a str, &'a str)> {
+    let [flags @ .., title, body] = args else { return None };
+    let mut note = serde_json::Map::new();
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let value = *flags.next()?;
+        let (key, valid) = match *flag {
+            "--kind" => ("kind", matches!(value, "note" | "decision" | "solution" | "inbox")),
+            "--layer" => ("layer", matches!(value, "projeto" | "pessoal" | "conhecimento")),
+            "--topic" if creating => ("topic", true),
+            _ => return None,
+        };
+        if !valid || note.insert(key.to_owned(), json!(value)).is_some() {
+            return None;
+        }
+    }
+    Some((note, title, body))
 }
 
 #[cfg(test)]
@@ -146,5 +183,30 @@ mod tests {
             assert!(parse(&body).is_none());
         }
         assert!(request(&["recall-stdin", "privado"]).is_none());
+    }
+
+    #[test]
+    fn memory_save_and_edit_accept_layer_and_topic_in_any_order() {
+        assert_eq!(
+            request(&["save", "--layer", "conhecimento", "--topic", "rust", "--kind", "note", "Xwin", "Compila."]),
+            Some(json!({"action":"save","note":{"layer":"conhecimento","topic":"rust","kind":"note","title":"Xwin","body":"Compila."}}))
+        );
+        assert_eq!(
+            request(&["save", "--layer", "pessoal", "Sem emojis", "Nunca."]),
+            Some(json!({"action":"save","note":{"layer":"pessoal","title":"Sem emojis","body":"Nunca."}}))
+        );
+        assert_eq!(
+            request(&["edit", "pessoal:decisions/x", "2", "--kind", "decision", "T", "B"]),
+            Some(json!({"action":"save","note":{"id":"pessoal:decisions/x","expected_revision":2,"kind":"decision","title":"T","body":"B"}}))
+        );
+        for bad in [
+            &["save", "--layer", "equipe", "T", "B"][..],
+            &["save", "--kind", "summary", "T", "B"],
+            &["save", "--layer", "pessoal", "--layer", "pessoal", "T", "B"],
+            &["edit", "x", "2", "--topic", "rust", "T", "B"],
+            &["save", "--topic", "T", "B"],
+        ] {
+            assert!(request(bad).is_none(), "{bad:?}");
+        }
     }
 }

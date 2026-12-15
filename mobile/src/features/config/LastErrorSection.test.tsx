@@ -45,6 +45,22 @@ it('reabre relatório salvo, mostra mensagem/rota/pilha e copia ou compartilha o
   } finally { await page.close(); }
 });
 
+it('diz se o relatório já foi ao servidor ou ainda está só no aparelho', async () => {
+  state.saved = JSON.stringify({ report, pending: true });
+  let page = await mount();
+  try { expect(page.node.textContent).toContain(m.native_last_error_not_sent()); } finally { await page.close(); }
+  state.saved = JSON.stringify({ report, pending: false });
+  page = await mount();
+  try { expect(page.node.textContent).toContain(m.native_last_error_sent()); } finally { await page.close(); }
+  state.saved = JSON.stringify({ report, pending: true });
+  page = await mount();
+  try {
+    const { replayFatalError } = await import('../../net/fatalErrors');
+    await act(async () => replayFatalError(async () => true));
+    expect(page.node.textContent).toContain(m.native_last_error_sent());
+  } finally { await page.close(); }
+});
+
 it('mostra a queda nativa que o iOS entrega com a tela aberta', async () => {
   const page = await mount();
   try {

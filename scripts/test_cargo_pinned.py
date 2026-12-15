@@ -22,7 +22,7 @@ def _module(name, path):
 
 
 FAKE_CARGO = r'''
-import json, os, pathlib, sys
+import json, os, pathlib, subprocess, sys
 root = pathlib.Path(os.environ["FAKE_REPO"])
 initial = pathlib.Path(os.environ["FAKE_TARGET"])
 if sys.argv[1] == "metadata":
@@ -58,7 +58,24 @@ print(json.dumps({"reason": "compiler-artifact", "manifest_path": str(root / "cr
     "target": {"name": "hangar-server", "crate_types": ["bin"]}, "profile": profile,
     "filenames": [str(server)], "executable": str(server)}), flush=True)
 print("saída do teste de ensaio", flush=True)
+if sys.argv[1] == "test" and "--no-run" not in sys.argv and os.environ.get("FAKE_TEST"):
+    # Como o Cargo: o executável de teste roda pelo runner configurado, na pasta do pacote.
+    runner = []
+    for index, arg in enumerate(sys.argv[:-1]):
+        if arg == "--config" and ".runner=" in sys.argv[index + 1]:
+            runner = json.loads(sys.argv[index + 1].split("=", 1)[1])
+    rest = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    if subprocess.call([*runner, os.environ["FAKE_TEST"], *rest], cwd=root / "crates/hangar-server"):
+        sys.exit(101)
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+'''
+
+# Executável de teste de ensaio: anota onde e com o que rodou e se a trava da máquina estava livre.
+FAKE_TEST = r'''#!/usr/bin/env bash
+printf '%s\n' "$PWD" "$@" > "$FAKE_TEST_LOG"
+if flock -n "$HANGAR_BUILD_LOCK" true; then echo livre; else echo presa; fi >> "$FAKE_TEST_LOG"
+[[ -z ${FAKE_TEST_HANG:-} ]] || exec tail -f /dev/null
+exit "${FAKE_TEST_EXIT:-0}"
 '''
 
 
@@ -150,6 +167,66 @@ class CargoPinnedTests(unittest.TestCase):
             "CARGO_BUILD_JOBS": "3",
         }
         return root, server, library, environment
+
+    def _fake_test(self, tmp_path, environment):
+        test = tmp_path / "tools" / "it-abc"
+        test.write_text(FAKE_TEST)
+        test.chmod(0o755)
+        log = tmp_path / "test.log"
+        # Target do próprio checkout: o executável de teste não é dividido com outra worktree.
+        environment.update({"FAKE_TEST": str(test), "FAKE_TEST_LOG": str(log),
+                            "FAKE_TARGET": str(tmp_path / "checkout/crates/target")})
+        return log
+
+    def test_shared_target_without_worktree_wrapper_keeps_tests_inside_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _, _, environment = self._checkout(Path(tmp))
+            log = self._fake_test(Path(tmp), environment)
+            environment["FAKE_TARGET"] = str(Path(tmp) / "shared-target")
+            result = subprocess.run(
+                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
+                cwd=root, env=environment, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(log.read_text().splitlines()[-1], "presa")
+            self.assertIn("dentro da trava", result.stderr)
+
+    def test_test_executables_run_after_the_machine_lock_is_released(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, server, _, environment = self._checkout(Path(tmp))
+            log = self._fake_test(Path(tmp), environment)
+            result = subprocess.run(
+                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server", "--test", "it",
+                 "--", "--exact", "filtro"],
+                cwd=root, env=environment, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(log.read_text().splitlines(),
+                             [str(root / "crates/hangar-server"), "--exact", "filtro", "livre"])
+            self.assertEqual(server.read_bytes(), b"new-server-from-cargo")
+
+    def test_failing_test_executable_fails_the_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _, _, environment = self._checkout(Path(tmp))
+            self._fake_test(Path(tmp), environment)
+            result = subprocess.run(
+                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
+                cwd=root, env={**environment, "FAKE_TEST_EXIT": "101"}, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 101, result.stdout + result.stderr)
+
+    def test_test_executable_past_the_deadline_is_killed_and_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _, _, environment = self._checkout(Path(tmp))
+            self._fake_test(Path(tmp), environment)
+            result = subprocess.run(
+                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
+                cwd=root, env={**environment, "FAKE_TEST_HANG": "1", "HANGAR_TEST_TIMEOUT": "1s"},
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+            self.assertIn("it-abc", result.stderr)
+            self.assertIn("HANGAR_TEST_TIMEOUT", result.stderr)
 
     def test_failed_cargo_after_artifact_output_preserves_the_whole_pair(self):
         for target in ("shared", "local", "explicit-local"):

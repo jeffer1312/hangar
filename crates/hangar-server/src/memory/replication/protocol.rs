@@ -14,11 +14,26 @@ use hangar_memory::{
     settings,
     store::Store,
 };
+use hangar_peer_store::client::PeerError;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::super::{denied, failure, identity};
 use super::{AppState, Book, LIMIT, Link, encode, locked};
+
+/// Cartão de um escopo oferecido por outra máquina da frota, com o nome legível do projeto.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Offer {
+    pub(super) card: String,
+    pub(super) label: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Answer {
+    pub(super) card: String,
+}
 
 pub(super) const BATCH: &str = "batch";
 pub(super) const RECEIPT: &str = "receipt";
@@ -42,7 +57,7 @@ pub(super) fn ticket(envelope: &Envelope) -> Result<String, Error> {
     Ok(sha256_hex(&encode(envelope)?))
 }
 
-pub(super) async fn parse<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
+pub(in crate::memory) async fn parse<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
     if identity::presented(req.headers()) {
         return Err(denied());
     }
@@ -61,6 +76,67 @@ pub(in crate::memory) async fn exchange(State(st): State<Arc<AppState>>, req: Re
         Ok(ack) => json_response(StatusCode::OK, serde_json::json!(ack)),
         Err(error) => failure(error),
     }
+}
+
+/// A frota é das máquinas do dono: o cartão de uma delas é aprovado sem conferência manual.
+pub(in crate::memory) async fn link(State(st): State<Arc<AppState>>, req: Request) -> Response {
+    let input = match parse::<Offer>(req).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match accept(&st, input).await {
+        Ok(card) => json_response(StatusCode::OK, serde_json::json!(Answer { card })),
+        Err(error) => failure(error),
+    }
+}
+
+pub(super) async fn accept(st: &Arc<AppState>, offer: Offer) -> Result<String, Error> {
+    let state = settings::read(&st.hangar_dir)?;
+    if !state.enabled {
+        return Err(Error::Disabled);
+    }
+    let remote = Card::decode(offer.card.trim())?;
+    let (machine, peers) = super::fleet(st);
+    if machine.is_empty()
+        || remote.peer() != machine
+        || !peers.iter().any(|peer| peer == remote.machine())
+        || offer.label.len() > 256
+        || offer.label.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid);
+    }
+    let key = link_key(st, state.generation).await?;
+    let card = locked(st, state.generation, move |root, book| {
+        open_scope(root, remote.scope(), &offer.label)?;
+        if settings::paused(root, remote.scope()) {
+            return Err(Error::Disabled);
+        }
+        let local = book.approve(root, &key, &machine, remote)?;
+        book.save(root)?;
+        Ok((local.encode()?, book.take_retired()))
+    })
+    .await?;
+    let (card, retired) = card;
+    for old in retired {
+        super::worker::purge(st.clone(), old);
+    }
+    st.memory_sync.wake.notify_one();
+    Ok(card)
+}
+
+/// A chave nasce só antes do primeiro vínculo: sem ela, os vínculos gravados ficariam órfãos.
+pub(super) async fn link_key(st: &AppState, generation: u64) -> Result<Arc<Identity>, Error> {
+    let create = locked(st, generation, |_, book| Ok(book.links.is_empty())).await?;
+    st.memory_sync.key(create).await
+}
+
+/// Abre o escopo recebido, criando o projeto com o nome da outra máquina ou a camada fixa.
+pub(super) fn open_scope(root: &std::path::Path, scope: &str, label: &str) -> Result<Store, Error> {
+    if let Some(layer) = hangar_memory::layer::Layer::from_id(scope) {
+        return hangar_memory::layer::open(root, layer);
+    }
+    let label = label.trim();
+    hangar_memory::project::open_store_with_label(root, scope, (!label.is_empty()).then_some(label))
 }
 
 pub(super) async fn receive(
@@ -118,8 +194,7 @@ pub(super) async fn receive(
 
 impl Link {
     pub(super) fn active(&self, machine: &str, peers: &[String]) -> bool {
-        !self.paused
-            && self.local.machine() == machine
+        self.local.machine() == machine
             && self.remote.is_some()
             && peers.iter().any(|peer| peer == self.local.peer())
     }
@@ -153,17 +228,19 @@ impl Link {
                 })
                 .ok_or(Error::Disabled)?;
             let scope = live.local.scope();
-            let private = root.join("private");
+            let private = settings::private_root(root)?;
+            let dir = hangar_memory::project::project_dir(root, scope, None)?;
             if scope.len() != 64
                 || !scope.bytes().all(|b| b.is_ascii_hexdigit())
                 || settings::paused(root, scope)
                 || private.is_symlink()
-                || private.join(scope).is_symlink()
+                || dir.is_symlink()
             {
                 return Err(Error::Disabled);
             }
             let before = encode(live)?;
-            let result = work(&Store::new(&private.join(scope)), live)?;
+            let store = hangar_memory::project::open_store(root, scope, None)?;
+            let result = work(&store, live)?;
             if before != encode(live)? {
                 book.save(root)?
             }
@@ -217,7 +294,7 @@ impl Link {
     }
 }
 
-pub(super) async fn call<T: DeserializeOwned>(
+pub(in crate::memory) async fn call<T: DeserializeOwned>(
     st: &AppState,
     peer: &str,
     path: &str,
@@ -235,7 +312,11 @@ pub(super) async fn call<T: DeserializeOwned>(
         st.peers
             .call(peer, reqwest::Method::POST, path, Some(&body))
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|error| match error {
+                // A máquina respondeu e recusou: está no ar, só não aceita este pedido.
+                PeerError::Refused { .. } => Error::Disabled,
+                _ => Error::Unavailable,
+            })?
             .ok_or(Error::Unavailable)?
     };
     if encode(&value)?.len() > LIMIT {

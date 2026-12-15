@@ -36,7 +36,8 @@ fn memory_recall_codex_trusts_only_its_session_commands_in_both_transports() {
             let name = format!("hooks.{event}");
             let via_thread = json!(&flags[&name]);
             assert!(!via_thread.to_string().contains(&key), "{name}");
-            assert_eq!(via_thread[0]["hooks"][0]["timeout"], 2);
+            let timeout = if event == "SessionStart" { 5 } else { 2 };
+            assert_eq!(via_thread[0]["hooks"][0]["timeout"], timeout, "{name}");
             assert_eq!(via_thread[0]["hooks"][0]["type"], "command");
         }
         let mut argv = Vec::new();
@@ -128,4 +129,36 @@ fn memory_recall_codex_ignores_subagents_and_cancels_on_interrupt() {
     assert!(stopped && output.is_none());
     event["hook_event_name"] = json!("PostToolUse");
     assert!(handle(home.path(), event.to_string().as_bytes(), reject).is_none());
+}
+
+#[test]
+fn memory_brief_codex_opens_every_source_with_the_brief() {
+    let home = tempfile::tempdir().unwrap();
+    let input = |source: &str| {
+        json!({
+            "cwd":"/projeto","hook_event_name":"SessionStart","model":"gpt-5.5",
+            "permission_mode":"default","session_id":"codex-id","source":source,
+            "transcript_path":"/codex/sessions/rollout.jsonl"
+        })
+        .to_string()
+    };
+    for source in ["startup", "resume", "clear", "compact", "fork"] {
+        let output = handle(home.path(), input(source).as_bytes(), |sid, body| {
+            assert_eq!(sid, "codex-id");
+            assert_eq!(body, json!({"action":"brief"}));
+            Some(json!({"context":"Memória do Hangar"}))
+        });
+        assert_eq!(
+            output,
+            Some(json!({"hookSpecificOutput":{
+                "hookEventName":"SessionStart","additionalContext":"Memória do Hangar"
+            }})),
+            "{source}"
+        );
+    }
+    let empty = handle(home.path(), input("startup").as_bytes(), |_, _| {
+        Some(json!({"context":"  "}))
+    });
+    assert!(empty.is_none());
+    assert!(!home.path().join(".claude").exists());
 }

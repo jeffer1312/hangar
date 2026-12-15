@@ -22,6 +22,7 @@ import { PasswordReset } from '../connect/PasswordReset';
 import { useConnect } from '../connect/connectStore';
 import { Notice } from '../machines/parts';
 import { InvitePanel } from '../share/InvitePanel';
+import { TutorialLink } from '../tutorials/TutorialLink';
 import { useServers } from '../../stores/servers';
 import { DEMO_BASE_URL, DEMO_TOKEN } from '../../net/demo';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -142,6 +143,7 @@ export function LoginScreen() {
           </Pressable>
         </View>
         <View style={styles.others}>
+          <TutorialLink topic="tutorial-connect" />
           <Pressable accessibilityRole="button" accessibilityLabel={m.login_other_ways()} accessibilityState={{ expanded: others }}
             style={styles.othersToggle} onPress={() => setOthers(!others)}>
             <Icon name={others ? 'ChevronDown' : 'ChevronRight'} size={16} color={theme.tokens.text.muted} />

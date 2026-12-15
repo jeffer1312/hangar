@@ -232,8 +232,8 @@ impl<H: Host> LocalServer<H> {
         let mut service = self.service();
         if self.os != Os::Windows || service.state != ServiceState::Running { return service; }
         let processes = self.host.processes();
-        let launchers: Vec<u32> = processes.iter().filter(|p| is_backend_launcher(&p.name, &p.cmd)).map(|p| p.pid).collect();
-        let server = processes.iter().find(|p| p.parent.is_some_and(|parent| launchers.contains(&parent))
+        let launchers: Vec<&ProcessInfo> = processes.iter().filter(|p| is_backend_launcher(&p.name, &p.cmd)).collect();
+        let server = processes.iter().find(|p| p.parent.is_some_and(|parent| launchers.iter().any(|l| l.pid == parent && born_under(p.start_time, l.start_time)))
             && p.name.to_ascii_lowercase().starts_with("hangar-server"));
         match server {
             Some(server) => service.main_pid = Some(server.pid),
@@ -407,9 +407,12 @@ impl<H: Host> LocalServer<H> {
     fn tree(&self, root: u32, me: Option<&str>) -> Vec<ProcessInfo> {
         let processes = self.host.processes();
         let mut found: Vec<ProcessInfo> = Vec::new();
+        let born = |pid: u32| processes.iter().find(|p| p.pid == pid).map_or(0, |p| p.start_time);
         let mut pending = vec![root];
         while let Some(parent) = pending.pop() {
-            for child in processes.iter().filter(|p| p.parent == Some(parent) && me.is_some() && p.user.as_deref() == me) {
+            let parent_born = born(parent);
+            for child in processes.iter().filter(|p| p.parent == Some(parent) && born_under(p.start_time, parent_born)
+                && me.is_some() && p.user.as_deref() == me) {
                 if child.pid != root && !found.iter().any(|f| f.pid == child.pid) {
                     found.push(child.clone());
                     pending.push(child.pid);
@@ -521,6 +524,9 @@ fn drop_unproven_or_undo(hangar: &Path, version: &str, previous: Option<PathBuf>
 /// A espera acabou: pela soma das pausas ou pelo relógio. Cada consulta de porta também gasta tempo
 /// (o PowerShell leva cerca de 1 s para abrir), e contar só as pausas multiplicaria o prazo.
 fn past(started: Instant, waited: Duration, limit: Duration) -> bool { waited >= limit || started.elapsed() >= limit }
+
+/// Pid de pai reaproveitado no Windows: filho nascido antes do pai, ou ilegível sob pai legível, não é dele.
+fn born_under(child: u64, parent: u64) -> bool { parent == 0 || (child != 0 && child >= parent) }
 
 /// `hangar-server.exe` ou `hangar-launcher.exe` com `launch backend` (o lançador da tarefa).
 fn is_backend_launcher(name: &str, cmd: &[String]) -> bool {

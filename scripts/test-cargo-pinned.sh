@@ -78,7 +78,7 @@ mkdir -p "$repo/crates/target/debug"
 (cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_CONTEUDO=v6 FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 \
     "$P" test -p hangar-server --release --config x=1 -Zy --test it -- filtro) >/dev/null 2>&1 || { echo "FALHOU test saiu com erro"; falhou=1; }
 [[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build -p hangar-auth --lib --release --config x=1 -Zy -j 2 "* &&
-   "$(sed -n 2p "$tmp/log" 2>/dev/null)" == "test -p hangar-server --release --config x=1 -Zy --test it -- filtro "* ]] || \
+   "$(sed -n 2p "$tmp/log" 2>/dev/null)" == "test -p hangar-server --release --config x=1 -Zy --test it "*"-j 2 "*" -- filtro" ]] || \
     { echo "FALHOU test não compilou a biblioteca do hangar-auth antes, com o mesmo perfil"; falhou=1; }
 rm -f "$tmp/log"
 (cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_CONTEUDO=v7 FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 \

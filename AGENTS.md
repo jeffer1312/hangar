@@ -71,6 +71,7 @@ npm --prefix frontend run build            # production build — does NOT typec
 npm --prefix frontend run check            # svelte-check + tsc — THIS is the type gate
 
 scripts/cargo-pinned build -p hangar-server   # um build por vez na máquina, jobs pela memória livre com o hangar_server em fila, cache entre worktrees; fixa o binário em crates/target da worktree
+scripts/cargo-pinned test -p <crate> -- <filtro> # compila na trava e roda os testes depois de soltá-la, cada executável com prazo HANGAR_TEST_TIMEOUT (padrão 20m)
 scripts/verificar-local                    # opcional: só o ligado aos arquivos mudados (quem trava o PR é o CI)
 scripts/verificar-local --completo         # o que o CI rodaria para o commit (Linux + VM Windows)
 scripts/verificar-local --passos rust      # repete só um passo (o que já passou nesta árvore fica gravado)
@@ -204,7 +205,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   e a ponte sai do catálogo para não cobrar contexto de quem abre depois.
 - **Nada nasce no Python: o servidor, o pacote e os instaladores não têm Python.** O `backend/app/`
   foi apagado; rota, ponte, poller, integração e qualquer recurso novo vão para o Rust (`crates/`).
-  Python só em ferramenta do fluxo git e do CI (`scripts/`, só biblioteca padrão). Código Python que
+  Python só em ferramenta do fluxo git e do CI (`scripts/`, só biblioteca padrão) e no worker que a ferramenta de vídeo roda numa VM do Colab (`site/tools/video/colab/`). Código Python que
   volte ao servidor, ao pacote ou aos instaladores é perguntado ao usuário ANTES de escrever, dizendo
   o que é, por que o Rust sozinho não basta e o que se perde sem ele. Vale para migração, correção e
   subagente (que para e pergunta pela sessão); sem essa autorização é defeito na revisão. O

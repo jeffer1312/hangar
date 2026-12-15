@@ -80,7 +80,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   As outras rotas sem entrada no Rust levam o 404 do Rust. Entrada doente é 503
   `runtime_unhealthy`, corpo fora de forma é 422 `erro_corpo_invalido`, nunca repasse. Sessão sem
   terminal religando ao mesmo cano vivo não é entrada doente: a escrita vai ao ator e espera na
-  fila até religar. Cada sessão
+  fila até religar. Na sessão sem terminal doente, o painel da fila (tirar, editar, mover) vai ao
+  ator mesmo assim: a fila é dele e não depende do agente de pé. Cada sessão
   tem uma porta de entrada no Rust: o Python a fecha antes de congelar ou transferir a sessão
   (renomear, trocar de conta) e a reabre depois; fechada pela troca de conversa, recusa na hora
   (409), fechada por congelamento curto, a escrita espera. A saúde diz o que o Rust atende em
@@ -320,13 +321,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   409 `busy`, 429, 401 e 408 tentam de novo; outro 4xx com código é recusa. Membro de fora só
   alcança a máquina do par; par 1:1 antigo vira grupo sozinho. Sem rede sob o lock de grupo.
   Evidência em [plataforma.md](#grupo-entre-máquinas-do-dono-uma-dona-um-gid-e-fila-em-disco-20102026).
-- **Sessão filha ligada: `link` na abertura, vínculo no arquivo de grupo da filha.** Só o dono liga
+- **Sessão filha ligada: `link` na abertura (ou no `pair` de uma sessão já aberta), vínculo no arquivo de grupo da filha.** Só o dono liga
   (`erro_link_convidado`), a criadora é desta máquina (`erro_link_remoto`), nunca em grupo `orq`. A
   filha pode abrir noutra máquina (`servidor::nome`, `machine`): a ligação é feita daqui, e o vínculo
   vai pela federação (`GroupRecord.links`, `linked_by = "<id A>::pai"` no sidecar da filha lá). O
   vínculo vale só com o pai entre os `peers`; o pai sair o apaga, pela fila do grupo quando é de outra
   máquina. Ligar não injeta protocolo de grupo, nem no `SessionStart`: a filha desta máquina recebe uma
-  linha curta no começo do `initial_prompt` (sem ele, nada). `interrupt` (MCP) só alcança filha ligada
+  linha curta no começo do `initial_prompt` (sem ele, nada); a já aberta, no `initial_prompt` do `pair`, que a rota entrega depois de ligar, com a mesma regra por provedor. Ligar sessão já aberta (`pair` com `link` e `adopt`) vale só nesta máquina e recusa, sob o lock do grupo, filha de outro pai (`erro_link_ja_tem_pai`) e ancestral de quem chama (`erro_link_ciclo`); dela só volta turno marcado pelo pai (`adopted` em `link-returns.json`; sem a marca gravada, a ligação é desfeita), nunca o primeiro turno nem resposta de antes da ligação. `link` sem `adopt` segue sendo a ligação da abertura (`session_open::link_child`): a rota é só do dono, e as travas protegem quem liga pelo `pair` e pelo `hangar-send`, não são fronteira de segurança. `interrupt` (MCP) só alcança filha ligada
   a quem chama; a de outra máquina, por `POST /api/sessions/{name}/linked-interrupt`, que confere
   `linked_parent` lá. `child_status` e `child_answer` (MCP) só alcançam filha ligada desta máquina. A
   resposta final de turno pedido pelo pai volta sozinha como `[de: <filha>]` (de outra máquina,
@@ -637,7 +638,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (PWA `srcdoc` com fetch autenticado, casca `blob:`, nativo em contexto de navegador próprio).
   Limpeza só pela varredura contra a lista; conjunto incerto não apaga nada. A fonte exibida,
   copiada ou salva vem do servidor, sem o que ele injetou; link da página e do chat passam pela
-  mesma `links::open_link`. Evidência em
+  mesma `links::open_link`. Ao conectar, o aparelho recebe de novo só as páginas que ainda não têm
+  cartão no transcript (o id procurado a partir do tamanho do arquivo na publicação). Evidência em
   [plataforma.md](#página-da-conversa-mora-no-rust-e-some-com-a-sessão).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
   O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
@@ -810,18 +812,21 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
 - **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
-  depende de autorização específica dentro da busca por significado do projeto.
+  depende de uma escolha própria, junto da busca por significado, que vale para todos os projetos.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
-- **Sincronização da memória privada exige vínculo por projeto.** O dono confere os cartões
-  das duas máquinas antes da troca. Só o destinatário confirma a gravação. Um terceiro
-  servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
-  [Contrato e provas](#sincronização-da-memória-privada-13122026).
+- **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
+  liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
+  concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
+  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Um
+  terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  [Contrato e provas](#sincronização-da-memória-privada-13122026) e
+  [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
   distinta. O registro fica fora da memória privada, da captura e do Sonho.
   [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
-- **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
-  o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
+- **Busca por significado na memória privada é uma escolha só.** O dono escolhe entre só texto
+  e texto e significado nas configurações da memória, para todos os projetos. A consulta e a
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
@@ -950,6 +955,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
+- **O worker de narração da ferramenta de vídeo é o único Python fora das ferramentas de git e CI.**
+  `site/tools/video/colab/omnivoice_job.py` roda só numa VM do Google Colab, mandado pela
+  `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
+  Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Worker Python da narração no Colab (14/12/2026)
+
+PR #988. A segunda voz da ferramenta de vídeo é o OmniVoice (k2-fsa), que só existe como pacote Python sobre
+torch e precisa de GPU. Ele roda numa VM do Google Colab, ligada pela CLI `colab` só durante a síntese, e o worker
+que gera as falas é Python porque roda dentro desse interpretador. No Colab, o `pip install omnivoice` no Python
+do sistema funcionou como no notebook oficial; num venv próprio, a instalação quebrou com conflito de
+`transformers` e com erro 429 do Hugging Face. O orquestrador local (contas, GPU, cache, mistura) é Node, como o
+resto da ferramenta. Nada disso chega ao servidor, ao pacote nem aos instaladores, que seguem sem Python.
 
 ## Lote de despacho da fila sem fsync (11/12/2026)
 
@@ -3308,6 +3326,13 @@ a página por sessão em `~/.hangar/paginas` e a conversa mostra o cartão: PWA 
   cartão, para Ctrl+W e F2 ficarem com a página. Na PWA e no app não há atalho: a web desktop está
   congelada e o celular não tem teclado de atalho.
 
+**Reenvio só das páginas sem cartão (14/12/2026).** O servidor guarda as 8 últimas páginas da conversa e
+as repetia a cada conexão do aparelho. O app decidia o que esconder pelo horário do começo do turno, que
+o Codex não grava: uma página com o cartão 1.000 itens acima, fora dos 400 carregados no celular,
+voltava ao fim da conversa enquanto a sessão trabalhava. Agora cada página guarda o tamanho do transcript
+na publicação, e o reenvio procura o id dela dali em diante; achou, o cartão já está gravado e a página
+sai da lista.
+
 ## Rascunho da página devolve o print, e o tema da página tem a paleta completa (15/10/2026)
 
 - **O rascunho (`html_render` com `draft=true`) devolve o print como bloco de imagem do MCP**, além do
@@ -4932,6 +4957,12 @@ Ver [fronteira](#perguntas-permissões-e-ciclo-de-vida-no-rust-fronteira-com-o-p
 Roteiro de medição (sem números ainda, vêm do uso real):
 [medicao-5-0.md](../migracao-rust/parte5-claude/medicao-5-0.md).
 
+**Painel da fila na sessão sem terminal doente (14/12/2026).** Um Codex sem terminal preso no laço de
+reabertura (corrigido no PR #985) ficou 8 h com "como estamos aqui?" na fila: o X do painel e o
+Descartar respondiam 503 `runtime_unhealthy`, e cada tentativa pedia outra reabertura. A fila é do
+ator (`runtime/actor.rs`, `Message::Queue`), que a atende com o cano caído; tirar, editar e mover
+passam a ir ao ator. Entrega (`/input`, `/steer`) e o resto continuam 503.
+
 ## Grupos: o Rust grava
 
 (08/10/2026, parte 6 entrega 1a, branch `hangar-server-parte6-grupos`; contrato interno 40.) No
@@ -5515,7 +5546,12 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   sessão (rota `/events`, canal privado, vigia da ligação, troca de conversa do ciclo de vida).
   Perguntando por conta própria, o `/events` sem o token do dono fazia uma consulta a mais.
 - `actions` mantém o último valor quando o retrato do ator não responde em 1 s (ele está entregando):
-  sem isso os botões piscavam a cada entrega. Entrada ausente ou doente desliga na hora.
+  sem isso os botões piscavam a cada entrega. Entrada ausente ou doente desliga na hora, menos a
+  sessão sem terminal cujo ator responde (item seguinte).
+- (14/12/2026) Sessão sem terminal com o agente fora do ar: o ator responde ao retrato e a fila é dele,
+  então `actions` fica ligado (tirar, editar e mover vão ao ator) e o evento leva `steer: false`, que
+  esconde Orientar, a única ação que pede o agente de pé. Ator encerrado (retrato com erro) desliga os
+  dois. Cliente sem o campo trata `steer` como `actions`.
 - A regra de "esperando" é uma só (`row_waits` em `runtime/queue.rs`): o painel lê a projeção, que
   não tem as operações; por um instante ele pode mostrar a linha que a drenagem acabou de pegar, e a
   ação nela volta 409.
@@ -7386,7 +7422,8 @@ O teto é 180 KiB por lote antes de cifrar e 512 KiB por corpo HTTP. O destinat�
 as revisões Markdown, invalida o índice e persiste o cursor antes de confirmar. Uma
 interrupção deixa um registro de recuperação que a próxima abertura conclui. Uma lacuna
 devolve o último cursor contínuo. Se o hash divergir, o remetente volta ao início.
-Edições concorrentes continuam no histórico, com escolha explícita das alternativas.
+Edições concorrentes terminam na versão mais recente pela data e, no empate, pelo hash; a
+outra continua no histórico.
 O marcador de exclusão continua no diário mesmo durante uma cópia completa.
 
 O Sonho identifica até 128 fontes por hashes do conteúdo portátil, além da evidência
@@ -7403,6 +7440,42 @@ pendentes por vínculo. A coleta descarta arquivos vencidos após sete dias na p
 rodada ou operação. Revogar tenta limpar as caixas. Se o depósito estiver indisponível,
 a expiração limita a retenção. Um intermediário que omite ou apaga lotes pode atrasar a
 entrega. A cópia local continua disponível para reenvio.
+
+### Máquinas do dono sem cartão (15/12/2026)
+
+As máquinas pessoais são do mesmo dono e já se controlam pelo token da frota (`peers.json`),
+então o cartão conferido à mão por projeto não protegia nada que esse token não alcance. A cada
+volta do sincronizador, a máquina lista os projetos e as camadas da memória (os de captura pausada
+ficam de fora), guarda o próprio cartão e o oferece a cada máquina ligada da frota pela rota de dono
+`POST /api/memory/link`, com a credencial de dono da máquina de destino que as outras guardam no
+`peers.json`. Quem recebe confere que a memória está ligada, que o cartão se diz de uma máquina
+ligada da frota diferente dela e que é para ela. O cartão não prova sozinho de qual máquina veio:
+quem tem a credencial de dono já grava e apaga notas por outras rotas; abre o mesmo projeto pelo identificador
+(o projeto nasce do remoto do Git, igual nas duas máquinas) e responde com o próprio cartão. As duas
+ofertas ao mesmo tempo terminam no mesmo canal. O depósito é escolhido por máquina: vale para
+todos os projetos e camadas ligados a ela, e o projeto novo já nasce com ele; o primeiro vínculo de um
+projeto ainda pede a resposta direta da outra máquina. A cifra dos envelopes, os recibos e o depósito não
+mudam. Trocar o nome desta máquina na frota refaz os vínculos com um cartão novo. Tirar a máquina do `peers.json` faz a outra recusar os lotes e novas ofertas dela.
+
+Duas versões concorrentes da mesma nota não esperam mais escolha: as duas máquinas escolhem a de
+data mais recente (empate pelo hash) e gravam a mesma entrada de junção, e a outra versão fica no
+histórico da nota. Versões em conflito gravadas antes disso se resolvem do mesmo jeito no próximo
+lote recebido ou ao consultar o estado da sincronização.
+
+As escolhas da memória (ligada, modo, modelo e reserva dos resumos, busca por significado e envio
+do primeiro pedido) vão às outras máquinas por `POST /api/memory/settings/peer`, com carimbo em
+milissegundos e a máquina de origem para desempatar; vale a escolha mais nova. Um modo de resumo
+que depende do que a outra máquina não tem (API, conta, CLI) fica como estava lá, com o modelo dela; quem
+recebe repassa a escolha às demais como chegou e confirma só as máquinas a que entregou. Cada versão
+guarda o conteúdo completo, e uma escolha feita depois troca nele só os campos que mudou, sem apagar
+nas outras o que esta máquina não aplicou. A busca por significado
+escolhida chega também à máquina sem a chave do OpenRouter, que continua só com texto até ter a
+chave; as camadas Pessoal e Conhecimento continuam só com texto e não são indexadas. A pasta das memórias é
+de cada máquina. Logo depois da atualização, sem carimbo em nenhuma máquina, a que tem a memória ligada
+manda as escolhas dela na primeira volta como linha de base, que perde para qualquer escolha feita depois.
+A tela que troca a busca com a memória já desligada recebe recusa, e o carimbo que falha ao ser gravado
+volta como erro. As permissões antigas por projeto que o `semantic.json` ainda traz são apagadas sozinhas,
+e trocar só o envio do primeiro pedido mantém a autorização da indexação em andamento.
 
 ## Decisões da equipe por projeto (13/12/2026)
 
@@ -7445,10 +7518,12 @@ locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor
 
 ## Busca por significado na memória privada (13/12/2026)
 
-A API do dono em `/api/memory` usa `semantic_status` para a prévia e `semantic` para
-autorizar ou revogar. O aceite depende da vida e do projeto resolvidos no servidor, do
-acervo mostrado, da ativação da beta e do perfil exato. O MCP e a CLI podem consultar,
-mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
+A escolha é uma só, em `PUT /api/memory/config` (`semantic` e `first_prompt`), e vale para todos
+os projetos e camadas; cada projeto deriva dela o próprio aceite. A API do dono em `/api/memory`
+usa `semantic_status` para o estado do projeto; a ação antiga `semantic`, de autorizar projeto a
+projeto, saiu. A autorização antiga por projeto também deixou de valer: quem a tinha escolhe uma
+vez nas configurações. O aceite depende da vida e do projeto resolvidos no servidor, da ativação
+da beta e do perfil exato. O MCP e a CLI podem consultar, mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
 em `query_consent`. Assim, um cliente antigo não envia sem querer um rascunho ao voltar
 da leitura. O servidor resolve primeiro a chave OpenRouter vinculada a `memory_semantic` no
 cadastro central de Chaves de API (`api-keys.json`, `0600`) e, sem vínculo, mantém leitura
@@ -7562,6 +7637,56 @@ Enquanto a mudança de máquina não propaga essa restrição, a saída de uma c
 que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo.
 A proteção vale nas rotas do Hangar. Quem executa comandos com a conta do dono ainda tem
 as permissões dessa conta no sistema de arquivos.
+
+## Camadas da memória privada (15/12/2026)
+
+Além do projeto, a memória da beta tem duas camadas que valem fora dele: **Pessoal**
+(preferências e regras do dono, em qualquer projeto e agente) e **Conhecimento** (referência
+reutilizável por tema). Cada uma é um acervo OKF próprio, em `private/_pessoal` e
+`private/_conhecimento`, registrado com um ID fixo (`fingerprint("layer:pessoal")` e
+`fingerprint("layer:conhecimento")`). O `_` inicial nunca sai do nome de pasta de um projeto, então
+não há colisão, e o link entre camadas tem o mesmo caminho em toda máquina. Ler uma camada vazia
+não cria a pasta. As ferramentas dos agentes citam as notas das camadas pelo ID qualificado
+(`pessoal:decisions/x`, `conhecimento:<tema>/x`); a nota do projeto segue sem prefixo. O tema do
+Conhecimento é um segmento só e não pode repetir o nome de uma categoria.
+
+Quem mantém as camadas são os agentes e o Sonho, sem manutenção humana arquivo a arquivo.
+
+- **Abertura:** três blocos, Pessoal, Projeto e Conhecimento, num teto de 9.500 caracteres. O
+  Claude Code aceita até 10.000 no `additionalContext`; acima disso o modelo só vê uma prévia de
+  2.000. A Pessoal entra como índice (título e primeira frase), até 6.000 caracteres; o Projeto vai
+  até 8.500 somados; o Conhecimento traz as notas dos temas da pasta, lidos na raiz do Git e nas
+  subpastas do primeiro nível, e uma linha com os outros temas. Bloco cortado termina avisando que
+  há mais notas na busca.
+- **Ferramentas:** `memory_search` do agente procura nas três camadas e marca a camada de cada
+  acerto; `read`, `history`, `save` e `forget` aceitam o ID qualificado; `memory_save` recebe
+  `layer` e, no Conhecimento, `topic` obrigatório. A resposta do save traz até cinco notas parecidas
+  das três camadas, com o caminho relativo pronto para o link.
+- **Primeiro pedido:** a busca automática põe os acertos do projeto na frente, completa com os das
+  camadas até dois e traz até duas notas ligadas a eles, um nível só.
+- **Importação do Claude:** o tipo `user` vai para a Pessoal; nas pastas da home do usuário, as
+  regras (`feedback`) também, e o resto vai para o Conhecimento no tema `geral`. O
+  `rules/memoria-do-usuario.md` de cada conta escolhida entra na Pessoal, uma nota por seção `## `;
+  o `rules/` de uma conta que é link para o de outra só é seguido dentro da home, e cada arquivo
+  real é lido uma vez. A cópia que uma importação anterior deixou no projeto fica superada, com link
+  para a nota da camada. Reimportar não duplica.
+- **Rota do dono:** `POST /api/memory/layer` com `preview`, `import` e `undo`, para trazer um
+  pacote OKF ou Markdown (como a exportação do ai-memory) direto numa camada. O agente recebe 403.
+  O desfazer apaga o lote da camada e devolve ao projeto as cópias que ele tinha superado, salvo a
+  cópia editada depois da troca.
+- **Sonho:** as camadas são revisadas como projetos e ficam ligadas enquanto o Sonho de algum
+  projeto estiver, salvo se o dono desligar a camada. A revisão de um projeto recebe o catálogo das
+  camadas (até 64 notas e 16 KB, as que mais dividem palavras com o lote primeiro) e pode elevar uma
+  nota: a cópia nasce na camada, com a origem no `evidence`, e a original fica superada com link
+  para ela. Nota com o mesmo título já na camada vira link, sem cópia; Conhecimento sem tema é
+  descartado. Link e substituição aceitam o ID do catálogo como destino. O Desfazer confere o
+  projeto e cada camada da rodada antes de gravar em qualquer um. A revisão de uma camada não tem
+  catálogo nem elevação.
+
+Limites deste passo: as camadas ficam só na máquina em que foram gravadas, porque a sincronização
+nasce da sessão de um projeto; o Kimi não recebe a memória; o Antigravity fica só com a abertura e
+a consulta explícita; as telas do dono buscam só no projeto; e, enquanto o `memoria-do-usuario.md`
+estiver na pasta `rules/` da conta, o Claude Code o carrega e o conteúdo fica nos dois lugares.
 
 ## Sonho da memória (13/11/2026)
 

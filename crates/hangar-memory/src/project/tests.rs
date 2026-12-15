@@ -225,3 +225,63 @@ fn nested_target_cannot_create_an_indirect_binding_after_git_init() {
         resolve(root, &source).unwrap()
     );
 }
+
+#[test]
+fn readable_bundle_is_found_by_its_metadata_when_the_registry_lost_it() {
+    use super::{list_projects, open_store_with_label, project_dir};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let id = crate::fingerprint(b"perdido");
+    let meta = folder(root, "private/meu-app/.hangar");
+    fs::write(
+        meta.join("project.json"),
+        format!(r#"{{"id":"{id}","label":"meu-app"}}"#),
+    )
+    .unwrap();
+    assert_eq!(list_projects(root).unwrap()[0].id, id);
+    let expected = root.join("private/meu-app");
+    assert_eq!(project_dir(root, &id, None).unwrap(), expected);
+    // Com rótulo, o mesmo projeto não ganha uma segunda pasta.
+    let store = open_store_with_label(root, &id, Some("meu-app")).unwrap();
+    assert_eq!(store.path(), expected.as_path());
+}
+
+#[test]
+fn unreadable_bundle_metadata_blocks_allocating_another_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let private = temp.path().join("private");
+    // Diretório no lugar do arquivo: a leitura falha sem depender de permissão.
+    fs::create_dir_all(private.join("meu-app/.hangar/project.json")).unwrap();
+    let id = crate::fingerprint(b"ilegivel");
+    assert!(super::resolve_project_location(&private, &id, Some("outro-app")).is_err());
+    assert!(!private.join("outro-app").exists());
+    assert!(!private.join(super::PROJECTS_REGISTRY).exists());
+}
+
+#[test]
+fn global_index_lists_a_project_once_its_folder_exists() {
+    let temp = tempfile::tempdir().unwrap();
+    let private = temp.path().join("private");
+    let id = crate::fingerprint(b"novo");
+    let (dir, _) = super::resolve_project_location(&private, &id, Some("novo-app")).unwrap();
+    let name = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    let link = format!("]({name}/index.md)");
+    assert!(!fs::read_to_string(private.join("index.md")).unwrap().contains(&link));
+    fs::create_dir(&dir).unwrap();
+    super::resolve_project_location(&private, &id, Some("novo-app")).unwrap();
+    assert!(fs::read_to_string(private.join("index.md")).unwrap().contains(&link));
+}
+
+#[test]
+fn fallback_label_cuts_a_non_ascii_id_by_character() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = crate::fingerprint(b"meta");
+    let meta = folder(root, &format!("private/{hex}/.hangar"));
+    fs::write(meta.join("project.json"), r#"{"id":"1234567á9"}"#).unwrap();
+    assert_eq!(
+        super::list_projects(root).unwrap()[0].label,
+        "Projeto 1234567á"
+    );
+}

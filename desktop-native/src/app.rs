@@ -91,6 +91,7 @@ mod linked_children;
 pub(crate) mod popup;
 mod rail;
 mod rows;
+pub(crate) use rows::{counted, steps_progress_ring, task_columns, task_glyph, task_grid, task_state_label, task_title_color};
 mod run;
 mod share;
 mod files;
@@ -228,6 +229,7 @@ mod artifacts;
 mod stats;
 mod search;
 mod topbar;
+pub(crate) mod tutorials;
 mod voice_ui;
 mod quotes;
 mod questions;
@@ -11377,7 +11379,8 @@ impl Hangar {
                 if open { this.plugin_open_steps.insert(id); } else { this.plugin_open_steps.remove(&id); }
                 // A trilha mora no painel de baixo e na tela grande, que é da raiz.
                 this.redraw(panes::Area::Bottom, cx);
-                if this.plugin_expanded_shown() { this.notify_areas(panes::AreaSet::NONE, cx); }
+                // A prévia da aba também desenha a faixa na raiz, fora da área de baixo.
+                if this.plugin_expanded_shown() || this.tab_preview.is_some() { this.notify_areas(panes::AreaSet::NONE, cx); }
             });
         })
     }
@@ -11954,6 +11957,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
         if note.anchor == crate::tour::anchors::THEMES_GALLERY { self.open_settings(settings::Page::Appearance, window, cx); }
+        if note.anchor == crate::tour::anchors::TUTORIAL_GALLERY { self.show_tutorial_gallery(window, cx); }
         if note.anchor == crate::tour::anchors::STATUS_TABS { self.open_settings(settings::Page::Status, window, cx); }
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }

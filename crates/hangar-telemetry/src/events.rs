@@ -828,6 +828,8 @@ pub enum Kind {
     Number,
     /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`, `desktop-native.src.x:12`) ou `dependency` (no app de desktop, `dependency.<crate>`).
     Site,
+    /// Quadro da queda nativa do iPhone, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
+    Frame,
 }
 
 /// O ambiente da máquina que vai em `Batch::machine`.
@@ -876,6 +878,8 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
     ("psmux_mismatch", Kind::List(PSMUX_MISMATCHES)),
     ("browser_verb", Kind::List(BROWSER_VERBS)),
+    ("frame_0", Kind::Frame), ("frame_1", Kind::Frame), ("frame_2", Kind::Frame), ("frame_3", Kind::Frame),
+    ("frame_4", Kind::Frame), ("frame_5", Kind::Frame), ("frame_6", Kind::Frame), ("frame_7", Kind::Frame),
 ];
 
 /// O valor que sai para `key` numa das tabelas: `None` para chave desconhecida (fica fora), `other` para
@@ -887,7 +891,16 @@ pub fn closed(table: &[(&str, Kind)], key: &str, value: &str) -> Option<String> 
         Kind::List(values) => Code::known(value, values).as_str().to_owned(),
         Kind::Number => if value == "absent" || is_number(value) { value.to_owned() } else { "other".to_owned() },
         Kind::Site => if value == "dependency" || (["crates.", "desktop-native.", "dependency."].iter().any(|p| value.starts_with(p)) && is_name(value)) { value.to_owned() } else { "other".to_owned() },
+        Kind::Frame => native_frame(value).unwrap_or_else(|| "other".to_owned()),
     })
+}
+
+/// Só nome de biblioteca e endereço: qualquer outro texto (caminho, mensagem) vira `other`.
+fn native_frame(value: &str) -> Option<String> {
+    let (binary, offset) = value.rsplit_once("+0x")?;
+    let hex = !offset.is_empty() && offset.len() <= 12 && offset.bytes().all(|b| b.is_ascii_hexdigit());
+    let frame = format!("{}:{}", binary.to_ascii_lowercase(), offset.to_ascii_lowercase());
+    (hex && !binary.is_empty() && is_name(&frame)).then_some(frame)
 }
 
 fn sessions_key(key: &str) -> Option<Kind> {
@@ -1055,7 +1068,8 @@ pub const CLIENT_CODES: &[&str] = &[
     "connect_install_id_invalid", "connect_install_id_no_random", "connect_install_id_unreadable", "connect_install_id_unsaved",
     "connect_account_unreadable", "connect_account_delete_failed", "connect_events", "connect_online", "connect_route_store_failed", "connect_screen_failed",
     "connect_vouch_network", "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
-    "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
+    "ack_mismatch", "record_invalid", "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
+    "session_hold_failed", "session_hold_not_playing",
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",

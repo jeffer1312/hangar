@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Roda o cargo do crates/ com cache de dependências compartilhado entre worktrees
-# e só publica executáveis/biblioteca após o sucesso, em crates/target/<perfil>/ deste checkout,
+# e só publica executáveis/biblioteca após compilar sem erro, em crates/target/<perfil>/ deste checkout,
 # dentro da mesma trava. Quem executa fora do cargo (pytest, CP_RUST_SERVER_BIN) usa a cópia: o
 # build de outra worktree reescreve o executável do target comum, nunca o deste checkout.
 #
@@ -11,14 +11,22 @@
 # de memória pela memória livre ao pegar a vez. Com o wrapper das worktrees, que põe o rustc do
 # hangar_server em fila, usa todos os núcleos; sem ele, um job por HANGAR_BUILD_GB_POR_JOB (padrão 9)
 # livres. CARGO_BUILD_JOBS explícito vence.
-# Argumentos do executável de teste (depois de `--`) não passam: o script acrescenta flags no fim.
+# No `test`, a trava cobre a compilação e a publicação; os executáveis de teste rodam depois de soltá-la,
+# um por vez, com a mesma prioridade baixa e prazo de HANGAR_TEST_TIMEOUT cada (padrão 20m, 0 = sem
+# prazo): um teste preso não para a fila da máquina. Os doctests rodam dentro da trava, e todos os testes
+# também quando o target é dividido sem o wrapper das worktrees (o executável teria o mesmo nome em todas).
 set -euo pipefail
 
 raiz="$(git rev-parse --show-toplevel)"
 trava="${HANGAR_BUILD_LOCK:-/tmp/hangar-build.lock}"
-if ! command -v flock >/dev/null; then
-    # Git Bash não tem flock: o mesmo script roda de novo segurando a trava pelo run-locked.py.
-    [[ -n "${HANGAR_BUILD_LOCK_HELD:-}" ]] || HANGAR_BUILD_LOCK_HELD=1 exec python3 "$raiz/scripts/run-locked.py" \
+solta=
+command -v flock >/dev/null || solta="${HANGAR_BUILD_LOCK_HELD:-}"
+unset HANGAR_BUILD_LOCK_HELD
+if ! command -v flock >/dev/null && [[ -z "$solta" ]]; then
+    # Git Bash não tem flock: o mesmo script roda de novo sob o run-locked.py, que solta a trava quando
+    # este cria o arquivo de HANGAR_BUILD_LOCK_HELD.
+    solta="$(mktemp -u)"
+    HANGAR_BUILD_LOCK_HELD="$solta" exec python3 "$raiz/scripts/run-locked.py" --release-on "$(cygpath -w "$solta")" \
         "$(cygpath -w "$trava")" "$(cygpath -w "$BASH")" "$raiz/scripts/cargo-pinned" "$@"
 fi
 cd "$raiz/crates"
@@ -26,6 +34,9 @@ if command -v flock >/dev/null; then
     exec 9>"$trava"
     flock 9
 fi
+solta_trava() {
+    if [[ -n "$solta" ]]; then : > "$solta"; else exec 9>&-; fi
+}
 
 metadata="$(mktemp)"
 artifacts="$(mktemp)"
@@ -37,7 +48,7 @@ proprio="$(realpath -m "$raiz/crates/target")"
 
 args=("$@")
 # Pacotes e alvos pedidos, em todas as formas do cargo; o que vem depois de `--` é do executável de teste.
-server=0; auth_pkg=0; whole=0; lib_only=0; with_bin=0
+server=0; auth_pkg=0; whole=0; lib_only=0; with_bin=0; sem_parar=0
 for ((i=1; i<${#args[@]}; i++)); do
     package=
     case "${args[i]}" in
@@ -46,6 +57,7 @@ for ((i=1; i<${#args[@]}; i++)); do
         --package=*) package="${args[i]#*=}" ;;
         -p?*) package="${args[i]#-p}" ;;
         --workspace|--all) whole=1 ;;
+        --no-fail-fast) sem_parar=1 ;;
         --lib|--doc) lib_only=1 ;;
         --bin) with_bin=1; package="${args[i+1]-}"; i=$((i+1)) ;;
         --bin=*) with_bin=1; package="${args[i]#*=}" ;;
@@ -123,6 +135,8 @@ if [[ "$alvo" == "$proprio" ]]; then
         export CARGO_TARGET_DIR="$alvo"
     fi
 fi
+isolado=0
+[[ -n "$cache_mode" || "$intermediarios" == "$proprio" ]] && isolado=1
 # O `cargo test` não gera a biblioteca dinâmica do hangar-auth, que o par publicado no fim exige: ela
 # sai antes, de um build com o mesmo perfil e o mesmo target, na mesma trava.
 auth=()
@@ -186,7 +200,8 @@ dono="$(sed -n 's#^0::.*/user@[0-9]*\.service/.*/\([^/]*\.\(scope\|service\)\)$#
 # O systemd-run come barra invertida: o `\x2d` dos nomes de unidade vai dobrado.
 [[ -n "$dono" ]] && escopo+=(-p "BindsTo=${dono//\\/\\\\}")
 marca="$(mktemp -u)"
-trap 'rm -f "$metadata" "$artifacts" "$marca"' EXIT
+plano="$(mktemp -d)"
+trap 'rm -rf "$metadata" "$artifacts" "$marca" "$plano" ${solta:+"$solta"}' EXIT
 # A sonda leva os mesmos parâmetros e tem prazo: um systemd do usuário travado não pode segurar a trava.
 if [[ -n "$livre" ]] && timeout 5 "${escopo[@]}" true >/dev/null 2>&1; then
     teto=("${escopo[@]}" -- bash -c 'touch "$0" && exec "$@"' "$marca")
@@ -197,8 +212,12 @@ fi
 baixa=(nice -n 19)
 command -v ionice >/dev/null && baixa+=(ionice -c 3)
 compila() {   # $@ = prefixo antes do nice: vazio ou o escopo com teto
+    local fim
+    # As flags do cargo vão antes do `--`: o que vem depois é do executável de teste.
+    for ((fim=0; fim<${#args[@]}; fim++)); do [[ "${args[fim]}" == -- ]] && break; done
     set +e
-    "$@" "${baixa[@]}" cargo "${args[@]}" -j "$jobs" --message-format=json-render-diagnostics |
+    "$@" "${baixa[@]}" cargo "${args[@]:0:fim}" "${runner[@]}" -j "$jobs" --message-format=json-render-diagnostics \
+        "${args[@]:fim}" |
         # No `cargo test` a saída dos testes vem misturada às mensagens do cargo: ela passa adiante.
         jq -rR --unbuffered '. as $l | (try fromjson catch null) as $j
             | if ($j | type) != "object" then "L\t" + $l
@@ -226,11 +245,76 @@ run_cargo() {
     (( statuses[0] == 0 )) || exit "${statuses[0]}"
     for status in "${statuses[@]:1}"; do (( status == 0 )) || exit "$status"; done
 }
+runner=()
 if (( ${#auth[@]} )); then
     requested=("${args[@]}")
     args=("${auth[@]}")
     run_cargo
     args=("${requested[@]}")
 fi
+if [[ "${1:-}" == test ]] && (( ! isolado )); then
+    echo "cargo-pinned: target dividido sem o wrapper das worktrees; os testes rodam dentro da trava" >&2
+elif [[ "${1:-}" == test ]]; then
+    # O cargo roda cada executável de teste por este runner, que só anota pasta, ambiente e argumentos;
+    # eles rodam de verdade depois de soltar a trava.
+    cat > "$plano/runner" <<'EOF'
+# O rustdoc apaga o executável do doctest logo depois: ele roda agora.
+[[ -n ${UNSTABLE_RUSTDOC_TEST_PATH:-} || "$1" == *rustdoctest* ]] && exec "$@"
+n=0
+while [[ -e "${0%/*}/$(printf %04d "$n").argv" ]]; do n=$((n + 1)); done
+f="${0%/*}/$(printf %04d "$n")"
+env -0 > "$f.env"
+printf '%s\0' "$PWD" "$@" > "$f.argv"
+EOF
+    toml() { local p="$1"; command -v cygpath >/dev/null && p="$(cygpath -m "$p")"; p="${p//\\/\\\\}"; printf '"%s"' "${p//\"/\\\"}"; }
+    runner=(--config "target.'cfg(all())'.runner=[$(toml "$BASH"),$(toml "$plano/runner")]")
+fi
 run_cargo
 python3 "$raiz/scripts/pin-auth-pair.py" --artifacts "$artifacts" --source-target "$alvo" --target-dir "$proprio" --workspace "$raiz/crates"
+solta_trava
+[[ "${1:-}" == test ]] || exit 0
+
+prazo="${HANGAR_TEST_TIMEOUT:-20m}"
+if [[ ! "$prazo" =~ ^[0-9]+(\.[0-9]+)?[smhd]?$ ]]; then
+    echo "cargo-pinned: HANGAR_TEST_TIMEOUT=$prazo não é um prazo do timeout (ex.: 600, 20m); usando 20m" >&2
+    prazo=20m
+fi
+limite=(timeout --foreground -k 30s "$prazo")
+segundos="$(awk -v p="$prazo" 'BEGIN { m = 1; u = substr(p, length(p))
+    if (u ~ /[smhd]/) { m = u == "m" ? 60 : u == "h" ? 3600 : u == "d" ? 86400 : 1; p = substr(p, 1, length(p) - 1) }
+    print int(p * m) }')"
+if ! command -v timeout >/dev/null; then
+    echo "cargo-pinned: sem o comando timeout, os testes rodam sem prazo" >&2
+    limite=()
+fi
+shopt -s nullglob
+registros=("$plano"/*.argv)
+falha=0
+for ((i = 0; i < ${#registros[@]}; i++)); do
+    registro="${registros[i]}"
+    ambiente=(); comando=()
+    while IFS= read -r -d '' item; do ambiente+=("$item"); done < "${registro%.argv}.env"
+    while IFS= read -r -d '' item; do comando+=("$item"); done < "$registro"
+    echo "cargo-pinned: rodando ${comando[1]} fora da trava (prazo $prazo)" >&2
+    inicio=$SECONDS
+    set +e
+    (cd "${comando[0]}" && "${limite[@]}" env -i "${ambiente[@]}" "${baixa[@]}" "${comando[@]:1}")
+    status=$?
+    set -e
+    (( status == 0 )) && continue
+    # Teste que ignora o TERM morre no KILL e sai 137, não 124.
+    if (( ${#limite[@]} && segundos > 0 && (status == 124 || (status == 137 && SECONDS - inicio >= segundos)) )); then
+        status=124
+        echo "cargo-pinned: ${comando[1]} passou do prazo de $prazo (HANGAR_TEST_TIMEOUT) e foi encerrado;" \
+            "o teste preso aparece acima em \"has been running for over 60 seconds\"" >&2
+    else
+        echo "cargo-pinned: ${comando[1]} falhou (saída $status)" >&2
+    fi
+    (( falha )) || falha=$status
+    if (( ! sem_parar )); then
+        (( i + 1 < ${#registros[@]} )) &&
+            echo "cargo-pinned: $(( ${#registros[@]} - i - 1 )) executável(is) de teste não rodaram; --no-fail-fast roda todos" >&2
+        break
+    fi
+done
+exit "$falha"

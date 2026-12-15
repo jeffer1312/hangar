@@ -1,7 +1,17 @@
 //! Importação e exportação em formato OKF v0.2. Os identificadores não dependem do caminho absoluto de origem.
 mod archive;
+mod claude;
+mod layers;
 
-use std::collections::BTreeSet;
+pub use claude::{
+    ClaudeProjectGroup, ClaudeSource, GlobalImportReport, ProjectImportResult,
+    import_by_project as import_claude_by_project,
+    list_project_groups as list_claude_project_groups,
+    list_sources as list_claude_sources, preview_dir as preview_claude,
+};
+pub use layers::{for_layer, import_layer, undo_layer};
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use hangar_core::fs::atomic_write;
@@ -10,20 +20,35 @@ use serde::Serialize;
 
 use crate::{
     Error, fingerprint,
-    store::{Draft, Kind, Store, okf},
+    store::{Draft, Kind, Store, okf, slug_id},
 };
 
 const BREAK: &str = "\n\n<!-- hangar-note -->\n\n";
 const DOCUMENT_LIMIT: usize = 64 * 1024;
 pub(super) const MAX_ENTRIES: usize = 2048;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Entry {
     pub id: String,
     pub title: String,
     pub body: String,
     #[serde(default)]
     pub kind: Kind,
+    // Identidade das importações anteriores ao nome legível: repetir a mesma origem não duplica a nota.
+    #[serde(skip)]
+    legacy_id: String,
+    /// Pasta do ID fora das categorias: o tema, quando a nota vai para o Conhecimento.
+    #[serde(skip)]
+    dir: Option<String>,
+}
+
+impl Entry {
+    fn slug(&self, suffix: Option<&str>) -> String {
+        match &self.dir {
+            Some(dir) => crate::store::slug_id_in(dir, &self.title, suffix),
+            None => slug_id(self.kind, &self.title, suffix),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -34,7 +59,9 @@ pub struct Preview {
 
 /// A prévia aceita documentos OKF v0.2 ou Markdown simples e recusa notas vazias ou grandes demais.
 pub fn preview(markdown: &str) -> Result<Preview, Error> {
-    finish(decode(markdown)?)
+    let mut entries = decode(markdown)?;
+    assign_ids(&mut entries);
+    finish(entries)
 }
 
 /// Recusa caminhos inseguros e pacotes fora dos limites do OKF 0.2.
@@ -99,33 +126,103 @@ fn build_entry(
     {
         return Err(Error::Invalid);
     }
-    let kind_name = okf::kind_to_type(kind);
-    let id = fingerprint(
+    let legacy_id = fingerprint(
         format!(
-            "import\0{}\0{kind_name}\0{title}\0{body}",
-            name.unwrap_or_default()
+            "import\0{}\0{}\0{title}\0{body}",
+            name.unwrap_or_default(),
+            okf::kind_to_type(kind)
         )
         .as_bytes(),
     );
     Ok(Entry {
-        id,
+        id: slug_id(kind, &title, None),
         title,
         body,
         kind,
+        legacy_id,
+        dir: None,
     })
 }
 
-fn finish(mut entries: Vec<Entry>) -> Result<Preview, Error> {
-    let mut ids = BTreeSet::new();
-    entries.retain(|e| ids.insert(e.id.clone()));
-    if entries.is_empty()
-        || entries.len() > MAX_ENTRIES
-        || entries.iter().any(|e| e.body.len() > DOCUMENT_LIMIT)
+fn content_sig(kind: Kind, title: &str, body: &str) -> String {
+    fingerprint(format!("{}\0{title}\0{body}", okf::kind_to_type(kind)).as_bytes())
+}
+
+fn content_id(entry: &Entry) -> String {
+    let sig = content_sig(entry.kind, &entry.title, &entry.body);
+    entry.slug(Some(&sig[..6]))
+}
+
+/// Homônimos de conteúdos diferentes levam todos o sufixo do conteúdo, então a identidade
+/// não depende da ordem dos arquivos nem de qual deles foi importado primeiro.
+fn assign_ids<'a>(entries: impl IntoIterator<Item = &'a mut Entry>) {
+    let mut entries: Vec<&mut Entry> = entries.into_iter().collect();
+    let mut contents: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in &entries {
+        contents
+            .entry(entry.slug(None))
+            .or_default()
+            .insert(content_sig(entry.kind, &entry.title, &entry.body));
+    }
+    for entry in &mut entries {
+        let plain = entry.slug(None);
+        entry.id = if contents.get(&plain).is_some_and(|sigs| sigs.len() > 1) {
+            content_id(&**entry)
+        } else {
+            plain
+        };
+    }
+}
+
+/// ID final de cada entrada, na ordem dada. A que repete o conteúdo de outra recebe o ID dela.
+fn final_ids(entries: &[Entry]) -> Vec<String> {
+    let mut by_content: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let sig = content_sig(entry.kind, &entry.title, &entry.body);
+        if let Some(kept) = by_content.get(&sig) {
+            out.push(kept.clone());
+            continue;
+        }
+        let mut id = entry.id.clone();
+        if !seen_ids.insert(id.clone()) {
+            let short = &sig[..6];
+            id = entry.slug(Some(short));
+            let mut n = 2usize;
+            while !seen_ids.insert(id.clone()) {
+                id = entry.slug(Some(&format!("{short}-{n}")));
+                n += 1;
+            }
+        }
+        by_content.insert(sig, id.clone());
+        out.push(id);
+    }
+    out
+}
+
+fn finish(entries: Vec<Entry>) -> Result<Preview, Error> {
+    let ids = final_ids(&entries);
+    let mut kept = BTreeSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for (mut entry, id) in entries.into_iter().zip(ids) {
+        // A repetida pelo conteúdo herdou o ID da primeira e fica de fora.
+        if kept.insert(id.clone()) {
+            entry.id = id;
+            out.push(entry);
+        }
+    }
+    if out.is_empty()
+        || out.len() > MAX_ENTRIES
+        || out.iter().any(|e| e.body.len() > DOCUMENT_LIMIT)
     {
         return Err(Error::Invalid);
     }
-    let digest = fingerprint(&serde_json::to_vec(&entries).map_err(|_| Error::Invalid)?);
-    Ok(Preview { entries, digest })
+    let digest = fingerprint(&serde_json::to_vec(&out).map_err(|_| Error::Invalid)?);
+    Ok(Preview {
+        entries: out,
+        digest,
+    })
 }
 
 /// Importa só as notas marcadas. A mesma origem e o mesmo texto geram a mesma identidade.
@@ -142,49 +239,271 @@ pub fn import(
     if preview.digest != digest || ids.is_empty() {
         return Err(Error::Invalid);
     }
-    let mut add = Vec::new();
-    for entry in preview.entries {
-        if !ids.remove(&entry.id) || store.is_deleted(&entry.id)? {
-            continue;
-        }
-        match store.get(&entry.id) {
-            Ok(_) => {}
-            Err(Error::NotFound) => add.push(entry),
-            Err(e) => return Err(e),
-        }
-    }
+    let entries = preview.entries;
+    // Só as marcadas são gravadas; as demais ainda dizem para onde apontam os links das marcadas.
+    let chosen: Vec<bool> = entries.iter().map(|entry| ids.remove(&entry.id)).collect();
     if !ids.is_empty() {
         return Err(Error::Invalid);
+    }
+    // O mesmo conteúdo já presente, com qualquer identidade, conta como importado.
+    let present: BTreeMap<String, String> = store
+        .current_notes()?
+        .into_iter()
+        .map(|note| (content_sig(note.kind, &note.title, &note.body), note.id))
+        .collect();
+    // Os corpos citam os IDs da prévia; aqui fica onde cada nota foi parar de fato.
+    let mut moved = BTreeMap::new();
+    // A nota já gravada guarda os links reescritos: só é reconhecida depois dos destinos dela.
+    // Um destino ainda pendente pode ir para outro ID, então quem aponta para ele espera.
+    let targets: Vec<BTreeSet<String>> = entries.iter().map(link_targets).collect();
+    let mut pending: Vec<(usize, Option<String>)> = (0..entries.len()).map(|i| (i, None)).collect();
+    loop {
+        let before = pending.len();
+        let waiting: BTreeSet<&str> = pending
+            .iter()
+            .map(|(i, _)| entries[*i].id.as_str())
+            .collect();
+        let mut unresolved = Vec::with_capacity(pending.len());
+        for (i, checked) in pending {
+            let entry = &entries[i];
+            if targets[i]
+                .iter()
+                .any(|id| *id != entry.id && waiting.contains(id.as_str()))
+            {
+                unresolved.push((i, None));
+                continue;
+            }
+            let body = relink(entry, &moved);
+            if checked.as_ref() == Some(&body) {
+                unresolved.push((i, checked));
+                continue;
+            }
+            match known(store, &present, entry, &body)? {
+                Some(id) => {
+                    if id != entry.id {
+                        moved.insert(entry.id.clone(), id);
+                    }
+                }
+                None => unresolved.push((i, Some(body))),
+            }
+        }
+        pending = unresolved;
+        if pending.len() == before {
+            break;
+        }
+    }
+    // Quem esperou por destinos é conferido depois deles, com os links já no lugar final.
+    let deferred: BTreeSet<usize> = pending
+        .iter()
+        .filter(|(_, checked)| checked.is_none())
+        .map(|(i, _)| *i)
+        .collect();
+    let order: Vec<usize> = pending
+        .iter()
+        .map(|(i, _)| *i)
+        .filter(|i| !deferred.contains(i))
+        .chain(deferred.iter().copied())
+        .collect();
+    let mut slots: Vec<Option<Entry>> = entries.into_iter().map(Some).collect();
+    let mut taken = BTreeSet::new();
+    let mut add = Vec::new();
+    for i in order {
+        let Some(mut entry) = slots[i].take() else {
+            continue;
+        };
+        let body = relink(&entry, &moved);
+        if deferred.contains(&i)
+            && let Some(id) = known(store, &present, &entry, &body)?
+        {
+            if id != entry.id {
+                moved.insert(entry.id, id);
+            }
+            continue;
+        }
+        // A não marcada que ainda não existe no projeto não reserva ID.
+        if !chosen[i] {
+            continue;
+        }
+        match free_id(store, &entry, &body, &taken)? {
+            Slot::Known(id) => {
+                if id != entry.id {
+                    moved.insert(entry.id, id);
+                }
+            }
+            Slot::Free(id) => {
+                taken.insert(id.clone());
+                if id != entry.id {
+                    moved.insert(entry.id.clone(), id.clone());
+                }
+                entry.id = id;
+                add.push(entry);
+            }
+        }
     }
     if add.is_empty() {
         return Ok((String::new(), 0));
     }
+    for entry in &mut add {
+        entry.body = relink(entry, &moved);
+    }
     let batch = hangar_core::ids::random_hex(16);
-    let mut versions = Vec::new();
-    for entry in add {
-        let saved = store.import_note(Draft {
+    let evidence = format!("Importação {batch}");
+    // Preparar o recibo antes de publicar: depois do lote, só a escrita dele pode falhar.
+    let file = store.runtime_path(&format!("import-{batch}.json"))?;
+    let ids: Vec<String> = add.iter().map(|entry| entry.id.clone()).collect();
+    let drafts: Vec<Draft> = add
+        .into_iter()
+        .map(|entry| Draft {
             id: Some(entry.id),
             title: entry.title,
             body: entry.body,
             kind: entry.kind,
-            evidence: Some(format!("Importação {batch}")),
+            evidence: Some(evidence.clone()),
             ..Draft::default()
-        });
-        match saved {
-            Ok(note) => versions.push((note.id, note.revision)),
-            Err(e) => {
-                store.undo_import(&batch, &versions)?;
-                return Err(e);
-            }
-        }
-    }
-    let file = store.root.join(format!("import-{batch}.json"));
-    let data = serde_json::to_vec(&versions).map_err(|_| Error::Unavailable)?;
-    if let Err(e) = atomic_write(&file, &data) {
+        })
+        .collect();
+    let versions: Vec<(String, u64)> = match store.import_batch(&batch, drafts) {
+        Ok(saved) => saved.into_iter().map(|n| (n.id, n.revision)).collect(),
+        // A limpeza pode falhar com o lote já publicado; sem recibo, o Desfazer não o alcançaria.
+        Err(e) => published(store, &ids, &evidence).ok_or(e)?,
+    };
+    let receipt = serde_json::to_vec(&versions)
+        .map_err(|_| Error::Unavailable)
+        .and_then(|data| atomic_write(&file, &data).map_err(Error::from));
+    if let Err(e) = receipt {
         store.undo_import(&batch, &versions)?;
-        return Err(e.into());
+        return Err(e);
     }
     Ok((batch, versions.len()))
+}
+
+/// Revisões do lote que já estão vigentes com a evidência dele; `None` se faltar alguma.
+fn published(store: &Store, ids: &[String], evidence: &str) -> Option<Vec<(String, u64)>> {
+    ids.iter()
+        .map(|id| {
+            let note = store.get(id).ok()?;
+            (note.evidence.as_deref() == Some(evidence)).then_some((note.id, note.revision))
+        })
+        .collect()
+}
+
+/// IDs da prévia citados pelos links da entrada.
+fn link_targets(entry: &Entry) -> BTreeSet<String> {
+    let found = std::cell::RefCell::new(BTreeSet::new());
+    archive::rewrite_links(&format!("{}.md", entry.id), &entry.body, |key| {
+        if let Some(id) = key.strip_suffix(".md") {
+            found.borrow_mut().insert(id.to_owned());
+        }
+        None
+    });
+    found.into_inner()
+}
+
+/// Corpo da entrada com os links trocados para onde as notas citadas foram parar.
+fn relink(entry: &Entry, moved: &BTreeMap<String, String>) -> String {
+    archive::rewrite_links(&format!("{}.md", entry.id), &entry.body, |key| {
+        key.strip_suffix(".md")
+            .and_then(|old| moved.get(old))
+            .map(|new| (new.as_str(), ""))
+    })
+}
+
+/// ID da nota que já guarda esta entrada (vigente, excluída ou de importação antiga), com `body`
+/// sendo o corpo com os links resolvidos.
+fn known(
+    store: &Store,
+    present: &BTreeMap<String, String>,
+    entry: &Entry,
+    body: &str,
+) -> Result<Option<String>, Error> {
+    if let Some(id) = present.get(&content_sig(entry.kind, &entry.title, body)) {
+        return Ok(Some(id.clone()));
+    }
+    if imported_before(store, &entry.legacy_id)? {
+        return Ok(Some(entry.legacy_id.clone()));
+    }
+    match free_id(store, entry, body, &BTreeSet::new()) {
+        Ok(Slot::Known(id)) => Ok(Some(id)),
+        Ok(Slot::Free(_)) | Err(Error::Conflict) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn imported_before(store: &Store, legacy_id: &str) -> Result<bool, Error> {
+    if legacy_id.is_empty() {
+        return Ok(false);
+    }
+    if store.is_deleted(legacy_id)? {
+        return Ok(true);
+    }
+    match store.get(legacy_id) {
+        Ok(_) => Ok(true),
+        Err(Error::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Onde a entrada da prévia fica no projeto.
+enum Slot {
+    /// ID livre onde gravá-la.
+    Free(String),
+    /// Já importada (mesmo editada depois) ou excluída: nada a gravar, os links apontam para cá.
+    Known(String),
+}
+
+/// Escolhe onde gravar a entrada, comparando `body` (o corpo com os links resolvidos). A exclusão
+/// vale para o conteúdo, não para o ID que a prévia escolheu, que muda com os homônimos do mesmo
+/// lote. O nome legível ocupado por outro conteúdo cede lugar ao sufixo do conteúdo, em vez de
+/// descartar a nota.
+fn free_id(
+    store: &Store,
+    entry: &Entry,
+    body: &str,
+    taken: &BTreeSet<String>,
+) -> Result<Slot, Error> {
+    let mut candidates = vec![entry.id.clone()];
+    for id in [entry.slug(None), content_id(entry)] {
+        if !candidates.contains(&id) {
+            candidates.push(id);
+        }
+    }
+    let mut free = None;
+    for id in candidates {
+        if store.is_deleted(&id)? {
+            if store
+                .deleted_history(&id)?
+                .iter()
+                .any(|note| same(note, entry, body))
+            {
+                return Ok(Slot::Known(id));
+            }
+            continue;
+        }
+        match store.history(&id) {
+            Ok(versions) => {
+                if versions.iter().any(|note| same(note, entry, body)) {
+                    return Ok(Slot::Known(id));
+                }
+            }
+            // Sem histórico, o arquivo copiado à mão ainda ocupa o caminho.
+            Err(Error::NotFound) => match store.get(&id) {
+                Ok(note) if same(&note, entry, body) => return Ok(Slot::Known(id)),
+                Ok(_) => {}
+                Err(Error::NotFound) => {
+                    if free.is_none() && !taken.contains(&id) {
+                        free = Some(id);
+                    }
+                }
+                Err(e) => return Err(e),
+            },
+            Err(e) => return Err(e),
+        }
+    }
+    free.map(Slot::Free).ok_or(Error::Conflict)
+}
+
+fn same(note: &crate::store::Note, entry: &Entry, body: &str) -> bool {
+    note.kind == entry.kind && note.title == entry.title && note.body == body
 }
 
 /// Desfaz o lote inteiro apenas se nenhuma nota tiver sido editada.
@@ -195,7 +514,12 @@ pub fn undo(store: &Store, batch: &str) -> Result<(), Error> {
     if batch.len() != 32 || !batch.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::Invalid);
     }
-    let file = store.root.join(format!("import-{batch}.json"));
+    let name = format!("import-{batch}.json");
+    let mut file = store.runtime_path(&name)?;
+    // Recibo da versão anterior só passa para `.hangar/` quando o Store pega a trava.
+    if !file.is_symlink() && !file.try_exists()? {
+        file = store.path().join(&name);
+    }
     if file.is_symlink() {
         return Err(Error::Invalid);
     }
@@ -219,12 +543,38 @@ pub fn export(store: &Store) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layer_preview_moves_notes_into_the_topic_and_keeps_their_links() {
+        use crate::layer::Layer;
+        let md = format!("# Alfa\n\nVer [Beta](beta.md).{BREAK}# Beta\n\nSegunda.");
+        let preview = for_layer(preview(&md).unwrap(), Layer::Knowledge, Some("rust")).unwrap();
+        let ids: Vec<&str> = preview.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["rust/alfa", "rust/beta"]);
+        assert!(preview.entries[0].body.contains("](/rust/beta.md)"), "{}", preview.entries[0].body);
+        for (layer, topic) in [(Layer::Knowledge, None), (Layer::Personal, Some("rust")), (Layer::Project, None)] {
+            assert!(matches!(for_layer(super::preview(&md).unwrap(), layer, topic), Err(Error::Invalid)));
+        }
+    }
     use crate::store::Draft;
 
     fn apply(store: &Store, data: Preview) -> Result<(String, usize), Error> {
         let digest = data.digest.clone();
         let selected = data.entries.iter().map(|entry| entry.id.clone()).collect();
         import(store, data, &digest, selected)
+    }
+
+    #[test]
+    fn undo_reads_a_receipt_left_in_the_project_root_by_the_previous_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let data = preview("# Projeto\n\nRecibo antigo.").unwrap();
+        let (batch, _) = apply(&store, data).unwrap();
+        let name = format!("import-{batch}.json");
+        fs::rename(store.runtime_path(&name).unwrap(), store.path().join(&name)).unwrap();
+        undo(&store, &batch).unwrap();
+        store.rebuild().unwrap();
+        assert!(store.current_notes().unwrap().is_empty());
     }
 
     #[test]
@@ -283,9 +633,100 @@ mod tests {
         assert!(store.current_notes().unwrap().is_empty());
         let (batch, count) = apply(&store, preview(&md).unwrap()).unwrap();
         assert_eq!(count, 2);
-        assert_eq!(store.get(&first).unwrap().revision, 2);
+        // A validação em lote rejeita entradas inválidas antes da escrita, preservando revisão 1.
+        assert_eq!(store.get(&first).unwrap().revision, 1);
         undo(&store, &batch).unwrap();
         assert!(store.current_notes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn homonyms_with_different_bodies_are_both_imported_in_any_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let a = "# Regra\n\nCorpo A.";
+        let b = "# Regra\n\nCorpo B.";
+        assert_eq!(apply(&store, preview(a).unwrap()).unwrap().1, 1);
+        assert_eq!(apply(&store, preview(b).unwrap()).unwrap().1, 1);
+        assert_eq!(store.current_notes().unwrap().len(), 2);
+        let together = format!("{b}{BREAK}{a}");
+        assert_eq!(apply(&store, preview(&together).unwrap()).unwrap().1, 0);
+        assert_eq!(apply(&store, preview(b).unwrap()).unwrap().1, 0);
+        assert_eq!(store.current_notes().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_deletion_survives_reimporting_the_note_in_another_grouping() {
+        let a = "# Regra\n\nCorpo A.";
+        let b = "# Regra\n\nCorpo B.";
+        let together = format!("{a}{BREAK}{b}");
+        let deleted_a = |store: &Store| {
+            let note = store
+                .current_notes()
+                .unwrap()
+                .into_iter()
+                .find(|n| n.body == "Corpo A.")
+                .unwrap();
+            store.delete(&note.id, note.revision).unwrap();
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        assert_eq!(apply(&store, preview(&together).unwrap()).unwrap().1, 2);
+        deleted_a(&store);
+        assert_eq!(apply(&store, preview(a).unwrap()).unwrap().1, 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        assert_eq!(apply(&store, preview(a).unwrap()).unwrap().1, 1);
+        deleted_a(&store);
+        assert_eq!(apply(&store, preview(&together).unwrap()).unwrap().1, 1);
+        let notes = store.current_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].body, "Corpo B.");
+    }
+
+    #[test]
+    fn a_deletion_does_not_block_another_body_under_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let a = "# Regra\n\nCorpo A.";
+        let b = "# Regra\n\nCorpo B.";
+        assert_eq!(apply(&store, preview(a).unwrap()).unwrap().1, 1);
+        let deleted = store.current_notes().unwrap().remove(0);
+        store.delete(&deleted.id, deleted.revision).unwrap();
+        assert_eq!(apply(&store, preview(b).unwrap()).unwrap().1, 1);
+        assert_eq!(apply(&store, preview(a).unwrap()).unwrap().1, 0);
+        let notes = store.current_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].body, "Corpo B.");
+        assert_ne!(notes[0].id, deleted.id);
+    }
+
+    #[test]
+    fn reimport_recognizes_a_note_from_the_previous_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let legacy = fingerprint("import\0\0Note\0Projeto\0Corpo antigo.".as_bytes());
+        store
+            .save(Draft {
+                id: Some(legacy.clone()),
+                title: "Projeto".into(),
+                body: "Corpo antigo.".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+        store
+            .save(Draft {
+                id: Some(legacy),
+                expected_revision: 1,
+                title: "Projeto".into(),
+                body: "Corpo editado.".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+        let md = "# Projeto\n\nCorpo antigo.";
+        assert_eq!(apply(&store, preview(md).unwrap()).unwrap().1, 0);
+        assert_eq!(store.current_notes().unwrap().len(), 1);
     }
 
     #[test]
@@ -338,6 +779,12 @@ mod okf_tests {
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write;
 
+    fn apply(store: &Store, data: Preview) -> Result<(String, usize), Error> {
+        let digest = data.digest.clone();
+        let selected = data.entries.iter().map(|entry| entry.id.clone()).collect();
+        import(store, data, &digest, selected)
+    }
+
     fn bundle(links: bool) -> Vec<u8> {
         let mut archive = tar::Builder::new(Vec::new());
         for (name, body) in [
@@ -366,6 +813,226 @@ mod okf_tests {
         let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
         gz.write_all(&archive.into_inner().unwrap()).unwrap();
         gz.finish().unwrap()
+    }
+
+    fn pack_files(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut archive = tar::Builder::new(Vec::new());
+        for (name, body) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o600);
+            header.set_cksum();
+            archive
+                .append_data(&mut header, name, body.as_bytes())
+                .unwrap();
+        }
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&archive.into_inner().unwrap()).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn okf_links_follow_the_final_id_of_a_homonym() {
+        let bytes = pack_files(&[
+            ("index.md", "---\nokf_version: \"0.2\"\n---\n# Índice\n"),
+            ("notes/a.md", "---\ntype: Note\ntitle: Mesmo\n---\nCorpo A."),
+            ("notes/b.md", "---\ntype: Note\ntitle: Mesmo\n---\nCorpo B."),
+            ("notes/c.md", "---\ntype: Note\ntitle: Ponte\n---\nVer [B](b.md)."),
+        ]);
+        let data = okf(&bytes).unwrap();
+        let b = data.entries.iter().find(|e| e.body == "Corpo B.").unwrap();
+        let c = data.entries.iter().find(|e| e.title == "Ponte").unwrap();
+        assert!(c.body.contains(&format!("[B](/{}.md)", b.id)));
+        let a = data.entries.iter().find(|e| e.body == "Corpo A.").unwrap();
+        assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn okf_links_keep_their_target_when_resolving_them_splits_or_merges_homonyms() {
+        let index = ("index.md", "---\nokf_version: \"0.2\"\n---\n# Índice\n");
+        let page = |title: &str, body: &str| format!("---\ntype: Note\ntitle: {title}\n---\n{body}");
+        let alvo_a = page("Alvo", "Alvo A.");
+        let alvo_b = page("Alvo", "Alvo B.");
+        let ref_page = page("Ref", "Ver [x](alvo.md).");
+        let ponte_md = page("Ponte", "[a](a/ref.md) e [b](b/ref.md).");
+        // Os dois Ref são iguais até os links apontarem para Alvos diferentes.
+        let data = okf(&pack_files(&[
+            index,
+            ("a/alvo.md", alvo_a.as_str()),
+            ("b/alvo.md", alvo_b.as_str()),
+            ("a/ref.md", ref_page.as_str()),
+            ("b/ref.md", ref_page.as_str()),
+            ("ponte.md", ponte_md.as_str()),
+        ]))
+        .unwrap();
+        let find = |body: &str| data.entries.iter().find(|e| e.body.contains(body)).unwrap();
+        let (ref_a, ref_b) = (
+            find(find("Alvo A.").id.as_str()),
+            find(find("Alvo B.").id.as_str()),
+        );
+        assert_ne!(ref_a.id, ref_b.id);
+        let ponte = find("[a](");
+        assert!(ponte.body.contains(&format!("[a](/{}.md)", ref_a.id)));
+        assert!(ponte.body.contains(&format!("[b](/{}.md)", ref_b.id)));
+
+        // Corpos diferentes que ficam iguais: o link para o descartado vai para o que ficou.
+        let via_b = page("Ref", "Ver [x](../a/alvo.md).");
+        let data = okf(&pack_files(&[
+            index,
+            ("a/alvo.md", alvo_a.as_str()),
+            ("a/ref.md", ref_page.as_str()),
+            ("b/ref.md", via_b.as_str()),
+            ("ponte.md", ponte_md.as_str()),
+        ]))
+        .unwrap();
+        let refs: Vec<_> = data.entries.iter().filter(|e| e.title == "Ref").collect();
+        assert_eq!(refs.len(), 1);
+        let ponte = data.entries.iter().find(|e| e.title == "Ponte").unwrap();
+        assert_eq!(ponte.body.matches(&format!("/{}.md)", refs[0].id)).count(), 2);
+    }
+
+    fn occupied_store(path: &std::path::Path) -> (Store, String) {
+        let store = Store::new(path);
+        let occupied = slug_id(Kind::Note, "Base", None);
+        store
+            .save(Draft {
+                id: Some(occupied.clone()),
+                title: "Base".into(),
+                body: "Outra base.".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+        store
+            .save(Draft {
+                id: Some("notes/copia".into()),
+                title: "Igual".into(),
+                body: "Já existe.".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+        (store, occupied)
+    }
+
+    fn base_and_bridge() -> Preview {
+        okf(&pack_files(&[
+            ("index.md", "---\nokf_version: \"0.2\"\n---\n# Índice\n"),
+            ("notes/base.md", "---\ntype: Note\ntitle: Base\n---\nNova base."),
+            ("notes/igual.md", "---\ntype: Note\ntitle: Igual\n---\nJá existe."),
+            (
+                "notes/ponte.md",
+                "---\ntype: Note\ntitle: Ponte\n---\nVer [B](base.md) e [I](igual.md).",
+            ),
+        ]))
+        .unwrap()
+    }
+
+    fn import_titles(store: &Store, data: Preview, titles: &[&str]) -> usize {
+        let digest = data.digest.clone();
+        let selected = data
+            .entries
+            .iter()
+            .filter(|e| titles.contains(&e.title.as_str()))
+            .map(|e| e.id.clone())
+            .collect();
+        import(store, data, &digest, selected).unwrap().1
+    }
+
+    #[test]
+    fn okf_import_relinks_a_note_moved_off_an_occupied_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, occupied) = occupied_store(temp.path());
+        let all = ["Base", "Igual", "Ponte"];
+        assert_eq!(import_titles(&store, base_and_bridge(), &all), 2);
+        let notes = store.current_notes().unwrap();
+        let base = notes.iter().find(|n| n.body == "Nova base.").unwrap();
+        assert_ne!(base.id, occupied);
+        let ponte = notes.iter().find(|n| n.title == "Ponte").unwrap();
+        let mut expected = vec![base.id.clone(), "notes/copia".to_owned()];
+        expected.sort();
+        assert_eq!(ponte.links, expected);
+        // A Ponte gravada tem os links reescritos e ainda conta como a mesma nota.
+        assert_eq!(import_titles(&store, base_and_bridge(), &all), 0);
+        assert_eq!(store.current_notes().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn okf_partial_import_links_to_notes_already_in_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = occupied_store(temp.path());
+        assert_eq!(import_titles(&store, base_and_bridge(), &["Base"]), 1);
+        assert_eq!(import_titles(&store, base_and_bridge(), &["Ponte"]), 1);
+        let notes = store.current_notes().unwrap();
+        let base = notes.iter().find(|n| n.body == "Nova base.").unwrap();
+        let ponte = notes.iter().find(|n| n.title == "Ponte").unwrap();
+        let mut expected = vec![base.id.clone(), "notes/copia".to_owned()];
+        expected.sort();
+        assert_eq!(ponte.links, expected);
+    }
+
+    #[test]
+    fn okf_import_does_not_reuse_a_bridge_whose_target_moved() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path());
+        let bundle = |base: &str| {
+            okf(&pack_files(&[
+                ("index.md", "---\nokf_version: \"0.2\"\n---\n# Índice\n"),
+                ("notes/base.md", base),
+                (
+                    "notes/ponte.md",
+                    "---\ntype: Note\ntitle: Ponte\n---\nVer [B](base.md).",
+                ),
+            ]))
+            .unwrap()
+        };
+        let first = "---\ntype: Note\ntitle: Base\n---\nCorpo A.";
+        let second = "---\ntype: Note\ntitle: Base\n---\nCorpo B.";
+        assert_eq!(import_titles(&store, bundle(first), &["Base", "Ponte"]), 2);
+        // A Ponte do pacote tem o mesmo texto, mas a Base dela vai para outro ID.
+        assert_eq!(import_titles(&store, bundle(second), &["Base", "Ponte"]), 2);
+        let notes = store.current_notes().unwrap();
+        let base = notes.iter().find(|n| n.body == "Corpo B.").unwrap();
+        let pontes: Vec<_> = notes.iter().filter(|n| n.title == "Ponte").collect();
+        assert_eq!(pontes.len(), 2);
+        assert!(pontes.iter().any(|p| p.links == vec![base.id.clone()]));
+        assert_eq!(import_titles(&store, bundle(second), &["Base", "Ponte"]), 0);
+    }
+
+    #[test]
+    fn import_keeps_a_note_copied_without_history() {
+        let source = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let id = slug_id(Kind::Note, "Base", None);
+        let origin = Store::new(source.path());
+        origin
+            .save(Draft {
+                id: Some(id.clone()),
+                title: "Base".into(),
+                body: "Corpo A.".into(),
+                ..Draft::default()
+            })
+            .unwrap();
+        let store = Store::new(temp.path());
+        let copy = store.note_path(&id).unwrap();
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::copy(origin.note_path(&id).unwrap(), &copy).unwrap();
+        let data = preview("# Base\n\nCorpo B.").unwrap();
+        assert_eq!(apply(&store, data).unwrap().1, 1);
+        assert_eq!(store.get(&id).unwrap().body, "Corpo A.");
+        let notes = store.current_notes().unwrap();
+        assert!(notes.iter().any(|n| n.id != id && n.body == "Corpo B."));
+    }
+
+    #[test]
+    fn a_published_batch_is_recovered_for_the_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (batch, _) = apply(&store, preview("# Projeto\n\nLote publicado.").unwrap()).unwrap();
+        let file = store.runtime_path(&format!("import-{batch}.json")).unwrap();
+        let receipt: Vec<(String, u64)> = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        let ids: Vec<String> = receipt.iter().map(|(id, _)| id.clone()).collect();
+        let evidence = format!("Importação {batch}");
+        assert_eq!(published(&store, &ids, &evidence), Some(receipt));
+        assert_eq!(published(&store, &ids, "Importação outra"), None);
     }
 
     #[test]

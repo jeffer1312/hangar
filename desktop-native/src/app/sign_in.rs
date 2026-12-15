@@ -972,7 +972,8 @@ impl Hangar {
     /// "Outras formas de entrar": o cabeçalho que abre e fecha; o conteúdo é o cartão de sempre.
     pub(super) fn render_sign_in_others(&self, cx: &mut Context<Self>) -> Div {
         let open = self.sign_in.others;
-        div().pt_3().border_t_1().border_color(theme::glass_border()).flex().justify_center()
+        div().pt_3().border_t_1().border_color(theme::glass_border()).flex().flex_wrap().justify_center().gap_2()
+            .when(setup::supported() && self.api.is_none(), |el| el.child(tutorials::install()))
             .child(Button::new("sign-in-others").ghost().small().icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
                 .label(tr_shared("login_other_ways", &[]))
                 .on_click(cx.listener(|this, _, window, cx| {

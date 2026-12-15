@@ -5,7 +5,8 @@ import { composeWithContextRefs, type ContextRef } from './contextRefs';
 import type { ChatEvent } from './types';
 
 export interface QueuePanelEntry { id: string; text: string; ts: number | null }
-export interface QueuePanel { entries: QueuePanelEntry[]; actions: boolean }
+/** `actions`: tirar, editar e mover; `steer`: orientar, que pede o agente de pé (sem o campo, segue `actions`). */
+export interface QueuePanel { entries: QueuePanelEntry[]; actions: boolean; steer?: boolean }
 /** Edição em curso: `savedDraft` é o rascunho que estava no composer e volta ao sair. */
 export interface QueueEdit { entryId: string; original: string; savedDraft: string }
 
@@ -17,7 +18,7 @@ export const DELIVERY_STALLED = 'headless_delivery_stalled';
 /** Lê o corpo do evento `queue`; linha torta sai da lista, forma torta devolve `null` (sem painel do servidor). */
 export function parseQueuePanel(data: unknown): QueuePanel | null {
   if (!data || typeof data !== 'object') return null;
-  const raw = data as { entries?: unknown; actions?: unknown };
+  const raw = data as { entries?: unknown; actions?: unknown; steer?: unknown };
   if (!Array.isArray(raw.entries)) return null;
   const entries = raw.entries.flatMap((e): QueuePanelEntry[] => {
     if (!e || typeof e !== 'object') return [];
@@ -25,7 +26,7 @@ export function parseQueuePanel(data: unknown): QueuePanel | null {
     if (typeof id !== 'string' || !id || typeof text !== 'string') return [];
     return [{ id, text, ts: typeof ts === 'number' ? ts : null }];
   });
-  return { entries, actions: raw.actions === true };
+  return { entries, actions: raw.actions === true, steer: raw.steer === undefined ? raw.actions === true : raw.steer === true };
 }
 
 /** Bolhas `queued-<id>` das entradas apagadas noutro aparelho (`removed` do evento `queue`): saem da conversa aqui também. */

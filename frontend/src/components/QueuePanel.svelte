@@ -141,8 +141,10 @@
             {:else}
               <button type="button" class="qp-edit" aria-label={m.queue_panel_edit()} title={m.queue_panel_edit()} disabled={busy}
                       onclick={() => onEdit(entry.id)}><IconPencil size={14} /></button>
-              <button type="button" class="qp-steer" disabled={busy} title={m.codex_orientar_ajuda()}
-                      onclick={() => onSteer(entry.id)}><IconCornerUpRight size={14} /><span>{m.codex_orientar()}</span></button>
+              {#if panel.steer !== false}
+                <button type="button" class="qp-steer" disabled={busy} title={m.codex_orientar_ajuda()}
+                        onclick={() => onSteer(entry.id)}><IconCornerUpRight size={14} /><span>{m.codex_orientar()}</span></button>
+              {/if}
               <button type="button" class="qp-remove" aria-label={m.queue_panel_remove()} title={m.queue_panel_remove()} disabled={busy}
                       onclick={() => onRemove(entry.id)}><IconX size={14} /></button>
             {/if}

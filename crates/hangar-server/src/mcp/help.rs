@@ -35,7 +35,8 @@ const ENTRIES: &[HelpEntry] = &[
   - `branch` + `new_branch: true` + `base`: cria branch nova em worktree separado; `branch` sem `new_branch` usa branch existente.
   - `codex_account`, `subagent_model` (Claude sem motor), `engine_account`, `omp_profile` (já define a conta), `claude_customizations`, `remember_provider`.
   - `resume`: id de conversa existente em disco (`cwd` é ignorado); combina apenas com `nome`, `headless`, `provider`, `conta`, `model`, `engine`, `engine_account` e `codex_account`.
-- **Filha ligada (`link: true`):** entra no seu grupo sem aviso, aparece nos subagentes, aceita `interrupt` e devolve a resposta final sozinha como `[de: <filha>]` (ou `[de: servidor::filha]` em Claude, Codex e Antigravity). **Delegar:** use filha ligada para subtarefa longa e independente que pede sessão própria (outro repositório, outro agente, trabalho que você acompanha enquanto segue); busca ou leitura curta vai no subagente nativo. Envie a tarefa inteira em `initial_prompt`. Acompanhe por `child_status` e responda perguntas por `child_answer` (sem `sleep` nem polling)."#,
+- **Filha ligada (`link: true`):** entra no seu grupo sem aviso, aparece nos subagentes, aceita `interrupt` e devolve a resposta final sozinha como `[de: <filha>]` (ou `[de: servidor::filha]` em Claude, Codex e Antigravity). **Delegar:** use filha ligada para subtarefa longa e independente que pede sessão própria (outro repositório, outro agente, trabalho que você acompanha enquanto segue); busca ou leitura curta vai no subagente nativo. Envie a tarefa inteira em `initial_prompt`. Acompanhe por `child_status` e responda perguntas por `child_answer` (sem `sleep` nem polling).
+- **Sessão já aberta vira filha:** `pair` com `alvo`, `link: true` e a tarefa em `initial_prompt` (em Claude, Codex e Antigravity chega com a linha de filha e a resposta volta sozinha; em Pi, omp e Kimi, só como recado). Não use `new_session` com `resume`: ele abre outra sessão com a conversa, não liga a que está aberta."#
     },
     HelpEntry {
         topic: "html_render",
@@ -109,17 +110,19 @@ const ENTRIES: &[HelpEntry] = &[
         topic: "sessions",
         aliases: &["sessoes", "sessões", "grupo", "pareamento", "contrato"],
         summary: "Campos de `sessions`, protocolo de `send`/`group`/`pair`/`contract` e acompanhamento de filhas (`child_status`/`child_answer`).",
-        tools: &["who_am_i", "sessions", "send", "group", "pair", "unpair", "close_session", "interrupt", "child_status", "child_answer", "contract", "session_description"],
+        tools: &["who_am_i", "sessions", "send", "group", "pair", "unpair", "close_session", "interrupt", "child_status", "child_answer", "contract", "session_description", "session_rename"],
         doc: r#"# Sessões, grupos e filhas — guia detalhado
 
 - **`sessions`:** lista sessões vivas em todas as máquinas online do dono (`all_machines: false` limita a esta máquina; `machine` filtra por id, `local` ou apelido). Use o campo `target` (`name` local ou `servidor::name` remota) em `send`, `close_session` e `interrupt`. Campos úteis: `voce`, `grupo`, `membros`, `dona`, `linked_by`, `orphaned_from`, `question`.
 - **`send` e `group`:** textos viram prompt pago no destino — envie apenas a informação ou pedido, sem saudações. `group` é aviso de marco unidirecional (nunca responda `[grupo: …]` com `group`).
-- **`pair` / `unpair`:** use `pair` apenas quando o usuário pedir pareamento. `tarefa` é o título curto na lista (`chave + assunto`); o combinado vai por `send`. `orq: true` cria grupo de orquestração (aceita `alvo` vazio).
+- **`pair` / `unpair`:** use `pair` apenas quando o usuário pedir pareamento. `tarefa` é o título curto na lista (`chave + assunto`); o combinado vai por `send`. `orq: true` cria grupo de orquestração (aceita `alvo` vazio). `link: true` liga `alvo`, já aberta, como filha desta (`interrupt`, `child_status`, `child_answer` e, em Claude, Codex e Antigravity, a resposta final de volta, que só vem de turno pedido por você); a tarefa vai em `initial_prompt`. Recusa filha que já tem outro pai (`erro_link_ja_tem_pai`), o próprio pai ou acima (`erro_link_ciclo`) e sessão de outra máquina ou de grupo entre máquinas (`erro_link_remoto_existente`); só volta turno pedido por você, nunca o que a pessoa já tinha dado a ela. Desligar: `unpair` numa das duas.
 - **`contract`:** sem `conteudo` lê (`content`, `mtime`, `owner`, `path`); com `conteudo` substitui passando o `mtime` da última leitura (`null` apenas para criar). Em `erro_contrato_mudou` (409), releia, junte e grave novamente.
 - **`close_session` / `interrupt`:** `close_session` fecha outra sessão (nunca a própria); se tinha filhas ligadas, interrompe o turno delas e as deixa abertas sem pai. `interrupt` para apenas o turno atual de uma filha ligada (como Esc).
 - **`child_status`:** retorna `state`, `question`, `options`, `interaction_id`, `returned`, `notified` e `answer` paginado em blocos de 8000 chars (`text`, `offset`, `total_chars`, `next_offset`, `answer_key`). Para próxima página, passe `offset` e o `answer_key` lido (se a filha respondeu novo turno, retorna `child_status_cursor_expired`).
 - **`child_answer`:** responde `AskUserQuestion` de filha ligada usando `interaction_id` do recado ou `child_status`. `answers` (na ordem das perguntas): opção `{"kind":"option","indices":[0],"multi":false,"labels":["<rótulo>"]}` (índice 0 = opção 1) ou texto livre `{"kind":"text","value":"<texto>","type_index":<n_opcoes>,"labels":["<texto>"]}`. Menus/permissões/aprovação de plano ficam com o dono (`erro_permissao_do_dono`). Em `confirmed: false`, não repita.
-- **`session_description`:** linha única de até 160 caracteres para o cabeçalho no app (vazio apaga)."#,
+- **`session_description`:** linha única de até 160 caracteres para o cabeçalho no app (vazio apaga).
+- **`session_rename`:** troca o nome de uma sessão desta máquina (`alvo` vazio = esta), como o Renomear do app; grupo, filhas e conversa seguem. Depois use o nome novo em `send` e nas outras tools.
+- **O que não tem tool aqui** (modelo, permissão, conta, reabrir, mover, ocultar, encadear): `hangar_help(topic="app")`."#,
     },
     HelpEntry {
         topic: "fleet",
@@ -189,6 +192,25 @@ const ENTRIES: &[HelpEntry] = &[
 - **`schedule`:** `{"kind":"once","at":"<RFC3339 com fuso>"}` | `{"kind":"weekly","time":"HH:MM","weekdays":[0..6]}` (`0` = domingo) | `{"kind":"interval","minutes":N}`.
 - **`target`:** `{"kind":"session","name":"..."}` | `{"kind":"new","launch":{"cwd":"...","provider":"...","model":"..."},"worktree":false}` (`provider` e `model` são opcionais em `launch`).
 - **Concorrência:** `update` (`id`, `revision` e apenas os campos alterados em `task`), `enable`, `disable` e `delete` exigem `revision` atual; em `scheduled_revision_conflict`, releia com `list`."#,
+    },
+    HelpEntry {
+        topic: "app",
+        aliases: &["api", "rotas", "modelo", "permissao", "permissão", "conta", "reabrir", "mover", "ocultar", "encadear"],
+        summary: "O que o app faz com sessões sem tool própria (modelo, permissão, conta, reabrir, mover, ocultar, encadear) e como chamar a rota.",
+        tools: &[],
+        doc: r#"# O que o app faz além das tools — guia
+
+Falta de tool não quer dizer que o Hangar não faz: o app chama rotas do servidor desta máquina que nenhuma tool cobre. Chame-as com `hangar-send --api <MÉTODO> <caminho> ['<json>']`, que acha a porta e o token no `.env` (o token não passa pela conversa) e só aceita as rotas desta lista. `<nome>` é o nome da sessão, codificado na URL; `…` abaixo é `/api/sessions/<nome>`. Mudar sessão que não é sua (modelo, conta, mover, ocultar) pede o sim do usuário.
+
+- **Modelo e esforço:** opções em `GET …/model/options`; Claude `POST …/model-effort` `{"model":"opus","effort":"high","scope":"session"}`; Codex `POST …/model` `{"model":"…","effort":"…"}`.
+- **Permissão:** `GET …/permission-modes`; `POST …/permission-mode` `{"mode":"…"}`.
+- **Conta:** `GET …/conta` lista os destinos; `POST …/conta` `{"config_dir":"…"}` (Claude) ou `{"engine_account":"…"}` (motor).
+- **Terminal ou sem terminal:** `POST …/modo-execucao` `{"terminal":true}`. Recarregar: `POST …/recarregar`.
+- **Retomar e reabrir:** `POST …/resume` (`{"session_id":"<uuid>"}` opcional) retoma a conversa da sessão; sessão derrubada (estado `dead` em `sessions`): `POST …/reopen` (`?continue=1` segue o turno) ou `POST …/dismiss` para tirá-la da lista; com `lifecycle_id` na linha (queda do psmux no Windows), passe `?lifecycle_id=<valor>` nas duas (`&continue=1` junto para seguir o turno). Conversa arquivada: `new_session` com `resume`.
+- **Mover outra sessão de máquina:** `GET …/move/preview?machine=<id>`, depois `POST …/move` `{"machine":"<id>"}` com o mesmo destino. A própria: `continue_on_machine`.
+- **Ocultar da lista (segue rodando):** `PUT …/hidden`; mostrar de novo: `DELETE …/hidden`.
+- **Encadear:** quando `<nome>` terminar o turno, `text` vai para `target`: `PUT …/then` `{"target":"<outra>","text":"…"}`; `DELETE …/then` desfaz.
+- **Têm tool:** renomear (`session_rename`), descrição (`session_description`), ligar filha já aberta (`pair` com `link: true`), fechar (`close_session`)."#,
     },
     HelpEntry {
         topic: "integrations",

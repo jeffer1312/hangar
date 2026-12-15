@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use hangar_core::http::json_response;
+use hangar_memory::layer::Layer;
 use hangar_memory::{
     Error, access, portable, privacy, project, settings,
     store::{Draft, Store},
@@ -18,6 +19,8 @@ use serde_json::{Value, json};
 
 use crate::mcp::identity;
 use crate::routes::AppState;
+mod shared;
+
 pub(crate) mod embedding;
 pub(crate) mod recall;
 pub(crate) mod replication;
@@ -26,19 +29,135 @@ pub(crate) mod team;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FallbackChange {
+    provider: String,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Change {
     enabled: bool,
     summary: Option<settings::SummaryMode>,
+    summary_model: Option<String>,
+    summary_fallback: Option<FallbackChange>,
     api_id: Option<String>,
+    storage_dir: Option<String>,
+    /// Busca por significado em todos os projetos desta máquina (as camadas ficam só com texto).
+    #[serde(default)]
+    semantic: Option<bool>,
+    /// Inclui termos do primeiro pedido de cada conversa na busca por significado.
+    #[serde(default)]
+    first_prompt: Option<bool>,
 }
 
 pub(crate) fn router(st: Arc<AppState>) -> Router {
     Router::new()
-        .route(replication::EXCHANGE, axum::routing::post(replication::exchange))
-        .route(replication::DEPOSIT, axum::routing::post(replication::deposit))
+        .route(
+            replication::EXCHANGE,
+            axum::routing::post(replication::exchange),
+        )
+        .route(
+            replication::DEPOSIT,
+            axum::routing::post(replication::deposit),
+        )
+        .route(replication::LINK, axum::routing::post(replication::link))
+        .route(shared::PATH, axum::routing::post(shared::receive_route))
         .route("/api/memory/config", get(config).put(config))
+        .route("/api/memory/claude/sources", get(claude_sources_global))
+        .route(
+            "/api/memory/claude/import",
+            axum::routing::post(claude_import_global),
+        )
+        .route("/api/memory/layer", axum::routing::post(layers::route))
         .route("/api/memory", axum::routing::post(request))
         .with_state(st)
+}
+
+/// Valida e grava uma mudança das configurações. A tela e as outras máquinas do dono passam
+/// por aqui.
+async fn apply_change(
+    st: &Arc<AppState>,
+    apis: &summary::AvailableApis,
+    change: Change,
+) -> Result<settings::Settings, Error> {
+    if change
+        .summary
+        .as_ref()
+        .is_some_and(|mode| !apis.serves(mode, change.api_id.as_deref()))
+    {
+        return Err(Error::Conflict);
+    }
+    let destination = apis.dictation.as_ref().map(|(id, _)| id.clone());
+    let default_on_enable = summary::default_summary_mode(apis);
+    let home = st.accounts.env.home.clone();
+    let hangar_dir = st.hangar_dir.clone();
+    let semantic_change = change.semantic.is_some() || change.first_prompt.is_some();
+    let reindex = change.storage_dir.is_some() || semantic_change;
+    let value = tokio::task::spawn_blocking(move || {
+        // Uma tela aberta antes de a memória ser desligada (aqui ou noutra máquina) não a
+        // religa ao trocar a busca; ligar continua sendo um pedido só de ligar.
+        if semantic_change && settings::read(&hangar_dir)?.enabled != change.enabled {
+            return Err(Error::Conflict);
+        }
+        let summary_model = change.summary_model.map(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        let summary_fallback = change.summary_fallback.map(|fb| {
+            let provider = fb.provider.trim().to_ascii_lowercase();
+            if provider.is_empty() {
+                None
+            } else {
+                Some(settings::SummaryFallback {
+                    provider,
+                    model: fb.model.and_then(|m| {
+                        let t = m.trim();
+                        (!t.is_empty()).then(|| t.to_owned())
+                    }),
+                })
+            }
+        });
+        let storage = change.storage_dir.map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if let Some(rest) = trimmed.strip_prefix("~/") {
+                Some(home.join(rest).to_string_lossy().into_owned())
+            } else if trimmed == "~" {
+                Some(home.to_string_lossy().into_owned())
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+        let updated = settings::update_config(
+            &hangar_dir,
+            change.enabled,
+            change.summary,
+            default_on_enable,
+            summary_model,
+            summary_fallback,
+            destination,
+            storage,
+        )?;
+        if !updated.enabled || !semantic_change {
+            return Ok(updated);
+        }
+        let (semantic, first_prompt) = updated.semantic_choice();
+        let semantic = change.semantic.unwrap_or(semantic);
+        let first_prompt = change.first_prompt.unwrap_or(first_prompt);
+        settings::with_enabled(&hangar_dir, updated.generation, |_| {
+            settings::set_semantic_all(&hangar_dir, semantic, first_prompt)
+        })?;
+        settings::read(&hangar_dir)
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    if reindex {
+        st.embeddings.changed();
+    }
+    Ok(value)
 }
 
 async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
@@ -46,7 +165,8 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
         return denied();
     }
     let change = if req.method() == Method::PUT {
-        let Ok(raw) = to_bytes(req.into_body(), 1024).await else {
+        // Cabe a pasta no teto dela mesmo com barras escapadas no JSON e os demais campos.
+        let Ok(raw) = to_bytes(req.into_body(), 8 * 1024).await else {
             return failure(Error::Invalid);
         };
         let Ok(change) = serde_json::from_slice::<Change>(&raw) else {
@@ -56,35 +176,167 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
     } else {
         None
     };
-    let (api_id, api_label) = summary::api_destination(&st).await.unzip();
-    if let Some(change) = &change
-        && change.summary == Some(settings::SummaryMode::Api)
-        && (api_id.is_none() || api_id != change.api_id)
-    {
-        return failure(Error::Conflict);
-    }
-    let destination = api_id.clone();
-    match tokio::task::spawn_blocking(move || match change {
-        Some(value) => settings::update(&st.hangar_dir, value.enabled, value.summary, destination),
+    let apis = summary::available_apis(&st).await;
+    let (api_id, api_label) = apis.dictation.clone().unzip();
+    let semantic_available = embedding::available(&st).await;
+    let outcome = match change {
+        Some(change) => {
+            let _choices = st.memory_sync.choices.lock().await;
+            let touched = shared::Touched {
+                summary: change.summary.is_some() || change.summary_model.is_some(),
+                fallback: change.summary_fallback.is_some(),
+                semantic: change.semantic.is_some() || change.first_prompt.is_some(),
+            };
+            // A pasta é de cada máquina: só ela não vai às outras.
+            let shared = change.storage_dir.is_none()
+                || touched.summary
+                || touched.fallback
+                || touched.semantic;
+            // Sem a chave do OpenRouter nesta máquina, a escolha feita aqui não tem como valer.
+            let result = if change.semantic == Some(true) && !semantic_available {
+                Err(Error::Conflict)
+            } else {
+                apply_change(&st, &apis, change).await
+            };
+            // As outras máquinas do dono recebem a escolha na próxima volta da sincronização.
+            // Sem o carimbo, o erro volta à tela: a escolha já vale aqui, e repeti-la o grava.
+            result.and_then(|value| {
+                if shared {
+                    shared::changed(&st.hangar_dir, &st.current_server_id(), touched)?;
+                    st.memory_sync.wake.notify_one();
+                }
+                Ok(value)
+            })
+        }
         None => settings::read(&st.hangar_dir),
-    })
-    .await
-    {
-        Ok(Ok(value)) => {
-            let mode =
-                if value.summary == settings::SummaryMode::Api && value.api_destination != api_id {
-                    settings::SummaryMode::Manual
-                } else {
-                    value.summary
-                };
+    };
+    match outcome {
+        Ok(value) => {
+            let effective_storage = settings::effective_storage_dir(&st.hangar_dir, &value);
+            let mode = if apis.serves(&value.summary, value.api_destination.as_deref()) {
+                value.summary.clone()
+            } else {
+                settings::SummaryMode::Manual
+            };
+            let effective_model = summary::effective_model(
+                &mode,
+                value.summary_model.as_deref(),
+                apis.dictation_model.as_deref(),
+            );
+            let effective_fallback_model = value
+                .summary_fallback
+                .as_ref()
+                .map(|fb| summary::effective_harness_model(&fb.provider, fb.model.as_deref()));
             json_response(
                 StatusCode::OK,
                 json!({
-                    "enabled":value.enabled,"generation":value.generation,"summary":mode,
-                    "capture_since":value.capture_since,"api_available":api_id.is_some(),
-                    "api_id":api_id, "api_label":api_label
+                    "enabled": value.enabled,
+                    "generation": value.generation,
+                    "summary": mode,
+                    "summary_model": value.summary_model,
+                    "effective_summary_model": effective_model,
+                    "summary_fallback": value.summary_fallback,
+                    "effective_summary_fallback_model": effective_fallback_model,
+                    "summary_models": summary::model_options(apis.dictation_model.as_deref()),
+                    "capture_since": value.capture_since,
+                    "dream_api_available": apis.dream_api,
+                    "openrouter_available": apis.openrouter,
+                    "claude_harness_available": apis.claude_harness,
+                    "codex_harness_available": apis.codex_harness,
+                    "api_available": api_id.is_some(),
+                    "api_id": api_id,
+                    "api_label": api_label,
+                    "semantic": value.semantic_choice().0,
+                    "first_prompt": value.semantic_choice().1,
+                    "semantic_available": semantic_available,
+                    "storage_dir": value.storage_dir,
+                    "effective_storage_dir": effective_storage.to_string_lossy(),
                 }),
             )
+        }
+        Err(e) => failure(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlobalClaudeImportRequest {
+    #[serde(default)]
+    sources: Option<Vec<String>>,
+    #[serde(default)]
+    all: bool,
+}
+
+async fn claude_sources_global(State(st): State<Arc<AppState>>, req: Request) -> Response {
+    if identity::presented(req.headers()) {
+        return denied();
+    }
+    let home = st.accounts.env.home.clone();
+    let hangar_dir = st.hangar_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        let cfg = settings::read(&hangar_dir)?;
+        if !cfg.enabled {
+            return Err(Error::Disabled);
+        }
+        settings::with_enabled(&hangar_dir, cfg.generation, |root| {
+            portable::list_claude_project_groups(&home, root)
+        })
+    })
+    .await
+    {
+        Ok(Ok(groups)) => json_response(StatusCode::OK, json!({ "groups": groups })),
+        Ok(Err(e)) => failure(e),
+        Err(_) => failure(Error::Unavailable),
+    }
+}
+
+async fn claude_import_global(State(st): State<Arc<AppState>>, req: Request) -> Response {
+    if identity::presented(req.headers()) {
+        return denied();
+    }
+    let Ok(raw) = to_bytes(req.into_body(), 128 * 1024).await else {
+        return failure(Error::Invalid);
+    };
+    let payload: GlobalClaudeImportRequest = if raw.is_empty() {
+        GlobalClaudeImportRequest {
+            sources: None,
+            all: true,
+        }
+    } else {
+        match serde_json::from_slice(&raw) {
+            Ok(p) => p,
+            Err(_) => return failure(Error::Invalid),
+        }
+    };
+    let selected = if payload.all {
+        None
+    } else {
+        match payload.sources {
+            Some(list) if !list.is_empty() => Some(list),
+            _ => return failure(Error::Invalid),
+        }
+    };
+    let home = st.accounts.env.home.clone();
+    let hangar_dir = st.hangar_dir.clone();
+    let state_ref = st.clone();
+    match tokio::task::spawn_blocking(move || {
+        let cfg = settings::read(&hangar_dir)?;
+        if !cfg.enabled {
+            return Err(Error::Disabled);
+        }
+        settings::with_enabled(&hangar_dir, cfg.generation, |root| {
+            portable::import_claude_by_project(&home, root, selected.as_deref())
+        })
+    })
+    .await
+    {
+        Ok(Ok(report)) => {
+            // Um projeto que falhou no meio pode ter deixado notas gravadas.
+            if report.imported_notes > 0 || report.projects.iter().any(|p| p.error.is_some()) {
+                state_ref.embeddings.changed();
+                state_ref.memory_sync.wake.notify_one();
+            }
+            json_response(StatusCode::OK, json!(report))
         }
         Ok(Err(e)) => failure(e),
         Err(_) => failure(Error::Unavailable),
@@ -115,6 +367,44 @@ const PRIVATE: crate::mcp::shared_guard::GuardMessages = crate::mcp::shared_guar
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveInput {
+    id: Option<String>,
+    #[serde(default)]
+    expected_revision: u64,
+    title: String,
+    body: String,
+    #[serde(default)]
+    kind: Option<hangar_memory::store::Kind>,
+    evidence: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    validity: Option<hangar_memory::store::Validity>,
+    /// `projeto` (padrão), `pessoal` ou `conhecimento`.
+    #[serde(default)]
+    layer: Option<String>,
+    /// Tema da nota nova do Conhecimento (`rust`, `kubectl`).
+    #[serde(default)]
+    topic: Option<String>,
+}
+
+impl SaveInput {
+    fn into_draft(self) -> Draft {
+        Draft {
+            id: self.id,
+            expected_revision: self.expected_revision,
+            title: self.title,
+            body: self.body,
+            kind: self.kind.unwrap_or_default(),
+            evidence: self.evidence,
+            pinned: self.pinned.unwrap_or(false),
+            validity: self.validity.unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
     Search {
@@ -130,7 +420,7 @@ pub(crate) enum Action {
         id: String,
     },
     Save {
-        note: Draft,
+        note: SaveInput,
     },
     Forget {
         id: String,
@@ -152,28 +442,29 @@ pub(crate) enum Action {
     RecallStop {
         turn_id: String,
     },
-    Semantic {
-        #[serde(default)]
-        first_prompt: bool,
-        enabled: bool,
-        consent_id: String,
+    Team {
+        command: Value,
     },
-    Team { command: Value },
     SemanticStatus,
-    Sync { command: replication::Command },
+    Sync {
+        command: replication::Command,
+    },
     Pause {
         paused: bool,
     },
     Preview {
         markdown: Option<String>,
         okf_base64: Option<String>,
+        claude_project: Option<String>,
     },
     Import {
         markdown: Option<String>,
         okf_base64: Option<String>,
+        claude_project: Option<String>,
         digest: String,
         selected: Vec<String>,
     },
+    ClaudeSources,
     UndoImport {
         batch: String,
     },
@@ -377,13 +668,15 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
             None if matches!(action, Action::Search { .. }) => None,
             _ => return failure(Error::ScopeChanged),
         };
-        execute(st, &name, &life, action, Caller::Owner(project)).await.map(|mut data| {
-            if searching {
-                data["sync_supported"] = json!(owner_device);
-                data["team_supported"] = json!(owner_device);
-            }
-            data
-        })
+        execute(st, &name, &life, action, Caller::Owner(project))
+            .await
+            .map(|mut data| {
+                if searching {
+                    data["sync_supported"] = json!(owner_device);
+                    data["team_supported"] = json!(owner_device);
+                }
+                data
+            })
     };
     match outcome {
         Ok(data) => json_response(StatusCode::OK, data),
@@ -416,14 +709,16 @@ pub(crate) async fn for_agent(
     {
         return Err(Error::Disabled);
     }
-    if let Action::Save { note } = &action
-        && (note.id.is_some()
-            || note.pinned
-            || note.expected_revision != 0
-            || note.kind == hangar_memory::store::Kind::Summary
-            || note.validity != hangar_memory::store::Validity::Current)
-    {
-        return Err(Error::UnknownProject);
+    if let Action::Save { note } = &action {
+        let creating = note.id.is_none() && note.expected_revision == 0;
+        let editing = note.id.is_some() && note.expected_revision > 0;
+        if (!creating && !editing)
+            || note.pinned.unwrap_or(false)
+            || note.kind == Some(hangar_memory::store::Kind::Summary)
+            || note.validity == Some(hangar_memory::store::Validity::Conflicted)
+        {
+            return Err(Error::UnknownProject);
+        }
     }
     let env = st.list.env();
     let home = &env.dirs.as_ref().ok_or(Error::UnknownProject)?.home;
@@ -457,6 +752,18 @@ pub(crate) async fn for_agent(
         return Err(Error::UnknownProject);
     }
     execute(st, &name, &life, action, Caller::Agent { key, sid }).await
+}
+
+/// A resposta leva conteúdo privado ao agente: nota, lista de notas ou versões, ou contexto.
+fn exposes(result: &Value) -> bool {
+    result.get("note").is_some()
+        || result["notes"].as_array().is_some_and(|a| !a.is_empty())
+        || result["context"].as_str().is_some_and(|t| !t.is_empty())
+}
+
+/// Notas vigentes de uma camada; camada nunca usada não cria pasta.
+fn layer_notes(root: &Path, layer: Layer) -> Result<Vec<hangar_memory::store::Note>, Error> {
+    hangar_memory::layer::current_notes(&hangar_memory::layer::open(root, layer)?)
 }
 
 async fn execute(
@@ -506,40 +813,27 @@ async fn execute(
         response["scope_id"] = json!(authorized.project);
         return Ok(response);
     }
-    let dir = st.hangar_dir.clone();
-    let sync_key = if let Action::Sync { command } = &action {
-        replication::command_key(&st, command, authorized.generation).await?
-    } else {
-        None
-    };
-    let vector = match &action {
-        Action::Search {
+    if let Action::Search {
+        query,
+        query_consent,
+        limit,
+    } = action
+    {
+        return execute_search(
+            st,
+            name,
+            authorized,
+            scoped,
+            agent,
             query,
             query_consent,
-            ..
-        } if scoped && (agent || query_consent.is_some()) => {
-            embedding::query(
-                &st,
-                &authorized,
-                query,
-                if agent {
-                    None
-                } else {
-                    query_consent.as_deref()
-                },
-            )
-            .await
-        }
-        _ => None,
-    };
-    let available = !agent
-        && matches!(
-            action,
-            Action::Search { .. }
-                | Action::SemanticStatus
-                | Action::Semantic { .. }
-                | Action::Pause { .. }
+            limit,
         )
+        .await;
+    }
+    let dir = st.hangar_dir.clone();
+    let available = !agent
+        && matches!(action, Action::SemanticStatus | Action::Pause { .. })
         && embedding::available(&st).await;
     let state = st.clone();
     let path = authorized.cwd.clone();
@@ -547,83 +841,128 @@ async fn execute(
     let generation = authorized.generation;
     let check = authorized.clone();
     let rebinding = matches!(action, Action::Bind { .. } | Action::Unbind);
-    let (mut result,shown) = tokio::task::spawn_blocking(move || {
-        let mut shown=Vec::new();
+    let (mut result, shown) = tokio::task::spawn_blocking(move || {
+        let mut shown = Vec::new();
         if matches!(action, Action::Unbind) {
             return settings::with_enabled(&dir, generation, |root| {
-                if privacy::excluded(&dir, check.identity()) || project::bound_target(root, &path)? != check.project {
+                if privacy::excluded(&dir, check.identity())
+                    || project::bound_target(root, &path)? != check.project
+                {
                     return Err(Error::ScopeChanged);
                 }
                 project::unbind(root, &path)?;
-                Ok((json!({"bound":false}),shown))
+                Ok((json!({"bound":false}), shown))
             });
         }
-        let result=access::in_project(&dir, generation, &path, |store| {
+        let result = access::in_project(&dir, generation, &path, |store| {
             let root = dir.join("memory");
             if store.project_id()? != check.project {
                 return Err(Error::ScopeChanged);
             }
-            if privacy::excluded(&dir, check.identity()) || crate::machine_move::guard::blocks(&home, &check.name) {
+            if privacy::excluded(&dir, check.identity())
+                || crate::machine_move::guard::blocks(&home, &check.name)
+            {
                 return Err(Error::UnknownProject);
+            }
+            let which = layers::target(&action)?;
+            let saving = matches!(action, Action::Save { .. });
+            if which != Layer::Project {
+                let writing = saving || matches!(action, Action::Forget { .. });
+                if agent && writing {
+                    privacy::disclose(&dir, check.identity())?;
+                }
+                let layer_store = hangar_memory::layer::open(&root, which)?;
+                let mut result = layers::execute(&layer_store, which, action, agent)?;
+                if writing {
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                }
+                if agent && saving {
+                    layers::attach_related(&root, store, which, &mut result);
+                }
+                if agent && exposes(&result) {
+                    privacy::disclose(&dir, check.identity())?;
+                }
+                return Ok(result);
             }
             let other = match action {
                 Action::Sync { command } => {
-                    return replication::manage(&state, &root, generation, store, command, sync_key.as_deref());
+                    return replication::manage(&state, &root, generation, store, command);
                 }
                 Action::Bind { target } => {
                     project::bind(&root, &path, &target)?;
                     return Ok(json!({"bound":true}));
                 }
-                Action::Semantic { enabled, consent_id,first_prompt } => {
-                    return embedding::configure(&state,store,enabled,&consent_id,available,first_prompt);
-                }
                 Action::SemanticStatus => {
-                    return Ok(json!({"semantic":embedding::status(&state, store, true,available)?}));
+                    return Ok(json!({"semantic":embedding::status(&state, store, available)?}));
                 }
                 Action::Pause { paused } => {
                     settings::pause(&root, &check.project, paused)?;
                     state.embeddings.changed();
                     let mut result = json!({"paused":paused});
-                    embedding::attach_status(&state,store,&mut result,available);
+                    embedding::attach_status(&state, store, &mut result, available);
                     return Ok(result);
                 }
-                Action::Forget { id, expected_revision, .. } if agent => {
-                    if store.read_hit(&id)?.note.revision != expected_revision {
-                        return Err(Error::Conflict);
-                    }
-                    return Ok(json!({"deleted":false, "confirmation_required":true, "id":id,
-                        "instruction":"Peça ao dono para buscar o ID na página Memória e confirmar em Esquecer."}));
+                Action::Save { note } if agent && note.id.is_some() => {
+                    let draft = layers::edit_draft(store, note)?;
+                    // Marcar antes de gravar: falha depois da gravação esconderia uma edição já feita.
+                    privacy::disclose(&dir, check.identity())?;
+                    let mut result = json!({"note": store.save(draft)?});
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                    layers::attach_related(&root, store, Layer::Project, &mut result);
+                    return Ok(result);
+                }
+                Action::Forget {
+                    id,
+                    expected_revision,
+                    confirm: true,
+                } if agent => {
+                    privacy::disclose(&dir, check.identity())?;
+                    store.delete(&id, expected_revision)?;
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                    return Ok(json!({"deleted": true, "id": id}));
+                }
+                Action::ClaudeSources => {
+                    let sources = portable::list_claude_sources(&home, &path)?;
+                    return Ok(json!({"sources": sources}));
                 }
                 other => other,
             };
-            let result = if matches!(other,Action::Brief) {
-                let notes=store.search("",hangar_memory::brief::MAX_NOTES+1)?;
-                let (context,refs)=hangar_memory::brief::opening(&notes);
-                shown=refs;
+            let result = if matches!(other, Action::Brief) {
+                let notes = store.search("", hangar_memory::brief::MAX_NOTES + 1)?;
+                let personal = layer_notes(&root, Layer::Personal)?;
+                let knowledge = layer_notes(&root, Layer::Knowledge)?;
+                let matched = hangar_memory::layer::detect_topics(&path);
+                let (context, refs) =
+                    hangar_memory::brief::layered(&notes, &personal, &knowledge, &matched);
+                shown = refs;
                 json!({"context":context})
-            } else if let Action::Search {query,limit,..} = other {
-                let mut result = embedding::results(&state,store,&query,limit,vector)?;
-                if !agent {
-                    result["paused"] = json!(settings::paused(&root, &check.project));
-                    embedding::attach_status(&state,store,&mut result,available);
+            } else {
+                let changed = matches!(
+                    other,
+                    Action::Save { .. }
+                        | Action::Forget { .. }
+                        | Action::Import { .. }
+                        | Action::UndoImport { .. }
+                );
+                let mut result = perform(store, other, &home)?;
+                if changed {
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                }
+                if agent && saving {
+                    layers::attach_related(&root, store, Layer::Project, &mut result);
                 }
                 result
-            } else {
-                let changed = matches!(other,Action::Save{..}|Action::Forget{..}|Action::Import{..}|Action::UndoImport{..});
-                let result = perform(store,other)?;
-                if changed { state.embeddings.changed(); state.memory_sync.wake.notify_one(); }
-                result
             };
-            if agent
-                && (result.get("note").is_some()
-                    || result["notes"].as_array().is_some_and(|a| !a.is_empty())
-                    || result["context"].as_str().is_some_and(|t| !t.is_empty()))
-            {
+            if agent && exposes(&result) {
                 privacy::disclose(&dir, check.identity())?;
             }
             Ok(result)
         })?;
-        Ok((result,shown))
+        Ok((result, shown))
     })
     .await
     .map_err(|_| Error::Unavailable)??;
@@ -643,7 +982,139 @@ async fn execute(
     Ok(result)
 }
 
-fn perform(store: &Store, action: Action) -> Result<Value, Error> {
+#[allow(clippy::too_many_arguments)]
+async fn execute_search(
+    st: Arc<AppState>,
+    name: &str,
+    authorized: Scope,
+    scoped: bool,
+    agent: bool,
+    query: String,
+    query_consent: Option<String>,
+    limit: Option<usize>,
+) -> Result<Value, Error> {
+    enum Step {
+        Done(Value),
+        Escalate(hangar_memory::store::LocalSearch),
+    }
+
+    let available = !agent && embedding::available(&st).await;
+    let can_escalate = scoped
+        && !query.trim().is_empty()
+        && (agent || query_consent.is_some())
+        && embedding::enabled_for(&st, &authorized.project);
+    let clamped = limit.unwrap_or(10).clamp(1, 30);
+    let candidates = if can_escalate {
+        clamped.max(30)
+    } else {
+        clamped
+    };
+
+    let step = {
+        let dir = st.hangar_dir.clone();
+        let state = st.clone();
+        let path = authorized.cwd.clone();
+        let home = st.accounts.env.home.clone();
+        let generation = authorized.generation;
+        let check = authorized.clone();
+        let query_local = query.clone();
+        tokio::task::spawn_blocking(move || {
+            access::in_project(&dir, generation, &path, |store| {
+                let root = dir.join("memory");
+                if store.project_id()? != check.project {
+                    return Err(Error::ScopeChanged);
+                }
+                if privacy::excluded(&dir, check.identity())
+                    || crate::machine_move::guard::blocks(&home, &check.name)
+                {
+                    return Err(Error::UnknownProject);
+                }
+                let local = store.search_local_bounded(&query_local, clamped, candidates)?;
+                if !local.confident && can_escalate {
+                    return Ok(Step::Escalate(local));
+                }
+                let mut result = embedding::local_results(local, &query_local, limit);
+                if agent {
+                    layers::append_search(&root, &query_local, clamped, &mut result)?;
+                }
+                if !agent {
+                    result["paused"] = json!(settings::paused(&root, &check.project));
+                    result["storage_path"] = json!(store.path().to_string_lossy());
+                    embedding::attach_status(&state, store, &mut result, available);
+                }
+                if agent && result["notes"].as_array().is_some_and(|a| !a.is_empty()) {
+                    privacy::disclose(&dir, check.identity())?;
+                }
+                Ok(Step::Done(result))
+            })
+        })
+        .await
+        .map_err(|_| Error::Unavailable)??
+    };
+
+    let mut result = match step {
+        Step::Done(result) => result,
+        Step::Escalate(local) => {
+            let vector = embedding::query(
+                &st,
+                &authorized,
+                &query,
+                if agent {
+                    None
+                } else {
+                    query_consent.as_deref()
+                },
+            )
+            .await;
+            let dir = st.hangar_dir.clone();
+            let state = st.clone();
+            let path = authorized.cwd.clone();
+            let home = st.accounts.env.home.clone();
+            let generation = authorized.generation;
+            let check = authorized.clone();
+            tokio::task::spawn_blocking(move || {
+                access::in_project(&dir, generation, &path, |store| {
+                    let root = dir.join("memory");
+                    if store.project_id()? != check.project {
+                        return Err(Error::ScopeChanged);
+                    }
+                    if privacy::excluded(&dir, check.identity())
+                        || crate::machine_move::guard::blocks(&home, &check.name)
+                    {
+                        return Err(Error::UnknownProject);
+                    }
+                    let mut result =
+                        embedding::results_with_local(&state, store, &query, limit, local, vector)?;
+                    if agent {
+                        layers::append_search(&root, &query, clamped, &mut result)?;
+                    }
+                    if !agent {
+                        result["paused"] = json!(settings::paused(&root, &check.project));
+                        result["storage_path"] = json!(store.path().to_string_lossy());
+                        embedding::attach_status(&state, store, &mut result, available);
+                    }
+                    if agent && result["notes"].as_array().is_some_and(|a| !a.is_empty()) {
+                        privacy::disclose(&dir, check.identity())?;
+                    }
+                    Ok(result)
+                })
+            })
+            .await
+            .map_err(|_| Error::Unavailable)??
+        }
+    };
+
+    let current = scope(&st, name).await?;
+    if current != authorized {
+        return Err(Error::ScopeChanged);
+    }
+    if !agent {
+        result["scope_id"] = json!(current.project);
+    }
+    Ok(result)
+}
+
+fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
     Ok(match action {
         Action::Export => {
             use base64::Engine;
@@ -655,14 +1126,16 @@ fn perform(store: &Store, action: Action) -> Result<Value, Error> {
         Action::Preview {
             markdown,
             okf_base64,
-        } => json!(preview(markdown, okf_base64)?),
+            claude_project,
+        } => json!(preview(markdown, okf_base64, claude_project, home)?),
         Action::Import {
             markdown,
             okf_base64,
+            claude_project,
             digest,
             selected,
         } => {
-            let data = preview(markdown, okf_base64)?;
+            let data = preview(markdown, okf_base64, claude_project, home)?;
             let (batch, imported) = portable::import(store, data, &digest, selected)?;
             json!({"batch":batch,"imported":imported})
         }
@@ -670,9 +1143,15 @@ fn perform(store: &Store, action: Action) -> Result<Value, Error> {
             portable::undo(store, &batch)?;
             json!({"undone":true})
         }
-        Action::Read { id } => json!({"note":store.read_hit(&id)?}),
+        Action::Read { id } => {
+            if let Some(meta) = store.read_meta_doc(&id)? {
+                json!({"note": meta})
+            } else {
+                json!({"note": store.read_hit(&id)?})
+            }
+        }
         Action::History { id } => json!({"notes":store.history(&id)?}),
-        Action::Save { note } => json!({"note":store.save(note)?}),
+        Action::Save { note } => json!({"note":store.save(note.into_draft())?}),
         Action::Forget {
             id,
             expected_revision,
@@ -685,16 +1164,22 @@ fn perform(store: &Store, action: Action) -> Result<Value, Error> {
     })
 }
 
-fn preview(markdown: Option<String>, archive: Option<String>) -> Result<portable::Preview, Error> {
-    match (markdown, archive) {
-        (Some(md), None) => portable::preview(&md),
-        (None, Some(data)) => {
+fn preview(
+    markdown: Option<String>,
+    archive: Option<String>,
+    claude_project: Option<String>,
+    home: &Path,
+) -> Result<portable::Preview, Error> {
+    match (markdown, archive, claude_project) {
+        (Some(md), None, None) => portable::preview(&md),
+        (None, Some(data), None) => {
             use base64::Engine;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(data)
                 .map_err(|_| Error::Invalid)?;
             portable::okf(&bytes)
         }
+        (None, None, Some(folder)) => portable::preview_claude(home, &folder),
         _ => Err(Error::Invalid),
     }
 }
@@ -713,7 +1198,10 @@ pub(crate) async fn tool(
             None | Some(Value::Bool(false)) => "read",
             _ => return Err(invalid()),
         },
-        "memory_forget" => "forget",
+        "memory_forget" => {
+            raw.insert("confirm".into(), Value::Bool(true));
+            "forget"
+        }
         "memory_save" => {
             if raw.get("kind").is_some_and(|v| v == "summary") {
                 return Err(invalid());
@@ -731,6 +1219,8 @@ pub(crate) async fn tool(
         .await
         .map_err(|e| e.to_string())
 }
+
+mod layers;
 
 #[cfg(test)]
 mod tests;

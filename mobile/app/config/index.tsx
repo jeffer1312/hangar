@@ -40,7 +40,7 @@ const DEVICE: Page[] = [
   { route: UPDATES, icon: 'Sparkles', title: m.updates_history_title, rows: [] },
   { route: MANUAL, icon: 'BookOpen', title: m.manual_title, rows: [] },
   { route: '/config/sobre', icon: 'Info', title: m.native_settings_page_about,
-    rows: [m.atualizar_versao, m.config_sobre_servidor, m.atualizar_versao_servidor] },
+    rows: [m.atualizar_versao, m.config_sobre_servidor, m.atualizar_versao_servidor, m.native_tours_menu_title] },
 ];
 // O diário é do servidor escolhido no seletor, não do aparelho.
 const SERVER: Page[] = [
@@ -95,7 +95,8 @@ function search(query: string, device: Page[]) {
     if (fold(title).includes(q)) found.push({ key: p.route, route: p.route, label: title });
     for (const row of p.rows) {
       const r = row();
-      if (fold(r).includes(q)) found.push({ key: `${p.route}:${r}`, route: p.route, label: `${title} › ${r}` });
+      const terms = row === m.native_tours_menu_title ? [r, m.tutorials_all()] : [r];
+      if (terms.some((term) => fold(term).includes(q))) found.push({ key: `${p.route}:${r}`, route: p.route, label: `${title} › ${r}` });
     }
   }
   return found;

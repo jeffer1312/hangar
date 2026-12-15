@@ -25,15 +25,20 @@ use crate::routes::AppState;
 
 pub(super) use depot::deposit;
 pub(super) use protocol::exchange;
+pub(super) use protocol::{call, link, parse};
 pub(crate) use worker::spawn;
 
 pub(super) const EXCHANGE: &str = "/api/memory/exchange";
 pub(super) const DEPOSIT: &str = "/api/memory/deposit";
+pub(super) const LINK: &str = "/api/memory/link";
 const LIMIT: usize = 512 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Service {
-    pub(super) wake: Notify,
+    pub(crate) wake: Notify,
+    /// Une a gravação das escolhas da memória ao carimbo delas: a escolha feita aqui e a que
+    /// chega de outra máquina não se cruzam.
+    pub(super) choices: tokio::sync::Mutex<()>,
     #[cfg(test)]
     key: Option<Arc<Identity>>,
 }
@@ -71,28 +76,6 @@ pub(super) fn owner_device(st: &AppState, parts: &Parts) -> bool {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Command {
     Status,
-    Offer {
-        peer: String,
-    },
-    Inspect {
-        peer: String,
-        card: String,
-    },
-    Approve {
-        peer: String,
-        local_card: String,
-        card: String,
-        relay: Option<String>,
-    },
-    Pause {
-        peer: String,
-        local_card: String,
-        paused: bool,
-    },
-    Revoke {
-        peer: String,
-        local_card: String,
-    },
     Retry {
         peer: String,
         local_card: String,
@@ -105,10 +88,6 @@ pub(crate) enum Command {
     Host {
         enabled: bool,
     },
-    Resolve {
-        id: String,
-        hash: String,
-    },
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -117,6 +96,9 @@ struct Book {
     generation: u64,
     hosting: bool,
     links: Vec<Link>,
+    /// Vínculos trocados nesta leitura, com lotes que o depósito ainda guarda para apagar.
+    #[serde(skip)]
+    retired: Vec<Link>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -124,6 +106,8 @@ struct Link {
     local: Card,
     remote: Option<Card>,
     relay: Option<String>,
+    /// Sempre falso: a pausa saiu do vínculo, mas a versão anterior exige o campo.
+    #[serde(default)]
     paused: bool,
     epoch: u64,
     confirmed: Cursor,
@@ -133,6 +117,20 @@ struct Link {
 }
 
 impl Link {
+    fn new(local: Card, relay: Option<String>) -> Self {
+        Self {
+            local,
+            remote: None,
+            relay,
+            paused: false,
+            epoch: 0,
+            confirmed: Cursor::default(),
+            pending: vec![],
+            cleanup: vec![],
+            problem: None,
+        }
+    }
+
     fn retire_pending(&mut self) {
         self.cleanup
             .extend(self.pending.drain(..).map(|item| item.ticket));
@@ -215,6 +213,87 @@ impl Book {
         Ok(())
     }
 
+    /// O cartão local fica gravado antes de ir para a outra máquina: quando as duas oferecem
+    /// o mesmo escopo ao mesmo tempo, cada uma responde com o cartão que já mandou. Diz também
+    /// se o vínculo é novo e precisa ser gravado.
+    fn offer(
+        &mut self,
+        key: &Identity,
+        machine: &str,
+        peer: &str,
+        scope: &str,
+    ) -> Result<(Card, bool), Error> {
+        let (index, created) = self.slot(key, machine, peer, scope)?;
+        Ok((self.links[index].local.clone(), created))
+    }
+
+    fn slot(
+        &mut self,
+        key: &Identity,
+        machine: &str,
+        peer: &str,
+        scope: &str,
+    ) -> Result<(usize, bool), Error> {
+        if let Some(index) = self.links.iter().position(|v| {
+            v.local.scope() == scope && v.local.peer() == peer && v.local.machine() == machine
+        }) {
+            key.verify_local(&self.links[index].local)?;
+            return Ok((index, false));
+        }
+        // O depósito é escolhido por máquina: o projeto novo usa o mesmo dos outros com ela.
+        let relay = self
+            .links
+            .iter()
+            .find(|v| v.local.peer() == peer)
+            .and_then(|v| v.relay.clone());
+        // O cartão emitido com o nome anterior desta máquina dá lugar a um novo, e o que o
+        // vínculo antigo deixou no depósito se apaga.
+        let (stale, kept) = std::mem::take(&mut self.links).into_iter().partition(|v| {
+            v.local.scope() == scope && v.local.peer() == peer && v.local.machine() != machine
+        });
+        self.links = kept;
+        self.retired.extend::<Vec<Link>>(stale);
+        self.links
+            .push(Link::new(key.card(machine, peer, scope)?, relay));
+        Ok((self.links.len() - 1, true))
+    }
+
+    /// Os vínculos trocados que deixaram lotes num depósito.
+    fn take_retired(&mut self) -> Vec<Link> {
+        std::mem::take(&mut self.retired)
+            .into_iter()
+            .filter(|old| old.remote.is_some() && old.relay.is_some())
+            .collect()
+    }
+
+    /// Aprova o cartão da outra máquina da frota para o mesmo escopo. Um cartão novo dela
+    /// (identidade refeita, backup restaurado) substitui o anterior e recomeça o envio.
+    fn approve(
+        &mut self,
+        root: &Path,
+        key: &Identity,
+        machine: &str,
+        remote: Card,
+    ) -> Result<Card, Error> {
+        let (index, _) = self.slot(key, machine, remote.machine(), remote.scope())?;
+        let link = &mut self.links[index];
+        let local = link.local.clone();
+        if link.remote.as_ref() == Some(&remote) {
+            return Ok(local);
+        }
+        key.mailbox(&link.local, &remote)?;
+        if link.remote.is_some() {
+            link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
+            link.confirmed = Cursor::default();
+            link.retire_pending();
+        }
+        link.remote = Some(remote);
+        let file = authorization(root, link)?;
+        std::fs::create_dir_all(file.parent().ok_or(Error::Unavailable)?)?;
+        atomic_write(&file, link.channel()?.as_bytes())?;
+        Ok(local)
+    }
+
     fn find(&mut self, scope: &str, peer: &str, card: &str) -> Result<&mut Link, Error> {
         let link = self
             .links
@@ -247,32 +326,6 @@ async fn locked<T: Send + 'static>(
     .map_err(|_| Error::Unavailable)?
 }
 
-pub(super) async fn command_key(
-    st: &AppState,
-    command: &Command,
-    generation: u64,
-) -> Result<Option<Arc<Identity>>, Error> {
-    let create = match command {
-        Command::Offer { .. } => {
-            locked(st, generation, |_, book| Ok(book.links.is_empty())).await?
-        }
-        Command::Approve { .. } => false,
-        _ => return Ok(None),
-    };
-    st.memory_sync.key(create).await.map(Some)
-}
-
-fn display_code(card: &Card) -> String {
-    let hash = card.fingerprint();
-    format!(
-        "{} {} {} {}",
-        &hash[..8],
-        &hash[8..16],
-        &hash[16..24],
-        &hash[24..32]
-    )
-}
-
 fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Result<(), Error> {
     if relay
         .as_ref()
@@ -283,19 +336,24 @@ fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Resul
     Ok(())
 }
 
+/// Esta máquina e as outras máquinas ativas da frota.
+pub(in crate::memory) fn fleet(st: &AppState) -> (String, Vec<String>) {
+    let machine = st.current_server_id();
+    let mut peers = st.peers.enabled_ids();
+    peers.retain(|id| id != &machine);
+    (machine, peers)
+}
+
 pub(super) fn manage(
     st: &Arc<AppState>,
     root: &Path,
     generation: u64,
     store: &Store,
     command: Command,
-    key: Option<&Identity>,
 ) -> Result<Value, Error> {
     let mut book = Book::read(root, generation)?;
     let scope = store.project_id()?;
-    let machine = st.current_server_id();
-    let mut peers = st.peers.enabled_ids();
-    peers.retain(|id| id != &machine);
+    let (machine, peers) = fleet(st);
     let blocked = |link: &Link| {
         if settings::paused(root, scope) {
             Some("capture")
@@ -306,20 +364,9 @@ pub(super) fn manage(
             None
         }
     };
-    let mut preview = Value::Null;
-    let mut purge = None;
-    let changed = !matches!(command, Command::Status | Command::Inspect { .. });
+    let mut purge = Vec::new();
+    let changed = !matches!(command, Command::Status);
     let stop_hosting = matches!(command, Command::Host { enabled: false });
-    let remote_card = |peer: &str, card: &str| {
-        let remote = Card::decode(card.trim())?;
-        if remote.machine() != peer
-            || remote.peer() != machine
-            || !peers.iter().any(|id| id == peer)
-        {
-            return Err(Error::Invalid);
-        }
-        Ok(remote)
-    };
     match command {
         Command::Status => (),
         Command::Host { enabled } => {
@@ -329,80 +376,9 @@ pub(super) fn manage(
             }
             book.hosting = enabled;
         }
-        Command::Offer { peer } => {
-            if machine.is_empty() || !peers.contains(&peer) {
-                return Err(Error::Invalid);
-            }
-            if book
-                .links
-                .iter()
-                .any(|v| v.local.scope() == scope && v.local.peer() == peer)
-            {
-                return Err(Error::Conflict);
-            }
-            let key = key.ok_or(Error::Unavailable)?;
-            for existing in &book.links {
-                key.verify_local(&existing.local)?
-            }
-            let local = key.card(&machine, &peer, scope)?;
-            book.links.push(Link {
-                local,
-                remote: None,
-                relay: None,
-                paused: false,
-                epoch: 0,
-                confirmed: Cursor::default(),
-                pending: vec![],
-                cleanup: vec![],
-                problem: None,
-            });
-        }
-        Command::Inspect { peer, card } => {
-            let remote = remote_card(&peer, &card)?;
-            preview = json!({"machine":remote.machine(),"scope":remote.scope(),"fingerprint":display_code(&remote)});
-        }
-        Command::Approve {
-            peer,
-            local_card,
-            card,
-            relay,
-        } => {
-            validate_relay(&peers, &peer, &relay)?;
-            let remote = remote_card(&peer, &card)?;
-            let link = book.find(scope, &peer, &local_card)?;
-            if link.remote.is_some() || link.local.machine() != machine {
-                return Err(Error::Conflict);
-            }
-            key.ok_or(Error::Unavailable)?
-                .mailbox(&link.local, &remote)?;
-            link.remote = Some(remote);
-            link.relay = relay;
-            let file = authorization(root, link)?;
-            std::fs::create_dir_all(file.parent().ok_or(Error::Unavailable)?)?;
-            atomic_write(&file, link.channel()?.as_bytes())?;
-        }
-        Command::Pause {
-            peer,
-            local_card,
-            paused,
-        } => {
-            let link = book.find(scope, &peer, &local_card)?;
-            link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
-            link.paused = paused;
-        }
-        Command::Revoke { peer, local_card } => {
-            let target = book.find(scope, &peer, &local_card)?.clone();
-            match std::fs::remove_file(authorization(root, &target)?) {
-                Ok(()) => (),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e.into()),
-            }
-            book.links.retain(|v| v.local != target.local);
-            purge = Some(target);
-        }
         Command::Retry { peer, local_card } => {
             let link = book.find(scope, &peer, &local_card)?;
-            if link.paused || link.remote.is_none() || blocked(link).is_some() {
+            if link.remote.is_none() || blocked(link).is_some() {
                 return Err(Error::Disabled);
             }
             link.problem = None;
@@ -417,18 +393,19 @@ pub(super) fn manage(
             relay,
         } => {
             validate_relay(&peers, &peer, &relay)?;
-            let link = book.find(scope, &peer, &local_card)?;
-            if link.relay != relay {
-                purge = Some(link.clone());
+            book.find(scope, &peer, &local_card)?;
+            // Vale para todos os projetos e camadas ligados a essa máquina.
+            for link in book
+                .links
+                .iter_mut()
+                .filter(|v| v.local.peer() == peer && v.relay != relay)
+            {
+                purge.push(link.clone());
                 link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
-                link.relay = relay;
+                link.relay.clone_from(&relay);
                 link.pending.clear();
                 link.cleanup.clear();
             }
-        }
-        Command::Resolve { id, hash } => {
-            replica::resolve(store, &id, &hash)?;
-            st.embeddings.changed();
         }
     }
     if changed {
@@ -436,11 +413,10 @@ pub(super) fn manage(
         if stop_hosting {
             depot::clear(root)?;
         }
-        if let Some(old) = purge
-            && old.remote.is_some()
-            && old.relay.is_some()
-        {
-            worker::purge(st.clone(), old);
+        for old in purge {
+            if old.remote.is_some() && old.relay.is_some() {
+                worker::purge(st.clone(), old);
+            }
         }
         st.memory_sync.wake.notify_one();
     }
@@ -463,14 +439,14 @@ pub(super) fn manage(
             .find(|item| item.attempt.is_none())
             .map_or(0, |item| item.end.seq);
         links.push(json!({
-            "peer":link.local.peer(),"card":link.local.encode()?,"fingerprint":display_code(&link.local),
-            "approved":link.remote.is_some(),"paused":link.paused,"blocked":blocked(link),"relay":link.relay,
+            "peer":link.local.peer(),"card":link.local.encode()?,
+            "approved":link.remote.is_some(),"blocked":blocked(link),"relay":link.relay,
             "confirmed":confirmed,"deposited":deposited,"pending":stats.head.seq.saturating_sub(confirmed),
             "received":received,"problem":link.problem
         }));
     }
     Ok(
         json!({"machine":machine,"peers":peers,"hosting":book.hosting,"notes":stats.notes,
-        "head":stats.head.seq,"links":links,"conflicts":stats.conflicts,"preview":preview}),
+        "head":stats.head.seq,"links":links}),
     )
 }

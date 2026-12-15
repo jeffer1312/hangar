@@ -245,6 +245,39 @@ async fn codex_terminal_admission_proves_the_pid_and_fences_another_life() {
     registry.close("codex-key",1).await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_reopen_at_the_same_generation_sends_initialize_past_a_spent_bootstrap() {
+    use hangar_server::runtime::queue::Status;
+    // O passo fechou recusado, ou ficou incerto com a queda do socket: nos dois a fila não o reenvia.
+    for spent in [Status::Rejected,Status::Unknown] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = fake_app_server(true).await;
+        let mut child = app_server_process(&server.endpoint);
+        let target = codex_terminal_target(dir.path(),&server.endpoint,child.id());
+        {
+            let lease = acquire_lease(&target.lease_path).unwrap();
+            let mut store = Store::open(&target.state_path,&target.projection_dir,State::new("codex-key",1,"cx-proof",vec![])).unwrap();
+            let (boot,init) = ("bootstrap:codex-key:1","bootstrap:codex-key:1:initialize");
+            store.exec(1,"boot",clock(),Action::Prepare { id:boot.into(),payload:json!({"kind":"bootstrap"}),entry_id:None }).unwrap();
+            store.exec(1,"boot-dispatch",clock(),Action::BeginDispatch { id:boot.into(),wire_id:"wire-boot".into(),staged:false }).unwrap();
+            store.exec(1,"init",clock(),Action::Prepare { id:init.into(),
+                payload:json!({"kind":"phase","frame":{"jsonrpc":"2.0","id":"hangar:1:1","method":"initialize","params":{}}}),entry_id:None }).unwrap();
+            store.exec(1,"init-dispatch",clock(),Action::BeginDispatch { id:init.into(),wire_id:"wire-init".into(),staged:false }).unwrap();
+            store.exec(1,"init-finish",clock(),Action::Finish { id:init.into(),status:spent,result:json!({"operation_id":init,"payload":null}) }).unwrap();
+            drop(lease);
+        }
+        let registry = registry().await;
+        registry.open_codex_terminal(target).await.unwrap();
+        server.wait_method(1,"initialize").await;
+        let snapshot = registry.handle("codex-key",1).await.unwrap().snapshot().await.unwrap();
+        assert!(snapshot["error"].is_null(),"{spent:?}: a reabertura não entra em erro: {}",snapshot["error"]);
+        registry.close("codex-key",1).await.unwrap();
+        drop(crate::lease_when_free(&dir.path().join("codex-key.lock")));
+        child.kill().unwrap(); child.wait().unwrap();
+    }
+}
+
 fn clock() -> ClockSample { ClockSample { monotonic_s:0.0,epoch_s:1_800_000_000.0 } }
 
 #[tokio::test]

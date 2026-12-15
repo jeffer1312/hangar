@@ -8,7 +8,8 @@ use toml::Table;
 
 pub const MODE: &str = "codex-recall-hook";
 pub(crate) const MARKERS: &str = ".hangar-recall";
-const EVENTS: [(&str, &str); 4] = [
+const EVENTS: [(&str, &str); 5] = [
+    ("SessionStart", "session_start"),
     ("UserPromptSubmit", "user_prompt_submit"),
     ("PostToolUse", "post_tool_use"),
     ("Stop", "stop"),
@@ -18,7 +19,8 @@ const EVENTS: [(&str, &str); 4] = [
 #[derive(Deserialize)]
 struct Event {
     session_id: String,
-    turn_id: String,
+    /// Ausente no SessionStart, que abre a conversa fora de qualquer turno.
+    turn_id: Option<String>,
     hook_event_name: String,
     prompt: Option<String>,
     agent_id: Option<serde::de::IgnoredAny>,
@@ -127,14 +129,17 @@ fn overrides(program: &str, key: &str, windows: bool) -> Table {
             "exit 0"
         };
         let command = format!("{base} || {fallback}");
+        // A abertura monta as três camadas; o recall só lê o que o servidor já separou.
+        let timeout = if event == "SessionStart" { 5 } else { 2 };
         // O Codex confere o JSON canônico do grupo, incluindo o padrão de async.
         let declaration = json!({"event_name":label,"hooks":[
-            {"async":false,"command":command,"timeout":2,"type":"command"}
+            {"async":false,"command":command,"timeout":timeout,"type":"command"}
         ]});
         let hash = hangar_core::ids::sha256_hex(declaration.to_string().as_bytes());
         let trusted = toml::toml! { trusted_hash = (format!("sha256:{hash}")) };
         state.insert(format!("{source}:{label}:0:0"), trusted.into());
-        let group = toml::toml! { hooks = [{type = "command", command = (command), timeout = 2}] };
+        let group =
+            toml::toml! { hooks = [{type = "command", command = (command), timeout = (timeout)}] };
         flags.insert(
             format!("hooks.{event}"),
             toml::Value::Array(vec![group.into()]),
@@ -153,18 +158,26 @@ fn handle(
     if event.agent_id.is_some() || event.parent_thread_id.is_some() {
         return None;
     }
+    let sid = &event.session_id;
+    if event.hook_event_name == "SessionStart" {
+        // Toda origem abre uma conversa nova para o modelo, inclusive o fork.
+        let response = request(sid, json!({"action":"brief"}))?;
+        let text = hangar_agent_hooks::context_text(&response)?;
+        return Some(json!({"hookSpecificOutput":{
+            "hookEventName":"SessionStart","additionalContext":text
+        }}));
+    }
     let name = match event.hook_event_name.as_str() {
         "Interrupt" => "Stop",
         name @ ("UserPromptSubmit" | "PostToolUse" | "Stop") => name,
         _ => return None,
     };
     // Mesma pasta dos marcadores já podados por identidade da conversa.
-    let sid = &event.session_id;
     let text = hangar_agent_hooks::recall(
         &marker_base(home).join(MARKERS),
         sid,
         name,
-        Some(&event.turn_id),
+        Some(event.turn_id.as_deref()?),
         event.prompt.as_deref(),
         |body| request(sid, body),
     )?;
