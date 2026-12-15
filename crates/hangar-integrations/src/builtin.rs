@@ -3,45 +3,93 @@
 mod slack;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use rmcp::model::ErrorCode;
 use rmcp::{ServerHandler, ServiceExt};
-use serde::Serialize;
 use tokio::io::DuplexStream;
 use zeroize::Zeroizing;
 
+use hangar_core::net::http_client;
+
+use crate::catalog::HangarAppOAuth;
 use crate::client::{ClientError, TokenRefresher};
 use crate::model::BuiltinService;
+use crate::oauth::{OAuthError, TokenResponse};
 
 const DUPLEX_BUFFER_BYTES: usize = 64 * 1024;
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Erro MCP do serviço nativo quando o login caiu; o gerenciador o traduz em [`ClientError::AuthExpired`].
 pub(crate) const AUTH_EXPIRED_CODE: ErrorCode = ErrorCode(-32_041);
 
+/// Cliente HTTP dos serviços nativos, um só para os gerenciadores, e a base da Web API do Slack.
+#[derive(Clone)]
+pub struct BuiltinApi {
+    http: reqwest::Client,
+    /// Outra base no lugar da do provedor (dublê em teste).
+    slack_base: Option<String>,
+}
+
 /// Token de usuário de uma integração nativa e quem o renova quando o provedor o recusa.
-pub struct BuiltinAuth {
-    pub integration_id: String,
-    pub access_token: Zeroizing<String>,
-    pub refresher: Option<Arc<dyn TokenRefresher>>,
+pub(crate) struct BuiltinAuth {
+    pub(crate) integration_id: String,
+    pub(crate) access_token: Zeroizing<String>,
+    pub(crate) refresher: Option<Arc<dyn TokenRefresher>>,
 }
 
 /// Time e usuário donos do token, como o provedor os informa.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltinAccount {
     pub team: String,
     pub user: String,
 }
 
+impl BuiltinApi {
+    /// Fala com a Web API do Slack em `base` (`{base}/oauth.v2.access`, `{base}/auth.test`…), para dublê em teste.
+    pub fn with_slack_base(base: impl Into<String>) -> Self {
+        Self { slack_base: Some(base.into()), ..Self::default() }
+    }
+
+    /// Endpoint de token do app do Hangar: o do preset, ou o da base trocada.
+    pub(crate) fn token_url(&self, app: &HangarAppOAuth) -> String {
+        match (app.service, &self.slack_base) {
+            (BuiltinService::Slack, Some(base)) => format!("{base}/oauth.v2.access"),
+            (BuiltinService::Slack, None) => app.token_url.clone(),
+        }
+    }
+}
+
+impl Default for BuiltinApi {
+    fn default() -> Self {
+        let http = http_client()
+            .timeout(HTTP_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { http, slack_base: None }
+    }
+}
+
+impl BuiltinAccount {
+    /// Rótulo exibido da conta, `"<time> · <usuário>"` sem as partes vazias; `None` sem nenhuma.
+    pub fn label(&self) -> Option<String> {
+        let parts: Vec<&str> = [self.team.as_str(), self.user.as_str()]
+            .into_iter()
+            .filter(|part| !part.trim().is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
 /// Sobe o servidor MCP do serviço numa tarefa do processo e devolve a ponta do cliente, que vira
 /// transporte rmcp direto (`client_info().serve(stream)`). O servidor termina quando a ponta fecha.
-/// `api_base` troca a API do provedor (dublê em teste).
 ///
 /// # Panics
 ///
 /// Fora de um runtime tokio.
-pub fn serve_builtin(service: BuiltinService, api_base: Option<&str>, auth: BuiltinAuth) -> DuplexStream {
+pub(crate) fn serve_builtin(service: BuiltinService, api: &BuiltinApi, auth: BuiltinAuth) -> DuplexStream {
     match service {
-        BuiltinService::Slack => spawn(slack_server(api_base, auth)),
+        BuiltinService::Slack => spawn(slack_server(api, auth)),
     }
 }
 
@@ -51,18 +99,37 @@ pub fn serve_builtin(service: BuiltinService, api_base: Option<&str>, auth: Buil
 ///
 /// [`ClientError::AuthExpired`] quando o provedor recusa o token e a renovação falha ou falta;
 /// [`ClientError::Transport`] nas demais falhas do provedor.
-pub async fn builtin_account(
+pub(crate) async fn builtin_account(
     service: BuiltinService,
-    api_base: Option<&str>,
+    api: &BuiltinApi,
     auth: BuiltinAuth,
 ) -> Result<BuiltinAccount, ClientError> {
     match service {
-        BuiltinService::Slack => slack_server(api_base, auth).account().await,
+        BuiltinService::Slack => slack_server(api, auth).account().await,
     }
 }
 
-fn slack_server(api_base: Option<&str>, auth: BuiltinAuth) -> slack::SlackServer {
-    slack::SlackServer::new(api_base.unwrap_or(slack::SLACK_API_BASE), auth)
+/// Separador dos escopos na URL de autorização do app do Hangar.
+pub(crate) fn scope_separator(service: BuiltinService) -> &'static str {
+    match service {
+        BuiltinService::Slack => slack::SCOPE_SEPARATOR,
+    }
+}
+
+/// Token de usuário na resposta do endpoint de token do app do Hangar.
+///
+/// # Errors
+///
+/// [`OAuthError`] quando o provedor recusa a troca ou a resposta não traz o token.
+pub(crate) fn user_token(service: BuiltinService, body: &[u8]) -> Result<TokenResponse, OAuthError> {
+    match service {
+        BuiltinService::Slack => slack::user_token(body),
+    }
+}
+
+fn slack_server(api: &BuiltinApi, auth: BuiltinAuth) -> slack::SlackServer {
+    let base = api.slack_base.as_deref().unwrap_or(slack::SLACK_API_BASE);
+    slack::SlackServer::new(api.http.clone(), base, auth)
 }
 
 fn spawn<S: ServerHandler>(server: S) -> DuplexStream {

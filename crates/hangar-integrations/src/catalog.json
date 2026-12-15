@@ -156,6 +156,7 @@
     "requires_loopback_redirect": false,
     "setup_guide": null,
     "hangar_app": {
+      "service": "slack",
       "client_id": "12894633499463.12909866880946",
       "authorize_url": "https://slack.com/oauth/v2/authorize",
       "token_url": "https://slack.com/api/oauth.v2.access",

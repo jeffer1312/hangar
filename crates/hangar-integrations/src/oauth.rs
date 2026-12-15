@@ -18,10 +18,11 @@ use zeroize::Zeroizing;
 
 use hangar_core::net::http_client;
 
+use crate::builtin::{self, BuiltinApi, BuiltinAuth, builtin_account};
 use crate::catalog::{HangarAppOAuth, find_preset, is_google_workspace_client};
 use crate::client::{ClientError, TokenRefresher};
 use crate::model::{
-    AuthConfig, IntegrationConfig, IntegrationStatus, Transport, config_fingerprint,
+    AuthConfig, BuiltinService, IntegrationConfig, IntegrationStatus, Transport, config_fingerprint,
 };
 use crate::registry::{IntegrationRegistry, RegistryError};
 use crate::secrets::{IntegrationSecrets, OAuthTokens, SecretStore, SecretStoreError};
@@ -111,7 +112,7 @@ pub struct OAuthManager {
     pending: StdMutex<HashMap<String, PendingAuth>>,
     refresh_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     state_ttl: Duration,
-    hangar_app_token_url: Option<String>,
+    builtin: BuiltinApi,
 }
 
 /// Tentativa pendente em memória; não implementa `Debug` para proteger `code_verifier` e `client_secret`.
@@ -131,7 +132,8 @@ struct PendingAuth {
     persist_client_id: bool,
     /// Verdadeiro apenas para registro DCR (não CIMD), evitando reutilizar URL CIMD como DCR.
     is_dcr: bool,
-    hangar_app: bool,
+    /// Serviço do app do Hangar; ausente no login de um MCP.
+    hangar_app: Option<BuiltinService>,
     created_at: Instant,
 }
 
@@ -181,7 +183,7 @@ struct DcrRegistrationResponse {
 }
 
 #[derive(Deserialize)]
-struct TokenResponse {
+pub(crate) struct TokenResponse {
     access_token: String,
     #[serde(default)]
     refresh_token: Option<String>,
@@ -191,32 +193,6 @@ struct TokenResponse {
     token_type: Option<String>,
     #[serde(default)]
     scope: Option<String>,
-}
-
-/// Resposta do `oauth.v2.access` do Slack: erro vem com HTTP 200 e `ok: false`; na troca do código o token do
-/// usuário vem em `authed_user`, na renovação vem no topo.
-#[derive(Deserialize)]
-struct SlackTokenEnvelope {
-    ok: bool,
-    #[serde(default)]
-    error: Option<String>,
-    #[serde(default)]
-    authed_user: Option<TokenResponse>,
-    #[serde(default)]
-    team: Option<SlackTeam>,
-}
-
-#[derive(Deserialize)]
-struct SlackTeam {
-    #[serde(default)]
-    name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SlackAuthTest {
-    ok: bool,
-    #[serde(default)]
-    user: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -256,7 +232,7 @@ impl OAuthManager {
             pending: StdMutex::new(HashMap::new()),
             refresh_locks: StdMutex::new(HashMap::new()),
             state_ttl: DEFAULT_STATE_TTL,
-            hangar_app_token_url: None,
+            builtin: BuiltinApi::default(),
         }
     }
 
@@ -266,9 +242,9 @@ impl OAuthManager {
         self
     }
 
-    /// Troca o endpoint de token do app do Hangar (o do preset) por outro, para testes com servidor falso.
-    pub fn with_hangar_app_token_url(mut self, token_url: impl Into<String>) -> Self {
-        self.hangar_app_token_url = Some(token_url.into());
+    /// Usa este cliente das APIs dos serviços nativos (o mesmo do [`crate::McpClientManager`]).
+    pub fn with_builtin_api(mut self, api: BuiltinApi) -> Self {
+        self.builtin = api;
         self
     }
 
@@ -316,62 +292,61 @@ impl OAuthManager {
             .get(integration_id)?
             .ok_or_else(|| OAuthError::NotFound(integration_id.to_owned()))?;
         let target = self.login_target(&config)?;
-        let hangar_app = matches!(target, LoginTarget::HangarApp(_));
         let config_fp = config_fingerprint(&config);
-        let redirect = match &target {
-            // O retorno hangar:// cai no app do aparelho que abriu o login: nenhum aparelho precisa do desktop.
-            LoginTarget::HangarApp(app) => ResolvedRedirect {
-                redirect_uri: app.redirect_uri.clone(),
-                handoff_reason: None,
-            },
-            LoginTarget::Mcp(_) => resolve_redirect(&config, &input)?,
-        };
-        let (authorization_endpoint, token_endpoint, resource_uri, creds, scope_param) = match target
-        {
-            LoginTarget::HangarApp(app) => (
-                app.authorize_url,
-                app.token_url,
-                None,
-                ClientCredentials {
-                    client_id: app.client_id,
-                    client_secret: None,
-                    scopes: app.scopes,
-                    persist_client_id: false,
-                    is_dcr: false,
-                },
-                app.scope_param,
-            ),
-            LoginTarget::Mcp(mcp_url) => {
-                let canonical_resource = canonical_resource_uri(mcp_url, false)?;
-                let metadata = self
-                    .discover_metadata(mcp_url, is_google_workspace_client(&config))
-                    .await?;
-                let resource_uri = metadata.ancestor_resource.clone().unwrap_or(canonical_resource);
-                let existing_secrets = self.secrets.get(integration_id).await?;
-                let creds = self
-                    .resolve_client_credentials(
-                        &config,
-                        existing_secrets.as_ref(),
-                        &metadata,
-                        &input,
-                        &redirect.redirect_uri,
+        let (redirect, authorization_endpoint, token_endpoint, resource_uri, creds, scope_param, hangar_app) =
+            match target {
+                // O retorno hangar:// cai no app do aparelho que abriu o login: nenhum aparelho precisa do desktop.
+                LoginTarget::HangarApp(app) => (
+                    ResolvedRedirect {
+                        redirect_uri: app.redirect_uri,
+                        handoff_reason: None,
+                    },
+                    app.authorize_url,
+                    app.token_url,
+                    None,
+                    ClientCredentials {
+                        client_id: app.client_id,
+                        client_secret: None,
+                        scopes: app.scopes,
+                        persist_client_id: false,
+                        is_dcr: false,
+                    },
+                    app.scope_param,
+                    Some(app.service),
+                ),
+                LoginTarget::Mcp(mcp_url) => {
+                    let redirect = resolve_redirect(&config, &input)?;
+                    let canonical_resource = canonical_resource_uri(mcp_url, false)?;
+                    let metadata = self
+                        .discover_metadata(mcp_url, is_google_workspace_client(&config))
+                        .await?;
+                    let resource_uri = metadata.ancestor_resource.clone().unwrap_or(canonical_resource);
+                    let existing_secrets = self.secrets.get(integration_id).await?;
+                    let creds = self
+                        .resolve_client_credentials(
+                            &config,
+                            existing_secrets.as_ref(),
+                            &metadata,
+                            &input,
+                            &redirect.redirect_uri,
+                        )
+                        .await?;
+                    (
+                        redirect,
+                        metadata.authorization_endpoint,
+                        metadata.token_endpoint,
+                        Some(resource_uri),
+                        creds,
+                        "scope".to_owned(),
+                        None,
                     )
-                    .await?;
-                (
-                    metadata.authorization_endpoint,
-                    metadata.token_endpoint,
-                    Some(resource_uri),
-                    creds,
-                    "scope".to_owned(),
-                )
-            }
-        };
+                }
+            };
 
         let code_verifier = Zeroizing::new(random_base64url_32()?);
         let code_challenge = pkce_s256_challenge(&code_verifier);
         let state = random_base64url_32()?;
-        // O Slack separa os escopos por vírgula; o OAuth padrão, por espaço.
-        let scope_sep = if hangar_app { "," } else { " " };
+        let scope_sep = hangar_app.map_or(" ", builtin::scope_separator);
         let scope_str = (!creds.scopes.is_empty()).then(|| creds.scopes.join(scope_sep));
 
         let mut query_params: Vec<(&str, &str)> = vec![
@@ -494,20 +469,18 @@ impl OAuthManager {
             form_params.push(("client_secret", secret.as_str()));
         }
 
-        let (token, team_name) = if entry.hangar_app {
-            self.post_hangar_app_token(&entry.token_endpoint, &form_params)
-                .await?
-        } else {
-            (
-                self.post_token_request(&entry.token_endpoint, &form_params, false)
-                    .await?,
-                None,
-            )
-        };
+        let token = self
+            .post_token_request(entry.hangar_app, &entry.token_endpoint, &form_params, false)
+            .await?;
         // Copiado antes de o token ir para o cofre: o rótulo da conta sai do `auth.test` com ele.
-        let label_access = entry
-            .hangar_app
-            .then(|| Zeroizing::new(token.access_token.clone()));
+        let account_auth = entry.hangar_app.map(|service| {
+            let auth = BuiltinAuth {
+                integration_id: entry.integration_id.clone(),
+                access_token: Zeroizing::new(token.access_token.clone()),
+                refresher: None,
+            };
+            (service, auth)
+        });
 
         let expires_at = compute_expires_at(token.expires_in);
         let fallback_scope = (!entry.scopes.is_empty()).then(|| entry.scopes.join(" "));
@@ -524,7 +497,6 @@ impl OAuthManager {
         let client_secret = entry.client_secret;
         let redirect_uri = entry.redirect_uri;
         let resource_uri = entry.resource_uri;
-        let auth_test_url = entry.hangar_app.then(|| slack_auth_test_url(&token_endpoint));
 
         // Revalida antes e sob a escrita de segredos para impedir gravação órfã ou em destino alterado.
         self.ensure_oauth_integration(&integration_id, expected_fp)?;
@@ -565,26 +537,17 @@ impl OAuthManager {
             .await?;
         persist_res?;
 
-        if let (Some(access), Some(url)) = (label_access, auth_test_url) {
-            let user = match self.slack_user_name(&url, &access).await {
-                Ok(user) => Some(user),
-                Err(reason) => {
-                    tracing::warn!(%reason, "auth.test do Slack falhou; a conta fica só com o nome do time");
+        if let Some((service, auth)) = account_auth {
+            let label = match builtin_account(service, &self.builtin, auth).await {
+                Ok(account) => account.label(),
+                Err(error) => {
+                    tracing::warn!(%error, "auth.test falhou; a conta fica sem nome");
                     None
                 }
             };
-            let label = [team_name, user]
-                .into_iter()
-                .flatten()
-                .filter(|part| !part.trim().is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
             // O rótulo é só exibição: o token já está no cofre e o login vale mesmo sem ele.
-            if let Err(error) = self
-                .registry
-                .set_account_label(&integration_id, (!label.is_empty()).then_some(label))
-            {
-                tracing::warn!(%error, "não deu para gravar o nome da conta do Slack");
+            if let Err(error) = self.registry.set_account_label(&integration_id, label) {
+                tracing::warn!(%error, "não deu para gravar o nome da conta");
             }
         }
 
@@ -695,8 +658,8 @@ impl OAuthManager {
             ));
         };
 
-        let (token_endpoint, resource_uri) = match &target {
-            LoginTarget::HangarApp(app) => (app.token_url.clone(), None),
+        let (token_endpoint, resource_uri, hangar_app) = match &target {
+            LoginTarget::HangarApp(app) => (app.token_url.clone(), None, Some(app.service)),
             LoginTarget::Mcp(mcp_url) => {
                 let canonical_resource = canonical_resource_uri(mcp_url, false)?;
                 let mcp_is_https = parse_http_url(mcp_url, false)?.scheme == "https";
@@ -710,7 +673,7 @@ impl OAuthManager {
                     }
                     _ => self.discover_metadata(mcp_url, google).await?.token_endpoint,
                 };
-                (token_endpoint, Some(oauth.resource.clone().unwrap_or(canonical_resource)))
+                (token_endpoint, Some(oauth.resource.clone().unwrap_or(canonical_resource)), None)
             }
         };
 
@@ -726,17 +689,10 @@ impl OAuthManager {
             form_params.push(("client_secret", secret.as_str()));
         }
 
-        let token_result = match &target {
-            LoginTarget::HangarApp(_) => self
-                .post_hangar_app_token(&token_endpoint, &form_params)
-                .await
-                .map(|(token, _)| token),
-            LoginTarget::Mcp(_) => {
-                self.post_token_request(&token_endpoint, &form_params, true)
-                    .await
-            }
-        };
-        let token = match token_result {
+        let token = match self
+            .post_token_request(hangar_app, &token_endpoint, &form_params, true)
+            .await
+        {
             Ok(tok) => tok,
             Err(OAuthError::InvalidGrant(reason)) => {
                 // Só marca a integração como expirada se ela ainda apontar para a mesma configuração.
@@ -841,9 +797,7 @@ impl OAuthManager {
                     .and_then(find_preset)
                     .and_then(|preset| preset.hangar_app.clone())
                     .ok_or(OAuthError::UnsupportedAuth)?;
-                if let Some(token_url) = &self.hangar_app_token_url {
-                    app.token_url.clone_from(token_url);
-                }
+                app.token_url = self.builtin.token_url(&app);
                 Ok(LoginTarget::HangarApp(app))
             }
             _ => Err(OAuthError::UnsupportedAuth),
@@ -1297,85 +1251,14 @@ impl OAuthManager {
         Ok((reg.client_id, secret))
     }
 
+    /// Troca ou renova no endpoint de token; a resposta do app do Hangar é lida pelo serviço dele.
     async fn post_token_request(
         &self,
+        hangar_app: Option<BuiltinService>,
         token_endpoint: &str,
         params: &[(&str, &str)],
         treat_invalid_grant_on_error: bool,
     ) -> Result<TokenResponse, OAuthError> {
-        let bytes = self
-            .post_token_form(token_endpoint, params, treat_invalid_grant_on_error)
-            .await?;
-        let parsed: TokenResponse = serde_json::from_slice(&bytes).map_err(|_| {
-            OAuthError::Network("resposta JSON do endpoint de token inválida".into())
-        })?;
-        if parsed.access_token.trim().is_empty() {
-            return Err(OAuthError::Network(
-                "servidor OAuth retornou access_token vazio".into(),
-            ));
-        }
-        Ok(parsed)
-    }
-
-    /// Troca ou renova no `oauth.v2.access` do Slack; devolve o token do usuário e o nome do time, quando vier.
-    async fn post_hangar_app_token(
-        &self,
-        token_endpoint: &str,
-        params: &[(&str, &str)],
-    ) -> Result<(TokenResponse, Option<String>), OAuthError> {
-        let bytes = self.post_token_form(token_endpoint, params, true).await?;
-        let invalid = || OAuthError::Network("resposta JSON do endpoint de token inválida".into());
-        let envelope: SlackTokenEnvelope = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if !envelope.ok {
-            let error = envelope.error.unwrap_or_default();
-            if matches!(error.as_str(), "invalid_refresh_token" | "token_expired") {
-                return Err(OAuthError::InvalidGrant(format!(
-                    "{error}: autorização expirada ou revogada pelo provedor"
-                )));
-            }
-            let (code, message) = map_oauth_error_code(&error, None);
-            return Err(OAuthError::ProviderError {
-                error: code,
-                description: Some(message),
-            });
-        }
-        let token = match envelope.authed_user {
-            Some(user) => user,
-            None => serde_json::from_slice::<TokenResponse>(&bytes).map_err(|_| invalid())?,
-        };
-        if token.access_token.trim().is_empty() {
-            return Err(OAuthError::Network(
-                "servidor OAuth retornou access_token vazio".into(),
-            ));
-        }
-        Ok((token, envelope.team.and_then(|team| team.name)))
-    }
-
-    /// Nome do usuário dono do token, pelo `auth.test` do Slack.
-    async fn slack_user_name(&self, url: &str, access_token: &str) -> Result<String, String> {
-        let resp = self
-            .no_redirect_http
-            .post(url)
-            .bearer_auth(access_token)
-            .send()
-            .await
-            .map_err(|err| format!("requisição falhou: {err}"))?;
-        let bytes = read_bounded_body(resp, MAX_OAUTH_RESPONSE_BYTES).await?;
-        let parsed: SlackAuthTest =
-            serde_json::from_slice(&bytes).map_err(|_| "resposta JSON inválida".to_owned())?;
-        parsed
-            .user
-            .filter(|_| parsed.ok)
-            .ok_or_else(|| "resposta sem usuário".to_owned())
-    }
-
-    /// Envia o formulário ao endpoint de token e devolve o corpo de uma resposta 2xx.
-    async fn post_token_form(
-        &self,
-        token_endpoint: &str,
-        params: &[(&str, &str)],
-        treat_invalid_grant_on_error: bool,
-    ) -> Result<Zeroizing<Vec<u8>>, OAuthError> {
         let body = encode_form_body(params);
 
         let resp = self
@@ -1421,7 +1304,19 @@ impl OAuthManager {
                 status.as_u16()
             )));
         }
-        Ok(bytes)
+
+        let parsed: TokenResponse = match hangar_app {
+            Some(service) => builtin::user_token(service, &bytes)?,
+            None => serde_json::from_slice(&bytes).map_err(|_| {
+                OAuthError::Network("resposta JSON do endpoint de token inválida".into())
+            })?,
+        };
+        if parsed.access_token.trim().is_empty() {
+            return Err(OAuthError::Network(
+                "servidor OAuth retornou access_token vazio".into(),
+            ));
+        }
+        Ok(parsed)
     }
 }
 
@@ -1651,12 +1546,6 @@ fn resolve_redirect(
     }
 }
 
-/// O `auth.test` mora ao lado do `oauth.v2.access` na Web API do Slack.
-fn slack_auth_test_url(token_endpoint: &str) -> String {
-    let base = token_endpoint.rsplit_once('/').map_or(token_endpoint, |(base, _)| base);
-    format!("{base}/auth.test")
-}
-
 fn canonical_resource_uri(raw: &str, require_https: bool) -> Result<String, OAuthError> {
     Ok(parse_http_url(raw, require_https)?.canonical_uri())
 }
@@ -1867,7 +1756,7 @@ fn validate_discovered_as_metadata(
     Ok(())
 }
 
-async fn read_bounded_body(
+pub(crate) async fn read_bounded_body(
     mut resp: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
@@ -2037,7 +1926,7 @@ fn is_google_accounts_url(url: &str) -> bool {
     parse_http_url(url, false).is_ok_and(|parsed| parsed.origin == "https://accounts.google.com")
 }
 
-fn map_oauth_error_code(raw_code: &str, status: Option<u16>) -> (String, String) {
+pub(crate) fn map_oauth_error_code(raw_code: &str, status: Option<u16>) -> (String, String) {
     let normalized = raw_code.trim().to_ascii_lowercase();
     match normalized.as_str() {
         "invalid_grant" => (
@@ -2542,7 +2431,7 @@ mod tests {
                 scopes: vec![],
                 persist_client_id: true,
                 is_dcr: true,
-                hangar_app: false,
+                hangar_app: None,
                 created_at: tokio::time::Instant::now(),
             },
         );

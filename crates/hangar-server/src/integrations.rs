@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hangar_integrations::{
-    ApprovalConfig, ApprovalStore, ClientConfig, IntegrationRegistry, McpClientManager,
+    ApprovalConfig, ApprovalStore, BuiltinApi, ClientConfig, IntegrationRegistry, McpClientManager,
     OAuthManager, SecretKeyStore, SecretStore, ToolsCache,
 };
 
@@ -54,20 +54,19 @@ impl IntegrationsService {
             ClientConfig::default(),
             hangar_integrations::DEFAULT_STATE_TTL,
             ApprovalConfig::default(),
-            None,
         )
     }
 
     /// Cria o serviço falando com outra Web API do Slack (`<base>/oauth.v2.access`, `<base>/auth.test`…),
     /// para testes com dublê.
     pub fn with_slack_api_base(hangar_dir: &Path, key_store: Arc<dyn SecretKeyStore>, base: &str) -> Self {
-        Self::with_options(
+        Self::build(
             hangar_dir,
             key_store,
             ClientConfig::default(),
             hangar_integrations::DEFAULT_STATE_TTL,
             ApprovalConfig::default(),
-            Some(base),
+            BuiltinApi::with_slack_base(base),
         )
     }
 
@@ -78,24 +77,43 @@ impl IntegrationsService {
         client_config: ClientConfig,
         oauth_state_ttl: Duration,
         approval_config: ApprovalConfig,
-        slack_api_base: Option<&str>,
+    ) -> Self {
+        Self::build(
+            hangar_dir,
+            key_store,
+            client_config,
+            oauth_state_ttl,
+            approval_config,
+            BuiltinApi::default(),
+        )
+    }
+
+    fn build(
+        hangar_dir: &Path,
+        key_store: Arc<dyn SecretKeyStore>,
+        client_config: ClientConfig,
+        oauth_state_ttl: Duration,
+        approval_config: ApprovalConfig,
+        builtin: BuiltinApi,
     ) -> Self {
         let registry = Arc::new(IntegrationRegistry::new(hangar_dir));
         let secrets = Arc::new(SecretStore::new(hangar_dir, key_store));
         let tools_cache = Arc::new(ToolsCache::new());
-        let mut oauth = OAuthManager::new(registry.clone(), secrets.clone()).with_state_ttl(oauth_state_ttl);
-        let mut clients = McpClientManager::new(
-            registry.clone(),
-            secrets.clone(),
-            tools_cache.clone(),
-            client_config,
+        let oauth = Arc::new(
+            OAuthManager::new(registry.clone(), secrets.clone())
+                .with_state_ttl(oauth_state_ttl)
+                .with_builtin_api(builtin.clone()),
         );
-        if let Some(base) = slack_api_base {
-            oauth = oauth.with_hangar_app_token_url(format!("{base}/oauth.v2.access"));
-            clients = clients.with_builtin_api_base(base);
-        }
-        let oauth = Arc::new(oauth);
-        let clients = Arc::new(clients.with_refresher(oauth.clone()));
+        let clients = Arc::new(
+            McpClientManager::new(
+                registry.clone(),
+                secrets.clone(),
+                tools_cache.clone(),
+                client_config,
+            )
+            .with_builtin_api(builtin)
+            .with_refresher(oauth.clone()),
+        );
         let approvals = Arc::new(ApprovalStore::with_config(approval_config));
         Self {
             registry,

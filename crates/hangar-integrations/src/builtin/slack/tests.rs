@@ -16,8 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
-use super::SlackServer;
-use crate::builtin::{AUTH_EXPIRED_CODE, BuiltinAuth, spawn};
+use crate::builtin::{AUTH_EXPIRED_CODE, BuiltinApi, BuiltinAuth, slack_server, spawn};
 use crate::client::{ClientError, TokenRefresher};
 
 struct Reply {
@@ -142,7 +141,7 @@ async fn connect(double: &SlackDouble, refresher: Option<Arc<dyn TokenRefresher>
         access_token: Zeroizing::new("xoxp-atual".to_owned()),
         refresher,
     };
-    let stream = spawn(SlackServer::new(&double.base, auth));
+    let stream = spawn(slack_server(&BuiltinApi::with_slack_base(double.base.clone()), auth));
     ().serve(stream).await.expect("cliente MCP abre a sessão com o servidor em memória")
 }
 

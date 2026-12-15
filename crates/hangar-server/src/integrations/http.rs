@@ -230,8 +230,6 @@ struct IntegrationView {
     #[serde(flatten)]
     config: IntegrationConfig,
     status: IntegrationStatus,
-    /// Sempre presente: `null` antes do login, para os clientes não confundirem com campo ausente.
-    account_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -253,7 +251,7 @@ fn google_credentials<'a>(
 }
 
 fn build_view(
-    mut config: IntegrationConfig,
+    config: IntegrationConfig,
     secrets: Option<&IntegrationSecrets>,
     last_error: Option<String>,
 ) -> IntegrationView {
@@ -268,12 +266,9 @@ fn build_view(
     };
     let brand = hangar_integrations::brand_for(config.preset.as_deref(), url);
     let can_reuse_google_credentials = google_credentials(&config, secrets).is_some().then_some(true);
-    // Sai do `config` achatado para não sair duas vezes no JSON.
-    let account_label = config.account_label.take();
     IntegrationView {
         config,
         status,
-        account_label,
         last_error,
         brand,
         can_reuse_google_credentials,
@@ -1281,6 +1276,12 @@ async fn oauth_open_on_desktop(state: &AppState, id: &str, request: Request) -> 
 }
 
 async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
+    // O app que recebe o retorno hangar:// repassa o callback pedindo JSON; o navegador recebe a página.
+    let wants_json = request
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("application/json"));
     let mut oauth_state = None;
     let mut code = None;
     let mut error = None;
@@ -1313,6 +1314,9 @@ async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
         Ok(ok) => {
             state.integrations.clients.invalidate(&ok.integration_id).await;
             state.integrations.clear_error(&ok.integration_id);
+            if wants_json {
+                return json_response(StatusCode::OK, json!({"ok": true}));
+            }
             let safe_id = escape_html(&ok.integration_id);
             let html = render_callback_html(
                 "Integração conectada",
@@ -1327,6 +1331,7 @@ async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
             )
                 .into_response()
         }
+        Err(err) if wants_json => oauth_error(err),
         Err(err) => {
             let status = match &err {
                 OAuthError::InvalidState
@@ -1361,31 +1366,40 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
         Err(err) => return registry_error(err),
     };
 
-    match state.integrations.clients.list_tools(id).await {
-        Ok(tools) => {
-            // Integração nativa lista as ferramentas sem falar com o provedor: o `auth.test` confere o token.
-            let account = match state.integrations.clients.builtin_account(id).await {
-                Ok(account) => account,
-                // Texto nosso (código do Slack, espera do 429), sem eco do provedor: vale mostrar.
-                Err(ClientError::Transport(reason)) => {
-                    state.integrations.record_error(id, reason.clone());
-                    return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
+    let tools = match state.integrations.clients.list_tools(id).await {
+        Ok(tools) => tools,
+        Err(err) => return client_error(state, id, err),
+    };
+    let account_label = match config.transport {
+        // Integração nativa lista as ferramentas sem falar com o provedor: o `auth.test` confere o token.
+        Transport::Builtin { service } => match state.integrations.clients.builtin_account(&config, service).await {
+            Ok(account) => {
+                let label = account.label();
+                // O rótulo é só exibição: o teste passou mesmo se a gravação falhar.
+                if let Err(error) = state.integrations.registry.set_account_label(id, label.clone()) {
+                    tracing::warn!(%error, "não deu para gravar o nome da conta");
                 }
-                Err(err) => return client_error(state, id, err),
-            };
-            state.integrations.clear_error(id);
-            let summaries = ToolsCache::into_tool_summaries(&config, tools);
-            json_response(
-                StatusCode::OK,
-                json!({
-                    "status": "ready",
-                    "tools": summaries,
-                    "account": account,
-                }),
-            )
-        }
-        Err(err) => client_error(state, id, err),
-    }
+                label
+            }
+            // Texto nosso (código do Slack, espera do 429), sem eco do provedor: vale mostrar.
+            Err(ClientError::Transport(reason)) => {
+                state.integrations.record_error(id, reason.clone());
+                return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
+            }
+            Err(err) => return client_error(state, id, err),
+        },
+        _ => config.account_label.clone(),
+    };
+    state.integrations.clear_error(id);
+    let summaries = ToolsCache::into_tool_summaries(&config, tools);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "status": "ready",
+            "tools": summaries,
+            "account_label": account_label,
+        }),
+    )
 }
 
 fn list_tools(state: &AppState, id: &str) -> Response {

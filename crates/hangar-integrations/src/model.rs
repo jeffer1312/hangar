@@ -56,7 +56,7 @@ pub struct IntegrationConfig {
     #[serde(default)]
     pub allowed_tools: BTreeSet<String>,
     /// Time e usuário da conta conectada (`"<time> · <usuário>"`), sem segredo; `None` antes do login.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub account_label: Option<String>,
     pub created_at: f64,
     pub updated_at: f64,
@@ -194,21 +194,25 @@ impl IntegrationConfig {
         }
         self.transport.validate()?;
         self.auth.validate()?;
-        let builtin = matches!(self.transport, Transport::Builtin { .. });
+        let builtin = match self.transport {
+            Transport::Builtin { service } => Some(service),
+            _ => None,
+        };
         let hangar_app = matches!(self.auth, AuthConfig::OAuthHangarApp);
-        if builtin != hangar_app {
+        if builtin.is_some() != hangar_app {
             return Err(ValidationError::InvalidAuth(
                 "serviço nativo do Hangar e login pelo app do Hangar só andam juntos".into(),
             ));
         }
-        // Client ID e endpoints do login vêm do preset; e preset com app do Hangar só entra por ele, senão app antigo
-        // que não conhece o tipo grava uma integração que nunca conecta.
-        let preset_has_app = self
+        // Client ID e endpoints do login vêm do preset, do mesmo serviço; e preset com app do Hangar só entra por ele,
+        // senão app antigo que não conhece o tipo grava uma integração que nunca conecta.
+        let preset_service = self
             .preset
             .as_deref()
             .and_then(crate::catalog::find_preset)
-            .is_some_and(|preset| preset.hangar_app.is_some());
-        if preset_has_app != hangar_app {
+            .and_then(|preset| preset.hangar_app.as_ref())
+            .map(|app| app.service);
+        if preset_service != builtin {
             return Err(ValidationError::InvalidPreset);
         }
         if let Some(label) = &self.account_label

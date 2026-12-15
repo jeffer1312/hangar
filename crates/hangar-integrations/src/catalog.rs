@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::BuiltinService;
+
 const RAW_CATALOG: &str = include_str!("catalog.json");
 
 static CATALOG: OnceLock<Vec<CatalogPreset>> = OnceLock::new();
@@ -29,6 +31,8 @@ pub enum PresetAuthKind {
 /// OAuth do app público do Hangar: PKCE S256 sem segredo, com retorno pelo esquema `hangar://` dos apps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HangarAppOAuth {
+    /// Serviço nativo que a integração criada por este preset usa.
+    pub service: BuiltinService,
     pub client_id: String,
     pub authorize_url: String,
     pub token_url: String,

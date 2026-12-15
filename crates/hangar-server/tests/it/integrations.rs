@@ -1375,6 +1375,7 @@ async fn oauth_flow_uses_bound_local_port_handoff_browser_callback_test_and_expi
     let (st_t1, t1_body, raw_t1) = call_owner(owner_addr, Method::POST, "/api/integrations/mock-oauth/test", None).await;
     assert_eq!(st_t1, 200, "{raw_t1}");
     assert_eq!(t1_body["status"], "ready");
+    assert!(t1_body["account_label"].is_null(), "MCP remoto devolve o rótulo gravado, sem auth.test: {raw_t1}");
     let tools = t1_body["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "echo_oauth" && t["effective_access"] == "read"));
     assert!(tools.iter().any(|t| t["name"] == "write_oauth" && t["effective_access"] == "ask_write"));

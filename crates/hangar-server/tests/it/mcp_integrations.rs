@@ -3168,7 +3168,7 @@ async fn slack_app_logs_in_through_the_callback_and_serves_its_tools_over_mcp() 
         let (status, tested) =
             owner_json(addr, reqwest::Method::POST, "/api/integrations/slack-app/test", None).await;
         assert_eq!(status, 200, "{tested}");
-        assert_eq!(tested["account"], json!({"team": "Hangar Teste", "user": "contato"}));
+        assert_eq!(tested["account_label"], "Hangar Teste · contato");
         assert_eq!(tested["tools"].as_array().unwrap().len(), 6);
 
         let mut mcp = McpClient::open(addr, &[("x-hangar-key", &pane_key("s0"))]).await;
@@ -3270,12 +3270,14 @@ async fn login_slack_app(addr: SocketAddr) {
         .append_pair("code", "slack-code")
         .append_pair("state", &oauth_state)
         .finish();
-    let callback = client()
-        .get(format!("http://{addr}/api/integrations/oauth/callback?{query}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(callback.status(), 200, "{}", callback.text().await.unwrap());
+    // O app pede JSON; o mesmo `state` de novo é recusado no envelope de erro da API.
+    let url = format!("http://{addr}/api/integrations/oauth/callback?{query}");
+    let callback = client().get(&url).header(header::ACCEPT, "application/json").send().await.unwrap();
+    assert_eq!(callback.status(), 200);
+    assert_eq!(callback.json::<Value>().await.unwrap(), json!({"ok": true}));
+    let replay = client().get(&url).header(header::ACCEPT, "application/json").send().await.unwrap();
+    assert_eq!(replay.status(), 400);
+    assert_eq!(replay.json::<Value>().await.unwrap()["detail"]["code"], "integration_oauth_rejected");
 }
 
 #[tokio::test(flavor = "multi_thread")]

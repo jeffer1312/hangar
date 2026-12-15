@@ -1,7 +1,6 @@
 //! Ferramentas do Slack pela Web API, com o token de usuário da integração.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
@@ -9,16 +8,22 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
 use super::{AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinAuth};
 use crate::client::{ClientError, TokenRefresher};
+use crate::oauth::{OAuthError, TokenResponse, map_oauth_error_code, read_bounded_body};
 
 pub(super) const SLACK_API_BASE: &str = "https://slack.com/api";
 
-const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+/// O Slack separa os escopos por vírgula; o OAuth padrão, por espaço.
+pub(super) const SCOPE_SEPARATOR: &str = ",";
+
+// Folga larga sobre a maior página das ferramentas (100 resultados de busca).
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 // Vale para conversations.history e conversations.replies de app fora do Marketplace.
 const UNLISTED_APP_NOTE: &str = "Limite do Slack para apps fora do Marketplace: até 15 mensagens por \
@@ -41,12 +46,19 @@ enum SlackError {
     Refresh(ClientError),
 }
 
+/// Resposta do `oauth.v2.access`: erro vem com HTTP 200 e `ok: false`; na troca do código o token do usuário vem em
+/// `authed_user`, na renovação vem no topo.
+#[derive(Deserialize)]
+struct TokenEnvelope {
+    ok: bool,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    authed_user: Option<TokenResponse>,
+}
+
 impl SlackServer {
-    pub(super) fn new(api_base: &str, auth: BuiltinAuth) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(HTTP_TIMEOUT)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+    pub(super) fn new(http: reqwest::Client, api_base: &str, auth: BuiltinAuth) -> Self {
         Self {
             api_base: api_base.trim_end_matches('/').to_owned(),
             http,
@@ -199,7 +211,9 @@ impl SlackServer {
         if !status.is_success() {
             return Err(SlackError::Http(status.as_u16()));
         }
-        let bytes = response.bytes().await.map_err(network_error)?;
+        let bytes = read_bounded_body(response, MAX_RESPONSE_BYTES)
+            .await
+            .map_err(SlackError::Network)?;
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|error| SlackError::Network(format!("resposta que não é JSON: {error}")))?;
         if value["ok"].as_bool() == Some(true) {
@@ -268,6 +282,29 @@ impl ServerHandler for SlackServer {
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         };
         Ok(CallToolResponse::Complete(output))
+    }
+}
+
+/// Token de usuário na resposta do `oauth.v2.access`, na troca do código ou na renovação.
+pub(super) fn user_token(body: &[u8]) -> Result<TokenResponse, OAuthError> {
+    let invalid = || OAuthError::Network("resposta JSON do endpoint de token inválida".into());
+    let envelope: TokenEnvelope = serde_json::from_slice(body).map_err(|_| invalid())?;
+    if !envelope.ok {
+        let error = envelope.error.unwrap_or_default();
+        if matches!(error.as_str(), "invalid_refresh_token" | "token_expired") {
+            return Err(OAuthError::InvalidGrant(format!(
+                "{error}: autorização expirada ou revogada pelo provedor"
+            )));
+        }
+        let (code, message) = map_oauth_error_code(&error, None);
+        return Err(OAuthError::ProviderError {
+            error: code,
+            description: Some(message),
+        });
+    }
+    match envelope.authed_user {
+        Some(user) => Ok(user),
+        None => serde_json::from_slice(body).map_err(|_| invalid()),
     }
 }
 

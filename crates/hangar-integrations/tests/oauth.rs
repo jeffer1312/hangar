@@ -18,7 +18,7 @@ use hangar_integrations::{
     AuthConfig, ClientConfig, IntegrationConfig, IntegrationRegistry, IntegrationSecrets,
     IntegrationStatus, IntegrationUpdate, McpClientManager, MemoryKeyStore, OAUTH_CALLBACK_PATH,
     OAuthError, OAuthManager, OAuthOrigin, OAuthStartInput, OAuthStartOutcome, OAuthTokens,
-    BuiltinService, HangarAppOAuth, PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
+    BuiltinApi, BuiltinService, HangarAppOAuth, PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
     compute_status, find_preset,
 };
 use ring::digest::{SHA256, digest};
@@ -968,6 +968,7 @@ fn catalog_slack_app_preset_carries_the_public_hangar_app() {
     assert_eq!(
         preset.hangar_app,
         Some(HangarAppOAuth {
+            service: BuiltinService::Slack,
             client_id: "12894633499463.12909866880946".to_owned(),
             authorize_url: "https://slack.com/oauth/v2/authorize".to_owned(),
             token_url: "https://slack.com/api/oauth.v2.access".to_owned(),
@@ -1008,6 +1009,7 @@ fn catalog_served_lists_slack_once_through_the_hangar_app() {
     assert_eq!(slack[0]["auth_kind"], "oauth_hangar_app");
     assert!(slack[0].get("setup_guide").is_none());
     assert_eq!(slack[0]["hangar_app"]["redirect_uri"], "hangar://slack/callback");
+    assert_eq!(slack[0]["hangar_app"]["service"], "slack", "o cliente monta o transporte por ele");
 }
 
 #[test]
@@ -3668,7 +3670,7 @@ async fn spawn_fake_slack() -> (SocketAddr, FakeSlackState) {
 
 fn slack_app_manager(env: &TestEnv, addr: SocketAddr) -> OAuthManager {
     OAuthManager::new(env.registry.clone(), env.secrets.clone())
-        .with_hangar_app_token_url(format!("http://{addr}/api/oauth.v2.access"))
+        .with_builtin_api(BuiltinApi::with_slack_base(format!("http://{addr}/api")))
 }
 
 /// Inicia o login e devolve (`state`, `code_challenge`) da URL de autorização.

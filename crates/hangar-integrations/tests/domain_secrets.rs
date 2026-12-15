@@ -1182,7 +1182,10 @@ fn model_builtin_transport_and_hangar_app_auth_follow_the_json_contract() {
     let encoded = serde_json::to_value(&config).expect("serializar integração nativa");
     assert_eq!(encoded["transport"], json!({"kind": "builtin", "service": "slack"}));
     assert_eq!(encoded["auth"], json!({"kind": "oauth_hangar_app"}));
-    assert!(encoded.get("account_label").is_none(), "sem login, o rótulo não aparece");
+    assert!(
+        encoded.get("account_label").is_some_and(serde_json::Value::is_null),
+        "sem login, o rótulo sai null"
+    );
 
     let mut labeled = config;
     labeled.account_label = Some("Hangar Teste · contato".to_owned());
