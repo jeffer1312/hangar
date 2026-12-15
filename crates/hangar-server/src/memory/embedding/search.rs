@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hangar_memory::settings::SemanticGrant;
-use hangar_memory::store::{LocalSearch, SearchHit, Store};
+use hangar_memory::store::{Kind, LocalSearch, SearchHit, Store};
 use hangar_memory::{Error, access, privacy, semantic};
 use serde_json::{Value, json};
 
@@ -210,12 +210,13 @@ const RRF_K: f64 = 10.0;
 // Resumos de sessão cobrem muitos assuntos e aparecem nas duas listas: contam metade na fusão.
 const SUMMARY_WEIGHT: f64 = 0.5;
 
-fn fusion_weight(id: &str) -> f64 {
-    let summaries = hangar_memory::store::category_dir(hangar_memory::store::Kind::Summary);
-    if id
+// Só a lista vetorial traz id sem a nota: o resumo é reconhecido pela pasta ou pelo id solto do Sonho.
+fn vector_only_weight(id: &str) -> f64 {
+    let summaries = hangar_memory::store::category_dir(Kind::Summary);
+    let in_sessions = id
         .strip_prefix(summaries)
-        .is_some_and(|rest| rest.starts_with('/'))
-    {
+        .is_some_and(|rest| rest.starts_with('/'));
+    if in_sessions || id.starts_with("dream-") {
         SUMMARY_WEIGHT
     } else {
         1.0
@@ -230,20 +231,28 @@ fn fuse(
     limit: usize,
     vector_weight: f64,
 ) -> Result<Vec<SearchHit>, Error> {
-    let mut scores = BTreeMap::<String, (f64, usize)>::new();
+    // Por id: pontuação, posição na lista por palavras e peso do tipo da nota.
+    let mut scores = BTreeMap::<String, (f64, usize, f64)>::new();
     for (i, hit) in text.iter().enumerate() {
-        let score = fusion_weight(&hit.note.id) / (RRF_K + 1.0 + i as f64);
-        scores.insert(hit.note.id.clone(), (score, i));
+        let weight = if hit.note.kind == Kind::Summary {
+            SUMMARY_WEIGHT
+        } else {
+            1.0
+        };
+        let score = weight / (RRF_K + 1.0 + i as f64);
+        scores.insert(hit.note.id.clone(), (score, i, weight));
     }
     for (i, id) in vector.into_iter().enumerate() {
-        let score = fusion_weight(&id) * vector_weight / (RRF_K + 1.0 + i as f64);
-        scores.entry(id).or_insert((0.0, usize::MAX)).0 += score;
+        let entry = scores
+            .entry(id)
+            .or_insert_with_key(|id| (0.0, usize::MAX, vector_only_weight(id)));
+        entry.0 += entry.2 * vector_weight / (RRF_K + 1.0 + i as f64);
     }
     let mut ranked: Vec<_> = scores.into_iter().collect();
     ranked.sort_by(|(_, a), (_, b)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     // Ler e verificar todas as notas vetoriais antes de consumir qualquer resultado local.
     let mut extra = BTreeMap::new();
-    for (id, (_, position)) in ranked.iter().take(limit) {
+    for (id, (_, position, _)) in ranked.iter().take(limit) {
         if *position == usize::MAX {
             let hit = store.read_hit(id)?;
             if hit.note.validity != hangar_memory::store::Validity::Current {
@@ -263,7 +272,7 @@ fn fuse(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hangar_memory::store::{Draft, Kind};
+    use hangar_memory::store::Draft;
 
     #[test]
     fn memory_embedding_fusion_uses_both_positions_and_keeps_text_on_bad_id() {
@@ -333,5 +342,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [target, summary, lexical]
         );
+        assert_eq!(vector_only_weight("dream-resumo"), SUMMARY_WEIGHT);
+        assert_eq!(vector_only_weight("sessions/dream-resumo"), SUMMARY_WEIGHT);
+        assert_eq!(vector_only_weight("sessionsx/nota"), 1.0);
     }
 }
