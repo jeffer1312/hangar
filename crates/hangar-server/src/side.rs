@@ -1170,9 +1170,14 @@ impl Hub {
             }
             let resent = frames.len();
             frames.extend(cached);
-            let (hubs, name, key, jsonl) = (self.ctx.hubs.clone(), self.name.clone(), b.binding.key.clone(), b.binding.jsonl.clone());
-            // A procura do cartão lê o transcript: fora das tarefas assíncronas.
-            frames.extend(tokio::task::spawn_blocking(move || hubs.recent_pages(&name, &key, &jsonl)).await.unwrap_or_default());
+            if self.ctx.hubs.has_pages(&self.name, &b.binding.key, &b.binding.jsonl) {
+                let (hubs, name, key, jsonl) = (self.ctx.hubs.clone(), self.name.clone(), b.binding.key.clone(), b.binding.jsonl.clone());
+                // A procura do cartão lê o transcript: fora das tarefas assíncronas.
+                match tokio::task::spawn_blocking(move || hubs.recent_pages(&name, &key, &jsonl)).await {
+                    Ok(pages) => frames.extend(pages),
+                    Err(e) => tracing::error!(session = %self.name, panic = e.is_panic(), "reenvio das páginas caiu"),
+                }
+            }
             return Some(Attach { generation: b.generation, rx, frames, ui, has_ui, resent, resumed_at, backfill_failed });
         }
     }
@@ -1209,18 +1214,33 @@ pub(crate) fn owner_only(frame: &[u8]) -> bool {
     state_frame(frame, &["plugin_toast", "nav", "vault", "integrations_approvals", "whatsapp_outbox", "page", "visual"])
 }
 
-/// Procura o id da página no transcript a partir de `from`. `None`: o cartão já foi gravado; `Some(n)`: lido sem
-/// achar, e a próxima procura recomeça em `n`, um id antes do fim, para pegar o que a borda cortou.
-fn card_after(jsonl: &Path, from: u64, id: &str) -> std::io::Result<Option<u64>> {
+/// Procura cada id no transcript a partir da posição dele, em blocos, numa leitura só. Devolve quais apareceram e
+/// até onde leu.
+fn find_cards(jsonl: &Path, pages: &[(&str, u64)]) -> std::io::Result<(Vec<bool>, u64)> {
     use std::io::{Read, Seek, SeekFrom};
+    const BLOCK: usize = 1 << 20;
     let mut file = std::fs::File::open(jsonl)?;
-    let len = file.metadata()?.len();
-    let start = from.min(len);
+    let start = pages.iter().map(|(_, from)| *from).min().unwrap_or(0).min(file.metadata()?.len());
+    // O que fica do bloco anterior: um id cortado na borda aparece inteiro no seguinte.
+    let keep = pages.iter().map(|(id, _)| id.len()).max().unwrap_or(1) - 1;
+    let finders: Vec<_> = pages.iter().map(|(id, _)| memchr::memmem::Finder::new(id.as_bytes())).collect();
+    let mut found = vec![false; pages.len()];
     file.seek(SeekFrom::Start(start))?;
-    let mut rest = Vec::new();
-    file.take(len - start).read_to_end(&mut rest)?;
-    if memchr::memmem::find(&rest, id.as_bytes()).is_some() { return Ok(None); }
-    Ok(Some(len.saturating_sub(id.len() as u64).max(start)))
+    let (mut buf, mut at) = (Vec::with_capacity(BLOCK + keep), start);
+    loop {
+        let old = buf.len();
+        buf.resize(old + BLOCK, 0);
+        let read = file.read(&mut buf[old..])?;
+        buf.truncate(old + read);
+        for (i, (_, from)) in pages.iter().enumerate() {
+            let skip = from.saturating_sub(at).min(buf.len() as u64) as usize;
+            found[i] = found[i] || finders[i].find(&buf[skip..]).is_some();
+        }
+        if read == 0 { return Ok((found, at + buf.len() as u64)); }
+        let cut = buf.len() - keep.min(buf.len());
+        buf.drain(..cut);
+        at += cut as u64;
+    }
 }
 
 /// Quadro de um dos eventos do estado dados.
@@ -1312,7 +1332,7 @@ type HubMap = Mutex<HashMap<String, HubSlot>>;
 type RecentPages = Mutex<HashMap<String, VecDeque<RecentPage>>>;
 
 /// Página guardada para o reenvio. `unread_from`: de onde o transcript ainda não foi lido à procura do cartão dela.
-struct RecentPage { key: String, jsonl: PathBuf, frame: Bytes, id: Option<String>, unread_from: u64 }
+struct RecentPage { key: String, jsonl: PathBuf, frame: Bytes, id: String, unread_from: u64 }
 
 /// Hubs vivos por nome de sessão, com a contagem de aparelhos.
 #[derive(Clone, Default)]
@@ -1396,17 +1416,16 @@ impl Hubs {
 
     /// Página publicada pela sessão `name` na conversa `key`/`jsonl`: entra no retrato mesmo sem hub e sai aos
     /// aparelhos abertos nessa conversa.
-    pub fn publish_page(&self, name: &str, key: &str, jsonl: &Path, data: &str) {
+    pub fn publish_page(&self, name: &str, key: &str, jsonl: &Path, id: &str, data: &str) {
         let frame = sse_frame("page", data, None);
+        // O cartão real só pode vir depois da publicação: o que o transcript já tinha não conta.
+        let unread_from = std::fs::metadata(jsonl).map_or(0, |m| m.len());
         {
             let mut pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
             // Cada página guarda a conversa dela (`/clear` troca só o transcript; sessão nova com o mesmo nome troca a
             // chave): o reenvio filtra, e uma publicação atrasada da conversa anterior não apaga as da atual.
             let slot = pages.entry(name.to_owned()).or_default();
-            let id = serde_json::from_str::<serde_json::Value>(data).ok().and_then(|v| v["hangar_page"]["id"].as_str().map(str::to_owned));
-            // O cartão real só pode vir depois da publicação: o que o transcript já tinha não conta.
-            let unread_from = std::fs::metadata(jsonl).map_or(0, |m| m.len());
-            slot.push_back(RecentPage { key: key.to_owned(), jsonl: jsonl.to_owned(), frame: frame.clone(), id, unread_from });
+            slot.push_back(RecentPage { key: key.to_owned(), jsonl: jsonl.to_owned(), frame: frame.clone(), id: id.to_owned(), unread_from });
             if slot.len() > PAGES_KEPT { slot.pop_front(); }
         }
         let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone());
@@ -1420,30 +1439,31 @@ impl Hubs {
     /// As páginas da conversa `key`/`jsonl` da sessão, na ordem em que saíram, menos as que já têm o cartão gravado
     /// no transcript: o aparelho que não carregou aquele trecho punha a página antiga no fim da conversa.
     fn recent_pages(&self, name: &str, key: &str, jsonl: &Path) -> Vec<Bytes> {
-        let kept: Vec<(Option<String>, u64, Bytes)> = {
+        let kept: Vec<(String, u64, Bytes)> = {
             let pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
             pages.get(name).into_iter().flatten().filter(|p| p.key == key && p.jsonl == jsonl)
                 .map(|p| (p.id.clone(), p.unread_from, p.frame.clone())).collect()
         };
-        let (mut out, mut carded, mut read) = (Vec::new(), Vec::new(), Vec::new());
-        for (id, from, frame) in kept {
-            match id.map(|id| (card_after(jsonl, from, &id), id)) {
-                Some((Ok(None), id)) => carded.push(id),
-                Some((Ok(Some(next)), id)) => { read.push((id, next)); out.push(frame); }
-                _ => out.push(frame),
-            }
+        if kept.is_empty() { return Vec::new(); }
+        let wanted: Vec<(&str, u64)> = kept.iter().map(|(id, from, _)| (id.as_str(), *from)).collect();
+        let Ok((found, end)) = find_cards(jsonl, &wanted) else { return kept.into_iter().map(|(_, _, frame)| frame).collect() };
+        let (gone, out): (Vec<_>, Vec<_>) = kept.into_iter().zip(found).partition(|(_, card)| *card);
+        // A próxima procura recomeça um id antes do fim, para pegar o que a borda cortou.
+        let next = out.iter().map(|((id, _, _), _)| end.saturating_sub(id.len() as u64)).min().unwrap_or(end);
+        let mut pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = pages.get_mut(name) {
+            let ours = |p: &RecentPage, list: &[((String, u64, Bytes), bool)]| p.key == key && p.jsonl == jsonl
+                && list.iter().any(|((id, _, _), _)| *id == p.id);
+            slot.retain(|p| !ours(p, &gone));
+            // Só as que esta leitura viu: a publicada durante ela ainda não foi procurada nesse trecho.
+            for p in slot.iter_mut() { if ours(p, &out) { p.unread_from = p.unread_from.max(next); } }
         }
-        if !carded.is_empty() || !read.is_empty() {
-            let mut pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(slot) = pages.get_mut(name) {
-                let ours = |p: &RecentPage, id: &str| p.key == key && p.jsonl == jsonl && p.id.as_deref() == Some(id);
-                slot.retain(|p| !carded.iter().any(|id| ours(p, id)));
-                for p in slot.iter_mut() {
-                    if let Some((_, next)) = read.iter().find(|(id, _)| ours(p, id)) { p.unread_from = p.unread_from.max(*next); }
-                }
-            }
-        }
-        out
+        out.into_iter().map(|((_, _, frame), _)| frame).collect()
+    }
+
+    fn has_pages(&self, name: &str, key: &str, jsonl: &Path) -> bool {
+        let pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
+        pages.get(name).is_some_and(|slot| slot.iter().any(|p| p.key == key && p.jsonl == jsonl))
     }
 
     /// Remove as páginas recentes guardadas para a sessão encerrada `name` e derruba eventual hub ocioso dela.
@@ -1754,11 +1774,11 @@ mod tests {
         let before_clear = dir.path().join("before-clear.jsonl");
         let ctx = test_ctx();
         // `/clear`: a chave fica, o transcript muda.
-        ctx.hubs.publish_page("pages", "conv", &before_clear, r#"{"hangar_page":{"id":"antes-do-clear"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &before_clear, "antes-do-clear", r#"{"hangar_page":{"id":"antes-do-clear"}}"#);
         assert!(ctx.hubs.recent_pages("pages", "conv", &jsonl).is_empty(), "página de antes do /clear não volta");
-        ctx.hubs.publish_page("pages", "old", &jsonl, r#"{"hangar_page":{"id":"p0"}}"#);
-        ctx.hubs.publish_page("pages", "conv", &jsonl, r#"{"hangar_page":{"id":"p1"}}"#);
-        ctx.hubs.publish_page("pages", "conv", &jsonl, r#"{"hangar_page":{"id":"p2"}}"#);
+        ctx.hubs.publish_page("pages", "old", &jsonl, "p0", r#"{"hangar_page":{"id":"p0"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &jsonl, "p1", r#"{"hangar_page":{"id":"p1"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &jsonl, "p2", r#"{"hangar_page":{"id":"p2"}}"#);
         let lease = ctx.hubs.acquire("pages", Binding { provider: Provider::ClaudeHeadless, jsonl: jsonl.clone(), key: "conv".into(), headless: true, life: None }, &ctx);
         let att = lease.hub.attach(None).await.unwrap();
         let pages: Vec<String> = att.frames.iter().filter(|f| f.starts_with(b"event: page\r\n")).map(|f| String::from_utf8_lossy(f).into_owned()).collect();
@@ -1767,8 +1787,8 @@ mod tests {
         assert!(att.frames.iter().filter(|f| f.starts_with(b"event: page\r\n")).all(|f| owner_only(f)), "convidado não recebe");
         // Com o chat aberto, a página sai ao vivo; a da conversa de antes do `/clear` não.
         let mut rx = att.rx;
-        ctx.hubs.publish_page("pages", "conv", &before_clear, r#"{"hangar_page":{"id":"antes-do-clear"}}"#);
-        ctx.hubs.publish_page("pages", "conv", &jsonl, r#"{"hangar_page":{"id":"p3"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &before_clear, "antes-do-clear", r#"{"hangar_page":{"id":"antes-do-clear"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &jsonl, "p3", r#"{"hangar_page":{"id":"p3"}}"#);
         let live = tokio::time::timeout(Duration::from_secs(2), async {
             loop { if let Ok(Out::Side(f)) = rx.recv().await && f.starts_with(b"event: page\r\n") { return f; } }
         }).await.unwrap();
@@ -1790,7 +1810,7 @@ mod tests {
         std::fs::write(&jsonl, "{\"citou\":\"pagina-citada-antes\"}\n").unwrap();
         let ctx = test_ctx();
         for id in ["pagina-com-cartao", "pagina-sem-cartao", "pagina-citada-antes"] {
-            ctx.hubs.publish_page("pages", "conv", &jsonl, &format!(r#"{{"hangar_page":{{"id":"{id}"}}}}"#));
+            ctx.hubs.publish_page("pages", "conv", &jsonl, id, &format!(r#"{{"hangar_page":{{"id":"{id}"}}}}"#));
         }
         let mut file = std::fs::OpenOptions::new().append(true).open(&jsonl).unwrap();
         writeln!(file, r#"{{"type":"tool_result","result":"{{\"hangar_page\":{{\"id\":\"pagina-com-cartao\"}}}}"}}"#).unwrap();

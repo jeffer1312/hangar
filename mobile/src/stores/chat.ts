@@ -13,6 +13,7 @@ import {
   UNCONFIRMED_BASE,
   prependOlder,
   mergeHistoryWithLiveRetiring,
+  sameEvent,
   hasSeam,
   isAbortError,
   isNoResponse,
@@ -508,13 +509,22 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       // A costura põe na ordem do servidor o que faltou no meio e acerta a fila que mudou com o app no fundo;
       // a tela só atrasada recebe o novo pelo caminho do SSE, como antes.
       const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
-        { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, staleQueued: cachedEvents });
+        { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true, dropStaleQueued: true });
       for (const id of merged.retired) retiredQueuedIds.add(id);
       if (atual.every((event, i) => merged.events[i] === event)) {
         for (const ev of merged.events.slice(atual.length)) ingest(ev);
         return;
       }
       aplicarEvents(merged.events);
+      // O que entrou pela costura tem os efeitos da chegada pelo SSE: eco ligado à bolha da fila e prévia desligada.
+      const shown = new Set(atual.map((event) => event.id));
+      for (const ev of merged.events) {
+        if (shown.has(ev.id)) continue;
+        const pending = useChatStore.getState().pending;
+        const bound = pending.length && useChatStore.getState().queuePanel ? bindQueued(pending, ev) : pending;
+        if (bound !== pending) { useChatStore.setState({ pending: bound }); settleEcho(ev.id); }
+        clearLiveFor(ev);
+      }
     } catch (err) {
       if (isAbortError(err) || g !== histGen || !alive) return;
       // A conversa na tela continua válida e o SSE reabre com o cursor; a falha fica no diário.
@@ -689,13 +699,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const i = idIndex.get(ev.id);
     if (i !== undefined) {
       const previous = events[i];
-      const keys = Object.keys(ev) as (keyof ChatEvent)[];
-      if (!removedQueued && keys.length === Object.keys(previous).length &&
-          keys.every((key) => Object.hasOwn(previous, key) && (
-            Object.is(previous[key], ev[key]) ||
-            (typeof previous[key] === 'object' && typeof ev[key] === 'object' &&
-              JSON.stringify(previous[key]) === JSON.stringify(ev[key]))
-          ))) return;
+      if (!removedQueued && sameEvent(ev, previous)) return;
       const next = events.slice();
       next[i] = ev;
       indexText(ev, i);
@@ -718,6 +722,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (bound !== curPending) settleEcho(ev.id);
     publishEvents(next, inside ? 'rebuild' : removedQueued ? 'replace' : 'append', pendingPatch);
     if (ev.kind === 'user_msg') confirmSubmission([ev]);
+    clearLiveFor(ev);
+  }
+
+  // O que um evento novo substitui na tela: o "pensando", a ferramenta em voo e a prévia.
+  function clearLiveFor(ev: ChatEvent): void {
     if (ev.kind === 'thinking' && useChatStore.getState().pensamento) limparPensamento();
     if (ev.kind === 'tool_use' && useChatStore.getState().ferramenta) limparFerramenta();
     // Swap prévia->bolha: o bloco real chegou, a prévia sai no MESMO flush.
@@ -855,7 +864,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         if (e.lastEventId && !(wire && applied?.stem === wire.stem && wire.offset < applied.offset)) lastEventId = e.lastEventId;
         // Entrada já consumida que a tela não tem vem do reenvio da fila, de um trecho não carregado: no fim da
         // conversa ela ficaria fora do lugar, que é o do /history.
-        if (ev.id.startsWith('queued-') && ev.queued_consumed && !idIndex.has(ev.id)) return;
+        if (ev.id.startsWith('queued-') && ev.queued_consumed && !ev.queued_confirmed && !idIndex.has(ev.id)
+          && !useChatStore.getState().pending.length) return;
         ingest(ev);
         noteApplied(pos);
       } catch {
