@@ -18,15 +18,28 @@ pub enum Next {
     At(DateTime<Utc>),
 }
 
-/// A próxima rodada agendada depois do fim da última (ou de `now`, sem nenhuma); `None` = desligado
-/// ou sem horário. Vários horários perdidos dão uma rodada só, porque a conta parte da última.
+/// A próxima rodada agendada depois do fim da última `schedule`/`catchup` (`last_scheduled`); `since`
+/// sai da última de qualquer tipo (`last`). `None` = desligado ou sem horário. Vários horários perdidos
+/// dão uma rodada só, porque a conta parte da última.
 #[must_use]
-pub fn next_round(settings: &Settings, last: Option<&Round>, now: DateTime<Utc>, zone: &Tz) -> Option<Next> {
+pub fn next_round(
+    settings: &Settings,
+    last: Option<&Round>,
+    last_scheduled: Option<&Round>,
+    now: DateTime<Utc>,
+    zone: &Tz,
+) -> Option<Next> {
     if !settings.enabled {
         return None;
     }
     let since = last.and_then(round_end);
-    let after = since.unwrap_or(now);
+    // Rodada `owner` ou `manual` não conta: atravessar as 08:00 não pode engolir o resumo das 08:00.
+    // Sem rodada (ou com fim no futuro, relógio corrigido depois), a base recua LATE_AFTER: `next_run`
+    // pede horário estritamente depois dela, e a partir de `now` o horário da vez nunca venceria.
+    let after = last_scheduled
+        .and_then(round_end)
+        .filter(|end| *end <= now)
+        .unwrap_or(now - LATE_AFTER);
     // Horário inválido não chega aqui: `save_settings` confere cada um pelo mesmo `next_run`.
     let due = settings
         .times

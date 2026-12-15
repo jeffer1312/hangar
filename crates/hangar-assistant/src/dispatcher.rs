@@ -49,12 +49,16 @@ impl DispatchHandle {
     /// Pede uma rodada (`owner` ou `manual`). Durante outra rodada, ela roda logo que a atual
     /// termina. `owner` vence `manual`: só ela pode gravar notas.
     pub fn request(&self, trigger: RoundTrigger) {
-        let mut pending = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if *pending != Some(RoundTrigger::Owner) {
-            *pending = Some(trigger);
-        }
-        drop(pending);
+        keep_request(&self.shared, trigger);
         self.shared.wake.notify_one();
+    }
+}
+
+/// Guarda o pedido; `owner` vence `manual`.
+fn keep_request(shared: &Shared, trigger: RoundTrigger) {
+    let mut pending = shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
+    if *pending != Some(RoundTrigger::Owner) {
+        *pending = Some(trigger);
     }
 }
 
@@ -77,16 +81,33 @@ impl Dispatcher {
 
     pub async fn run(self) {
         loop {
+            // O pedido sai antes da leitura: assim o descarte por "desligado" só usa configuração lida
+            // depois dele, e o "liga e pede" do dono não se perde.
+            let requested = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner).take();
             let step = match self.read().await {
-                Ok((settings, last)) => self.step(&settings, last.as_ref()),
+                Ok((settings, last, last_scheduled)) => {
+                    self.step(&settings, last.as_ref(), last_scheduled.as_ref(), requested)
+                }
                 Err(error) => {
+                    if let Some(trigger) = requested {
+                        keep_request(&self.shared, trigger);
+                    }
                     tracing::warn!(code = error.code, "configuração do Assistente ilegível; o despachante tenta de novo");
                     Step::Sleep(MAX_SLEEP)
                 }
             };
             match step {
                 Step::Run(trigger, since) => {
-                    if let Err(error) = self.host.run_round(trigger, since).await {
+                    let host = self.host.clone();
+                    // Tarefa própria: um pânico no Host derruba só a rodada, não o despachante.
+                    let result = match tokio::spawn(async move { host.run_round(trigger, since).await }).await {
+                        Ok(result) => result,
+                        Err(_) => {
+                            tracing::warn!(code = "assistant_round_panicked", "rodada do Assistente interrompida");
+                            Err(Error::unavailable())
+                        }
+                    };
+                    if let Err(error) = result {
                         tracing::warn!(code = error.code, "rodada do Assistente não gravada");
                         self.sleep(RETRY_AFTER_FAILURE).await;
                     }
@@ -96,8 +117,13 @@ impl Dispatcher {
         }
     }
 
-    fn step(&self, settings: &Settings, last: Option<&Round>) -> Step {
-        let requested = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner).take();
+    fn step(
+        &self,
+        settings: &Settings,
+        last: Option<&Round>,
+        last_scheduled: Option<&Round>,
+        requested: Option<RoundTrigger>,
+    ) -> Step {
         if !settings.enabled {
             // Desligado: o pedido feito antes não roda quando religar.
             return Step::Sleep(MAX_SLEEP);
@@ -106,16 +132,18 @@ impl Dispatcher {
             return Step::Run(trigger, last.and_then(round_end));
         }
         let now = self.host.now();
-        match next_round(settings, last, now, &self.host.timezone()) {
+        match next_round(settings, last, last_scheduled, now, &self.host.timezone()) {
             Some(Next::Now { trigger, since }) => Step::Run(trigger, since),
             Some(Next::At(at)) => Step::Sleep((at - now).to_std().unwrap_or(Duration::ZERO).min(MAX_SLEEP)),
             None => Step::Sleep(MAX_SLEEP),
         }
     }
 
-    async fn read(&self) -> Result<(Settings, Option<Round>), Error> {
+    async fn read(&self) -> Result<(Settings, Option<Round>, Option<Round>), Error> {
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || Ok((store.settings()?, store.last_round()?)))
+        tokio::task::spawn_blocking(move || {
+            Ok((store.settings()?, store.last_round()?, store.last_scheduled_round()?))
+        })
             .await
             .map_err(|_| Error::unavailable())?
     }

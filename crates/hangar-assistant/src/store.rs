@@ -293,6 +293,21 @@ impl Store {
         .pop())
     }
 
+    /// A última rodada `schedule` ou `catchup`, base da conta do próximo horário.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn last_scheduled_round(&self) -> Result<Option<Round>, Error> {
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        Ok(read_bodies(
+            &connection,
+            "SELECT body FROM rounds WHERE json_extract(body, '$.trigger') IN ('schedule', 'catchup') ORDER BY seq DESC LIMIT 1",
+            [],
+        )?
+        .pop())
+    }
+
     /// Depois de o servidor parar no meio: a ação aprovada vira `uncertain` (pode ter saído) e a rodada
     /// `running` vira `failed`. Também apaga as rodadas de mais de 30 dias, mesmo com o Assistente desligado.
     ///

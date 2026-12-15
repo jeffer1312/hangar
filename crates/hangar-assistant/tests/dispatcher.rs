@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -20,6 +21,8 @@ struct FakeHost {
     now: DateTime<Utc>,
     calls: mpsc::UnboundedSender<Call>,
     gate: Arc<Semaphore>,
+    /// A próxima rodada entra em pânico antes de abrir o registro.
+    panic_next: AtomicBool,
 }
 
 impl Host for FakeHost {
@@ -31,6 +34,10 @@ impl Host for FakeHost {
     }
     fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>) -> HostFuture<'_, Result<Round, Error>> {
         Box::pin(async move {
+            if self.panic_next.swap(false, Ordering::SeqCst) {
+                self.calls.send((trigger, since)).unwrap();
+                panic!("host quebrado");
+            }
             let round = self.store.start_round(trigger, since, self.now)?;
             self.calls.send((trigger, since)).unwrap();
             self.gate.acquire().await.unwrap().forget();
@@ -53,7 +60,7 @@ fn setup(now: DateTime<Utc>) -> Setup {
     store.save_settings(Settings { enabled: true, ..Settings::default() }, now).unwrap();
     let (sender, calls) = mpsc::unbounded_channel();
     let gate = Arc::new(Semaphore::new(0));
-    let host = Arc::new(FakeHost { store: store.clone(), now, calls: sender, gate: gate.clone() });
+    let host = Arc::new(FakeHost { store: store.clone(), now, calls: sender, gate: gate.clone(), panic_next: AtomicBool::new(false) });
     Setup { _dir: dir, store, calls, gate, host }
 }
 
@@ -90,5 +97,20 @@ async fn dispatcher_owner_message_during_a_round_chains_one_owner_round() {
     s.gate.add_permits(10);
 
     assert_eq!(s.calls.recv().await, Some((RoundTrigger::Owner, Some(now))));
+    no_more_calls(&mut s.calls).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn dispatcher_survives_a_host_panic() {
+    let mut s = setup(at("2026-12-15T09:00:00-03:00"));
+    s.host.panic_next.store(true, Ordering::SeqCst);
+    s.gate.add_permits(10);
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    tokio::spawn(dispatcher.run());
+
+    handle.request(RoundTrigger::Manual);
+    assert_eq!(s.calls.recv().await, Some((RoundTrigger::Manual, None)));
+    handle.request(RoundTrigger::Owner);
+    assert_eq!(s.calls.recv().await, Some((RoundTrigger::Owner, None)));
     no_more_calls(&mut s.calls).await;
 }

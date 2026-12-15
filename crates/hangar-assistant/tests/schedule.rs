@@ -12,12 +12,16 @@ fn enabled() -> Settings {
 }
 
 fn finished(at: &str) -> Round {
+    round(RoundTrigger::Schedule, at, at)
+}
+
+fn round(trigger: RoundTrigger, started: &str, finished: &str) -> Round {
     Round {
         id: "r1".into(),
-        trigger: RoundTrigger::Schedule,
+        trigger,
         since: None,
-        started_at: at.into(),
-        finished_at: Some(at.into()),
+        started_at: started.into(),
+        finished_at: Some(finished.into()),
         status: RoundStatus::Done,
         account: None,
         calls: Vec::new(),
@@ -28,7 +32,7 @@ fn finished(at: &str) -> Round {
 fn schedule_friday_night_waits_for_monday_morning() {
     let zone = zone_or_utc(Some("America/Sao_Paulo"));
     let last = finished("2026-12-18T20:00:00-03:00");
-    let next = next_round(&enabled(), Some(&last), at("2026-12-18T20:00:30-03:00"), &zone);
+    let next = next_round(&enabled(), Some(&last), Some(&last), at("2026-12-18T20:00:30-03:00"), &zone);
     assert_eq!(next, Some(Next::At(at("2026-12-21T08:00:00-03:00"))));
 }
 
@@ -36,7 +40,7 @@ fn schedule_friday_night_waits_for_monday_morning() {
 fn schedule_many_missed_times_give_one_catchup_since_the_last_round() {
     let zone = zone_or_utc(Some("America/Sao_Paulo"));
     let last = finished("2026-12-14T20:00:00-03:00");
-    let next = next_round(&enabled(), Some(&last), at("2026-12-15T18:00:00-03:00"), &zone);
+    let next = next_round(&enabled(), Some(&last), Some(&last), at("2026-12-15T18:00:00-03:00"), &zone);
     assert_eq!(
         next,
         Some(Next::Now { trigger: RoundTrigger::Catchup, since: Some(at("2026-12-14T20:00:00-03:00")) })
@@ -47,7 +51,7 @@ fn schedule_many_missed_times_give_one_catchup_since_the_last_round() {
 fn schedule_time_seen_on_time_runs_as_schedule() {
     let zone = zone_or_utc(Some("America/Sao_Paulo"));
     let last = finished("2026-12-15T08:01:00-03:00");
-    let next = next_round(&enabled(), Some(&last), at("2026-12-15T11:00:20-03:00"), &zone);
+    let next = next_round(&enabled(), Some(&last), Some(&last), at("2026-12-15T11:00:20-03:00"), &zone);
     assert_eq!(
         next,
         Some(Next::Now { trigger: RoundTrigger::Schedule, since: Some(at("2026-12-15T08:01:00-03:00")) })
@@ -57,7 +61,7 @@ fn schedule_time_seen_on_time_runs_as_schedule() {
 #[test]
 fn schedule_without_rounds_waits_for_the_next_time() {
     let zone = zone_or_utc(Some("America/Sao_Paulo"));
-    let next = next_round(&enabled(), None, at("2026-12-15T09:00:00-03:00"), &zone);
+    let next = next_round(&enabled(), None, None, at("2026-12-15T09:00:00-03:00"), &zone);
     assert_eq!(next, Some(Next::At(at("2026-12-15T11:00:00-03:00"))));
 }
 
@@ -65,5 +69,32 @@ fn schedule_without_rounds_waits_for_the_next_time() {
 fn schedule_disabled_has_no_round() {
     let zone = zone_or_utc(Some("America/Sao_Paulo"));
     let last = finished("2026-12-14T20:00:00-03:00");
-    assert_eq!(next_round(&Settings::default(), Some(&last), at("2026-12-15T10:00:00-03:00"), &zone), None);
+    assert_eq!(next_round(&Settings::default(), Some(&last), Some(&last), at("2026-12-15T10:00:00-03:00"), &zone), None);
+}
+
+#[test]
+fn schedule_without_rounds_runs_the_time_just_passed() {
+    let zone = zone_or_utc(Some("America/Sao_Paulo"));
+    let next = next_round(&enabled(), None, None, at("2026-12-15T11:00:30-03:00"), &zone);
+    assert_eq!(next, Some(Next::Now { trigger: RoundTrigger::Schedule, since: None }));
+}
+
+#[test]
+fn schedule_owner_round_across_the_time_does_not_swallow_it() {
+    let zone = zone_or_utc(Some("America/Sao_Paulo"));
+    let owner = round(RoundTrigger::Owner, "2026-12-15T07:59:00-03:00", "2026-12-15T08:01:00-03:00");
+    let scheduled = finished("2026-12-14T20:00:00-03:00");
+    let next = next_round(&enabled(), Some(&owner), Some(&scheduled), at("2026-12-15T08:01:30-03:00"), &zone);
+    assert_eq!(
+        next,
+        Some(Next::Now { trigger: RoundTrigger::Schedule, since: Some(at("2026-12-15T08:01:00-03:00")) })
+    );
+}
+
+#[test]
+fn schedule_round_finished_in_the_future_does_not_block_the_time() {
+    let zone = zone_or_utc(Some("America/Sao_Paulo"));
+    let ahead = finished("2026-12-16T09:00:00-03:00");
+    let next = next_round(&enabled(), Some(&ahead), Some(&ahead), at("2026-12-15T11:00:30-03:00"), &zone);
+    assert!(matches!(next, Some(Next::Now { trigger: RoundTrigger::Schedule, .. })), "{next:?}");
 }
