@@ -36,15 +36,18 @@ impl Client {
 
 fn file(home: &Path) -> PathBuf { home.join(".hangar").join("origem-mensagens.json") }
 
+/// A última origem de cada sessão, que não se consome: as ferramentas a consultam no meio do turno.
+fn last_file(home: &Path) -> PathBuf { home.join(".hangar").join("origem-ultima.json") }
+
 /// Um por vez entre o servidor, que grava, e os hooks, que consomem: ninguém perde a linha do outro.
 fn lock(home: &Path) -> std::io::Result<std::fs::File> {
     hangar_core::fs::lock_file_with_parent(&home.join(".hangar").join("origem-mensagens.lock"))
 }
 
 /// Dica de poucas horas: sem fsync, que pesaria em toda mensagem; a troca por rename basta para ninguém ler pela metade.
-fn save(path: &Path, entries: &[Value]) -> std::io::Result<()> {
+fn save(path: &Path, value: Value) -> std::io::Result<()> {
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(entries).map_err(std::io::Error::other)?)?;
+    std::fs::write(&tmp, serde_json::to_vec(&value).map_err(std::io::Error::other)?)?;
     hangar_core::fs::replace(&tmp, path)
 }
 
@@ -61,8 +64,35 @@ pub fn record(home: &Path, session: &str, client: Client, local: bool, machine: 
     let _one = lock(home)?;
     let path = file(home);
     let mut entries = read(&path);
-    entries.push(json!({"sessao": session, "cliente": client.as_str(), "local": local, "maquina": machine, "inicio": start(text), "ts": now}));
-    save(&path, &entries[entries.len().saturating_sub(KEEP)..])
+    let entry = json!({"sessao": session, "cliente": client.as_str(), "local": local, "maquina": machine, "inicio": start(text), "ts": now});
+    entries.push(entry.clone());
+    save(&path, Value::Array(entries.split_off(entries.len().saturating_sub(KEEP))))?;
+    let last = last_file(home);
+    let mut by_session = read_map(&last);
+    // Sessão que o dono não usa há horas sai: o arquivo não cresce com as sessões que já fecharam.
+    by_session.retain(|_, seen| now - ts(seen) < LAST_SEEN_SECS);
+    by_session.insert(session.to_owned(), entry);
+    save(&last, Value::Object(by_session))
+}
+
+fn read_map(path: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| value.as_object().cloned()).unwrap_or_default()
+}
+
+/// Onde o dono está, pela última mensagem dele à sessão.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Device { Phone, ThisDesktop, OtherDesktop(Option<String>) }
+
+/// O aparelho da última mensagem do dono a `session`, se veio há menos de seis horas.
+pub fn last_device(home: &Path, session: &str, now: f64) -> Option<Device> {
+    let entry = read_map(&last_file(home)).remove(session)?;
+    if now - ts(&entry) >= LAST_SEEN_SECS { return None; }
+    Some(match origin(&entry)? {
+        (Client::Phone, ..) => Device::Phone,
+        (Client::Desktop, true, _) => Device::ThisDesktop,
+        (Client::Desktop, false, machine) => Device::OtherDesktop(machine.map(str::to_owned)),
+    })
 }
 
 /// Tira o registro gravado em `now` para `session`: a mensagem não chegou, e um texto igual digitado depois não é dela.
@@ -71,7 +101,14 @@ pub fn forget(home: &Path, session: &str, now: f64) -> std::io::Result<()> {
     let path = file(home);
     let mut entries = read(&path);
     entries.retain(|entry| !(entry["sessao"].as_str() == Some(session) && ts(entry) == now));
-    save(&path, &entries)
+    save(&path, Value::Array(entries))?;
+    let last = last_file(home);
+    let mut by_session = read_map(&last);
+    if by_session.get(session).is_some_and(|seen| ts(seen) == now) {
+        by_session.remove(session);
+        save(&last, Value::Object(by_session))?;
+    }
+    Ok(())
 }
 
 /// Mensagem curta casa inteira ("sim" não casa com "sim, pode"); a longa, pelo começo gravado.
@@ -121,7 +158,7 @@ pub(crate) fn text(prompt: &str, me: impl FnOnce() -> Option<String>, home: &Pat
     let index = entries.iter().rposition(|entry| matches(entry) && entry["sessao"].as_str() == Some(me.as_str()))?;
     let found = entries.remove(index);
     // Consumido: um texto igual digitado depois no terminal não herda esta origem. Sem a trava, só não consome.
-    if held.is_ok() { let _ = save(&path, &entries); }
+    if held.is_ok() { let _ = save(&path, Value::Array(entries)); }
     let (how, advice) = describe(origin(&found)?);
     Some(line(format!("[hangar] O dono mandou esta mensagem {how}."), advice))
 }
@@ -165,6 +202,19 @@ mod tests {
         record(home.path(), "s", Client::Phone, false, None, "sim", 10.0).unwrap();
         forget(home.path(), "s", 10.0).unwrap();
         assert_eq!(text("sim", me("s"), home.path(), 20.0), None);
+        assert_eq!(last_device(home.path(), "s", 20.0), None, "a mensagem não chegou: o aparelho dela também não vale");
+    }
+
+    #[test]
+    fn the_last_device_survives_the_hook_and_expires() {
+        let home = tempfile::tempdir().unwrap();
+        record(home.path(), "s", Client::Desktop, false, Some("notebook"), "a", 0.0).unwrap();
+        record(home.path(), "s", Client::Phone, false, None, "b", 10.0).unwrap();
+        assert!(text("b", me("s"), home.path(), 20.0).is_some());
+        assert_eq!(last_device(home.path(), "s", 20.0), Some(Device::Phone), "o gancho consome a mensagem, não o aparelho");
+        record(home.path(), "t", Client::Desktop, false, Some("notebook"), "c", 30.0).unwrap();
+        assert_eq!(last_device(home.path(), "t", 40.0), Some(Device::OtherDesktop(Some("notebook".into()))));
+        assert_eq!(last_device(home.path(), "s", 10.0 + LAST_SEEN_SECS), None);
     }
 
     #[test]

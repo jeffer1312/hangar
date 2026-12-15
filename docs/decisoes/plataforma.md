@@ -618,8 +618,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   ANTES da entrega; cada registro vale para uma mensagem só (o gancho o consome, entrega que falha o
   tira). O `nav-hook` põe uma linha só no contexto do agente: celular, desktop desta ou de
   outra máquina (com o nome do computador, que o desktop manda em `X-Hangar-Machine`); recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
-  prefixo. `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o
-  celular só avisa, e a tool avisa a sessão; o recado de pergunta de filha leva os caminhos que ela
+  prefixo. O aparelho da última mensagem de cada sessão fica em `~/.hangar/origem-ultima.json`, que
+  não se consome: as ferramentas o leem no meio do turno (`origin::last_device`, seis horas).
+  `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o celular
+  abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), a versão web só
+  oferece o botão rodando na máquina da sessão, e a tool diz à sessão quando o dono está no celular;
+  `browser_open` avisa que ele não vê o navegador. Celular e web mostram os arquivos do
+  `SendUserFile` e as imagens citadas numa pergunta; a rota `/file` também aceita o caminho
+  citado na pergunta ainda aberta. O recado de pergunta de filha leva os caminhos que ela
   citou. Evidência em [plataforma.md](#origem-da-mensagem-do-dono-14122026).
 - **Arquivo citado na conversa é LEGÍVEL e EDITÁVEL; a citação é o consentimento.** Fora da raiz
   da sessão a política de caminho é a citação no transcript verificado, não a raiz — e é a mesma
@@ -8748,3 +8754,12 @@ quem entrou por convite), e a linha de outra máquina o cita: com celular, noteb
 "outra máquina" sozinho não dizia qual (15/12/2026). O servidor só aceita um nome curto
 (`[A-Za-z0-9._-]`, até 64), porque ele vai ao contexto do agente; o nome do computador pode diferir do id da
 máquina na frota (`Jefferson-felizardo` × `jefferson-felizardo`), e por isso a linha mostra o nome como veio.
+
+Refino por aparelho (15/12/2026): o registro por mensagem some quando o gancho o lê, então nenhuma
+ferramenta sabia onde o dono estava no meio do turno. O servidor grava também o último aparelho de
+cada sessão, que não se consome e vale seis horas. Com ele, o `html_render` de endereço local e o
+`browser_open` dizem à sessão quando o dono está no celular. O cartão de site local do celular usa o
+túnel de portas que o app já tinha, só para porta que a sessão listou (a regra da tela do túnel). O
+Claude Code com terminal grava a chamada do AskUserQuestion no transcript só depois da resposta
+(memória do projeto, conferida na v2.1.195): por isso a rota `/file` também aceita o caminho que a
+pergunta pendente cita, lida pelo mesmo arquivo de captura que leva a pergunta aos apps.

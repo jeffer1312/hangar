@@ -213,6 +213,17 @@ export function localSiteUrl(url: string): boolean {
   try { return /^https?:/i.test(url) && isLocalMachineUrl(url); } catch { return false; }
 }
 
+// Porta e caminho do site local, para o túnel de portas do celular abrir o mesmo endereço na máquina da sessão.
+// O túnel carrega só `http://localhost:<porta>`: site em https fica de fora.
+export function localSiteTarget(url: string): { port: number; path: string } | null {
+  if (!localSiteUrl(url)) return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:') return null;
+    return { port: u.port ? Number(u.port) : 80, path: `${u.pathname || '/'}${u.search}${u.hash}` };
+  } catch { return null; }
+}
+
 // Site (modo URL) só vive no nativo; fora dele o cartão abre o endereço e não há o que ampliar.
 export function pageExpandable(ref: HtmlPageRef, state: PageFetchState): boolean {
   return !ref.url && state === 'ready';

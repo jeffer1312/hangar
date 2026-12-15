@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import * as m from '../paraglide/messages';
-  import { baseOf, fetchPageSource, fileAuthHeader, frameHeight, pageExpandable, pageFetchState, pageSandbox, pageUrls, parseHostMessage,
-    reservedHeight, themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
+  import { baseOf, fetchPageSource, fileAuthHeader, frameHeight, isLocalMachineUrl, localSiteUrl, pageExpandable, pageFetchState, pageSandbox,
+    pageUrls, parseHostMessage, reservedHeight, themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
   import { useSessionServer } from '../lib/sessionServer';
   import { desktop } from '../lib/desktop.svelte';
   import { openPageLink, pageGesture, pageVariables, postTheme, readScheme } from '../lib/pageHost';
@@ -33,6 +33,19 @@
     // Janela que virou desktop ou página que caiu fecham o diálogo de vez: voltar ao celular não o reabre.
     if (!fullscreen) expanded = false;
   });
+
+  // O 127.0.0.1 do site é o da máquina da sessão: só abre num navegador que roda nela, com o PWA e o servidor da
+  // sessão também no loopback. No celular abriria o próprio aparelho.
+  function siteReachable(url: string): boolean {
+    if (!localSiteUrl(url)) return true;
+    const server = sessionServer();
+    const base = server ? baseOf(server) : getRouteBaseUrl();
+    try {
+      return isLocalMachineUrl(location.href) && isLocalMachineUrl(new URL(base || location.href, location.href).href);
+    } catch {
+      return false;
+    }
+  }
 
   let seq = 0;
 
@@ -101,8 +114,12 @@
   <div class="site">
     <span class="site-title">{page.title}</span>
     <span class="site-url">{page.url}</span>
-    <button type="button" class="link" onclick={() => window.open(page.url, '_blank', 'noopener,noreferrer')}>
-      {m.page_open_browser()}</button>
+    {#if siteReachable(page.url)}
+      <button type="button" class="link" onclick={() => window.open(page.url, '_blank', 'noopener,noreferrer')}>
+        {m.page_open_browser()}</button>
+    {:else}
+      <span class="site-url">{m.page_site_local()}</span>
+    {/if}
   </div>
 {:else}
 <!-- A altura reservada só vale para a página (e enquanto ela carrega); aviso de erro fica do tamanho do texto. -->

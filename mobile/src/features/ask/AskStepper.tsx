@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
+import { questionImages, type AnswerItem, type AskQuestionPayload } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { buildAnswers, type PickState } from './buildAnswers';
 import { askDraftKey, clearAskDraft, readAskDraft, saveAskDraft } from './askDraft';
@@ -12,6 +12,7 @@ import { superficie } from '../../theme/superficie';
 import { useAskColor } from '../../ui/AskFill';
 import { QuestionText } from '../../chat/QuestionText';
 import { SelectionPressable } from '../../chat/SelectionPressable';
+import { CitedFiles } from '../../chat/CitedFiles';
 
 interface Props {
   /** A conversa da pergunta (servidor e sessão), que separa os rascunhos. */
@@ -20,13 +21,16 @@ interface Props {
   /** `true` quando a resposta foi entregue; só então o rascunho sai (falha ou recusa o guardam para reabrir). */
   onSubmit: (answers: AnswerItem[], payload: AskQuestionPayload) => Promise<boolean | void>;
   onClose?: (payload: AskQuestionPayload) => void;
+  /** Sessão da pergunta: com ela, as imagens citadas na pergunta aparecem em miniatura. */
+  sessionName?: string;
+  serverId?: string;
 }
 
 export function AskStepper(props: Props) {
   return <AskStepperContent key={askDraftKey(props.scope, props.payload)} {...props} />;
 }
 
-function AskStepperContent({ scope, payload, onSubmit, onClose }: Props) {
+function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, serverId }: Props) {
   const { theme } = useUnistyles();
   const displayed = { ...payload };
   const questions = payload.questions ?? [];
@@ -112,6 +116,7 @@ function AskStepperContent({ scope, payload, onSubmit, onClose }: Props) {
     return p.indices.map((i) => q.options[i]?.label ?? '').filter(Boolean).join(', ') || '—';
   }
 
+  const images = useMemo(() => (questions[step] ? questionImages(questions[step]) : []), [questions, step]);
   const currentPick = picks[step] as PickState | undefined;
   const selectedIndices = currentPick?.kind === 'option' ? currentPick.indices : [];
   const askColor = useAskColor();
@@ -209,6 +214,7 @@ function AskStepperContent({ scope, payload, onSubmit, onClose }: Props) {
         </View>
       ) : null}
       <QuestionText style={[styles.question, { color: theme.tokens.text.primary }]}>{q.question}</QuestionText>
+      {sessionName && images.length ? <CitedFiles refs={images} sessionName={sessionName} serverId={serverId} /> : null}
 
       <View style={styles.optionsList}>
         {q.options.map((opt, i) => {

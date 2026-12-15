@@ -181,7 +181,8 @@ export default function AskSheet() {
         <Text ref={headingRef} accessible accessibilityRole="header" style={styles.heading}>
           {m.board_precisa_de_voce()}
         </Text>
-        <AskStepper key={request.generation} scope={askDraftScope(serverId, sessionName)} payload={payload} onSubmit={handleSubmit} onClose={handleCancel} />
+        <AskStepper key={request.generation} scope={askDraftScope(serverId, sessionName)} payload={payload} onSubmit={handleSubmit} onClose={handleCancel}
+          sessionName={sessionName} serverId={serverId} />
         {routeError ? (
           <Text style={styles.error} accessibilityRole="alert">
             {routeError}

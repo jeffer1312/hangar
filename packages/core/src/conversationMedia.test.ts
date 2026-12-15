@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   attachmentFolder, conversationAttachments, conversationMedia, filterByOrigin, groupByDay, localDayStart,
-  messageAttachments, newestFirst, userMessageFiles,
+  messageAttachments, newestFirst, questionImages, sentFiles, userMessageFiles,
 } from './conversationMedia';
 import type { ChatEvent } from './types';
 
@@ -102,5 +102,33 @@ describe('attachmentFolder', () => {
     ['r.pdf', ''],
   ])('%s → %s', (path, folder) => {
     expect(attachmentFolder(path)).toBe(folder);
+  });
+});
+
+describe('sentFiles', () => {
+  const send = (input: Record<string, unknown>, name = 'SendUserFile') =>
+    ev('tool_use', 's1', '', 7, { tool_name: name, tool_input: input });
+
+  it('takes the files of a SendUserFile call, once each, and joins the conversation gallery', () => {
+    const call = send({ files: ['/tmp/a/print.png', '/tmp/a/video.mp4', '/tmp/a/print.png', 42], caption: 'x' });
+    expect(sentFiles(call).map((r) => [r.path, r.kind])).toEqual([['/tmp/a/print.png', 'image'], ['/tmp/a/video.mp4', 'video']]);
+    expect(messageAttachments(call).map((x) => [x.key, x.source, x.ref])).toEqual([
+      ['s1#0', 'cited', '/tmp/a/print.png'], ['s1#1', 'cited', '/tmp/a/video.mp4'],
+    ]);
+  });
+
+  it('ignores other tools and a call without files', () => {
+    expect(sentFiles(send({ files: ['/tmp/a.png'] }, 'Read'))).toEqual([]);
+    expect(sentFiles(send({}))).toEqual([]);
+  });
+});
+
+describe('questionImages', () => {
+  it('collects the images cited in the question, options and preview', () => {
+    const q = { header: 'Tela', question: 'Qual fica? /tmp/a.png', multiSelect: false, options: [
+      { label: 'A', description: 'veja /tmp/b.jpg e /tmp/a.png' },
+      { label: 'B', description: '', preview: '/tmp/c.webp\n/tmp/doc.pdf' },
+    ] };
+    expect(questionImages(q).map((r) => r.path)).toEqual(['/tmp/a.png', '/tmp/b.jpg', '/tmp/c.webp']);
   });
 });

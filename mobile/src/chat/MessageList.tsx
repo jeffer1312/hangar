@@ -21,6 +21,7 @@ import { placeVisualRows, projectConversation, type ConversationProjection, type
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
+import { SentFiles } from './CitedFiles';
 import { locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
@@ -345,7 +346,12 @@ export function MessageList({
         return <VisualTurnCard pairs={item.pairs} serverId={serverId ?? ''} sessionName={sessionName ?? ''} onOpen={openVisual}
           onDismiss={dismissVisual} tour={item.id === lastVisualId} />;
       case 'fold':
-        return <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />;
+        return (
+          <>
+            <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />
+            {sessionName ? <SentFiles parts={item.parts} sessionName={sessionName} serverId={serverId} /> : null}
+          </>
+        );
       case 'tasks':
         return <TaskList tasks={item.tasks} columns={taskColsCap} />;
       case 'page':

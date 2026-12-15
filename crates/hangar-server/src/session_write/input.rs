@@ -863,6 +863,13 @@ async fn note_origin(st: &AppState, name: &str, headers: &HeaderMap, peer: Socke
     }
 }
 
+/// O aparelho da última mensagem do dono a esta sessão; `None` sem mensagem dele nas últimas horas.
+pub(crate) async fn owner_device(st: &AppState, name: &str) -> Option<hangar_agent_hooks::origin::Device> {
+    let (home, session) = (st.accounts.env.home.clone(), name.to_owned());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or_default();
+    tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::last_device(&home, &session, now)).await.ok().flatten()
+}
+
 async fn forget_origin(st: &AppState, name: &str, at: f64) {
     let (home, session) = (st.accounts.env.home.clone(), name.to_owned());
     match tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::forget(&home, &session, at)).await {

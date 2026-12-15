@@ -45,8 +45,8 @@ function failureText(port: number, f: PortTunnelFailure): string {
 type PageState = { title: string; loading: boolean; failure: string | null; reloads: number };
 const fresh: PageState = { title: '', loading: true, failure: null, reloads: 0 };
 
-/** `port` nulo é número inválido na rota: a tela mostra indisponível. */
-export function PortTunnelScreen({ serverId, name, port }: { serverId: string; name: string; port: number | null }) {
+/** `port` nulo é número inválido na rota: a tela mostra indisponível. `path` (começa com '/') vale só para essa porta. */
+export function PortTunnelScreen({ serverId, name, port, path = '/' }: { serverId: string; name: string; port: number | null; path?: string }) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const header = useGlassHeader();
@@ -133,7 +133,7 @@ export function PortTunnelScreen({ serverId, name, port }: { serverId: string; n
             style={styles.flex}
             serverKey={server.id}
             tunnelUrl={url}
-            url={`http://localhost:${p}/`}
+            url={`http://localhost:${p}${p === port ? path : '/'}`}
             ports={tabs}
             onNavigation={(e) => patch(p, { title: e.nativeEvent.title, loading: e.nativeEvent.loading })}
             onFailure={(e) => {

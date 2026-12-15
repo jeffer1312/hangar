@@ -28,7 +28,7 @@
   import Spinner from './Spinner.svelte';
   import ImageBubble from './ImageBubble.svelte';
   import FileAttachment from './FileAttachment.svelte';
-  import { parseImageMessage, parseFilePaths, parsePeerMessage, parseRealtimeDelegation } from '@hangar/core';
+  import { parseImageMessage, parseFilePaths, parsePeerMessage, parseRealtimeDelegation, sentFiles } from '@hangar/core';
   import { lerRecadoOrq } from '../lib/orqRecado';
   import OrqPainelCard from './OrqPainelCard.svelte';
   import BastaoCard from './BastaoCard.svelte';
@@ -575,6 +575,12 @@
   }
 </script>
 
+<!-- O que o SendUserFile mandou fica à vista abaixo da chamada, com o trecho aberto ou fechado: é a razão da chamada. -->
+{#snippet sent(calls: ChatEvent[])}
+  {@const refs = calls.flatMap((ev) => sentFiles(ev)).filter((r, i, all) => all.findIndex((o) => o.path === r.path) === i)}
+  {#if refs.length}<FileAttachment {sessionName} {refs} />{/if}
+{/snippet}
+
 <section
   class="message-list"
   style="--dock-h: {dockH}px"
@@ -595,11 +601,13 @@
         <TaskRows tasks={tarefas} />
       {:else if item.type === 'group'}
         <ToolGroup tools={item.tools} toolResults={{ get: resultadoDe }} {sessionName} {pluginServers} animate={!histIds.has(item.tools[0].id)} />
+        {@render sent(item.tools)}
         {#if plan?.eventId && item.tools.some((tool) => tool.id === plan?.eventId)}
           <SessionPlanPreview {...planoProps()} />
         {/if}
       {:else if item.type === 'pensamento'}
         <ThinkingBlock eventos={item.eventos} />
+        {@render sent(item.eventos)}
       {:else}
         {@const ev = item.ev}
         {#if ev.kind === 'user_msg' && (ev.text || ev.image_count)}
@@ -750,6 +758,7 @@
           <!-- Agent rodando: o cartão dele está grudado no fim; aqui ficaria em dobro. -->
         {:else if ev.kind === 'tool_use'}
           <ToolCard event={ev} result={resultadoDe(ev.tool_use_id ?? '') ?? null} {sessionName} animate={!histIds.has(ev.id)} {onAbrirAgente} />
+          {@render sent([ev])}
           {#if plan?.eventId === ev.id}
             <SessionPlanPreview {...planoProps()} />
           {/if}
@@ -824,6 +833,7 @@
         payload={askPayload}
         onSubmit={onAnswer}
         onClose={onAskClose ?? (() => {})}
+        {sessionName}
       />
     {/if}
   </div>

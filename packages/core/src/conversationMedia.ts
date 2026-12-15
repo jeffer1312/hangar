@@ -1,7 +1,7 @@
 // Tudo o que a conversa anexou ou citou, na ordem em que as bolhas desenham: a galeria da conversa
 // e a tela "Mídia e arquivos" leem daqui, e a chave de cada item casa com a miniatura da bolha.
-import type { ChatEvent } from './types';
-import { fileKind, parseFilePaths, parseImageMessage, parseMediaUrls, type FileKind } from './format';
+import type { AskQuestionItem, ChatEvent } from './types';
+import { fileKind, parseFilePaths, parseImageMessage, parseMediaUrls, type FileKind, type FileRef } from './format';
 
 export type AttachmentOrigin = 'agent' | 'user';
 /** `cited`: caminho na resposta (rota /file); `remote`: URL http(s) de mídia; `upload`: anexo enviado
@@ -57,6 +57,30 @@ function heldBack(ev: ChatEvent): boolean {
   return ev.id.startsWith('queued-') || ev.id.startsWith('held:') || !!ev.desistiu || ev.hook_error != null;
 }
 
+// Caminhos citados em vários textos, sem repetir o mesmo arquivo.
+function citedIn(texts: readonly unknown[]): FileRef[] {
+  const seen = new Set<string>();
+  return texts.flatMap((t) => (typeof t === 'string' ? parseFilePaths(t) : [])).filter((r) => {
+    if (seen.has(r.path)) return false;
+    seen.add(r.path);
+    return true;
+  });
+}
+
+/** Arquivos que o agente pôs diante da pessoa pelo `SendUserFile` do Claude Code: os caminhos vêm em `files`.
+ *  Ficam à vista mesmo com o trecho de ferramentas fechado, porque são a razão da chamada. */
+export function sentFiles(ev: ChatEvent): FileRef[] {
+  if (ev.kind !== 'tool_use' || ev.tool_name?.toLowerCase() !== 'senduserfile') return [];
+  const files = ev.tool_input?.files;
+  return Array.isArray(files) ? citedIn(files) : [];
+}
+
+/** Imagens citadas numa pergunta do AskUserQuestion (enunciado, opções e prévia), para virarem miniatura. */
+export function questionImages(q: AskQuestionItem): FileRef[] {
+  const texts = [q.header, q.question, ...q.options.flatMap((o) => [o.label, o.description, o.preview])];
+  return citedIn(texts).filter((r) => r.kind === 'image');
+}
+
 export function messageAttachments(ev: ChatEvent): ConversationAttachment[] {
   const ts = ev.ts ?? null;
   const out: ConversationAttachment[] = [];
@@ -67,6 +91,10 @@ export function messageAttachments(ev: ChatEvent): ConversationAttachment[] {
     const text = ev.text ?? '';
     for (const r of parseFilePaths(text)) push('agent', 'cited', r.kind, r.name, r.path);
     for (const r of parseMediaUrls(text)) push('agent', 'remote', r.kind, r.name, r.url ?? r.path);
+    return out;
+  }
+  if (ev.kind === 'tool_use') {
+    for (const r of sentFiles(ev)) push('agent', 'cited', r.kind, r.name, r.path);
     return out;
   }
   if (ev.kind !== 'user_msg' || heldBack(ev)) return out;
