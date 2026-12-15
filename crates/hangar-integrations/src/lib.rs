@@ -3,6 +3,7 @@
 
 pub mod agent_import;
 pub mod approvals;
+pub mod builtin;
 pub mod catalog;
 pub mod client;
 pub mod env_refs;
@@ -19,6 +20,7 @@ pub use approvals::{
     MAX_ARGUMENTS_PREVIEW_CHARS, MAX_OPEN, MAX_OPEN_PER_SESSION, MAX_REASON_CHARS,
     OpenApprovalRequest, format_arguments_preview, format_origin, truncate_preview_chars,
 };
+pub use builtin::{BuiltinAuth, serve_builtin};
 pub use catalog::{
     Brand, CatalogPreset, HangarAppOAuth, PresetAuthKind, SetupGuide, brand_for, catalog, catalog_for_port, find_preset,
 };
