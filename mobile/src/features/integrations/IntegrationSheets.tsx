@@ -3,6 +3,7 @@ import { Alert } from 'react-native';
 import * as Linking from 'expo-linking';
 import {
   deleteIntegration,
+  isUnknownIntegration,
   listIntegrationTools,
   openIntegrationOAuthOnDesktop,
   registrarDiag,
@@ -28,6 +29,7 @@ import {
   integrationTransportSummary,
 } from './IntegrationRows';
 import { integrationErrorText } from './errors';
+import { rememberPendingOAuth } from '../../stores/oauthPending';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -135,8 +137,10 @@ export function IntegrationDetailSheet({
     return () => { toolsVersionRef.current += 1; };
   }, [refreshTools]);
 
-  const supportsOAuth = view.transport.kind === 'remote_http'
-    && (view.auth.kind === 'oauth_dcr' || view.auth.kind === 'oauth_manual_client');
+  const hangarApp = view.transport.kind === 'builtin' && view.auth.kind === 'oauth_hangar_app';
+  const supportsOAuth = hangarApp || (view.transport.kind === 'remote_http'
+    && (view.auth.kind === 'oauth_dcr' || view.auth.kind === 'oauth_manual_client'));
+  const unknownKind = isUnknownIntegration(view);
 
   const startOAuth = useCallback(async () => {
     if (busy || !supportsOAuth) return;
@@ -158,6 +162,8 @@ export function IntegrationDetailSheet({
         if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
           throw new Error(m.integrations_validation_url());
         }
+        // O retorno do app do Hangar (hangar://) chega ao aparelho: ele precisa saber a qual servidor repassar.
+        rememberPendingOAuth(result.authorize_url, server);
         await Linking.openURL(parsed.href);
         registrarDiag({
           evento: 'integrations.oauth_browser_opened',
@@ -228,7 +234,8 @@ export function IntegrationDetailSheet({
         setOauthStarted(false);
         setHandoff(null);
         setDesktopOpened(false);
-        const msg = m.integrations_test_ok({ n: res.tools.length });
+        const ok = m.integrations_test_ok({ n: res.tools.length });
+        const msg = res.account ? `${ok} · ${res.account.team} · ${res.account.user}` : ok;
         setTestSummary(msg);
         toast.ok(msg);
       } else {
@@ -329,9 +336,9 @@ export function IntegrationDetailSheet({
     ]);
   };
 
-  const oauthActionTitle = view.status === 'auth_required'
-    ? m.integrations_authorize()
-    : m.integrations_reconnect();
+  const oauthActionTitle = view.status !== 'auth_required'
+    ? m.integrations_reconnect()
+    : hangarApp ? m.integrations_connect() : m.integrations_authorize();
 
   return (
     <MachineSheet title={view.name} onClose={onClose}>
@@ -366,7 +373,7 @@ export function IntegrationDetailSheet({
         <MachineRow
           title={m.integrations_field_projects()}
           value={integrationProjectsLabel(view.projects)}
-          disabled={busy}
+          disabled={busy || unknownKind}
           onPress={() => onEdit(view)}
         />
       </MachineGroup>
@@ -452,7 +459,7 @@ export function IntegrationDetailSheet({
       )}
 
       <MachineGroup>
-        <MachineRow title={m.integrations_edit()} action disabled={busy} onPress={() => onEdit(view)} />
+        {unknownKind ? null : <MachineRow title={m.integrations_edit()} action disabled={busy} onPress={() => onEdit(view)} />}
         <MachineRow title={m.integrations_remove()} danger disabled={busy} onPress={confirmRemove} />
       </MachineGroup>
     </MachineSheet>

@@ -12,6 +12,8 @@ import {
   createIntegration,
   deleteIntegration,
   formatCommandArgs,
+  hangarAppIntegrationInput,
+  isUnknownIntegration,
   integrationFailureText,
   isValidHeaderName,
   isValidIntegrationUrl,
@@ -570,5 +572,42 @@ describe('MCPs achados nos agentes', () => {
     expect(next.servers[1]).not.toBe(b);
     expect(next.unreadable).toBe(prev.unreadable);
     expect(keepSameAgentMcpScan(null, prev)).toBe(prev);
+  });
+});
+
+describe('integração pelo app do Hangar', () => {
+  it('Slack pelo app do Hangar é criado com transporte nativo e login sem segredo', () => {
+    expect(hangarAppIntegrationInput({ id: 'slack-app', name: 'Slack' }, 'slack-app-2')).toEqual({
+      id: 'slack-app-2',
+      name: 'Slack',
+      preset: 'slack-app',
+      transport: { kind: 'builtin', service: 'slack' },
+      auth: { kind: 'oauth_hangar_app' },
+    });
+  });
+
+  it('preset do app do Hangar de serviço que este app não conhece não vira criação', () => {
+    expect(hangarAppIntegrationInput({ id: 'google-app', name: 'Google' }, 'google-app')).toBeNull();
+  });
+
+  it('transporte ou login de tipo que este app não conhece marcam a integração como desconhecida', () => {
+    const slack = { ...sampleView(), transport: { kind: 'builtin', service: 'slack' }, auth: { kind: 'oauth_hangar_app' } } as IntegrationView;
+    expect(isUnknownIntegration(slack)).toBe(false);
+    expect(isUnknownIntegration(sampleView())).toBe(false);
+    expect(isUnknownIntegration({ ...slack, transport: { kind: 'websocket' } } as unknown as IntegrationView)).toBe(true);
+    expect(isUnknownIntegration({ ...slack, auth: { kind: 'passkey' } } as unknown as IntegrationView)).toBe(true);
+  });
+
+  it('testIntegration repassa a conta do Slack que o teste leu', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+      status: 'ready',
+      tools: [],
+      account: { team: 'Hangar Teste', user: 'contato' },
+    })));
+    await expect(testIntegration(server, 'slack-app')).resolves.toEqual({
+      status: 'ready',
+      tools: [],
+      account: { team: 'Hangar Teste', user: 'contato' },
+    });
   });
 });

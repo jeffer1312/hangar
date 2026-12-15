@@ -5,6 +5,8 @@ import {
   agentMcpEditorDraft,
   createIntegration,
   formatCommandArgs,
+  hangarAppIntegrationInput,
+  isUnknownIntegration,
   isValidIntegrationUrl,
   parseCommandArgs,
   parseEnvVars,
@@ -30,6 +32,7 @@ import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines
 import { MachineSheet, Notice } from '../machines/parts';
 import { Segmented } from '../config/Segmented';
 import { useSettingsColors } from '../config/colors';
+import { InfoNotice } from '../config/InfoNotice';
 import { IntegrationPolicyRows, SetupGuideBlock } from './IntegrationRows';
 import { ImportedValueField } from './FoundAgentPieces';
 import { integrationErrorText } from './errors';
@@ -124,7 +127,7 @@ export function IntegrationEditorSheet({
   const [id, setId] = useState(initialSlug);
   const [name, setName] = useState(editing?.name ?? preset?.name ?? draft?.name ?? '');
   const [transportKind, setTransportKind] = useState<TransportKind>(
-    editing?.transport.kind ?? draft?.transport ?? 'remote_http',
+    editing ? (editing.transport.kind === 'local_stdio' ? 'local_stdio' : 'remote_http') : draft?.transport ?? 'remote_http',
   );
   const [url, setUrl] = useState(
     editing?.transport.kind === 'remote_http' ? editing.transport.url : preset?.url ?? draft?.url ?? '',
@@ -186,6 +189,9 @@ export function IntegrationEditorSheet({
   };
 
   const isPreset = !!preset;
+  const hangarAppNew = !editing && preset?.auth_kind === 'oauth_hangar_app';
+  // Conexão que vem do preset (app do Hangar) ou de tipo que este app não conhece: a edição só mexe no resto.
+  const fixedConnection = !!editing && (editing.transport.kind === 'builtin' || isUnknownIntegration(editing));
   const urlEditable = isPreset ? preset.url_editable : true;
   const authChoices: AuthKind[] = isPreset
     ? presetAuthChoices(preset)
@@ -217,6 +223,7 @@ export function IntegrationEditorSheet({
       case 'oauth_manual_client': return m.integrations_auth_oauth_manual();
       case 'bearer': return m.integrations_auth_bearer();
       case 'none': return m.integrations_auth_none();
+      case 'oauth_hangar_app': return m.integrations_auth_hangar_app();
     }
   };
 
@@ -238,6 +245,7 @@ export function IntegrationEditorSheet({
   const validate = (): string | null => {
     if (!editing && !SLUG_RE.test(id.trim())) return m.integrations_validation_id();
     if (!name.trim()) return m.integrations_validation_name();
+    if (fixedConnection) return null;
     if (transportKind === 'remote_http') {
       const urlCheck = isValidIntegrationUrl(url, {
         hasAuthOrHeaders: effectiveAuth !== 'none' || keptHeaders.length > 0,
@@ -377,13 +385,13 @@ export function IntegrationEditorSheet({
         const patch: UpdateIntegrationInput = {
           name: name.trim(),
           // Omitir transporte inalterado evita invalidar sessões ou aprovações no servidor.
-          ...(transportChanged ? { transport } : {}),
-          auth,
+          ...(transportChanged && !fixedConnection ? { transport } : {}),
+          ...(fixedConnection ? {} : { auth }),
           // Enviar política e projetos só quando alterados evita regravar valores mais recentes do servidor.
           ...(policy !== editing.policy ? { policy } : {}),
           pinned,
           ...(sameList(projects, editing.projects) ? {} : { projects }),
-          ...(hasSecrets ? { secrets } : {}),
+          ...(hasSecrets && !fixedConnection ? { secrets } : {}),
         };
         const updated = await updateIntegration(server, editing.id, patch);
         toast.ok(m.integrations_saved());
@@ -416,6 +424,48 @@ export function IntegrationEditorSheet({
   };
 
   const title = editing ? editing.name : preset ? preset.name : draft ? m.integrations_found_add() : m.integrations_add_custom();
+
+  // App do Hangar: Client ID e endereços vêm do preset; a pessoa só confirma e vai ao login.
+  const connectHangarApp = async () => {
+    if (busy || !preset) return;
+    const input = hangarAppIntegrationInput(preset, initialSlug);
+    if (!input) {
+      setApiError(m.integrations_unknown_kind());
+      haptic.error();
+      return;
+    }
+    setBusy(true);
+    setApiError('');
+    try {
+      const created = await createIntegration(server, input);
+      toast.ok(m.integrations_created());
+      onSaved(created, { isNew: true });
+      onClose();
+    } catch (e) {
+      setApiError(integrationErrorText(e));
+      haptic.error();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (hangarAppNew) {
+    return (
+      <MachineSheet title={title} onClose={onClose}>
+        {preset?.id === 'slack-app' ? <InfoNotice text={m.integrations_slack_app_warning()} /> : null}
+        <Notice text={apiError} error />
+        <MachineGroup>
+          <MachineRow
+            title={busy ? m.integrations_saving() : m.integrations_connect()}
+            action
+            disabled={busy}
+            onPress={() => void connectHangarApp()}
+          />
+          <MachineRow title={m.integrations_cancel()} disabled={busy} onPress={onClose} />
+        </MachineGroup>
+      </MachineSheet>
+    );
+  }
 
   return (
     <MachineSheet title={title} onClose={onClose}>
@@ -455,7 +505,7 @@ export function IntegrationEditorSheet({
       </MachineGroup>
       {!editing ? <MachineHelp>{m.integrations_field_id_hint()}</MachineHelp> : null}
 
-      {!isPreset && !editing?.preset ? (
+      {!isPreset && !editing?.preset && !fixedConnection ? (
         <>
           <MachineHelp>{m.integrations_field_transport()}</MachineHelp>
           <Segmented<TransportKind>
@@ -476,7 +526,7 @@ export function IntegrationEditorSheet({
         </>
       ) : null}
 
-      {transportKind === 'remote_http' ? (
+      {fixedConnection ? null : transportKind === 'remote_http' ? (
         <MachineGroup>
           <MachineField
             label={m.integrations_field_url()}
@@ -537,7 +587,7 @@ export function IntegrationEditorSheet({
           />
         </MachineGroup>
       )}
-      {transportKind === 'local_stdio' ? (
+      {transportKind === 'local_stdio' && !fixedConnection ? (
         <MachineHelp>{`${m.integrations_field_command_hint()} · ${m.integrations_field_env_hint()}`}</MachineHelp>
       ) : null}
       {importedShown ? (
@@ -585,24 +635,26 @@ export function IntegrationEditorSheet({
         </MachineGroup>
       ) : null}
 
-      <MachineHelp>{m.integrations_field_auth()}</MachineHelp>
-      <MachineGroup>
-        {authChoices.map((kind) => (
-          <MachineRow
-            key={kind}
-            title={authLabel(kind)}
-            selected={effectiveAuth === kind}
-            disabled={busy || authChoices.length === 1}
-            onPress={() => {
-              if (authChoices.length > 1) {
-                haptic.selection();
-                clearValidation();
-                setAuthKind(kind);
-              }
-            }}
-          />
-        ))}
-      </MachineGroup>
+      {fixedConnection ? null : <MachineHelp>{m.integrations_field_auth()}</MachineHelp>}
+      {fixedConnection ? null : (
+        <MachineGroup>
+          {authChoices.map((kind) => (
+            <MachineRow
+              key={kind}
+              title={authLabel(kind)}
+              selected={effectiveAuth === kind}
+              disabled={busy || authChoices.length === 1}
+              onPress={() => {
+                if (authChoices.length > 1) {
+                  haptic.selection();
+                  clearValidation();
+                  setAuthKind(kind);
+                }
+              }}
+            />
+          ))}
+        </MachineGroup>
+      )}
       {draft?.oauthAgain && effectiveAuth === 'oauth_dcr' ? <FoundWarning text={m.integrations_found_oauth_again()} /> : null}
 
       {googleCredentialSources.length > 0 || googleCredentialSourceMissing ? (
