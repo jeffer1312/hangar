@@ -97,6 +97,23 @@ pub(crate) struct Summary {
     pub interrupted: bool,
     /// Sessões que não fecharam no fim (o servidor recusou ou não confirmou).
     pub left_open: Vec<String>,
+    /// Eventos que não gravaram em `events.jsonl`.
+    pub events_lost: usize,
+}
+
+impl Summary {
+    /// 130 no Ctrl+C; 1 com execução sem registro, sessão que não fechou ou evento perdido; senão 0.
+    pub(crate) fn exit_code(&self) -> std::process::ExitCode {
+        if self.interrupted {
+            return std::process::ExitCode::from(130);
+        }
+        let recorded = self.results.iter().filter(|result| result.status.is_some()).count();
+        if recorded < self.results.len() || !self.left_open.is_empty() || self.events_lost > 0 {
+            std::process::ExitCode::from(1)
+        } else {
+            std::process::ExitCode::SUCCESS
+        }
+    }
 }
 
 /// Ordem da fila: caso a caso, cada repetição com os competidores intercalados (com `--parallel 2` e dois
@@ -173,17 +190,19 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Abertura sem resposta (prazo, Ctrl+C): a sessão que o fechamento não achou ainda pode aparecer. Relê a lista
-/// até `open_linger` e fecha a que aparecer; não apareceu, não existe.
+/// até `open_linger` e fecha a que aparecer; não apareceu numa lista que respondeu, não existe. Sem nenhuma
+/// resposta da lista não dá para saber, e o fechamento fica por confirmar.
 async fn close_late_open<D: Driver>(driver: &D, name: &str, timing: &Timing) -> Closed {
     let deadline = Instant::now() + timing.open_linger;
+    let (mut answered, mut last_error) = (false, String::new());
     loop {
-        if let Ok(rows) = driver.list().await
-            && rows.iter().any(|row| row.name == name)
-        {
-            return driver.close(name).await;
+        match driver.list().await {
+            Ok(rows) if rows.iter().any(|row| row.name == name) => return driver.close(name).await,
+            Ok(_) => answered = true,
+            Err(error) => last_error = error.to_string(),
         }
         if Instant::now() >= deadline {
-            return Closed::Gone;
+            return if answered { Closed::Gone } else { Closed::Failed(format!("lista indisponível durante a espera pela sessão: {last_error}")) };
         }
         tokio::time::sleep(timing.poll.min(deadline.saturating_duration_since(Instant::now()))).await;
     }
@@ -198,6 +217,8 @@ pub(crate) struct Leftovers {
     pub closed_late: Vec<String>,
     /// Sessões que continuam sem fechar.
     pub still_open: Vec<String>,
+    /// Eventos da retomada que não gravaram em `events.jsonl`.
+    pub events_lost: usize,
 }
 
 /// Retomada: fecha, pelo nome, a sessão de cada execução sem `recorded` que ainda está no servidor, e também
@@ -267,6 +288,7 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
             }
         }
     }
+    out.events_lost = events.as_ref().map_or(0, EventLog::lost);
     out
 }
 
@@ -355,6 +377,7 @@ pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTree
     }
     remove_if_empty(&plan.paths.run_work_dir());
     quota::record(shared.driver.as_ref(), &plan.paths.run_file(), quota::Phase::End).await;
+    summary.events_lost = shared.events.lost();
     Ok(summary)
 }
 
@@ -423,17 +446,29 @@ impl AgentEnd {
 /// Lê a lista até a sessão terminar. Terminou = `idle` por `settle` seguidos depois de ter trabalhado (estado
 /// `working` visto ou `last_reply_at` preenchido). 503 ou servidor fora = "não sei": tenta de novo até o prazo.
 /// Não depende do processo do agente terminar. `jsonl` fica com o último transcript que a linha mostrou.
-/// No prazo, `Timeout` (com nota) só para quem trabalhou; a sessão que nem começou é erro, sem nota.
+/// No prazo, `Timeout` (com nota) só para quem trabalhou; a sessão que nem começou é erro, sem nota. Prazo que estoura
+/// com a lista falhando desde a última leitura boa também é erro, com o último erro.
 pub(crate) async fn wait<D: Driver>(driver: &D, name: &str, timeout: Duration, timing: &Timing, jsonl: &mut Option<String>) -> AgentEnd {
     let deadline = Instant::now() + timeout;
     let (mut worked, mut idle_since, mut problem_since, mut missing) = (false, None::<Instant>, None::<Instant>, 0_u32);
+    // Falhas seguidas da lista e a última delas; zera na leitura boa.
+    let mut failing: Option<(u32, String)> = None;
     loop {
         let now = Instant::now();
         if now >= deadline {
+            // Sem leitura boa no fim, não se sabe se a sessão terminou: nota por prazo mediria o servidor, não o agente.
+            if let Some((count, error)) = failing {
+                return AgentEnd::Error(format!("a lista falhou nas últimas {count} leitura(s) até o prazo: {error}"));
+            }
             // Quem não começou não teve a chance de resolver: 0% de prazo estourado mediria a abertura, não o agente.
             return if worked { AgentEnd::Timeout } else { AgentEnd::Error("a sessão não começou a trabalhar antes do prazo".to_owned()) };
         }
-        match driver.list().await {
+        let listed = driver.list().await;
+        failing = match &listed {
+            Ok(_) => None,
+            Err(error) => Some((failing.map_or(0, |(count, _)| count) + 1, error.to_string())),
+        };
+        match listed {
             Err(DriverError::Refused { status: 401 | 403, message, .. }) => return AgentEnd::Error(format!("lista recusada: {message}")),
             Err(_) => {}
             Ok(rows) => match rows.into_iter().find(|row| row.name == name) {
@@ -633,8 +668,12 @@ impl<D: Driver> ExecRun<'_, D> {
             }
             Err(error) => {
                 // A abertura pode ter criado a sessão antes de falhar: fecha pelo nome e, sem resposta, ainda espera ela aparecer.
-                self.close(&name, matches!(error, DriverError::Unknown(_))).await;
-                locked(&shared.opening).remove(&name);
+                let late_open = matches!(error, DriverError::Unknown(_));
+                let closed = self.close(&name, late_open).await;
+                // Sem confirmação, o fim da rodada ainda espera a sessão aparecer: lá o `Gone` do servidor não basta.
+                if !(late_open && matches!(closed, Closed::Failed(_))) {
+                    locked(&shared.opening).remove(&name);
+                }
                 self.fail("open", "agent_error", &error);
                 return None;
             }
@@ -699,7 +738,7 @@ impl<D: Driver> ExecRun<'_, D> {
 
     /// Fecha e anota; sem confirmação, a cópia do agente fica e o nome segue na lista das vivas. `late_open`:
     /// a abertura ficou sem resposta, e a sessão que o fechamento não achou ainda pode aparecer.
-    async fn close(&mut self, name: &str, late_open: bool) {
+    async fn close(&mut self, name: &str, late_open: bool) -> Closed {
         let shared = self.shared;
         let mut closed = shared.driver.close(name).await;
         if late_open && closed == Closed::Gone {
@@ -715,6 +754,7 @@ impl<D: Driver> ExecRun<'_, D> {
                 self.keep_agent_copy = true;
             }
         }
+        closed
     }
 
     /// Diff, cópia da nota, `setup` dela e comando de nota.
@@ -764,10 +804,16 @@ impl<D: Driver> ExecRun<'_, D> {
         self.record.failed = grading.failed;
     }
 
-    /// Tokens, custo, turnos, efetivos e vazamento pelo transcript. O esforço pedido que não rodou invalida.
+    /// Tokens, custo, turnos, efetivos e vazamento pelo transcript. O esforço pedido que não rodou invalida. O registro
+    /// diz se a varredura rodou: sem ela, "nenhuma suspeita" não quer dizer nada.
     async fn read_usage_and_leaks(&mut self) {
-        let Some(transcript) = self.record.transcript.clone().map(PathBuf::from) else { return };
         let plan = &self.shared.plan;
+        // O ambiente limpo não alcança as instruções que o Claude acha nos ancestrais do cwd.
+        let check_instructions = self.competitor.harness == Harness::Claude && plan.env == BenchEnv::Clean;
+        let Some(transcript) = self.record.transcript.clone().map(PathBuf::from) else {
+            self.mark_scans(check_instructions, "skipped: sem transcript");
+            return;
+        };
         let harness = self.competitor.harness;
         let engine = self.competitor.engine.is_some();
         let pricing = plan.pricing.clone();
@@ -780,14 +826,14 @@ impl<D: Driver> ExecRun<'_, D> {
             solution_commit: self.case.solution_commit.clone(),
         };
         let read = tokio::task::spawn_blocking(move || {
-            // O ambiente limpo não alcança as instruções que o Claude acha nos ancestrais do cwd.
-            let instructions = (harness == Harness::Claude).then(|| leak::foreign_instructions(&transcript, &patterns.own_copy));
+            let instructions = check_instructions.then(|| leak::foreign_instructions(&transcript, &patterns.own_copy));
             (usage::read(harness, &transcript, engine, &pricing), leak::scan(harness, &transcript, &patterns), instructions)
         })
         .await;
         let (usage, leaks, instructions) = match read {
             Ok(pair) => pair,
             Err(error) => {
+                self.mark_scans(check_instructions, &format!("failed: {error}"));
                 self.emit("failed", json!({"phase": "usage", "error": error.to_string()}));
                 return;
             }
@@ -812,15 +858,33 @@ impl<D: Driver> ExecRun<'_, D> {
                 self.emit("failed", json!({"phase": "usage", "error": error.to_string()}));
             }
         }
-        match leaks {
-            Ok(leaks) => self.record.leak_suspects = leaks,
-            Err(error) => self.emit("failed", json!({"phase": "leak", "error": error.to_string()})),
-        }
-        match instructions {
-            Some(Ok(paths)) => self.mark_instructions(paths),
-            Some(Err(error)) => self.emit("failed", json!({"phase": "instructions", "error": error.to_string()})),
-            None => {}
-        }
+        self.record.leak_scan = Some(match leaks {
+            Ok(leaks) => {
+                self.record.leak_suspects = leaks;
+                "ok".to_owned()
+            }
+            Err(error) => {
+                self.emit("failed", json!({"phase": "leak", "error": error.to_string()}));
+                format!("failed: {error}")
+            }
+        });
+        self.record.instructions_check = match instructions {
+            Some(Ok(paths)) => {
+                self.mark_instructions(paths);
+                Some("ok".to_owned())
+            }
+            Some(Err(error)) => {
+                self.emit("failed", json!({"phase": "instructions", "error": error.to_string()}));
+                Some(format!("failed: {error}"))
+            }
+            None => None,
+        };
+    }
+
+    /// A varredura e, quando se aplica, a conferência das instruções, com o mesmo estado.
+    fn mark_scans(&mut self, check_instructions: bool, state: &str) {
+        self.record.leak_scan = Some(state.to_owned());
+        self.record.instructions_check = check_instructions.then(|| state.to_owned());
     }
 
     /// Instrução do Claude lida fora da cópia (`~/.claude/CLAUDE.md`, um `CLAUDE.md` de pasta acima): o ambiente
@@ -946,6 +1010,8 @@ mod tests {
         unconfirmed_closes: AtomicUsize,
         /// A abertura cria a sessão escondida por algumas leituras e volta sem resposta.
         open_times_out: std::sync::atomic::AtomicBool,
+        /// A lista não responde (servidor fora do ar).
+        list_fails: std::sync::atomic::AtomicBool,
         override_model: Mutex<Option<String>>,
         peak: AtomicUsize,
         /// Sinal para o "Ctrl+C" do teste: uma sessão `hang` abriu.
@@ -972,6 +1038,12 @@ mod tests {
         fn transcript(&self, name: &str, model: &str, cwd: &str) -> String {
             let path = self.transcripts.join(format!("{name}.jsonl"));
             std::fs::create_dir_all(&self.transcripts).unwrap();
+            // `silent`: a sessão nunca mostra transcript; `unreadable`: mostra um caminho que não existe.
+            match model {
+                "silent" => return String::new(),
+                "unreadable" => return path.to_string_lossy().into_owned(),
+                _ => {}
+            }
             let line = json!({"type": "assistant", "timestamp": "2026-12-14T12:00:00.000Z", "requestId": "r1", "effort": "high",
                 "message": {"id": "m1", "model": "claude-opus-5-5", "role": "assistant", "content": [
                     {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}],
@@ -1003,10 +1075,13 @@ mod tests {
             if late {
                 return Err(DriverError::Unknown("sem resposta em 180 s".into()));
             }
-            Ok(Opened { name, jsonl: Some(jsonl), env_left_on: Vec::new(), env_removed: Vec::new(), account: Some("claude:/contas/a".into()) })
+            Ok(Opened { name, jsonl: (!jsonl.is_empty()).then_some(jsonl), env_left_on: Vec::new(), env_removed: Vec::new(), account: Some("claude:/contas/a".into()) })
         }
 
         async fn list(&self) -> Result<Vec<Row>, DriverError> {
+            if self.list_fails.load(Ordering::SeqCst) {
+                return Err(DriverError::Unknown("lista fora do ar".into()));
+            }
             let mut sessions = self.sessions.lock().unwrap();
             let mut rows = Vec::new();
             for (name, session) in sessions.iter_mut() {
@@ -1015,7 +1090,7 @@ mod tests {
                     continue;
                 }
                 session.polls += 1;
-                let mut row = Row { name: name.clone(), state: "working".into(), jsonl: Some(session.jsonl.clone()), ..Row::default() };
+                let mut row = Row { name: name.clone(), state: "working".into(), jsonl: (!session.jsonl.is_empty()).then(|| session.jsonl.clone()), ..Row::default() };
                 match (session.model.as_str(), session.polls) {
                     ("vanish", _) => continue,
                     // Parada desde a abertura: nunca trabalha nem responde.
@@ -1415,18 +1490,20 @@ mod tests {
         assert_eq!(record_of(&plan, "TOY-1__b")["score"]["pct"], 100.0);
     }
 
+    /// Lista roteirizada para a espera; acabou o roteiro, a sessão fica `idle`.
+    struct Script(Mutex<VecDeque<Result<Vec<Row>, DriverError>>>);
+    impl Driver for Script {
+        async fn open(&self, _: Value) -> Result<Opened, DriverError> { unreachable!() }
+        async fn list(&self) -> Result<Vec<Row>, DriverError> {
+            self.0.lock().unwrap().pop_front().unwrap_or_else(|| Ok(vec![Row { name: "s".into(), state: "idle".into(), ..Row::default() }]))
+        }
+        async fn history(&self, _: &str) -> Result<Vec<Value>, DriverError> { unreachable!() }
+        async fn close(&self, _: &str) -> Closed { unreachable!() }
+        async fn quotas(&self) -> Result<Value, DriverError> { unreachable!() }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn wait_treats_unknown_as_retry_and_needs_work_before_idle() {
-        struct Script(Mutex<VecDeque<Result<Vec<Row>, DriverError>>>);
-        impl Driver for Script {
-            async fn open(&self, _: Value) -> Result<Opened, DriverError> { unreachable!() }
-            async fn list(&self) -> Result<Vec<Row>, DriverError> {
-                self.0.lock().unwrap().pop_front().unwrap_or_else(|| Ok(vec![Row { name: "s".into(), state: "idle".into(), ..Row::default() }]))
-            }
-            async fn history(&self, _: &str) -> Result<Vec<Value>, DriverError> { unreachable!() }
-            async fn close(&self, _: &str) -> Closed { unreachable!() }
-            async fn quotas(&self) -> Result<Value, DriverError> { unreachable!() }
-        }
         let row = |state: &str| Ok(vec![Row { name: "s".into(), state: state.into(), jsonl: Some("/t.jsonl".into()), ..Row::default() }]);
         // Idle sem ter trabalhado não termina; 503 no meio não derruba.
         let script = Script(Mutex::new(VecDeque::from([row("idle"), Err(DriverError::Unknown("503".into())), row("working"), row("idle")])));
@@ -1450,5 +1527,86 @@ mod tests {
         let never = Script(Mutex::new(VecDeque::new()));
         let end = wait(&never, "s", Duration::from_millis(200), &FAST, &mut None).await;
         assert_eq!(end, AgentEnd::Error("a sessão não começou a trabalhar antes do prazo".to_owned()), "sem working nem resposta, idle não é fim");
+    }
+
+    /// Prazo estourado com a lista falhando desde a última leitura boa: não se viu o fim, e quem trabalhou também
+    /// fica sem nota; a lista que voltou antes do prazo segue a regra de sempre.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wait_that_reaches_the_deadline_with_the_list_failing_is_an_error_with_the_last_error() {
+        let row = |state: &str| Ok(vec![Row { name: "s".into(), state: state.into(), ..Row::default() }]);
+        let down = || Err(DriverError::Unknown("servidor fora".into()));
+        let worked = Script(Mutex::new(std::iter::once(row("working")).chain(std::iter::repeat_with(down).take(1000)).collect()));
+        let end = wait(&worked, "s", Duration::from_millis(200), &FAST, &mut None).await;
+        assert!(matches!(&end, AgentEnd::Error(detail) if detail.contains("servidor fora")), "{end:?}");
+
+        let never = Script(Mutex::new(std::iter::repeat_with(down).take(1000).collect()));
+        let end = wait(&never, "s", Duration::from_millis(200), &FAST, &mut None).await;
+        assert!(matches!(&end, AgentEnd::Error(detail) if detail.contains("servidor fora") && !detail.contains("não começou")), "{end:?}");
+
+        let back = Script(Mutex::new(
+            [row("working"), down(), down()].into_iter().chain(std::iter::repeat_with(|| row("working")).take(1000)).collect(),
+        ));
+        assert_eq!(wait(&back, "s", Duration::from_millis(200), &FAST, &mut None).await, AgentEnd::Timeout, "a lista voltou antes do prazo");
+    }
+
+    /// Abertura sem resposta e lista fora do ar durante toda a espera: não dá para saber se a sessão nasceu, e a
+    /// cópia fica para a retomada tentar de novo.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_without_answer_and_the_list_down_keeps_the_copy_for_resume() {
+        let toy = toy::standard();
+        let plan = make_plan(&toy, vec![competitor("cc", "solve", None)], 1, false);
+        let driver = Arc::new(FakeDriver { open_times_out: true.into(), list_fails: true.into(), ..FakeDriver::new(toy.root.path().join("transcripts")) });
+        let summary = run_all(&driver, &plan).await;
+        assert_eq!(summary.results[0].status, Some("agent_error"));
+        assert_eq!(summary.left_open, ["bench-abc123-TOY-1-cc"]);
+        assert!(plan.paths.work_dir("TOY-1__cc").join("agent").is_dir(), "a cópia fica");
+        let events = crate::record::read_events(&plan.paths.events_file()).unwrap();
+        assert_eq!(events.unclosed.get("TOY-1__cc").map(String::as_str), Some("bench-abc123-TOY-1-cc"));
+    }
+
+    /// Evento que não grava não para a rodada (o registro é a fonte), mas ela termina com erro.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lost_events_end_the_run_with_an_error() {
+        let toy = toy::standard();
+        let plan = make_plan(&toy, vec![competitor("cc", "solve", None)], 1, false);
+        std::fs::create_dir_all(plan.paths.run_dir()).unwrap();
+        std::os::unix::fs::symlink("/dev/full", plan.paths.events_file()).unwrap();
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        let summary = run_all(&driver, &plan).await;
+        assert_eq!(summary.results[0].status, Some("ok"), "o registro continua sendo a fonte");
+        assert!(summary.events_lost >= 5, "{}", summary.events_lost);
+        assert_eq!(summary.exit_code(), std::process::ExitCode::from(1));
+    }
+
+    /// O registro diz se a varredura rodou; sem transcript ou com a leitura falhando, o placar lista a execução e não
+    /// a dá por limpa.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn leak_scan_state_goes_to_the_record_and_the_report_lists_what_was_not_scanned() {
+        let toy = toy::standard();
+        let competitors = vec![competitor("ok", "solve", None), competitor("mute", "silent", None), competitor("bad", "unreadable", None)];
+        let plan = make_plan(&toy, competitors, 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        run_all(&driver, &plan).await;
+        let state = |exec: &str| {
+            let record = record_of(&plan, exec);
+            (record["leak_scan"].as_str().map(str::to_owned), record["instructions_check"].as_str().map(str::to_owned))
+        };
+        assert_eq!(state("TOY-1__ok"), (Some("ok".to_owned()), Some("ok".to_owned())));
+        let skipped = Some("skipped: sem transcript".to_owned());
+        assert_eq!(state("TOY-1__mute"), (skipped.clone(), skipped));
+        let (leak, instructions) = state("TOY-1__bad");
+        assert!(leak.as_deref().is_some_and(|state| state.starts_with("failed: ")), "{leak:?}");
+        assert!(instructions.as_deref().is_some_and(|state| state.starts_with("failed: ")), "{instructions:?}");
+
+        let run = json!({"run_id": plan.paths.run_id, "env": "clean", "cases": ["TOY-1"],
+            "competitors": plan.competitors.iter().map(crate::record::competitor_snapshot).collect::<Vec<_>>()});
+        std::fs::write(plan.paths.run_file(), run.to_string()).unwrap();
+        let (run, execs, unreadable) = crate::report::load(&plan.paths.run_dir()).unwrap();
+        let text = crate::report::text(&crate::report::build(&plan.paths.run_id, &run, &execs, unreadable, &plan.pricing));
+        assert!(text.contains("    sem varredura: 1 (TOY-1 vazamento skipped: sem transcript, instruções skipped: sem transcript)\n"), "{text}");
+        assert!(text.contains("    sem varredura: 1 (TOY-1 vazamento failed: "), "{text}");
+        assert!(!text.contains("suspeitas de vazamento\n  nenhuma\n"), "{text}");
+        assert!(text.contains("  nenhuma nas execuções varridas; 2 sem varredura (listadas nos competidores)\n"), "{text}");
     }
 }

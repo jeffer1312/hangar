@@ -5,6 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -221,6 +222,8 @@ pub(crate) fn now_ts() -> f64 {
 /// `events.jsonl`: uma linha por evento, em append e com flush, para sobreviver à queda.
 pub(crate) struct EventLog {
     file: Mutex<File>,
+    /// Eventos que não gravaram: a retomada se guia por eles, e a rodada não termina limpa.
+    lost: AtomicUsize,
 }
 
 impl EventLog {
@@ -232,11 +235,11 @@ impl EventLog {
             std::fs::create_dir_all(parent)?;
         }
         let file = OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(Self { file: Mutex::new(file) })
+        Ok(Self { file: Mutex::new(file), lost: AtomicUsize::new(0) })
     }
 
-    /// Grava `{"event", "exec_id", "ts", …extra}`. Falha de escrita vira aviso: a execução segue e o
-    /// `record.json` continua sendo a fonte.
+    /// Grava `{"event", "exec_id", "ts", …extra}`. Falha de escrita vira aviso e entra na conta de [`Self::lost`]: a
+    /// execução segue e o `record.json` continua sendo a fonte.
     pub(crate) fn emit(&self, event: &str, exec_id: &str, extra: Value) {
         let mut line = json!({"event": event, "exec_id": exec_id, "ts": now_ts()});
         if let (Some(fields), Value::Object(more)) = (line.as_object_mut(), extra) {
@@ -247,7 +250,13 @@ impl EventLog {
         let mut file = self.file.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Err(error) = file.write_all(text.as_bytes()).and_then(|()| file.flush()) {
             eprintln!("hangar-server bench: events.jsonl: {error} (evento {event} de {exec_id} perdido)");
+            self.lost.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Quantos eventos não gravaram.
+    pub(crate) fn lost(&self) -> usize {
+        self.lost.load(Ordering::Relaxed)
     }
 }
 
@@ -364,6 +373,10 @@ pub(crate) struct Record {
     pub files_changed: Vec<FileChange>,
     pub effective: EffectiveRecord,
     pub leak_suspects: Vec<LeakSuspect>,
+    /// Se a varredura de vazamento rodou: `ok`, `skipped: <motivo>` ou `failed: <erro>`; nula quando a sessão não abriu.
+    pub leak_scan: Option<String>,
+    /// A conferência das instruções do Claude no ambiente limpo, nos mesmos estados; nula quando não se aplica.
+    pub instructions_check: Option<String>,
     pub session: Option<String>,
     /// A conta que a sessão usou, pelo id da lista de cotas; nula quando a abertura não disse (Claude na padrão).
     pub account: Option<String>,
@@ -399,6 +412,8 @@ impl Record {
             files_changed: Vec::new(),
             effective: EffectiveRecord::default(),
             leak_suspects: Vec::new(),
+            leak_scan: None,
+            instructions_check: None,
             session: None,
             account: None,
             transcript: None,
@@ -616,6 +631,15 @@ mod tests {
         assert!(line["ts"].as_f64().is_some_and(|ts| ts > 1.0e9), "{line}");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_failures_are_counted() {
+        let log = EventLog::open(Path::new("/dev/full")).unwrap();
+        log.emit("recorded", "A__c", json!({}));
+        log.emit("recorded", "B__c", json!({}));
+        assert_eq!(log.lost(), 2);
+    }
+
     #[test]
     fn closing_that_did_not_confirm_stays_unclosed_until_a_later_close() {
         let dir = tempfile::tempdir().unwrap();
@@ -657,7 +681,7 @@ mod tests {
         let value = serde_json::to_value(&record).unwrap();
         for key in ["format", "run_id", "exec_id", "case", "category", "competitor", "repeat", "env", "env_left_on", "env_removed", "status",
             "invalid_reason", "score", "failed", "time", "tokens", "cost", "turns", "files_changed", "effective",
-            "leak_suspects", "session", "account", "transcript", "base_sha", "reply_file", "grade_note"] {
+            "leak_suspects", "leak_scan", "instructions_check", "session", "account", "transcript", "base_sha", "reply_file", "grade_note"] {
             assert!(value.get(key).is_some(), "falta {key}: {value}");
         }
         assert_eq!(value["cost"]["usd"], Value::Null);

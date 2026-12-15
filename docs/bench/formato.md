@@ -132,7 +132,8 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
  "turns":17,"files_changed":[{"path":"app/x.py","status":"M"}],
  "effective":{"model":"claude-opus-5-5","effort":"high","permission":"bypassPermissions","code_mode":false,"cli_version":"…"},
  "tokens_scope":"all|main","grade_note":null,
- "leak_suspects":[{"kind":"suite","tool":"Bash","excerpt":"…"}],"session":"bench-…","account":"claude:/home/u/.claude-x",
+ "leak_suspects":[{"kind":"suite","tool":"Bash","excerpt":"…"}],"leak_scan":"ok","instructions_check":"ok",
+ "session":"bench-…","account":"claude:/home/u/.claude-x",
  "transcript":"<caminho>",
  "base_sha":"…","reply_file":"reply.md"}
 ```
@@ -160,6 +161,12 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
 - `leak_suspects`: entrada de ferramenta que citou a suíte (`kind: "suite"`), `~/.hangar/bench` fora da própria cópia
   (`"bench_dir"`), um `--repo` (`"repo"`) ou o `solution_commit` (`"solution_commit"`), com a ferramenta e o
   trecho; uma por ferramenta e tipo. Não anula a execução.
+- `leak_scan`: se a varredura de `leak_suspects` rodou: `"ok"`, `"skipped: <motivo>"` (ex.: `"skipped: sem
+  transcript"`) ou `"failed: <erro>"` (transcript ilegível); nulo quando a sessão não abriu. `instructions_check`:
+  o mesmo para a conferência de `claude_instructions`, só no Claude em `clean`; nulo quando não se aplica. Sem
+  `"ok"`, `leak_suspects` vazio não quer dizer limpo: o placar lista a execução em "sem varredura" e não diz
+  "nenhuma" nas suspeitas por ela. Registro sem o campo (de antes dele) conta como estado desconhecido, não como
+  `"ok"`.
 - Média do competidor = média simples das notas por caso, e a nota de um caso é a média de `pct` das execuções
   com nota (`ok`, `timeout`, `asked`) dele; sem repetição, é a média de `pct` das execuções com nota.
   Regressões do competidor = soma, por caso, da maior regressão; custo "por caso" = custo total dividido pelos
@@ -168,7 +175,8 @@ O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids
   quantas e por quê.
 - `timeout`: o prazo (`agent_timeout_s`) passou com a sessão já tendo trabalhado, e a nota é a do que ela deixou. A
   sessão que não começou a trabalhar antes do prazo (nunca `working` nem resposta) fica `agent_error`, sem nota, com
-  o motivo "a sessão não começou a trabalhar antes do prazo".
+  o motivo "a sessão não começou a trabalhar antes do prazo". Prazo que passa com a lista de sessões falhando desde a
+  última leitura boa também fica `agent_error`, sem nota, com o último erro da lista: o fim da sessão não foi visto.
 
 ## Cota de 7 dias das contas (`run.json`)
 
@@ -218,7 +226,9 @@ Sem repetição, a saída do placar não muda.
 Um evento por linha, em append, com a chave `event`: `copy_ready` (com `base_sha`), `session_opened`, `agent_done`,
 `session_closed`, `graded`, `recorded`, `failed`, cada um com `exec_id` e `ts` e campos da fase (`session`, `result`,
 `phase`, `error`, `outcome`, `score`). A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
-só as execuções sem `recorded`.
+só as execuções sem `recorded`. Evento que não grava não para a rodada (o `record.json` é a fonte), mas ela
+termina com saída 1 e um aviso com quantos se perderam: sem `recorded` o `--resume` refaz a execução, e sem
+`session_closed` pode deixar de fechar a sessão.
 
 ## Conferir um caso
 

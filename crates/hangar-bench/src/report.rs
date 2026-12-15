@@ -40,6 +40,8 @@ pub(crate) struct Exec {
     pub cost_null_reason: Option<String>,
     pub effective_model: Option<String>,
     pub leak_suspects: Vec<LeakOut>,
+    /// Por que a varredura de vazamento ou a conferência das instruções não rodou; nulo quando rodou ou não se aplica.
+    pub unscanned: Option<String>,
     /// O id da lista de cotas da conta que a sessão usou.
     pub account: Option<String>,
 }
@@ -94,6 +96,14 @@ fn text_of(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
 
+/// Registro sem `leak_scan` é de antes do campo: não se sabe se a varredura rodou, e ele não passa por limpo.
+fn unscanned_reason(record: &Value) -> Option<String> {
+    let Some(leak) = record.get("leak_scan") else { return Some("estado da varredura desconhecido, registro sem o campo".to_owned()) };
+    let pending = |label: &str, state: &Value| state.as_str().filter(|state| *state != "ok").map(|state| format!("{label} {state}"));
+    let parts: Vec<String> = [pending("vazamento", leak), pending("instruções", &record["instructions_check"])].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 /// Lê uma execução; sem caso ou sem id do competidor, o registro não serve ao placar.
 pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
     let score = &record["score"];
@@ -132,6 +142,7 @@ pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
         cost_null_reason: text_of(&record["cost"]["null_reason"]),
         effective_model: text_of(&record["effective"]["model"]),
         leak_suspects,
+        unscanned: unscanned_reason(record),
         account: text_of(&record["account"]),
     })
 }
@@ -283,6 +294,8 @@ pub(crate) struct CompetitorRow {
     pub tokens_scope: Vec<String>,
     pub ungraded: Vec<Ungraded>,
     pub ungraded_by_status: BTreeMap<String, usize>,
+    /// Execuções sem a varredura de vazamento (ou sem a conferência das instruções), com o motivo.
+    pub unscanned: Vec<Ungraded>,
     /// Casos da rodada sem `record.json` deste competidor (rodada interrompida).
     pub missing_cases: Vec<String>,
     /// Por caso com duas ou mais execuções com nota: a maior `pct` menos a menor.
@@ -602,6 +615,10 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
         .filter(|(exec, _)| exec.graded().is_none())
         .map(|(exec, _)| Ungraded { case: exec.case.clone(), status: exec.status.clone(), reason: exec.ungraded_reason() })
         .collect();
+    let unscanned: Vec<Ungraded> = mine
+        .iter()
+        .filter_map(|(exec, _)| exec.unscanned.clone().map(|reason| Ungraded { case: exec.case.clone(), status: exec.status.clone(), reason }))
+        .collect();
     let mut ungraded_by_status = BTreeMap::new();
     for item in &ungraded {
         *ungraded_by_status.entry(item.status.clone()).or_insert(0) += 1;
@@ -670,6 +687,7 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
         tokens_scope: tokens_scope.into_iter().collect(),
         ungraded,
         ungraded_by_status,
+        unscanned,
         missing_cases: cases.iter().filter(|case| !mine.iter().any(|(exec, _)| exec.case == **case)).cloned().collect(),
         variation_by_case,
         variation,
@@ -759,6 +777,10 @@ pub(crate) fn text(report: &Report) -> String {
             let items: Vec<String> = row.ungraded.iter().map(|item| format!("{} {}", item.case, item.reason)).collect();
             let _ = writeln!(out, "    sem nota: {} ({})", row.ungraded.len(), items.join("; "));
         }
+        if !row.unscanned.is_empty() {
+            let items: Vec<String> = row.unscanned.iter().map(|item| format!("{} {}", item.case, item.reason)).collect();
+            let _ = writeln!(out, "    sem varredura: {} ({})", row.unscanned.len(), items.join("; "));
+        }
         if !row.missing_cases.is_empty() {
             let _ = writeln!(out, "    sem registro: {}", row.missing_cases.join(", "));
         }
@@ -789,11 +811,17 @@ pub(crate) fn text(report: &Report) -> String {
     out.push_str(&quota_text(&report.quota));
 
     out.push_str("\nsuspeitas de vazamento\n");
-    if report.leak_suspects.is_empty() {
+    let unscanned: usize = report.competitors.iter().map(|row| row.unscanned.len()).sum();
+    if report.leak_suspects.is_empty() && unscanned == 0 {
         out.push_str("  nenhuma\n");
     }
     for row in &report.leak_suspects {
         let _ = writeln!(out, "  {} × {}  {} em {}: {}", row.case, row.competitor, row.leak.kind, row.leak.tool, row.leak.excerpt);
+    }
+    // Execução que não foi varrida não é limpa: o placar não afirma "nenhuma" por ela.
+    if unscanned > 0 {
+        let none = if report.leak_suspects.is_empty() { "nenhuma nas execuções varridas; " } else { "" };
+        let _ = writeln!(out, "  {none}{unscanned} sem varredura (listadas nos competidores)");
     }
     out
 }
@@ -1141,6 +1169,23 @@ mod tests {
         assert_eq!(value["competitors"][0]["id"], "a");
         assert_eq!(value["cases"][0]["cells"]["b"]["status"], "account_limit");
         assert_eq!(value["leak_suspects"][0]["kind"], "suite");
+    }
+
+    /// Registro sem o estado da varredura (de antes do campo) é desconhecido, não limpo; `ok` com a conferência das
+    /// instruções nula (não se aplica) não entra na lista.
+    #[test]
+    fn record_without_the_scan_state_is_unknown_not_clean() {
+        let (_dir, pricing) = pricing();
+        let (a, b) = (competitor("a", "claude", "m"), competitor("b", "codex", "m"));
+        let records = [record("C1", &a, 50.0, 0, &[], json!({})), record("C1", &b, 50.0, 0, &[], json!({"leak_scan": "ok", "instructions_check": null}))];
+        let report = build("r", &run(&[&a, &b], &["C1"]), &execs(&records), Vec::new(), &pricing);
+        let text = text(&report);
+        assert!(text.contains("    sem varredura: 1 (C1 estado da varredura desconhecido, registro sem o campo)\n"), "{text}");
+        assert_eq!(text.matches("    sem varredura:").count(), 1, "{text}");
+        assert!(text.contains("  nenhuma nas execuções varridas; 1 sem varredura (listadas nos competidores)\n"), "{text}");
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["competitors"][1]["unscanned"], json!([]));
+        assert_eq!(value["competitors"][0]["unscanned"][0]["case"], "C1");
     }
 
     #[test]

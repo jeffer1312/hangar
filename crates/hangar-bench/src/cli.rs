@@ -645,12 +645,14 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
         let missing = runner::plan_execs(&plan).iter().filter(|exec| !skip.contains(&exec.id)).count();
         eprintln!("hangar-server bench: retomando {run_id}: {} com registro, {} a refazer, {} presas", events.recorded.len(), missing, leftovers.blocked.len());
         let outcome = runner::run(driver, plan.clone(), &skip, runner::interrupted()).await;
+        warn_lost_events(leftovers.events_lost, &plan.paths.run_id);
         let code = finish_run(&plan, outcome);
-        if leftovers.still_open.is_empty() { code } else { ExitCode::from(1) }
+        if leftovers.still_open.is_empty() && leftovers.events_lost == 0 { code } else { ExitCode::from(1) }
     })
 }
 
-/// Resumo no fim: 0 com tudo registrado; 130 no Ctrl+C; 1 com execução sem registro ou sessão que não fechou.
+/// Resumo no fim: 0 com tudo registrado; 130 no Ctrl+C; 1 com execução sem registro, sessão que não fechou ou
+/// evento perdido.
 fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
     let summary = match outcome {
         Ok(summary) => summary,
@@ -668,11 +670,21 @@ fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
             plan.paths.run_id
         );
     }
+    warn_lost_events(summary.events_lost, &plan.paths.run_id);
     if summary.interrupted {
         eprintln!("hangar-server bench: interrompido; continue com: hangar-server bench run --resume {}", plan.paths.run_id);
-        return ExitCode::from(130);
     }
-    if recorded < summary.results.len() || !summary.left_open.is_empty() { ExitCode::from(1) } else { ExitCode::SUCCESS }
+    summary.exit_code()
+}
+
+/// A retomada se guia pelo `events.jsonl`: sem `recorded` ela refaz a execução, e sem `session_closed` não sabe que
+/// sessão fechar.
+fn warn_lost_events(lost: usize, run_id: &str) {
+    if lost > 0 {
+        eprintln!(
+            "hangar-server bench: aviso: {lost} evento(s) não gravaram em events.jsonl; o run --resume {run_id} pode refazer execução já registrada ou deixar de fechar sessão"
+        );
+    }
 }
 
 fn clone_for(case: &Case, repos: &[(String, PathBuf)]) -> Result<PathBuf, ExecError> {
