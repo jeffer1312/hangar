@@ -118,7 +118,7 @@ async fn switch(st: &Arc<AppState>, active: bool) -> (String, Value) {
 }
 
 #[tokio::test]
-async fn memory_embedding_consent_is_bound_to_snapshot_and_scope() {
+async fn memory_embedding_consent_is_bound_to_snapshot_and_reaches_every_project() {
     let dir = tempfile::tempdir().unwrap();
     let st = Arc::new(setup(dir.path()));
     let api = super::super::router(st.clone());
@@ -135,14 +135,12 @@ async fn memory_embedding_consent_is_bound_to_snapshot_and_scope() {
     assert_eq!(enabled["semantic"]["state"], "indexing");
     let grant = permission(&st, &id).unwrap();
     let settings = settings::read(&st.hangar_dir).unwrap();
+    // A escolha vale para todos os projetos desta máquina.
     headless(dir.path(), "beta");
     let other = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
-    assert_eq!(other["semantic"]["enabled"], false);
+    assert_eq!(other["semantic"]["enabled"], true);
     headless(dir.path(), "alpha");
     let previous = enabled["semantic"]["consent_id"].clone();
-    headless(dir.path(), "beta");
-    switch(&st, true).await;
-    headless(dir.path(), "alpha");
     post(
         &api,
         json!({"action":"semantic","scope_id":id,"enabled":false,"consent_id":previous}),
@@ -150,6 +148,10 @@ async fn memory_embedding_consent_is_bound_to_snapshot_and_scope() {
         StatusCode::OK,
     )
     .await;
+    headless(dir.path(), "beta");
+    let other = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
+    assert_eq!(other["semantic"]["enabled"], false);
+    headless(dir.path(), "alpha");
     post(&api, approved, None, StatusCode::CONFLICT).await;
     assert!(matches!(
         advance(&st, settings.generation, &id, &grant).await,
@@ -579,4 +581,50 @@ async fn memory_embedding_cascade_skips_remote_on_confident_local_and_escalates_
     assert_eq!(semantic_hit["search_mode"], "hybrid");
     assert_eq!(semantic_hit["notes"][0]["id"], prazo);
     assert_eq!(REMOTE_QUERIES.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn one_settings_choice_turns_on_meaning_search_for_every_project_and_layer() {
+    let temp = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(temp.path()));
+    create(&st, "Entrega");
+    let root = st.hangar_dir.join("memory");
+    let personal = hangar_memory::layer::Layer::Personal;
+    settings::with_enabled(
+        &st.hangar_dir,
+        settings::read(&st.hangar_dir).unwrap().generation,
+        |root| {
+            hangar_memory::layer::open(root, personal)?.save(Draft {
+                title: "Resposta direta".into(),
+                body: "Responder primeiro.".into(),
+                ..Default::default()
+            })
+        },
+    )
+    .unwrap();
+    let api = super::super::router(st.clone());
+    let request = axum::http::Request::put("/api/memory/config")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"enabled":true,"semantic":true}).to_string(),
+        ))
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(api, request).await.unwrap();
+    let status = response.status();
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["semantic"], true);
+    let config = settings::read(&st.hangar_dir).unwrap();
+    let ids: Vec<String> = granted(&st, &config)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let projects = hangar_memory::project::list_projects(&root).unwrap();
+    assert_eq!(ids.len(), projects.len());
+    assert!(ids.contains(&personal.id().unwrap()));
 }

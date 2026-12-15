@@ -316,6 +316,40 @@ impl Journal {
         Err(Error::Conflict)
     }
 
+    /// Escolhe sozinho entre versões concorrentes: vence a de `updated_at` mais novo, com o
+    /// hash desempatando. As duas máquinas aplicam a mesma regra às mesmas versões, gravam a
+    /// mesma entrada e convergem; a versão preterida fica no histórico da nota.
+    pub(super) fn settle(mut self, store: &Store) -> Result<(), Error> {
+        let conflicted: Vec<String> = self
+            .notes
+            .iter()
+            .filter(|(_, state)| !state.deleted && !state.undone && state.heads.len() > 1)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut pending = Vec::new();
+        for id in conflicted {
+            let state = self.notes.get(&id).ok_or(Error::Unavailable)?;
+            let mut chosen: Option<(String, Note)> = None;
+            for (hash, source) in &state.heads {
+                let note = source.read(store, &id)?;
+                let newer = chosen.as_ref().is_none_or(|(best, current)| {
+                    (note.updated_at, hash) > (current.updated_at, best)
+                });
+                if newer {
+                    chosen = Some((hash.clone(), note));
+                }
+            }
+            let (_, mut note) = chosen.ok_or(Error::Unavailable)?;
+            note.revision = state.revision.checked_add(1).ok_or(Error::Unavailable)?;
+            self.record(&id, note.revision, Some(&note), false)?;
+            pending.push(Publish::Write(note));
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.commit(store, pending)
+    }
+
     fn head(&self) -> Cursor {
         Cursor {
             seq: self.entries.len() as u64,

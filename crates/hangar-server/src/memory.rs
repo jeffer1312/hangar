@@ -22,10 +22,11 @@ use crate::routes::AppState;
 pub(crate) mod embedding;
 pub(crate) mod recall;
 pub(crate) mod replication;
+mod shared;
 pub(crate) mod summary;
 pub(crate) mod team;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct FallbackChange {
     provider: String,
@@ -33,7 +34,7 @@ struct FallbackChange {
     model: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
     enabled: bool,
@@ -42,12 +43,23 @@ struct Change {
     summary_fallback: Option<FallbackChange>,
     api_id: Option<String>,
     storage_dir: Option<String>,
+    /// Busca por significado em todos os projetos e camadas desta máquina.
+    #[serde(default)]
+    semantic: Option<bool>,
 }
 
 pub(crate) fn router(st: Arc<AppState>) -> Router {
     Router::new()
-        .route(replication::EXCHANGE, axum::routing::post(replication::exchange))
-        .route(replication::DEPOSIT, axum::routing::post(replication::deposit))
+        .route(
+            replication::EXCHANGE,
+            axum::routing::post(replication::exchange),
+        )
+        .route(
+            replication::DEPOSIT,
+            axum::routing::post(replication::deposit),
+        )
+        .route(replication::LINK, axum::routing::post(replication::link))
+        .route(shared::PATH, axum::routing::post(shared::receive_route))
         .route("/api/memory/config", get(config).put(config))
         .route("/api/memory/claude/sources", get(claude_sources_global))
         .route(
@@ -57,6 +69,91 @@ pub(crate) fn router(st: Arc<AppState>) -> Router {
         .route("/api/memory/layer", axum::routing::post(layers::route))
         .route("/api/memory", axum::routing::post(request))
         .with_state(st)
+}
+
+/// Valida e grava uma mudança das configurações. A tela e as outras máquinas do dono passam
+/// por aqui.
+async fn apply_change(
+    st: &Arc<AppState>,
+    apis: &summary::AvailableApis,
+    change: Change,
+) -> Result<settings::Settings, Error> {
+    let api_id = apis.dictation.as_ref().map(|(id, _)| id.clone());
+    match change.summary {
+        Some(settings::SummaryMode::Api) if api_id.is_none() || api_id != change.api_id => {
+            return Err(Error::Conflict);
+        }
+        Some(settings::SummaryMode::DreamApi) if !apis.dream_api => return Err(Error::Conflict),
+        Some(settings::SummaryMode::OpenRouter) if !apis.openrouter => {
+            return Err(Error::Conflict);
+        }
+        _ => {}
+    }
+    if change.semantic == Some(true) && !embedding::available(st).await {
+        return Err(Error::Conflict);
+    }
+    let destination = api_id;
+    let default_on_enable = summary::default_summary_mode(apis);
+    let home = st.accounts.env.home.clone();
+    let hangar_dir = st.hangar_dir.clone();
+    let reindex = change.storage_dir.is_some() || change.semantic.is_some();
+    let value = tokio::task::spawn_blocking(move || {
+        let summary_model = change.summary_model.map(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        let summary_fallback = change.summary_fallback.map(|fb| {
+            let provider = fb.provider.trim().to_ascii_lowercase();
+            if provider.is_empty() {
+                None
+            } else {
+                Some(settings::SummaryFallback {
+                    provider,
+                    model: fb.model.and_then(|m| {
+                        let t = m.trim();
+                        (!t.is_empty()).then(|| t.to_owned())
+                    }),
+                })
+            }
+        });
+        let storage = change.storage_dir.map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if let Some(rest) = trimmed.strip_prefix("~/") {
+                Some(home.join(rest).to_string_lossy().into_owned())
+            } else if trimmed == "~" {
+                Some(home.to_string_lossy().into_owned())
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+        let updated = settings::update_config(
+            &hangar_dir,
+            change.enabled,
+            change.summary,
+            default_on_enable,
+            summary_model,
+            summary_fallback,
+            destination,
+            storage,
+        )?;
+        match change.semantic {
+            Some(semantic) if updated.enabled => {
+                settings::with_enabled(&hangar_dir, updated.generation, |_| {
+                    settings::set_semantic_all(&hangar_dir, semantic, true)
+                })?;
+                settings::read(&hangar_dir)
+            }
+            _ => Ok(updated),
+        }
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    if reindex {
+        st.embeddings.changed();
+    }
+    Ok(value)
 }
 
 async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
@@ -77,79 +174,22 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
     };
     let apis = summary::available_apis(&st).await;
     let (api_id, api_label) = apis.dictation.clone().unzip();
-    if let Some(change) = &change {
-        match change.summary {
-            Some(settings::SummaryMode::Api)
-                if api_id.is_none() || api_id != change.api_id =>
-            {
-                return failure(Error::Conflict);
+    let semantic_available = embedding::available(&st).await;
+    let outcome = match change {
+        Some(change) => {
+            let shared = change.storage_dir.is_none() || change.summary.is_some();
+            let result = apply_change(&st, &apis, change).await;
+            if result.is_ok() && shared {
+                // As outras máquinas do dono recebem a escolha na próxima volta da sincronização.
+                let _ = shared::changed(&st.hangar_dir);
+                st.memory_sync.wake.notify_one();
             }
-            Some(settings::SummaryMode::DreamApi) if !apis.dream_api => {
-                return failure(Error::Conflict);
-            }
-            Some(settings::SummaryMode::OpenRouter) if !apis.openrouter => {
-                return failure(Error::Conflict);
-            }
-            _ => {}
+            result
         }
-    }
-    let destination = api_id.clone();
-    let default_on_enable = summary::default_summary_mode(&apis);
-    let home = st.accounts.env.home.clone();
-    let hangar_dir = st.hangar_dir.clone();
-    let changed_storage = change.as_ref().is_some_and(|c| c.storage_dir.is_some());
-    let state_ref = st.clone();
-    match tokio::task::spawn_blocking(move || match change {
-        Some(value) => {
-            let summary_model = value.summary_model.map(|raw| {
-                let trimmed = raw.trim();
-                (!trimmed.is_empty()).then(|| trimmed.to_owned())
-            });
-            let summary_fallback = value.summary_fallback.map(|fb| {
-                let provider = fb.provider.trim().to_ascii_lowercase();
-                if provider.is_empty() {
-                    None
-                } else {
-                    Some(settings::SummaryFallback {
-                        provider,
-                        model: fb.model.and_then(|m| {
-                            let t = m.trim();
-                            (!t.is_empty()).then(|| t.to_owned())
-                        }),
-                    })
-                }
-            });
-            let storage = value.storage_dir.map(|raw| {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    None
-                } else if let Some(rest) = trimmed.strip_prefix("~/") {
-                    Some(home.join(rest).to_string_lossy().into_owned())
-                } else if trimmed == "~" {
-                    Some(home.to_string_lossy().into_owned())
-                } else {
-                    Some(trimmed.to_owned())
-                }
-            });
-            settings::update_config(
-                &hangar_dir,
-                value.enabled,
-                value.summary,
-                default_on_enable,
-                summary_model,
-                summary_fallback,
-                destination,
-                storage,
-            )
-        }
-        None => settings::read(&hangar_dir),
-    })
-    .await
-    {
-        Ok(Ok(value)) => {
-            if changed_storage {
-                state_ref.embeddings.changed();
-            }
+        None => settings::read(&st.hangar_dir),
+    };
+    match outcome {
+        Ok(value) => {
             let effective_storage = settings::effective_storage_dir(&st.hangar_dir, &value);
             let mode = match &value.summary {
                 settings::SummaryMode::Api if value.api_destination != api_id => {
@@ -189,13 +229,14 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
                     "api_available": api_id.is_some(),
                     "api_id": api_id,
                     "api_label": api_label,
+                    "semantic": value.semantic_all.is_some(),
+                    "semantic_available": semantic_available,
                     "storage_dir": value.storage_dir,
                     "effective_storage_dir": effective_storage.to_string_lossy(),
                 }),
             )
         }
-        Ok(Err(e)) => failure(e),
-        Err(_) => failure(Error::Unavailable),
+        Err(e) => failure(e),
     }
 }
 
@@ -389,9 +430,13 @@ pub(crate) enum Action {
         enabled: bool,
         consent_id: String,
     },
-    Team { command: Value },
+    Team {
+        command: Value,
+    },
     SemanticStatus,
-    Sync { command: replication::Command },
+    Sync {
+        command: replication::Command,
+    },
     Pause {
         paused: bool,
     },
@@ -611,13 +656,15 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
             None if matches!(action, Action::Search { .. }) => None,
             _ => return failure(Error::ScopeChanged),
         };
-        execute(st, &name, &life, action, Caller::Owner(project)).await.map(|mut data| {
-            if searching {
-                data["sync_supported"] = json!(owner_device);
-                data["team_supported"] = json!(owner_device);
-            }
-            data
-        })
+        execute(st, &name, &life, action, Caller::Owner(project))
+            .await
+            .map(|mut data| {
+                if searching {
+                    data["sync_supported"] = json!(owner_device);
+                    data["team_supported"] = json!(owner_device);
+                }
+                data
+            })
     };
     match outcome {
         Ok(data) => json_response(StatusCode::OK, data),
@@ -773,11 +820,6 @@ async fn execute(
         .await;
     }
     let dir = st.hangar_dir.clone();
-    let sync_key = if let Action::Sync { command } = &action {
-        replication::command_key(&st, command, authorized.generation).await?
-    } else {
-        None
-    };
     let available = !agent
         && matches!(
             action,
@@ -790,23 +832,27 @@ async fn execute(
     let generation = authorized.generation;
     let check = authorized.clone();
     let rebinding = matches!(action, Action::Bind { .. } | Action::Unbind);
-    let (mut result,shown) = tokio::task::spawn_blocking(move || {
-        let mut shown=Vec::new();
+    let (mut result, shown) = tokio::task::spawn_blocking(move || {
+        let mut shown = Vec::new();
         if matches!(action, Action::Unbind) {
             return settings::with_enabled(&dir, generation, |root| {
-                if privacy::excluded(&dir, check.identity()) || project::bound_target(root, &path)? != check.project {
+                if privacy::excluded(&dir, check.identity())
+                    || project::bound_target(root, &path)? != check.project
+                {
                     return Err(Error::ScopeChanged);
                 }
                 project::unbind(root, &path)?;
-                Ok((json!({"bound":false}),shown))
+                Ok((json!({"bound":false}), shown))
             });
         }
-        let result=access::in_project(&dir, generation, &path, |store| {
+        let result = access::in_project(&dir, generation, &path, |store| {
             let root = dir.join("memory");
             if store.project_id()? != check.project {
                 return Err(Error::ScopeChanged);
             }
-            if privacy::excluded(&dir, check.identity()) || crate::machine_move::guard::blocks(&home, &check.name) {
+            if privacy::excluded(&dir, check.identity())
+                || crate::machine_move::guard::blocks(&home, &check.name)
+            {
                 return Err(Error::UnknownProject);
             }
             let which = layers::target(&action)?;
@@ -832,23 +878,36 @@ async fn execute(
             }
             let other = match action {
                 Action::Sync { command } => {
-                    return replication::manage(&state, &root, generation, store, command, sync_key.as_deref());
+                    return replication::manage(&state, &root, generation, store, command);
                 }
                 Action::Bind { target } => {
                     project::bind(&root, &path, &target)?;
                     return Ok(json!({"bound":true}));
                 }
-                Action::Semantic { enabled, consent_id,first_prompt } => {
-                    return embedding::configure(&state,store,enabled,&consent_id,available,first_prompt);
+                Action::Semantic {
+                    enabled,
+                    consent_id,
+                    first_prompt,
+                } => {
+                    return embedding::configure(
+                        &state,
+                        store,
+                        enabled,
+                        &consent_id,
+                        available,
+                        first_prompt,
+                    );
                 }
                 Action::SemanticStatus => {
-                    return Ok(json!({"semantic":embedding::status(&state, store, true,available)?}));
+                    return Ok(
+                        json!({"semantic":embedding::status(&state, store, true,available)?}),
+                    );
                 }
                 Action::Pause { paused } => {
                     settings::pause(&root, &check.project, paused)?;
                     state.embeddings.changed();
                     let mut result = json!({"paused":paused});
-                    embedding::attach_status(&state,store,&mut result,available);
+                    embedding::attach_status(&state, store, &mut result, available);
                     return Ok(result);
                 }
                 Action::Save { note } if agent && note.id.is_some() => {
@@ -861,7 +920,11 @@ async fn execute(
                     layers::attach_related(&root, store, Layer::Project, &mut result);
                     return Ok(result);
                 }
-                Action::Forget { id, expected_revision, confirm: true } if agent => {
+                Action::Forget {
+                    id,
+                    expected_revision,
+                    confirm: true,
+                } if agent => {
                     privacy::disclose(&dir, check.identity())?;
                     store.delete(&id, expected_revision)?;
                     state.embeddings.changed();
@@ -874,19 +937,31 @@ async fn execute(
                 }
                 other => other,
             };
-            let result = if matches!(other,Action::Brief) {
-                let notes=store.search("",hangar_memory::brief::MAX_NOTES+1)?;
-                let personal=layer_notes(&root,Layer::Personal)?;
-                let knowledge=layer_notes(&root,Layer::Knowledge)?;
-                let matched=hangar_memory::layer::detect_topics(&path);
-                let (context,refs)=hangar_memory::brief::layered(&notes,&personal,&knowledge,&matched);
-                shown=refs;
+            let result = if matches!(other, Action::Brief) {
+                let notes = store.search("", hangar_memory::brief::MAX_NOTES + 1)?;
+                let personal = layer_notes(&root, Layer::Personal)?;
+                let knowledge = layer_notes(&root, Layer::Knowledge)?;
+                let matched = hangar_memory::layer::detect_topics(&path);
+                let (context, refs) =
+                    hangar_memory::brief::layered(&notes, &personal, &knowledge, &matched);
+                shown = refs;
                 json!({"context":context})
             } else {
-                let changed = matches!(other,Action::Save{..}|Action::Forget{..}|Action::Import{..}|Action::UndoImport{..});
-                let mut result = perform(store,other,&home)?;
-                if changed { state.embeddings.changed(); state.memory_sync.wake.notify_one(); }
-                if agent && saving { layers::attach_related(&root, store, Layer::Project, &mut result); }
+                let changed = matches!(
+                    other,
+                    Action::Save { .. }
+                        | Action::Forget { .. }
+                        | Action::Import { .. }
+                        | Action::UndoImport { .. }
+                );
+                let mut result = perform(store, other, &home)?;
+                if changed {
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                }
+                if agent && saving {
+                    layers::attach_related(&root, store, Layer::Project, &mut result);
+                }
                 result
             };
             if agent && exposes(&result) {
@@ -894,7 +969,7 @@ async fn execute(
             }
             Ok(result)
         })?;
-        Ok((result,shown))
+        Ok((result, shown))
     })
     .await
     .map_err(|_| Error::Unavailable)??;

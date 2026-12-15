@@ -23,7 +23,7 @@ fn send(source: &Store, dest: &Store) -> Cursor {
 }
 
 #[test]
-fn offline_edits_converge_only_after_a_choice_and_rebuild_search() {
+fn offline_edits_converge_on_one_version_without_a_choice_and_keep_the_other_in_history() {
     let dir = tempfile::tempdir().unwrap();
     let a = Store::new(&dir.path().join("desktop"));
     let b = Store::new(&dir.path().join("notebook"));
@@ -33,51 +33,45 @@ fn offline_edits_converge_only_after_a_choice_and_rebuild_search() {
     edit(&b, "rota", 1, "Verde");
     send(&a, &b);
     send(&b, &a);
-    for store in [&a, &b] {
-        assert!(store.search("", 5).unwrap().is_empty());
-        let note = store.get("rota").unwrap();
-        assert_eq!(note.validity, Validity::Conflicted);
-        assert!(matches!(
-            store.save(Draft {
-                id: Some(note.id),
-                expected_revision: note.revision,
-                title: note.title,
-                body: note.body,
-                pinned: true,
-                ..Default::default()
-            }),
-            Err(Error::Conflict)
-        ));
-        let mut options: Vec<_> = status(store)
-            .unwrap()
-            .conflicts
-            .remove(0)
-            .choices
-            .into_iter()
-            .map(|c| c.body)
-            .collect();
-        options.sort();
-        assert_eq!(options, ["Azul", "Verde"]);
-    }
-    let selected = status(&a).unwrap().conflicts[0]
-        .choices
-        .iter()
-        .find(|choice| choice.body == "Verde")
-        .unwrap()
-        .hash
-        .clone();
-    resolve(&a, "rota", &selected).unwrap();
-    assert!(matches!(
-        resolve(&a, "rota", &selected),
-        Err(Error::Conflict)
-    ));
     send(&a, &b);
-    send(&b, &a);
+    let chosen = a.get("rota").unwrap();
+    assert!(["Azul", "Verde"].contains(&chosen.body.as_str()));
+    let other = if chosen.body == "Azul" {
+        "Verde"
+    } else {
+        "Azul"
+    };
     for store in [&a, &b] {
         assert!(status(store).unwrap().conflicts.is_empty());
-        assert!(store.search("Azul", 5).unwrap().is_empty());
-        assert_eq!(store.search("Verde", 5).unwrap()[0].body, "Verde");
-        assert_eq!(store.history("rota").unwrap().len(), 4);
+        let note = store.get("rota").unwrap();
+        assert_eq!(note.validity, Validity::Current);
+        assert_eq!(note.body, chosen.body);
+        assert_eq!(store.search(&chosen.body, 5).unwrap()[0].id, "rota");
+        assert!(store.search(other, 5).unwrap().is_empty());
+    }
+    assert!(
+        a.history("rota")
+            .unwrap()
+            .iter()
+            .any(|old| old.body == other)
+    );
+}
+
+#[test]
+fn the_same_note_imported_on_both_machines_stays_one_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("desktop"));
+    let b = Store::new(&dir.path().join("notebook"));
+    edit(&a, "rota", 0, "Mesmo texto");
+    edit(&b, "rota", 0, "Mesmo texto");
+    send(&a, &b);
+    send(&b, &a);
+    send(&a, &b);
+    for store in [&a, &b] {
+        assert!(status(store).unwrap().conflicts.is_empty());
+        let note = store.get("rota").unwrap();
+        assert_eq!(note.validity, Validity::Current);
+        assert_eq!(note.body, "Mesmo texto");
     }
 }
 
@@ -431,7 +425,7 @@ fn undo_of_one_conflicting_import_restores_the_remaining_version() {
     let first = import_source(&a);
     let other = import_source(&b);
     send(&a, &b);
-    assert_eq!(status(&b).unwrap().conflicts.len(), 1);
+    assert!(status(&b).unwrap().conflicts.is_empty());
     crate::portable::undo(&a, &first).unwrap();
     send(&a, &b);
     send(&b, &a);

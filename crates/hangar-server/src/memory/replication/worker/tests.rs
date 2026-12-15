@@ -41,7 +41,26 @@ impl Machine {
             }
         }
         fs::write(home.path().join("peers.json"), peers.to_string()).unwrap();
-        let scope = project::resolve(&st.hangar_dir.join("memory"), &home.path().join(id)).unwrap();
+        // O mesmo repositório nas duas máquinas, em pastas diferentes: o escopo vem do remoto.
+        let repo = home.path().join(id);
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "config",
+                "remote.origin.url",
+                "https://example.com/dono/tema.git",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let scope = project::resolve(&st.hangar_dir.join("memory"), &repo).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let st = Arc::new(st);
@@ -94,7 +113,13 @@ impl Machine {
         Book::read(&self.st.hangar_dir.join("memory"), self.generation())
             .unwrap()
             .links
-            .remove(0)
+            .into_iter()
+            .find(|link| link.remote.is_some())
+            .unwrap()
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.st.hangar_dir.join("memory")
     }
 
     async fn tick(&self) -> Result<bool, &'static str> {
@@ -135,35 +160,39 @@ impl Machine {
 }
 
 async fn pair(a: &Machine, b: &Machine, relay: Option<&str>) {
-    let first = a.command(json!({"op":"offer","peer":"notebook"})).await;
-    let second = b.command(json!({"op":"offer","peer":"desktop"})).await;
-    let acard = &first["links"][0]["card"];
-    let bcard = &second["links"][0]["card"];
-    let view = a
-        .command(json!({"op":"inspect","peer":"notebook","card":bcard}))
-        .await;
-    assert_eq!(view["preview"]["scope"], b.scope);
-    assert_ne!(a.scope, b.scope);
-    for (machine, peer, local, remote) in
-        [(a, "notebook", acard, bcard), (b, "desktop", bcard, acard)]
-    {
-        let approved = machine
-            .command(
-                json!({"op":"approve","local_card":local,"card":remote,"peer":peer,"relay":relay}),
-            )
-            .await;
-        assert_eq!(approved["links"][0]["approved"], true);
+    // O vínculo nasce pela frota; depois cada teste volta às rotas que tinha.
+    let routes = [
+        a.home.path().join("peers.json"),
+        b.home.path().join("peers.json"),
+    ];
+    let saved: Vec<_> = routes.iter().map(|path| fs::read(path).unwrap()).collect();
+    // Escopo sem pasta ainda não tem o que sincronizar; o teste liga antes da primeira nota.
+    fs::create_dir_all(a.store().path()).unwrap();
+    a.connect(b);
+    b.connect(a);
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    assert_eq!(a.link().channel().unwrap(), b.link().channel().unwrap());
+    for (path, data) in routes.iter().zip(saved) {
+        fs::write(path, data).unwrap();
+    }
+    if let Some(relay) = relay {
+        for (machine, peer) in [(a, "notebook"), (b, "desktop")] {
+            let card = machine.link().local.encode().unwrap();
+            machine
+                .command(json!({"op":"relay","peer":peer,"local_card":card,"relay":relay}))
+                .await;
+        }
     }
 }
 
 #[tokio::test]
-async fn direct_machines_require_approval_and_reject_old_envelopes() {
+async fn only_fleet_machines_link_and_exchange() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;
     a.connect(&b);
     b.connect(&a);
     a.send(
-        json!({"op":"offer","peer":"notebook"}),
+        json!({"op":"status"}),
         "192.0.2.5:8811",
         StatusCode::FORBIDDEN,
     )
@@ -182,22 +211,21 @@ async fn direct_machines_require_approval_and_reject_old_envelopes() {
     assert_eq!(a.link().confirmed.seq, 1);
     b.tick().await.unwrap();
     assert_eq!(a.store().history(&id).unwrap().len(), 1);
-    let file = b.st.hangar_dir.join("memory/sync.json");
-    let backup = fs::read(&file).unwrap();
-    let card = b.link().local.encode().unwrap();
-    b.command(json!({"op":"pause","peer":"desktop","local_card":card,"paused":true}))
-        .await;
-    assert!(protocol::receive(&b.st, old.clone(), None).await.is_err());
-    b.command(json!({"op":"revoke","peer":"desktop","local_card":card}))
-        .await;
-    fs::write(file, backup).unwrap();
-    assert!(
-        b.command(json!({"op":"status"})).await["links"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    // Uma máquina que saiu da frota não entrega mais nem vincula de novo.
+    let path = b.home.path().join("peers.json");
+    let mut peers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    peers.as_object_mut().unwrap().remove("desktop");
+    fs::write(&path, peers.to_string()).unwrap();
     assert!(protocol::receive(&b.st, old, None).await.is_err());
+    let card = a.key().card("desktop", "notebook", &a.scope).unwrap();
+    let offer = protocol::Offer {
+        card: card.encode().unwrap(),
+        label: "tema".into(),
+    };
+    assert!(matches!(
+        protocol::accept(&b.st, offer).await,
+        Err(Error::Invalid)
+    ));
     assert_eq!(b.store().get(&id).unwrap().revision, 1);
 }
 
@@ -305,12 +333,10 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
             .receipt(a.key(), &ticket(&next).unwrap(), ack.clone())
             .is_err()
     );
+    // As duas perderam os vínculos (restauração sem o estado da sincronização) e se ligam de novo.
     for node in [&a, &b] {
-        let local = node.link().local;
-        node.command(
-            json!({"op":"revoke","local_card":local.encode().unwrap(),"peer":local.peer()}),
-        )
-        .await;
+        fs::remove_file(node.root().join("sync.json")).unwrap();
+        fs::remove_dir_all(node.st.hangar_dir.join("memory-approvals")).unwrap();
     }
     pair(&a, &b, None).await;
     assert_ne!(pair_before.channel().unwrap(), a.link().channel().unwrap());
@@ -378,24 +404,6 @@ async fn capture_pause_disables_recovery_and_keeps_the_last_receipt() {
     )
     .await;
     assert_eq!(a.link().confirmed.seq, 1);
-}
-
-#[tokio::test]
-async fn revoking_a_restored_offer_also_invalidates_its_approved_backup() {
-    let a = Machine::new("desktop").await;
-    let b = Machine::new("notebook").await;
-    let file = a.st.hangar_dir.join("memory/sync.json");
-    let offer = a.command(json!({"op":"offer","peer":"notebook"})).await;
-    let local = &offer["links"][0]["card"];
-    let pending = fs::read(&file).unwrap();
-    let remote = b.command(json!({"op":"offer","peer":"desktop"})).await;
-    a.command(json!({"op":"approve","peer":"notebook","local_card":local,"card":remote["links"][0]["card"]})).await;
-    let approved = fs::read(&file).unwrap();
-    fs::write(&file, pending).unwrap();
-    a.command(json!({"op":"revoke","peer":"notebook","local_card":local}))
-        .await;
-    fs::write(&file, approved).unwrap();
-    assert_eq!(a.command(json!({"op":"status"})).await["links"], json!([]));
 }
 
 #[tokio::test]
@@ -510,4 +518,137 @@ async fn missing_ticket_rebuilds_the_batch_without_forgotten_content() {
     b.tick().await.unwrap();
     assert!(b.store().is_deleted(&id).unwrap());
     assert!(b.store().search("lacre", 1).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn fleet_machines_link_every_scope_without_approval() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    let id = a.save();
+    let personal = hangar_memory::layer::open(&a.root(), hangar_memory::layer::Layer::Personal)
+        .unwrap()
+        .save(Draft {
+            title: "Resposta direta".into(),
+            body: "Responder primeiro o que foi perguntado.".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    // Um projeto que só existe nesta máquina nasce na outra com o mesmo nome.
+    let only_here = project::open_store_with_label(
+        &a.root(),
+        &hangar_core::ids::sha256_hex(b"so-aqui"),
+        Some("so-aqui"),
+    )
+    .unwrap();
+    let lonely = only_here
+        .save(Draft {
+            title: "Só aqui".into(),
+            body: "Nota de um projeto sem par.".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    let approved: Vec<_> = book
+        .links
+        .iter()
+        .filter(|link| link.remote.is_some() && link.local.peer() == "notebook")
+        .collect();
+    assert_eq!(approved.len(), 3);
+    for link in approved {
+        run(&a.st, a.generation(), a.key(), link).await.unwrap();
+    }
+    assert_eq!(a.scope, b.scope);
+    assert_eq!(b.store().get(&id).unwrap().title, "Entrega");
+    let layer =
+        hangar_memory::layer::open(&b.root(), hangar_memory::layer::Layer::Personal).unwrap();
+    assert_eq!(layer.get(&personal).unwrap().title, "Resposta direta");
+    let copy =
+        project::open_store(&b.root(), &hangar_core::ids::sha256_hex(b"so-aqui"), None).unwrap();
+    assert_eq!(copy.get(&lonely).unwrap().title, "Só aqui");
+    assert_eq!(
+        project::label(&b.root(), &hangar_core::ids::sha256_hex(b"so-aqui")),
+        "so-aqui"
+    );
+}
+
+#[tokio::test]
+async fn machines_offering_the_same_scope_at_once_end_on_one_channel() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    b.store()
+        .save(Draft {
+            title: "Rota".into(),
+            body: "Conferir a rota do caminhão.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let (first, second) = tokio::join!(
+        link_fleet(&a.st, a.generation()),
+        link_fleet(&b.st, b.generation())
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(a.link().channel().unwrap(), b.link().channel().unwrap());
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    assert_eq!(a.store().current_notes().unwrap().len(), 2);
+    assert_eq!(b.store().current_notes().unwrap().len(), 2);
+}
+
+async fn configure(machine: &Machine, change: Value) {
+    let request = Request::put("/api/memory/config")
+        .header("content-type", "application/json")
+        .body(Body::from(change.to_string()))
+        .unwrap();
+    let response = memory::router(machine.st.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn memory_choices_made_on_one_machine_reach_the_other() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(
+        &a,
+        json!({"enabled":true,"summary":"manual","summary_model":"haiku",
+        "summary_fallback":{"provider":"claude","model":"haiku"}}),
+    )
+    .await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    let there = settings::read(&b.st.hangar_dir).unwrap();
+    assert_eq!(there.summary, settings::SummaryMode::Manual);
+    assert_eq!(there.summary_model.as_deref(), Some("haiku"));
+    assert_eq!(
+        there.summary_fallback.unwrap().model.as_deref(),
+        Some("haiku")
+    );
+    // A pasta é de cada máquina.
+    configure(&b, json!({"enabled":true,"storage_dir":"~/Outra"})).await;
+    crate::memory::shared::push(&b.st).await.unwrap();
+    assert!(
+        settings::read(&a.st.hangar_dir)
+            .unwrap()
+            .storage_dir
+            .is_none()
+    );
+    // Desligar numa máquina desliga na outra, e a mudança antiga não volta.
+    configure(&b, json!({"enabled":true,"summary":"session"})).await;
+    configure(&a, json!({"enabled":false})).await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    crate::memory::shared::push(&b.st).await.unwrap();
+    assert!(!settings::read(&b.st.hangar_dir).unwrap().enabled);
+    assert!(!settings::read(&a.st.hangar_dir).unwrap().enabled);
 }

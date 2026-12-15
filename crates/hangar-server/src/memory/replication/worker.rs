@@ -9,8 +9,12 @@ use hangar_memory::{
     settings,
 };
 
+use std::collections::HashSet;
+
+use hangar_memory::seal::Card;
+
 use super::{
-    AppState, Attempt, DEPOSIT, EXCHANGE, Link, Pending,
+    AppState, Attempt, DEPOSIT, EXCHANGE, LINK, Link, Pending,
     depot::{self, Operation, Reply, RequestBox},
     locked,
     protocol::{self, ticket},
@@ -25,6 +29,10 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 _ = st.memory_sync.wake.notified()=>(),
             }
             wait = Duration::from_secs(45);
+            // Também com a memória desligada: desligar é uma escolha que as outras máquinas recebem.
+            if let Err(error) = crate::memory::shared::push(&st).await {
+                tracing::debug!(?error, "Configurações da memória ainda não entregues");
+            }
             let Ok(state) = settings::read(&st.hangar_dir) else {
                 continue;
             };
@@ -32,6 +40,9 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 continue;
             }
             let generation = state.generation;
+            if let Err(error) = link_fleet(&st, generation).await {
+                tracing::debug!(?error, "Vínculo automático da memória adiado");
+            }
             let Ok(links) = locked(&st, generation, move |root, book| {
                 if book.hosting {
                     depot::expire(root, book.generation)?
@@ -90,6 +101,81 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             }
         }
     })
+}
+
+/// Liga cada escopo local (projetos e camadas) a cada máquina ativa da frota que ainda não o
+/// tem aprovado. Máquina fora do ar fica para a próxima volta sem travar as outras.
+pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Error> {
+    let machine = st.current_server_id();
+    let mut peers = st.peers.enabled_ids();
+    peers.retain(|peer| peer != &machine);
+    if machine.is_empty() || peers.is_empty() {
+        return Ok(());
+    }
+    let wanted = peers.clone();
+    let missing = locked(st, generation, move |root, book| {
+        let mut missing = Vec::new();
+        for project in hangar_memory::project::list_projects(root)? {
+            if settings::paused(root, &project.id) {
+                continue;
+            }
+            for peer in &wanted {
+                let linked = book.links.iter().any(|link| {
+                    link.local.scope() == project.id
+                        && link.local.peer() == peer
+                        && link.remote.is_some()
+                });
+                if !linked {
+                    missing.push((project.id.clone(), project.label.clone(), peer.clone()));
+                }
+            }
+        }
+        Ok(missing)
+    })
+    .await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let key = protocol::link_key(st, generation).await?;
+    let mut offline = HashSet::new();
+    for (scope, label, peer) in missing {
+        if offline.contains(&peer) {
+            continue;
+        }
+        let (offer_key, me, to, id) = (key.clone(), machine.clone(), peer.clone(), scope.clone());
+        let local = locked(st, generation, move |root, book| {
+            let card = book.offer(&offer_key, &me, &to, &id)?;
+            book.save(root)?;
+            Ok(card)
+        })
+        .await?;
+        let offer = protocol::Offer {
+            card: local.encode()?,
+            label,
+        };
+        let answer = match protocol::call::<protocol::Answer>(st, &peer, LINK, &offer).await {
+            Ok(answer) => answer,
+            Err(Error::Unavailable) => {
+                offline.insert(peer);
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let Ok(remote) = Card::decode(answer.card.trim()) else {
+            continue;
+        };
+        if remote.machine() != peer || remote.peer() != machine || remote.scope() != scope {
+            continue;
+        }
+        let (settle_key, me) = (key.clone(), machine.clone());
+        locked(st, generation, move |root, book| {
+            book.settle(root, &settle_key, &me, remote)?;
+            book.save(root)
+        })
+        .await?;
+    }
+    st.memory_sync.wake.notify_one();
+    Ok(())
 }
 
 async fn run(

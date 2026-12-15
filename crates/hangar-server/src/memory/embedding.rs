@@ -297,10 +297,8 @@ fn permission(st: &AppState, project: &str) -> Option<SemanticGrant> {
         return None;
     }
     current
-        .semantic_projects
-        .get(project)
+        .semantic_grant(project)
         .filter(|grant| grant.profile == PROFILE && !grant.nonce.is_empty())
-        .cloned()
 }
 
 pub(super) fn enabled_for(st: &AppState, project: &str) -> bool {
@@ -316,9 +314,9 @@ pub(super) fn status(
     let id = store.project_id()?;
     let config = settings::read(&st.hangar_dir)?;
     let grant = config
-        .semantic_projects
-        .get(id)
+        .semantic_grant(id)
         .filter(|grant| grant.profile == PROFILE);
+    let grant = grant.as_ref();
     let enabled = grant.is_some();
     let paused = settings::paused(&st.hangar_dir.join("memory"), id);
     let (mut total, mut indexed, mut bytes) = (0, 0, 0);
@@ -386,9 +384,9 @@ pub(super) fn attach_status(st: &AppState, store: &Store, response: &mut Value, 
         return;
     };
     let grant = config
-        .semantic_projects
-        .get(id)
+        .semantic_grant(id)
         .filter(|grant| grant.profile == PROFILE);
+    let grant = grant.as_ref();
     let key = StatusKey {
         stamp: store.status_stamp(),
         generation: config.generation,
@@ -441,18 +439,34 @@ pub(super) fn configure(
         }
     } else {
         let config = settings::read(&st.hangar_dir)?;
-        let grant = config.semantic_projects.get(id).ok_or(Error::Conflict)?;
-        if grant.profile != PROFILE || active_consent(id, grant) != consent_id {
+        let grant = config.semantic_grant(id).ok_or(Error::Conflict)?;
+        if grant.profile != PROFILE || active_consent(id, &grant) != consent_id {
             return Err(Error::Conflict);
         }
     }
-    settings::set_semantic(&st.hangar_dir, id, enabled, first_prompt)?;
+    // A escolha vale para todos os projetos e camadas desta máquina.
+    settings::set_semantic_all(&st.hangar_dir, enabled, first_prompt)?;
     if !enabled {
         // A revogação já foi publicada. Mesmo sem o SQLite não existe pedido a retomar.
         let _ = semantic::clear_pending(store);
     }
     st.embeddings.changed();
     Ok(json!({"semantic":status(st, store, false,available)?}))
+}
+
+/// Projetos e camadas com envio autorizado: os da escolha única e os autorizados um a um.
+fn granted(st: &AppState, config: &settings::Settings) -> Vec<(String, SemanticGrant)> {
+    let mut ids: Vec<String> = config.semantic_projects.keys().cloned().collect();
+    if config.semantic_all.is_some()
+        && let Ok(projects) = hangar_memory::project::list_projects(&st.hangar_dir.join("memory"))
+    {
+        ids.extend(projects.into_iter().map(|project| project.id));
+    }
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .filter_map(|id| config.semantic_grant(&id).map(|grant| (id, grant)))
+        .collect()
 }
 
 pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
@@ -470,7 +484,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             if !config.enabled {
                 continue;
             }
-            for (id, grant) in config.semantic_projects {
+            for (id, grant) in granted(&st, &config) {
                 if grant.profile != PROFILE
                     || matches!(
                         blocked(&st, &grant),
@@ -498,7 +512,7 @@ fn with_project<T>(
         if id.len() != 64
             || !id.bytes().all(|v| v.is_ascii_hexdigit())
             || grant.profile != PROFILE
-            || settings::read(&st.hangar_dir)?.semantic_projects.get(id) != Some(grant)
+            || settings::read(&st.hangar_dir)?.semantic_grant(id).as_ref() != Some(grant)
         {
             return Err(Error::Disabled);
         }
@@ -518,7 +532,11 @@ async fn advance(
     id: &str,
     grant: &SemanticGrant,
 ) -> Result<bool, Error> {
-    if matches!(blocked(st, grant), Some(Failure::InvalidKey | Failure::Quota)) && !available(st).await {
+    if matches!(
+        blocked(st, grant),
+        Some(Failure::InvalidKey | Failure::Quota)
+    ) && !available(st).await
+    {
         return Err(Error::Disabled);
     }
     if !valid(st, generation, id, grant) {
@@ -627,7 +645,7 @@ fn admit(
 
 fn valid(st: &AppState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {
     settings::read(&st.hangar_dir).is_ok_and(|s| {
-        s.generation == generation && s.enabled && s.semantic_projects.get(id) == Some(grant)
+        s.generation == generation && s.enabled && s.semantic_grant(id).as_ref() == Some(grant)
     }) && grant.profile == PROFILE
         && !settings::paused(&st.hangar_dir.join("memory"), id)
         && blocked(st, grant).is_none()

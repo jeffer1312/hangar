@@ -287,12 +287,14 @@ pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error
         if end.seq <= cursor.seq {
             if !batch.frames.is_empty() {
                 journal.accept(store, channel, cursor.seq, Vec::new(), batch.frames)?;
+                Journal::open(store)?.settle(store)?;
             }
             // Confirme só a página reaplicada. O próximo lote pode completar mais cabeçalhos.
             return Ok(end);
         }
     }
     journal.accept(store, channel, start, chain, batch.frames)?;
+    Journal::open(store)?.settle(store)?;
     Ok(end)
 }
 

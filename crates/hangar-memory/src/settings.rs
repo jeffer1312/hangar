@@ -52,6 +52,9 @@ struct SemanticSettings {
     generation: u64,
     revision: u64,
     projects: BTreeMap<String, SemanticGrant>,
+    /// Escolha única que vale para todo projeto e camada desta máquina.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    all: Option<SemanticGrant>,
 }
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -59,6 +62,8 @@ struct SemanticSettings {
 pub struct Settings {
     #[serde(skip)]
     pub semantic_projects: BTreeMap<String, SemanticGrant>,
+    #[serde(skip)]
+    pub semantic_all: Option<SemanticGrant>,
     #[serde(skip)]
     pub semantic_revision: u64,
     pub enabled: bool,
@@ -129,6 +134,7 @@ pub fn read(hangar_dir: &Path) -> Result<Settings, Error> {
                 && let Some(semantic) = read_semantic(&root, state.generation)
             {
                 state.semantic_projects = semantic.projects;
+                state.semantic_all = semantic.all;
                 state.semantic_revision = semantic.revision;
             }
             Ok(state)
@@ -147,16 +153,21 @@ fn read_semantic(root: &Path, generation: u64) -> Option<SemanticSettings> {
     let state: SemanticSettings = serde_json::from_slice(&read_replaced(&path).ok()?).ok()?;
     if state.generation != generation
         || state.revision == 0
-        || !state.projects.iter().all(|(project, grant)| {
-            valid_project(project)
-                && grant.profile == crate::semantic::PROFILE
-                && grant.nonce.len() == 32
-                && grant.nonce.bytes().all(|b| b.is_ascii_hexdigit())
-        })
+        || !state
+            .projects
+            .iter()
+            .all(|(project, grant)| valid_project(project) && valid_grant(grant))
+        || !state.all.iter().all(valid_grant)
     {
         return None;
     }
     Some(state)
+}
+
+fn valid_grant(grant: &SemanticGrant) -> bool {
+    grant.profile == crate::semantic::PROFILE
+        && grant.nonce.len() == 32
+        && grant.nonce.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn valid_project(project: &str) -> bool {
@@ -415,6 +426,7 @@ pub fn update_config(
         }
         if !value {
             settings.semantic_projects.clear();
+            settings.semantic_all = None;
             settings.semantic_revision = 0;
         }
         let toggled = settings.enabled != value;
@@ -542,46 +554,48 @@ fn remove_if_present(file: &Path) -> Result<(), Error> {
     }
 }
 
-// A permissão acompanha o perfil exato. O nonce descarta respostas de uma ativação anterior.
-/// Chamar sob a trava de [with_enabled]. Não altera a geração dos resumos.
+/// Liga ou desliga a busca por significado em todos os projetos e camadas de uma vez.
+/// Chamar sob a trava de [with_enabled].
 ///
 /// # Errors
-/// Recusa projeto inválido, beta desligada ou gravação indisponível.
-pub fn set_semantic(
-    hangar_dir: &Path,
-    project: &str,
-    enable: bool,
-    first_prompt: bool,
-) -> Result<(), Error> {
+/// Recusa beta desligada ou gravação indisponível.
+pub fn set_semantic_all(hangar_dir: &Path, enable: bool, first_prompt: bool) -> Result<(), Error> {
     let mut state = read(hangar_dir)?;
     if !state.enabled {
         return Err(Error::Disabled);
     }
-    let root = hangar_dir.join("memory");
-    if !valid_project(project) {
-        return Err(Error::Invalid);
-    }
-    if enable {
-        if paused(&root, project) {
-            return Err(Error::Disabled);
-        }
-        state.semantic_projects.insert(
-            project.to_owned(),
-            SemanticGrant {
-                first_prompt,
-                profile: crate::semantic::PROFILE.to_owned(),
-                nonce: hangar_core::ids::random_hex(16),
-            },
-        );
-    } else if state.semantic_projects.remove(project).is_none() {
+    let current = state.semantic_all.as_ref().map(|grant| grant.first_prompt);
+    if current == enable.then_some(first_prompt) && state.semantic_projects.is_empty() {
         return Ok(());
     }
-    // Une o aceite à tela atual mesmo depois de autorizar e revogar o mesmo projeto.
+    state.semantic_projects.clear();
+    state.semantic_all = enable.then(|| SemanticGrant {
+        first_prompt,
+        profile: crate::semantic::PROFILE.to_owned(),
+        nonce: hangar_core::ids::random_hex(16),
+    });
     state.semantic_revision = state
         .semantic_revision
         .checked_add(1)
         .ok_or(Error::Unavailable)?;
-    write_semantic(&root, &state)
+    write_semantic(&hangar_dir.join("memory"), &state)
+}
+
+impl Settings {
+    /// A concessão de um projeto: a própria ou a derivada da escolha única, com um nonce por
+    /// projeto para que a suspensão de um envio incerto não pare os outros.
+    pub fn semantic_grant(&self, project: &str) -> Option<SemanticGrant> {
+        if let Some(grant) = self.semantic_projects.get(project) {
+            return Some(grant.clone());
+        }
+        let all = self.semantic_all.as_ref()?;
+        let derived = crate::fingerprint(format!("{}\0{project}", all.nonce).as_bytes());
+        Some(SemanticGrant {
+            first_prompt: all.first_prompt,
+            profile: all.profile.clone(),
+            nonce: derived[..32].to_owned(),
+        })
+    }
 }
 
 fn write_semantic(root: &Path, settings: &Settings) -> Result<(), Error> {
@@ -593,6 +607,7 @@ fn write_semantic(root: &Path, settings: &Settings) -> Result<(), Error> {
         generation: settings.generation,
         revision: settings.semantic_revision,
         projects: settings.semantic_projects.clone(),
+        all: settings.semantic_all.clone(),
     })
     .map_err(|_| Error::Invalid)?;
     Ok(atomic_write(&path, &data)?)
@@ -728,23 +743,23 @@ mod tests {
         );
         assert!(!dir.join("memory/semantic.json").exists());
         with_enabled(dir, first.generation, |_| {
-            set_semantic(dir, &project, true, false)
+            set_semantic_all(dir, true, false)
         })
         .unwrap();
         let before = read(dir).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let next = configure(dir, true, Some(SummaryMode::Session)).unwrap();
         assert_ne!(next.generation, first.generation);
-        assert_eq!(next.semantic_projects, before.semantic_projects);
+        assert_eq!(next.semantic_all, before.semantic_all);
         assert_eq!(next.semantic_revision, before.semantic_revision);
         assert_eq!(next, read(dir).unwrap());
         with_enabled(dir, next.generation, |_| {
-            set_semantic(dir, &project, false, false)
+            set_semantic_all(dir, false, false)
         })
         .unwrap();
         let revoked = read(dir).unwrap();
         assert!(revoked.semantic_revision > before.semantic_revision);
-        assert!(revoked.semantic_projects.is_empty());
+        assert!(revoked.semantic_grant(&project).is_none());
     }
 
     #[test]
@@ -754,14 +769,14 @@ mod tests {
         let first = set(dir, true).unwrap();
         let project = crate::fingerprint(b"repo");
         with_enabled(dir, first.generation, |_| {
-            set_semantic(dir, &project, true, false)
+            set_semantic_all(dir, true, false)
         })
         .unwrap();
         let path = dir.join("memory/semantic.json");
         assert!(path.is_file());
         let valid = std::fs::read(&path).unwrap();
         let mut invalid: serde_json::Value = serde_json::from_slice(&valid).unwrap();
-        invalid["projects"][&project]["nonce"] = serde_json::json!("");
+        invalid["all"]["nonce"] = serde_json::json!("");
         for bytes in [b"{".to_vec(), serde_json::to_vec(&invalid).unwrap()] {
             std::fs::write(&path, bytes).unwrap();
             assert_eq!(read(dir).unwrap(), first);
@@ -787,25 +802,53 @@ mod tests {
         let state = set(dir, true).unwrap();
         let enable = || {
             with_enabled(dir, state.generation, |_| {
-                set_semantic(dir, &id, true, false)?;
+                set_semantic_all(dir, true, false)?;
                 read(dir)
             })
         };
         let activated = enable().unwrap();
         assert_eq!(state.generation, activated.generation);
         assert_eq!(activated, read(dir).unwrap());
-        let first = activated.semantic_projects.get(&id).unwrap();
+        let first = activated.semantic_grant(&id).unwrap();
         with_enabled(dir, state.generation, |_| {
-            set_semantic(dir, &id, false, false)
+            set_semantic_all(dir, false, false)
         })
         .unwrap();
-        assert!(read(dir).unwrap().semantic_projects.is_empty());
+        assert!(read(dir).unwrap().semantic_grant(&id).is_none());
         let second = enable().unwrap();
-        assert_ne!(first, second.semantic_projects.get(&id).unwrap());
+        assert_ne!(first, second.semantic_grant(&id).unwrap());
         let updated = configure(dir, true, Some(SummaryMode::Session)).unwrap();
-        assert_eq!(updated.semantic_projects, second.semantic_projects);
+        assert_eq!(updated.semantic_all, second.semantic_all);
         set(dir, false).unwrap();
-        assert!(set(dir, true).unwrap().semantic_projects.is_empty());
+        assert!(set(dir, true).unwrap().semantic_grant(&id).is_none());
+    }
+
+    #[test]
+    fn one_choice_turns_on_meaning_search_for_every_project_with_its_own_nonce() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let (first, second) = (crate::fingerprint(b"repo"), crate::fingerprint(b"outro"));
+        let state = set(dir, true).unwrap();
+        assert!(read(dir).unwrap().semantic_grant(&first).is_none());
+        with_enabled(dir, state.generation, |_| {
+            set_semantic_all(dir, true, false)
+        })
+        .unwrap();
+        let on = read(dir).unwrap();
+        let (a, b) = (
+            on.semantic_grant(&first).unwrap(),
+            on.semantic_grant(&second).unwrap(),
+        );
+        assert_eq!(a.profile, crate::semantic::PROFILE);
+        // Cada projeto tem o próprio nonce: uma suspensão num não para os outros.
+        assert_ne!(a.nonce, b.nonce);
+        assert_eq!(read(dir).unwrap().semantic_grant(&first), Some(a));
+        with_enabled(dir, state.generation, |_| {
+            set_semantic_all(dir, false, false)
+        })
+        .unwrap();
+        let off = read(dir).unwrap();
+        assert!(off.semantic_grant(&first).is_none() && off.semantic_grant(&second).is_none());
     }
 
     #[test]
@@ -1144,8 +1187,8 @@ mod pause_tests {
         assert_eq!(saved.revision, 1);
 
         // Limpar storage_dir volta para o padrão `<hangar_dir>/memory/private`.
-        let reset = update_with_storage(&hangar_dir, true, None, None, Some(Some(String::new())))
-            .unwrap();
+        let reset =
+            update_with_storage(&hangar_dir, true, None, None, Some(Some(String::new()))).unwrap();
         assert!(reset.storage_dir.is_none());
         assert_eq!(
             effective_storage_dir(&hangar_dir, &reset),
