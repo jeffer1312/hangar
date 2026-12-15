@@ -136,15 +136,12 @@ function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, 
     const filas = out.flatMap((e, i) => (e.kind === 'user_msg' && e.id.startsWith('queued-') && e.text
       && (!eligibleQueued || eligibleQueued.has(e.id))
       && (real.ts == null || e.queued_ts == null || real.ts + (e.queued_delivered === true && Number.isInteger(real.ts) ? TRUNCATED_TS_SLACK_S : 0) >= e.queued_ts) ? [{ i, text: e.text }] : []));
-    // Com bolha que saiu da tela e pode ser a dona, só a que o servidor diz entregue sai antes dela: a não entregue
-    // não produziu esta mensagem enquanto houver outra dona possível.
-    const sure = unsure.length ? filas.filter((f) => out[f.i].queued_delivered === true || !!out[f.i].queued_consumed) : filas;
-    const dono = donoDaLinha(real.text, sure.map((f) => f.text));
-    if (dono >= 0) { retire(sure[dono].i); continue; }
+    // Bolha que saiu da tela com o mesmo texto deixa a dona incerta: nenhuma da cauda sai por adivinhação. A
+    // confirmação do servidor (`queued_confirmed`) tira depois a que de fato virou esta mensagem.
     const own = donoDaLinha(real.text, unsure.map((e) => e.text!));
     if (own >= 0) { unsure = unsure.filter((_, i) => i !== own); continue; }
-    const any = sure === filas ? -1 : donoDaLinha(real.text, filas.map((f) => f.text));
-    if (any >= 0) retire(filas[any].i);
+    const dono = donoDaLinha(real.text, filas.map((f) => f.text));
+    if (dono >= 0) retire(filas[dono].i);
   }
   return { events: out, retired };
 }

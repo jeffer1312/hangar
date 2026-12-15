@@ -5535,7 +5535,8 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   sessão (rota `/events`, canal privado, vigia da ligação, troca de conversa do ciclo de vida).
   Perguntando por conta própria, o `/events` sem o token do dono fazia uma consulta a mais.
 - `actions` mantém o último valor quando o retrato do ator não responde em 1 s (ele está entregando):
-  sem isso os botões piscavam a cada entrega. Entrada ausente ou doente desliga na hora.
+  sem isso os botões piscavam a cada entrega. Entrada ausente ou doente desliga na hora, menos a
+  sessão sem terminal cujo ator responde (item seguinte).
 - (14/12/2026) Sessão sem terminal com o agente fora do ar: o ator responde ao retrato e a fila é dele,
   então `actions` fica ligado (tirar, editar e mover vão ao ator) e o evento leva `steer: false`, que
   esconde Orientar, a única ação que pede o agente de pé. Ator encerrado (retrato com erro) desliga os

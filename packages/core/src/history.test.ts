@@ -284,17 +284,17 @@ describe('mergeHistoryWithLiveRetiring: fila que mudou com a tela fora (dropStal
     const givenUp = { ...waiting, desistiu: true };
     expect(mergeHistoryWithLiveRetiring([ev('a'), givenUp], current, { cachedEvents: new Set(current), dropStaleQueued: true }).events[1]).toBe(givenUp);
     expect(mergeHistoryWithLiveRetiring([ev('a'), { ...waiting }], current, { cachedEvents: new Set(current), dropStaleQueued: true }).events[1]).toBe(waiting);
-    // A que saiu da tela pode ser a dona da real de mesmo texto: a irmã que o servidor diz não entregue fica.
+    // A que saiu da tela pode ser a dona da real de mesmo texto: a irmã da cauda fica até a confirmação do servidor.
     const real = { ...ev('r'), text: 'ok' };
     const delivered = [ev('a'), { ...ev('queued-1'), text: 'ok', queued_delivered: true }, { ...ev('queued-2'), text: 'ok' }];
     const owned = mergeHistoryWithLiveRetiring([ev('a'), delivered[2], real], delivered, { cachedEvents: new Set(delivered), dropStaleQueued: true, retireQueuedFromCurrent: true });
     expect(ids(owned.events)).toEqual(['a', 'queued-2', 'r']);
     expect(owned.retired).toEqual([]);
-    // A irmã que o servidor diz entregue é a dona certa e sai.
+    // Nem a marca de entregue da irmã prova a dona sem horário: ela fica, sem adivinhação.
     const discarded = [ev('a'), { ...ev('queued-1'), text: 'ok' }, { ...ev('queued-2'), text: 'ok', queued_delivered: true }];
     const sister = mergeHistoryWithLiveRetiring([ev('a'), discarded[2], real], discarded, { cachedEvents: new Set(discarded), dropStaleQueued: true, retireQueuedFromCurrent: true });
-    expect(ids(sister.events)).toEqual(['a', 'r']);
-    expect(sister.retired).toEqual(['queued-2']);
+    expect(ids(sister.events)).toEqual(['a', 'queued-2', 'r']);
+    expect(sister.retired).toEqual([]);
     // A de antes da costura fica na tela e é aposentada pela real dela, sem mensagem em dobro.
     const before = [{ ...ev('queued-x'), text: 'ok', queued_delivered: true }, ev('a')];
     const own = mergeHistoryWithLiveRetiring([ev('a'), real], before, { cachedEvents: new Set(before), dropStaleQueued: true, retireQueuedFromCurrent: true });
