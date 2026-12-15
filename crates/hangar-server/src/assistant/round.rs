@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
-use hangar_assistant::prompt::{Context, prompt};
+use hangar_assistant::prompt::{Context, is_morning, prompt};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture};
 use hangar_dream::run::ModelError;
 use serde_json::{Value, json};
@@ -42,6 +42,8 @@ pub struct Attempt<'a> {
 pub struct Machine {
     pub folders: Vec<String>,
     pub agents: Vec<String>,
+    /// O nome do dono, para a saudação do resumo da manhã.
+    pub owner: Option<String>,
 }
 
 /// O CLI, as cotas e a máquina; o teste troca os três.
@@ -107,7 +109,7 @@ impl Executor for Cli {
                     .filter(|(_, cli)| crate::cli_probe::resolve_program(cli, &st.accounts.env).is_some())
                     .map(|(name, _)| name.to_owned())
                     .collect();
-                Machine { folders, agents }
+                Machine { folders, agents, owner: owner_name() }
             })
             .await
             .unwrap_or_default()
@@ -213,17 +215,25 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         (Ok(messages), Ok(cards)) => (messages, cards),
         (Err(error), _) | (_, Err(error)) => return Outcome::Failed(error.message),
     };
+    // O último resumo, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
+    let last_summary = match store.last_summary() {
+        Ok(summary) => summary,
+        Err(error) => return Outcome::Failed(error.message),
+    };
     let machine = executor.machine().await;
     let since = round.since.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|s| s.with_timezone(&Utc));
+    let local_now = now.with_timezone(&local_zone());
     let text = prompt(&Context {
         trigger: round.trigger,
         since,
-        now: now.with_timezone(&local_zone()),
+        now: local_now,
         notes: &settings.notes,
         messages: &context.0,
         cards: &context.1,
         folders: &machine.folders,
         agents: &machine.agents,
+        owner: machine.owner.as_deref(),
+        morning: is_morning(round.trigger, last_summary.as_slice(), local_now),
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
@@ -334,8 +344,42 @@ fn mcp_config(dir: &Path, port: u16, token: &str) -> std::io::Result<std::path::
     Ok(path)
 }
 
-fn local_zone() -> Tz {
+pub(crate) fn local_zone() -> Tz {
     hangar_scheduled_tasks::zone_or_utc(iana_time_zone::get_timezone().ok().as_deref())
+}
+
+/// O nome do dono: o campo GECOS do usuário do sistema ou, sem ele, o `user.name` do git global.
+fn owner_name() -> Option<String> {
+    gecos_name().or_else(git_name)
+}
+
+#[cfg(unix)]
+fn gecos_name() -> Option<String> {
+    // SAFETY: sem efeito colateral.
+    let uid = unsafe { libc::getuid() }.to_string();
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    let fields: Vec<&str> = passwd.lines().map(|line| line.split(':').collect::<Vec<_>>()).find(|f| f.get(2) == Some(&uid.as_str()))?;
+    // O GECOS é "nome,sala,telefone,...": só o primeiro campo é o nome.
+    let name = fields.get(4)?.split(',').next()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(not(unix))]
+fn gecos_name() -> Option<String> {
+    None
+}
+
+fn git_name() -> Option<String> {
+    let mut command = std::process::Command::new("git");
+    command.args(["config", "--global", "user.name"]).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = command.output().ok()?;
+    let name = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !name.is_empty()).then_some(name)
 }
 
 struct ServerHost {

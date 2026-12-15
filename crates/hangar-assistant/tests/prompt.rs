@@ -1,20 +1,42 @@
-//! O pedido da rodada: as regras contra o conteúdo de terceiros, o `after:` e a data de agora.
+//! O pedido da rodada: as regras contra o conteúdo de terceiros, o `after:`, a data de agora e o resumo da manhã.
 use chrono::{TimeZone, Utc};
-use hangar_api::assistant::RoundTrigger;
-use hangar_assistant::prompt::{Context, prompt};
+use chrono_tz::Tz;
+use hangar_api::assistant::{Message, MessageKind, RoundTrigger};
+use hangar_assistant::prompt::{Context, is_morning, prompt};
 
-fn context(since: Option<chrono::DateTime<Utc>>) -> String {
-    let now = chrono_tz::America::Sao_Paulo.with_ymd_and_hms(2026, 12, 15, 8, 30, 0).unwrap();
+fn now() -> chrono::DateTime<Tz> {
+    chrono_tz::America::Sao_Paulo.with_ymd_and_hms(2026, 12, 15, 8, 30, 0).unwrap()
+}
+
+fn render(since: Option<chrono::DateTime<Utc>>, owner: Option<&str>, morning: bool) -> String {
     prompt(&Context {
         trigger: RoundTrigger::Schedule,
         since,
-        now,
+        now: now(),
         notes: &[],
         messages: &[],
         cards: &[],
         folders: &["/home/dono/proj".to_owned()],
         agents: &["claude".to_owned()],
+        owner,
+        morning,
     })
+}
+
+fn context(since: Option<chrono::DateTime<Utc>>) -> String {
+    render(since, None, false)
+}
+
+fn summary_at(at: &str) -> Message {
+    Message {
+        id: "m".into(),
+        at: at.into(),
+        round: None,
+        kind: MessageKind::Assistant,
+        text: "**Bom dia!**".into(),
+        card: None,
+        summary: true,
+    }
 }
 
 #[test]
@@ -32,4 +54,45 @@ fn prompt_without_since_looks_at_the_last_day_from_now() {
     assert!(text.contains("últimas 24 horas"), "{text}");
     assert!(text.contains("Agora: 2026-12-15 08:30 (America/Sao_Paulo, UTC-03:00)"), "{text}");
     assert!(!text.contains("after:20"), "sem since o modelo monta o after: sozinho: {text}");
+}
+
+#[test]
+fn prompt_always_teaches_the_card_link() {
+    let text = context(None);
+    assert!(text.contains("[título](assistant-card:<card_id>)"), "{text}");
+}
+
+#[test]
+fn morning_prompt_greets_the_owner_by_first_name_and_asks_for_a_summary_post() {
+    let text = render(None, Some("Jefferson Felizardo"), true);
+    assert!(text.contains("**Bom dia, Jefferson!**"), "{text}");
+    assert!(text.contains("summary=true"), "{text}");
+    assert!(text.contains("(assistant-card:<card_id>)\n  <o motivo>"), "item com o link e, na linha de baixo, o motivo: {text}");
+}
+
+#[test]
+fn morning_prompt_without_owner_name_greets_without_a_name() {
+    let text = render(None, None, true);
+    assert!(text.contains("**Bom dia!**"), "{text}");
+    assert!(!text.contains("Bom dia,"), "{text}");
+}
+
+#[test]
+fn other_rounds_do_not_ask_for_the_morning_summary() {
+    let text = render(None, Some("Jefferson"), false);
+    assert!(!text.contains("Bom dia") && !text.contains("summary=true"), "{text}");
+}
+
+#[test]
+fn the_first_scheduled_round_of_the_day_is_the_morning_one() {
+    // 08:30 em São Paulo = 11:30 UTC; o resumo de ontem às 23:00 locais é 02:00 UTC de hoje.
+    let yesterday = summary_at("2026-12-15T02:00:00Z");
+    let today = summary_at("2026-12-15T11:05:00Z");
+    assert!(is_morning(RoundTrigger::Schedule, &[], now()));
+    assert!(is_morning(RoundTrigger::Catchup, &[yesterday.clone()], now()), "o resumo de ontem, no fuso da máquina, não conta");
+    assert!(!is_morning(RoundTrigger::Schedule, &[yesterday, today.clone()], now()), "já houve resumo hoje");
+    let not_summary = Message { summary: false, ..today };
+    assert!(is_morning(RoundTrigger::Schedule, &[not_summary], now()), "mensagem comum de hoje não é resumo");
+    assert!(!is_morning(RoundTrigger::Owner, &[], now()));
+    assert!(!is_morning(RoundTrigger::Manual, &[], now()));
 }

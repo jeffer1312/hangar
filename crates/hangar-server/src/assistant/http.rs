@@ -10,10 +10,15 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::any;
-use chrono::Utc;
-use hangar_api::assistant::{CardBody, CardState, MessageKind, RoundStatus, RoundTrigger, Settings};
-use hangar_assistant::{Error, Store};
-use hangar_integrations::{DiscoveredTool, IntegrationConfig, ToolAccess, classify_tool_access, config_fingerprint};
+use chrono::{DateTime, SecondsFormat, Utc};
+use hangar_api::assistant::{
+    CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MessageKind, Round, RoundStatus, RoundTrigger, Settings,
+};
+use hangar_assistant::{Error, Next, Store, next_round};
+use hangar_integrations::{
+    DiscoveredTool, IntegrationConfig, IntegrationStatus, ToolAccess, Transport, brand_for, classify_tool_access, compute_status,
+    config_fingerprint,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -75,8 +80,11 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
     match (method.as_str(), parts.as_slice()) {
         ("GET", []) => {
             let settings = store.settings()?;
-            let running = store.last_round()?.is_some_and(|round| round.status == RoundStatus::Running);
-            Ok(json!({"enabled": settings.enabled, "settings": settings, "machine": crate::dream::this_machine(st), "running": running}))
+            let last = store.last_round()?;
+            let running = last.as_ref().is_some_and(|round| round.status == RoundStatus::Running);
+            let next_run_at = next_run_at(&store, &settings, last.as_ref(), Utc::now())?;
+            Ok(json!({"enabled": settings.enabled, "settings": settings, "machine": crate::dream::this_machine(st), "running": running,
+                "next_run_at": next_run_at, "integrations": integrations(st).await}))
         }
         ("GET", ["messages"]) => messages(&store, &query),
         ("POST", ["messages"]) => {
@@ -118,6 +126,84 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
         }
         _ => Err(Error { status: 404, code: "not_found", message: "rota do Assistente desconhecida".into() }),
     }
+}
+
+/// A próxima rodada agendada, calculada aqui no fuso desta máquina: os clientes não fazem a conta no relógio do
+/// aparelho. A que já venceu sai agora.
+fn next_run_at(store: &Store, settings: &Settings, last: Option<&Round>, now: DateTime<Utc>) -> Result<Option<String>, Error> {
+    let last_scheduled = store.last_scheduled_round()?;
+    let at = match next_round(settings, last, last_scheduled.as_ref(), now, &super::round::local_zone()) {
+        None => None,
+        Some(Next::At(at)) => Some(at),
+        Some(Next::Now { .. }) => Some(now),
+    };
+    Ok(at.map(|at| at.to_rfc3339_opts(SecondsFormat::Secs, true)))
+}
+
+/// Gmail, Google Agenda e Slack aparecem sempre, nesta ordem; as outras integrações do servidor vêm depois.
+const FEATURED: [(&str, &str, IntegrationLogo); 3] = [
+    ("google-gmail", "Gmail", IntegrationLogo::Gmail),
+    ("google-calendar", "Google Agenda", IntegrationLogo::GoogleCalendar),
+    ("slack", "Slack", IntegrationLogo::Slack),
+];
+
+fn featured(status: IntegrationState) -> Vec<Integration> {
+    FEATURED.iter().map(|(id, name, logo)| Integration {
+        id: (*id).to_owned(), name: (*name).to_owned(), logo: Some(*logo), status, readable: false,
+    }).collect()
+}
+
+async fn integrations(st: &AppState) -> Vec<Integration> {
+    let configs = match st.integrations.registry.list() {
+        Ok(configs) => configs,
+        Err(error) => {
+            tracing::warn!(code = "assistant_integrations_unreadable", "registro de integrações ilegível: {}", checked::map_registry_error(error));
+            return featured(IntegrationState::Error);
+        }
+    };
+    let last_errors = st.integrations.last_errors_snapshot();
+    let mut rest = Vec::with_capacity(configs.len());
+    for config in configs {
+        let url = match &config.transport {
+            Transport::RemoteHttp { url, .. } => Some(url.as_str()),
+            Transport::LocalStdio { .. } => None,
+        };
+        let logo = brand_for(config.preset.as_deref(), url).and_then(|brand| match brand.icon.as_str() {
+            "gmail" => Some(IntegrationLogo::Gmail),
+            "googlecalendar" => Some(IntegrationLogo::GoogleCalendar),
+            "slack" => Some(IntegrationLogo::Slack),
+            _ => None,
+        });
+        let status = match st.integrations.secrets.get(&config.id).await {
+            Ok(secrets) => match compute_status(&config, secrets.as_ref()) {
+                IntegrationStatus::Ready if last_errors.contains_key(&config.id) => IntegrationState::Error,
+                IntegrationStatus::Ready => IntegrationState::Connected,
+                IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired => IntegrationState::AuthRequired,
+                IntegrationStatus::Disabled => IntegrationState::Disabled,
+                IntegrationStatus::Error => IntegrationState::Error,
+            },
+            Err(error) => {
+                tracing::warn!(code = "assistant_integration_secrets_unreadable", "{}", checked::map_secret_store_error(error));
+                IntegrationState::Error
+            }
+        };
+        // A restrita a projetos fica fora da rodada (`integrations_list` do MCP): o Assistente não lê por ela.
+        let readable = config.projects.is_empty()
+            && st.integrations.tools_cache.get(&config.id).is_some_and(|tools| tools.iter().any(|tool| tool.read_only_hint == Some(true)));
+        rest.push(Integration { id: config.id, name: config.name, logo, status, readable });
+    }
+    let mut out = Vec::with_capacity(rest.len() + FEATURED.len());
+    for placeholder in featured(IntegrationState::NotConnected) {
+        let (found, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|row| row.logo == placeholder.logo);
+        rest = others;
+        if found.is_empty() {
+            out.push(placeholder);
+        } else {
+            out.extend(found);
+        }
+    }
+    out.extend(rest);
+    out
 }
 
 fn messages(store: &Store, query: &str) -> Result<Value, Error> {

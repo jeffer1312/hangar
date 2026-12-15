@@ -87,6 +87,32 @@ impl Store {
         card: Option<CardBody>,
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
+        self.insert_message(kind, text, round, card, false, now)
+    }
+
+    /// Grava o resumo da manhã: mensagem do Assistente marcada `summary`.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para texto vazio ou acima de 32 KiB.
+    pub fn add_summary(
+        &self,
+        text: &str,
+        round: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
+        self.insert_message(MessageKind::Assistant, text, round, None, true, now)
+    }
+
+    fn insert_message(
+        &self,
+        kind: MessageKind,
+        text: &str,
+        round: Option<&str>,
+        card: Option<CardBody>,
+        summary: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
         if text.len() > TEXT_MAX
             || text.contains('\0')
             || (text.trim().is_empty() && card.is_none())
@@ -110,6 +136,7 @@ impl Store {
                 state: CardState::Open,
                 error: None,
             }),
+            summary,
         };
         self.transaction(|tx| {
             let body = serde_json::to_string(&message).map_err(|_| Error::unavailable())?;
@@ -304,6 +331,21 @@ impl Store {
         Ok(read_bodies(
             &connection,
             "SELECT body FROM rounds ORDER BY seq DESC LIMIT 1",
+            [],
+        )?
+        .pop())
+    }
+
+    /// O último resumo da manhã gravado, para saber se o de hoje já saiu.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn last_summary(&self) -> Result<Option<Message>, Error> {
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        Ok(read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE json_extract(body, '$.summary') = 1 ORDER BY seq DESC LIMIT 1",
             [],
         )?
         .pop())

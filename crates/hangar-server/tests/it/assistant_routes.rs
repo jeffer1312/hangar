@@ -8,8 +8,8 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{CardBody, MessageKind};
 use hangar_integrations::{
-    AuthConfig, IntegrationConfig, IntegrationUpdate, MemoryKeyStore, PermissionPolicy, Transport, config_fingerprint,
-    format_arguments_preview,
+    AuthConfig, DiscoveredTool, IntegrationConfig, IntegrationUpdate, MemoryKeyStore, PermissionPolicy, Transport,
+    config_fingerprint, format_arguments_preview,
 };
 use hangar_server::integrations::IntegrationsService;
 use hangar_server::routes::{AppState, router};
@@ -382,5 +382,72 @@ async fn assistant_routes_mark_a_send_cut_midway_as_uncertain() {
     assert_eq!((status, &body["state"]), (200, &json!("uncertain")), "{body}");
     assert!(body["error"].as_str().is_some_and(|e| !e.is_empty()), "{body}");
     assert_eq!(scene.calls(), ["create_issue"]);
+    scene.shutdown().await;
+}
+
+
+/// O GET leva a próxima rodada calculada no servidor e as integrações: Gmail, Google Agenda e Slack sempre, as
+/// ausentes como `not_connected`, e as outras do servidor depois, sem logo.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_status_sends_the_next_run_and_the_integrations() {
+    let scene = Scene::new().await;
+    let (status, body) = scene.call(Method::GET, "/api/assistant", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["next_run_at"], Value::Null, "desligado não tem próxima rodada: {body}");
+    assert_eq!(body["integrations"], json!([
+        {"id": "google-gmail", "name": "Gmail", "logo": "gmail", "status": "not_connected", "readable": false},
+        {"id": "google-calendar", "name": "Google Agenda", "logo": "googlecalendar", "status": "not_connected", "readable": false},
+        {"id": "slack", "name": "Slack", "logo": "slack", "status": "not_connected", "readable": false},
+    ]));
+
+    scene.register("gh", &scene.upstream_url);
+    scene.state.integrations.registry.create(IntegrationConfig {
+        id: "gmail".into(),
+        name: "Gmail pessoal".into(),
+        preset: Some("google-gmail".into()),
+        enabled: true,
+        transport: Transport::RemoteHttp { url: "https://gmailmcp.googleapis.com/mcp/v1self".into(), header_names: Vec::new() },
+        auth: AuthConfig::None,
+        policy: PermissionPolicy::ReadFreeAskWrite,
+        pinned: false,
+        projects: Vec::new(),
+        allowed_tools: BTreeSet::new(),
+        created_at: 1.0,
+        updated_at: 1.0,
+    }).unwrap();
+    let read = DiscoveredTool { name: "search_threads".into(), description: None, input_schema: json!({}), read_only_hint: Some(true) };
+    scene.state.integrations.tools_cache.set("gmail", vec![read]);
+    let settings = json!({"enabled": true, "times": ["09:00"], "weekdays": [0, 1, 2, 3, 4, 5, 6], "model": "sonnet", "budget_usd": 0.5});
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(settings)).await;
+    assert_eq!(status, 200, "{saved}");
+    let enabled_at = DateTime::parse_from_rfc3339(saved["enabled_at"].as_str().unwrap()).unwrap();
+
+    let (_, body) = scene.call(Method::GET, "/api/assistant", None).await;
+    let raw = body["next_run_at"].as_str().expect("ligado tem próxima rodada");
+    assert!(raw.ends_with('Z'), "UTC: {raw}");
+    let next = DateTime::parse_from_rfc3339(raw).unwrap();
+    // Todo dia às 09:00 no fuso da máquina: o primeiro horário depois do ligar, em até um dia (e a hora da troca de horário).
+    assert!(next > enabled_at && next <= enabled_at + chrono::Duration::hours(25), "{next} depois de {enabled_at}");
+    assert_eq!(body["integrations"], json!([
+        {"id": "gmail", "name": "Gmail pessoal", "logo": "gmail", "status": "connected", "readable": true},
+        {"id": "google-calendar", "name": "Google Agenda", "logo": "googlecalendar", "status": "not_connected", "readable": false},
+        {"id": "slack", "name": "Slack", "logo": "slack", "status": "not_connected", "readable": false},
+        {"id": "gh", "name": "Integração gh", "logo": null, "status": "connected", "readable": false},
+    ]));
+    scene.shutdown().await;
+}
+
+/// O resumo da manhã chega marcado; a mensagem comum, não.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_messages_mark_the_morning_summary() {
+    let scene = Scene::new().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let summary = store.add_summary("**Bom dia!**\n- [Revisar](assistant-card:abc)", None, at()).unwrap();
+    let plain = store.add_message(MessageKind::Assistant, "oi", None, None, at()).unwrap();
+    let (status, page) = scene.call(Method::GET, "/api/assistant/messages", None).await;
+    assert_eq!(status, 200);
+    let summary_of = |id: &str| page["messages"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["summary"].clone();
+    assert_eq!((summary_of(&summary.id), summary_of(&plain.id)), (json!(true), json!(false)), "{page}");
+    assert_eq!(store.last_summary().unwrap().map(|m| m.id), Some(summary.id));
     scene.shutdown().await;
 }

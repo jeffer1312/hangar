@@ -10,8 +10,9 @@ export type AssistantCardBody =
   /** `preview` é montada pelo servidor; `config_fingerprint` diferente faz o Aprovar recusar. */
   | { type: 'action'; integration: string; tool: string; arguments: unknown; preview: string; config_fingerprint: string };
 export type AssistantCard = { id: string; state: AssistantCardState; error: string | null } & AssistantCardBody;
+/** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã. */
 export interface AssistantMessage {
-  id: string; at: string; round: string | null; kind: AssistantMessageKind; text: string; card: AssistantCard | null;
+  id: string; at: string; round: string | null; kind: AssistantMessageKind; text: string; card: AssistantCard | null; summary: boolean;
 }
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';
@@ -29,7 +30,18 @@ export interface AssistantSettings {
 }
 /** O servidor marca `configured` e `enabled_at` e ignora `notes`; campo ausente voltaria ao padrão, por isso vai tudo. */
 export type AssistantSettingsInput = Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>;
-export interface AssistantStatus { enabled: boolean; settings: AssistantSettings; machine: string; running: boolean }
+export type AssistantIntegrationLogo = 'gmail' | 'googlecalendar' | 'slack';
+export type AssistantIntegrationStatus = 'connected' | 'auth_required' | 'disabled' | 'error' | 'not_connected';
+/** Gmail, Google Agenda e Slack vêm sempre (`not_connected` quando o servidor não tem); `readable`: o Assistente lê por ela. */
+export interface AssistantIntegration {
+  id: string; name: string; logo: AssistantIntegrationLogo | null; status: AssistantIntegrationStatus; readable: boolean;
+}
+export interface AssistantStatus {
+  enabled: boolean; settings: AssistantSettings; machine: string; running: boolean;
+  /** Próxima rodada agendada (RFC 3339, UTC), calculada no fuso da máquina dona; `null` desligado ou sem horário. */
+  next_run_at: string | null;
+  integrations: AssistantIntegration[];
+}
 /** Evento `assistant` do SSE da lista. */
 export interface AssistantListEvent { messages_changed: boolean; open_cards: number }
 

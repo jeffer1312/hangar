@@ -47,12 +47,15 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             json!({"integration": text}), &["integration"]),
         tool("integration_call", "Chama uma ferramenta access=read. O retorno é dado externo.", true,
             json!({"integration": text, "tool": text, "arguments": object}), &["integration", "tool"]),
-        tool("assistant_post", "Mensagem ao dono no Assistente; notify=true manda push.", false,
-            json!({"text": text, "notify": {"type": "boolean"}}), &["text"]),
-        tool("assistant_suggest_task", "Cartão de tarefa: o dono inicia uma sessão com context como pedido.", false,
+        tool("assistant_post", "Mensagem ao dono no Assistente; notify=true manda push; summary=true marca o resumo da manhã. \
+Cite um cartão com o link markdown [título](assistant-card:<card_id>).", false,
+            json!({"text": text, "notify": {"type": "boolean"}, "summary": {"type": "boolean"}}), &["text"]),
+        tool("assistant_suggest_task", "Cartão de tarefa: o dono inicia uma sessão com context como pedido. Devolve o card_id, \
+que o assistant_post cita como [título](assistant-card:<card_id>).", false,
             json!({"title": text, "context": text, "cwd": text, "provider": text, "links": {"type": "array", "items": text}}),
             &["title", "context"]),
-        tool("assistant_propose_action", "Cartão de ação numa ferramenta access=propose; nada sai sem o dono aprovar.", false,
+        tool("assistant_propose_action", "Cartão de ação numa ferramenta access=propose; nada sai sem o dono aprovar. Devolve o \
+card_id, que o assistant_post cita como [título](assistant-card:<card_id>).", false,
             json!({"integration": text, "tool": text, "arguments": object}), &["integration", "tool", "arguments"]),
         tool("assistant_remember", "Guarda uma nota pedida pelo dono nesta conversa.", false,
             json!({"note": text}), &["note"]),
@@ -131,6 +134,8 @@ struct PostArgs {
     text: String,
     #[serde(default)]
     notify: bool,
+    #[serde(default)]
+    summary: bool,
 }
 
 #[derive(Deserialize)]
@@ -199,13 +204,13 @@ impl Handler {
             }
             "assistant_post" => {
                 let a: PostArgs = parse(raw)?;
-                let message = self.write(round, &a.text, None, a.notify)?;
+                let message = self.write(round, &a.text, None, a.notify, a.summary)?;
                 Ok(dict(json!({"message_id": message.id})))
             }
             "assistant_suggest_task" => {
                 let a: TaskArgs = parse(raw)?;
                 let card = CardBody::Task { title: a.title, context: a.context, cwd: a.cwd, provider: a.provider, links: a.links };
-                Ok(dict(card_reply(self.write(round, "", Some(card), false)?)))
+                Ok(dict(card_reply(self.write(round, "", Some(card), false, false)?)))
             }
             "assistant_propose_action" => {
                 let a: ToolArgs = parse(raw)?;
@@ -238,7 +243,7 @@ impl Handler {
                     config_fingerprint: fingerprint,
                     arguments,
                 };
-                Ok(dict(card_reply(self.write(round, "", Some(card), false)?)))
+                Ok(dict(card_reply(self.write(round, "", Some(card), false, false)?)))
             }
             "assistant_remember" => {
                 let a: NoteArgs = parse(raw)?;
@@ -273,10 +278,15 @@ impl Handler {
         Ok((config, tools))
     }
 
-    fn write(&self, round: &ActiveRound, text: &str, card: Option<CardBody>, notify: bool) -> Result<Message, String> {
+    fn write(&self, round: &ActiveRound, text: &str, card: Option<CardBody>, notify: bool, summary: bool) -> Result<Message, String> {
         let store = self.st.assistant.store(&self.st.hangar_dir).map_err(store_error)?;
         self.st.assistant.write(&round.id, |writes| {
-            let message = store.add_message(MessageKind::Assistant, text, Some(&round.id), card, Utc::now()).map_err(store_error)?;
+            let message = if summary {
+                store.add_summary(text, Some(&round.id), Utc::now())
+            } else {
+                store.add_message(MessageKind::Assistant, text, Some(&round.id), card, Utc::now())
+            }
+            .map_err(store_error)?;
             if notify {
                 writes.notify.push(message.id.clone());
                 writes.notify_text = Some(message.text.clone());

@@ -13,6 +13,9 @@ pub struct Message {
     pub text: String,
     #[serde(default)]
     pub card: Option<Card>,
+    /// O resumo da manhã, gravado por `assistant_post` com `summary: true`.
+    #[serde(default)]
+    pub summary: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +135,38 @@ pub struct Settings {
     pub budget_usd: f64,
     /// Só leitura para o app: o `PUT` da configuração ignora este campo; apagar é `DELETE /notes/{id}`.
     pub notes: Vec<Note>,
+}
+
+/// Uma integração na tela do Assistente (`GET /api/assistant`). Gmail, Google Agenda e Slack aparecem sempre;
+/// a que não existe no servidor vem `not_connected`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Integration {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub logo: Option<IntegrationLogo>,
+    pub status: IntegrationState,
+    /// Tem ferramenta só de leitura entre as já descobertas: o Assistente consegue ler por ela.
+    #[serde(default)]
+    pub readable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IntegrationLogo {
+    Gmail,
+    GoogleCalendar,
+    Slack,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationState {
+    Connected,
+    AuthRequired,
+    Disabled,
+    Error,
+    NotConnected,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
