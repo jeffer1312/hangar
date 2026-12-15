@@ -412,6 +412,7 @@ impl Hangar {
     }
 
     pub(super) fn show_article(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY);
         if self.settings != Some(Page::Manual) { self.open_settings(Page::Manual, window, cx); }
         else if self.guide.article_open.is_none() { self.guide.list_offset = Some(self.settings_ui.scroll.offset()); }
         (self.guide.article_open, self.guide.section) = (Some(id), None);

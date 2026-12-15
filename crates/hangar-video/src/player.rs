@@ -190,7 +190,7 @@ impl Player {
         // SAFETY: sem argumentos; nulo é a falha documentada.
         let raw = unsafe { (api.create)() };
         if raw.is_null() { return Err(VideoError::Init("mpv_create failed (LC_NUMERIC must be \"C\")".into())); }
-        let render = match configure(api, raw) {
+        let render = match configure(api, raw, &source) {
             Ok(render) => render,
             Err(why) => {
                 // SAFETY: handle criado acima e ainda sem nenhuma outra thread.
@@ -339,14 +339,20 @@ fn shutdown(inner: Arc<Inner>, render: Option<JoinHandle<()>>, events: Option<Jo
     }
 }
 
-fn configure(api: &ffi::Api, raw: *mut ffi::Handle) -> Result<*mut ffi::RenderContext, String> {
+fn options_for(source: &CStr) -> impl Iterator<Item = (&'static str, &'static str, bool)> {
+    // Algumas versões do mpv não validam o certificado por padrão. Arquivos e a ponte local não exigem TLS.
+    let https = source.to_bytes().get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"https://"));
+    OPTIONS.into_iter().chain(https.then_some(("tls-verify", "yes", true)))
+}
+
+fn configure(api: &ffi::Api, raw: *mut ffi::Handle, source: &CStr) -> Result<*mut ffi::RenderContext, String> {
     let set = |name: &str, value: &str| -> Result<(), String> {
         let (cname, cvalue) = (CString::new(name).map_err(|_| name.to_owned())?, CString::new(value).map_err(|_| name.to_owned())?);
         // SAFETY: handle criado e ainda não iniciado; strings vivas durante a chamada.
         let code = unsafe { (api.set_option_string)(raw, cname.as_ptr(), cvalue.as_ptr()) };
         if code < 0 { Err(format!("option {name}: {}", error_text(api, code))) } else { Ok(()) }
     };
-    for (name, value, required) in OPTIONS {
+    for (name, value, required) in options_for(source) {
         if let Err(why) = set(name, value) && required { return Err(why); }
     }
     // SAFETY: handle configurado.
@@ -614,6 +620,16 @@ mod tests {
         assert_eq!(state.video_size, Some((1280, 720)));
         apply(&mut state, 10, &EventProperty { name: std::ptr::null(), format: ffi::FORMAT_NONE, data: std::ptr::null_mut() });
         assert_eq!(state.video_size, None);
+    }
+
+    #[test]
+    fn https_requires_certificate_verification_without_changing_local_playback() {
+        for url in [c"https://hangar.dev.br/example.mp4", c"HTTPS://example.org/video"] {
+            assert!(super::options_for(url).any(|option| option == ("tls-verify", "yes", true)));
+        }
+        for source in [c"http://127.0.0.1:1234/test", c"a.mp4"] {
+            assert!(super::options_for(source).eq(OPTIONS));
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Manual
 
-Cada arquivo aqui é um artigo da tela **Manual** do app nativo e do Expo. Quem lê os arquivos é a
+Cada arquivo aqui é um artigo de **Tutoriais** no desktop e de **Manual** no Expo. Quem lê os arquivos é a
 rota `GET /api/manual`. Este README não é artigo e não aparece na tela.
 
 ## Formato
