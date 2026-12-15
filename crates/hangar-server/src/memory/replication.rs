@@ -96,6 +96,9 @@ struct Book {
     generation: u64,
     hosting: bool,
     links: Vec<Link>,
+    /// Vínculos trocados nesta leitura, com lotes que o depósito ainda guarda para apagar.
+    #[serde(skip)]
+    retired: Vec<Link>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -220,9 +223,8 @@ impl Book {
         peer: &str,
         scope: &str,
     ) -> Result<(Card, bool), Error> {
-        let before = self.links.len();
-        let index = self.slot(key, machine, peer, scope)?;
-        Ok((self.links[index].local.clone(), self.links.len() != before))
+        let (index, created) = self.slot(key, machine, peer, scope)?;
+        Ok((self.links[index].local.clone(), created))
     }
 
     fn slot(
@@ -231,26 +233,37 @@ impl Book {
         machine: &str,
         peer: &str,
         scope: &str,
-    ) -> Result<usize, Error> {
+    ) -> Result<(usize, bool), Error> {
         if let Some(index) = self.links.iter().position(|v| {
             v.local.scope() == scope && v.local.peer() == peer && v.local.machine() == machine
         }) {
             key.verify_local(&self.links[index].local)?;
-            return Ok(index);
+            return Ok((index, false));
         }
-        // O cartão emitido com o nome anterior desta máquina dá lugar a um novo.
-        self.links.retain(|v| {
-            !(v.local.scope() == scope && v.local.peer() == peer && v.local.machine() != machine)
-        });
         // O depósito é escolhido por máquina: o projeto novo usa o mesmo dos outros com ela.
         let relay = self
             .links
             .iter()
             .find(|v| v.local.peer() == peer)
             .and_then(|v| v.relay.clone());
+        // O cartão emitido com o nome anterior desta máquina dá lugar a um novo, e o que o
+        // vínculo antigo deixou no depósito se apaga.
+        let (stale, kept) = std::mem::take(&mut self.links).into_iter().partition(|v| {
+            v.local.scope() == scope && v.local.peer() == peer && v.local.machine() != machine
+        });
+        self.links = kept;
+        self.retired.extend::<Vec<Link>>(stale);
         self.links
             .push(Link::new(key.card(machine, peer, scope)?, relay));
-        Ok(self.links.len() - 1)
+        Ok((self.links.len() - 1, true))
+    }
+
+    /// Os vínculos trocados que deixaram lotes num depósito.
+    fn take_retired(&mut self) -> Vec<Link> {
+        std::mem::take(&mut self.retired)
+            .into_iter()
+            .filter(|old| old.remote.is_some() && old.relay.is_some())
+            .collect()
     }
 
     /// Aprova o cartão da outra máquina da frota para o mesmo escopo. Um cartão novo dela
@@ -262,7 +275,7 @@ impl Book {
         machine: &str,
         remote: Card,
     ) -> Result<Card, Error> {
-        let index = self.slot(key, machine, remote.machine(), remote.scope())?;
+        let (index, _) = self.slot(key, machine, remote.machine(), remote.scope())?;
         let link = &mut self.links[index];
         let local = link.local.clone();
         if link.remote.as_ref() == Some(&remote) {

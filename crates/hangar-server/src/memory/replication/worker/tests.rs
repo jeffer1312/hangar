@@ -759,7 +759,54 @@ async fn a_choice_received_from_one_machine_goes_on_unchanged_to_the_next() {
         &fs::read(c.st.hangar_dir.join("memory/settings-sync.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(relayed["relayed"]["summary_fallback"]["provider"], "claude");
+    assert_eq!(relayed["choices"]["summary_fallback"]["provider"], "claude");
+}
+
+#[tokio::test]
+async fn a_choice_made_where_the_reserve_did_not_apply_keeps_it_on_the_other_machine() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(
+        &a,
+        json!({"enabled":true,"summary":"manual",
+        "summary_fallback":{"provider":"claude","model":"haiku"}}),
+    )
+    .await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert!(
+        settings::read(&b.st.hangar_dir)
+            .unwrap()
+            .summary_fallback
+            .is_none()
+    );
+    // A outra máquina, sem a CLI, muda só o primeiro pedido.
+    configure(&b, json!({"enabled":true,"first_prompt":true})).await;
+    crate::memory::shared::push(&b.st).await.unwrap();
+    let here = settings::read(&a.st.hangar_dir).unwrap();
+    assert_eq!(
+        here.summary_fallback.map(|fb| fb.provider).as_deref(),
+        Some("claude")
+    );
+}
+
+#[tokio::test]
+async fn a_renamed_machine_offers_a_new_card_and_clears_what_the_old_one_left() {
+    let a = Machine::new("desktop").await;
+    let mut book = Book::default();
+    let (old, created) = book.offer(a.key(), "desktop", "notebook", &a.scope).unwrap();
+    assert!(created);
+    // O vínculo antigo estava aprovado e com lotes num depósito.
+    book.links[0].remote = Some(old.clone());
+    book.links[0].relay = Some("relay".into());
+    let (new, created) = book.offer(a.key(), "desktop2", "notebook", &a.scope).unwrap();
+    assert!(created && new != old);
+    assert_eq!(book.links.len(), 1);
+    assert_eq!(book.links[0].relay.as_deref(), Some("relay"));
+    assert_eq!(book.take_retired().len(), 1);
+    let (again, created) = book.offer(a.key(), "desktop2", "notebook", &a.scope).unwrap();
+    assert!(!created && again == new);
 }
 
 #[test]
@@ -845,7 +892,11 @@ async fn meaning_search_chosen_on_one_machine_waits_for_the_key_on_the_other() {
     configure(&a, json!({"enabled":true})).await;
     // A outra máquina não tem a chave do OpenRouter: a escolha fica guardada para quando tiver.
     settings::set_semantic_all(&a.st.hangar_dir, true, true).unwrap();
-    crate::memory::shared::changed(&a.st.hangar_dir, "desktop").unwrap();
+    let semantic = crate::memory::shared::Touched {
+        semantic: true,
+        ..Default::default()
+    };
+    crate::memory::shared::changed(&a.st.hangar_dir, "desktop", semantic).unwrap();
     crate::memory::shared::push(&a.st).await.unwrap();
     let there = settings::read(&b.st.hangar_dir).unwrap();
     assert!(there.enabled);

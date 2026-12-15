@@ -583,12 +583,8 @@ pub fn set_semantic_all(hangar_dir: &Path, enable: bool, first_prompt: bool) -> 
     if !state.enabled {
         return Err(Error::Disabled);
     }
-    let root = hangar_dir.join("memory");
     let current = state.semantic_all.as_ref().map(|grant| grant.first_prompt);
-    // A permissão antiga por projeto voltaria a valer se o dono voltasse à versão anterior.
-    let legacy = !enable
-        && read_semantic(&root, state.generation).is_some_and(|file| !file.projects.is_empty());
-    if current == enable.then_some(first_prompt) && !legacy {
+    if current == enable.then_some(first_prompt) {
         return Ok(());
     }
     state.semantic_all = enable.then(|| SemanticGrant {
@@ -604,7 +600,30 @@ pub fn set_semantic_all(hangar_dir: &Path, enable: bool, first_prompt: bool) -> 
         .semantic_revision
         .checked_add(1)
         .ok_or(Error::Unavailable)?;
-    write_semantic(&root, &state)
+    write_semantic(&hangar_dir.join("memory"), &state)
+}
+
+/// Apaga as permissões antigas por projeto que o `semantic.json` da versão anterior ainda traz:
+/// elas voltariam a valer se o dono voltasse à versão anterior, sem nova escolha.
+///
+/// # Errors
+/// Gravação indisponível.
+pub fn forget_legacy_grants(hangar_dir: &Path) -> Result<(), Error> {
+    let state = read(hangar_dir)?;
+    if !state.enabled {
+        return Ok(());
+    }
+    with_enabled(hangar_dir, state.generation, |root| {
+        let mut state = read(hangar_dir)?;
+        if !read_semantic(root, state.generation).is_some_and(|file| !file.projects.is_empty()) {
+            return Ok(());
+        }
+        state.semantic_revision = state
+            .semantic_revision
+            .checked_add(1)
+            .ok_or(Error::Unavailable)?;
+        write_semantic(root, &state)
+    })
 }
 
 fn write_semantic(root: &Path, settings: &Settings) -> Result<(), Error> {
@@ -824,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn text_only_removes_the_old_project_grants_kept_for_the_previous_version() {
+    fn the_old_project_grants_kept_for_the_previous_version_are_removed() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let on = set(dir, true).unwrap();
@@ -837,7 +856,7 @@ mod tests {
         });
         std::fs::write(&path, legacy.to_string()).unwrap();
         assert_eq!(read(dir).unwrap().semantic_choice(), (false, false));
-        with_enabled(dir, on.generation, |_| set_semantic_all(dir, false, false)).unwrap();
+        forget_legacy_grants(dir).unwrap();
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(saved.get("projects").is_none());

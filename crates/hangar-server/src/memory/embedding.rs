@@ -429,6 +429,11 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             if !config.enabled {
                 continue;
             }
+            if only.is_none()
+                && let Err(error) = settings::forget_legacy_grants(&st.hangar_dir)
+            {
+                tracing::debug!(?error, "Permissões antigas da busca ainda não apagadas");
+            }
             let mut next = HashSet::new();
             for (id, grant) in granted(&st, &config) {
                 if only.as_ref().is_some_and(|ids| !ids.contains(&id)) {
@@ -465,7 +470,7 @@ fn with_project<T>(
         if id.len() != 64
             || !id.bytes().all(|v| v.is_ascii_hexdigit())
             || grant.profile != PROFILE
-            || settings::read(&st.hangar_dir)?.semantic_grant(id).as_ref() != Some(grant)
+            || !same_grant(settings::read(&st.hangar_dir)?.semantic_grant(id), grant)
         {
             return Err(Error::Disabled);
         }
@@ -596,9 +601,15 @@ fn admit(
     })
 }
 
+/// A indexação vale enquanto a autorização for a mesma: trocar só o envio do primeiro pedido
+/// não descarta o lote em andamento, que já foi cobrado.
+fn same_grant(current: Option<SemanticGrant>, grant: &SemanticGrant) -> bool {
+    current.is_some_and(|now| now.profile == grant.profile && now.nonce == grant.nonce)
+}
+
 fn valid(st: &AppState, generation: u64, id: &str, grant: &SemanticGrant) -> bool {
     settings::read(&st.hangar_dir).is_ok_and(|s| {
-        s.generation == generation && s.enabled && s.semantic_grant(id).as_ref() == Some(grant)
+        s.generation == generation && s.enabled && same_grant(s.semantic_grant(id), grant)
     }) && grant.profile == PROFILE
         && !settings::paused(&st.hangar_dir.join("memory"), id)
         && blocked(st, grant).is_none()

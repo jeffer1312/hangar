@@ -113,7 +113,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
 
 /// Liga cada escopo local (projetos e camadas) a cada máquina ativa da frota que ainda não o
 /// tem aprovado. Máquina fora do ar fica para a próxima volta sem travar as outras.
-pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Error> {
+pub(super) async fn link_fleet(st: &Arc<AppState>, generation: u64) -> Result<(), Error> {
     let (machine, peers) = super::fleet(st);
     if machine.is_empty() || peers.is_empty() {
         return Ok(());
@@ -151,14 +151,17 @@ pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Err
             continue;
         }
         let (offer_key, me, to, id) = (key.clone(), machine.clone(), peer.clone(), scope.clone());
-        let local = locked(st, generation, move |root, book| {
+        let (local, retired) = locked(st, generation, move |root, book| {
             let (card, created) = book.offer(&offer_key, &me, &to, &id)?;
             if created {
                 book.save(root)?;
             }
-            Ok(card)
+            Ok((card, book.take_retired()))
         })
         .await?;
+        for old in retired {
+            purge(st.clone(), old);
+        }
         let offer = protocol::Offer {
             card: local.encode()?,
             label: offer_label(&label),
@@ -178,11 +181,15 @@ pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Err
             continue;
         }
         let (approve_key, me) = (key.clone(), machine.clone());
-        locked(st, generation, move |root, book| {
+        let retired = locked(st, generation, move |root, book| {
             book.approve(root, &approve_key, &me, remote)?;
-            book.save(root)
+            book.save(root)?;
+            Ok(book.take_retired())
         })
         .await?;
+        for old in retired {
+            purge(st.clone(), old);
+        }
     }
     Ok(())
 }

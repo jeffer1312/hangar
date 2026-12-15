@@ -182,13 +182,16 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let outcome = match change {
         Some(change) => {
             let _choices = st.memory_sync.choices.lock().await;
+            let touched = shared::Touched {
+                summary: change.summary.is_some() || change.summary_model.is_some(),
+                fallback: change.summary_fallback.is_some(),
+                semantic: change.semantic.is_some() || change.first_prompt.is_some(),
+            };
             // A pasta é de cada máquina: só ela não vai às outras.
             let shared = change.storage_dir.is_none()
-                || change.summary.is_some()
-                || change.summary_model.is_some()
-                || change.summary_fallback.is_some()
-                || change.semantic.is_some()
-                || change.first_prompt.is_some();
+                || touched.summary
+                || touched.fallback
+                || touched.semantic;
             // Sem a chave do OpenRouter nesta máquina, a escolha feita aqui não tem como valer.
             let result = if change.semantic == Some(true) && !semantic_available {
                 Err(Error::Conflict)
@@ -199,7 +202,7 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
             // Sem o carimbo, o erro volta à tela: a escolha já vale aqui, e repeti-la o grava.
             result.and_then(|value| {
                 if shared {
-                    shared::changed(&st.hangar_dir, &st.current_server_id())?;
+                    shared::changed(&st.hangar_dir, &st.current_server_id(), touched)?;
                     st.memory_sync.wake.notify_one();
                 }
                 Ok(value)

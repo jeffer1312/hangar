@@ -7458,13 +7458,16 @@ As escolhas da memória (ligada, modo, modelo e reserva dos resumos, busca por s
 do primeiro pedido) vão às outras máquinas por `POST /api/memory/settings/peer`, com carimbo em
 milissegundos e a máquina de origem para desempatar; vale a escolha mais nova. Um modo de resumo
 que depende do que a outra máquina não tem (API, conta, CLI) fica como estava lá, com o modelo dela; quem
-recebe repassa a escolha às demais como chegou e confirma só as máquinas a que entregou. A busca por significado
+recebe repassa a escolha às demais como chegou e confirma só as máquinas a que entregou. Cada versão
+guarda o conteúdo completo, e uma escolha feita depois troca nele só os campos que mudou, sem apagar
+nas outras o que esta máquina não aplicou. A busca por significado
 escolhida chega também à máquina sem a chave do OpenRouter, que continua só com texto até ter a
 chave; as camadas Pessoal e Conhecimento continuam só com texto e não são indexadas. A pasta das memórias é
 de cada máquina. Logo depois da atualização, sem carimbo em nenhuma máquina, a que tem a memória ligada
 manda as escolhas dela na primeira volta como linha de base, que perde para qualquer escolha feita depois.
 A tela que troca a busca com a memória já desligada recebe recusa, e o carimbo que falha ao ser gravado
-volta como erro.
+volta como erro. As permissões antigas por projeto que o `semantic.json` ainda traz são apagadas sozinhas,
+e trocar só o envio do primeiro pedido mantém a autorização da indexação em andamento.
 
 ## Decisões da equipe por projeto (13/12/2026)
 

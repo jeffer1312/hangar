@@ -34,10 +34,11 @@ struct Stamp {
     #[serde(default)]
     origin: String,
     pushed: BTreeMap<String, i64>,
-    /// A escolha recebida de outra máquina, repassada como chegou: o que esta máquina deixou
-    /// de aplicar (modo sem a API aqui) não muda o conteúdo dessa versão para as demais.
+    /// O conteúdo desta versão. O que esta máquina deixou de aplicar (modo ou reserva sem a
+    /// API ou a CLI aqui) continua nele, para ir às demais e para a próxima escolha daqui não
+    /// apagá-lo nas outras.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    relayed: Option<Choices>,
+    choices: Option<Choices>,
 }
 
 impl Stamp {
@@ -71,6 +72,14 @@ impl Choices {
     }
 }
 
+/// O que uma escolha feita aqui mudou; o resto da versão vigente segue como estava.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Touched {
+    pub(super) summary: bool,
+    pub(super) fallback: bool,
+    pub(super) semantic: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Shared {
@@ -96,16 +105,30 @@ fn write(hangar_dir: &Path, value: &Stamp) -> Result<(), Error> {
 }
 
 /// Marca uma escolha feita nesta máquina para ir às outras. Chamar sob a trava das escolhas.
-pub(super) fn changed(hangar_dir: &Path, machine: &str) -> Result<(), Error> {
-    let previous = read(hangar_dir)?.stamp;
+pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Result<(), Error> {
+    let previous = read(hangar_dir)?;
+    let local = Choices::local(settings::read(hangar_dir)?);
+    let mut choices = previous.choices.unwrap_or_else(|| local.clone());
+    choices.enabled = local.enabled;
+    if touched.summary {
+        choices.summary = local.summary;
+        choices.summary_model = local.summary_model;
+    }
+    if touched.fallback {
+        choices.summary_fallback = local.summary_fallback;
+    }
+    if touched.semantic {
+        choices.semantic = local.semantic;
+        choices.first_prompt = local.first_prompt;
+    }
     let now = chrono::Utc::now().timestamp_millis();
     write(
         hangar_dir,
         &Stamp {
-            stamp: now.max(previous.saturating_add(1)),
+            stamp: now.max(previous.stamp.saturating_add(1)),
             origin: machine.to_owned(),
             pushed: BTreeMap::new(),
-            relayed: None,
+            choices: Some(choices),
         },
     )
 }
@@ -127,7 +150,8 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
             stamp = Stamp {
                 stamp: BASELINE,
                 origin: st.current_server_id(),
-                ..Stamp::default()
+                pushed: BTreeMap::new(),
+                choices: Some(Choices::local(settings::read(&st.hangar_dir)?)),
             };
             write(&st.hangar_dir, &stamp)?;
         }
@@ -143,7 +167,7 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
         if missing.is_empty() {
             return Ok(());
         }
-        let choices = match &stamp.relayed {
+        let choices = match &stamp.choices {
             Some(choices) => choices.clone(),
             None => Choices::local(settings::read(&st.hangar_dir)?),
         };
@@ -258,7 +282,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
             stamp: shared.stamp,
             origin: shared.origin,
             pushed,
-            relayed: Some(shared.choices),
+            choices: Some(shared.choices),
         },
     )?;
     Ok(true)

@@ -90,7 +90,7 @@ pub(in crate::memory) async fn link(State(st): State<Arc<AppState>>, req: Reques
     }
 }
 
-pub(super) async fn accept(st: &AppState, offer: Offer) -> Result<String, Error> {
+pub(super) async fn accept(st: &Arc<AppState>, offer: Offer) -> Result<String, Error> {
     let state = settings::read(&st.hangar_dir)?;
     if !state.enabled {
         return Err(Error::Disabled);
@@ -113,9 +113,13 @@ pub(super) async fn accept(st: &AppState, offer: Offer) -> Result<String, Error>
         }
         let local = book.approve(root, &key, &machine, remote)?;
         book.save(root)?;
-        local.encode()
+        Ok((local.encode()?, book.take_retired()))
     })
     .await?;
+    let (card, retired) = card;
+    for old in retired {
+        super::worker::purge(st.clone(), old);
+    }
     st.memory_sync.wake.notify_one();
     Ok(card)
 }
