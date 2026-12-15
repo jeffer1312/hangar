@@ -1074,10 +1074,15 @@ fn parse_claude_frontmatter(text: &str) -> (ClaudeFrontmatter, &str, bool) {
 mod tests {
     use super::*;
 
+    // O TEMP do Windows pode vir com nome curto (`RUNNER~1`); o Claude grava o `cwd` com o nome longo.
+    fn long_path(path: &Path) -> PathBuf {
+        hangar_core::fs::without_verbatim(fs::canonicalize(path).unwrap())
+    }
+
     #[test]
     fn claude_import_discovers_matching_project_and_converts_frontmatter_to_okf_entries() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
+        let home = &long_path(dir.path());
         let repo = home.join("projetos/meu-app");
         fs::create_dir_all(&repo).unwrap();
         let folder = sanitize(repo.to_str().unwrap());
@@ -1137,7 +1142,7 @@ mod tests {
     #[test]
     fn claude_global_import_scans_multiple_accounts_and_routes_each_project_to_readable_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
+        let home = &long_path(dir.path());
         let memory_root = home.join(".hangar/memory");
         let app_a = home.join("projetos/app-alfa");
         let app_b = home.join("projetos/app-beta");
@@ -1158,7 +1163,7 @@ mod tests {
             home.join(".claude/projects")
                 .join(&folder_a)
                 .join("sess.jsonl"),
-            format!("{{\"cwd\":\"{}\"}}\n", app_a.display()),
+            format!("{}\n", serde_json::json!({ "cwd": app_a })),
         )
         .unwrap();
         fs::write(
