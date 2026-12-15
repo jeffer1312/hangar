@@ -46,7 +46,7 @@ impl Hangar {
 pub(super) fn open_gallery(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, window, _| {
         let width = (f32::from(window.viewport_size().width) - 48.).clamp(240., 940.);
-        popup::dialog(dialog).w(px(width)).title(tr_shared("tutorials_all", &[]))
+        popup::dialog(dialog).w(px(width)).title(tr_shared("tutorials_all", &[])).on_ok(enter_to_focused)
             .children(cards("", width - 42.))
     });
 }

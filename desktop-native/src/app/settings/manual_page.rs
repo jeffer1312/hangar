@@ -4,6 +4,11 @@ use super::guide::{self, Article, Category};
 use crate::app::vault::muted;
 
 impl Hangar {
+    pub(in crate::app) fn show_tutorial_gallery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Page::Manual, window, cx);
+        self.pick_category("comecar".to_owned(), window, cx);
+    }
+
     pub(in crate::app) fn render_manual(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         if let Some(id) = self.guide.article_open.clone() { return self.render_article(&id, window, cx); }
         let query = self.guide_query(true, window, cx);
@@ -61,6 +66,7 @@ impl Hangar {
     }
 
     fn pick_category(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if id != "comecar" { self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY); }
         self.guide.category = Some(id);
         // A aba mostra a categoria inteira: a busca de antes sairia por cima dela.
         if let Some(input) = self.guide.manual_query.clone() { input.update(cx, |input, cx| input.set_value("", window, cx)); }
