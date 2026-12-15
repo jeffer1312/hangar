@@ -561,6 +561,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _whatsapp_outbox = crate::AbortOnDrop(crate::whatsapp_outbox::spawn(state.clone()));
     // O aviso no celular é decidido aqui, com ou sem lista aberta.
     let _push_watch: Vec<crate::AbortOnDrop> = crate::push::start(state.clone()).into_iter().map(crate::AbortOnDrop).collect();
+    let _assistant = crate::assistant::spawn(state.clone()).map(crate::AbortOnDrop);
     // Assina as transições depois do vigia de avisos, que as publica.
     let _loop_watch: Vec<crate::AbortOnDrop> = crate::loops::watch::start(state.clone()).into_iter().map(crate::AbortOnDrop).collect();
     // Antes da troca de conta no limite: ela usa o mesmo registro de continuações.

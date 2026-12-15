@@ -13,8 +13,8 @@ use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use hangar_api::assistant::{CardBody, Message, MessageKind, RoundTrigger};
 use hangar_integrations::{
-    DiscoveredTool, IntegrationConfig, IntegrationStatus, PermissionPolicy, compute_status, config_fingerprint,
-    format_arguments_preview,
+    DiscoveredTool, IntegrationConfig, IntegrationStatus, MAX_ARGUMENTS_PREVIEW_CHARS, PermissionPolicy, compute_status,
+    config_fingerprint, format_arguments_preview,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject, ListToolsResult,
@@ -107,7 +107,7 @@ impl ServerHandler for Handler {
         let round = context.extensions.get::<axum::http::request::Parts>().and_then(|p| p.extensions.get::<ActiveRound>()).cloned();
         let outcome = match round {
             Some(round) => Box::pin(self.call(&round, &request.name, request.arguments.unwrap_or_default())).await,
-            None => Err("assistant_round_closed: a rodada terminou".into()),
+            None => Err(super::ROUND_CLOSED.into()),
         };
         Ok(CallToolResponse::Complete(outcome.unwrap_or_else(|msg| CallToolResult::error(vec![ContentBlock::text(msg)]))))
     }
@@ -223,6 +223,13 @@ impl Handler {
                 }
                 check_schema(&tool.input_schema, &arguments).map_err(|e| format!("assistant_invalid_arguments: {e}"))?;
                 let arguments = Value::Object(arguments);
+                // A prévia é o que o dono aprova: cortada, ele aprovaria um texto que não viu inteiro.
+                let full = serde_json::to_string_pretty(&arguments).unwrap_or_else(|_| arguments.to_string());
+                if full.chars().count() > MAX_ARGUMENTS_PREVIEW_CHARS {
+                    return Err(format!(
+                        "assistant_invalid_arguments: os argumentos passam de {MAX_ARGUMENTS_PREVIEW_CHARS} caracteres e não caberiam inteiros na prévia; encurte o texto"
+                    ));
+                }
                 let fingerprint: String = config_fingerprint(&config).iter().map(|b| format!("{b:02x}")).collect();
                 let card = CardBody::Action {
                     integration: config.id,
@@ -239,7 +246,7 @@ impl Handler {
                     return Err("assistant_remember_owner_only: nota só se grava quando o dono pede na conversa".into());
                 }
                 let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
-                let note = store.add_note(&a.note, Utc::now()).map_err(store_error)?;
+                let note = st.assistant.write(&round.id, |_| store.add_note(&a.note, Utc::now()).map_err(store_error))?;
                 Ok(dict(json!({"note_id": note.id})))
             }
             _ => Err(format!("Unknown tool: {name}")),
@@ -268,9 +275,15 @@ impl Handler {
 
     fn write(&self, round: &ActiveRound, text: &str, card: Option<CardBody>, notify: bool) -> Result<Message, String> {
         let store = self.st.assistant.store(&self.st.hangar_dir).map_err(store_error)?;
-        let message = store.add_message(MessageKind::Assistant, text, Some(&round.id), card, Utc::now()).map_err(store_error)?;
-        self.st.assistant.record(&round.id, &message.id, notify);
-        Ok(message)
+        self.st.assistant.write(&round.id, |writes| {
+            let message = store.add_message(MessageKind::Assistant, text, Some(&round.id), card, Utc::now()).map_err(store_error)?;
+            writes.messages += 1;
+            if notify {
+                writes.notify.push(message.id.clone());
+                writes.notify_text = Some(message.text.clone());
+            }
+            Ok(message)
+        })
     }
 }
 

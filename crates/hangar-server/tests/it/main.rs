@@ -25,6 +25,7 @@ mod workspace_fixture;
 
 mod accounts_catalog;
 mod assistant_mcp;
+mod assistant_round;
 mod baton;
 mod browser_host;
 mod btw;

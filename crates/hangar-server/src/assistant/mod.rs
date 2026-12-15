@@ -1,13 +1,21 @@
-//! O Assistente neste servidor: o banco (`hangar-assistant`), as rodadas em curso e o MCP delas.
+//! O Assistente neste servidor: o banco (`hangar-assistant`), as rodadas em curso, o MCP delas e o
+//! despachante.
 pub mod mcp;
+pub mod round;
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use hangar_api::assistant::RoundTrigger;
-use hangar_assistant::{Error, Store};
+use hangar_assistant::{DispatchHandle, Error, Store};
 use subtle::ConstantTimeEq;
+use tokio::sync::watch;
+
+pub use round::spawn;
+
+/// Recusa da gravação que chegou depois do fim da rodada.
+pub(crate) const ROUND_CLOSED: &str = "assistant_round_closed: a rodada terminou";
 
 /// A rodada em curso, como o MCP a vê.
 #[derive(Clone, Debug)]
@@ -23,6 +31,8 @@ pub struct RoundWrites {
     pub messages: usize,
     /// Ids das mensagens gravadas com `notify`, na ordem.
     pub notify: Vec<String>,
+    /// O texto da última mensagem com `notify`: a frase do push da rodada.
+    pub notify_text: Option<String>,
 }
 
 struct Grant {
@@ -31,13 +41,35 @@ struct Grant {
     writes: RoundWrites,
 }
 
-#[derive(Default)]
 pub struct Assistant {
     store: OnceLock<Arc<Store>>,
     rounds: Mutex<HashMap<String, Grant>>,
+    changed: watch::Sender<u64>,
+    dispatch: OnceLock<DispatchHandle>,
+}
+
+impl Default for Assistant {
+    fn default() -> Self {
+        Self { store: OnceLock::new(), rounds: Mutex::default(), changed: watch::Sender::new(0), dispatch: OnceLock::new() }
+    }
 }
 
 impl Assistant {
+    /// Muda a cada gravação do `/mcp/assistant/` e a cada fim de rodada; o valor só conta as mudanças.
+    pub fn changed(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    /// Avisa quem segue `changed`; as rotas que gravam no Assistente também chamam.
+    pub fn mark_changed(&self) {
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// O despachante desta máquina, depois da subida (`spawn`): `settings_changed` e `request`.
+    pub fn dispatch(&self) -> Option<&DispatchHandle> {
+        self.dispatch.get()
+    }
+
     /// O banco em `<hangar_dir>/assistant/assistant.sqlite3` (o `store_path` da pasta pessoal),
     /// aberto no primeiro uso; falha de abertura não fica guardada.
     ///
@@ -79,13 +111,16 @@ impl Assistant {
         found
     }
 
-    pub(crate) fn record(&self, round_id: &str, message_id: &str, notify: bool) {
-        if let Some(grant) = self.rounds().get_mut(round_id) {
-            grant.writes.messages += 1;
-            if notify {
-                grant.writes.notify.push(message_id.to_owned());
-            }
-        }
+    /// Grava pela rodada só enquanto ela está aberta. O registro fica preso durante a gravação: o
+    /// `end_round` espera a que está em curso, e depois dele nada entra (Parar ou prazo no meio de uma
+    /// chamada).
+    pub(crate) fn write<T>(&self, round_id: &str, write: impl FnOnce(&mut RoundWrites) -> Result<T, String>) -> Result<T, String> {
+        let mut rounds = self.rounds();
+        let grant = rounds.get_mut(round_id).ok_or_else(|| ROUND_CLOSED.to_owned())?;
+        let out = write(&mut grant.writes)?;
+        drop(rounds);
+        self.mark_changed();
+        Ok(out)
     }
 
     fn rounds(&self) -> MutexGuard<'_, HashMap<String, Grant>> {

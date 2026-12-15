@@ -1,0 +1,144 @@
+//! A rodada do Assistente com um executor falso: silêncio, texto lido com "limit" e a segunda conta.
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, TimeZone, Utc};
+use futures_util::future::BoxFuture;
+use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
+use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
+use hangar_server::claude_p::Output;
+use hangar_server::dream::cli::Failure;
+use hangar_server::routes::AppState;
+use serde_json::{Value, json};
+
+use crate::fake::config;
+
+const LIST_CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__assistant__integrations_list","input":{}}]}}"#;
+const READ_WITH_LIMIT: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Bob: you've hit your usage limit no painel; rate limit de novo"}]}}"#;
+const SUCCESS: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"nada a avisar","total_cost_usd":0.01}"#;
+const BROKEN: &str = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["conexão caiu"],"total_cost_usd":0.02}"#;
+const LIMIT_STDERR: &str = "You've hit your usage limit · resets 3pm";
+const OTHER_ACCOUNT: &str = "/tmp/conta-b";
+
+/// Cada tentativa devolve a próxima resposta: as linhas do stream (todas passam pelo `on_line`), o código
+/// e o stderr. Guarda a conta de cada tentativa.
+struct Fake {
+    replies: Mutex<Vec<(Vec<&'static str>, i64, &'static str)>>,
+    accounts: Mutex<Vec<Option<String>>>,
+    rows: Vec<Value>,
+}
+
+impl Fake {
+    fn new(rows: Vec<Value>, replies: Vec<(Vec<&'static str>, i64, &'static str)>) -> Self {
+        Self { replies: Mutex::new(replies), accounts: Mutex::default(), rows }
+    }
+
+    fn accounts(&self) -> Vec<Option<String>> {
+        self.accounts.lock().unwrap().clone()
+    }
+}
+
+impl Executor for Fake {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            self.accounts.lock().unwrap().push(attempt.account.map(str::to_owned));
+            let (lines, code, stderr) = self.replies.lock().unwrap().remove(0);
+            for line in &lines {
+                (attempt.on_line)(line);
+            }
+            Ok(Output { code, stdout: lines.join("\n"), stderr: stderr.to_owned() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        let rows = self.rows.clone();
+        Box::pin(async move { Ok(rows) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+/// A conta padrão e outra com folga na semana.
+fn two_accounts() -> Vec<Value> {
+    vec![
+        json!({"provedor": "claude", "ativa": true, "estado": "lida", "janelas": [{"rotulo": "7d", "pct": 10}]}),
+        json!({"provedor": "claude", "ativa": false, "estado": "lida", "id": format!("claude:{OTHER_ACCOUNT}"),
+            "janelas": [{"rotulo": "7d", "pct": 20}]}),
+    ]
+}
+
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 15, 11, 0, 0).unwrap()
+}
+
+fn state(dir: &Path) -> Arc<AppState> {
+    let mut state = AppState::new(config("127.0.0.1"));
+    state.hangar_dir = dir.to_path_buf();
+    Arc::new(state)
+}
+
+async fn round(state: &Arc<AppState>, fake: &Fake) -> (Round, Message) {
+    let since = Some(now() - chrono::Duration::hours(3));
+    let round = run_round(state, fake, RoundTrigger::Schedule, since, now()).await.unwrap();
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let last = store.messages(None, 1).unwrap().pop().expect("a rodada deixa uma linha na conversa");
+    assert_eq!(last.round.as_deref(), Some(round.id.as_str()));
+    assert_eq!(store.round(&round.id).unwrap(), round, "o fim da rodada fica gravado");
+    (round, last)
+}
+
+#[tokio::test]
+async fn assistant_round_without_a_post_is_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let changed = state.assistant.changed();
+    let fake = Fake::new(Vec::new(), vec![(vec![LIST_CALL, READ_WITH_LIMIT, SUCCESS], 0, "")]);
+
+    let (round, last) = round(&state, &fake).await;
+    assert_eq!(round.status, RoundStatus::Done);
+    assert_eq!(last.kind, MessageKind::Quiet);
+    assert_eq!(round.calls, [RoundCall { tool: "integrations_list".into(), arguments: json!({}) }],
+        "só a chamada do modelo, nunca o que a ferramenta devolveu");
+    assert!(changed.has_changed().unwrap(), "o fim da rodada avisa quem segue o Assistente");
+    assert_eq!(fake.accounts(), [None]);
+}
+
+#[tokio::test]
+async fn assistant_round_text_read_with_limit_is_not_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(two_accounts(), vec![(vec![LIST_CALL, READ_WITH_LIMIT, BROKEN], 1, "")]);
+
+    let (round, last) = round(&state, &fake).await;
+    assert_eq!(round.status, RoundStatus::Failed, "a falha é outra, mesmo com \"limit\" no texto lido");
+    assert_eq!(fake.accounts(), [None], "sem limite não há segunda tentativa");
+    assert_eq!(last.kind, MessageKind::System);
+    assert!(last.text.contains("conexão caiu"), "o motivo fica à vista: {}", last.text);
+}
+
+#[tokio::test]
+async fn assistant_round_limit_on_the_first_account_retries_on_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(two_accounts(), vec![(Vec::new(), 1, LIMIT_STDERR), (vec![SUCCESS], 0, "")]);
+
+    let (round, last) = round(&state, &fake).await;
+    assert_eq!(fake.accounts(), [None, Some(OTHER_ACCOUNT.to_owned())]);
+    assert_eq!(round.status, RoundStatus::Done);
+    assert_eq!(round.account.as_deref(), Some(OTHER_ACCOUNT));
+    assert_eq!(last.kind, MessageKind::Quiet);
+}
+
+#[tokio::test]
+async fn assistant_round_limit_on_every_account_is_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(two_accounts(), vec![(Vec::new(), 1, LIMIT_STDERR), (Vec::new(), 1, LIMIT_STDERR)]);
+
+    let (round, last) = round(&state, &fake).await;
+    assert_eq!(fake.accounts().len(), 2, "uma segunda tentativa só");
+    assert_eq!(round.status, RoundStatus::Limited);
+    assert_eq!(last.kind, MessageKind::System);
+}
