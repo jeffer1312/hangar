@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
@@ -21,9 +21,7 @@ import { placeVisualRows, projectConversation, type ConversationProjection, type
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
-
-// Os anexos puxam áudio, visor e imagem nativos: só carregam quando um trecho mandou arquivo.
-const SentFiles = lazy(() => import('./CitedFiles').then((mod) => ({ default: mod.SentFiles })));
+import { SentFiles } from './CitedFiles';
 import { isSendUserFile, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
@@ -351,9 +349,7 @@ export function MessageList({
         return (
           <>
             <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />
-            {sessionName && item.parts.some(isSendUserFile) ? (
-              <Suspense fallback={null}><SentFiles parts={item.parts} sessionName={sessionName} serverId={serverId} /></Suspense>
-            ) : null}
+            {sessionName && item.parts.some(isSendUserFile) ? <SentFiles parts={item.parts} sessionName={sessionName} serverId={serverId} /> : null}
           </>
         );
       case 'tasks':
