@@ -7,7 +7,7 @@ pub(super) struct Expiring {
     expires_at: f64,
 }
 
-/// Evento `login_expiring` da lista: as contas que vencem em até 24 h ou já venceram; `None` corpo que não se lê.
+/// Evento `login_expiring` da lista: as contas que vencem em até 12 h ou já venceram; `None` corpo que não se lê.
 pub(super) fn parse(data: &serde_json::Value) -> Option<Vec<Expiring>> {
     data.get("accounts")?.as_array()?.iter().map(|account| Some(Expiring {
         label: account.get("label")?.as_str()?.to_owned(),
@@ -17,13 +17,19 @@ pub(super) fn parse(data: &serde_json::Value) -> Option<Vec<Expiring>> {
 
 /// A frase de uma conta, pelo tempo que falta em `now` (segundos Unix).
 fn line(account: &Expiring, now: f64) -> String {
-    let left = account.expires_at - now;
-    let label = account.label.as_str();
+    login_expiring_line(&account.label, account.expires_at - now)
+}
+
+/// A frase de uma conta pelos segundos que faltam (`left`); a novidade usa a mesma.
+pub(crate) fn login_expiring_line(label: &str, left: f64) -> String {
     if left <= 0. { return tr_shared("login_expiring_past", &[("label", label)]); }
     if left < 3600. { return tr_shared("login_expiring_soon", &[("label", label)]); }
     let hours = (left / 3600.).ceil().to_string();
     tr_shared("login_expiring_hours", &[("label", label), ("hours", &hours)])
 }
+
+/// De quanto em quanto tempo a lista se redesenha enquanto há aviso: o "vence em N h" é calculado no desenho.
+const REDRAW_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.)
@@ -31,11 +37,27 @@ fn now() -> f64 {
 
 impl Hangar {
     /// Contas de uma máquina (evento `login_expiring`; lista vazia também na queda do stream). Devolve se mudou.
-    pub(super) fn set_login_expiring(&mut self, key: &str, accounts: Vec<Expiring>) -> bool {
-        if accounts.is_empty() { return self.login_expiring.remove(key).is_some(); }
-        if self.login_expiring.get(key) == Some(&accounts) { return false; }
-        self.login_expiring.insert(key.to_owned(), accounts);
-        true
+    pub(super) fn set_login_expiring(&mut self, key: &str, accounts: Vec<Expiring>, cx: &mut Context<Self>) -> bool {
+        let changed = if accounts.is_empty() { self.login_expiring.remove(key).is_some() }
+            else if self.login_expiring.get(key) == Some(&accounts) { false }
+            else { self.login_expiring.insert(key.to_owned(), accounts); true };
+        self.sync_login_expiring_redraw(cx);
+        changed
+    }
+
+    /// O servidor só reenvia o aviso quando a lista muda: sem este relógio, o "vence em N h" ficaria parado.
+    /// Liga com o primeiro aviso de qualquer máquina e desliga quando todas ficam sem.
+    pub(super) fn sync_login_expiring_redraw(&mut self, cx: &mut Context<Self>) {
+        if self.login_expiring.is_empty() { self.login_expiring_redraw = None; return; }
+        if self.login_expiring_redraw.is_some() { return; }
+        self.login_expiring_redraw = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(REDRAW_EVERY).await;
+            if this.update(cx, |this, cx| {
+                if this.login_expiring.is_empty() { return false; }
+                this.redraw(panes::Area::Nav, cx);
+                true
+            }).ok() != Some(true) { break; }
+        }));
     }
 
     /// Máquinas com login vencendo: a ativa primeiro, depois as outras em ordem estável.
@@ -63,24 +85,32 @@ impl Hangar {
         let lines = self.login_expiring_lines(key);
         if lines.is_empty() { return None; }
         let server = key.to_owned();
-        let button = Button::new(SharedString::from(format!("login-expiring-open-{key}"))).xsmall().flex_shrink_0().primary()
-            .label(tr_shared("login_expiring_action", &[]))
+        let button = login_expiring_button(SharedString::from(format!("login-expiring-open-{key}")))
             .on_click(cx.listener(move |this, _, window, cx| this.open_login_accounts(&server, window, cx)));
         let id = SharedString::from(format!("login-expiring-{key}"));
-        let text = lines.join(" · ");
         Some(if compact {
             div().id(id).flex_shrink_0().flex().items_center().gap_1().max_w(px(420.))
-                .child(div().min_w_0().truncate().text_xs().text_color(theme::warning()).child(text))
+                .child(div().min_w_0().truncate().text_xs().text_color(theme::warning()).child(lines.join(" · ")))
                 .child(button)
                 .into_any_element()
         } else {
-            div().id(id).flex_shrink_0().mx(px(8.)).my(px(4.)).p_2().rounded(px(8.)).bg(theme::inset()).flex().flex_col().gap_1()
-                .role(Role::Group).aria_label(text)
-                .children(lines.into_iter().map(|line| div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).whitespace_normal().child(line)))
-                .child(button.w_full())
-                .into_any_element()
+            login_expiring_banner(id, lines, button.w_full()).into_any_element()
         })
     }
+}
+
+/// O botão do aviso, sem o clique: quem o usa liga a ação (a novidade não liga nenhuma).
+pub(crate) fn login_expiring_button(id: SharedString) -> Button {
+    Button::new(id).xsmall().flex_shrink_0().primary().label(tr_shared("login_expiring_action", &[]))
+}
+
+/// O aviso largo da lista de sessões: uma frase por conta e o botão embaixo.
+pub(crate) fn login_expiring_banner(id: SharedString, lines: Vec<String>, button: impl IntoElement) -> Stateful<Div> {
+    let text = lines.join(" · ");
+    div().id(id).flex_shrink_0().mx(px(8.)).my(px(4.)).p_2().rounded(px(8.)).bg(theme::inset()).flex().flex_col().gap_1()
+        .role(Role::Group).aria_label(text)
+        .children(lines.into_iter().map(|line| div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).whitespace_normal().child(line)))
+        .child(button)
 }
 
 #[cfg(test)]

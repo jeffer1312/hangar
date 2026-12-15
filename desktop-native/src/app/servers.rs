@@ -174,6 +174,7 @@ impl Hangar {
         // Máquina desligada ou removida não deixa o aviso do chaveiro para trás.
         self.keyring.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key));
         self.login_expiring.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key));
+        self.sync_login_expiring_redraw(cx);
         self.vault.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key));
         // Invalida também quando a credencial ou o escopo de acesso muda antes de a nova lista abrir SSE.
         drop_stale_remote_integrations(&self.remote, &mut self.integrations, &active, &wanted, cx);

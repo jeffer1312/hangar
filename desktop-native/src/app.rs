@@ -131,6 +131,7 @@ pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
 pub(crate) use tags::{account_icon, machine_icon};
+pub(crate) use login_expiring::{login_expiring_banner, login_expiring_button, login_expiring_line};
 pub(crate) use notice_line::{api_error_box, auto_continue_row, fix_open_button, fix_result_row, ignore_button, ignored_text, notice_action_button, notice_body,
     notice_fixed, notice_fixing, notice_head, notice_head_marked, notice_reinstalled, notice_rule_line, notice_spin, undo_button};
 pub(crate) use voice_ui::{call_actions, call_footer, call_header, call_status, equalizer as voice_equalizer, mute_button, speech_pause_button, stop_button};
@@ -1211,6 +1212,8 @@ pub struct Hangar {
     keyring: HashMap<String, keyring::Prompt>,
     /// Contas Claude com o login vencendo, por máquina (evento `login_expiring` da lista de cada uma); a queda do stream limpa.
     login_expiring: HashMap<String, Vec<login_expiring::Expiring>>,
+    /// Redesenho de minuto em minuto da lista enquanto `login_expiring` tem aviso.
+    login_expiring_redraw: Option<Task<()>>,
     /// Pedidos do cofre esperando resposta, pelo evento `vault` da lista de cada máquina dona (chave `servers::norm`).
     vault: HashMap<String, Entity<vault_requests::VaultRequests>>,
     /// Pedidos de aprovação de escrita das integrações MCP esperando resposta (evento `integrations_approvals`).
@@ -1871,7 +1874,7 @@ impl Hangar {
             history_limit: 400, has_older: false, history_fallback: None, revalidate_after_online: false, etag: None, tail_etag: None, history_req_id: 0, cached_bytes: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
-            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
+            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
@@ -3134,7 +3137,7 @@ impl Hangar {
                         }
                         if live { self.window_tray.live_dirty.insert(key.clone()); }
                         if let Some(locked) = keyring { let _ = self.set_keyring(&key, locked, window, cx); }
-                        if let Some(accounts) = login { let _ = self.set_login_expiring(&key, accounts); }
+                        if let Some(accounts) = login { let _ = self.set_login_expiring(&key, accounts, cx); }
                         if let Some(data) = vault { let _ = self.set_vault_requests(&key, data.as_ref(), window, cx); }
                         if let Some(data) = integrations { let _ = self.set_integration_requests(&key, data.as_ref(), cx); }
                         if let Some(data) = whatsapp { let _ = self.set_whatsapp_outbox(&key, data.as_ref(), cx); }
@@ -3164,7 +3167,7 @@ impl Hangar {
                     if let Some(locked) = keyring && self.set_keyring(&key, locked, window, cx) {
                         self.notify_areas(panes::AreaSet::NAV, cx);
                     }
-                    if let Some(accounts) = login && self.set_login_expiring(&key, accounts) {
+                    if let Some(accounts) = login && self.set_login_expiring(&key, accounts, cx) {
                         self.notify_areas(panes::AreaSet::NAV, cx);
                     }
                     if let Some(data) = vault && self.set_vault_requests(&key, data.as_ref(), window, cx) {
@@ -3344,7 +3347,7 @@ impl Hangar {
                     self.list_down_since.get_or_insert_with(Instant::now);
                     let server = self.active_key();
                     if self.set_keyring(&server, false, window, cx) { self.redraw(panes::Area::Nav, cx); }
-                    if self.set_login_expiring(&server, Vec::new()) { self.redraw(panes::Area::Nav, cx); }
+                    if self.set_login_expiring(&server, Vec::new(), cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_vault_requests(&server, None, window, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_integration_requests(&server, None, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_whatsapp_outbox(&server, None, cx) == Some(true) { self.redraw(panes::Area::Nav, cx); }
@@ -3470,7 +3473,7 @@ impl Hangar {
                     let server = self.active_key();
                     let read = login_expiring::parse(&frame.data);
                     let known = read.is_some();
-                    visible = read.is_some_and(|accounts| self.set_login_expiring(&server, accounts));
+                    visible = read.is_some_and(|accounts| self.set_login_expiring(&server, accounts, cx));
                     known
                 }
                 else if frame.event == "vault" {
