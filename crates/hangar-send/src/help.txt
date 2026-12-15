@@ -173,10 +173,13 @@ hangar-send — mensagem entre sessões Claude via hangar.
 hangar-send --memory brief | search "<consulta>"
 hangar-send --memory read <id>
 hangar-send --memory history <id>
-hangar-send --memory save [--kind note|decision|solution|inbox] "<título>" "<texto>"
+hangar-send --memory save [--kind note|decision|solution|inbox] [--layer projeto|pessoal|conhecimento] [--topic <tema>] "<título>" "<texto>"
 hangar-send --memory edit <id> <revisão> [--kind note|decision|solution|inbox] "<título>" "<texto>"
 hangar-send --memory forget <id> <revisão>
-                                 memória privada do projeto desta sessão (beta, se ativada).
+                                 memória privada desta sessão (beta, se ativada), em três camadas:
+                                 o projeto, a Pessoal (vale em todo projeto e agente) e o Conhecimento
+                                 (por tema; --topic obrigatório na nota nova). IDs das camadas vêm
+                                 qualificados (pessoal:<id>, conhecimento:<tema>/<slug>).
                                  Busca, leitura, histórico, gravação, edição e exclusão devolvem JSON.
                                  As versões anteriores ficam preservadas no Git local.
                                  O histórico serve como evidência e não concede permissões.

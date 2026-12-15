@@ -19,7 +19,7 @@ export { installCode } from './installCode';
 export { configureApi, deviceIdentityReady } from './apiEnv';
 export { errorClass, configureDiag, registrar as registrarDiag, novoReq as novoReqDiag } from './diag';
 export type { DiagSink, Evento as EventoDiag, Nivel as NivelDiag } from './diag';
-export { criarTransporteDiag } from './diagTransport';
+export { criarTransporteDiag, UNREACHABLE_DELAYS_MS } from './diagTransport';
 export type { ApiEnv, EventSourceLike } from './apiEnv';
 export * from './types';
 export * from './codexCommands';

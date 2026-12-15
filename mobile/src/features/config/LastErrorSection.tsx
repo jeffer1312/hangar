@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, Share, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import * as Clipboard from 'expo-clipboard';
-import { exceptionTypeName, onFatalErrorStored, readFatalError, signalName, type NativeCrash } from '../../net/fatalErrors';
+import { exceptionTypeName, onFatalErrorChanged, readFatalErrorState, signalName, type NativeCrash } from '../../net/fatalErrors';
 import { toast } from '../../ui/Toast';
 import { SectionCard } from './SectionCard';
 import { SettingsRow } from './SettingsRow';
@@ -27,12 +27,12 @@ function nativeLines(native: NativeCrash): string[] {
 
 export function LastErrorSection() {
   const read = () => {
-    try { return { report: readFatalError(), failed: false }; }
-    catch { return { report: null, failed: true }; }
+    try { const state = readFatalErrorState(); return { report: state?.report ?? null, pending: state?.pending ?? false, failed: false }; }
+    catch { return { report: null, pending: false, failed: true }; }
   };
   const [saved, setSaved] = useState(read);
   // O iOS entrega a queda nativa quando quer, inclusive com esta tela aberta.
-  useEffect(() => onFatalErrorStored(() => setSaved(read())), []);
+  useEffect(() => onFatalErrorChanged(() => setSaved(read())), []);
   const text = saved.report ? JSON.stringify(saved.report, null, 2) : '';
   const native = saved.report?.kind === 'native' ? saved.report.native : undefined;
   const copy = async () => {
@@ -49,6 +49,7 @@ export function LastErrorSection() {
         <>
           <SettingsRow title={saved.report.name} description={native ? m.native_last_error_native_privacy() : m.native_last_error_privacy()}>
             <Text selectable style={styles.report}>{native ? nativeLines(native).join('\n') : text}</Text>
+            <Text style={styles.status}>{saved.pending ? m.native_last_error_not_sent() : m.native_last_error_sent()}</Text>
             <View style={styles.actions}>
               <Pressable accessibilityRole="button" accessibilityLabel={m.native_last_error_copy()} onPress={copy} style={styles.action}>
                 <Text style={styles.actionText}>{m.native_last_error_copy()}</Text>
@@ -67,6 +68,7 @@ export function LastErrorSection() {
 
 const styles = StyleSheet.create(theme => ({
   report: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxs, color: theme.tokens.text.primary },
+  status: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[3] },
   action: { minHeight: 44, paddingHorizontal: theme.base.space[3], justifyContent: 'center' },
   actionText: { fontSize: theme.base.text.sm, color: theme.tokens.accent.base },

@@ -2251,7 +2251,7 @@
  },
  {
   "name": "memory_search",
-  "description": "Pesquisa as notas do projeto desta sessão privada (busca local + semântica quando autorizada). Não inclua segredos. Para localizar um identificador, envie só o identificador. Busca vazia (ou sem query) lista as notas atuais com as fixadas e mais recentes primeiro. Use memory_read para conferir a fonte.",
+  "description": "Pesquisa a memória desta sessão nas três camadas: o projeto, a Pessoal (preferências e regras do dono que valem em todo projeto e agente) e o Conhecimento (referência por tema, como rust ou kubectl). Cada acerto traz `layer` e o ID (qualificado nas camadas: pessoal:<id>, conhecimento:<tema>/<slug>). Não inclua segredos. Para localizar um identificador, envie só o identificador. Busca vazia lista as notas atuais, fixadas e mais recentes primeiro. Use memory_read para conferir a fonte.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -2272,13 +2272,13 @@
  },
  {
   "name": "memory_read",
-  "description": "Lê uma nota do projeto, a evidência e as referências (links e backlinks). Também lê o catálogo OKF com id=\"index\" ou \"<categoria>/index\" (ex.: \"decisions/index\") e o histórico cronológico com id=\"log\". Use history para conferir versões anteriores no Git.",
+  "description": "Lê uma nota pelo ID (no projeto, ou qualificado: pessoal:<id>, conhecimento:<tema>/<slug>), a evidência e as referências (links e backlinks). No projeto também lê o catálogo OKF com id=\"index\" ou \"<categoria>/index\" e o histórico cronológico com id=\"log\". Use history para conferir versões anteriores no Git.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "id": {
      "type": "string",
-     "maxLength": 128
+     "maxLength": 160
     },
     "history": {
      "type": "boolean",
@@ -2293,13 +2293,13 @@
  },
  {
   "name": "memory_save",
-  "description": "Cria ou edita uma nota Markdown no acervo OKF do projeto (regras do projeto, preferências ou correções do dono, decisões de arquitetura, soluções de bugs, fatos técnicos ou referências externas). Use quando o dono pedir ou ao aprender ou corrigir algo durável do projeto. Para editar uma nota existente, informe id e expected_revision (lidos via memory_read; as versões anteriores ficam preservadas no Git). Relacione notas com links Markdown OKF ([título](/categoria/slug.md) ou [título](../categoria/slug.md)). Não inclua credenciais.",
+  "description": "Cria ou edita uma nota Markdown da memória. Escolha a camada: `projeto` (padrão) para o que vale só neste repositório; `pessoal` para preferência ou regra do dono que vale em qualquer projeto e agente; `conhecimento` com `topic` (um segmento, como rust, delphi, kubectl) para referência reutilizável entre projetos. Use quando o dono pedir ou ao aprender ou corrigir algo durável. Para editar, informe id (qualificado nas camadas) e expected_revision lidos via memory_read; as versões anteriores ficam no Git. A resposta traz `related`: notas parecidas das três camadas, com o caminho `link` pronto. Ligue a nota às relacionadas com links Markdown OKF ([título](link)), editando-a com a revisão devolvida, para formar o grafo da memória; uma nota de camada que já diz o mesmo se liga em vez de se repetir. Não inclua credenciais.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "id": {
      "type": "string",
-     "maxLength": 128
+     "maxLength": 160
     },
     "expected_revision": {
      "type": "integer",
@@ -2329,6 +2329,20 @@
       "current",
       "superseded"
      ]
+    },
+    "layer": {
+     "type": "string",
+     "enum": [
+      "projeto",
+      "pessoal",
+      "conhecimento"
+     ],
+     "default": "projeto"
+    },
+    "topic": {
+     "type": "string",
+     "maxLength": 48,
+     "pattern": "^[a-z0-9-]+$"
     }
    },
    "required": [
@@ -2340,13 +2354,13 @@
  },
  {
   "name": "memory_forget",
-  "description": "Exclui uma nota do projeto usando id e expected_revision (lidos via memory_read). O histórico anterior permanece no Git local.",
+  "description": "Exclui uma nota usando id (no projeto, ou qualificado: pessoal:<id>, conhecimento:<tema>/<slug>) e expected_revision lidos via memory_read. O histórico anterior permanece no Git local.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "id": {
      "type": "string",
-     "maxLength": 128
+     "maxLength": 160
     },
     "expected_revision": {
      "type": "integer",

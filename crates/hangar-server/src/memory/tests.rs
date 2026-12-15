@@ -492,6 +492,127 @@ async fn memory_first_prompt_does_not_repeat_an_opening_note() {
     assert!(text.contains(saved["note"]["id"].as_str().unwrap()));
 }
 
+#[tokio::test]
+async fn memory_brief_layers_personal_index_and_knowledge_of_the_folder() {
+    use hangar_memory::layer::{Layer, open};
+    use hangar_memory::store::{Draft, Kind};
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    fs::write(tmp.path().join("alpha/Cargo.toml"), "").unwrap();
+    let root = tmp.path().join(".hangar/memory");
+    let draft = |id: Option<&str>, title: &str, body: &str| Draft {
+        id: id.map(str::to_owned),
+        title: title.into(),
+        body: body.into(),
+        kind: Kind::Decision,
+        ..Draft::default()
+    };
+    open(&root, Layer::Personal).unwrap().save(draft(None, "Sem emojis", "Nunca usar emojis.")).unwrap();
+    let knowledge = open(&root, Layer::Knowledge).unwrap();
+    knowledge.save(draft(Some("rust/xwin"), "cargo xwin", "Compila para Windows.")).unwrap();
+    knowledge.save(draft(Some("kubectl/ctx"), "Contexto", "Use --context.")).unwrap();
+    let api = app(tmp.path());
+    let start = post(&api, json!({"action":"brief"}), Some(SID), StatusCode::OK).await;
+    let text = start["context"].as_str().unwrap();
+    assert!(text.contains("[pessoal:decisions/sem-emojis] Sem emojis — Nunca usar emojis."), "{text}");
+    assert!(text.contains("[conhecimento:rust/xwin] cargo xwin"), "{text}");
+    assert!(!text.contains("kubectl/ctx") && text.contains("Outros temas: kubectl (1)"), "{text}");
+}
+
+#[tokio::test]
+async fn memory_layer_tools_save_read_search_and_relate_across_layers() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let save = |note: Value| json!({"action":"save","note":note});
+    let personal = post(&api, save(json!({"title":"Sem emojis","body":"Nunca usar emojis.","kind":"decision","layer":"pessoal"})), Some(SID), StatusCode::OK).await;
+    assert_eq!(personal["note"]["id"], "pessoal:decisions/sem-emojis");
+    assert_eq!(personal["note"]["layer"], "pessoal");
+    assert!(tmp.path().join(".hangar/memory/private/_pessoal/decisions/sem-emojis.md").is_file());
+
+    let knowledge = post(&api, save(json!({"title":"Emojis no terminal","body":"O terminal mostra emojis.","layer":"conhecimento","topic":"rust"})), Some(SID), StatusCode::OK).await;
+    assert_eq!(knowledge["note"]["id"], "conhecimento:rust/emojis-no-terminal");
+
+    let project = post(&api, save(json!({"title":"Emojis no changelog","body":"Tirar emojis do changelog.","kind":"decision"})), Some(SID), StatusCode::OK).await;
+    let related = project["related"].as_array().unwrap();
+    let rule = related.iter().find(|r| r["id"] == "pessoal:decisions/sem-emojis").expect("regra Pessoal relacionada");
+    assert_eq!(rule["link"], "../../_pessoal/decisions/sem-emojis.md");
+    assert!(related.iter().all(|r| r["id"] != project["note"]["id"]));
+    assert_eq!(rule["layer"], "pessoal");
+    let readme = post(&api, save(json!({"title":"Emojis no README","body":"Tirar emojis do README.","kind":"decision"})), Some(SID), StatusCode::OK).await;
+    let sibling = readme["related"].as_array().unwrap().iter().find(|r| r["id"] == project["note"]["id"]).expect("nota do projeto relacionada");
+    assert_eq!(sibling["layer"], "projeto");
+
+    let read = post(&api, json!({"action":"read","id":"pessoal:decisions/sem-emojis"}), Some(SID), StatusCode::OK).await;
+    assert_eq!(read["note"]["body"], "Nunca usar emojis.");
+    let found = post(&api, json!({"action":"search","query":"emojis"}), Some(SID), StatusCode::OK).await;
+    let layers: Vec<&str> = found["notes"].as_array().unwrap().iter().map(|n| n["layer"].as_str().unwrap()).collect();
+    assert!(layers.contains(&"projeto") && layers.contains(&"pessoal") && layers.contains(&"conhecimento"), "{layers:?}");
+    let capped = post(&api, json!({"action":"search","query":"emojis","limit":1}), Some(SID), StatusCode::OK).await;
+    assert_eq!(capped["notes"].as_array().unwrap().len(), 1, "{capped}");
+
+    let edited = post(&api, save(json!({"id":"pessoal:decisions/sem-emojis","expected_revision":1,"title":"Sem emojis","body":"Nunca usar emojis em nada."})), Some(SID), StatusCode::OK).await;
+    assert_eq!(edited["note"]["revision"], 2);
+    post(&api, json!({"action":"forget","id":"pessoal:decisions/sem-emojis","expected_revision":1,"confirm":true}), Some(SID), StatusCode::CONFLICT).await;
+    post(&api, json!({"action":"forget","id":"pessoal:decisions/sem-emojis","expected_revision":2,"confirm":true}), Some(SID), StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn memory_layer_history_marks_the_conversation_as_exposed() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let hangar = tmp.path().join(".hangar");
+    hangar_memory::layer::open(&hangar.join("memory"), hangar_memory::layer::Layer::Personal)
+        .unwrap()
+        .save(hangar_memory::store::Draft {
+            title: "Sem emojis".into(),
+            body: "Nunca usar emojis.".into(),
+            kind: hangar_memory::store::Kind::Decision,
+            ..Default::default()
+        })
+        .unwrap();
+    let history = post(&api, json!({"action":"history","id":"pessoal:decisions/sem-emojis"}), Some(SID), StatusCode::OK).await;
+    assert_eq!(history["notes"][0]["body"], "Nunca usar emojis.");
+    // A conversa que viu o conteúdo privado não pode mais receber convidados.
+    let life = format!("k:{KEY}");
+    let identity = hangar_memory::privacy::Identity::life(NAME, &life);
+    assert!(hangar_memory::privacy::share(&hangar, identity).is_err());
+}
+
+#[tokio::test]
+async fn memory_layer_tools_refuse_bad_layer_and_topic() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    for note in [
+        json!({"title":"T","body":"B","layer":"equipe"}),
+        json!({"title":"T","body":"B","layer":"conhecimento"}),
+        json!({"title":"T","body":"B","layer":"conhecimento","topic":"inbox"}),
+        json!({"title":"T","body":"B","layer":"conhecimento","topic":"linguagem/rust"}),
+        json!({"title":"T","body":"B","layer":"pessoal","topic":"rust"}),
+        json!({"id":"pessoal:decisions/x","expected_revision":1,"title":"T","body":"B","layer":"conhecimento"}),
+    ] {
+        post(&api, json!({"action":"save","note":note}), Some(SID), StatusCode::BAD_REQUEST).await;
+    }
+}
+
+#[tokio::test]
+async fn memory_first_prompt_finds_a_personal_note() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let st = Arc::new(state(tmp.path()));
+    let api = super::router(st.clone());
+    let note = json!({"title":"Lista de encomendas","body":"Confirmar o pacote no balcão.","layer":"pessoal"});
+    post(&api, json!({"action":"save","note":note}), Some(SID), StatusCode::OK).await;
+    let first = post(&api, json!({"action":"recall_start","turn_id":"first","query":"Lista de encomendas"}), Some(SID), StatusCode::OK).await;
+    assert_eq!(first["accepted"], true);
+    st.recall.completed.notified().await;
+    let taken = post(&api, json!({"action":"recall_take","turn_id":"first"}), Some(SID), StatusCode::OK).await;
+    let text = taken["context"].as_str().unwrap();
+    assert!(text.contains("pessoal:notes/lista-de-encomendas") && text.contains("Confirmar o pacote"), "{text}");
+}
+
 async fn config_request(app: &Router, body: Option<Value>, expected: StatusCode) -> Value {
     let req = match body {
         Some(payload) => Request::put("/api/memory/config")
@@ -864,4 +985,82 @@ fn a_bench_session_without_memory_is_kept_out_of_the_memory() {
         assert_eq!(super::bench_without_memory(home.path(), name), without, "{name}");
     }
     assert!(!super::bench_without_memory(home.path(), "ausente"));
+}
+
+#[test]
+fn memory_opening_is_remembered_for_claude_and_codex_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(tmp.path());
+    let scope = |provider: &str| super::Scope {
+        provider: provider.to_owned(),
+        key: Some(KEY.into()),
+        name: NAME.into(),
+        life: "t:123".into(),
+        public_life: "t:123".into(),
+        sid: Some(format!("{SID}-{provider}")),
+        project: "test".into(),
+        cwd: PathBuf::new(),
+        generation: 1,
+        claude_terminal: false,
+        transfer: None,
+        transcript: None,
+    };
+    for provider in ["claude", "codex", "pi"] {
+        super::recall::record_opening(&st, &scope(provider), vec![("decisions/x".into(), 1)]).unwrap();
+    }
+    assert_eq!(super::recall::openings(&st), 2);
+}
+
+async fn layer_post(app: &Router, payload: Value, agent: bool, expected: StatusCode) -> Value {
+    let mut request = Request::post("/api/memory/layer").header("content-type", "application/json");
+    if agent {
+        request = request.header("x-hangar-key", KEY).header("x-hangar-session", NAME);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(payload.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, expected, "{body}");
+    body
+}
+
+#[tokio::test]
+async fn memory_layer_route_imports_into_a_topic_undoes_and_refuses_agents() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let md = "# cargo xwin\n\nCompila para Windows.";
+    let base = json!({"layer":"conhecimento","topic":"rust","markdown":md});
+    let with = |extra: Value| {
+        let mut body = base.clone();
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let preview = layer_post(&api, with(json!({"action":"preview"})), false, StatusCode::OK).await;
+    assert_eq!(preview["entries"][0]["id"], "rust/cargo-xwin");
+    let import = with(json!({"action":"import","digest":preview["digest"],"selected":["rust/cargo-xwin"]}));
+    let imported = layer_post(&api, import.clone(), false, StatusCode::OK).await;
+    assert_eq!(imported["imported"], 1);
+    let file = tmp.path().join(".hangar/memory/private/_conhecimento/rust/cargo-xwin.md");
+    assert!(file.is_file());
+    let again = layer_post(&api, import, false, StatusCode::OK).await;
+    assert_eq!(again["imported"], 0);
+
+    let undo = json!({"action":"undo","layer":"conhecimento","batch":imported["batch"]});
+    assert_eq!(layer_post(&api, undo, false, StatusCode::OK).await["undone"], true);
+    assert!(!file.exists());
+
+    for refused in [
+        json!({"action":"preview","layer":"conhecimento","markdown":md}),
+        json!({"action":"preview","layer":"projeto","markdown":md}),
+        json!({"action":"preview","layer":"pessoal","topic":"rust","markdown":md}),
+    ] {
+        layer_post(&api, refused, false, StatusCode::BAD_REQUEST).await;
+    }
+    let agent = json!({"action":"preview","layer":"pessoal","markdown":md});
+    layer_post(&api, agent, true, StatusCode::FORBIDDEN).await;
 }

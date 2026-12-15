@@ -411,6 +411,21 @@ fn write_registry(
     Ok(())
 }
 
+/// Registra uma camada na pasta reservada dela, sem criar a pasta; o índice global passa a
+/// listá-la quando ela existir.
+pub(crate) fn register_fixed(private: &Path, id: &str, dir: &str, label: &str) -> Result<(), Error> {
+    let mut registry = read_registry(private)?;
+    let record = ProjectRecord { dir: dir.to_owned(), label: label.to_owned() };
+    if registry.get(id) != Some(&record) {
+        registry.insert(id.to_owned(), record);
+        write_registry(private, &registry)?;
+        let _ = write_root_index(private, &registry);
+    } else if private.join(dir).is_dir() && !root_index_lists(private, dir) {
+        let _ = write_root_index(private, &registry);
+    }
+    Ok(())
+}
+
 fn write_root_index(
     private: &Path,
     registry: &BTreeMap<String, ProjectRecord>,

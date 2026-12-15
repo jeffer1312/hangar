@@ -86,7 +86,10 @@ pub fn slugify(text: &str) -> String {
 
 /// Gera um Concept ID OKF no formato `<categoria>/<slug>` (com sufixo opcional).
 pub fn slug_id(kind: Kind, title: &str, suffix: Option<&str>) -> String {
-    let dir = category_dir(kind);
+    slug_id_in(category_dir(kind), title, suffix)
+}
+
+pub(crate) fn slug_id_in(dir: &str, title: &str, suffix: Option<&str>) -> String {
     let mut slug = slugify(title);
     if let Some(sfx) = suffix.filter(|s| !s.is_empty()) {
         let max_base = 63usize.saturating_sub(sfx.len());
@@ -706,17 +709,29 @@ impl Store {
     }
 
     fn allocate_slug_id(&self, kind: Kind, title: &str) -> Result<String, Error> {
-        let base = slug_id(kind, title, None);
+        self.allocate_id_in(category_dir(kind), title)
+    }
+
+    /// ID livre `<pasta>/<slug do título>`, como o tema de uma nota do Conhecimento.
+    ///
+    /// # Errors
+    /// [Error::Invalid] para pasta inválida; falhas de leitura do bundle.
+    pub fn allocate_id_in(&self, dir: &str, title: &str) -> Result<String, Error> {
+        if !valid_segment(dir) {
+            return Err(Error::Invalid);
+        }
+        let title = scrub(title);
+        let base = slug_id_in(dir, &title, None);
         if self.id_is_free(&base)? {
             return Ok(base);
         }
         for n in 2..=99 {
-            let candidate = slug_id(kind, title, Some(&n.to_string()));
+            let candidate = slug_id_in(dir, &title, Some(&n.to_string()));
             if self.id_is_free(&candidate)? {
                 return Ok(candidate);
             }
         }
-        Ok(slug_id(kind, title, Some(&hangar_core::ids::random_hex(4))))
+        Ok(slug_id_in(dir, &title, Some(&hangar_core::ids::random_hex(4))))
     }
 
     fn id_is_free(&self, id: &str) -> Result<bool, Error> {
@@ -1269,7 +1284,7 @@ pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
 }
 
 // Dentro de pasta, `rev`, `undone` e `deleted` colidiriam com as refs da nota plana de mesmo nome.
-fn valid_segment(seg: &str) -> bool {
+pub(crate) fn valid_segment(seg: &str) -> bool {
     valid_name(seg) && !matches!(seg, "rev" | "undone" | "deleted")
 }
 

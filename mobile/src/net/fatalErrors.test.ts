@@ -317,6 +317,68 @@ it('a queda nativa guardada durante um envio pede outro envio quando ele termina
   } finally { vi.useRealTimers(); }
 });
 
+it('a queda nativa traz a tela da vida que caiu, não a desta abertura', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-12-13T09:00:00.000Z'));
+    (await import('./fatalErrors')).setFatalErrorRoute(['s', '[server]', '[name]']);
+    vi.resetModules(); vi.setSystemTime(new Date('2026-12-13T10:05:00.000Z'));
+    const errors = await import('./fatalErrors');
+    // O index.js liga a captura antes da primeira tela; o MetricKit entrega quando a abertura já desenhou outra.
+    const native = fakeNative();
+    errors.installNativeCrashCapture(native, meta);
+    errors.setFatalErrorRoute(['index']);
+    native.deliver(crash);
+    expect(errors.readFatalError()?.route).toBe('/s/[server]/[name]');
+    expect(errors.nativeCrashReport({ ...crash, sameBinary: false }, meta)?.route).toBe('');
+  } finally { vi.useRealTimers(); }
+});
+
+it('a queda nativa antes da primeira tela sai como /startup, não com a tela de outra abertura', async () => {
+  let errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  errors.setFatalErrorRoute(['s', '[server]', '[name]']);
+  // A vida 2 cai na abertura, antes de desenhar a primeira tela.
+  vi.resetModules();
+  errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  vi.resetModules();
+  errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  expect(errors.nativeCrashReport(crash, meta)?.route).toBe('/startup');
+});
+
+it('a mesma queda nativa entregue de novo noutra abertura não entra outra vez na fila', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-12-15T09:00:00.000Z'));
+    let app = await boot();
+    app.errors.installNativeCrashCapture(fakeNative(), meta);
+    app.errors.setFatalErrorRoute(['s', '[server]', '[name]']);
+    const x = { ...crash, timestamp: '2026-12-15T09:05:00.000Z' };
+    vi.resetModules(); vi.setSystemTime(new Date('2026-12-15T09:10:00.000Z'));
+    app = await boot();
+    app.errors.installNativeCrashCapture(fakeNative(x), meta);
+    app.errors.setFatalErrorRoute(['index']);
+    app.report(new TypeError('Cannot read property of undefined'));
+    // A confirmação ao iOS falhou: a mesma queda volta na abertura seguinte.
+    vi.resetModules(); vi.setSystemTime(new Date('2026-12-15T09:20:00.000Z'));
+    app = await boot();
+    app.errors.installNativeCrashCapture(fakeNative(x), meta);
+    const sent: string[] = [];
+    await app.errors.replayFatalError(async (report) => { sent.push(report.name); return true; });
+    expect(sent.filter((name) => name === 'SIGABRT')).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it('os quadros cabem no campo do diário sem cortar um endereço no meio', async () => {
+  const errors = await import('./fatalErrors');
+  const frames = Array.from({ length: 8 }, (_, i) => `ExpoModulesCoreWithAVeryLongFrameworkName${i}+0x1a2b3c4d`);
+  const sent = (errors.fatalTelemetryEvent(errors.nativeCrashReport({ ...crash, frames }, meta)!) as { frames: string }).frames;
+  expect(sent.length).toBeLessThanOrEqual(300);
+  expect(sent.split(' ').every((frame) => frame.endsWith('+0x1a2b3c4d'))).toBe(true);
+});
+
 it('queda de um binário anterior não leva o runtime do app instalado agora', async () => {
   const errors = await import('./fatalErrors');
   expect(errors.nativeCrashReport({ ...crash, sameBinary: false }, meta)?.metadata.runtime).toBeUndefined();
@@ -435,11 +497,34 @@ it('a mesma queda nativa lida de novo não vai duas vezes à telemetria', async 
 it('a queda nativa vai à telemetria só com códigos fechados', async () => {
   const errors = await import('./fatalErrors');
   const event = (summary: object) => errors.fatalTelemetryEvent(errors.nativeCrashReport(summary, meta)!);
-  expect(event(crash)).toEqual({ evento: 'app.crash', nivel: 'erro', ts: crash.timestamp, codigo: 'native_crash', exit: 'sigabrt' });
+  expect(event(crash)).toEqual({ evento: 'app.crash', nivel: 'erro', ts: crash.timestamp, codigo: 'native_crash', exit: 'sigabrt',
+    frames: 'Hangar+0x1a2b3c' });
   expect(event({ ...crash, signal: 5 })).toMatchObject({ exit: 'sigtrap' });
   expect(event({ ...crash, signal: 31 })).toMatchObject({ exit: 'signal_other' });
   expect(event({ timestamp: crash.timestamp })).toMatchObject({ codigo: 'native_crash', exit: 'none' });
   expect(errors.nativeCrashReport({ ...crash, timestamp: 'ontem' }, meta)).toBeNull();
+});
+
+it('a queda nativa leva ao diário a tela em que o app estava', async () => {
+  let errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  errors.setFatalErrorRoute(['s', '[server]', '[name]']);
+  vi.resetModules();
+  errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  expect(errors.fatalTelemetryEvent(errors.nativeCrashReport(crash, meta)!)).toMatchObject({ codigo: 'native_crash', tela: '/s/[server]/[name]' });
+  expect(errors.fatalTelemetryEvent(errors.nativeCrashReport({ ...crash, sameBinary: false }, meta)!)).not.toHaveProperty('tela');
+});
+
+it('a queda nativa leva os quadros do código do app, sem os do sistema', async () => {
+  const errors = await import('./fatalErrors');
+  const frames = ['libsystem_kernel.dylib+0xb1fc', 'libc++abi.dylib+0x3d9c', 'libobjc.A.dylib+0x31414', 'CoreFoundation+0x25ca8',
+    'React+0x2158a8', 'React+0x227c64', 'libdispatch.dylib+0x1ccc', 'UIKitCore+0xbaaa4', 'Hangar+0x584c', 'dyld+0x5524'];
+  const event = errors.fatalTelemetryEvent(errors.nativeCrashReport({ ...crash, frames }, meta)!);
+  expect(event).toMatchObject({ frames: 'React+0x2158a8 React+0x227c64 Hangar+0x584c' });
+  const many = Array.from({ length: 12 }, (_, i) => `React+0x${(i + 1).toString(16)}`);
+  expect(errors.fatalTelemetryEvent(errors.nativeCrashReport({ ...crash, frames: many }, meta)!))
+    .toMatchObject({ frames: many.slice(0, 8).join(' ') });
 });
 
 it('o lado nativo que chega durante o envio do fatal do JS não pede outro envio', async () => {
