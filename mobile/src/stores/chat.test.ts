@@ -328,6 +328,27 @@ test('cauda que troca a conversa na volta do fundo esquece a posição aplicada'
   }
 });
 
+test('entrada da fila já consumida que a tela não tem não vai para o fim da conversa', async () => {
+  vi.useFakeTimers();
+  try {
+    const waiting = ev({ id: 'queued-q1', text: 'na fila', ts: null, queued_delivered: false });
+    historyResponses = [[ev({ id: 'u1' }), waiting]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    // O reenvio da fila traz uma mensagem antiga, fora do trecho carregado, já consumida pelo agente.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'queued-velha', text: 'ta travado?', ts: null,
+      queued_delivered: true, queued_consumed: true })), 'stem:900');
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u1', 'queued-q1']);
+    // A que está na tela e é consumida continua atualizando no lugar.
+    created[0].trigger('message', JSON.stringify({ ...waiting, queued_delivered: true, queued_consumed: true }), 'stem:900');
+    expect(chat.use.getState().events.find((e) => e.id === 'queued-q1')?.queued_consumed).toBe(true);
+    chat.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('volta do fundo põe na ordem do servidor o que faltou e tira a bolha da fila que saiu', async () => {
   vi.useFakeTimers();
   try {

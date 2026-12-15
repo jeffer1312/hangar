@@ -866,6 +866,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         }
         // Cursor não recua, nem pelo id herdado: quadro de posição menor já está na tela.
         if (e.lastEventId && !(wire && applied?.stem === wire.stem && wire.offset < applied.offset)) lastEventId = e.lastEventId;
+        // Entrada já consumida que a tela não tem: o reenvio a traria de um trecho não carregado, para o fim da conversa.
+        // Consumida, a mensagem real vem pelo transcript; a bolha só entra para ligar o eco de um envio daqui.
+        if (ev.id.startsWith('queued-') && ev.queued_consumed && !ev.queued_confirmed && !idIndex.has(ev.id)
+          && !useChatStore.getState().pending.some((p) => sameMessage(p.text, ev.text ?? ''))) return;
         ingest(ev);
         noteApplied(pos);
       } catch {
