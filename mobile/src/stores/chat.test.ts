@@ -352,31 +352,6 @@ test('volta do fundo põe na ordem do servidor o que faltou e tira a bolha da fi
   }
 });
 
-test('entrada da fila já consumida que a tela não tem não vai para o fim da conversa', async () => {
-  vi.useFakeTimers();
-  try {
-    const waiting = ev({ id: 'queued-q1', text: 'na fila', ts: null, queued_delivered: false });
-    historyResponses = [[ev({ id: 'u1' }), waiting]];
-    const chat = chatStore('srv1', 'sess');
-    chat.retain();
-    await vi.advanceTimersByTimeAsync(0);
-    // O reenvio da fila traz uma mensagem antiga, fora do trecho carregado, já consumida pelo agente.
-    created[0].trigger('message', JSON.stringify(ev({ id: 'queued-velha', text: 'ta travado?', ts: null,
-      queued_delivered: true, queued_consumed: true, queued_ts: Date.now() / 1000 - 8 * 3600 })), 'stem:900');
-    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u1', 'queued-q1']);
-    // A de outro aparelho, consumida antes da próxima leitura da fila, é nova: entra.
-    created[0].trigger('message', JSON.stringify(ev({ id: 'queued-outro', text: 'de outro aparelho', ts: null,
-      queued_delivered: true, queued_consumed: true, queued_ts: Date.now() / 1000 })), 'stem:900');
-    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u1', 'queued-q1', 'queued-outro']);
-    // A que está na tela e é consumida ao vivo continua atualizando no lugar.
-    created[0].trigger('message', JSON.stringify({ ...waiting, queued_delivered: true, queued_consumed: true }), 'stem:900');
-    expect(chat.use.getState().events.find((e) => e.id === 'queued-q1')?.queued_consumed).toBe(true);
-    chat.release();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 test('máquina sem identidade provada não derruba o chat e o SSE abre quando ela prova', async () => {
   vi.useFakeTimers();
   const target = { id: 'srv-rota', label: 'rota', baseUrl: 'http://10.0.0.3:8765', token: 'tok3',

@@ -770,9 +770,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     }, ECHO_SETTLE_MS);
   }
 
-  // Entrada consumida mais velha que isto, na conexão nova, é reenvio da fila; a de outro aparelho chega na hora.
-  const REPLAY_OLD_MS = 120_000;
-
   function connectSSE(): void {
     if (!alive || !foreground) return;
     const target = destino();
@@ -787,7 +784,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (!target) return;
     const attempt = ++sseAttempt;
     catchingUp = true;
-    const openedAt = Date.now();
     // Sem a máquina provada a abertura lança, e a reconexão pararia ali até o app voltar do fundo.
     if (baseOf(target) === UNCONFIRMED_BASE) {
       // O fetch pode ignorar o abort: sem prazo, uma decisão presa pararia a reconexão do mesmo jeito.
@@ -870,10 +866,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         }
         // Cursor não recua, nem pelo id herdado: quadro de posição menor já está na tela.
         if (e.lastEventId && !(wire && applied?.stem === wire.stem && wire.offset < applied.offset)) lastEventId = e.lastEventId;
-        // Entrada já consumida que a tela não tem vem do reenvio da fila, de um trecho não carregado: no fim da
-        // conversa ela ficaria fora do lugar, que é o do /history.
-        if (ev.id.startsWith('queued-') && ev.queued_consumed && !ev.queued_confirmed && !idIndex.has(ev.id)
-          && ev.queued_ts != null && ev.queued_ts * 1000 < openedAt - REPLAY_OLD_MS) return;
         ingest(ev);
         noteApplied(pos);
       } catch {

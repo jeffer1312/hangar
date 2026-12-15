@@ -399,7 +399,10 @@ impl SideCache {
             sse_frame("plugin_toast", &serde_json::Value::Object(toast).to_string(), None)
         });
         // Nota local mais velha que a folga já está no `/history`, no lugar do relógio dela.
-        let queue = self.queue.iter().filter(|s| s.local_ts.is_none_or(|ts| ts >= wall - crate::queue_feed::LOCAL_NOTE_GRACE_S));
+        // A consumida já está no `/history`, no lugar dela, e quem estava conectado a recebeu ao vivo: repetida a quem
+        // entra, ia para o fim da conversa no aparelho que não carregou aquele trecho.
+        let queue = self.queue.iter().filter(|s| s.local_ts.is_none_or(|ts| ts >= wall - crate::queue_feed::LOCAL_NOTE_GRACE_S)
+            && memchr::memmem::find(&s.frame, br#""queued_consumed":true"#).is_none());
         self.latest.iter().flatten().cloned().chain(queue.map(|s| s.frame.clone())).chain(toasts).collect()
     }
 }
@@ -1902,6 +1905,18 @@ mod tests {
 
     fn replayed(c: &SideCache, wall: f64) -> String {
         c.replay_at(Instant::now(), wall).iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect()
+    }
+
+    #[test]
+    fn replay_leaves_out_consumed_queue_entries() {
+        let mut c = SideCache::default();
+        for (id, data) in [("queued-old", r#"{"id":"queued-old","queued_consumed":true}"#), ("queued-wait", r#"{"id":"queued-wait"}"#)] {
+            let item = crate::queue_feed::QueueFrame { event: "message", data: data.into(), id: id.into(), local_ts: None };
+            c.record_queue(&item, &sse_frame("message", &item.data, None));
+        }
+        let replay = replayed(&c, 0.0);
+        assert!(!replay.contains("queued-old"), "a consumida fica no /history: {replay}");
+        assert!(replay.contains("queued-wait"), "a que espera continua: {replay}");
     }
 
     #[test]
