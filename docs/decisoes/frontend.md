@@ -174,6 +174,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
+- **Endereço de app da máquina (`slack:`, `mailto:`, `zoommtg:`, `tel:`) vai ao sistema, sem perguntar, e a página não
+  sai do lugar.** No Chromium sem janela, deixá-lo navegar abre o "Abrir este app?", modal da aba e invisível: a aba
+  para de receber tecla e clique (só `Input.insertText` passa) até o navegador fechar. Medido: `Fetch` não pausa esse
+  pedido. Por isso o script `EXTERNAL_SCHEMES` (engine.rs) cancela na página a navegação (link, `location`, formulário,
+  `target`, `window.open`, `iframe`), que o `Page.frameScheduledNavigation` entrega ao app, e o redirecionamento do
+  servidor sai da pausa de resposta do `Fetch` (`Aborted`; 204 ainda travava). Sem `Runtime.enable` nem binding na
+  página de site. Ficam de fora o iframe de outro site que navega sozinho (outro alvo, sem o script) e o iframe com
+  `src` externo escrito no HTML (não passa pelo setter). Nenhuma página abre `ms-*`, `search-ms:`, `smb:`,
+  `vbscript:` e `jar:` (rodam código ou entregam a credencial da rede no Windows): a navegação só é cancelada. No Windows, o
+  handler de navegação do wry e o `new_window_req_handler` fazem o mesmo. Quem abre é o `cx.open_url` da GPUI, menos
+  `hangar://` (retorno de login de integração), que entra na fila dos links do próprio app (`AppLinks`, a mesma do link
+  aberto pelo sistema). `hangar://convite/` e `hangar://par/` vindos de página são recusados (só o link que a pessoa
+  abriu ou colou põe o diálogo na frente), e a fila só abre o diálogo de convite para esses dois.
 - **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
   O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
   teto antes de recusar. [Medição](#arquivo-para-a-página-do-navegador-embutido-vai-por-caminho-28112026).

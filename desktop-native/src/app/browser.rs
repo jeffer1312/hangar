@@ -1264,6 +1264,8 @@ impl BrowserPanel {
         let event = match event {
             #[cfg(not(target_os = "macos"))]
             Event::NewTab(new) => return self.page_opened_tab(tab, new, window, cx),
+            // Vale para aba escondida também: o pedido veio da página, que não sai do lugar.
+            Event::External(url) => return open_external(&url, cx),
             Event::TabKey(key) => return self.tab_key(key, window, cx),
             event => event,
         };
@@ -1314,6 +1316,7 @@ impl BrowserPanel {
 
     #[cfg(target_os = "linux")]
     fn receive_popup(&mut self, tab: TabId, event: crate::browser::Event, window: &mut Window, cx: &mut Context<Self>) {
+        if let crate::browser::Event::External(url) = event { return open_external(&url, cx); }
         if self.tabs.active() != Some(tab) {
             match event {
                 crate::browser::Event::Closed => {
@@ -4093,6 +4096,20 @@ impl BrowserPanel {
             });
         }).detach();
     }
+}
+
+/// Endereço de app da máquina pedido pela página: `hangar://` (retorno de login) volta a este app pela mesma fila do link
+/// aberto pelo sistema; o resto, o sistema abre.
+fn open_external(url: &str, cx: &mut App) {
+    if let Some(path) = url.strip_prefix("hangar://") {
+        // Convite e par só entram pelo link que a pessoa abriu ou colou: a página não põe o diálogo na frente dela.
+        if path.starts_with("convite/") || path.starts_with("par/") {
+            return crate::log_line(&format!("nav: link hangar:// de convite vindo de pagina recusado ({})", path.split('/').next().unwrap_or("")));
+        }
+        if let Some(links) = cx.try_global::<crate::AppLinks>() { let _ = links.0.try_send(url.to_owned()); }
+        return;
+    }
+    cx.open_url(url);
 }
 
 /// Teto para trazer de outra máquina o arquivo do `upload`: quem pediu espera até 45 s pelo app, e o verbo vem depois.

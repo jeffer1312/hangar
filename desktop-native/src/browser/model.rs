@@ -122,6 +122,23 @@ pub fn allowed_request(address: &str) -> bool {
     allowed_navigation(address) || ["about:", "blob:", "data:"].iter().any(|p| address.starts_with(p))
 }
 
+/// Esquemas que ficam no navegador: web, documentos dele e páginas internas.
+const BROWSER_SCHEMES: [&str; 16] = ["http", "https", "about", "data", "blob", "file", "javascript", "ws", "wss", "filesystem",
+    "view-source", "devtools", "chrome", "chrome-extension", "chrome-untrusted", "edge"];
+
+/// Esquemas que nenhuma página abre: no Windows rodam código ou entregam a credencial da rede sem outra pergunta
+/// (`ms-msdt:`, `search-ms:`, `ms-officecmd:`, `smb:`).
+fn refused_scheme(scheme: &str) -> bool {
+    scheme.starts_with("ms-") || matches!(scheme, "search" | "search-ms" | "smb" | "vbscript" | "jar")
+}
+
+/// Endereço de um app da máquina (`slack://…`, `mailto:…`, `zoommtg://…`), que vai ao sistema em vez de navegar;
+/// `None` para web, página interna do navegador, esquema recusado ou endereço ilegível.
+pub fn external_url(address: &str) -> Option<String> {
+    let url = url::Url::parse(address).ok()?;
+    (!BROWSER_SCHEMES.contains(&url.scheme()) && !refused_scheme(url.scheme())).then(|| url.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +183,22 @@ mod tests {
         }
         for bad in ["javascript:alert(1)", "file:///etc/passwd", "hangar://x", "https://u:p@a.com/"] {
             assert!(!allowed_request(bad), "{bad}");
+        }
+    }
+    #[test]
+    fn only_addresses_of_a_machine_app_go_to_the_system() {
+        for (address, expected) in [
+            ("slack://T1/magic-login/abc?id=1", "slack://T1/magic-login/abc?id=1"),
+            ("mailto:x@y.z", "mailto:x@y.z"),
+            ("tel:123", "tel:123"),
+            ("zoommtg://zoom.us/join?confno=1", "zoommtg://zoom.us/join?confno=1"),
+        ] {
+            assert_eq!(external_url(address).as_deref(), Some(expected), "{address}");
+        }
+        for address in ["https://slack.com/", "http://127.0.0.1:8765/", "about:blank", "data:text/html,x", "blob:https://a.com/x",
+            "file:///tmp/a", "javascript:alert(1)", "chrome://settings", "devtools://devtools/x", "sem esquema", "",
+            "ms-msdt:/id PCWDiagnostic", "search-ms:query=x&crumb=location:\\\\host\\share", "ms-officecmd:{}", "smb://host/share"] {
+            assert_eq!(external_url(address), None, "{address}");
         }
     }
     #[test]

@@ -45,6 +45,32 @@ type Arrived = (String, Value, Option<(f32, f32)>);
 /// Limite de threads de decodificação divididas entre todos os `Engine`s (abas do painel e páginas da conversa).
 const FRAME_WORKERS: usize = 2;
 
+/// Na página de site, endereço de app da máquina (`slack:`, `mailto:`; a lista de `model::external_url`) não navega:
+/// deixado ao Chromium, ele abre o "Abrir este app?", modal da aba e invisível sem janela, e a aba para de receber
+/// tecla e clique até o navegador fechar. Link, `location`, formulário, `target`, `window.open` e `iframe` viram uma
+/// navegação cancelada aqui, que o `Page.frameScheduledNavigation` entrega ao app. Sem `Runtime.enable` nem binding:
+/// site que detecta automação veria o Runtime ligado.
+const EXTERNAL_SCHEMES: &str = r#"(() => {
+    const kept = /^(https?|about|data|blob|file|javascript|wss?|filesystem|view-source|devtools|chrome|chrome-extension|chrome-untrusted|edge):$/i;
+    const outside = (u) => { try { return !kept.test(new URL(u, location.href).protocol); } catch { return false; } };
+    const go = (u) => { const r = navigation.navigate(new URL(u, location.href).href); r.committed.catch(() => {}); r.finished.catch(() => {}); };
+    if (!globalThis.navigation) return;
+    navigation.addEventListener('navigate', (e) => { if (e.cancelable && outside(e.destination.url)) e.preventDefault(); });
+    addEventListener('click', (e) => {
+        const a = e.target instanceof Element && e.target.closest('a[href]');
+        if (a && a.target && a.target !== '_self' && outside(a.href)) { e.preventDefault(); go(a.href); }
+    }, true);
+    const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
+    Object.defineProperty(HTMLIFrameElement.prototype, 'src', { ...src, set(v) { if (outside(String(v))) return go(String(v)); src.set.call(this, v); } });
+    const setAttribute = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (name, value) {
+        if (this instanceof HTMLIFrameElement && String(name).toLowerCase() === 'src' && outside(String(value))) return go(String(value));
+        return setAttribute.call(this, name, value);
+    };
+    const open = window.open;
+    window.open = function (u, ...rest) { if (u != null && outside(String(u))) { go(String(u)); return null; } return open.call(this, u, ...rest); };
+})();"#;
+
 /// Pool compartilhado de decodificação de quadros PNG: mantém poucas threads fixas em vez de uma por aba/cartão.
 struct FramePool {
     state: Mutex<PoolState>,
@@ -748,8 +774,13 @@ impl Starter {
             None
         };
         browser.release_auto_session(target);
-        // Mesma regra de endereço do painel: só web (http/https sem usuário e senha); o resto não carrega.
+        // Mesma regra de endereço do painel: só web (http/https sem usuário e senha); o resto não carrega. Na resposta, o
+        // redirecionamento do servidor para app da máquina (`Location: slack://…`), que o `EXTERNAL_SCHEMES` não vê.
         let mut patterns = vec![json!({"resourceType": "Document", "requestStage": "Request"})];
+        let external = document.is_none().then(|| {
+            patterns.push(json!({"resourceType": "Document", "requestStage": "Response"}));
+            session.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": EXTERNAL_SCHEMES, "runImmediately": true}))
+        });
         // Com SOCKS, `0.0.0.0` e `[::]` iriam direto a este computador: todo pedido a eles para e vira `localhost`.
         if proxied { patterns.extend(["*://0.0.0.0*", "*://[::]*"].map(|p| json!({"urlPattern": p, "requestStage": "Request"}))); }
         let fetch_en = session.call("Fetch.enable", json!({"patterns": patterns}));
@@ -770,6 +801,7 @@ impl Starter {
         answer(&self.background, "Emulation.setFocusEmulationEnabled", focus_en).await?;
         if let Some(ua_ov) = ua_ov { answer(&self.background, "Emulation.setUserAgentOverride", ua_ov).await?; }
         answer(&self.background, "Fetch.enable", fetch_en).await?;
+        if let Some(call) = external { answer(&self.background, "Page.addScriptToEvaluateOnNewDocument", call).await?; }
 
         let (width, height) = document.as_ref().map_or((1280, 800), |(_, width, _)| (width.round() as i64, 600));
         let bounds_call = browser.call(None, "Browser.setWindowBounds", json!({"windowId": window, "bounds": {"width": width, "height": height}}));
@@ -866,6 +898,15 @@ fn watch_new_pages(session: &Rc<Session>, main: &str, events: &async_channel::Se
     });
 }
 
+/// Redirecionamento do documento para app da máquina (`Location: slack://…`), lido na pausa da resposta.
+fn external_redirect(paused: &Value) -> Option<String> {
+    if !paused["responseStatusCode"].as_u64().is_some_and(|status| (300..400).contains(&status)) { return None; }
+    let location = paused["responseHeaders"].as_array()?.iter()
+        .find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("location")))?["value"].as_str()?;
+    let base = url::Url::parse(paused["request"]["url"].as_str()?).ok()?;
+    model::external_url(base.join(location).ok()?.as_str())
+}
+
 /// Título de um `TargetInfo`. Sem `<title>` o Chromium devolve o endereço, às vezes sem `http://` e sem a barra do fim
 /// (`127.0.0.1:8799`): aí não há título, e a barra mostra o nome do app.
 fn shown_title(info: &Value) -> String {
@@ -944,10 +985,17 @@ fn listen(
         let (p, m) = (publish.clone(), main.clone());
         let _ = session.on(event, move |params| if params["frameId"] == m.as_str() { p(&|page| page.loading = loading) });
     }
-    let (weak, p, m) = (Rc::downgrade(session), publish.clone(), main.clone());
+    let (weak, p, m, ev) = (Rc::downgrade(session), publish.clone(), main.clone(), events.clone());
     let _ = session.on("Fetch.requestPaused", move |params| {
         let Some(session) = weak.upgrade() else { return };
         let (id, url) = (params["requestId"].clone(), params["request"]["url"].as_str().unwrap_or("").to_owned());
+        // Pausa na resposta: o documento segue, menos o que redireciona para app da máquina. `Aborted` deixa a página onde
+        // está, sem a tela de erro.
+        if !params["responseStatusCode"].is_null() || !params["responseErrorReason"].is_null() {
+            let Some(app) = external_redirect(&params) else { return drop(session.call("Fetch.continueRequest", json!({"requestId": id}))) };
+            drop(session.call("Fetch.failRequest", json!({"requestId": id, "errorReason": "Aborted"})));
+            return drop(ev.try_send(Event::External(app)));
+        }
         // `Aborted` deixa a página onde está; `BlockedByClient` a trocaria pela tela de erro do Chromium.
         if block_documents && params["frameId"] == m.as_str() {
             return drop(session.call("Fetch.failRequest", json!({"requestId": id, "errorReason": "Aborted"})));
@@ -964,6 +1012,13 @@ fn listen(
             p(&|page| { page.notice = Some(text.clone()); page.notice_seq += 1; });
         }
     });
+    // A navegação para app da máquina que o `EXTERNAL_SCHEMES` cancelou: o sistema abre o endereço.
+    if !block_documents {
+        let ev = events.clone();
+        let _ = session.on("Page.frameScheduledNavigation", move |params| {
+            if let Some(app) = params["url"].as_str().and_then(model::external_url) { let _ = ev.try_send(Event::External(app)); }
+        });
+    }
     // O diálogo fica aberto até alguém responder: o agente (verbo `dialog`) ou a pessoa (caixa do painel). Testar
     // um "Excluir? OK/Cancelar" exige escolher. Passam sozinhos o `beforeunload`, que travaria a navegação, e o diálogo
     // da página da conversa antes de o documento assentar (`settling`), que seguraria o `setDocumentContent` sem cartão
@@ -1646,6 +1701,38 @@ mod tests {
         let answers: Vec<serde_json::Value> = super::super::pipe::written(reader).into_iter()
             .filter(|m| m["method"] == "Page.handleJavaScriptDialog").map(|m| m["params"].clone()).collect();
         assert_eq!(answers, [json!({"accept": true}), json!({"accept": false}), json!({"accept": false})], "o confirm assentado não responde sozinho");
+    }
+
+    /// Endereço de app da máquina: o redirecionamento do servidor (`Location: slack://…`) não navega e vai ao sistema, e a
+    /// navegação que o `EXTERNAL_SCHEMES` cancelou na página chega pelo `frameScheduledNavigation`. O resto segue.
+    #[::gpui::test]
+    fn an_address_of_a_machine_app_goes_to_the_system_and_the_page_stays(cx: &mut ::gpui::TestAppContext) {
+        use std::{cell::{Cell, RefCell}, rc::Rc};
+        use crate::browser::Event;
+        let (session, reader) = super::Session::contract_peer("S");
+        let (events, received) = async_channel::unbounded();
+        let state = Rc::new(RefCell::new(crate::browser::model::PageState::default()));
+        let executor = cx.foreground_executor().clone();
+        let publish = super::listen(&session, "MAIN", &state, &events, &executor, &Rc::new(Cell::new(false)), false, None, false, true, &Rc::new(Cell::new(false)));
+        let paused = |id: &str, status: u64, location: &str| json!({"requestId": id, "frameId": "MAIN", "resourceType": "Document",
+            "request": {"url": "https://slack.test/login"}, "responseStatusCode": status, "responseHeaders": [{"name": "Location", "value": location}]});
+        session.contract_event("Fetch.requestPaused", paused("R1", 302, "slack://T1/magic-login/abc"));
+        session.contract_event("Fetch.requestPaused", paused("R2", 302, "/workspace-signin"));
+        session.contract_event("Fetch.requestPaused", paused("R3", 200, ""));
+        for url in ["mailto:x@y.z", "https://slack.test/outra"] {
+            session.contract_event("Page.frameScheduledNavigation", json!({"frameId": "MAIN", "reason": "scriptInitiated", "url": url}));
+        }
+        let opened: Vec<String> = std::iter::from_fn(|| received.try_recv().ok())
+            .filter_map(|event| match event { Event::External(url) => Some(url), _ => None }).collect();
+        assert_eq!(opened, ["slack://T1/magic-login/abc", "mailto:x@y.z"]);
+        drop((publish, session));
+        let fetch: Vec<serde_json::Value> = super::super::pipe::written(reader).into_iter()
+            .filter(|m| m["method"].as_str().is_some_and(|m| m.starts_with("Fetch."))).map(|m| json!([m["method"], m["params"]])).collect();
+        assert_eq!(fetch, [
+            json!(["Fetch.failRequest", {"requestId": "R1", "errorReason": "Aborted"}]),
+            json!(["Fetch.continueRequest", {"requestId": "R2"}]),
+            json!(["Fetch.continueRequest", {"requestId": "R3"}]),
+        ]);
     }
 
     #[test]
