@@ -2540,8 +2540,10 @@ impl RuntimeRegistry {
         if let Err(cause) = outcome {
             record.error_code = Some(cause.code.clone());
             let restored = self.restore_transfer_record(store,&mut record).await;
-            // Depois de parar o destino: o que ele acrescentou ao que a troca gravou também sai.
-            if let Some((before,written)) = &replaced
+            // Só com o destino parado: o que ele acrescentou ao que a troca gravou também sai.
+            if replaced.is_some() && restored.is_err() {
+                tracing::warn!(transfer=%id,"volta ao Claude falhou sem confirmar o destino parado; a conversa original fica como está");
+            } else if let Some((before,written)) = &replaced
                 && std::fs::read(&destination).is_ok_and(|raw|raw.starts_with(written)) {
                 let undone = match before { Some(raw)=>super::super::queue::atomic_write(&destination,raw), None=>std::fs::remove_file(&destination) };
                 if let Err(e) = undone { tracing::warn!(transfer=%id,kind=?e.kind(),"volta ao Claude falhou e a conversa original não voltou ao que era"); }
