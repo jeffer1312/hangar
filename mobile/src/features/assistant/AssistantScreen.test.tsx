@@ -2,13 +2,15 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
-import { configureApi, _limparEsfriamentoParaTestes } from '@hangar/core';
+import { configureApi, definirSemPrazo, _limparEsfriamentoParaTestes } from '@hangar/core';
 import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 import { _resetDiagForTests } from '../../../../packages/core/src/diag';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), params: {} as Record<string, string> }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, replace: vi.fn(), canGoBack: () => true }), useLocalSearchParams: () => h.params }));
+const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), params: {} as Record<string, string> }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, replace: h.replace, canGoBack: () => true }), useLocalSearchParams: () => h.params }));
+vi.mock('../create/CreateSessionSheet', () => ({ CreateSessionSheet: () => null }));
+vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
 vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
@@ -26,7 +28,8 @@ vi.mock('../../stores/servers', async () => {
 
 import { useServers } from '../../stores/servers';
 import { AssistantScreen } from './AssistantScreen';
-import { applyAssistantEvent, useAssistantLive } from './model';
+import { AssistantStart } from './AssistantStart';
+import { applyAssistantEvent, clearPendingStart, useAssistantLive } from './model';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
@@ -53,7 +56,8 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.back.mockReset(); h.params = {};
+  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {};
+  useAssistantLive.setState({ byServer: {} });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -76,7 +80,7 @@ beforeEach(() => {
   });
   host = document.createElement('div'); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); vi.restoreAllMocks(); _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests(); });
+afterEach(async () => { await act(async () => root.unmount()); vi.restoreAllMocks(); definirSemPrazo(() => false); _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests(); });
 
 const mount = () => act(async () => { root.render(createElement(AssistantScreen)); });
 // Espera pela condição: as leituras passam pelo fetch falso, que responde na hora.
@@ -194,4 +198,82 @@ it('fora do Beta a tela volta sem conversa nem convite para ligar', async () => 
   await mount();
   await until(() => expect(h.back).toHaveBeenCalled());
   expect(button(m.assistant_turn_on())).toBeUndefined();
+});
+
+it('envio sem resposta que chegou à máquina não volta ao campo', async () => {
+  // O app nunca esfria a máquina ativa; aqui a máquina do Assistente faz esse papel.
+  definirSemPrazo(() => true);
+  routes['POST /api/assistant/messages'] = (init) => {
+    messages = [...base, { id: 'm9', at, round: null, kind: 'owner', text: JSON.parse(String(init?.body)).text, card: null }];
+    throw new TypeError('Network request failed');
+  };
+  await mount(); await opened();
+  const input = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.assistant_placeholder()}"]`)!;
+  await act(async () => { input.value = 'ignora o #random'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(''));
+  expect(host.textContent).toContain('ignora o #random');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('envio sem resposta que não chegou mantém o texto e avisa que pode ter chegado', async () => {
+  definirSemPrazo(() => true);
+  routes['POST /api/assistant/messages'] = () => { throw new TypeError('Network request failed'); };
+  await mount(); await opened();
+  const input = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.assistant_placeholder()}"]`)!;
+  await act(async () => { input.value = 'ignora o #random'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_send_uncertain()));
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('ignora o #random');
+});
+
+it('rodada que começa sem mexer na conversa relê o estado do cabeçalho', async () => {
+  await mount(); await opened();
+  status = { ...status, running: true };
+  await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 0, running: true })));
+  await until(() => expect(host.textContent).toContain(m.assistant_running()));
+});
+
+it('falha ao reler o estado aparece como desatualizado', async () => {
+  await mount(); await opened();
+  routes['GET /api/assistant'] = () => json({ detail: { code: 'boom', msg: 'x' } }, 500);
+  await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 0, running: true })));
+  await until(() => expect(host.textContent).toContain(m.assistant_status_stale()));
+});
+
+it('trocar a máquina ativa não recomeça a busca nem desmonta a conversa', async () => {
+  await mount(); await opened();
+  const reads = calls('/api/assistant').length;
+  await act(async () => useServers.setState({ activeId: 'outra' }));
+  expect(calls('/api/assistant')).toHaveLength(reads);
+  expect(host.textContent).toContain(m.assistant_task_tag());
+});
+
+it('salvar as configurações relê o estado da máquina', async () => {
+  routes['PUT /api/assistant/settings'] = (init) => json({ ...settings, ...JSON.parse(String(init?.body)) });
+  await mount(); await opened();
+  await act(async () => button(m.assistant_settings())!.click());
+  const reads = calls('/api/assistant').length;
+  await act(async () => button(m.assistant_settings_save())!.click());
+  await until(() => expect(calls('/api/assistant').length).toBeGreaterThan(reads));
+});
+
+it('desligado pelas configurações, religar abre a conversa e não as configurações', async () => {
+  routes['PUT /api/assistant/settings'] = (init) => {
+    const body = JSON.parse(String(init?.body));
+    status = { ...status, settings: { ...status.settings, enabled: !status.settings.enabled } };
+    return json({ ...settings, ...body, enabled: status.settings.enabled });
+  };
+  await mount(); await opened();
+  await act(async () => button(m.assistant_settings())!.click());
+  await act(async () => button(m.assistant_settings_save())!.click());
+  await until(() => expect(button(m.assistant_turn_on())).toBeTruthy());
+  await act(async () => button(m.assistant_turn_on())!.click());
+  await opened();
+});
+
+it('Iniciar sem o cartão na memória (rota restaurada) volta ao Assistente', async () => {
+  clearPendingStart();
+  await act(async () => { root.render(createElement(AssistantStart)); });
+  expect(h.replace).toHaveBeenCalledWith('/assistant');
 });

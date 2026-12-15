@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ScrollView } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { deleteAssistantNote, errorText, parseAssistantTimes, putAssistantSettings, type AssistantStatus, type Server } from '@hangar/core';
+import { deleteAssistantNote, errorText, getAssistant, parseAssistantTimes, putAssistantSettings, type AssistantStatus, type Server } from '@hangar/core';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
 import { SettingRow } from '../create/SettingRow';
@@ -34,7 +34,11 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
     try {
       const settings = await putAssistantSettings(server, { enabled, times: parsedTimes, weekdays: [...days].sort(), model, budget_usd: parsedBudget });
       haptic.success(); setSaved(m.assistant_settings_saved());
-      onSaved({ ...status, settings });
+      // A próxima rodada e o resto do estado saem da máquina, que recalculou com a configuração nova.
+      let fresh: AssistantStatus;
+      try { fresh = await getAssistant(server); }
+      catch { fresh = { ...status, settings }; setError(m.assistant_status_stale()); }
+      onSaved(fresh);
     } catch (e) { haptic.error(); setError(errorText(e)); }
     finally { setBusy(false); }
   };

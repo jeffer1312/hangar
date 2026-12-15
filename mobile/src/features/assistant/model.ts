@@ -2,19 +2,19 @@ import { create } from 'zustand';
 import { assistantBetaMachine, discoverAssistant, type AssistantCard, type AssistantIntegration, type AssistantStatus, type Server } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 
-/** Evento `assistant` da lista de cada servidor: cartões abertos e quantas vezes a conversa mudou. */
-export interface AssistantLive { openCards: number; changes: number }
+/** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou e se a rodada roda. */
+export interface AssistantLive { openCards: number; changes: number; running: boolean }
 export const useAssistantLive = create<{ byServer: Record<string, AssistantLive> }>(() => ({ byServer: {} }));
 
 /** Frame torto ou repetido mantém o último. */
 export function applyAssistantEvent(serverId: string, data: string): void {
   let raw: unknown;
   try { raw = JSON.parse(data); } catch { return; }
-  const { open_cards: open, messages_changed: changed } = (raw ?? {}) as { open_cards?: unknown; messages_changed?: unknown };
+  const { open_cards: open, messages_changed: changed, running } = (raw ?? {}) as { open_cards?: unknown; messages_changed?: unknown; running?: unknown };
   if (typeof open !== 'number' || !Number.isFinite(open)) return;
   const prev = useAssistantLive.getState().byServer[serverId];
-  const next = { openCards: Math.max(0, open), changes: (prev?.changes ?? 0) + (changed === true ? 1 : 0) };
-  if (prev && prev.openCards === next.openCards && prev.changes === next.changes) return;
+  const next = { openCards: Math.max(0, open), changes: (prev?.changes ?? 0) + (changed === true ? 1 : 0), running: running === true };
+  if (prev && prev.openCards === next.openCards && prev.changes === next.changes && prev.running === next.running) return;
   useAssistantLive.setState((s) => ({ byServer: { ...s.byServer, [serverId]: next } }));
 }
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Platform, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -17,8 +17,11 @@ export function AssistantStart() {
   const [pending] = useState(peekPendingStart);
   const server = useServers((s) => s.servers.find((x) => x.id === pending?.serverId));
   const close = () => { clearPendingStart(); if (router.canGoBack()) router.back(); else router.replace('/'); };
-  if (!pending || pending.card.type !== 'task' || !server) return <Screen><View /></Screen>;
-  const { card } = pending;
+  const card = pending?.card.type === 'task' ? pending.card : null;
+  const lost = !card || !server;
+  // Rota restaurada ou recarregada perde o cartão (vive só na memória): volta à conversa em vez de tela vazia.
+  useEffect(() => { if (lost) router.replace('/assistant' as never); }, [lost, router]);
+  if (!card || !server) return <Screen><View /></Screen>;
   // Só a sessão que nasceu marca o cartão: cancelar o formulário deixa ele aberto.
   const created = () => {
     clearPendingStart();

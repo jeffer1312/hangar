@@ -52,7 +52,6 @@ export function AssistantScreen() {
   const router = useRouter();
   const { server: wanted } = useLocalSearchParams<{ server?: string }>();
   const servers = useServers((s) => s.servers);
-  const activeId = useServers((s) => s.activeId);
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const [view, setView] = useState<'chat' | 'settings'>('chat');
   const [intro, setIntro] = useState(false);
@@ -84,11 +83,16 @@ export function AssistantScreen() {
     if (found.owner) { setPhase({ kind: 'on', ...found.owner }); return; }
     if (found.unknown.length) { setPhase({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) }); return; }
     // Nenhuma ativa: liga na ativa (ou na primeira própria), pela resposta que a descoberta já tem.
-    const target = assistantBetaMachine(found, activeId);
+    const target = assistantBetaMachine(found, useServers.getState().activeId);
     if (target?.status.settings.beta !== true) { leave(); return; }
     setPhase({ kind: 'off', ...target });
-  }, [wanted, activeId]);
-  useEffect(() => { void discover(); }, [discover]);
+  }, [wanted]);
+  // Com a dona achada a conversa fica montada: trocar a máquina ativa (o Conectar troca) não recomeça a busca.
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  useEffect(() => { if (phaseRef.current.kind !== 'on') void discover(); }, [discover]);
+  // Desligado, religar abre a conversa, não as configurações de antes.
+  useEffect(() => { if (phase.kind === 'off') setView('chat'); }, [phase.kind]);
 
   // A abertura aparece uma vez: ao ligar pela primeira vez, ou na primeira visita depois que ele ligou sozinho.
   const canIntro = phase.kind === 'on' || phase.kind === 'off';
@@ -203,7 +207,11 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const atEnd = useRef(true);
   const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
   const openCards = useAssistantLive((s) => s.byServer[server.id]?.openCards ?? 0);
-  const generation = useRef(0);
+  const running = useAssistantLive((s) => s.byServer[server.id]?.running);
+  const [stale, setStale] = useState(false);
+  // Cada leitura tem o próprio contador: um "só as novas" não descarta a página inteira em voo, nem o contrário.
+  const loadGen = useRef(0);
+  const afterGen = useRef(0);
   // Lidos pelos callbacks estáveis da lista sem recriá-los a cada mudança.
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -220,19 +228,21 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const roundAsked = useRef(false);
 
   // A página mais nova; as mais velhas já carregadas ficam na frente dela.
-  const load = useCallback(async () => {
-    const mine = ++generation.current;
+  // Devolve a página lida, ou `null` quando falhou ou outra leitura passou na frente.
+  const load = useCallback(async (): Promise<AssistantMessage[] | null> => {
+    const mine = ++loadGen.current;
     try {
       const latest = (await getAssistantMessages(server, { limit: PAGE })).messages;
-      if (mine !== generation.current) return;
+      if (mine !== loadGen.current) return null;
       setLoadError('');
-      setMessages((current) => {
-        const cut = current && latest.length ? current.findIndex((x) => x.id === latest[0].id) : -1;
-        if (cut < 0) { setHasMore(latest.length >= PAGE); return latest; }
-        return [...current!.slice(0, cut), ...latest];
-      });
+      const current = messagesRef.current;
+      const cut = current && latest.length ? current.findIndex((x) => x.id === latest[0].id) : -1;
+      if (cut < 0) setHasMore(latest.length >= PAGE);
+      setMessages(cut < 0 ? latest : [...current!.slice(0, cut), ...latest]);
+      return latest;
     } catch (e) {
-      if (mine === generation.current) setLoadError(errorText(e));
+      if (mine === loadGen.current) setLoadError(errorText(e));
+      return null;
     }
   }, [server]);
   useEffect(() => { void load(); }, [load]);
@@ -243,34 +253,41 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     const current = messagesRef.current;
     const last = current?.[current.length - 1];
     if (!last) { await load(); return; }
-    const mine = ++generation.current;
+    const mine = ++afterGen.current;
     try {
       const fresh = (await getAssistantMessages(server, { after: last.id, limit: PAGE })).messages;
-      if (mine !== generation.current) return;
+      if (mine !== afterGen.current) return;
       setLoadError('');
       if (!fresh.length || fresh.length >= PAGE) { await load(); return; }
       setMessages((list) => [...(list ?? []), ...fresh.filter((x) => !list?.some((y) => y.id === x.id))]);
     } catch (e) {
-      if (mine === generation.current) setLoadError(errorText(e));
+      if (mine === afterGen.current) setLoadError(errorText(e));
     }
   }, [server, load]);
 
+  // Falha ao reler fica à vista: o cabeçalho pode estar mostrando uma rodada que já acabou.
+  const refreshStatus = useCallback(() => getAssistant(server).then(
+    (fresh) => { setStale(false); onStatusRef.current(fresh); },
+    () => setStale(true)), [server]);
   // Evento da lista: conversa nova traz só o que veio depois; a contagem de cartões mudou, algum cartão já carregado
   // mudou de estado e a página mais nova volta inteira. O status só é relido quando pode ter mudado.
-  const live = useRef({ changes, openCards });
+  const live = useRef({ changes, openCards, running });
   useEffect(() => {
     const before = live.current;
-    live.current = { changes, openCards };
+    live.current = { changes, openCards, running };
     const cardsMoved = before.openCards !== openCards;
-    if (!cardsMoved && before.changes === changes) return;
-    void (cardsMoved ? load() : loadAfter());
-    const { running, next_run_at: next } = statusRef.current;
+    const talked = cardsMoved || before.changes !== changes;
+    // A rodada começou ou acabou sem mexer na conversa (rodada sem novidade): só o estado muda.
+    const runMoved = before.running !== running && running !== undefined && running !== statusRef.current.running;
+    if (!talked && !runMoved) return;
+    if (talked) void (cardsMoved ? load() : loadAfter());
+    const { running: wasRunning, next_run_at: next } = statusRef.current;
     const due = !!next && Date.parse(next) <= Date.now();
-    if (cardsMoved || running || due || roundAsked.current) {
+    if (runMoved || cardsMoved || wasRunning || due || roundAsked.current) {
       roundAsked.current = false;
-      getAssistant(server).then((fresh) => onStatusRef.current(fresh), () => {});
+      void refreshStatus();
     }
-  }, [changes, openCards, load, loadAfter, server]);
+  }, [changes, openCards, running, load, loadAfter, refreshStatus]);
 
   // Entrada das mensagens: decidida no render em que elas chegam, para a linha já montar animada.
   const seen = useRef<Set<string> | null>(null);
@@ -359,16 +376,26 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     const body = text.trim();
     if (!body || sending) return;
     setSending(true); setNotice('');
-    try {
-      const sent = await postAssistantMessage(server, body);
+    const known = new Set((messagesRef.current ?? []).map((x) => x.id));
+    const delivered = () => {
       setText('');
       atEnd.current = true;
       listRef.current?.scrollToOffset({ offset: 0, animated: !reduced });
-      setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
       roundAsked.current = true;
       haptic.success();
+    };
+    try {
+      const sent = await postAssistantMessage(server, body);
+      setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
+      delivered();
     } catch (e) {
       if (errorCode(e) === 'assistant_disabled') { onDisabled(); return; }
+      // Sem resposta (queda, prazo) pode ter chegado: a conversa relida diz; o texto só fica no campo se não saiu.
+      if (typeof errorStatus(e) !== 'number') {
+        const latest = await load();
+        if (latest?.some((x) => x.kind === 'owner' && x.text === body && !known.has(x.id))) { delivered(); return; }
+        haptic.error(); setNotice(m.assistant_send_uncertain()); return;
+      }
       haptic.error(); setNotice(errorText(e));
     } finally { setSending(false); }
   };
@@ -414,6 +441,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   return (
     <ComposerViewport>
       {messages !== null && loadError ? <Notice text={loadError} error /> : null}
+      {stale ? <Notice text={m.assistant_status_stale()} /> : null}
       <View style={styles.fill}>
         {body}
         {unseen ? <Pressable onPress={toEnd} accessibilityRole="button" hitSlop={8}
