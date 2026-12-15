@@ -68,6 +68,8 @@ pub struct CatalogEntry {
     pub kind: String,
     pub title: String,
     pub description: String,
+    /// Revisão lida: a gravação recusa o destino que mudou enquanto o modelo trabalhava.
+    pub revision: u64,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -738,6 +740,7 @@ mod tests {
             kind: "decision".into(),
             title: "Sem emojis".into(),
             description: "Nunca usar emojis.".into(),
+            revision: 1,
         };
         let catalog: BTreeMap<String, CatalogEntry> = [("pessoal:decisions/sem-emojis".into(), rule)].into();
         let reply = |actions: &str| format!(r#"{{"actions":{actions},"findings":[]}}"#);

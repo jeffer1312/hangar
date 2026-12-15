@@ -142,7 +142,9 @@ fn existing_project(memory_root: &Path, id: &str) -> Result<Option<Store>, Error
 /// entrada, com link para a nota da camada. Guarda o recibo para o desfazer do lote.
 ///
 /// # Errors
-/// Falha de leitura ou gravação; o recibo guarda as trocas feitas até ali.
+/// Falha de leitura ou gravação. O recibo é gravado antes das trocas, com a revisão que cada cópia
+/// terá: o desfazer só devolve a que está nela e substituída, então a troca que não chegou a ser
+/// gravada fica como está.
 pub(super) fn supersede(
     memory_root: &Path,
     layer: Layer,
@@ -158,58 +160,64 @@ pub(super) fn supersede(
     for (project, entry) in origins {
         by_project.entry(project.as_str()).or_default().push(entry);
     }
-    let mut done = Vec::new();
-    let result = (|| -> Result<(), Error> {
-        for (project, entries) in by_project {
-            let Some(store) = existing_project(memory_root, project)? else {
+    let mut plans: Vec<(Store, Vec<Draft>)> = Vec::new();
+    let mut planned = Vec::new();
+    for (project, entries) in by_project {
+        let Some(store) = existing_project(memory_root, project)? else {
+            continue;
+        };
+        let notes = store.current_notes()?;
+        // A mesma nota pode vir de duas fontes do projeto (duas contas do Claude): troca uma vez.
+        let mut replaced = BTreeSet::new();
+        let mut drafts = Vec::new();
+        for entry in entries {
+            let sig = content_sig(entry.kind, &entry.title, &entry.body);
+            let Some(new_id) = placed.get(&sig) else {
                 continue;
             };
-            let notes = store.current_notes()?;
-            // A mesma nota pode vir de duas fontes do projeto (duas contas do Claude): troca uma vez.
-            let mut replaced = BTreeSet::new();
-            for entry in entries {
-                let sig = content_sig(entry.kind, &entry.title, &entry.body);
-                let Some(new_id) = placed.get(&sig) else {
-                    continue;
-                };
-                let Some(note) = notes.iter().find(|note| {
-                    content_sig(note.kind, &note.title, &note.body) == sig
-                        || note.id == entry.legacy_id
-                }) else {
-                    continue;
-                };
-                if !replaced.insert(note.id.clone()) {
-                    continue;
-                }
-                let link = layer::link(Layer::Project, &note.id, layer, new_id)
-                    .ok_or(Error::Invalid)?;
-                let saved = store.save(Draft {
-                    id: Some(note.id.clone()),
-                    expected_revision: note.revision,
-                    title: note.title.clone(),
-                    body: format!(
-                        "{}\n\nSubstituída por [{}]({link}), na camada {}.",
-                        note.body,
-                        entry.title,
-                        layer.label()
-                    ),
-                    kind: note.kind,
-                    evidence: Some(format!("Movida para a camada {} ({batch})", layer.label())),
-                    pinned: note.pinned,
-                    validity: Validity::Superseded,
-                })?;
-                done.push(Replaced {
-                    project: project.to_owned(),
-                    id: saved.id,
-                    revision: saved.revision,
-                });
+            let Some(note) = notes.iter().find(|note| {
+                content_sig(note.kind, &note.title, &note.body) == sig || note.id == entry.legacy_id
+            }) else {
+                continue;
+            };
+            if !replaced.insert(note.id.clone()) {
+                continue;
             }
+            let link = layer::link(Layer::Project, &note.id, layer, new_id).ok_or(Error::Invalid)?;
+            drafts.push(Draft {
+                id: Some(note.id.clone()),
+                expected_revision: note.revision,
+                title: note.title.clone(),
+                body: format!(
+                    "{}\n\nSubstituída por [{}]({link}), na camada {}.",
+                    note.body,
+                    entry.title,
+                    layer.label()
+                ),
+                kind: note.kind,
+                evidence: Some(format!("Movida para a camada {} ({batch})", layer.label())),
+                pinned: note.pinned,
+                validity: Validity::Superseded,
+            });
+            planned.push(Replaced {
+                project: project.to_owned(),
+                id: note.id.clone(),
+                revision: note.revision + 1,
+            });
         }
-        Ok(())
-    })();
-    if !done.is_empty() {
-        let data = serde_json::to_vec(&done).map_err(|_| Error::Unavailable)?;
-        atomic_write(&target.runtime_path(&receipt(batch))?, &data)?;
+        if !drafts.is_empty() {
+            plans.push((store, drafts));
+        }
     }
-    result
+    if planned.is_empty() {
+        return Ok(());
+    }
+    let data = serde_json::to_vec(&planned).map_err(|_| Error::Unavailable)?;
+    atomic_write(&target.runtime_path(&receipt(batch))?, &data)?;
+    for (store, drafts) in plans {
+        for draft in drafts {
+            store.save(draft)?;
+        }
+    }
+    Ok(())
 }

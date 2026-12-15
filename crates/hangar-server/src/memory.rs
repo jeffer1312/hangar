@@ -695,6 +695,13 @@ pub(crate) async fn for_agent(
     execute(st, &name, &life, action, Caller::Agent { key, sid }).await
 }
 
+/// A resposta leva conteúdo privado ao agente: nota, lista de notas ou versões, ou contexto.
+fn exposes(result: &Value) -> bool {
+    result.get("note").is_some()
+        || result["notes"].as_array().is_some_and(|a| !a.is_empty())
+        || result["context"].as_str().is_some_and(|t| !t.is_empty())
+}
+
 /// Notas vigentes de uma camada; camada nunca usada não cria pasta.
 fn layer_notes(root: &Path, layer: Layer) -> Result<Vec<hangar_memory::store::Note>, Error> {
     hangar_memory::layer::current_notes(&hangar_memory::layer::open(root, layer)?)
@@ -818,7 +825,7 @@ async fn execute(
                 if agent && saving {
                     layers::attach_related(&root, store, which, &mut result);
                 }
-                if agent && result.get("note").is_some() {
+                if agent && exposes(&result) {
                     privacy::disclose(&dir, check.identity())?;
                 }
                 return Ok(result);
@@ -882,11 +889,7 @@ async fn execute(
                 if agent && saving { layers::attach_related(&root, store, Layer::Project, &mut result); }
                 result
             };
-            if agent
-                && (result.get("note").is_some()
-                    || result["notes"].as_array().is_some_and(|a| !a.is_empty())
-                    || result["context"].as_str().is_some_and(|t| !t.is_empty()))
-            {
+            if agent && exposes(&result) {
                 privacy::disclose(&dir, check.identity())?;
             }
             Ok(result)

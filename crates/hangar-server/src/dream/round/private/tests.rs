@@ -1228,3 +1228,83 @@ async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
     undo(&app.hangar_dir, generation, &record, &saved).unwrap();
     assert!(matches!(personal.get("decisions/sem-emojis"), Err(Error::NotFound)));
 }
+
+#[test]
+fn dream_private_reviews_the_layers_before_the_projects() {
+    use hangar_memory::layer::Layer;
+    let layer = |which: Layer| (format!("{PREFIX}{}", which.id().unwrap()), which.label().to_owned());
+    let project = |name: &str, key: char| (format!("{PREFIX}{}", key.to_string().repeat(64)), name.to_owned());
+    let mut list = vec![project("App", 'a'), layer(Layer::Knowledge), project("Zeta", 'b'), layer(Layer::Personal)];
+    layers_first(&mut list);
+    let names: Vec<&str> = list.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["Conhecimento", "Pessoal", "App", "Zeta"]);
+}
+
+#[tokio::test]
+async fn dream_private_refuses_a_layer_target_changed_while_the_model_worked() {
+    use hangar_memory::layer::{self, Layer};
+    /// O dono edita a regra Pessoal enquanto o modelo propõe ligar a ela.
+    struct EditsTheRule(std::path::PathBuf);
+    impl Model for EditsTheRule {
+        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+            Box::pin(async move {
+                layer::open(&self.0, Layer::Personal)
+                    .unwrap()
+                    .save(Draft {
+                        id: Some("decisions/regra".into()),
+                        expected_revision: 1,
+                        title: "Regra".into(),
+                        body: "Regra nova.".into(),
+                        kind: Kind::Decision,
+                        ..Draft::default()
+                    })
+                    .unwrap();
+                Ok(Reply {
+                    cost_usd: 0.1,
+                    text: json!({"actions":[{"op":"supersede","old_id":"notes/regra","new_id":"pessoal:decisions/regra","reason":"Mesma regra"}],"findings":[]}).to_string(),
+                })
+            })
+        }
+    }
+
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    config.save(&paths.config()).unwrap();
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let repo = temp.path().join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    let memory_root = app.hangar_dir.join("memory");
+    let key = hangar_memory::project::resolve(&memory_root, &repo).unwrap();
+    let project = format!("memory:{key}");
+    let store = hangar_memory::project::open_store(&memory_root, &key, Some(&repo)).unwrap();
+    let draft = |id: &str, title: &str, body: &str| Draft {
+        id: Some(id.into()),
+        title: title.into(),
+        body: body.into(),
+        kind: Kind::Decision,
+        ..Draft::default()
+    };
+    store.save(draft("notes/regra", "Regra", "Regra antiga.")).unwrap();
+    layer::open(&memory_root, Layer::Personal).unwrap().save(draft("decisions/regra", "Regra", "Regra antiga.")).unwrap();
+
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "edited-1",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let model = EditsTheRule(memory_root.clone());
+    assert!(review(&ctx, &mut saved, &project, generation, 0, &model).await.is_err());
+    assert_eq!(store.get("notes/regra").unwrap().validity, Validity::Current);
+}

@@ -556,6 +556,29 @@ async fn memory_layer_tools_save_read_search_and_relate_across_layers() {
 }
 
 #[tokio::test]
+async fn memory_layer_history_marks_the_conversation_as_exposed() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let hangar = tmp.path().join(".hangar");
+    hangar_memory::layer::open(&hangar.join("memory"), hangar_memory::layer::Layer::Personal)
+        .unwrap()
+        .save(hangar_memory::store::Draft {
+            title: "Sem emojis".into(),
+            body: "Nunca usar emojis.".into(),
+            kind: hangar_memory::store::Kind::Decision,
+            ..Default::default()
+        })
+        .unwrap();
+    let history = post(&api, json!({"action":"history","id":"pessoal:decisions/sem-emojis"}), Some(SID), StatusCode::OK).await;
+    assert_eq!(history["notes"][0]["body"], "Nunca usar emojis.");
+    // A conversa que viu o conteúdo privado não pode mais receber convidados.
+    let life = format!("k:{KEY}");
+    let identity = hangar_memory::privacy::Identity::life(NAME, &life);
+    assert!(hangar_memory::privacy::share(&hangar, identity).is_err());
+}
+
+#[tokio::test]
 async fn memory_layer_tools_refuse_bad_layer_and_topic() {
     let tmp = tempfile::tempdir().unwrap();
     headless(tmp.path(), "alpha");

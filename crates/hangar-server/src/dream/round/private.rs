@@ -66,6 +66,22 @@ fn layer_of(pid: &str) -> Option<Layer> {
     Layer::EXTRA.into_iter().find(|which| which.id().as_deref() == Some(key))
 }
 
+/// ID de camada que uma ação usa como destino de link ou substituição.
+fn layer_target(action: &ConsolidationAction) -> Option<&str> {
+    let to = match action {
+        ConsolidationAction::Supersede { new_id, .. } => new_id,
+        ConsolidationAction::Link { to_id, .. } => to_id,
+        _ => return None,
+    };
+    (layer::split(to).0 != Layer::Project).then_some(to.as_str())
+}
+
+/// As camadas são revisadas antes dos projetos: a nota que um projeto eleva nesta rodada só passa
+/// pela revisão da camada na próxima, e o Desfazer da elevação encontra a cópia como foi gravada.
+fn layers_first(list: &mut [(String, String)]) {
+    list.sort_by_key(|(id, _)| layer_of(id).is_none());
+}
+
 /// Projeto com o Sonho ligado. As camadas acompanham a beta: são revisadas enquanto algum projeto
 /// for, salvo se o dono as desligou.
 fn dreaming(state: &State, pid: &str) -> bool {
@@ -128,19 +144,24 @@ fn with_root_store<T>(
     action: impl FnOnce(&Path, &Store) -> Result<T, Error>,
 ) -> Result<T, String> {
     settings::with_enabled(dir, generation, |root| {
-        let private = settings::private_root(root)?;
-        let key = project_id(pid).ok_or(Error::UnknownProject)?;
-        if !allow_paused && settings::paused(root, key) {
-            return Err(Error::Disabled);
-        }
-        let path = project::project_dir(root, key, None)?;
-        if private.is_symlink() || path.is_symlink() || !path.is_dir() {
-            return Err(Error::UnknownProject);
-        }
-        let store = project::open_store(root, key, None)?;
+        let store = open_checked(root, pid, allow_paused)?;
         action(root, &store)
     })
     .map_err(failure)
+}
+
+/// O store de `pid` (projeto ou camada), já sob a trava da memória.
+fn open_checked(root: &Path, pid: &str, allow_paused: bool) -> Result<Store, Error> {
+    let private = settings::private_root(root)?;
+    let key = project_id(pid).ok_or(Error::UnknownProject)?;
+    if !allow_paused && settings::paused(root, key) {
+        return Err(Error::Disabled);
+    }
+    let path = project::project_dir(root, key, None)?;
+    if private.is_symlink() || path.is_symlink() || !path.is_dir() {
+        return Err(Error::UnknownProject);
+    }
+    project::open_store(root, key, None)
 }
 
 pub(in crate::dream) fn status(
@@ -281,6 +302,7 @@ pub(super) async fn execute(
     list.retain(|(id, _)| {
         opts.project.as_ref().is_none_or(|p| p == id) && dreaming(state, id)
     });
+    layers_first(&mut list);
     progress::begin(ctx.run_id, list.clone());
     let model = ctx.model();
     let initial = if list.is_empty() {
@@ -457,6 +479,18 @@ async fn review(
                 || note.evidence != read.evidence
             {
                 return Err(Error::Conflict);
+            }
+        }
+        // O destino de camada citado pelo modelo ainda é a versão que o catálogo mostrou.
+        for target in analysis.actions.iter().filter_map(layer_target) {
+            let Some(read) = catalog.as_ref().and_then(|c| c.get(target)) else {
+                return Err(Error::Conflict);
+            };
+            let (which, local) = layer::split(target);
+            match layer::open(root, which)?.get(local) {
+                Ok(note) if note.revision == read.revision && note.validity == Validity::Current => {}
+                Ok(_) | Err(Error::NotFound) => return Err(Error::Conflict),
+                Err(error) => return Err(error),
             }
         }
         let versions = pending
@@ -701,6 +735,7 @@ fn catalog(root: &Path, sources: &BTreeMap<String, Source>) -> Result<BTreeMap<S
                 kind: kind_label(note.kind).to_owned(),
                 title: note.title,
                 description,
+                revision: note.revision,
             };
             found.push((shared, layer::qualify(which, &note.id), entry));
         }
@@ -1361,17 +1396,17 @@ pub(in crate::dream) fn undo(
         return Err("dream_run_not_found".into());
     }
     let expected_evidence = format!("Sonho {}", record.run_id);
-    // 1) Confere todos os stores antes de gravar em qualquer um.
-    let mut plans = Vec::new();
-    for change in places {
-        let plan = with_store(dir, generation, &change.root, true, |store| {
-            undo_plan(store, change, &expected_evidence)
-        })?;
-        plans.push((change.root.as_str(), plan));
-    }
-    // 2) Reverte restaurações e apaga notas criadas pelo Sonho.
-    for (root, (to_restore, to_delete)) in plans {
-        with_store(dir, generation, root, true, |store| {
+    // Uma trava só, da conferência à última gravação: edição de fora entra antes ou depois.
+    settings::with_enabled(dir, generation, |root| {
+        // 1) Confere todos os stores antes de gravar em qualquer um.
+        let mut plans = Vec::new();
+        for change in places {
+            let store = open_checked(root, &change.root, true)?;
+            let plan = undo_plan(&store, change, &expected_evidence)?;
+            plans.push((store, plan));
+        }
+        // 2) Reverte restaurações e apaga notas criadas pelo Sonho.
+        for (store, (to_restore, to_delete)) in plans {
             for (id, expected_revision, before) in to_restore {
                 store.save(Draft {
                     id: Some(id),
@@ -1387,10 +1422,10 @@ pub(in crate::dream) fn undo(
             for (id, revision) in to_delete {
                 store.delete(&id, revision)?;
             }
-            Ok(())
-        })?;
-    }
-    Ok(())
+        }
+        Ok(())
+    })
+    .map_err(failure)
 }
 
 /// Gravada pela rodada: a marca dela, sozinha ou seguida da origem de uma nota elevada.
