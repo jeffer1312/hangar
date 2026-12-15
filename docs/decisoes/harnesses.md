@@ -1502,7 +1502,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   harness não deixa desligar fica escrito no registro.** Claude: `--setting-sources project,local`,
   `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, sem `--plugin-dir` e sem `--settings` com os
   `claude_settings` do usuário, e `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` no ambiente; `settings.json`, hooks e skills do
-  projeto ficam (D2). `--bare` (só chave de API) e `--safe-mode` (tira também o `CLAUDE.md` do projeto) não servem. A cópia do agente fica fora da HOME: o Claude Code lê o `CLAUDE.md` e o `.claude/CLAUDE.md` de cada pasta acima do diretório de trabalho, e `<HOME>/.claude/CLAUDE.md` (o global do usuário) entra como instrução de projeto quando a cópia está dentro da HOME (visto na primeira rodada ao vivo, 15/12/2026); a bancada também confere no transcript as instruções carregadas e marca `clean_partial` com o arquivo de fora.
+  projeto ficam (D2). `--bare` (só chave de API) e `--safe-mode` (tira também o `CLAUDE.md` do projeto) não servem. A cópia do agente fica fora da HOME: o Claude Code lê o `CLAUDE.md` e o `.claude/CLAUDE.md` de cada pasta acima do diretório de trabalho, e `<HOME>/.claude/CLAUDE.md` (o global do usuário) entra como instrução de projeto quando a cópia está dentro da HOME; a bancada também confere no transcript as instruções carregadas e marca `clean_partial` com o arquivo de fora.
   Codex: app-server próprio, fora do pool, com `-c` `features.memories=false`, `features.external_agent_memory_import=false`,
   `features.hooks=false` (desliga também os hooks do projeto: exceção ao "arquivos do repositório ficam", porque o Codex não desliga só os do usuário; o registro marca a falta), `features.apps=false`, `features.plugins=false`,
   `developer_instructions=""`, `project_doc_fallback_filenames=[]`, `mcp_servers.<id>.enabled=false` para cada servidor
@@ -1524,6 +1524,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (`codex_project_hooks`).
 
 ## Ambiente limpo da bancada (14/12/2026)
+
+Na primeira rodada ao vivo (15/12/2026) a cópia do agente estava em `~/.hangar/bench/work`, e o `~/.claude/CLAUDE.md` do usuário entrou no Claude limpo como instrução de projeto (anexo `instructions` com `"type":"Project"`), porque o Claude Code lê o `.claude/CLAUDE.md` das pastas acima do diretório de trabalho. Com a cópia em `/var/tmp/hangar-bench-<uid>` o anexo some, e o custo do mesmo caso no haiku caiu de US$ 0,0084 para US$ 0,0026.
 
 Pergunta: que flags deixam uma sessão só com harness, modelo e instruções do repositório, sem tocar nos arquivos
 do usuário. Pasta `/tmp/bancada-task1/proj` (git) com `CLAUDE.md` e `AGENTS.md` marcados `MARCA-PROJETO`;

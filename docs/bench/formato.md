@@ -141,7 +141,10 @@ effort = "high"
 - `leak_suspects`: entrada de ferramenta que citou a suíte (`kind: "suite"`), `~/.hangar/bench` fora da própria cópia
   (`"bench_dir"`), um `--repo` (`"repo"`) ou o `solution_commit` (`"solution_commit"`), com a ferramenta e o
   trecho; uma por ferramenta e tipo. Não anula a execução.
-- Média do competidor = média simples de `pct` das execuções com nota (`ok`, `timeout`, `asked`).
+- Média do competidor = média simples das notas por caso, e a nota de um caso é a média de `pct` das execuções
+  com nota (`ok`, `timeout`, `asked`) dele; sem repetição, é a média de `pct` das execuções com nota.
+  Regressões do competidor = soma, por caso, da maior regressão; custo "por caso" = custo total dividido pelos
+  casos com custo.
   `setup_error`, `grade_error`, `account_limit`, `agent_error` e `invalid` ficam sem nota, e o placar diz
   quantas e por quê.
 
@@ -158,7 +161,9 @@ No placar, com duas ou mais execuções com nota do mesmo competidor no mesmo ca
 - a **variação observada** de um caso é a maior `pct` menos a menor; no competidor, a média dessas diferenças e
   a maior delas. No `--json`: `variation_by_case` (`{"<caso>": diferença}`) e
   `variation: {"mean", "max", "n_cases"}` no competidor; `runs` e `variation` na célula do caso;
-- um teste só é suspeito se cada competidor comparado falhou nele em todas as repetições comparadas dele.
+- um teste só é suspeito se cada competidor comparado falhou nele em todas as repetições comparadas dele;
+- repetição sem registro aparece na linha do competidor (`faltam: C1 r2, r3`, `missing_repeats` no `--json`), e a
+  célula mostra `k/N` (`runs` e `repeat` no `--json`) no lugar de `N×`.
 
 Sem repetição, a saída do placar não muda.
 

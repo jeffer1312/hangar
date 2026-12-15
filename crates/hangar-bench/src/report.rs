@@ -249,7 +249,7 @@ pub(crate) struct Ungraded {
 pub(crate) struct CostSummary {
     /// Soma das execuções com custo (gravado ou estimado).
     pub total_usd: f64,
-    /// `total_usd` dividido pelas execuções com custo.
+    /// `total_usd` dividido pelos casos com custo (com repetição, as execuções de um caso contam uma vez).
     pub per_case_usd: Option<f64>,
     pub with_cost: usize,
     /// Quantas dessas vieram da tabela, não do registro.
@@ -269,6 +269,7 @@ pub(crate) struct CompetitorRow {
     /// Média simples, uma casa, das notas por caso; com `--repeat`, a nota do caso é a média das repetições com
     /// nota, e o caso repetido não pesa mais que os outros.
     pub mean_pct: Option<f64>,
+    /// Soma, por caso, da maior regressão entre as execuções com nota (sem repetição, a soma de todas).
     pub regressions: u64,
     /// Só das execuções com nota.
     pub mean_agent_s: Option<f64>,
@@ -283,6 +284,9 @@ pub(crate) struct CompetitorRow {
     pub variation_by_case: BTreeMap<String, f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variation: Option<Variation>,
+    /// Com `repeat` > 1 no `run.json`: por caso com algum registro, as repetições sem registro.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub missing_repeats: BTreeMap<String, Vec<u64>>,
 }
 
 /// A variação observada entre repetições do mesmo competidor: a média e a maior das diferenças por caso.
@@ -305,6 +309,9 @@ pub(crate) struct Cell {
     /// média e as regressões a maior).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runs: Option<usize>,
+    /// `repeat` da rodada, quando passa de 1: `runs` menor que ele é repetição que falta.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<u64>,
     /// Com duas ou mais execuções com nota: a maior `pct` menos a menor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variation: Option<f64>,
@@ -401,9 +408,11 @@ pub(crate) fn build(run_id: &str, run: &Value, execs: &[Exec], unreadable: Vec<S
     let extra_cases: BTreeSet<String> = execs.iter().map(|exec| exec.case.clone()).filter(|case| !cases.contains(case)).collect();
     cases.extend(extra_cases);
 
+    // Rodada de antes do `--repeat`: uma execução por par.
+    let repeat = run["repeat"].as_u64().unwrap_or(1).max(1);
     let costs: Vec<ExecCost> = execs.iter().map(|exec| exec_cost(exec, pricing)).collect();
-    let rows = competitors.iter().map(|info| competitor_row(info, &cases, execs, &costs)).collect();
-    let case_rows = cases.iter().map(|case| case_row(case, execs, &costs)).collect();
+    let rows = competitors.iter().map(|info| competitor_row(info, &cases, execs, &costs, repeat)).collect();
+    let case_rows = cases.iter().map(|case| case_row(case, execs, &costs, repeat)).collect();
     let leak_suspects = execs
         .iter()
         .flat_map(|exec| exec.leak_suspects.iter().map(|leak| LeakRow { case: exec.case.clone(), competitor: exec.competitor.id.clone(), leak: leak.clone() }))
@@ -419,20 +428,23 @@ pub(crate) fn build(run_id: &str, run: &Value, execs: &[Exec], unreadable: Vec<S
     }
 }
 
-fn case_row(case: &str, execs: &[Exec], costs: &[ExecCost]) -> CaseRow {
+fn case_row(case: &str, execs: &[Exec], costs: &[ExecCost], repeat: u64) -> CaseRow {
     let mut groups: BTreeMap<String, Vec<(&Exec, &ExecCost)>> = BTreeMap::new();
     for (exec, cost) in execs.iter().zip(costs).filter(|(exec, _)| exec.case == case) {
         groups.entry(exec.competitor.id.clone()).or_default().push((exec, cost));
     }
-    let cells = groups.into_iter().map(|(id, runs)| (id, cell(&runs))).collect();
+    let cells = groups.into_iter().map(|(id, runs)| (id, cell(&runs, repeat))).collect();
     CaseRow { case: case.to_owned(), cells }
 }
 
-/// A célula de um competidor num caso; com uma execução, ela como está no registro.
+/// A célula de um competidor num caso; com uma execução, ela como está no registro. Com `repeat` > 1, a célula diz
+/// quantas das repetições têm registro.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "poucas execuções, tempo em segundos")]
-fn cell(runs: &[(&Exec, &ExecCost)]) -> Cell {
+fn cell(runs: &[(&Exec, &ExecCost)], repeat: u64) -> Cell {
     let graded: Vec<(&Exec, (f64, u64))> = runs.iter().filter_map(|(exec, _)| exec.graded().map(|grade| (*exec, grade))).collect();
     let (first, first_cost) = runs[0];
+    let repeated = repeat > 1 || runs.len() > 1;
+    let (counted, expected) = if repeated { (Some(runs.len()), (repeat > 1).then_some(repeat)) } else { (None, None) };
     if runs.len() == 1 {
         let grade = first.graded();
         return Cell {
@@ -442,7 +454,8 @@ fn cell(runs: &[(&Exec, &ExecCost)]) -> Cell {
             cost: first_cost.clone(),
             agent_s: first.agent_s,
             grade_note: first.grade_note.clone(),
-            runs: None,
+            runs: counted,
+            repeat: expected,
             variation: None,
         };
     }
@@ -467,7 +480,8 @@ fn cell(runs: &[(&Exec, &ExecCost)]) -> Cell {
         cost,
         agent_s: (!times.is_empty()).then(|| (times.iter().sum::<u64>() as f64 / times.len() as f64).round() as u64),
         grade_note: runs.iter().find_map(|(exec, _)| exec.grade_note.clone()),
-        runs: Some(runs.len()),
+        runs: counted,
+        repeat: expected,
         variation: spread(&pcts),
     }
 }
@@ -483,7 +497,7 @@ fn spread(pcts: &[f64]) -> Option<f64> {
 }
 
 #[allow(clippy::cast_precision_loss, reason = "poucas execuções")]
-fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs: &[ExecCost]) -> CompetitorRow {
+fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs: &[ExecCost], repeat: u64) -> CompetitorRow {
     let mine: Vec<(&Exec, &ExecCost)> = execs.iter().zip(costs).filter(|(exec, _)| exec.competitor.id == info.id).collect();
     let graded: Vec<(f64, u64, Option<u64>)> =
         mine.iter().filter_map(|(exec, _)| exec.graded().map(|(pct, regressions)| (pct, regressions, exec.agent_s))).collect();
@@ -501,9 +515,11 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
     let tokens_scope: BTreeSet<String> = mine.iter().filter_map(|(exec, _)| exec.tokens_scope.clone()).collect();
     let with_cost: Vec<(f64, &'static str)> = mine.iter().filter_map(|(_, cost)| cost.usd.zip(cost.source)).collect();
     let total_usd: f64 = with_cost.iter().map(|(usd, _)| usd).sum();
+    // Com repetição, o custo de um caso é o das execuções dele juntas.
+    let cases_with_cost: BTreeSet<&str> = mine.iter().filter(|(_, cost)| cost.usd.is_some()).map(|(exec, _)| exec.case.as_str()).collect();
     let cost = CostSummary {
         total_usd,
-        per_case_usd: (!with_cost.is_empty()).then(|| total_usd / with_cost.len() as f64),
+        per_case_usd: (!cases_with_cost.is_empty()).then(|| total_usd / cases_with_cost.len() as f64),
         with_cost: with_cost.len(),
         estimated: with_cost.iter().filter(|(_, source)| *source == "table_estimate").count(),
         without: mine
@@ -515,9 +531,23 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
     let times: Vec<u64> = graded.iter().filter_map(|(_, _, time)| *time).collect();
     // A nota de cada caso é a média das repetições com nota: o caso repetido não pesa mais que os outros.
     let mut by_case: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    let mut worst_regressions: BTreeMap<&str, u64> = BTreeMap::new();
     for (exec, _) in &mine {
-        if let Some((pct, _)) = exec.graded() {
+        if let Some((pct, regressions)) = exec.graded() {
             by_case.entry(exec.case.as_str()).or_default().push(pct);
+            let worst = worst_regressions.entry(exec.case.as_str()).or_default();
+            *worst = (*worst).max(regressions);
+        }
+    }
+    let mut missing_repeats: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    if repeat > 1 {
+        for case in cases {
+            let done: BTreeSet<u64> = mine.iter().filter(|(exec, _)| exec.case == *case).map(|(exec, _)| exec.repeat).collect();
+            let missing: Vec<u64> = (1..=repeat).filter(|k| !done.contains(k)).collect();
+            // Caso sem registro nenhum já sai em `missing_cases`.
+            if !done.is_empty() && !missing.is_empty() {
+                missing_repeats.insert(case.clone(), missing);
+            }
         }
     }
     let case_means: Vec<f64> = by_case.values().filter_map(|pcts| mean_tenths(pcts)).collect();
@@ -538,7 +568,7 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
         executions: mine.len(),
         graded: graded.len(),
         mean_pct: mean_tenths(&case_means),
-        regressions: graded.iter().map(|(_, regressions, _)| regressions).sum(),
+        regressions: worst_regressions.values().sum(),
         mean_agent_s: (!times.is_empty()).then(|| times.iter().sum::<u64>() as f64 / times.len() as f64),
         cost,
         tokens_scope: tokens_scope.into_iter().collect(),
@@ -547,6 +577,7 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
         missing_cases: cases.iter().filter(|case| !mine.iter().any(|(exec, _)| exec.case == **case)).cloned().collect(),
         variation_by_case,
         variation,
+        missing_repeats,
     }
 }
 
@@ -632,6 +663,14 @@ pub(crate) fn text(report: &Report) -> String {
         if !row.missing_cases.is_empty() {
             let _ = writeln!(out, "    sem registro: {}", row.missing_cases.join(", "));
         }
+        if !row.missing_repeats.is_empty() {
+            let items: Vec<String> = row
+                .missing_repeats
+                .iter()
+                .map(|(case, missing)| format!("{case} {}", missing.iter().map(|k| format!("r{k}")).collect::<Vec<_>>().join(", ")))
+                .collect();
+            let _ = writeln!(out, "    faltam: {}", items.join("; "));
+        }
     }
 
     out.push_str("\ncaso × competidor\n");
@@ -697,7 +736,14 @@ fn matrix(report: &Report) -> String {
                 _ => cell.status.clone(),
             };
             if let Some(runs) = cell.runs {
-                let _ = write!(text, " {runs}×");
+                match cell.repeat {
+                    Some(repeat) if (runs as u64) < repeat => {
+                        let _ = write!(text, " {runs}/{repeat}");
+                    }
+                    _ => {
+                        let _ = write!(text, " {runs}×");
+                    }
+                }
                 if let Some(spread) = cell.variation {
                     let _ = write!(text, " Δ{spread:.1}");
                 }
@@ -725,7 +771,7 @@ fn matrix(report: &Report) -> String {
     }
     out.push_str("  rN = regressões; — = sem registro\n");
     if report.cases.iter().any(|row| row.cells.values().any(|cell| cell.runs.is_some())) {
-        out.push_str("  N× = execuções juntas na célula (nota média, maior regressão, custo somado); Δ = maior nota menos a menor\n");
+        out.push_str("  N× = execuções juntas na célula (nota média, maior regressão, custo somado); k/N = só k das N repetições com registro; Δ = maior nota menos a menor\n");
     }
     if estimated {
         out.push_str("  * custo estimado pela tabela (o registro não tem custo)\n");
@@ -915,6 +961,27 @@ mod tests {
     }
 
     #[test]
+    fn missing_repetitions_are_listed_and_the_cell_says_how_many_ran() {
+        let (_dir, pricing) = pricing();
+        let a = competitor("a", "claude", "m");
+        let records = [record("C1", &a, 50.0, 0, &[], json!({"repeat": 1})), record("C2", &a, 70.0, 0, &[], json!({"repeat": 2}))];
+        let mut run = run(&[&a], &["C1", "C2", "C3"]);
+        run["repeat"] = json!(3);
+        let report = build("r", &run, &execs(&records), Vec::new(), &pricing);
+        let row = &report.competitors[0];
+        assert_eq!(row.missing_repeats, BTreeMap::from([("C1".to_owned(), vec![2, 3]), ("C2".to_owned(), vec![1, 3])]));
+        assert_eq!(row.missing_cases, ["C3"]);
+        let cell = &report.cases[0].cells["a"];
+        assert_eq!((cell.runs, cell.repeat, cell.pct), (Some(1), Some(3), Some(50.0)));
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["competitors"][0]["missing_repeats"], json!({"C1": [2, 3], "C2": [1, 3]}));
+        let text = text(&report);
+        assert!(text.contains("    faltam: C1 r2, r3; C2 r1, r3\n"), "{text}");
+        assert!(text.contains("50.0% r0 1/3 US$ 1.00"), "{text}");
+        assert!(text.contains("k/N = só k das N repetições com registro"), "{text}");
+    }
+
+    #[test]
     fn zero_money_has_no_sign() {
         assert_eq!((usd(-0.0), usd(-0.001), usd(0.0), usd(1.234), usd(-1.5)), ("US$ 0.00".into(), "US$ 0.00".into(), "US$ 0.00".into(), "US$ 1.23".into(), "US$ -1.50".into()));
     }
@@ -936,6 +1003,8 @@ mod tests {
         assert_eq!(row.mean_pct, Some(82.5));
         assert_eq!(row.variation_by_case, BTreeMap::from([("C1".to_owned(), 30.0)]));
         assert_eq!(row.variation, Some(Variation { mean: 30.0, max: 30.0, n_cases: 1 }));
+        // Regressões: a maior de cada caso (C1 1, C2 0); custo por caso: US$ 4 em dois casos, não em quatro execuções.
+        assert_eq!((row.regressions, row.cost.per_case_usd), (1, Some(2.0)));
         let cell = &report.cases[0].cells["a"];
         assert_eq!((cell.pct, cell.regressions, cell.runs, cell.variation), (Some(65.0), Some(1), Some(3), Some(30.0)));
         // t::y falhou numa repetição de a só: não é suspeito; t::x falhou em todas as de a e na de b.
