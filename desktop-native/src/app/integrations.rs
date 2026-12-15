@@ -229,6 +229,11 @@ impl IntegrationItem {
         matches!(self.transport, Transport::Unknown) || matches!(self.auth, AuthConfig::Unknown)
     }
 
+    /// Token pessoal ainda não salvo: o caminho é a edição, que tipo desconhecido não abre.
+    fn offers_token(&self) -> bool {
+        self.auth == AuthConfig::Bearer && self.status == IntegrationStatus::AuthRequired && !self.is_unknown()
+    }
+
     /// Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar no serviço nativo.
     fn is_oauth(&self) -> bool {
         matches!(
@@ -1479,7 +1484,7 @@ impl IntegrationsPage {
         });
 
         // Token pessoal ainda não salvo: o caminho é a edição, onde fica o campo do token.
-        let token_btn = (item.auth == AuthConfig::Bearer && item.status == IntegrationStatus::AuthRequired).then(|| {
+        let token_btn = item.offers_token().then(|| {
             let token_item = item.clone();
             let token_preset = self.preset_for(item.preset.as_deref());
             Button::new(SharedString::from(format!("integrations-token-{id}")))
@@ -5016,6 +5021,19 @@ mod tests {
         ]}))
         .expect("catálogo com tipo desconhecido");
         assert_eq!(catalog.presets[0].auth_kind, PresetAuthKind::Unknown);
+    }
+
+    #[test]
+    fn add_token_is_offered_only_for_a_known_bearer_integration_without_token() {
+        let list: IntegrationsListResponse = serde_json::from_value(json!({ "integrations": [
+            { "id": "github", "name": "GitHub", "status": "auth_required",
+              "transport": { "kind": "remote_http", "url": "https://x" }, "auth": { "kind": "bearer" } },
+            { "id": "futura", "name": "Futura", "status": "auth_required",
+              "transport": { "kind": "websocket", "url": "wss://x" }, "auth": { "kind": "bearer" } }
+        ]}))
+        .expect("lista com bearer conhecida e desconhecida");
+        assert!(list.integrations[0].offers_token());
+        assert!(!list.integrations[1].offers_token(), "tipo desconhecido não abre a edição do token");
     }
 
     #[test]
