@@ -22,7 +22,7 @@ export interface MemoryConfig {
   openrouter_available?: boolean;
   claude_harness_available?: boolean;
   codex_harness_available?: boolean;
-  /** Busca por texto e significado em todos os projetos e camadas. */
+  /** Busca por texto e significado em todos os projetos. */
   semantic?: boolean;
   semantic_available?: boolean;
   first_prompt?: boolean;

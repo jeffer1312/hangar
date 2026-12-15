@@ -19,10 +19,11 @@ use serde_json::{Value, json};
 
 use crate::mcp::identity;
 use crate::routes::AppState;
+mod shared;
+
 pub(crate) mod embedding;
 pub(crate) mod recall;
 pub(crate) mod replication;
-mod shared;
 pub(crate) mod summary;
 pub(crate) mod team;
 
@@ -43,7 +44,7 @@ struct Change {
     summary_fallback: Option<FallbackChange>,
     api_id: Option<String>,
     storage_dir: Option<String>,
-    /// Busca por significado em todos os projetos e camadas desta máquina.
+    /// Busca por significado em todos os projetos desta máquina (as camadas ficam só com texto).
     #[serde(default)]
     semantic: Option<bool>,
     /// Inclui termos do primeiro pedido de cada conversa na busca por significado.
@@ -95,6 +96,11 @@ async fn apply_change(
     let semantic_change = change.semantic.is_some() || change.first_prompt.is_some();
     let reindex = change.storage_dir.is_some() || semantic_change;
     let value = tokio::task::spawn_blocking(move || {
+        // Uma tela aberta antes de a memória ser desligada (aqui ou noutra máquina) não a
+        // religa ao trocar a busca; ligar continua sendo um pedido só de ligar.
+        if semantic_change && settings::read(&hangar_dir)?.enabled != change.enabled {
+            return Err(Error::Conflict);
+        }
         let summary_model = change.summary_model.map(|raw| {
             let trimmed = raw.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -176,19 +182,28 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let outcome = match change {
         Some(change) => {
             let _choices = st.memory_sync.choices.lock().await;
-            let shared = change.storage_dir.is_none() || change.summary.is_some();
+            // A pasta é de cada máquina: só ela não vai às outras.
+            let shared = change.storage_dir.is_none()
+                || change.summary.is_some()
+                || change.summary_model.is_some()
+                || change.summary_fallback.is_some()
+                || change.semantic.is_some()
+                || change.first_prompt.is_some();
             // Sem a chave do OpenRouter nesta máquina, a escolha feita aqui não tem como valer.
             let result = if change.semantic == Some(true) && !semantic_available {
                 Err(Error::Conflict)
             } else {
                 apply_change(&st, &apis, change).await
             };
-            if result.is_ok() && shared {
-                // As outras máquinas do dono recebem a escolha na próxima volta da sincronização.
-                let _ = shared::changed(&st.hangar_dir, &st.current_server_id());
-                st.memory_sync.wake.notify_one();
-            }
-            result
+            // As outras máquinas do dono recebem a escolha na próxima volta da sincronização.
+            // Sem o carimbo, o erro volta à tela: a escolha já vale aqui, e repeti-la o grava.
+            result.and_then(|value| {
+                if shared {
+                    shared::changed(&st.hangar_dir, &st.current_server_id())?;
+                    st.memory_sync.wake.notify_one();
+                }
+                Ok(value)
+            })
         }
         None => settings::read(&st.hangar_dir),
     };

@@ -22,6 +22,10 @@ use super::{AppState, Change, FallbackChange, failure, replication, summary};
 pub(super) const PATH: &str = "/api/memory/settings/peer";
 const FILE: &str = "settings-sync.json";
 
+/// Carimbo da linha de base: as escolhas que uma máquina já tinha antes da atualização perdem
+/// para qualquer escolha feita depois, mesmo que ela entre na frota mais tarde.
+const BASELINE: i64 = 1;
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stamp {
@@ -30,6 +34,10 @@ struct Stamp {
     #[serde(default)]
     origin: String,
     pushed: BTreeMap<String, i64>,
+    /// A escolha recebida de outra máquina, repassada como chegou: o que esta máquina deixou
+    /// de aplicar (modo sem a API aqui) não muda o conteúdo dessa versão para as demais.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relayed: Option<Choices>,
 }
 
 impl Stamp {
@@ -38,17 +46,37 @@ impl Stamp {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Shared {
-    stamp: i64,
-    origin: String,
+struct Choices {
     enabled: bool,
     summary: settings::SummaryMode,
     summary_model: Option<String>,
     summary_fallback: Option<settings::SummaryFallback>,
     semantic: bool,
     first_prompt: bool,
+}
+
+impl Choices {
+    fn local(current: settings::Settings) -> Self {
+        let (semantic, first_prompt) = current.semantic_choice();
+        Self {
+            enabled: current.enabled,
+            summary: current.summary,
+            summary_model: current.summary_model,
+            summary_fallback: current.summary_fallback,
+            semantic,
+            first_prompt,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Shared {
+    stamp: i64,
+    origin: String,
+    choices: Choices,
 }
 
 fn read(hangar_dir: &Path) -> Result<Stamp, Error> {
@@ -67,7 +95,7 @@ fn write(hangar_dir: &Path, value: &Stamp) -> Result<(), Error> {
     Ok(atomic_write(&dir.join(FILE), &data)?)
 }
 
-/// Marca uma escolha feita nesta máquina para ir às outras.
+/// Marca uma escolha feita nesta máquina para ir às outras. Chamar sob a trava das escolhas.
 pub(super) fn changed(hangar_dir: &Path, machine: &str) -> Result<(), Error> {
     let previous = read(hangar_dir)?.stamp;
     let now = chrono::Utc::now().timestamp_millis();
@@ -77,49 +105,54 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str) -> Result<(), Error> {
             stamp: now.max(previous.saturating_add(1)),
             origin: machine.to_owned(),
             pushed: BTreeMap::new(),
+            relayed: None,
         },
     )
 }
 
 /// Entrega a escolha mais recente às máquinas da frota que ainda não a confirmaram.
 pub(super) async fn push(st: &AppState) -> Result<(), Error> {
-    let mut stamp = read(&st.hangar_dir)?;
-    if stamp.stamp == 0 {
-        // Logo depois da atualização nenhuma máquina tem carimbo: a que tem a memória ligada
-        // manda as escolhas dela sem esperar que o dono mude alguma.
-        if !settings::read(&st.hangar_dir)?.enabled {
+    let (_, peers) = replication::fleet(st);
+    // A versão e o conteúdo se leem juntos: uma escolha gravada no meio não sai com o carimbo
+    // da anterior. A trava fica de fora da rede.
+    let (mut stamp, missing, shared) = {
+        let _choices = st.memory_sync.choices.lock().await;
+        let mut stamp = read(&st.hangar_dir)?;
+        if stamp.stamp == 0 {
+            // Logo depois da atualização nenhuma máquina tem carimbo: a que tem a memória ligada
+            // manda as escolhas dela sem esperar que o dono mude alguma.
+            if !settings::read(&st.hangar_dir)?.enabled {
+                return Ok(());
+            }
+            stamp = Stamp {
+                stamp: BASELINE,
+                origin: st.current_server_id(),
+                ..Stamp::default()
+            };
+            write(&st.hangar_dir, &stamp)?;
+        }
+        let missing: Vec<_> = peers
+            .into_iter()
+            .filter(|peer| {
+                stamp
+                    .pushed
+                    .get(peer)
+                    .is_none_or(|sent| *sent < stamp.stamp)
+            })
+            .collect();
+        if missing.is_empty() {
             return Ok(());
         }
-        let _choices = st.memory_sync.choices.lock().await;
-        if read(&st.hangar_dir)?.stamp == 0 {
-            changed(&st.hangar_dir, &st.current_server_id())?;
-        }
-        stamp = read(&st.hangar_dir)?;
-    }
-    let (_, peers) = replication::fleet(st);
-    let missing: Vec<_> = peers
-        .into_iter()
-        .filter(|peer| {
-            stamp
-                .pushed
-                .get(peer)
-                .is_none_or(|sent| *sent < stamp.stamp)
-        })
-        .collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let current = settings::read(&st.hangar_dir)?;
-    let (semantic, first_prompt) = current.semantic_choice();
-    let shared = Shared {
-        stamp: stamp.stamp,
-        origin: stamp.origin.clone(),
-        enabled: current.enabled,
-        summary: current.summary,
-        summary_model: current.summary_model,
-        summary_fallback: current.summary_fallback,
-        semantic,
-        first_prompt,
+        let choices = match &stamp.relayed {
+            Some(choices) => choices.clone(),
+            None => Choices::local(settings::read(&st.hangar_dir)?),
+        };
+        let shared = Shared {
+            stamp: stamp.stamp,
+            origin: stamp.origin.clone(),
+            choices,
+        };
+        (stamp, missing, shared)
     };
     let mut delivered = false;
     for peer in missing {
@@ -161,28 +194,33 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
     }
     let apis = summary::available_apis(st).await;
     let api_id = apis.dictation.as_ref().map(|(id, _)| id.clone());
+    let choices = &shared.choices;
     // A conta escolhida é desta máquina e não vale nas outras; a CLI precisa existir aqui.
-    let summary = match &shared.summary {
+    let summary = match &choices.summary {
         settings::SummaryMode::Account { .. } => false,
         settings::SummaryMode::Harness { provider } => apis.harness(provider),
         mode => apis.serves(mode, api_id.as_deref()),
     }
-    .then(|| shared.summary.clone());
-    let fallback = match shared.summary_fallback {
+    .then(|| choices.summary.clone());
+    // O modelo acompanha o modo: com o modo daqui mantido, o modelo daqui também fica.
+    let summary_model = summary
+        .is_some()
+        .then(|| choices.summary_model.clone().unwrap_or_default());
+    let fallback = match &choices.summary_fallback {
         None => Some(FallbackChange {
             provider: String::new(),
             model: None,
         }),
         Some(fb) if apis.harness(&fb.provider) => Some(FallbackChange {
-            provider: fb.provider,
-            model: fb.model,
+            provider: fb.provider.clone(),
+            model: fb.model.clone(),
         }),
         Some(_) => None,
     };
     // Ligar ou desligar vai sozinho: a gravação recusa trocar o estado e editar no mesmo pedido.
-    if settings::read(&st.hangar_dir)?.enabled != shared.enabled {
+    if settings::read(&st.hangar_dir)?.enabled != choices.enabled {
         let toggle = Change {
-            enabled: shared.enabled,
+            enabled: choices.enabled,
             summary: None,
             summary_model: None,
             summary_fallback: None,
@@ -193,29 +231,34 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
         };
         super::apply_change(st, &apis, toggle).await?;
     }
-    if shared.enabled {
+    if choices.enabled {
         let change = Change {
             enabled: true,
             summary,
-            summary_model: Some(shared.summary_model.unwrap_or_default()),
+            summary_model,
             summary_fallback: fallback,
             api_id,
             storage_dir: None,
             // A escolha fica guardada mesmo sem a chave aqui: a busca por significado começa
             // sozinha quando esta máquina tiver a chave do OpenRouter.
-            semantic: Some(shared.semantic),
-            first_prompt: Some(shared.first_prompt),
+            semantic: Some(choices.semantic),
+            first_prompt: Some(choices.first_prompt),
         };
         super::apply_change(st, &apis, change).await?;
     }
-    let (_, peers) = replication::fleet(st);
-    let pushed = peers.into_iter().map(|peer| (peer, shared.stamp)).collect();
+    // Só quem fez a escolha já a tem: as outras máquinas recebem também desta, que confirma
+    // cada uma depois de entregar.
+    let pushed = (shared.origin != st.current_server_id())
+        .then(|| (shared.origin.clone(), shared.stamp))
+        .into_iter()
+        .collect();
     write(
         &st.hangar_dir,
         &Stamp {
             stamp: shared.stamp,
             origin: shared.origin,
             pushed,
+            relayed: Some(shared.choices),
         },
     )?;
     Ok(true)

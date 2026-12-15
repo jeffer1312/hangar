@@ -317,6 +317,22 @@ async fn memory_meaning_search_is_refused_without_the_key() {
 }
 
 #[tokio::test]
+async fn a_search_choice_from_a_screen_opened_before_the_memory_was_turned_off_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    headless(home, "alpha");
+    let app = app(home);
+    config_request(&app, Some(json!({"enabled":false})), StatusCode::OK).await;
+    for change in [
+        json!({"enabled":true,"semantic":false}),
+        json!({"enabled":true,"first_prompt":true}),
+    ] {
+        config_request(&app, Some(change), StatusCode::CONFLICT).await;
+    }
+    assert!(!hangar_memory::settings::read(home).unwrap().enabled);
+}
+
+#[tokio::test]
 async fn memory_first_prompt_same_turn_once_and_after_stop_is_silent() {
     let tmp = tempfile::tempdir().unwrap();
     headless(tmp.path(), "alpha");

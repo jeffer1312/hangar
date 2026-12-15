@@ -271,7 +271,12 @@ pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error
         }
         // Um backup pode reenviar o mesmo prefixo com texto que antes não era vigente.
         if end.seq <= cursor.seq {
-            if !batch.frames.is_empty() {
+            if batch.frames.is_empty() {
+                // Versões que a versão anterior deixou em conflito também se resolvem aqui.
+                if journal.conflicted() {
+                    journal.settle(store)?;
+                }
+            } else {
                 journal.accept(store, channel, cursor.seq, Vec::new(), batch.frames)?;
                 Journal::open(store)?.settle(store)?;
             }

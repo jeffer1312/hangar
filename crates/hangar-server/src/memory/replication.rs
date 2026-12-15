@@ -232,14 +232,16 @@ impl Book {
         peer: &str,
         scope: &str,
     ) -> Result<usize, Error> {
-        if let Some(index) = self
-            .links
-            .iter()
-            .position(|v| v.local.scope() == scope && v.local.peer() == peer)
-        {
+        if let Some(index) = self.links.iter().position(|v| {
+            v.local.scope() == scope && v.local.peer() == peer && v.local.machine() == machine
+        }) {
             key.verify_local(&self.links[index].local)?;
             return Ok(index);
         }
+        // O cartão emitido com o nome anterior desta máquina dá lugar a um novo.
+        self.links.retain(|v| {
+            !(v.local.scope() == scope && v.local.peer() == peer && v.local.machine() != machine)
+        });
         // O depósito é escolhido por máquina: o projeto novo usa o mesmo dos outros com ela.
         let relay = self
             .links

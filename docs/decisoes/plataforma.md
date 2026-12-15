@@ -818,7 +818,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   distinta. O registro fica fora da memória privada, da captura e do Sonho.
   [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
 - **Busca por significado na memória privada é uma escolha só.** O dono escolhe entre só texto
-  e texto e significado nas configurações da memória, para todos os projetos e camadas. A consulta e a
+  e texto e significado nas configurações da memória, para todos os projetos. A consulta e a
   indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
   locais. A falta de um índice completo e compatível mantém a busca por texto.
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
@@ -7445,8 +7445,9 @@ ligada da frota diferente dela e que é para ela. O cartão não prova sozinho d
 quem tem a credencial de dono já grava e apaga notas por outras rotas; abre o mesmo projeto pelo identificador
 (o projeto nasce do remoto do Git, igual nas duas máquinas) e responde com o próprio cartão. As duas
 ofertas ao mesmo tempo terminam no mesmo canal. O depósito é escolhido por máquina: vale para
-todos os projetos e camadas ligados a ela, e o projeto novo já nasce com ele. A cifra dos envelopes, os recibos e o depósito não
-mudam. Tirar a máquina do `peers.json` faz a outra recusar os lotes e novas ofertas dela.
+todos os projetos e camadas ligados a ela, e o projeto novo já nasce com ele; o primeiro vínculo de um
+projeto ainda pede a resposta direta da outra máquina. A cifra dos envelopes, os recibos e o depósito não
+mudam. Trocar o nome desta máquina na frota refaz os vínculos com um cartão novo. Tirar a máquina do `peers.json` faz a outra recusar os lotes e novas ofertas dela.
 
 Duas versões concorrentes da mesma nota não esperam mais escolha: as duas máquinas escolhem a de
 data mais recente (empate pelo hash) e gravam a mesma entrada de junção, e a outra versão fica no
@@ -7456,10 +7457,14 @@ lote recebido ou ao consultar o estado da sincronização.
 As escolhas da memória (ligada, modo, modelo e reserva dos resumos, busca por significado e envio
 do primeiro pedido) vão às outras máquinas por `POST /api/memory/settings/peer`, com carimbo em
 milissegundos e a máquina de origem para desempatar; vale a escolha mais nova. Um modo de resumo
-que depende do que a outra máquina não tem (API, conta) fica como estava lá. A busca por significado
+que depende do que a outra máquina não tem (API, conta, CLI) fica como estava lá, com o modelo dela; quem
+recebe repassa a escolha às demais como chegou e confirma só as máquinas a que entregou. A busca por significado
 escolhida chega também à máquina sem a chave do OpenRouter, que continua só com texto até ter a
-chave. A pasta das memórias é de cada máquina. Logo depois da atualização, sem carimbo em nenhuma
-máquina, a que tem a memória ligada manda as escolhas dela na primeira volta.
+chave; as camadas Pessoal e Conhecimento continuam só com texto e não são indexadas. A pasta das memórias é
+de cada máquina. Logo depois da atualização, sem carimbo em nenhuma máquina, a que tem a memória ligada
+manda as escolhas dela na primeira volta como linha de base, que perde para qualquer escolha feita depois.
+A tela que troca a busca com a memória já desligada recebe recusa, e o carimbo que falha ao ser gravado
+volta como erro.
 
 ## Decisões da equipe por projeto (13/12/2026)
 

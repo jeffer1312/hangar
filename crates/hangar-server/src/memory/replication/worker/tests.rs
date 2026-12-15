@@ -709,6 +709,67 @@ async fn after_the_update_a_machine_with_the_memory_on_sends_its_choices() {
     );
 }
 
+#[tokio::test]
+async fn a_choice_made_before_the_update_loses_to_one_made_after_it() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(&a, json!({"enabled":true,"summary":"manual"})).await;
+    configure(&b, json!({"enabled":true,"summary":"session"})).await;
+    // A outra máquina volta da atualização sem carimbo, depois da escolha feita aqui.
+    fs::remove_file(b.st.hangar_dir.join("memory/settings-sync.json")).unwrap();
+    crate::memory::shared::push(&b.st).await.unwrap();
+    crate::memory::shared::push(&a.st).await.unwrap();
+    for machine in [&a, &b] {
+        assert_eq!(
+            settings::read(&machine.st.hangar_dir).unwrap().summary,
+            settings::SummaryMode::Manual
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_choice_received_from_one_machine_goes_on_unchanged_to_the_next() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let c = Machine::new("relay").await;
+    // A primeira máquina não alcança a terceira: só a do meio a entrega.
+    a.connect(&b);
+    b.connect(&a);
+    b.connect(&c);
+    c.connect(&b);
+    for machine in [&a, &b, &c] {
+        configure(machine, json!({"enabled":true,"summary":"session"})).await;
+    }
+    configure(
+        &a,
+        json!({"enabled":true,"summary":"manual",
+        "summary_fallback":{"provider":"claude","model":"haiku"}}),
+    )
+    .await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    crate::memory::shared::push(&b.st).await.unwrap();
+    assert_eq!(
+        settings::read(&c.st.hangar_dir).unwrap().summary,
+        settings::SummaryMode::Manual
+    );
+    // A do meio não tem a CLI do Claude e não aplicou a reserva, mas a repassa como chegou.
+    let relayed: Value = serde_json::from_slice(
+        &fs::read(c.st.hangar_dir.join("memory/settings-sync.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(relayed["relayed"]["summary_fallback"]["provider"], "claude");
+}
+
+#[test]
+fn the_label_offered_fits_what_the_other_machine_accepts() {
+    assert_eq!(super::offer_label("um\nprojeto"), "um projeto");
+    let long = "ç".repeat(200);
+    let offered = super::offer_label(&long);
+    assert!(offered.len() <= 256 && long.starts_with(&offered));
+}
+
 async fn configure(machine: &Machine, change: Value) {
     let app = memory::router(machine.st.clone());
     memory::tests::config_request(&app, Some(change), StatusCode::OK).await;

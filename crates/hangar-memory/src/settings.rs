@@ -1,4 +1,5 @@
 //! Opção exclusiva do dono. Consultar a beta desligada não cria o diretório da memória.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hangar_core::fs::{atomic_write, lock_file, read_replaced};
@@ -52,8 +53,8 @@ pub struct SemanticGrant {
 struct SemanticSettings {
     generation: u64,
     revision: u64,
-    #[serde(default, skip_serializing, rename = "projects")]
-    _projects: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    projects: BTreeMap<String, serde::de::IgnoredAny>,
     /// Escolha única que vale para todo projeto e camada desta máquina.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     all: Option<SemanticGrant>,
@@ -80,6 +81,33 @@ pub struct Settings {
     pub summary_fallback: Option<SummaryFallback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_dir: Option<String>,
+}
+
+impl Settings {
+    /// A concessão de um projeto, derivada da escolha única com um nonce por projeto para que
+    /// a suspensão de um envio incerto não pare os outros.
+    /// As camadas Pessoal e Conhecimento ficam fora: a busca delas ainda é só por texto, e
+    /// indexá-las pagaria vetores que nenhuma busca consulta.
+    pub fn semantic_grant(&self, project: &str) -> Option<SemanticGrant> {
+        if crate::layer::Layer::from_id(project).is_some() {
+            return None;
+        }
+        let all = self.semantic_all.as_ref()?;
+        let derived = crate::fingerprint(format!("{}\0{project}", all.nonce).as_bytes());
+        Some(SemanticGrant {
+            first_prompt: all.first_prompt,
+            profile: all.profile.clone(),
+            nonce: derived[..32].to_owned(),
+        })
+    }
+
+    /// A escolha única: busca por significado ligada e, com ela, o envio do primeiro pedido.
+    #[must_use]
+    pub fn semantic_choice(&self) -> (bool, bool) {
+        self.semantic_all
+            .as_ref()
+            .map_or((false, false), |grant| (true, grant.first_prompt))
+    }
 }
 
 /// Pasta raiz onde ficam os acervos privados por projeto (`<storage_dir>/<project_id>` ou
@@ -545,7 +573,7 @@ fn remove_if_present(file: &Path) -> Result<(), Error> {
     }
 }
 
-/// Liga ou desliga a busca por significado em todos os projetos e camadas de uma vez.
+/// Liga ou desliga a busca por significado em todos os projetos de uma vez.
 /// Chamar sob a trava de [with_enabled].
 ///
 /// # Errors
@@ -555,42 +583,28 @@ pub fn set_semantic_all(hangar_dir: &Path, enable: bool, first_prompt: bool) -> 
     if !state.enabled {
         return Err(Error::Disabled);
     }
+    let root = hangar_dir.join("memory");
     let current = state.semantic_all.as_ref().map(|grant| grant.first_prompt);
-    if current == enable.then_some(first_prompt) {
+    // A permissão antiga por projeto voltaria a valer se o dono voltasse à versão anterior.
+    let legacy = !enable
+        && read_semantic(&root, state.generation).is_some_and(|file| !file.projects.is_empty());
+    if current == enable.then_some(first_prompt) && !legacy {
         return Ok(());
     }
     state.semantic_all = enable.then(|| SemanticGrant {
         first_prompt,
         profile: crate::semantic::PROFILE.to_owned(),
-        nonce: hangar_core::ids::random_hex(16),
+        // Só o primeiro pedido mudou: o nonce fica, e um lote sem recibo continua suspenso.
+        nonce: state
+            .semantic_all
+            .take()
+            .map_or_else(|| hangar_core::ids::random_hex(16), |grant| grant.nonce),
     });
     state.semantic_revision = state
         .semantic_revision
         .checked_add(1)
         .ok_or(Error::Unavailable)?;
-    write_semantic(&hangar_dir.join("memory"), &state)
-}
-
-impl Settings {
-    /// A concessão de um projeto, derivada da escolha única com um nonce por projeto para que
-    /// a suspensão de um envio incerto não pare os outros.
-    pub fn semantic_grant(&self, project: &str) -> Option<SemanticGrant> {
-        let all = self.semantic_all.as_ref()?;
-        let derived = crate::fingerprint(format!("{}\0{project}", all.nonce).as_bytes());
-        Some(SemanticGrant {
-            first_prompt: all.first_prompt,
-            profile: all.profile.clone(),
-            nonce: derived[..32].to_owned(),
-        })
-    }
-
-    /// A escolha única: busca por significado ligada e, com ela, o envio do primeiro pedido.
-    #[must_use]
-    pub fn semantic_choice(&self) -> (bool, bool) {
-        self.semantic_all
-            .as_ref()
-            .map_or((false, false), |grant| (true, grant.first_prompt))
-    }
+    write_semantic(&root, &state)
 }
 
 fn write_semantic(root: &Path, settings: &Settings) -> Result<(), Error> {
@@ -601,7 +615,7 @@ fn write_semantic(root: &Path, settings: &Settings) -> Result<(), Error> {
     let data = serde_json::to_vec(&SemanticSettings {
         generation: settings.generation,
         revision: settings.semantic_revision,
-        _projects: serde::de::IgnoredAny,
+        projects: BTreeMap::new(),
         all: settings.semantic_all.clone(),
     })
     .map_err(|_| Error::Invalid)?;
@@ -762,7 +776,6 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let first = set(dir, true).unwrap();
-        let project = crate::fingerprint(b"repo");
         with_enabled(dir, first.generation, |_| {
             set_semantic_all(dir, true, false)
         })
@@ -786,6 +799,65 @@ mod tests {
             let current = read(dir).unwrap();
             assert_eq!(current.enabled, enabled);
             assert!(current.semantic_all.is_none());
+        }
+    }
+
+    #[test]
+    fn changing_only_the_first_prompt_keeps_the_grant_of_a_suspended_batch() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let on = set(dir, true).unwrap();
+        let project = crate::fingerprint(b"repo");
+        for first_prompt in [false, true] {
+            with_enabled(dir, on.generation, |_| {
+                set_semantic_all(dir, true, first_prompt)
+            })
+            .unwrap();
+        }
+        let after = read(dir).unwrap().semantic_grant(&project).unwrap();
+        assert!(after.first_prompt);
+        with_enabled(dir, on.generation, |_| set_semantic_all(dir, true, false)).unwrap();
+        assert_eq!(
+            read(dir).unwrap().semantic_grant(&project).unwrap().nonce,
+            after.nonce
+        );
+    }
+
+    #[test]
+    fn text_only_removes_the_old_project_grants_kept_for_the_previous_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let on = set(dir, true).unwrap();
+        let path = dir.join("memory/semantic.json");
+        let project = crate::fingerprint(b"repo");
+        let legacy = serde_json::json!({
+            "generation": on.generation,
+            "revision": 1,
+            "projects": {project: {"profile": crate::semantic::PROFILE, "nonce": "0".repeat(32)}},
+        });
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        assert_eq!(read(dir).unwrap().semantic_choice(), (false, false));
+        with_enabled(dir, on.generation, |_| set_semantic_all(dir, false, false)).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.get("projects").is_none());
+        assert!(read(dir).unwrap().semantic_revision > 1);
+    }
+
+    #[test]
+    fn the_layers_stay_out_of_the_meaning_search() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let on = set(dir, true).unwrap();
+        with_enabled(dir, on.generation, |_| set_semantic_all(dir, true, false)).unwrap();
+        let current = read(dir).unwrap();
+        assert!(
+            current
+                .semantic_grant(&crate::fingerprint(b"repo"))
+                .is_some()
+        );
+        for layer in crate::layer::Layer::EXTRA {
+            assert!(current.semantic_grant(&layer.id().unwrap()).is_none());
         }
     }
 

@@ -409,12 +409,19 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         // Entre lotes seguidos, só os projetos que ainda têm o que indexar; um aviso de mudança
         // ou a volta normal revisam todos.
         let mut busy: Option<HashSet<String>> = None;
+        // Os passes rápidos não adiam para sempre um projeto que saiu de um bloqueio vencido.
+        let mut full_pass = Instant::now();
         loop {
             let woken = tokio::select! {
                 _ = tokio::time::sleep(wait) => false,
                 _ = st.embeddings.wake.notified() => true,
             };
-            let only = busy.take().filter(|_| !woken);
+            let only = busy
+                .take()
+                .filter(|_| !woken && full_pass.elapsed() < Duration::from_secs(30));
+            if only.is_none() {
+                full_pass = Instant::now();
+            }
             wait = Duration::from_secs(30);
             let Ok(config) = settings::read(&st.hangar_dir) else {
                 continue;

@@ -96,7 +96,7 @@ function Controls({server,onChanged}: {server: Server; onChanged: () => Promise<
   </>;
 }
 
-/** Uma escolha só, para todos os projetos e camadas, que vai junto para as outras máquinas. */
+/** Uma escolha só, para todos os projetos, que vai junto para as outras máquinas. */
 function Search({server, config, busy, request}: {
   server: Server; config: MemoryConfig; busy: boolean; request: (patch?: MemoryConfigChange) => Promise<void>;
 }) {

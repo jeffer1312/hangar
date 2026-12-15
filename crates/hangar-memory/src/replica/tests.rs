@@ -441,8 +441,8 @@ fn undo_of_one_conflicting_import_restores_the_remaining_version() {
     }
 }
 
-#[test]
-fn versions_left_in_conflict_by_an_older_version_are_settled_on_status() {
+/// Duas versões da mesma nota aceitas como a versão anterior fazia, sem a escolha automática.
+fn left_in_conflict() -> (tempfile::TempDir, Store, Store) {
     let dir = tempfile::tempdir().unwrap();
     let a = Store::new(&dir.path().join("desktop"));
     let b = Store::new(&dir.path().join("notebook"));
@@ -450,7 +450,6 @@ fn versions_left_in_conflict_by_an_older_version_are_settled_on_status() {
     send(&a, &b);
     edit(&a, "rota", 1, "Verde");
     edit(&b, "rota", 1, "Amarelo");
-    // Aceita o lote como a versão anterior fazia, sem a escolha automática.
     let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
     let mut end = transfer.after.clone();
     let mut chain = Vec::new();
@@ -465,8 +464,24 @@ fn versions_left_in_conflict_by_an_older_version_are_settled_on_status() {
             .accept(&b, CHANNEL, transfer.after.seq, chain, transfer.frames)
             .unwrap();
     }
+    (dir, a, b)
+}
+
+#[test]
+fn versions_left_in_conflict_by_an_older_version_are_settled_on_status() {
+    let (_dir, _a, b) = left_in_conflict();
     assert!(!settled(&b));
     assert_eq!(status(&b).unwrap().notes, 1);
     assert!(settled(&b));
     assert!(["Verde", "Amarelo"].contains(&b.get("rota").unwrap().body.as_str()));
+}
+
+#[test]
+fn versions_left_in_conflict_are_settled_by_an_empty_batch() {
+    let (_dir, a, b) = left_in_conflict();
+    assert!(!settled(&b));
+    let empty = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
+    assert!(empty.frames.is_empty());
+    apply(&b, CHANNEL, empty).unwrap();
+    assert!(settled(&b));
 }

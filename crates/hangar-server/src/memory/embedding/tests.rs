@@ -562,7 +562,7 @@ async fn memory_embedding_cascade_skips_remote_on_confident_local_and_escalates_
 }
 
 #[tokio::test]
-async fn one_settings_choice_turns_on_meaning_search_for_every_project_and_layer() {
+async fn one_settings_choice_turns_on_meaning_search_for_every_project_but_not_the_layers() {
     let temp = tempfile::tempdir().unwrap();
     let st = Arc::new(setup(temp.path()));
     create(&st, "Entrega");
@@ -589,16 +589,12 @@ async fn one_settings_choice_turns_on_meaning_search_for_every_project_and_layer
         .map(|(id, _)| id)
         .collect();
     let projects = hangar_memory::project::list_projects(&root).unwrap();
-    assert_eq!(ids.len(), projects.len());
-    assert!(ids.contains(&personal.id().unwrap()));
+    assert_eq!(ids.len(), projects.len() - 1);
+    // A camada é buscada só por texto: indexá-la pagaria vetores que nenhuma busca usa.
+    assert!(!ids.contains(&personal.id().unwrap()));
     // O primeiro pedido só entra com a escolha própria, também única para todos os projetos.
     assert_eq!(body["first_prompt"], false);
     choose(&api, json!({"enabled":true,"first_prompt":true})).await;
     let config = settings::read(&st.hangar_dir).unwrap();
-    assert!(
-        config
-            .semantic_grant(&personal.id().unwrap())
-            .unwrap()
-            .first_prompt
-    );
+    assert!(config.semantic_grant(&ids[0]).unwrap().first_prompt);
 }

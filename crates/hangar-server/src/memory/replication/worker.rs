@@ -118,12 +118,13 @@ pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Err
     if machine.is_empty() || peers.is_empty() {
         return Ok(());
     }
-    let wanted = peers.clone();
+    let (wanted, me) = (peers.clone(), machine.clone());
     let missing = locked(st, generation, move |root, book| {
+        // Um vínculo feito com outro nome desta máquina não vale mais e se refaz.
         let linked: HashSet<(&str, &str)> = book
             .links
             .iter()
-            .filter(|link| link.remote.is_some())
+            .filter(|link| link.remote.is_some() && link.local.machine() == me)
             .map(|link| (link.local.scope(), link.local.peer()))
             .collect();
         let mut missing = Vec::new();
@@ -160,7 +161,7 @@ pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Err
         .await?;
         let offer = protocol::Offer {
             card: local.encode()?,
-            label,
+            label: offer_label(&label),
         };
         let answer = match protocol::call::<protocol::Answer>(st, &peer, LINK, &offer).await {
             Ok(answer) => answer,
@@ -183,8 +184,20 @@ pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Err
         })
         .await?;
     }
-    st.memory_sync.wake.notify_one();
     Ok(())
+}
+
+/// O rótulo como a outra máquina aceita: sem caracteres de controle e com até 256 bytes. O
+/// rótulo guardado aqui e o escopo não mudam.
+fn offer_label(label: &str) -> String {
+    let mut clean = String::new();
+    for c in label.chars().map(|c| if c.is_control() { ' ' } else { c }) {
+        if clean.len() + c.len_utf8() > 256 {
+            break;
+        }
+        clean.push(c);
+    }
+    clean
 }
 
 async fn run(

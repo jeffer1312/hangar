@@ -702,7 +702,7 @@ impl Panel {
         Some(row.into_any_element())
     }
 
-    /// Uma escolha só, para todos os projetos e camadas, que vai junto para as outras máquinas.
+    /// Uma escolha só, para todos os projetos, que vai junto para as outras máquinas.
     fn search_rows(&self, config: &Config, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let selector = segments_where(
             "private-memory-search",
