@@ -746,39 +746,44 @@ fn field(label: String, control: impl IntoElement) -> Div {
 impl Hangar {
     /// O botão da barra de cima: ✦ Assistente e os cartões abertos.
     pub(super) fn render_assistant_button(&self, online: bool, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.assistant.open;
-        let count = self.assistant_open_cards();
-        let label = if count > 0 { format!("{}, {}", tr("assistant_title"), tr("assistant_open_cards").replace("{n}", &count.to_string())) }
-            else { tr("assistant_title") };
         let running = self.assistant_owner().is_some_and(|m| matches!(&m.status, Some(Ok(Some(s))) if s.running)) || self.assistant.busy.contains("run");
-        let ink = if on { theme::accent_text() } else { theme::muted() };
-        let ping = self.assistant.ping;
-        let badge = div().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(theme::accent())
-            .text_color(theme::on_accent()).text_size(px(10.5)).flex().items_center().justify_center().child(count.to_string());
-        // Cartão novo: o número pulsa duas vezes. A GPUI não escala `div`: cresce a pílula e a letra.
-        let badge = match ping.filter(|_| !cx.reduce_motion()) {
-            Some((seq, _)) => badge.with_animation(SharedString::from(format!("assistant-badge-{seq}")), Animation::new(motion::ASSISTANT_BADGE.duration()),
-                |el, t| { let bump = (t * std::f32::consts::TAU).sin().abs(); el.min_w(px(16. + 4. * bump)).h(px(16. + 4. * bump)).text_size(px(10.5 + 2. * bump)) })
-                .into_any_element(),
-            None => badge.into_any_element(),
-        };
-        Button::new("topbar-assistant")
-            .custom(ButtonCustomVariant::new(cx)
-                .color(if on { theme::accent_dim() } else { transparent_black() })
-                .foreground(if on { theme::accent_text() } else { theme::muted() })
-                .hover(theme::hover()).active(theme::hover()))
-            .h(px(26.)).px(px(8.)).rounded(px(6.)).disabled(!online).selected(on)
-            .when(on, |el| el.bg(theme::accent_dim()).border_1().border_color(theme::accent().opacity(0.35)))
-            .accessibility_label(label.clone()).tooltip(label)
-            .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
-                .child(AssistantMark::new("topbar-assistant-mark", 14., if running { MarkMode::Running } else { MarkMode::Still })
-                    .colors(ink, ink).ping(ping.map(|(_, at)| at)))
-                .child(tr("assistant_title"))
-                .when(count > 0, |el| el.child(badge)))
+        topbar_button(self.assistant.open, self.assistant_open_cards(), running, self.assistant.ping, online, cx)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)))
             .into_any_element()
     }
+}
 
+/// O botão ✦ Assistente da barra de cima com os cartões abertos, sem o clique; a novidade desenha o mesmo. `ping` é o
+/// cartão novo (sequência, quando): a marca solta o pulso e o número pulsa.
+pub(crate) fn topbar_button(on: bool, count: usize, running: bool, ping: Option<(u64, Instant)>, online: bool, cx: &App) -> Button {
+    let label = if count > 0 { format!("{}, {}", tr("assistant_title"), tr("assistant_open_cards").replace("{n}", &count.to_string())) }
+        else { tr("assistant_title") };
+    let ink = if on { theme::accent_text() } else { theme::muted() };
+    let badge = div().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(theme::accent())
+        .text_color(theme::on_accent()).text_size(px(10.5)).flex().items_center().justify_center().child(count.to_string());
+    // Cartão novo: o número pulsa duas vezes. A GPUI não escala `div`: cresce a pílula e a letra.
+    let badge = match ping.filter(|_| !cx.reduce_motion()) {
+        Some((seq, _)) => badge.with_animation(SharedString::from(format!("assistant-badge-{seq}")), Animation::new(motion::ASSISTANT_BADGE.duration()),
+            |el, t| { let bump = (t * std::f32::consts::TAU).sin().abs(); el.min_w(px(16. + 4. * bump)).h(px(16. + 4. * bump)).text_size(px(10.5 + 2. * bump)) })
+            .into_any_element(),
+        None => badge.into_any_element(),
+    };
+    Button::new("topbar-assistant")
+        .custom(ButtonCustomVariant::new(cx)
+            .color(if on { theme::accent_dim() } else { transparent_black() })
+            .foreground(if on { theme::accent_text() } else { theme::muted() })
+            .hover(theme::hover()).active(theme::hover()))
+        .h(px(26.)).px(px(8.)).rounded(px(6.)).disabled(!online).selected(on)
+        .when(on, |el| el.bg(theme::accent_dim()).border_1().border_color(theme::accent().opacity(0.35)))
+        .accessibility_label(label.clone()).tooltip(label)
+        .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
+            .child(AssistantMark::new("topbar-assistant-mark", 14., if running { MarkMode::Running } else { MarkMode::Still })
+                .colors(ink, ink).ping(ping.map(|(_, at)| at)))
+            .child(tr("assistant_title"))
+            .when(count > 0, |el| el.child(badge)))
+}
+
+impl Hangar {
     pub(super) fn render_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Ligado sozinho e nunca apresentado: a abertura aparece por cima uma vez.
         if matches!(self.assistant_view(), View::Ready(..)) && !self.assistant.onboarding_shown && !self.assistant_onboarding_seen() {
@@ -992,49 +997,59 @@ impl Hangar {
         in_column(super::linked_children::linked_frame().child(header).children(list)).py_1().into_any_element()
     }
 
-    /// Tarefa e ação no cartão de pedido da conversa (o de plano e opções): título na faixa, conteúdo e as ações embaixo.
+    /// Tarefa e ação no cartão de pedido da conversa, com Ocultar e a ação ligados.
     fn render_assistant_card(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.assistant.busy.contains(&card.id);
-        let (title, body, primary) = match &card.body {
-            CardBody::Task { title, context, cwd, provider, links } => {
-                let place: Vec<String> = cwd.iter().cloned().chain(provider.as_deref().map(|p| super::create::provider_name(p).to_owned())).collect();
-                (tr("assistant_card_task"), div().flex().flex_col().gap(px(6.))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title.clone()))
-                    .child(div().text_sm().text_color(theme::body_text()).whitespace_normal().child(context.clone()))
-                    .when(!place.is_empty(), |el| el.child(faint_line(place.join(" · "))))
-                    .children(links.iter().map(|link| faint_line(link.clone()))),
-                 tr("assistant_start"))
-            }
-            CardBody::Action { integration, tool, preview, .. } => (tr("assistant_card_action"), div().flex().flex_col().gap(px(6.))
-                    .child(faint_line(format!("{integration} · {tool}")))
-                    .child(div().p(px(10.)).rounded(px(8.)).bg(theme::inset()).font_family(theme::MONO).text_size(px(12.))
-                        .text_color(theme::text()).whitespace_normal().child(preview.clone())),
-                tr("assistant_approve")),
-        };
-        let id = card.id.clone();
-        let state = state_text(card).map(|text| {
-            let color = match card.state { CardState::Failed => theme::danger_text(), CardState::Uncertain => theme::warning(), _ => theme::muted() };
-            div().text_xs().text_color(color).whitespace_normal().child(text)
-        });
-        let error = self.assistant.card_errors.get(&card.id).cloned()
-            .map(|e| div().id(SharedString::from(format!("assistant-card-error-{id}"))).role(Role::Alert).text_xs()
-                .text_color(theme::danger_text()).whitespace_normal().child(e));
-        let buttons = card_open(card).then(|| {
-            let (hide, act, task) = (id.clone(), id.clone(), card.clone());
-            [Button::new(SharedString::from(format!("assistant-hide-{id}"))).small().ghost().label(tr("assistant_hide")).disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))),
-                Button::new(SharedString::from(format!("assistant-go-{id}"))).small().primary().label(primary).loading(busy).disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| match task.body {
-                        CardBody::Task { .. } => this.start_assistant_card(&task, window, cx),
-                        CardBody::Action { .. } => this.assistant_card_action(act.clone(), "approve", cx),
-                    }))]
-        });
-        let footer = div().flex().flex_wrap().items_center().gap_2()
-            .child(div().flex_1().min_w(px(120.)).flex().flex_col().gap_1().children(state).children(error))
-            .children(buttons.into_iter().flatten());
-        self.interaction_card(title, body.into_any_element(), footer.into_any_element())
+        let error = self.assistant.card_errors.get(&card.id).cloned();
+        let (hide, act, task) = (card.id.clone(), card.id.clone(), card.clone());
+        card_view(card, busy, error, |hide_button, go| [
+            hide_button.on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))),
+            go.on_click(cx.listener(move |this, _, window, cx| match task.body {
+                CardBody::Task { .. } => this.start_assistant_card(&task, window, cx),
+                CardBody::Action { .. } => this.assistant_card_action(act.clone(), "approve", cx),
+            })),
+        ])
     }
+}
 
+/// O cartão de pedido da conversa (o de plano e opções) para tarefa e ação: título na faixa, conteúdo e as ações
+/// embaixo. `wire` liga Ocultar e a ação principal; a novidade os deixa sem clique.
+pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: impl FnOnce(Button, Button) -> [Button; 2]) -> AnyElement {
+    let (title, body, primary) = match &card.body {
+        CardBody::Task { title, context, cwd, provider, links } => {
+            let place: Vec<String> = cwd.iter().cloned().chain(provider.as_deref().map(|p| super::create::provider_name(p).to_owned())).collect();
+            (tr("assistant_card_task"), div().flex().flex_col().gap(px(6.))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title.clone()))
+                .child(div().text_sm().text_color(theme::body_text()).whitespace_normal().child(context.clone()))
+                .when(!place.is_empty(), |el| el.child(faint_line(place.join(" · "))))
+                .children(links.iter().map(|link| faint_line(link.clone()))),
+             tr("assistant_start"))
+        }
+        CardBody::Action { integration, tool, preview, .. } => (tr("assistant_card_action"), div().flex().flex_col().gap(px(6.))
+                .child(faint_line(format!("{integration} · {tool}")))
+                .child(div().p(px(10.)).rounded(px(8.)).bg(theme::inset()).font_family(theme::MONO).text_size(px(12.))
+                    .text_color(theme::text()).whitespace_normal().child(preview.clone())),
+            tr("assistant_approve")),
+    };
+    let id = card.id.clone();
+    let state = state_text(card).map(|text| {
+        let color = match card.state { CardState::Failed => theme::danger_text(), CardState::Uncertain => theme::warning(), _ => theme::muted() };
+        div().text_xs().text_color(color).whitespace_normal().child(text)
+    });
+    let error = error
+        .map(|e| div().id(SharedString::from(format!("assistant-card-error-{id}"))).role(Role::Alert).text_xs()
+            .text_color(theme::danger_text()).whitespace_normal().child(e));
+    let buttons = card_open(card).then(|| wire(
+        Button::new(SharedString::from(format!("assistant-hide-{id}"))).small().ghost().label(tr("assistant_hide")).disabled(busy),
+        Button::new(SharedString::from(format!("assistant-go-{id}"))).small().primary().label(primary).loading(busy).disabled(busy),
+    ));
+    let footer = div().flex().flex_wrap().items_center().gap_2()
+        .child(div().flex_1().min_w(px(120.)).flex().flex_col().gap_1().children(state).children(error))
+        .children(buttons.into_iter().flatten());
+    interaction_card_view(title, body.into_any_element(), footer.into_any_element())
+}
+
+impl Hangar {
     /// O compositor da sessão (cartão, campo, seletor de modelo e Enviar) sem o que o Assistente não tem: pasta,
     /// organização, permissão, anexo e ditado. O rodapé troca pasta, branch e contexto pela agenda dele.
     fn render_assistant_composer(&mut self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

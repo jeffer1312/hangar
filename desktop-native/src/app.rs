@@ -126,6 +126,7 @@ pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use org_photo::person_photo;
 pub(crate) use costs::week_news;
+pub(crate) use assistant::{card_view as assistant_card_view, topbar_button as assistant_topbar_button};
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
@@ -484,6 +485,30 @@ fn column_padding() -> f32 { if COLUMN_FRAME.get() >= 1280. { 32. } else { 24. }
 
 /// Põe uma faixa na coluna da conversa: mesma margem e mesma largura das mensagens.
 fn in_column(el: impl IntoElement) -> Div { in_column_with(el, false) }
+
+/// O cartão de pedido que espera você (plano, opções, cartões do Assistente): título, conteúdo e as ações embaixo.
+pub(crate) fn interaction_card_view(title: String, body: AnyElement, footer: AnyElement) -> AnyElement {
+    if theme::before_themes() {
+        // Pedido que espera você: mesmo material do compositor (legível sobre papel de parede e vidro), com a
+        // moldura na cor escolhida em Aparência (destaque ou âmbar).
+        return in_column(div().p(px(14.)).rounded(px(14.)).border_1().border_color(theme::ask_highlight().opacity(0.55))
+                .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().gap(px(10.))
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(body).child(footer)).py_2()
+            .into_any_element();
+    }
+    // Pedido que espera você: superfície elevada com faixa e borda na cor escolhida em Aparência (destaque ou âmbar).
+    let header = div().flex().items_center().gap_2().px(px(14.)).py(px(10.)).bg(theme::ask_card_header_bg())
+        .border_b_1().border_color(theme::ask_highlight().opacity(0.28))
+        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text()).child(title));
+    in_column(div().rounded(px(14.)).overflow_hidden().border_1().border_color(theme::ask_card_border())
+            .bg(theme::ask_card_bg()).shadow(theme::card_shadow()).flex().flex_col()
+            .child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight()))
+            .child(header)
+            .child(div().p(px(14.)).flex().flex_col().gap(px(10.)).child(body).child(footer))).py_2()
+        .into_any_element()
+}
 
 /// O material das pílulas sobre a conversa ("Ir para o fim", a pergunta minimizada), sem ícone nem rótulo. O hover usa
 /// o mesmo material; o `hover()` do tema é translúcido na caixa solta.
@@ -7720,28 +7745,7 @@ impl Hangar {
             .into_any_element())
     }
 
-    fn interaction_card(&self, title: String, body: AnyElement, footer: AnyElement) -> AnyElement {
-        if theme::before_themes() {
-            // Pedido que espera você: mesmo material do compositor (legível sobre papel de parede e vidro), com a
-            // moldura na cor escolhida em Aparência (destaque ou âmbar).
-            return in_column(div().p(px(14.)).rounded(px(14.)).border_1().border_color(theme::ask_highlight().opacity(0.55))
-                    .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().gap(px(10.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                    .child(body).child(footer)).py_2()
-                .into_any_element();
-        }
-        // Pedido que espera você: superfície elevada com faixa e borda na cor escolhida em Aparência (destaque ou âmbar).
-        let header = div().flex().items_center().gap_2().px(px(14.)).py(px(10.)).bg(theme::ask_card_header_bg())
-            .border_b_1().border_color(theme::ask_highlight().opacity(0.28))
-            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text()).child(title));
-        in_column(div().rounded(px(14.)).overflow_hidden().border_1().border_color(theme::ask_card_border())
-                .bg(theme::ask_card_bg()).shadow(theme::card_shadow()).flex().flex_col()
-                .child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight()))
-                .child(header)
-                .child(div().p(px(14.)).flex().flex_col().gap(px(10.)).child(body).child(footer))).py_2()
-            .into_any_element()
-    }
+    fn interaction_card(&self, title: String, body: AnyElement, footer: AnyElement) -> AnyElement { interaction_card_view(title, body, footer) }
 
     /// `ts` é a hora da mensagem: só a que acabou de chegar abre a imagem com a revelação; a do histórico aparece direto.
     fn render_refs(&mut self, row: &str, refs: Vec<(Source, String, bool)>, ts: Option<f64>, cx: &mut Context<Self>) -> AnyElement {

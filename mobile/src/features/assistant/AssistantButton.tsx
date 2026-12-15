@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Pressable, Text } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useIsFocused, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -13,23 +13,32 @@ import * as m from '@hangar/core/src/paraglide/messages';
  * aparece com o Assistente (Beta) ligado na máquina dele. */
 export function AssistantButton() {
   const router = useRouter();
-  const { theme } = useUnistyles();
   // Coberta por outra tela, a inicial não anima.
   const focused = useIsFocused();
   const open = useAssistantLive((s) => openCardsTotal(s.byServer));
-  const pop = usePopStyle(open, focused);
   const servers = useServers((s) => s.servers);
   const activeId = useServers((s) => s.activeId);
   const beta = useAssistantBeta((s) => s.beta);
   useEffect(() => { void refreshAssistantBeta(servers, activeId); }, [servers, activeId]);
   if (!beta) return null;
   return (
-    <Pressable onPress={() => { haptic.selection(); router.push('/assistant' as never); }} style={styles.button} hitSlop={4}
+    <Pressable onPress={() => { haptic.selection(); router.push('/assistant' as never); }} hitSlop={4}
       accessibilityRole="button" accessibilityLabel={m.assistant_title()}
       accessibilityValue={open ? { text: m.assistant_open_cards({ count: open }) } : undefined}>
-      <AssistantMark size={22} color={open ? theme.tokens.accent.base : theme.tokens.text.secondary} active={focused} pulse={open} />
-      {open ? <Animated.View style={[styles.badge, pop]}><Text style={styles.count} maxFontSizeMultiplier={1.3}>{open}</Text></Animated.View> : null}
+      <AssistantButtonFace open={open} active={focused} />
     </Pressable>
+  );
+}
+
+/** O desenho do botão: a marca viva e o número de cartões abertos, que pulsa quando sobe. A novidade usa o mesmo. */
+export function AssistantButtonFace({ open, active, running = false }: { open: number; active: boolean; running?: boolean }) {
+  const { theme } = useUnistyles();
+  const pop = usePopStyle(open, active);
+  return (
+    <View style={styles.button}>
+      <AssistantMark size={22} color={open ? theme.tokens.accent.base : theme.tokens.text.secondary} active={active} pulse={open} running={running} />
+      {open ? <Animated.View style={[styles.badge, pop]}><Text style={styles.count} maxFontSizeMultiplier={1.3}>{open}</Text></Animated.View> : null}
+    </View>
   );
 }
 
