@@ -65,6 +65,12 @@ const EDITS = [
 ];
 
 function patchReactNative(mobileDir) {
+  const plugins = require(path.join(mobileDir, 'app.json')).expo.plugins;
+  const props = plugins.find((p) => Array.isArray(p) && p[0] === 'expo-build-properties');
+  // Sem compilar do código-fonte o binário sai sem a correção, e o crash voltaria calado.
+  if (props?.[1]?.ios?.buildReactNativeFromSource !== true) {
+    throw new Error('patch-react-native: o app.json perdeu ios.buildReactNativeFromSource; sem ele o ajuste não chega ao binário.');
+  }
   let pkg;
   try { pkg = require.resolve('react-native/package.json', { paths: [mobileDir] }); } catch { return 'absent'; }
   const file = path.join(path.dirname(pkg), FILE);
