@@ -231,9 +231,13 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
             None
         }
     };
+    // Sem o arquivo aberto, cada evento da retomada também conta como perdido.
+    let unopened_lost = std::cell::Cell::new(0usize);
     let emit = |event: &str, exec: &str, extra: Value| {
         if let Some(events) = &events {
             events.emit(event, exec, extra);
+        } else {
+            unopened_lost.set(unopened_lost.get() + 1);
         }
     };
     let mut listed = None;
@@ -288,7 +292,7 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
             }
         }
     }
-    out.events_lost = events.as_ref().map_or(0, EventLog::lost);
+    out.events_lost = events.as_ref().map_or(unopened_lost.get(), EventLog::lost);
     out
 }
 
