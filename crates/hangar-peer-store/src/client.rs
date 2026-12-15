@@ -11,7 +11,9 @@ use zeroize::Zeroizing;
 
 use hangar_transcript::py::py_str;
 
-const READ_TIMEOUT: Duration = Duration::from_secs(8);
+/// Conexão e cada leitura do `call`: quem espera mais que isso por uma resposta recebe o erro do transporte, e o
+/// `call_unsent` diz se a conexão chegou a abrir.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(8);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(16);
 /// Quanto o caminho que atendeu no lugar do preferido fica à frente antes de o preferido ser tentado de novo.
 const CONNECT_RETRY: Duration = Duration::from_secs(300);

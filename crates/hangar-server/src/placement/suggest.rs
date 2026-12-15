@@ -20,10 +20,11 @@ use crate::session_write::{detail_body, json_response};
 
 /// O valor de `machine` que pede a escolha.
 pub const AUTO: &str = "auto";
-/// Quanto cada máquina tem para responder os fatos: a que passa disso sai da escolha. Ligada e ocupada (processador
-/// alto, acesso pela internet) ela leva mais que 2 s; acima dos 8 s de conexão do `PeerClient`, a que nem conecta
-/// cai antes como inalcançável, e só a que conectou e demorou chega aqui.
+/// Quanto cada máquina tem para responder os fatos: a que passa disso sai da escolha. Acima do `READ_TIMEOUT` do
+/// `PeerClient`, para o erro dele chegar antes e dizer se a conexão abriu.
 const FACTS_WAIT: Duration = Duration::from_secs(10);
+/// Conectou (ou ainda tentava) e não respondeu a tempo: ligada e ocupada, não "confira se está ligada".
+const PEER_LATE: &str = "placement_peer_timeout";
 
 /// O que a abertura faz depois da escolha.
 pub enum Step {
@@ -343,10 +344,9 @@ struct Dropped { code: &'static str, cause: String, answered: bool }
 
 /// Os fatos de `key`; a máquina descartada vai ao diário com o código e a causa, nunca à tela.
 async fn peer_facts(st: &AppState, key: String, path: &str) -> Result<(String, MachineFacts), Dropped> {
-    let read = match tokio::time::timeout(FACTS_WAIT, st.peers.call(&key, Method::GET, path, None)).await {
-        Ok(answer) => read_facts(key.clone(), answer),
-        Err(_) => Err(Dropped { code: "placement_peer_timeout", cause: format!("{key} não respondeu em {} s", FACTS_WAIT.as_secs()),
-            answered: false }),
+    let read = match tokio::time::timeout(FACTS_WAIT, st.peers.call_unsent(&key, Method::GET, path, None)).await {
+        Ok(answer) => classify_facts(key.clone(), answer),
+        Err(_) => Err(Dropped { code: PEER_LATE, cause: format!("{key} não respondeu em {} s", FACTS_WAIT.as_secs()), answered: false }),
     };
     if let Err(dropped) = &read {
         let cause = dropped.cause.chars().take(300).collect::<String>();
@@ -363,13 +363,22 @@ fn peer_unavailable(server: &str, dropped: Option<&Dropped>) -> OpenError {
     let cause = dropped.map(|d| d.cause.chars().take(300).collect::<String>());
     let msg = match (dropped, &cause) {
         (Some(d), Some(cause)) if d.answered => format!("{server} não deu os fatos do balanceamento: {cause}"),
-        (Some(d), _) if d.code == "placement_peer_timeout" => format!("{server} não respondeu aos fatos do balanceamento a tempo \
-            ({} s): pode estar ocupada ou com a rede lenta; tente de novo ou abra com `{server}::<nome>`", FACTS_WAIT.as_secs()),
+        (Some(d), Some(cause)) if d.code == PEER_LATE => format!("{server} não respondeu aos fatos do balanceamento a tempo \
+            ({cause}): pode estar ocupada ou com a rede lenta; tente de novo ou abra com `{server}::<nome>`"),
         (_, Some(cause)) => format!("{server} não respondeu aos fatos do balanceamento ({cause}); confira se ela está ligada"),
         _ => format!("{server} não respondeu aos fatos do balanceamento; confira se ela está ligada"),
     };
     OpenError::new(503, "placement_peer_unavailable", msg)
         .with_params(json!({"server": server, "cause": cause, "detalhe": dropped.map(|d| d.code)}))
+}
+
+/// Como `read_facts`, com o `call_unsent`: erro de transporte depois de a conexão abrir (leitura além do prazo) é
+/// máquina ligada que não respondeu a tempo; antes de abrir, inalcançável.
+fn classify_facts(key: String, answer: Result<Option<Value>, (PeerError, bool)>) -> Result<(String, MachineFacts), Dropped> {
+    match answer {
+        Err((error, false)) if error.is_transport() => Err(Dropped { code: PEER_LATE, cause: error.text(&key), answered: false }),
+        answer => read_facts(key, answer.map_err(|(error, _)| error)),
+    }
 }
 
 /// A resposta de uma máquina à rota de fatos, com a chave do `peers.json` que a alcança. O id que vale nas
@@ -594,14 +603,27 @@ mod tests {
         let error = peer_unavailable("vm", Some(&late));
         assert!(!error.msg.contains("ligada") && error.msg.contains("a tempo"), "{}", error.msg);
         assert_eq!((&error.params["cause"], &error.params["detalhe"]), (&json!("vm não respondeu em 10 s"), &json!("placement_peer_timeout")));
-        let off = read_facts("vm".into(), Err(PeerError::Transport("vm inacessível: conexão recusada".into()))).unwrap_err();
-        let error = peer_unavailable("vm", Some(&off));
-        assert!(error.msg.contains("confira se ela está ligada") && error.msg.contains("conexão recusada"), "{}", error.msg);
     }
 
+    /// Ocupada: a conexão abriu e a leitura passou do prazo do `PeerClient`. Desligada: a conexão nem abriu.
     #[test]
-    fn a_busy_machine_has_more_than_the_measured_three_seconds_to_answer_the_facts() {
-        assert!(FACTS_WAIT >= Duration::from_secs(10), "{FACTS_WAIT:?}");
+    fn a_machine_that_connected_and_stalled_is_late_and_one_that_never_connected_is_off() {
+        let stalled = classify_facts("vm".into(), Err((PeerError::Transport("vm inacessível: operation timed out".into()), false))).unwrap_err();
+        assert_eq!((stalled.code, stalled.answered), ("placement_peer_timeout", false));
+        let error = peer_unavailable("vm", Some(&stalled));
+        assert!(!error.msg.contains("ligada") && error.msg.contains("a tempo"), "{}", error.msg);
+        let off = classify_facts("vm".into(), Err((PeerError::Transport("vm inacessível: conexão recusada".into()), true))).unwrap_err();
+        assert_eq!(off.code, "placement_peer_unreachable");
+        let error = peer_unavailable("vm", Some(&off));
+        assert!(error.msg.contains("confira se ela está ligada") && error.msg.contains("conexão recusada"), "{}", error.msg);
+        let refused = classify_facts("vm".into(), Err((PeerError::Refused { status: 403, detail: json!("proibido") }, false))).unwrap_err();
+        assert_eq!(refused.code, "placement_peer_refused");
+    }
+
+    /// O erro do `PeerClient` (que diz se a conexão abriu) chega antes do prazo daqui.
+    #[test]
+    fn the_facts_wait_outlasts_the_peer_client_read() {
+        assert!(FACTS_WAIT > hangar_peer_store::client::READ_TIMEOUT);
     }
 
     #[test]

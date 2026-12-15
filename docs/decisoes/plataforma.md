@@ -1251,11 +1251,13 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   caso, 2 × 10 s + 660 s + 150 s = 830 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
 - **Emenda de 15/12/2026: fatos em 10 s, e "não respondeu a tempo" separado de "desligada".** Com 2 s, a
   abertura num notebook ligado e ocupado (processador em 56%, fatos em 2,9 s) falhou quatro vezes seguidas com
-  `placement_peer_unavailable` e o texto "confira se ela está ligada". O prazo passou dos 8 s de conexão do
-  `PeerClient`: a máquina que nem conecta cai antes, como inalcançável (`placement_peer_unreachable`, "confira se
-  ela está ligada", com a causa); só a que conectou e passou do prazo chega a `placement_peer_timeout`, com "não
-  respondeu a tempo (10 s): pode estar ocupada ou com a rede lenta". Custo: com uma máquina muda, a escolha
-  automática espera até 10 s em vez de 2 s, e as telas (core e desktop) esperam a sugestão por 20 s, não mais 10.
+  `placement_peer_unavailable` e o texto "confira se ela está ligada". A separação vem do erro, não do tempo: o
+  `call_unsent` do `PeerClient` diz se a conexão abriu. Abriu e a leitura passou do prazo (8 s do cliente), ou os
+  10 s daqui acabaram: `placement_peer_timeout`, "não respondeu a tempo: pode estar ocupada ou com a rede lenta".
+  Não abriu: `placement_peer_unreachable`, "confira se ela está ligada", com a causa. `FACTS_WAIT` fica acima do
+  `READ_TIMEOUT` do cliente (um teste confere) para o erro dele chegar primeiro. Custo: com uma máquina muda, a
+  escolha automática espera até 10 s em vez de 2 s, e as telas (core e desktop) esperam a sugestão por 20 s, não
+  mais 10.
 - **Perguntar.** No agente, `ask` devolve 409 `placement_ask` com a sugestão, só quando ela sai desta
   máquina (a que fica aqui abre direto); o agente pergunta à pessoa e abre de novo com a máquina escolhida. Na tela, `ask` ainda não tem desenho: a Nova
   conversa abre sem máquina marcada.
