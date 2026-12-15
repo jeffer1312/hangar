@@ -19,6 +19,7 @@
     "newArchEnabled": true,
     "ios": {
       "bundleIdentifier": "com.hangar.mobile",
+      "runtimeVersion": "native-9",
       "supportsTablet": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
@@ -104,6 +105,9 @@
         {
           "android": {
             "usesCleartextTraffic": true
+          },
+          "ios": {
+            "buildReactNativeFromSource": true
           }
         }
       ],
