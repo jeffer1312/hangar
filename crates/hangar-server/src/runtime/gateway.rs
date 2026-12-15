@@ -3701,12 +3701,14 @@ impl RuntimeRegistry {
         Some(WriteTarget { key,generation,provider,terminal,healthy:probed==Some(true),busy:probed.is_none(),handle })
     }
     /// Ocupado não é doente: a escrita que achou o ator ocupado espera a resposta dele até o teto; sem resposta, travado.
-    pub async fn settle_busy(&self,name:&str,target:&WriteTarget) -> bool {
+    /// A saúde depois de esperar o ator ocupado; `None`: não respondeu no teto da escrita (travado).
+    pub async fn settle_busy(&self,name:&str,target:&WriteTarget) -> Option<bool> {
         self.diag.report("runtime.write_actor_busy",name,"actor_busy","o ator não respondeu em 1 s; a escrita espera a vez dele");
-        probe_within(&target.handle,WRITE_BUSY_LIMIT).await.unwrap_or_else(|| {
+        let settled = probe_within(&target.handle,WRITE_BUSY_LIMIT).await;
+        if settled.is_none() {
             self.diag.report("runtime.write_actor_stuck",name,"actor_stuck","o ator não respondeu no teto da escrita; tratado como travado");
-            false
-        })
+        }
+        settled
     }
     /// A saúde que o painel da fila mostra: `None` quando o ator não respondeu no prazo (ocupado entregando),
     /// para quem pergunta manter o último valor em vez de piscar os botões a cada entrega. A adormecida não tem

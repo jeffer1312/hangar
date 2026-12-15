@@ -273,9 +273,13 @@ pub(crate) async fn route_write(runtime: &RuntimeRegistry, name: &str, route: Wr
     if decide(route, provider, target.terminal) == Owner::Refused {
         return Write::Failed(RuntimeError::new(ROUTE_UNAVAILABLE, "esta ação não existe para este tipo de sessão; nada foi enviado"));
     }
-    // Sem retrato no prazo: o ator pode estar preso, e nada que espere a resposta dele passa adiante.
-    let unanswered = target.busy;
-    if target.busy { target.healthy = runtime.settle_busy(name, &target).await; }
+    // Sem retrato no teto da escrita, o ator está preso: nada que espere a resposta dele passa adiante.
+    let mut unanswered = false;
+    if target.busy {
+        let settled = runtime.settle_busy(name, &target).await;
+        unanswered = settled.is_none();
+        target.healthy = settled.unwrap_or(false);
+    }
     // Exceção da entrada doente: o modo de permissão do Codex sem terminal cujo processo caiu e não voltou
     // é lido e gravado no arquivo da sessão, e vale na próxima subida (como no Python).
     if !target.healthy && route == WriteRoute::CodexPermission && dead_headless_codex(&target).await { return Write::Rust(pass_in, target); }
