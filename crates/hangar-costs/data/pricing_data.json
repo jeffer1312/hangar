@@ -78,6 +78,13 @@
    "output": 25.0,
    "provider": "anthropic"
   },
+  "anthropic/claude-opus-5-5": {
+   "cache_read": 0.2,
+   "cache_write": 5.0,
+   "input": 4.0,
+   "output": 20.0,
+   "provider": "anthropic"
+  },
   "anthropic/claude-sonnet-4-5": {
    "cache_read": 0.3,
    "cache_write": 3.75,
@@ -181,6 +188,13 @@
    "cache_write": 6.25,
    "input": 5.0,
    "output": 25.0,
+   "provider": "anthropic"
+  },
+  "claude-opus-5-5": {
+   "cache_read": 0.2,
+   "cache_write": 5.0,
+   "input": 4.0,
+   "output": 20.0,
    "provider": "anthropic"
   },
   "claude-sonnet-4-5": {
@@ -1114,6 +1128,13 @@
    "output": 10.0,
    "provider": "openai"
   },
+  "gpt-6.2-sol": {
+   "cache_read": 0.1,
+   "cache_write": 2.5,
+   "input": 2.0,
+   "output": 10.0,
+   "provider": "openai"
+  },
   "gpt-image-2": {
    "cache_read": 1.25,
    "cache_write": null,
@@ -1935,6 +1956,13 @@
   },
   "openai/gpt-6-sol": {
    "cache_read": 0.2,
+   "cache_write": 2.5,
+   "input": 2.0,
+   "output": 10.0,
+   "provider": "openai"
+  },
+  "openai/gpt-6.2-sol": {
+   "cache_read": 0.1,
    "cache_write": 2.5,
    "input": 2.0,
    "output": 10.0,

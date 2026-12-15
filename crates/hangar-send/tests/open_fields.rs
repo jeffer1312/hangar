@@ -80,3 +80,25 @@ fn a_linked_child_elsewhere_goes_through_this_server_with_the_machine() {
     assert_eq!((&body["name"], &body["machine"], &body["link"]), (&Value::from("s"), &Value::from("nb"), &Value::Bool(true)), "{body}");
     assert!(done.stdout.contains("hangar-send nb::s \"msg\""), "{}", done.stdout);
 }
+
+/// A sessão da bancada abre nesta máquina mesmo de dentro de uma sessão: a cópia de trabalho só existe aqui.
+/// O que o ambiente limpo deixou ligado sai como aviso.
+#[test]
+fn a_bench_session_opens_here_and_tells_what_stayed_on() {
+    let answer = r#"{"name": "b", "provider": "codex", "bench_env": "clean", "env_left_on": ["codex_global_instructions"],
+        "env_removed": ["codex_project_hooks"]}"#;
+    let server = FakeServer::start(vec![Route::new("POST", "/api/sessions", 200, answer)]);
+    let home = Home::new(server.port, "");
+    let host = FakeHost::new(None, BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() }),
+        ("has-session".to_owned(), Answer::default())]));
+    let inside: &[(&str, &str)] = &[("CP_SESSION_NAME", "eu")];
+    let done = home.run(&["--new", "b", "/p", "--provider", "codex", "--headless", "--bench-env", "clean"], inside, &host);
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    let post = server.requests().into_iter().rfind(|r| r.path == "/api/sessions").unwrap();
+    let body: Value = serde_json::from_slice(&post.body).unwrap();
+    assert_eq!(body["bench_env"], Value::from("clean"), "{body}");
+    assert!(body.get("machine").is_none(), "a bancada não pede a escolha da máquina: {body}");
+    assert!(done.stderr.contains("codex_global_instructions") && done.stderr.contains("codex_project_hooks"), "{}", done.stderr);
+    let done = home.run(&["--new", "b", "--provider", "claude", "--resume", "abc", "--bench-env", "user"], &[], &host);
+    assert_eq!(done.code, 2, "a retomada não vira sessão da bancada: {}", done.stderr);
+}

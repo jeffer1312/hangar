@@ -169,6 +169,16 @@ pub fn kimi_projects(index_file: &Path) -> HashMap<String, String> {
 pub struct AgyFold {
     session_id: String,
     rows: Vec<UsageRow>,
+    /// Respostas contadas nesta passada; fora do estado retomável, que o índice grava (a bancada lê o arquivo inteiro).
+    #[serde(skip)]
+    responses: usize,
+}
+
+impl AgyFold {
+    /// Respostas com tokens: o número de turnos que a bancada grava.
+    pub fn responses(&self) -> usize {
+        self.responses
+    }
 }
 
 impl Fold for AgyFold {
@@ -182,6 +192,7 @@ impl Fold for AgyFold {
         let model = agy_base_model(record.get("model").and_then(Value::as_str).unwrap_or(""));
         let model = if model.is_empty() { "?".to_owned() } else { model };
         let (input, output, cache_read) = (py_int(record.get("input_tokens")), py_int(record.get("output_tokens")), py_int(record.get("cache_read_tokens")));
+        self.responses += 1;
         let day = ts.day();
         if let Some(row) = self.rows.iter_mut().find(|row| row.model == model && row.ts.day() == day) {
             row.input += input;
@@ -201,7 +212,7 @@ impl Fold for AgyFold {
 /// O id da conversa é a pasta em `brain/<id>/.system_generated/logs/`.
 pub fn new_agy_fold(path: &Path) -> AgyFold {
     let session_id = hangar_antigravity::paths::conversation_of_transcript(path).unwrap_or_default();
-    AgyFold { session_id, rows: Vec::new() }
+    AgyFold { session_id, rows: Vec::new(), responses: 0 }
 }
 
 /// `gemini-4-neon-high` → `gemini-4-neon`: o esforço não muda o preço por token, e o models.dev só lista o base.

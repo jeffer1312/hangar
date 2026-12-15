@@ -34,6 +34,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (pedido pelo desktop) ou a sugestão de nome com veredito `boa`; só grava com veredito explícito. Todo `PUT`,
   apagar inclusive, marca `description_auto_done` e o preenchimento não volta.
   [Decisão](#descrição-da-sessão-no-cabeçalho-01122026).
+- **Sessão da bancada (`bench_env`) só sem terminal, para no limite e não continua sozinha.** `bench_env: "clean" | "user" | "user_no_memory"`
+  no `POST /api/sessions` (`--bench-env` no `hangar-send`, `bench_env` no `new_session`) fica no `SessionSpec` e no
+  sidecar e vale em toda subida; omitido = sessão normal, e nenhum padrão salvo a liga. Nos três valores:
+  `auto_continue_off`, o `Switcher` não troca conta nem agente no limite nem no login recusado
+  (`limit_switch_bench`), o provedor lembrado não muda, `hangar-send` e MCP não pedem a escolha de máquina e a
+  subida de novo do Codex limpo ou sem memória nunca cai no app-server compartilhado. Com terminal (na abertura ou na troca para o
+  terminal), ou `clean` com `read_only`, `claude_customizations`, `code_mode: true`, `jev: true` ou `link`: 400
+  `bench_env_conflict`; `clean` fora do Claude e do Codex: 400 `bench_clean_unsupported`; `user_no_memory` fora deles:
+  400 `bench_no_memory_unsupported`. A resposta do `clean` traz `env_left_on` e `env_removed`. A memória privada do
+  Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`) recusa a sessão `clean` ou `user_no_memory`
+  (`memory_disabled`). O que o limpo e o sem memória desligam em cada harness:
+  [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -519,7 +531,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   fonte que levou 429 espera 10 min antes de insistir.
 - **Conta Claude que ninguém escolheu vai para a de mais folga por hora até o reset semanal.** Uma ordem só, o crate
   `hangar-quota-priority` (servidor e nativo; o core TS repete em `cotaResumo.ts`), para a sugestão da nova conversa, a abertura sem conta (omitida ou
-  herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora.
+  herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora, e a
+  sessão da bancada (`bench_env`) para no limite sem troca.
   [Decisão](#conta-claude-não-escolhida-vai-para-a-de-mais-folga-por-hora-até-o-reset-05122026).
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.

@@ -156,6 +156,42 @@ impl Account {
 #[serde(rename_all = "lowercase")]
 pub enum AccountSource { Explicit, Inherited, Default, Quota }
 
+/// O ambiente de uma sessão da bancada (`hangar-bench`). `Clean`: só harness, modelo e instruções do
+/// repositório; `User`: o ambiente de quem roda; `UserNoMemory`: o de quem roda sem a memória de conversas
+/// antigas. Todas param no limite sem trocar conta nem agente e não continuam sozinhas: a nota de uma
+/// execução não pode depender de outra conta nem de um "continue".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchEnv { Clean, User, UserNoMemory }
+
+impl BenchEnv {
+    pub fn name(self) -> &'static str {
+        match self { Self::Clean => "clean", Self::User => "user", Self::UserNoMemory => "user_no_memory" }
+    }
+
+    /// A marca gravada no sidecar da sessão (`bench_env`). Ausente ou valor desconhecido = sessão normal: a única
+    /// leitura do sidecar, para o lançador e o spec remontado não divergirem sobre o que é bancada.
+    pub fn of_meta(meta: &Value) -> Option<Self> { Self::deserialize(&meta["bench_env"]).ok() }
+
+    /// Sem memória de conversas antigas: a automática do harness e a privada do Hangar ficam desligadas.
+    pub fn memory_off(self) -> bool { self != Self::User }
+
+    /// A recusa (código, texto) do ambiente num agente que não o tem: o limpo e o sem memória só existem no Claude e
+    /// no Codex, porque o `agy acp` não desliga as personalizações nem a memória do usuário. A mesma no servidor e na
+    /// bancada, que recusa antes de abrir.
+    pub fn unsupported_by(self, provider: AgentProvider) -> Option<(&'static str, String)> {
+        if matches!(provider, AgentProvider::Claude | AgentProvider::Codex) {
+            return None;
+        }
+        let (code, what, why) = match self {
+            Self::User => return None,
+            Self::Clean => ("bench_clean_unsupported", "o ambiente limpo", "as personalizações"),
+            Self::UserNoMemory => ("bench_no_memory_unsupported", "o ambiente do usuário sem memória", "a memória"),
+        };
+        Some((code, format!("{what} da bancada não existe no {}: ele não desliga {why} do usuário", provider.name())))
+    }
+}
+
 impl AccountSource {
     /// `account_source` do `CreatedSessionInfo` (`models.py:224`): só herança e cota aparecem.
     pub fn wire(self) -> Option<&'static str> {
@@ -241,6 +277,9 @@ pub struct SessionOpenRequest {
     /// A conta pedida (`config_dir`/`codex_account`) fica mesmo com 95% ou mais de uso.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force_account: bool,
+    /// Sessão da bancada: ambiente limpo ou o do usuário, sem troca de conta no limite. Omitido = sessão normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_env: Option<BenchEnv>,
     /// `auto`: o servidor escolhe a máquina (`placement`); id de máquina: abre nela. Omitido, abre aqui.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
@@ -439,6 +478,9 @@ pub struct SessionSpec {
     /// A tarefa agendada que abriu a sessão: a lista marca a linha enquanto a tarefa existir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_task: Option<String>,
+    /// Sessão da bancada: vale em toda subida (religar, reabrir), não só na abertura.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_env: Option<BenchEnv>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
