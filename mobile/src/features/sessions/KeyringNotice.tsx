@@ -108,3 +108,5 @@ const styles = StyleSheet.create((theme) => ({
   button: { minHeight: 44, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
   buttonText: { color: theme.ink.onAccent, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
 }));
+
+export { styles as noticeStyles };
