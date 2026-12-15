@@ -121,6 +121,8 @@ pub struct ClaudeEngine {
     echoes: std::collections::VecDeque<(String,String)>,
     /// `task_id` do último `background_tasks_changed`: o trabalho de fundo segue vivo depois do `result`.
     background: BTreeSet<String>,
+    /// Tudo em `background` é comando de shell: nenhum subagente ou outra tarefa que devolva resultado à conversa.
+    background_shells: bool,
     /// Último evento da CLI ou comando nosso, no relógio do motor: daqui conta o tempo parado.
     active_at: f64,
     /// O cano parou de repassar a saída da CLI (`headless_cano_surdo`): entrega desligada até trocar o processo.
@@ -231,7 +233,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),background_shells:false,active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -1860,6 +1862,7 @@ impl ClaudeEngine {
                     }
                 }
                 self.tasks.retain(|(key,_)|!gone.contains(key));
+                self.background_shells = event["tasks"].as_array().into_iter().flatten().all(|task|task["task_type"] == "local_bash");
                 self.background = live;
                 self.label = self.tasks_label();
             }
@@ -2243,9 +2246,13 @@ impl ClaudeEngine {
     /// Segundos parada desde o último evento da CLI ou comando nosso, se nada está em aberto; `None` = não estaciona.
     /// Sem o socket a vista não sabe do turno nem das perguntas do processo: conta como aberta.
     pub fn park_idle(&self,now:f64) -> Option<f64> {
+        self.background.is_empty().then(||self.foreground_idle(now)).flatten()
+    }
+
+    /// A parada sem olhar o trabalho de fundo.
+    fn foreground_idle(&self,now:f64) -> Option<f64> {
         let open = !self.alive || !self.transport_up || self.initializing || self.in_progress || !self.pending.is_empty() || self.question.is_some()
-            || self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared" || intent["status"] == "dispatching")
-            || !self.background.is_empty();
+            || self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared" || intent["status"] == "dispatching");
         (!open).then(||now - self.active_at)
     }
 
@@ -2259,7 +2266,9 @@ impl ClaudeEngine {
     /// Segundos desde a última chamada à API, com a sessão parada e algo a compactar; `None` = não compacta.
     pub fn idle_compact_age(&self,now:f64) -> Option<f64> {
         self.idle_compact_tokens()?;
-        self.park_idle(now)?;
+        // O comando de shell ao fundo sobrevive ao `/compact`, e o aviso do fim dele chega depois.
+        if !self.background.is_empty() && !self.background_shells { return None; }
+        self.foreground_idle(now)?;
         Some(now - self.idle_compact.cache_at)
     }
 

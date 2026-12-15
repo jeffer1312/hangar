@@ -418,6 +418,21 @@ fn idle_compact_age_counts_from_the_last_api_call() {
     assert_eq!(engine.idle_compact_age(3400.0),Some(3380.0));
 }
 
+/// Comando de shell ao fundo não impede o resumo antes de o cache vencer, mas segura o processo; subagente impede os dois.
+#[test]
+fn idle_compact_ignores_background_shells_but_waits_for_agents() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    line(&mut engine,json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":2,"cache_read_input_tokens":250000,
+        "cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":10}}}}),20.0);
+    line(&mut engine,json!({"type":"result","subtype":"success"}),21.0);
+    let shell = json!({"task_id":"b1","task_type":"local_bash","description":"npm run dev"});
+    line(&mut engine,json!({"type":"system","subtype":"background_tasks_changed","tasks":[shell]}),22.0);
+    assert_eq!(engine.idle_compact_age(3400.0),Some(3380.0));
+    assert_eq!(engine.park_idle(3400.0),None,"estacionar mataria o comando");
+    line(&mut engine,json!({"type":"system","subtype":"background_tasks_changed","tasks":[shell,{"task_id":"a1","run_id":"r","task_type":"local_agent"}]}),23.0);
+    assert_eq!(engine.idle_compact_age(3400.0),None,"o subagente ainda vai devolver o resultado");
+}
+
 #[test]
 fn first_150ms_last_and_clear() {
     let mut engine = engine(json!({"name":"session","initialized":true}));

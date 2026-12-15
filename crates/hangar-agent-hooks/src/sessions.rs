@@ -2,12 +2,19 @@
 //! batiza as sessões pelo diretório (`hangar-2f`, `tmp-03`), nomes que a pessoa nunca vê; com os nomes
 //! reais no prompt, o recado vai para a sessão que ela citou. Tudo local (sidecars e a listagem do
 //! `tmux`): servidor fora do ar não atrasa prompt nenhum.
+//!
+//! No Claude a lista inteira vai uma vez por conversa e de novo depois de compactar; nos outros prompts vai só
+//! o que mudou, porque cada cópia fica no contexto e é relida a cada resposta.
 use crate::nav::{self, Panes};
 use crate::{Context, input};
 use hangar_core::pycompat::{py, truthy};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::path::Path;
 
+/// `<config>/.hangar-roster/<session_id>.json`: a lista que esta conversa já recebeu, por nome.
+const SENT: &str = ".hangar-roster";
 const HEADER: &str = "[hangar] Nomes REAIS das sessões vivas — são estes que o usuário vê e cita. O ListAgents mostra apelidos inventados a partir do diretório (a sessão `hangar-2` aparece lá como `hangar-2f`, `/tmp` vira `tmp-03`). Para falar com uma destas sessões use `hangar-send <nome> \"...\"` com o nome desta lista: o SendMessage só aceita os apelidos e recusa o nome real.";
 /// Sessões de terminal do próprio Hangar, que a pessoa não abriu.
 const INTERNAL: &str = "term-cp-";
@@ -30,12 +37,63 @@ pub(crate) fn text(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Option
         return None;
     }
     let me = me(context, &keys, listing);
-    let lines: Vec<String> = live.iter().map(|(name, cwd)| {
+    let lines: BTreeMap<String, String> = live.into_iter().map(|(name, cwd)| {
         let you = if me.as_deref() == Some(name.as_str()) { " (você)" } else { "" };
         let cwd = if cwd.is_empty() { String::new() } else { format!(" — {cwd}") };
-        format!("- {name}{you}{cwd}")
+        let line = format!("- {name}{you}{cwd}");
+        (name, line)
     }).collect();
-    Some(format!("{HEADER}\n{}", lines.join("\n")))
+    unsent(stdin, context, &lines)
+}
+
+fn full(lines: &BTreeMap<String, String>) -> String {
+    format!("{HEADER}\n{}", lines.values().map(String::as_str).collect::<Vec<_>>().join("\n"))
+}
+
+/// O que esta conversa ainda não recebeu. Só no Claude, que avisa a compactação (`forget`): nos outros a lista
+/// inteira vai sempre, senão sumiria com o resumo.
+fn unsent(stdin: &[u8], context: &Context, lines: &BTreeMap<String, String>) -> Option<String> {
+    let event = input::parse(&input::decode(stdin))?;
+    let key = event.get("session_id").and_then(input::file_key).filter(|_| context.var("CP_PROVIDER") == Some("claude"));
+    let (Some(key), Some(base)) = (key, context.config_base()) else { return Some(full(lines)) };
+    let dir = base.join(SENT);
+    let sent: Option<BTreeMap<String, String>> = std::fs::read(dir.join(format!("{key}.json"))).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    if sent.as_ref() == Some(lines) {
+        return None;
+    }
+    let saved = std::fs::create_dir_all(&dir)
+        .and_then(|()| crate::marker::write(&dir, key, &serde_json::to_vec(lines).map_err(std::io::Error::other)?));
+    if let Err(error) = saved {
+        // Sem a marca, a próxima diferença sairia contra uma lista velha.
+        crate::log::record(context, crate::state::LOG, &format!("{SENT} não gravado ({error})"));
+        return Some(full(lines));
+    }
+    let all = full(lines);
+    Some(sent.map(|sent| changes(&sent, lines)).filter(|text| text.len() < all.len()).unwrap_or(all))
+}
+
+fn changes(sent: &BTreeMap<String, String>, lines: &BTreeMap<String, String>) -> String {
+    let mut text = "[hangar] Mudou na lista de sessões vivas (o resto dela segue igual):".to_owned();
+    for (_, line) in lines.iter().filter(|(name, line)| sent.get(*name) != Some(*line)) {
+        text.push('\n');
+        text.push_str(line);
+    }
+    let closed: Vec<&str> = sent.keys().filter(|name| !lines.contains_key(*name)).map(String::as_str).collect();
+    if !closed.is_empty() {
+        text.push_str(&format!("\nSaíram: {}", closed.join(", ")));
+    }
+    text
+}
+
+/// O contexto da conversa recomeçou (compactação, `/clear`, abertura): o próximo prompt leva a lista inteira.
+pub(crate) fn forget(context: &Context, base: &Path, sid: &Value) {
+    let Some(key) = input::file_key(sid) else { return };
+    if let Err(error) = std::fs::remove_file(base.join(SENT).join(format!("{key}.json")))
+        && error.kind() != ErrorKind::NotFound
+    {
+        crate::log::record(context, crate::state::LOG, &format!("{SENT} não apagado ({error})"));
+    }
 }
 
 /// O prompt da pessoa; `None` fora do `UserPromptSubmit` e em aviso automático (fim de subagente, tarefa em

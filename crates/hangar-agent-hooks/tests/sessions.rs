@@ -101,6 +101,46 @@ fn you_by_the_key_in_a_sidecar_of_either_agent() {
     assert_eq!(context_text(&prompt("oi"), &ctx).unwrap(), listed(&["- alfa (você) — /a", "- zeta — /z"]));
 }
 
+/// No Claude cada conversa recebe a lista inteira uma vez; depois só o que mudou, e nada quando nada mudou.
+#[test]
+fn claude_gets_the_list_once_and_then_only_what_changed() {
+    let root = tempfile::tempdir().unwrap();
+    world(root.path());
+    for n in 0..4 {
+        sidecar(root.path(), "claude-headless", &format!("fixa-{n}.json"), json!({"name": format!("fixa-{n}"), "cwd": "/f"}));
+    }
+    let mut ctx = context(root.path());
+    ctx.vars.insert("CP_PROVIDER".into(), "claude".into());
+    let whole = context_text(&prompt("oi"), &ctx).unwrap();
+    assert!(whole.starts_with(HEADER) && whole.contains("- alfa — /a"), "{whole}");
+    assert_eq!(context_text(&prompt("de novo"), &ctx), None);
+
+    fs::remove_file(root.path().join("home/.hangar/codex-sessions/alfa.json")).unwrap();
+    sidecar(root.path(), "claude-headless", "nova.json", json!({"name": "nova", "cwd": "/n"}));
+    let changed = context_text(&prompt("e agora"), &ctx).unwrap();
+    assert!(changed.contains("- nova — /n") && changed.contains("alfa"), "{changed}");
+    assert!(!changed.contains("fixa-0") && !changed.contains(HEADER), "{changed}");
+    assert_eq!(context_text(&prompt("e agora"), &ctx), None);
+}
+
+/// A compactação tira a lista do contexto: o próximo prompt a leva inteira. A retomada a conserva.
+#[test]
+fn a_compacted_conversation_gets_the_whole_list_again() {
+    let root = tempfile::tempdir().unwrap();
+    world(root.path());
+    let mut ctx = context(root.path());
+    ctx.vars.insert("CP_PROVIDER".into(), "claude".into());
+    let whole = context_text(&prompt("oi"), &ctx);
+    let start = |source: &str| {
+        let event = serde_json::to_vec(&json!({"hook_event_name": "SessionStart", "session_id": "s", "source": source})).unwrap();
+        handle("state-hook", &event, &ctx).unwrap();
+    };
+    start("resume");
+    assert_eq!(context_text(&prompt("oi"), &ctx), None);
+    start("compact");
+    assert_eq!(context_text(&prompt("oi"), &ctx), whole);
+}
+
 #[cfg(unix)]
 mod multiplexer {
     use super::*;

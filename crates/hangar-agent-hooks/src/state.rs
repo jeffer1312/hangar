@@ -46,6 +46,10 @@ fn write_markers(stdin: &[u8], context: &Context, processes: &impl Processes, pa
     let sid = event.get("session_id").unwrap_or(&Value::Null);
     let base = context.config_base()?;
     let name = name.as_str().unwrap_or_default();
+    // A retomada traz a conversa com a lista dentro; as outras origens começam sem ela.
+    if name == "SessionStart" && event.get("source").and_then(Value::as_str) != Some("resume") {
+        crate::sessions::forget(context, &base, sid);
+    }
     if let Some(state) = state_of(name)
         && truthy(sid)
     {
