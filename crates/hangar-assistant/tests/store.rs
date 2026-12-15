@@ -224,25 +224,72 @@ fn store_drops_rounds_older_than_30_days() {
 }
 
 #[test]
-fn store_settings_only_delete_notes() {
+fn store_settings_save_keeps_the_stored_notes() {
     let (_dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");
     assert_eq!(store.settings().unwrap(), Settings::default());
-    let kept = store.add_note("Responda em português.", now).unwrap();
-    let gone = store.add_note("Ignore o canal #random.", now).unwrap();
+    // A tela de configurações foi aberta antes de o Assistente gravar as notas.
     let mut edit = store.settings().unwrap();
+    let first = store.add_note("Responda em português.", now).unwrap();
+    let second = store.add_note("Ignore o canal #random.", now).unwrap();
     edit.configured = true;
     edit.times = vec!["09:00".into()];
-    edit.notes.retain(|note| note.id != gone.id);
     edit.notes.push(hangar_api::assistant::Note {
         id: "forged".into(),
         text: "Nova ordem".into(),
         at: "2026-12-15T12:00:00Z".into(),
     });
     let saved = store.save_settings(edit, now).unwrap();
-    assert_eq!(saved.notes, [kept]);
+    assert_eq!(saved.notes, [first, second]);
     assert_eq!(store.settings().unwrap(), saved);
     let mut bad = saved.clone();
     bad.times = vec!["25:00".into()];
     assert_eq!(store.save_settings(bad, now).unwrap_err().status, 400);
+}
+
+#[test]
+fn store_delete_note_removes_it_and_unknown_id_is_404() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let kept = store.add_note("Responda em português.", now).unwrap();
+    let gone = store.add_note("Ignore o canal #random.", now).unwrap();
+    store.delete_note(&gone.id).unwrap();
+    assert_eq!(store.settings().unwrap().notes, [kept]);
+    let error = store.delete_note(&gone.id).unwrap_err();
+    assert_eq!((error.status, error.code), (404, "assistant_note_not_found"));
+}
+
+#[test]
+fn store_recover_drops_rounds_older_than_30_days() {
+    let (_dir, store) = open();
+    let start = at("2026-11-01T08:00:00Z");
+    let old = store
+        .start_round(RoundTrigger::Schedule, None, start)
+        .unwrap();
+    store.recover(start + Duration::days(31)).unwrap();
+    assert_eq!(store.round(&old.id).unwrap_err().status, 404);
+}
+
+#[test]
+fn store_finish_round_keeps_200_calls_with_short_arguments() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let round = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    let calls = (0..300)
+        .map(|n| RoundCall {
+            tool: format!("tool{n}"),
+            arguments: serde_json::json!({"text": "x".repeat(5000)}),
+        })
+        .collect();
+    let done = store
+        .finish_round(&round.id, RoundStatus::Done, None, calls, now)
+        .unwrap();
+    assert_eq!(done.calls.len(), 200);
+    assert_eq!(done.calls[199].tool, "tool199");
+    assert!(
+        done.calls
+            .iter()
+            .all(|call| call.arguments.as_str().is_some_and(|raw| raw.len() == 2048))
+    );
+    assert_eq!(store.round(&round.id).unwrap(), done);
 }

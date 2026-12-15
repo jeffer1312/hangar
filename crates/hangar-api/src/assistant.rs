@@ -128,6 +128,7 @@ pub struct Settings {
     pub model: String,
     /// Teto de gasto de cada rodada.
     pub budget_usd: f64,
+    /// Só leitura para o app: o `PUT` da configuração ignora este campo; apagar é `DELETE /notes/{id}`.
     pub notes: Vec<Note>,
 }
 

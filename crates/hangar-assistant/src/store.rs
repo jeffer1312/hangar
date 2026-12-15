@@ -20,6 +20,8 @@ const TEXT_MAX: usize = 32 * 1024;
 const NOTE_MAX: usize = 2000;
 const NOTES_MAX: usize = 100;
 const BUDGET_MAX_USD: f64 = 10.0;
+const CALLS_MAX: usize = 200;
+const CALL_ARGUMENTS_MAX: usize = 2048;
 
 pub struct Store {
     connection: Mutex<Connection>,
@@ -210,9 +212,7 @@ impl Store {
             calls: Vec::new(),
         };
         self.transaction(|tx| {
-            let cutoff = (now - Duration::days(ROUND_DAYS)).timestamp();
-            tx.execute("DELETE FROM rounds WHERE started < ?1", [cutoff])
-                .map_err(|_| Error::unavailable())?;
+            purge_rounds(tx, now)?;
             let body = serde_json::to_string(&round).map_err(|_| Error::unavailable())?;
             tx.execute(
                 "INSERT INTO rounds(id, started, body) VALUES(?1, ?2, ?3)",
@@ -223,6 +223,8 @@ impl Store {
         })
     }
 
+    /// Guarda no máximo 200 chamadas; argumentos acima de 2 KB viram o texto JSON cortado.
+    ///
     /// # Errors
     ///
     /// - `assistant_invalid` para `status` = `running`.
@@ -233,9 +235,20 @@ impl Store {
         id: &str,
         status: RoundStatus,
         account: Option<&str>,
-        calls: Vec<RoundCall>,
+        mut calls: Vec<RoundCall>,
         now: DateTime<Utc>,
     ) -> Result<Round, Error> {
+        calls.truncate(CALLS_MAX);
+        for call in &mut calls {
+            let raw = call.arguments.to_string();
+            if raw.len() > CALL_ARGUMENTS_MAX {
+                let mut end = CALL_ARGUMENTS_MAX;
+                while !raw.is_char_boundary(end) {
+                    end -= 1;
+                }
+                call.arguments = serde_json::Value::String(raw[..end].to_owned());
+            }
+        }
         if status == RoundStatus::Running {
             return Err(Error::invalid("A rodada termina com outro estado."));
         }
@@ -281,7 +294,7 @@ impl Store {
     }
 
     /// Depois de o servidor parar no meio: a ação aprovada vira `uncertain` (pode ter saído) e a rodada
-    /// `running` vira `failed`.
+    /// `running` vira `failed`. Também apaga as rodadas de mais de 30 dias, mesmo com o Assistente desligado.
     ///
     /// # Errors
     ///
@@ -311,7 +324,7 @@ impl Store {
                 round.finished_at = Some(stamp(now));
                 write_round(tx, &round)?;
             }
-            Ok(())
+            purge_rounds(tx, now)
         })
     }
 
@@ -325,8 +338,8 @@ impl Store {
         read_settings(&connection)
     }
 
-    /// Grava a configuração. As notas não entram por aqui: ficam as gravadas cujo `id` ainda está na
-    /// lista recebida. As configurações só apagam notas; quem cria é `add_note`.
+    /// Grava a configuração. As notas não entram por aqui: o campo recebido é ignorado e ficam as
+    /// gravadas, porque uma nota nova pode ter chegado com a tela de configurações aberta.
     ///
     /// # Errors
     ///
@@ -338,12 +351,7 @@ impl Store {
     ) -> Result<Settings, Error> {
         validate_settings(&mut settings, now)?;
         self.transaction(|tx| {
-            let stored = read_settings(tx)?;
-            settings.notes = stored
-                .notes
-                .into_iter()
-                .filter(|note| settings.notes.iter().any(|kept| kept.id == note.id))
-                .collect();
+            settings.notes = read_settings(tx)?.notes;
             write_settings(tx, &settings)?;
             Ok(settings)
         })
@@ -374,6 +382,25 @@ impl Store {
             settings.notes.push(note.clone());
             write_settings(tx, &settings)?;
             Ok(note)
+        })
+    }
+
+    /// # Errors
+    ///
+    /// `assistant_note_not_found` (404) para nota que não existe.
+    pub fn delete_note(&self, id: &str) -> Result<(), Error> {
+        self.transaction(|tx| {
+            let mut settings = read_settings(tx)?;
+            let before = settings.notes.len();
+            settings.notes.retain(|note| note.id != id);
+            if settings.notes.len() == before {
+                return Err(Error::new(
+                    404,
+                    "assistant_note_not_found",
+                    "A nota não existe mais.",
+                ));
+            }
+            write_settings(tx, &settings)
         })
     }
 
@@ -501,7 +528,7 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
         && settings.budget_usd <= BUDGET_MAX_USD)
     {
         return Err(Error::invalid(
-            "O teto por rodada fica entre US$ 0 e US$ 10.",
+            "O teto por rodada precisa ser maior que US$ 0 e até US$ 10.",
         ));
     }
     Ok(())
@@ -525,6 +552,13 @@ fn read_bodies<T: serde::de::DeserializeOwned>(
         items.push(parse(&row.map_err(|_| Error::unavailable())?)?);
     }
     Ok(items)
+}
+
+fn purge_rounds(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<(), Error> {
+    let cutoff = (now - Duration::days(ROUND_DAYS)).timestamp();
+    tx.execute("DELETE FROM rounds WHERE started < ?1", [cutoff])
+        .map_err(|_| Error::unavailable())?;
+    Ok(())
 }
 
 fn write_message(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {
