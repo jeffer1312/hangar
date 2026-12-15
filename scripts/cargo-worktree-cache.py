@@ -58,42 +58,44 @@ def owned_units(cache):
             yield unit, owner
 
 
+def due(stamp, seconds):
+    if stamp.is_symlink():
+        return False
+    return not (stamp.is_file() and 0 <= time.time() - stamp.stat().st_mtime < seconds)
+
+
 def disk_size(path):
-    total = 0
-    for directory, _, files in os.walk(path):
-        for name in files:
-            try:
-                total += os.lstat(os.path.join(directory, name)).st_blocks * 512
-            except FileNotFoundError:
-                pass
-    return total
+    return sum(entry.lstat().st_blocks for entry in path.rglob("*")) * 512
 
 
 def prune_over_budget(cache):
     if cache.is_symlink() or not cache.is_dir():
         return
+    stamp = cache / ".hangar-budget-pruned"
+    # Medir o cache inteiro custa um lstat por arquivo: uma vez por hora basta para o ritmo em que ele cresce.
+    if not due(stamp, 3600):
+        return
     limit = float(os.environ.get("HANGAR_CARGO_CACHE_GB", "20")) * 1024 ** 3
     current = Path(os.environ["HANGAR_CARGO_CACHE_WORKTREE"]).resolve()
-    units = [(owner.stat().st_mtime, unit, disk_size(unit)) for unit, owner in owned_units(cache)]
-    total = sum(size for _, _, size in units)
+    units = [(owner.stat().st_mtime, unit, disk_size(unit), Path(os.fsdecode(owner.read_bytes())).resolve())
+             for unit, owner in owned_units(cache)]
+    total = sum(size for _, _, size, _ in units)
     # Cada worktree guarda uma cópia dos membros por configuração, e a poda por worktree removida não
     # alcança as que continuam registradas: sai primeiro a cópia compilada há mais tempo.
-    for _, unit, size in sorted(units, key=lambda item: item[0]):
+    for _, unit, size, checkout in sorted(units):
         if total <= limit:
             break
-        if Path(os.fsdecode((unit / ".hangar-worktree").read_bytes())).resolve() == current:
-            continue
-        shutil.rmtree(unit)
-        total -= size
+        if checkout != current:
+            shutil.rmtree(unit)
+            total -= size
+    stamp.touch()
 
 
 def prune_removed_worktrees(cache):
     if cache.is_symlink() or not cache.is_dir():
         return
     stamp = cache / ".hangar-pruned"
-    if stamp.is_symlink():
-        return
-    if stamp.is_file() and 0 <= time.time() - stamp.stat().st_mtime < 86400:
+    if not due(stamp, 86400):
         return
 
     listing = subprocess.check_output(["git", "worktree", "list", "--porcelain", "-z"])
