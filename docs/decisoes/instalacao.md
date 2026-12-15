@@ -441,6 +441,11 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   atualização automática da máquina por 24 h.
 - **Passo de máquina tem de funcionar com a versão anterior**: a volta não o desfaz. Script,
   skill, hook e atalho chegam com o pacote e deixam de ser passo.
+- **Integração de tipo novo não sobrevive à volta de versão.** A versão anterior recusa o
+  `integrations/config.json` inteiro quando uma integração usa transporte ou login que ela não
+  conhece (`RegistryError::Corrupted`): todas somem da tela até atualizar de novo, sem nada apagado.
+  Antes de voltar, apague a integração nova ou tire a entrada dela do `config.json`.
+  [Motivo](#integração-de-tipo-novo-e-a-volta-de-versão-15122026).
 - **Modo desenvolvedor: o `current` aponta para um checkout sem `manifest.json`.** Atualizar é
   `git pull --ff-only` na branch dele e reiniciar, sem recompilar; árvore editada, sem upstream ou à
   frente recusa com o motivo. O laço automático do Python segue no motor `git` ali, e o executor do
@@ -501,6 +506,16 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `"mode": "package"`, também rodando de um checkout. No Linux e no macOS o servidor abre o Codex
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
+
+## Integração de tipo novo e a volta de versão (15/12/2026)
+
+O Slack pelo app do Hangar grava a integração com `transport: builtin` e `auth: oauth_hangar_app`.
+A versão anterior lê o `config.json` com tipos fechados e valida o arquivo inteiro de uma vez
+(`crates/hangar-integrations/src/registry.rs`, `read_unlocked`): um valor que ela não conhece vira
+`RegistryError::Corrupted` e nenhuma integração carrega. Já era assim para qualquer tipo novo; o
+Slack só foi o primeiro a cair nisso numa volta de versão. A escrita lê antes de gravar, então a
+versão antiga não sobrescreve o arquivo, e atualizar de novo devolve tudo. Para voltar e manter as
+outras integrações: apagar a integração nova antes, ou tirar a entrada dela do `config.json` à mão.
 
 ## A cópia dos hooks sobrevive à volta de versão (18/11/2026)
 
