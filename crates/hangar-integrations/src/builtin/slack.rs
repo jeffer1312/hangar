@@ -47,14 +47,14 @@ enum SlackError {
 }
 
 /// Resposta do `oauth.v2.access`: erro vem com HTTP 200 e `ok: false`; na troca do código o token do usuário vem em
-/// `authed_user`, na renovação vem no topo.
+/// `authed_user`, na renovação vem no topo (e `authed_user` pode vir só com o `id`).
 #[derive(Deserialize)]
 struct TokenEnvelope {
     ok: bool,
     #[serde(default)]
     error: Option<String>,
     #[serde(default)]
-    authed_user: Option<TokenResponse>,
+    authed_user: Option<Value>,
 }
 
 impl SlackServer {
@@ -303,8 +303,8 @@ pub(super) fn user_token(body: &[u8]) -> Result<TokenResponse, OAuthError> {
             description: Some(message),
         });
     }
-    match envelope.authed_user {
-        Some(user) => Ok(user),
+    match envelope.authed_user.filter(|user| user["access_token"].is_string()) {
+        Some(user) => serde_json::from_value(user).map_err(|_| invalid()),
         None => serde_json::from_slice(body).map_err(|_| invalid()),
     }
 }

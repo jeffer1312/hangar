@@ -2603,4 +2603,21 @@ mod tests {
 
         srv_handle.abort();
     }
+
+    #[test]
+    fn slack_renewal_with_authed_user_without_token_uses_the_top_level_token() {
+        let body = serde_json::json!({
+            "ok": true,
+            "access_token": "xoxp-2",
+            "refresh_token": "xoxe-1-r2",
+            "expires_in": 43200,
+            "authed_user": { "id": "U1" }
+        });
+
+        let token = crate::builtin::user_token(crate::model::BuiltinService::Slack, body.to_string().as_bytes())
+            .expect("renovação com authed_user sem token é aceita");
+
+        assert_eq!(token.access_token, "xoxp-2");
+        assert_eq!(token.refresh_token.as_deref(), Some("xoxe-1-r2"));
+    }
 }
