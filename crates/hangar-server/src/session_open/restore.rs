@@ -371,11 +371,10 @@ fn vanished(prev: &Snapshot, next: &Snapshot, closed: &[String]) -> Vec<(String,
         .map(|(key, entry)| (key.clone(), entry.clone())).collect()
 }
 
-/// A sessão sumida vira registro de caída só com o multiplexador confirmando que ela não existe, nenhuma
-/// linha viva com o nome (a troca para sem terminal do Python mata o pane sem `forget`), a máquina de pé e
-/// o journal da unidade com `Failed with result`.
+/// A sessão sumida sem o fechamento pelo Hangar vira registro de caída, com o multiplexador confirmando que
+/// ela não existe e a máquina de pé. A causa vem do journal da unidade (`Failed with result`); sem a linha,
+/// ou sem a unidade, é `terminal_died`.
 async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String, entry: Entry) {
-    let Some(unit) = entry.unit.clone() else { return };
     let started = std::time::Instant::now();
     if stopping().await { return; }
     let mux = crate::state::capture::MuxProcess::new(&program, Duration::from_secs(5));
@@ -387,7 +386,12 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
             return;
         }
     }
-    let Some(cause) = super::fallen::cause(&unit).await else { return };
+    if super::fallen::left_by_user(&entry.name) {
+        tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
+        return;
+    }
+    let cause = match &entry.unit { Some(unit) => super::fallen::cause(unit).await, None => None };
+    let cause = cause.unwrap_or_else(|| super::fallen::OTHER.to_owned());
     let cwd = super::record::read(&home, &key)
         .inspect_err(|error| tracing::warn!(code = "fallen_spec_unreadable", %error, session = %entry.name, "a pasta da sessão caída não foi lida"))
         .ok().flatten().map(|spec| spec.cwd);
@@ -396,7 +400,7 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     let name = entry.name.clone();
     if super::fallen::insert_unless_forgotten(&home, &name, started, super::fallen::Fallen { key, provider: entry.provider,
         conversation: entry.conversation, permission_mode: entry.permission_mode, cwd, died_at: now(), cause: cause.clone(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None, guest: entry.guest }) {
-        tracing::warn!(session = %name, %cause, %unit, "o systemd derrubou a sessão; ela fica na lista para reabrir");
+        tracing::warn!(session = %name, %cause, unit = entry.unit.as_deref(), "a sessão sumiu sem ser fechada; ela fica na lista para reabrir");
     }
 }
 
@@ -1750,6 +1754,37 @@ mod tests {
         let later = observe(&first, &[("k1".into(), entry("a", Some("c1")))].into(), 2.0, Some(1));
         let gone = observe(&later, &BTreeMap::new(), 3.0, Some(1));
         assert_eq!(vanished(&later, &gone, &[]).first().and_then(|(_, e)| e.unit.clone()), unit);
+    }
+
+    /// A sessão que sumiu sem o fechamento pelo Hangar fica na lista para reabrir, também sem a linha de falha no
+    /// journal e sem a unidade do pane.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_gone_without_a_close_and_without_a_failure_is_fallen() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        // O multiplexador de pé, sem a sessão: `has-session` sai com 1.
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("caida-sem-linha", Some("c1"))).await;
+        let fallen = super::super::fallen::get(dir.path(), "caida-sem-linha").expect("a sumida fica na lista");
+        assert_eq!((fallen.key.as_str(), fallen.conversation.as_deref(), fallen.problem()), ("k1", Some("c1"), super::super::fallen::OTHER));
+    }
+
+    /// Só a saída pedida pela pessoa (o `/exit`, que o plugin do Claude avisa no `session.end`) não fica na lista;
+    /// o pane derrubado (SIGHUP, SIGTERM) chega como `other` e fica.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_the_person_left_is_not_fallen() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
+        super::super::fallen::note_state("saiu-pelo-exit", "fim", Some("prompt_input_exit"));
+        super::super::fallen::note_state("derrubada", "fim", Some("other"));
+        for name in ["saiu-pelo-exit", "derrubada"] {
+            confirm_fallen(dir.path().to_owned(), program.clone().into(), format!("k-{name}"), entry(name, None)).await;
+        }
+        assert_eq!(super::super::fallen::get(dir.path(), "saiu-pelo-exit"), None, "/exit: a pessoa saiu");
+        assert!(super::super::fallen::get(dir.path(), "derrubada").is_some(), "o pane derrubado fica");
     }
 
     /// Restaurada é o pane com o agente de pé: o shell parado (o `config.fish` travado) não conta.

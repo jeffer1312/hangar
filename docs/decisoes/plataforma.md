@@ -262,6 +262,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   queda de energia ou do sistema logo depois do envio pode reenviar a mensagem, duplicada; queda só do
   processo não perde nada. Evidência em
   [plataforma.md](#lote-de-despacho-da-fila-sem-fsync-11122026).
+- **Sessão com terminal que some sem fechamento pelo Hangar fica na lista para reabrir.** Vira registro em
+  `fallen-sessions.json` (linha `dead`) com a causa do journal quando há e `terminal_died` quando não há,
+  inclusive sem unidade do pane. Só não entra a que o Hangar fechou (`restore::forget`) e a que a pessoa
+  encerrou no próprio agente: o `session.end` do Claude com `prompt_input_exit`, que o plugin manda ao
+  servidor. Agente sem esse aviso (Codex, Pi, omp, Kimi, Antigravity) fica na lista e se dispensa. O órfão
+  do psmux não é trocado pela morte comum do pane. Evidência em
+  [plataforma.md](#sessão-sumida-sem-fechamento-vira-caída-15122026).
 
 ### Grupos, filhas e orquestração
 
@@ -960,6 +967,21 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/colab/omnivoice_job.py` roda só numa VM do Google Colab, mandado pela
   `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Sessão sumida sem fechamento vira caída (15/12/2026)
+
+A sessão `hangar-assistente-proativo`, parada no limite semanal, sumiu quando o `hangar-server` caiu
+(`hangar_server.caiu`, 16:09:08) e voltou (16:09:50): o laço do restore gravou `sessao.sumiu
+session_gone_without_close` e o Reabrir respondeu 404 `session_not_fallen`, porque só entrava no registro a
+unidade com `Failed with result` no journal, e não havia essa linha. A regra antiga tratava toda sumida sem
+essa linha como a pessoa saindo. Agora a sumida sem `forget` sempre entra, e o sinal da saída pela pessoa é o
+`session.end` do plugin do Claude: medido no Claude Code 2.1.347 com um hook `SessionEnd`, `/exit` manda
+`reason: "prompt_input_exit"`; `tmux kill-session` (SIGHUP) e `kill -TERM` mandam `other`. O transcript não
+serve: nenhum transcript desta máquina tem o `/exit` gravado. O código de saída do pane também não: o
+comando é `exec claude …` sem `remain-on-exit`, e ele some com a sessão. A marca vale 5 min e sai com
+qualquer estado seguinte do plugin; servidor reiniciado entre a saída e a leitura perde a marca, e a sessão
+fica na lista para dispensar. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
+(com o pid que o Reabrir encerra) não é trocado pela morte comum.
 
 ## Worker Python da narração no Colab (14/12/2026)
 
@@ -5653,7 +5675,8 @@ defeitos achados nele (todos consertados no Rust, decisão do usuário) estão n
   `terminal_died` para o resto), com Reabrir (`POST /api/sessions/{name}/reopen`, pelo spec, como o
   restore) e Dispensar (`POST /api/sessions/{name}/dismiss`, que só age se o nome ainda está caído: a
   linha velha no app não fecha a sessão que acabou de reabrir). `/exit` e kill pedido não deixam `Failed with result`: é a pessoa
-  saindo, sem linha (decisão do usuário). Sem journal (Windows/psmux) não há registro pela queda; lá a
+  saindo, sem linha (decisão do usuário; substituída em
+  [15/12/2026](#sessão-sumida-sem-fechamento-vira-caída-15122026)). Sem journal (Windows/psmux) não há registro pela queda; lá a
   linha vem do servidor do psmux vivo que perdeu a ficha em `~/.psmux` (`<nome>.port`): o `ls` não o vê, e
   ele seguia com o agente e segurando o nome. A busca roda a cada tique do restore (`session_open/orphans.rs`,
   processo com mais de 60 s). O nome conta como ocupado, mas a linha só é acionável se a própria instância
