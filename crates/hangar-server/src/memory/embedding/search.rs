@@ -10,6 +10,12 @@ use serde_json::{Value, json};
 use super::super::{AppState, Scope, recall::Attempt};
 use super::{key, openrouter, permission, valid};
 
+// Constante do RRF. Com 60, o 1º e o 10º lugar de uma lista quase empatam, e a nota que aparece
+// em posição mediana nas duas listas passa à frente do 1º lugar da busca por significado.
+const RRF_K: f64 = 10.0;
+// Resumos de sessão cobrem muitos assuntos e aparecem nas duas listas: contam metade na fusão.
+const SUMMARY_WEIGHT: f64 = 0.5;
+
 pub(in crate::memory) struct Query {
     grant: SemanticGrant,
     vector: Vec<f32>,
@@ -203,12 +209,6 @@ pub(in crate::memory) fn results_with_local(
     local.hits.truncate(limit);
     Ok(json!({"notes": local.hits, "search_mode": mode}))
 }
-
-// Constante do RRF. Com 60, o 1º e o 10º lugar de uma lista quase empatam, e a nota que aparece
-// em posição mediana nas duas listas passa à frente do 1º lugar da busca por significado.
-const RRF_K: f64 = 10.0;
-// Resumos de sessão cobrem muitos assuntos e aparecem nas duas listas: contam metade na fusão.
-const SUMMARY_WEIGHT: f64 = 0.5;
 
 // Só a lista vetorial traz id sem a nota: o resumo é reconhecido pela pasta ou pelo id solto do Sonho.
 fn vector_only_weight(id: &str) -> f64 {
