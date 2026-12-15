@@ -121,6 +121,8 @@ pub struct Settings {
     pub enabled: bool,
     /// O dono já mexeu na configuração: o ligar automático não a muda mais.
     pub configured: bool,
+    /// Quando ligou (RFC 3339, UTC); com duas máquinas ligadas, fica a que ligou primeiro.
+    pub enabled_at: Option<String>,
     /// "HH:MM" no fuso da máquina.
     pub times: Vec<String>,
     /// Domingo = 0, como nas tarefas agendadas.
@@ -144,6 +146,7 @@ impl Default for Settings {
         Self {
             enabled: false,
             configured: false,
+            enabled_at: None,
             times: ["08:00", "11:00", "14:00", "17:00", "20:00"]
                 .map(String::from)
                 .to_vec(),

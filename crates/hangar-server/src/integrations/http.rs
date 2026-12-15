@@ -131,7 +131,12 @@ async fn public(
         return response;
     }
     let headers = request.headers().clone();
+    let changed = request.method() != Method::GET || request.uri().path().ends_with("/oauth/callback");
     let mut response = reply(&state, peer.ok().map(|p| p.0), request).await;
+    // A integração pode ter ficado pronta (criada, autorizada, testada, religada): o Assistente pode ligar sozinho.
+    if changed && response.status().is_success() {
+        crate::assistant::enable::integration_ready(state.clone());
+    }
     hangar_core::http_cors::apply(&headers, &mut response);
     response
 }

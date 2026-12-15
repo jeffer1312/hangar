@@ -54,6 +54,16 @@ impl DispatchHandle {
     }
 }
 
+/// A primeira rodada depois de ligar (ou religar após muito tempo) olha no máximo 24 h antes do ligar; nas
+/// seguintes o fim da anterior já passou do ligar e nada muda.
+fn since_floor(settings: &Settings, since: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    let Some(on) = settings.enabled_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
+        return since;
+    };
+    let floor = on.with_timezone(&Utc) - chrono::Duration::hours(24);
+    Some(since.map_or(floor, |since| since.max(floor)))
+}
+
 /// Guarda o pedido; `owner` vence `manual`.
 fn keep_request(shared: &Shared, trigger: RoundTrigger) {
     let mut pending = shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
@@ -129,11 +139,11 @@ impl Dispatcher {
             return Step::Sleep(MAX_SLEEP);
         }
         if let Some(trigger) = requested {
-            return Step::Run(trigger, last.and_then(round_end));
+            return Step::Run(trigger, since_floor(settings, last.and_then(round_end)));
         }
         let now = self.host.now();
         match next_round(settings, last, last_scheduled, now, &self.host.timezone()) {
-            Some(Next::Now { trigger, since }) => Step::Run(trigger, since),
+            Some(Next::Now { trigger, since }) => Step::Run(trigger, since_floor(settings, since)),
             Some(Next::At(at)) => Step::Sleep((at - now).to_std().unwrap_or(Duration::ZERO).min(MAX_SLEEP)),
             None => Step::Sleep(MAX_SLEEP),
         }

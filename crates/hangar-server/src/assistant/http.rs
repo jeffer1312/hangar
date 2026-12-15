@@ -102,14 +102,8 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
         ("GET", ["rounds", id]) => Ok(json!(store.round(id)?)),
         ("PUT", ["settings"]) => {
             // Campo ausente volta ao padrão; `notes` é ignorado pelo banco.
-            let mut settings: Settings = body(req).await?;
-            settings.configured = true;
-            let saved = store.save_settings(settings, Utc::now())?;
-            st.assistant.mark_changed();
-            if let Some(dispatch) = st.assistant.dispatch() {
-                dispatch.settings_changed();
-            }
-            Ok(json!(saved))
+            let settings: Settings = body(req).await?;
+            Ok(json!(super::enable::save(st, &store, settings, Utc::now())?))
         }
         ("DELETE", ["notes", id]) => {
             store.delete_note(id)?;
