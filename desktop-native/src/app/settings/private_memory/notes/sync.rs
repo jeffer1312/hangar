@@ -8,17 +8,13 @@ pub(super) struct Status {
     notes: u64,
     head: u64,
     links: Vec<Link>,
-    conflicts: Vec<Conflict>,
-    preview: Option<Preview>,
 }
 
 #[derive(Deserialize)]
 struct Link {
     peer: String,
     card: String,
-    fingerprint: String,
     approved: bool,
-    paused: bool,
     blocked: Option<String>,
     relay: Option<String>,
     confirmed: u64,
@@ -28,35 +24,9 @@ struct Link {
     problem: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Preview {
-    machine: String,
-    scope: String,
-    fingerprint: String,
-}
-
-#[derive(Deserialize)]
-struct Conflict {
-    id: String,
-    choices: Vec<Choice>,
-}
-
-#[derive(Deserialize)]
-struct Choice {
-    hash: String,
-    title: String,
-    body: String,
-    kind: String,
-    validity: String,
-    pinned: bool,
-    evidence: Option<String>,
-    updated_at: String,
-}
-
 #[derive(Default)]
 pub(super) struct Panel {
     status: Option<Status>,
-    fields: HashMap<String, Entity<InputState>>,
     notice: Option<String>,
     review: Option<Review>,
     pending: Value,
@@ -160,7 +130,7 @@ impl Notebook {
         }
         if let Some(review) = &panel.review {
             let confirm = self.action("confirm", t(review.label), review.command.clone(), cx);
-            let confirm = if matches!(review.command["op"].as_str(), Some("revoke" | "host")) {
+            let confirm = if review.command["op"] == "host" {
                 confirm.danger()
             } else {
                 confirm.primary()
@@ -180,61 +150,14 @@ impl Notebook {
                         .child(confirm),
                 );
         }
-        for conflict in &status.conflicts {
-            view = view.child(muted(t("memory_sync_conflict")));
-            for choice in &conflict.choices {
-                let id = format!("sync-choice-{}-{}", conflict.id, choice.hash);
-                let version = format!(
-                    "{} · {}",
-                    choice.updated_at,
-                    choice.hash.get(..8).unwrap_or(&choice.hash)
-                );
-                let metadata = note_label(&choice.kind, &choice.validity, choice.pinned, &version);
-                let source = note_source(choice.evidence.as_deref());
-                let warning = format!(
-                    "{}\n{metadata}\n{source}",
-                    tr_shared("memory_sync_resolving", &[("title", &choice.title)])
-                );
-                view = view
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(choice.title.clone()),
-                    )
-                    .child(muted(metadata))
-                    .child(muted(source))
-                    .child(markdown_block(id.clone(), choice.body.clone()))
-                    .child(self.review_action(
-                        id,
-                        "memory_sync_choose",
-                        warning,
-                        json!({"op":"resolve","id":conflict.id,"hash":choice.hash}),
-                        cx,
-                    ));
-            }
-        }
-        if status.links.is_empty() {
+        if status.links.is_empty() && !status.peers.is_empty() {
             view = view.child(muted(t("memory_sync_empty")));
         }
         for link in &status.links {
-            view = view.child(self.link_panel(link, status, panel, cx));
+            view = view.child(self.link_panel(link, status, cx));
         }
         if status.machine.is_empty() && !status.hosting {
             return view;
-        }
-        let mut offers = actions();
-        for peer in &status.peers {
-            if !status.machine.is_empty()
-                && peer != &status.machine
-                && !status.links.iter().any(|l| &l.peer == peer)
-            {
-                offers = offers.child(self.action(
-                    format!("offer-{peer}"),
-                    tr_shared("memory_sync_add", &[("peer", peer)]),
-                    json!({"op":"offer","peer":peer}),
-                    cx,
-                ));
-            }
         }
         let host = if status.hosting {
             self.review_action(
@@ -255,7 +178,6 @@ impl Notebook {
         view.when(status.peers.is_empty(), |el| {
             el.child(muted(t("memory_sync_peers")))
         })
-        .child(offers)
         .child(setting_row_plain(
             false,
             t("memory_sync_host"),
@@ -265,52 +187,9 @@ impl Notebook {
         ))
     }
 
-    pub(super) fn received_sync(
-        &mut self,
-        mut status: Status,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn received_sync(&mut self, status: Status) {
         let Some(panel) = &mut self.sync else { return };
-        let command = std::mem::take(&mut panel.pending);
-        panel.fields.retain(|card, _| {
-            status
-                .links
-                .iter()
-                .any(|link| &link.card == card && !link.approved)
-        });
-        for link in status.links.iter().filter(|link| !link.approved) {
-            panel
-                .fields
-                .entry(link.card.clone())
-                .or_insert_with(|| cx.new(|cx| InputState::new(window, cx)));
-        }
-        if command["op"] == "inspect" {
-            if let Some(preview) = status.preview.take()
-                && let Some(link) = status
-                    .links
-                    .iter()
-                    .find(|l| l.peer == preview.machine && command["peer"] == l.peer && !l.approved)
-            {
-                let mut approve = link.command("approve");
-                approve["card"] = command["card"].clone();
-                let remote = tr_shared(
-                    "memory_sync_preview",
-                    &[
-                        ("machine", &preview.machine),
-                        ("scope", preview.scope.get(..8).unwrap_or(&preview.scope)),
-                        ("fingerprint", &preview.fingerprint),
-                    ],
-                );
-                panel.review = Some(Review {
-                    summary: format!("{remote}\n\n{}", t("memory_sync_consent")),
-                    label: "memory_sync_approve",
-                    command: approve,
-                });
-            } else {
-                self.error = Some(t("memory_sync_invalid"));
-            }
-        } else if command["op"] == "retry" {
+        if std::mem::take(&mut panel.pending)["op"] == "retry" {
             panel.notice = Some(t("memory_sync_queued"));
         }
         panel.status = Some(status);
@@ -330,22 +209,14 @@ impl Notebook {
         self.error = Some(t(key));
     }
 
-    fn link_panel(
-        &self,
-        link: &Link,
-        status: &Status,
-        panel: &Panel,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn link_panel(&self, link: &Link, status: &Status, cx: &mut Context<Self>) -> Div {
         let peer = &link.peer;
-        let state = if !link.approved {
-            "memory_sync_waiting"
-        } else if link.paused {
-            "memory_sync_paused"
-        } else {
+        let state = if link.approved {
             "memory_sync_active"
+        } else {
+            "memory_sync_waiting"
         };
-        let mut group = div()
+        let group = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -353,14 +224,7 @@ impl Notebook {
             .child(
                 actions()
                     .child(div().font_weight(FontWeight::MEDIUM).child(peer.clone()))
-                    .child(muted(t(state)))
-                    .child(self.review_action(
-                        format!("revoke-{peer}"),
-                        "memory_sync_revoke",
-                        tr_shared("memory_sync_revoking", &[("peer", peer)]),
-                        link.command("revoke"),
-                        cx,
-                    )),
+                    .child(muted(t(state))),
             )
             .when_some(link.problem(), |el, msg| {
                 el.child(
@@ -370,128 +234,63 @@ impl Notebook {
                         .child(msg),
                 )
             });
-        let card = link.card.clone();
-        let copy = Button::new(SharedString::from(format!("sync-copy-{peer}")))
-            .small()
-            .outline()
-            .label(t("memory_sync_copy"))
-            .disabled(self.busy)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(card.clone()));
-                if let Some(sync) = &mut this.sync {
-                    sync.notice = Some(t("memory_sync_copied"));
-                }
-                cx.notify();
-            }));
-        group = group.child(
-            actions()
-                .child(muted(tr_shared(
-                    "memory_sync_code",
-                    &[("fingerprint", &link.fingerprint)],
-                )))
-                .child(copy),
-        );
-        if link.approved {
-            let mut pause = link.command("pause");
-            pause["paused"] = json!(!link.paused);
-            let label = if link.paused {
-                "memory_sync_resume"
-            } else {
-                "memory_sync_pause"
-            };
-            let mut buttons =
-                actions().child(self.action(format!("pause-{peer}"), t(label), pause, cx));
-            let can_retry = !link.paused && link.blocked.is_none();
-            if can_retry {
-                buttons = buttons.child(self.action(
+        if !link.approved {
+            return group;
+        }
+        let can_retry = link.blocked.is_none();
+        let mut group = group
+            .child(muted(tr_shared(
+                "memory_sync_progress",
+                &[
+                    ("confirmed", &link.confirmed.to_string()),
+                    ("pending", &link.pending.to_string()),
+                ],
+            )))
+            .child(muted(tr_shared(
+                "memory_sync_delivery",
+                &[
+                    ("deposited", &link.deposited.to_string()),
+                    ("received", &link.received.to_string()),
+                ],
+            )))
+            .when(link.relay.is_some(), |el| {
+                el.child(muted(t("memory_sync_receipt")))
+            })
+            .when(can_retry, |el| {
+                el.child(actions().child(self.action(
                     format!("retry-{peer}"),
                     t("memory_sync_retry"),
                     link.command("retry"),
                     cx,
-                ));
+                )))
+                .child(muted(t("memory_sync_retry_hint")))
+            });
+        let other: Vec<_> = status
+            .peers
+            .iter()
+            .filter(|id| *id != peer && *id != &status.machine)
+            .collect();
+        if !other.is_empty() || link.relay.is_some() {
+            let mut choices = actions();
+            for (index, relay) in std::iter::once(None)
+                .chain(other.into_iter().map(Some))
+                .enumerate()
+            {
+                let mut command = link.command("relay");
+                command["relay"] = json!(relay);
+                let selected = relay == link.relay.as_ref();
+                let label = relay.cloned().unwrap_or_else(|| t("memory_sync_direct"));
+                let button = self.action(format!("relay-{peer}-{index}"), label, command, cx);
+                choices = choices.child(if selected {
+                    button.primary().disabled(true)
+                } else {
+                    button
+                });
             }
             group = group
-                .child(muted(tr_shared(
-                    "memory_sync_progress",
-                    &[
-                        ("confirmed", &link.confirmed.to_string()),
-                        ("pending", &link.pending.to_string()),
-                    ],
-                )))
-                .child(muted(tr_shared(
-                    "memory_sync_delivery",
-                    &[
-                        ("deposited", &link.deposited.to_string()),
-                        ("received", &link.received.to_string()),
-                    ],
-                )))
-                .when(link.relay.is_some(), |el| {
-                    el.child(muted(t("memory_sync_receipt")))
-                })
-                .child(buttons)
-                .when(can_retry, |el| el.child(muted(t("memory_sync_retry_hint"))));
-            let other: Vec<_> = status
-                .peers
-                .iter()
-                .filter(|id| *id != peer && *id != &status.machine)
-                .collect();
-            if !other.is_empty() || link.relay.is_some() {
-                let mut choices = actions();
-                for (index, relay) in std::iter::once(None)
-                    .chain(other.into_iter().map(Some))
-                    .enumerate()
-                {
-                    let mut command = link.command("relay");
-                    command["relay"] = json!(relay);
-                    let selected = relay == link.relay.as_ref();
-                    let label = relay.cloned().unwrap_or_else(|| t("memory_sync_direct"));
-                    let button = self.action(format!("relay-{peer}-{index}"), label, command, cx);
-                    choices = choices.child(if selected {
-                        button.primary().disabled(true)
-                    } else {
-                        button
-                    });
-                }
-                group = group
-                    .child(t("memory_sync_relay"))
-                    .child(muted(t("memory_sync_route")))
-                    .child(choices);
-            }
-        } else if let Some(input) = panel.fields.get(&link.card) {
-            let field = input.clone();
-            let hint = tr_shared("memory_sync_paste", &[("peer", peer)]);
-            let machine = peer.clone();
-            let inspect = Button::new(SharedString::from(format!("sync-inspect-{peer}")))
-                .small()
-                .outline()
-                .label(t("memory_sync_inspect"))
-                .disabled(self.busy)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let card = field.read(cx).value().trim().to_owned();
-                    if card.is_empty() || card.len() > 2048 {
-                        this.error = Some(t("memory_sync_invalid"));
-                        cx.notify();
-                        return;
-                    }
-                    this.send_sync(
-                        json!({"op":"inspect","peer":machine,"card":card}),
-                        window,
-                        cx,
-                    );
-                }));
-            group = group
-                .child(muted(t("memory_sync_instructions")))
-                .child(muted(hint.clone()))
-                .child(
-                    actions()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(input).aria_label(hint).disabled(self.busy)),
-                        )
-                        .child(inspect),
-                );
+                .child(t("memory_sync_relay"))
+                .child(muted(t("memory_sync_route")))
+                .child(choices);
         }
         group
     }
