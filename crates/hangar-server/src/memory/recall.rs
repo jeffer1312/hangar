@@ -102,7 +102,8 @@ pub(super) fn record_opening(
     scope: &Scope,
     shown: Vec<(String, u64)>,
 ) -> Result<(), Error> {
-    if scope.provider == "claude" && !shown.is_empty() {
+    // Só Claude e Codex recebem a abertura pelo hook e o recall do primeiro pedido.
+    if matches!(scope.provider.as_str(), "claude" | "codex") && !shown.is_empty() {
         let mut opened = st.recall.opened.lock().map_err(|_| Error::Unavailable)?;
         if opened.len() >= MAX_ACTIVE
             && let Some(key) = opened.keys().next().cloned()
@@ -425,6 +426,11 @@ pub(super) fn ready(st: &AppState) -> bool {
         .unwrap()
         .values()
         .any(|a| matches!(*a.phase.lock().unwrap(), Phase::Ready(_)))
+}
+
+#[cfg(test)]
+pub(super) fn openings(st: &AppState) -> usize {
+    st.recall.opened.lock().unwrap().len()
 }
 
 #[cfg(test)]

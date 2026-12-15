@@ -941,3 +941,27 @@ async fn memory_http_claude_global_sources_and_import_routes_by_project() {
     assert!(private.join("repo-b/solutions/solucao-b.md").is_file());
     assert!(private.join("index.md").is_file());
 }
+
+#[test]
+fn memory_opening_is_remembered_for_claude_and_codex_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(tmp.path());
+    let scope = |provider: &str| super::Scope {
+        provider: provider.to_owned(),
+        key: Some(KEY.into()),
+        name: NAME.into(),
+        life: "t:123".into(),
+        public_life: "t:123".into(),
+        sid: Some(format!("{SID}-{provider}")),
+        project: "test".into(),
+        cwd: PathBuf::new(),
+        generation: 1,
+        claude_terminal: false,
+        transfer: None,
+        transcript: None,
+    };
+    for provider in ["claude", "codex", "pi"] {
+        super::recall::record_opening(&st, &scope(provider), vec![("decisions/x".into(), 1)]).unwrap();
+    }
+    assert_eq!(super::recall::openings(&st), 2);
+}
