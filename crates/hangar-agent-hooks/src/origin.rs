@@ -13,6 +13,9 @@ const START_CHARS: usize = 80;
 const MATCH_SECS: f64 = 24.0 * 3600.0;
 /// Recado de outra sessão diz onde o dono falou por último, se foi há menos disso.
 const LAST_SEEN_SECS: f64 = 6.0 * 3600.0;
+/// As ferramentas confiam no aparelho guardado por menos tempo: o dono que volta ao terminal não passa pelo `/input`,
+/// e dizer "celular" a quem está no PC custa mais que não dizer nada.
+const DEVICE_SECS: f64 = 3600.0;
 const FAR: &str = "Lá endereço local desta máquina (127.0.0.1, localhost) só abre pelo túnel de portas do app, e só porta que a \
     sessão listou: página vai pelo `html_render` com `html`; imagem vai pelo caminho absoluto numa linha de texto da resposta.";
 const OTHER_DESKTOP: &str = "Endereço local desta máquina (127.0.0.1, localhost) só abre lá pela `url` do `html_render`, que o \
@@ -72,23 +75,24 @@ pub fn record(home: &Path, session: &str, client: Client, local: bool, machine: 
     let path = file(home);
     let mut entries = read(&path);
     let entry = json!({"sessao": session, "cliente": client.as_str(), "local": local, "maquina": machine, "inicio": start(text), "ts": now});
-    entries.push(entry.clone());
-    save(&path, Value::Array(entries.split_off(entries.len().saturating_sub(KEEP))))?;
+    // O aparelho antes: se a segunda gravação falhar, não sobra registro de mensagem sem o `forget` de quem chama.
     let last = last_file(home);
     let mut by_session = read_map(&last);
     // Sessão que o dono não usa há horas sai: o arquivo não cresce com as sessões que já fecharam.
     by_session.retain(|_, seen| now - ts(seen) < LAST_SEEN_SECS);
-    by_session.insert(session.to_owned(), entry);
-    save(&last, Value::Object(by_session))
+    by_session.insert(session.to_owned(), entry.clone());
+    save(&last, Value::Object(by_session))?;
+    entries.push(entry);
+    save(&path, Value::Array(entries.split_off(entries.len().saturating_sub(KEEP))))
 }
 
 /// Onde o dono está, pela última mensagem dele à sessão.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Device { Phone, ThisDesktop, OtherDesktop(Option<String>) }
 
-/// O aparelho da última mensagem do dono a `session`, se veio há menos de seis horas.
+/// O aparelho da última mensagem do dono a `session`, se veio há menos de uma hora.
 pub fn last_device(home: &Path, session: &str, now: f64) -> Option<Device> {
-    read_map(&last_file(home)).remove(session).filter(|entry| now - ts(entry) < LAST_SEEN_SECS).and_then(|entry| origin(&entry))
+    read_map(&last_file(home)).remove(session).filter(|entry| now - ts(entry) < DEVICE_SECS).and_then(|entry| origin(&entry))
 }
 
 /// Tira o aparelho guardado de `session`: o dono escreveu por um caminho que não diz o aparelho.
@@ -161,11 +165,7 @@ pub(crate) fn text(prompt: &str, me: impl FnOnce() -> Option<String>, home: &Pat
     let entries = read(&file(home));
     let matches = |entry: &Value| now - ts(entry) < MATCH_SECS
         && entry["inicio"].as_str().is_some_and(|start| same_message(&wanted, start));
-    if !entries.iter().any(matches) {
-        // Mensagem do dono sem registro foi digitada no terminal desta máquina: o celular guardado já não vale.
-        if !read_map(&last_file(home)).is_empty() && let Some(me) = me() { let _ = clear_last(home, &me); }
-        return None;
-    }
+    if !entries.iter().any(matches) { return None; }
     // O nome desta sessão custa ler os sidecars e talvez chamar o tmux: só quando algum registro casa. Sem ele não
     // há como saber que o registro é desta sessão.
     let me = me()?;
@@ -231,9 +231,9 @@ mod tests {
         assert_eq!(last_device(home.path(), "s", 20.0), Some(Device::Phone), "o gancho consome a mensagem, não o aparelho");
         record(home.path(), "t", Client::Desktop, false, Some("notebook"), "c", 30.0).unwrap();
         assert_eq!(last_device(home.path(), "t", 40.0), Some(Device::OtherDesktop(Some("notebook".into()))));
-        assert_eq!(last_device(home.path(), "s", 10.0 + LAST_SEEN_SECS), None);
-        assert_eq!(text("digitada no terminal", me("t"), home.path(), 50.0), None);
-        assert_eq!(last_device(home.path(), "t", 50.0), None, "o dono voltou ao terminal: o aparelho guardado sai");
+        assert_eq!(last_device(home.path(), "s", 10.0 + DEVICE_SECS), None);
+        clear_last(home.path(), "t").unwrap();
+        assert_eq!(last_device(home.path(), "t", 40.0), None, "mensagem que não diz o aparelho o tira");
     }
 
     #[test]

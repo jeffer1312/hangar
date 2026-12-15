@@ -619,7 +619,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   tira). O `nav-hook` põe uma linha só no contexto do agente: celular, desktop desta ou de
   outra máquina (com o nome do computador, que o desktop manda em `X-Hangar-Machine`); recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
   prefixo. O aparelho da última mensagem de cada sessão fica em `~/.hangar/origem-ultima.json`, que
-  não se consome: as ferramentas o leem no meio do turno (`origin::last_device`, seis horas).
+  não se consome: as ferramentas o leem no meio do turno (`origin::last_device`, uma hora).
   `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o celular
   abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), a versão web só
   oferece o botão rodando na máquina da sessão, e a tool diz à sessão quando o dono está no celular;
@@ -8757,8 +8757,10 @@ máquina na frota (`Jefferson-felizardo` × `jefferson-felizardo`), e por isso a
 
 Refino por aparelho (15/12/2026): o registro por mensagem some quando o gancho o lê, então nenhuma
 ferramenta sabia onde o dono estava no meio do turno. O servidor grava também o último aparelho de
-cada sessão, que não se consome e vale seis horas; mensagem do dono que não diz o aparelho (digitada no
-terminal, ou do navegador do PC) o tira, para a sessão não achar por horas que ele segue no celular. Com ele, o `html_render` de endereço local e o
+cada sessão, que não se consome. O recado entre sessões o lê por seis horas; as ferramentas, por uma hora só, e
+mensagem do dono por app que não diz o aparelho (o navegador do PC) o tira: a mensagem digitada no terminal não
+passa pelo `/input`, e o gancho não sabe separá-la de comando com barra ou aviso automático, então o prazo curto é
+o que evita dizer "celular" a quem já voltou ao PC. Com ele, o `html_render` de endereço local e o
 `browser_open` dizem à sessão quando o dono está no celular. O cartão de site local do celular usa o
 túnel de portas que o app já tinha, só para porta que a sessão listou (a regra da tela do túnel). O
 Claude Code com terminal grava a chamada do AskUserQuestion no transcript só depois da resposta
