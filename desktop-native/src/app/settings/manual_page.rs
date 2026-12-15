@@ -13,8 +13,8 @@ impl Hangar {
             div().w(px(240.)).max_w_full().child(Input::new(&query).small().cleanable(true).aria_label(tr("manual_search"))
                 .prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))));
         let header = self.page_top("settings_page_manual", tr("manual_lead")).toolbar(bar);
-        let categories = self.guide.manual.ok().cloned().unwrap_or_default();
-        let current = guide::current_category(&categories, self.guide.category.as_deref());
+        let categories = self.guide.manual.ok().map(Vec::as_slice).unwrap_or_default();
+        let current = guide::current_category(categories, self.guide.category.as_deref());
         let show_videos = !text.is_empty() || current.is_none_or(|c| c.id == "comecar");
         let mut body = div().flex().flex_col().gap_4();
         let mut has_video = false;
@@ -34,7 +34,7 @@ impl Hangar {
         let (heading, articles): (String, Vec<(&Category, &Article)>) = if text.is_empty() {
             (guide::category_title(&current.id), current.articles.iter().map(|article| (current, article)).collect())
         } else {
-            (tr("manual_results"), guide::manual_matches(&categories, &text))
+            (tr("manual_results"), guide::manual_matches(categories, &text))
         };
         if articles.is_empty() {
             body = body.when(!has_video, |el| el.child(muted(tr("manual_none_match"))));
