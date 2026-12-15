@@ -153,7 +153,7 @@ O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `serv
 |---|---|---|
 | `session_open_failed` | `provider`, `code`, `cause` (a causa da tabela `HEALTH` quando o código é `erro_criacao_sessao`) | Sessão que você pediu e não abriu, também a recusada antes de começar (nome em uso, pasta fora do permitido, worktree) |
 | `send_failed` | `code` | Mensagem recusada |
-| `client_fatal` | `client`, `code` (tipo do erro, como `typeerror`; `panic` no desktop; `native_crash` na queda do código nativo do iPhone, que o iOS entrega pelo MetricKit na abertura seguinte e vai sem tela), e no celular `screen` (a tela pelo arquivo de rota do app, sem os nomes: `s.activity`, `config.sobre`, `home`, `startup` antes do primeiro quadro; tela fora da lista sai `other`) | Queda do app com horário comprovado. O texto do erro nunca sai |
+| `client_fatal` | `client`, `code` (tipo do erro, como `typeerror`; `panic` no desktop; `native_crash` na queda do código nativo do iPhone, que o iOS entrega pelo MetricKit na abertura seguinte e leva a tela em que o app estava, ou `startup` antes do primeiro quadro), e no celular `screen` (a tela pelo arquivo de rota do app, sem os nomes: `s.activity`, `config.sobre`, `home`, `startup` antes do primeiro quadro; tela fora da lista sai `other`) | Queda do app com horário comprovado. O texto do erro nunca sai |
 | `diary_dropped` | `part` (`records`, `trail`) | Registros e passos fora dos tetos do formato ou do tamanho em bytes |
 
 ### Atualização

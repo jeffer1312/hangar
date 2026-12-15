@@ -505,6 +505,17 @@ it('a queda nativa vai à telemetria só com códigos fechados', async () => {
   expect(errors.nativeCrashReport({ ...crash, timestamp: 'ontem' }, meta)).toBeNull();
 });
 
+it('a queda nativa leva ao diário a tela em que o app estava', async () => {
+  let errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  errors.setFatalErrorRoute(['s', '[server]', '[name]']);
+  vi.resetModules();
+  errors = await import('./fatalErrors');
+  errors.installNativeCrashCapture(fakeNative(), meta);
+  expect(errors.fatalTelemetryEvent(errors.nativeCrashReport(crash, meta)!)).toMatchObject({ codigo: 'native_crash', tela: '/s/[server]/[name]' });
+  expect(errors.fatalTelemetryEvent(errors.nativeCrashReport({ ...crash, sameBinary: false }, meta)!)).not.toHaveProperty('tela');
+});
+
 it('a queda nativa leva os quadros do código do app, sem os do sistema', async () => {
   const errors = await import('./fatalErrors');
   const frames = ['libsystem_kernel.dylib+0xb1fc', 'libc++abi.dylib+0x3d9c', 'libobjc.A.dylib+0x31414', 'CoreFoundation+0x25ca8',

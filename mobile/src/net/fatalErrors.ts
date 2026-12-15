@@ -337,13 +337,14 @@ export function installNativeCrashCapture(native: NativeCrashModule | null | und
 /** A queda para a telemetria: o nome do erro e o modelo da rota, nunca mensagem nem pilha. A nativa vai só com o sinal. */
 export function fatalTelemetryEvent(report: FatalErrorReport):
   { evento: 'app.crash'; ts: string; codigo: string; tela: string }
-  | { evento: 'app.crash'; nivel: 'erro'; ts: string; codigo: 'native_crash'; exit: string; frames?: string } {
+  | { evento: 'app.crash'; nivel: 'erro'; ts: string; codigo: 'native_crash'; exit: string; frames?: string; tela?: string } {
   if (report.kind === 'native') {
     const signal = report.native?.signal;
     const frames = appFrames(report.native?.frames ?? []);
     // Sem o js.fatal ao lado, é esta linha que leva a queda à telemetria do diário, que só lê linha com nível.
     return { evento: 'app.crash', nivel: 'erro', ts: report.timestamp, codigo: 'native_crash',
-      exit: signal === undefined ? 'none' : SIGNAL_EXITS[signal] ?? 'signal_other', ...(frames ? { frames } : {}) };
+      exit: signal === undefined ? 'none' : SIGNAL_EXITS[signal] ?? 'signal_other', ...(frames ? { frames } : {}),
+      ...(report.route ? { tela: report.route } : {}) };
   }
   return { evento: 'app.crash', ts: report.timestamp, codigo: report.name, tela: report.route };
 }
