@@ -17,6 +17,19 @@ export function portFromParam(v: string | string[] | undefined): number | null {
   return Number.isInteger(n) && n > 0 && n < 65536 ? n : null;
 }
 
+// Caminho do site aberto pelo túnel: vem de link, então só um caminho da própria porta, sem espaço nem controle.
+export function tunnelPathFromParam(v: string | string[] | undefined): string {
+  const path = one(v);
+  return path.startsWith('/') && !/[\s\\\u0000-\u001f\u007f]/.test(path) ? path : '/';
+}
+
+// Tela do túnel de portas; o caminho só vai quando não é a raiz.
+export function portTunnelHref(serverId: string, sessionName: string, port: number, path = '/'): string {
+  const q = new URLSearchParams({ port: String(port) });
+  if (path !== '/') q.set('path', path);
+  return `/s/${encodeURIComponent(serverId)}/${encodeURIComponent(sessionName)}/port?${q.toString()}`;
+}
+
 export function pageFromParams(p: { id?: string | string[]; title?: string | string[]; own?: string | string[] }): HtmlPageRef | null {
   const id = one(p.id);
   if (!id) return null;

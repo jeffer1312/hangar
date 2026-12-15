@@ -44,6 +44,9 @@ const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasc
 `hangar-send --new <nome> <cwd> --jev`, ou marque o Jev em \"Mais opções\" ao criar), ou o MCP hangar desta \
 conta foi registrado antes do cabeçalho X-Hangar-Jev (rode hangar-server mcp-register e abra a sessão de novo). \
 Sem ele, use browser e browser_batch.";
+/// O navegador da sessão vive num app desktop: no celular o dono não o vê.
+const PHONE_BROWSER: &str = "o dono está no celular e não vê este navegador: o que ele precisa ver vai por print (`shot`), \
+    com o caminho absoluto numa linha da resposta.";
 const JEV_UNCONFIGURED: &str = "o Jev não está configurado neste servidor: cadastre a chave em Configurações do servidor > Jev.";
 /// O `login` espera o usuário aprovar no painel (até 110 s no app).
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -1877,7 +1880,9 @@ impl Tools {
         }.await;
         let url = opened.map_err(|e| noted(e, notice.as_deref()))?;
         let mut out = json!({"ok": true, "url": url});
-        if let Some(notice) = notice { out["avisos"] = json!([notice]); }
+        let phone = crate::session_write::input::owner_on_phone(&self.st, &me).await.then(|| PHONE_BROWSER.to_owned());
+        let avisos: Vec<String> = notice.into_iter().chain(phone).collect();
+        if !avisos.is_empty() { out["avisos"] = json!(avisos); }
         Ok(dict(out))
     }
 
