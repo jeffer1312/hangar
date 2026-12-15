@@ -1664,8 +1664,16 @@ impl Hangar {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(link) = links.recv().await {
                 let alive = this.update_in(cx, |this, window, cx| {
-                    this.show_from_tray(window, cx);
-                    if !link.is_empty() { this.open_invite_dialog(Some(link), window, cx); }
+                    // Retorno de login (`hangar://slack/callback?code=…`) não é convite: sem destino ainda, fica no log, sem o
+                    // código, e não tira o app da bandeja (uma página poderia mandá-lo a cada segundo).
+                    if link.is_empty() {
+                        this.show_from_tray(window, cx);
+                    } else if invite::opens_invite_dialog(&link) {
+                        this.show_from_tray(window, cx);
+                        this.open_invite_dialog(Some(link), window, cx);
+                    } else {
+                        crate::log_line(&format!("links: {} sem destino no app", link.split(['?', '#']).next().unwrap_or("")));
+                    }
                 });
                 if alive.is_err() { break; }
             }

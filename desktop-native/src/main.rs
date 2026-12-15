@@ -317,6 +317,10 @@ fn askpass_prompt(mut args: impl Iterator<Item = String>) -> Option<(String, boo
     Some((reason, args.next().as_deref() == Some("--retry")))
 }
 
+/// Fila dos links `hangar://` do app: os do sistema e os que a página do navegador embutido abre (retorno de login).
+pub(crate) struct AppLinks(pub(crate) async_channel::Sender<String>);
+impl Global for AppLinks {}
+
 /// O início do processo, para o `app.pronto`.
 static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
 
@@ -340,9 +344,11 @@ fn main() {
     row_layout::set(row_layout::load(appearance::get().tabs_full), None);
     let app = gpui_kit::application().with_assets(AppAssets);
     // macOS entrega o link por aqui; Linux e Windows, pela linha de comando (acima).
+    let browser_links = AppLinks(url_tx.clone());
     app.on_open_urls(move |urls| for url in urls.into_iter().filter(|u| u.starts_with("hangar://")) { let _ = url_tx.try_send(url); });
     app.run(move |cx| {
         gpui_kit::init(cx);
+        cx.set_global(browser_links);
         // Só para provar: HANGAR_NATIVE_REDUCE_MOTION=1 liga o movimento reduzido onde o sistema não informa.
         if std::env::var_os("HANGAR_NATIVE_REDUCE_MOTION").is_some() { cx.set_reduce_motion(true); }
         Theme::change(ThemeMode::Dark, None, cx);

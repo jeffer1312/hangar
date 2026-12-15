@@ -276,7 +276,7 @@ impl PageFullscreen {
                 running.at = state.url;
             }
             crate::browser::Event::UserInput | crate::browser::Event::Escape | crate::browser::Event::Popup(_) | crate::browser::Event::Closed
-            | crate::browser::Event::NewTab(_) | crate::browser::Event::TabKey(_) => {}
+            | crate::browser::Event::NewTab(_) | crate::browser::Event::TabKey(_) | crate::browser::Event::External(_) => {}
         }
     }
 
