@@ -18,9 +18,9 @@ pub enum Next {
     At(DateTime<Utc>),
 }
 
-/// A próxima rodada agendada depois do fim da última `schedule`/`catchup` (`last_scheduled`); `since`
-/// sai da última de qualquer tipo (`last`). `None` = desligado ou sem horário. Vários horários perdidos
-/// dão uma rodada só, porque a conta parte da última.
+/// A próxima rodada agendada depois do fim da última `schedule`/`catchup` (`last_scheduled`) ou do ligar
+/// (`enabled_at`), o que veio depois; `since` sai da última de qualquer tipo (`last`). `None` = desligado
+/// ou sem horário. Vários horários perdidos dão uma rodada só, porque a conta parte da última.
 #[must_use]
 pub fn next_round(
     settings: &Settings,
@@ -34,11 +34,19 @@ pub fn next_round(
     }
     let since = last.and_then(round_end);
     // Rodada `owner` ou `manual` não conta: atravessar as 08:00 não pode engolir o resumo das 08:00.
-    // Sem rodada (ou com fim no futuro, relógio corrigido depois), a base recua LATE_AFTER: `next_run`
-    // pede horário estritamente depois dela, e a partir de `now` o horário da vez nunca venceria.
-    let after = last_scheduled
-        .and_then(round_end)
-        .filter(|end| *end <= now)
+    // O ligar conta: a rodada `manual` dele já cobre o horário perdido antes, sem um `catchup` logo atrás.
+    // Sem base (ou com ela no futuro, relógio corrigido depois), recua LATE_AFTER: `next_run` pede
+    // horário estritamente depois dela, e a partir de `now` o horário da vez nunca venceria.
+    let enabled_at = settings
+        .enabled_at
+        .as_deref()
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc));
+    let after = [last_scheduled.and_then(round_end), enabled_at]
+        .into_iter()
+        .flatten()
+        .filter(|at| *at <= now)
+        .max()
         .unwrap_or(now - LATE_AFTER);
     // Horário inválido não chega aqui: `save_settings` confere cada um pelo mesmo `next_run`.
     let due = settings

@@ -98,3 +98,26 @@ fn schedule_round_finished_in_the_future_does_not_block_the_time() {
     let next = next_round(&enabled(), Some(&ahead), Some(&ahead), at("2026-12-15T11:00:30-03:00"), &zone);
     assert!(matches!(next, Some(Next::Now { trigger: RoundTrigger::Schedule, .. })), "{next:?}");
 }
+
+#[test]
+fn schedule_turning_on_after_a_missed_time_waits_for_the_next_time() {
+    let zone = zone_or_utc(Some("America/Sao_Paulo"));
+    // Desligado desde domingo; religado às 09:30 de terça, com a rodada `manual` do ligar já feita.
+    let settings = Settings { enabled: true, enabled_at: Some("2026-12-15T12:30:00Z".into()), ..Settings::default() };
+    let scheduled = finished("2026-12-13T20:00:00-03:00");
+    let manual = round(RoundTrigger::Manual, "2026-12-15T09:30:00-03:00", "2026-12-15T09:31:00-03:00");
+    let next = next_round(&settings, Some(&manual), Some(&scheduled), at("2026-12-15T09:31:30-03:00"), &zone);
+    assert_eq!(next, Some(Next::At(at("2026-12-15T11:00:00-03:00"))), "as 08:00 perdidas não viram catchup");
+}
+
+#[test]
+fn schedule_time_missed_after_turning_on_still_catches_up() {
+    let zone = zone_or_utc(Some("America/Sao_Paulo"));
+    let settings = Settings { enabled: true, enabled_at: Some("2026-12-15T12:30:00Z".into()), ..Settings::default() };
+    let manual = round(RoundTrigger::Manual, "2026-12-15T09:30:00-03:00", "2026-12-15T09:31:00-03:00");
+    let next = next_round(&settings, Some(&manual), None, at("2026-12-15T15:00:00-03:00"), &zone);
+    assert_eq!(
+        next,
+        Some(Next::Now { trigger: RoundTrigger::Catchup, since: Some(at("2026-12-15T09:31:00-03:00")) })
+    );
+}

@@ -9,7 +9,6 @@ use hangar_api::assistant::{MessageKind, RoundTrigger, Settings};
 use hangar_assistant::{Error, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
-use tokio::sync::Notify;
 
 use crate::routes::AppState;
 
@@ -21,8 +20,8 @@ const CONFLICT_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// Leitura, conferência e gravação da configuração numa peça só: o liga-sozinho e o PUT não se cruzam.
 static SETTINGS: Mutex<()> = Mutex::new(());
-/// Ligou à mão: a conferência das máquinas roda já, sem esperar os 15 min.
-static TURNED_ON: Notify = Notify::const_new();
+/// O gancho das integrações: (um liga-sozinho rodando, outro pedido chegou durante ele).
+static READY: Mutex<(bool, bool)> = Mutex::new((false, false));
 
 /// O que o liga-sozinho pergunta à máquina e aos peers; o teste troca.
 pub trait Probe: Send + Sync {
@@ -30,8 +29,12 @@ pub trait Probe: Send + Sync {
     fn claude_ready(&self) -> BoxFuture<'_, bool>;
     /// Há integração ligada, fora de projeto, com ferramenta de leitura (`read_only_hint == Some(true)`).
     fn read_integration(&self) -> BoxFuture<'_, bool>;
-    /// `GET /api/assistant` de cada peer; `Err` = não respondeu.
+    /// `GET /api/assistant` de cada peer, fora esta máquina; `Err` = não respondeu.
     fn peers(&self) -> BoxFuture<'_, Vec<(String, Result<Value, String>)>>;
+    /// O relógio; lido depois da consulta aos peers, que pode demorar.
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
 }
 
 /// Esta máquina, pelo `AppState`.
@@ -69,7 +72,10 @@ impl Probe for Machine {
 
     fn peers(&self) -> BoxFuture<'_, Vec<(String, Result<Value, String>)>> {
         Box::pin(async move {
-            let asks = self.st.peers.enabled_ids().into_iter().map(|peer| async move {
+            // Com o próprio id no `peers.json`, esta máquina se acharia ligada noutra e se desligaria.
+            let me = self.st.current_server_id();
+            let ids = self.st.peers.enabled_ids().into_iter().filter(|id| me.is_empty() || *id != me);
+            let asks = ids.map(|peer| async move {
                 let answer = match self.st.peers.call(&peer, Method::GET, "/api/assistant", None).await {
                     Ok(Some(value)) => Ok(value),
                     Ok(None) => Err("resposta vazia".to_owned()),
@@ -85,13 +91,14 @@ impl Probe for Machine {
 }
 
 /// Liga o Assistente com a boas-vindas e a primeira rodada quando: o dono nunca mexeu na configuração, há
-/// `claude` e conta lida, há integração com ferramenta de leitura e todo peer respondeu desligado. Peer
-/// calado bloqueia: a tela de integrações oferece ligar à mão. `true` = ligou agora.
+/// `claude` e conta lida, há integração com ferramenta de leitura e nenhum peer o tem ligado nem configurado.
+/// Peer calado não bloqueia: se voltar ligado, a conferência das máquinas desliga a mais nova.
+/// `true` = ligou agora.
 ///
 /// # Errors
 ///
 /// `assistant_unavailable` quando o banco falha.
-pub async fn auto_enable(st: &AppState, probe: &dyn Probe, now: DateTime<Utc>) -> Result<bool, Error> {
+pub async fn auto_enable(st: &AppState, probe: &dyn Probe) -> Result<bool, Error> {
     let store = st.assistant.store(&st.hangar_dir)?;
     let untouched = |s: &Settings| !s.enabled && !s.configured;
     if !untouched(&store.settings()?) || !probe.claude_ready().await || !probe.read_integration().await {
@@ -99,31 +106,34 @@ pub async fn auto_enable(st: &AppState, probe: &dyn Probe, now: DateTime<Utc>) -
     }
     for (peer, answer) in probe.peers().await {
         match answer {
-            Ok(value) if value["enabled"] == true => return Ok(false),
+            // Desligar numa máquina (`configured`) não deixa outra ligar sozinha.
+            Ok(value) if value["enabled"] == true || value["settings"]["configured"] == true => return Ok(false),
             Ok(_) => {}
             Err(reason) => {
-                tracing::info!(code = "assistant_auto_enable_peer_silent", %peer, %reason, "peer calado; o Assistente não liga sozinho");
-                return Ok(false);
+                tracing::info!(code = "assistant_auto_enable_peer_silent", %peer, %reason, "peer calado; o liga-sozinho segue");
             }
         }
     }
-    {
+    let now = {
         let _guard = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
         let mut settings = store.settings()?;
         if !untouched(&settings) {
             return Ok(false);
         }
+        let now = probe.now();
         settings.enabled = true;
         settings.enabled_at = Some(stamp(now));
         store.save_settings(settings, now)?;
-    }
+        now
+    };
+    // O `mark_changed` daqui acorda a conferência das máquinas (`run`).
     turned_on(st, &store, now);
     tracing::info!(code = "assistant_auto_enabled", "o Assistente ligou sozinho");
     Ok(true)
 }
 
-/// O `PUT /settings`: o dono mexeu (`configured`). Ligar grava quando, a boas-vindas e pede a primeira rodada;
-/// desligar para a rodada em curso e mantém as mensagens.
+/// O `PUT /settings`: o dono mexeu (`configured`). Ligar grava quando, a boas-vindas e pede a primeira rodada,
+/// e a conferência das máquinas (`run`) roda na hora; desligar para a rodada em curso e mantém as mensagens.
 ///
 /// # Errors
 ///
@@ -149,20 +159,18 @@ pub fn save(st: &AppState, store: &Store, mut settings: Settings, now: DateTime<
     }
     if !before.enabled && saved.enabled {
         turned_on(st, store, now);
-        // Com outra máquina já ligada, esta é a mais nova e se desliga.
-        TURNED_ON.notify_one();
     }
     Ok(saved)
 }
 
 /// Com esta máquina e um peer ligados, a que ligou depois se desliga com uma mensagem `system` dizendo qual
-/// ficou. Empate (ou ligada antes de existir a data) decide pelo nome da máquina. Devolve a máquina que ficou
-/// quando esta se desligou.
+/// ficou, e fica `configured`: não religa sozinha quando a outra for desligada. Empate (ou ligada antes de
+/// existir a data) decide pelo nome da máquina. Devolve a máquina que ficou quando esta se desligou.
 ///
 /// # Errors
 ///
 /// `assistant_unavailable` quando o banco falha.
-pub async fn settle_conflict(st: &AppState, probe: &dyn Probe, now: DateTime<Utc>) -> Result<Option<String>, Error> {
+pub async fn settle_conflict(st: &AppState, probe: &dyn Probe) -> Result<Option<String>, Error> {
     let store = st.assistant.store(&st.hangar_dir)?;
     if !store.settings()?.enabled {
         return Ok(None);
@@ -175,17 +183,20 @@ pub async fn settle_conflict(st: &AppState, probe: &dyn Probe, now: DateTime<Utc
     }).min();
     let Some((peer_at, peer)) = winner else { return Ok(None) };
     let text = format!("O Assistente já estava ligado em {peer}, que fica com ele. Aqui ele foi desligado.");
-    {
+    let now = {
         let _guard = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
         let mut settings = store.settings()?;
         // `None` vem antes de qualquer data: quem ligou antes de existir o campo ligou primeiro.
         if !settings.enabled || (settings.enabled_at.clone(), me) < (peer_at, peer.clone()) {
             return Ok(None);
         }
+        let now = probe.now();
         settings.enabled = false;
         settings.enabled_at = None;
+        settings.configured = true;
         store.save_settings(settings, now)?;
-    }
+        now
+    };
     st.assistant.stop_round();
     store.add_message(MessageKind::System, &text, None, None, now)?;
     st.assistant.mark_changed();
@@ -207,36 +218,139 @@ fn turned_on(st: &AppState, store: &Store, now: DateTime<Utc>) {
     }
 }
 
-/// O gancho do registro: uma integração ficou pronta (criada, autorizada, testada ou alterada).
+/// O gancho do registro: uma integração ficou pronta (criada, autorizada, testada ou alterada). Um liga-sozinho
+/// por vez; os pedidos que chegam durante ele viram um só, depois dele: cada POST de integração não relê cotas,
+/// ferramentas e peers.
 pub fn integration_ready(st: Arc<AppState>) {
+    {
+        let mut ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
+        if ready.0 {
+            ready.1 = true;
+            return;
+        }
+        *ready = (true, false);
+    }
     tokio::spawn(async move {
         let probe = Machine { st: st.clone() };
-        if let Err(error) = auto_enable(&st, &probe, Utc::now()).await {
-            tracing::warn!(code = error.code, "liga-sozinho do Assistente falhou");
+        loop {
+            if let Err(error) = auto_enable(&st, &probe).await {
+                tracing::warn!(code = error.code, "liga-sozinho do Assistente falhou");
+            }
+            let mut ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
+            if !std::mem::take(&mut ready.1) {
+                ready.0 = false;
+                return;
+            }
         }
     });
 }
 
-/// Na subida: o liga-sozinho para quem já tinha integração antes desta versão, depois a conferência das duas
-/// máquinas ligadas, repetida a cada 15 min e logo depois de ligar à mão.
+/// O liga-sozinho para quem já tinha integração antes desta versão, depois a conferência das máquinas ligadas:
+/// a cada 15 min e logo que esta máquina liga (à mão ou sozinha), pelo `Assistant::changed`.
+pub async fn run(st: Arc<AppState>, probe: impl Probe) {
+    let mut changed = st.assistant.changed();
+    if let Err(error) = auto_enable(&st, &probe).await {
+        tracing::warn!(code = error.code, "liga-sozinho do Assistente falhou");
+    }
+    let mut every = tokio::time::interval(CONFLICT_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut was_on = false;
+    loop {
+        // `st` guarda o emissor do `changed`: o `Err` dele não acontece.
+        let due = tokio::select! {
+            _ = every.tick() => true,
+            _ = changed.changed() => false,
+        };
+        let on = st.assistant.store(&st.hangar_dir).and_then(|store| store.settings()).is_ok_and(|s| s.enabled);
+        if on && (due || !was_on)
+            && let Err(error) = settle_conflict(&st, &probe).await
+        {
+            tracing::warn!(code = error.code, "conferência das máquinas do Assistente falhou");
+        }
+        was_on = on;
+    }
+}
+
+/// Na subida: `run` com esta máquina.
 pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let probe = Machine { st: st.clone() };
-        if let Err(error) = auto_enable(&st, &probe, Utc::now()).await {
-            tracing::warn!(code = error.code, "liga-sozinho do Assistente falhou");
-        }
-        loop {
-            if let Err(error) = settle_conflict(&st, &probe, Utc::now()).await {
-                tracing::warn!(code = error.code, "conferência das máquinas do Assistente falhou");
-            }
-            tokio::select! {
-                () = tokio::time::sleep(CONFLICT_EVERY) => {}
-                () = TURNED_ON.notified() => {}
-            }
-        }
-    })
+    tokio::spawn(run(st.clone(), Machine { st }))
 }
 
 fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use chrono::{DateTime, TimeZone, Utc};
+    use chrono_tz::Tz;
+    use hangar_api::assistant::{MessageKind, Round, RoundStatus, RoundTrigger, Settings};
+    use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store};
+    use tokio::sync::mpsc;
+
+    use crate::routes::AppState;
+
+    type Call = (RoundTrigger, Option<DateTime<Utc>>);
+
+    /// Relógio parado; cada rodada é gravada pronta e avisada ao teste.
+    struct Rounds {
+        store: Arc<Store>,
+        now: DateTime<Utc>,
+        calls: mpsc::UnboundedSender<Call>,
+    }
+
+    impl Host for Rounds {
+        fn now(&self) -> DateTime<Utc> {
+            self.now
+        }
+
+        fn timezone(&self) -> Tz {
+            chrono_tz::UTC
+        }
+
+        fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>) -> HostFuture<'_, Result<Round, Error>> {
+            Box::pin(async move {
+                let round = self.store.start_round(trigger, since, self.now)?;
+                self.calls.send((trigger, since)).unwrap();
+                self.store.finish_round(&round.id, RoundStatus::Done, None, Vec::new(), self.now)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn save_turning_on_by_hand_welcomes_and_runs_a_manual_round_over_the_last_24h() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = AppState::new(crate::config::Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            internal_secret: "s".into(),
+            auth_token: "owner".into(),
+            log_path: None,
+            trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
+        });
+        st.hangar_dir = dir.path().to_path_buf();
+        let st = Arc::new(st);
+        let store = st.assistant.store(&st.hangar_dir).unwrap();
+        // Desligado há três dias: a primeira rodada depois de religar olha só as 24 h antes do ligar.
+        let old = store.start_round(RoundTrigger::Schedule, None, Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap()).unwrap();
+        store.finish_round(&old.id, RoundStatus::Done, None, Vec::new(), Utc.with_ymd_and_hms(2026, 12, 12, 8, 1, 0).unwrap()).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 11, 0, 0).unwrap();
+        let (sender, mut calls) = mpsc::unbounded_channel();
+        let (handle, dispatcher) = Dispatcher::new(store.clone(), Arc::new(Rounds { store: store.clone(), now, calls: sender }));
+        assert!(st.assistant.dispatch.set(handle).is_ok());
+        tokio::spawn(dispatcher.run());
+        let changed = st.assistant.changed();
+
+        let saved = super::save(&st, &store, Settings { enabled: true, ..Settings::default() }, now).unwrap();
+
+        assert!(saved.configured, "ligar à mão é o dono mexendo");
+        assert_eq!(saved.enabled_at.as_deref(), Some("2026-12-15T11:00:00Z"));
+        let welcome = store.messages(None, 50).unwrap();
+        assert_eq!(welcome.len(), 1);
+        assert_eq!(welcome[0].kind, MessageKind::System);
+        assert!(changed.has_changed().unwrap(), "a mudança acorda a conferência das máquinas na hora");
+        let first = tokio::time::timeout(std::time::Duration::from_secs(10), calls.recv()).await.expect("a primeira rodada roda na hora");
+        assert_eq!(first, Some((RoundTrigger::Manual, Some(Utc.with_ymd_and_hms(2026, 12, 14, 11, 0, 0).unwrap()))));
+    }
 }

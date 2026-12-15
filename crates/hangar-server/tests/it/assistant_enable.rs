@@ -1,12 +1,19 @@
-//! O Assistente liga sozinho uma vez só, não liga com peer calado e, com duas máquinas ligadas, fica a que
-//! ligou primeiro.
+//! O Assistente liga sozinho uma vez só, não liga com peer ligado ou configurado, e, com duas máquinas
+//! ligadas, fica a que ligou primeiro.
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::Router;
+use axum::body::Body;
+use axum::http::StatusCode;
+use axum::response::Response;
+use axum::routing::get;
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{Message, MessageKind, Settings};
-use hangar_server::assistant::enable::{Probe, auto_enable, settle_conflict};
+use hangar_server::assistant::enable::{Machine, Probe, auto_enable, run, save, settle_conflict};
+use hangar_server::groups::peers::{PeerBook, PeerClient};
 use hangar_server::routes::AppState;
 use serde_json::{Value, json};
 
@@ -15,6 +22,7 @@ use crate::fake::config;
 /// Esta máquina tem `claude`, conta lida e integração de leitura; os peers respondem o que o teste manda.
 struct Fake {
     peers: Vec<(String, Result<Value, String>)>,
+    now: DateTime<Utc>,
 }
 
 impl Probe for Fake {
@@ -30,20 +38,28 @@ impl Probe for Fake {
         let peers = self.peers.clone();
         Box::pin(async move { peers })
     }
+
+    fn now(&self) -> DateTime<Utc> {
+        self.now
+    }
 }
 
 fn peer(answer: Result<Value, String>) -> Fake {
-    Fake { peers: vec![("notebook".to_owned(), answer)] }
+    Fake { peers: vec![("notebook".to_owned(), answer)], now: now() }
 }
 
 fn now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 15, 11, 0, 0).unwrap()
 }
 
-fn state(dir: &Path) -> Arc<AppState> {
+fn app_state(dir: &Path) -> AppState {
     let mut state = AppState::new(config("127.0.0.1"));
     state.hangar_dir = dir.to_path_buf();
-    Arc::new(state)
+    state
+}
+
+fn state(dir: &Path) -> Arc<AppState> {
+    Arc::new(app_state(dir))
 }
 
 fn settings(state: &AppState) -> Settings {
@@ -60,7 +76,7 @@ async fn assistant_enable_first_integration_turns_on_once() {
     let state = state(dir.path());
     let fake = peer(Ok(json!({"enabled": false})));
 
-    assert!(auto_enable(&state, &fake, now()).await.unwrap(), "a primeira integração de leitura liga o Assistente");
+    assert!(auto_enable(&state, &fake).await.unwrap(), "a primeira integração de leitura liga o Assistente");
     let on = settings(&state);
     assert!(on.enabled);
     assert!(!on.configured, "ligar sozinho não conta como o dono mexer");
@@ -69,25 +85,35 @@ async fn assistant_enable_first_integration_turns_on_once() {
     assert_eq!(welcome.len(), 1);
     assert_eq!(welcome[0].kind, MessageKind::System);
 
-    let later = now() + chrono::Duration::hours(1);
-    assert!(!auto_enable(&state, &fake, later).await.unwrap(), "a segunda integração não liga de novo");
+    let later = Fake { now: now() + chrono::Duration::hours(1), ..fake };
+    assert!(!auto_enable(&state, &later).await.unwrap(), "a segunda integração não liga de novo");
     assert_eq!(messages(&state).len(), 1, "a boas-vindas não se repete");
     assert_eq!(settings(&state).enabled_at.as_deref(), Some("2026-12-15T11:00:00Z"));
 }
 
 #[tokio::test]
-async fn assistant_enable_silent_peer_keeps_it_off() {
+async fn assistant_enable_silent_peer_does_not_block() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
 
     let fake = peer(Err("peer_unreachable".to_owned()));
-    assert!(!auto_enable(&state, &fake, now()).await.unwrap());
-    assert!(!settings(&state).enabled, "peer calado bloqueia o liga-sozinho");
-    assert!(messages(&state).is_empty());
+    assert!(auto_enable(&state, &fake).await.unwrap(), "peer calado não bloqueia o liga-sozinho");
+    assert!(settings(&state).enabled);
+}
 
-    let fake = peer(Ok(json!({"enabled": true, "machine": "notebook"})));
-    assert!(!auto_enable(&state, &fake, now()).await.unwrap());
-    assert!(!settings(&state).enabled, "peer ligado também bloqueia");
+#[tokio::test]
+async fn assistant_enable_peer_on_or_configured_keeps_it_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+
+    let on = peer(Ok(json!({"enabled": true, "machine": "notebook"})));
+    assert!(!auto_enable(&state, &on).await.unwrap());
+    assert!(!settings(&state).enabled, "peer ligado bloqueia");
+
+    let turned_off = peer(Ok(json!({"enabled": false, "settings": {"enabled": false, "configured": true}})));
+    assert!(!auto_enable(&state, &turned_off).await.unwrap());
+    assert!(!settings(&state).enabled, "desligar numa máquina não deixa outra ligar sozinha");
+    assert!(messages(&state).is_empty());
 }
 
 #[tokio::test]
@@ -95,20 +121,77 @@ async fn assistant_enable_two_on_the_newer_turns_off() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
     let store = state.assistant.store(&state.hangar_dir).unwrap();
-    let mine = Settings { enabled: true, configured: true, enabled_at: Some("2026-12-15T10:00:00Z".into()), ..Settings::default() };
+    let mine = Settings { enabled: true, enabled_at: Some("2026-12-15T10:00:00Z".into()), ..Settings::default() };
     store.save_settings(mine, now()).unwrap();
 
     let newer = peer(Ok(json!({"enabled": true, "machine": "notebook", "settings": {"enabled_at": "2026-12-15T10:30:00Z"}})));
-    assert_eq!(settle_conflict(&state, &newer, now()).await.unwrap(), None, "esta ligou primeiro e fica");
+    assert_eq!(settle_conflict(&state, &newer).await.unwrap(), None, "esta ligou primeiro e fica");
     assert!(settings(&state).enabled);
     assert!(messages(&state).is_empty());
 
     let older = peer(Ok(json!({"enabled": true, "machine": "notebook", "settings": {"enabled_at": "2026-12-14T09:00:00Z"}})));
-    assert_eq!(settle_conflict(&state, &older, now()).await.unwrap().as_deref(), Some("notebook"));
+    assert_eq!(settle_conflict(&state, &older).await.unwrap().as_deref(), Some("notebook"));
     let off = settings(&state);
     assert!(!off.enabled, "a que ligou depois se desliga");
     assert_eq!(off.enabled_at, None);
+    assert!(off.configured, "a que se desligou não religa sozinha quando a outra for desligada");
     let notice = messages(&state).pop().expect("o desligar fica à vista na conversa");
     assert_eq!(notice.kind, MessageKind::System);
     assert!(notice.text.contains("notebook"), "a mensagem diz qual máquina ficou: {}", notice.text);
+}
+
+#[tokio::test(start_paused = true)]
+async fn assistant_enable_turning_on_by_hand_checks_the_machines_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let mut changed = state.assistant.changed();
+    // O notebook ligou antes; a conferência de 15 min não chegaria dentro do prazo do teste.
+    let older = peer(Ok(json!({"enabled": true, "machine": "notebook", "settings": {"enabled_at": "2026-12-14T09:00:00Z"}})));
+    tokio::spawn(run(state.clone(), older));
+    // Relógio parado: ele só avança quando o laço já fez a primeira conferência e espera os 15 min.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    save(&state, &store, Settings { enabled: true, ..Settings::default() }, now()).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while settings(&state).enabled {
+            changed.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("ligar à mão confere as máquinas na hora e esta, a mais nova, se desliga");
+    assert!(messages(&state).iter().any(|m| m.text.contains("notebook")));
+}
+
+#[tokio::test]
+async fn assistant_enable_old_peer_counts_as_off_and_this_machine_is_not_a_peer() {
+    // Versão sem o Assistente: 404 sem `code`.
+    let app = Router::new().route(
+        "/api/assistant",
+        get(|| async {
+            Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"detail": "Not Found"}).to_string()))
+                .unwrap()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("peers.json");
+    let book = json!({
+        "casa": {"base_url": "http://127.0.0.1:9/", "token": "dono"},
+        "velho": {"base_url": format!("http://{addr}/"), "token": "dono"},
+    });
+    std::fs::write(&file, book.to_string()).unwrap();
+    let mut state = app_state(dir.path());
+    state.server_id = "casa".into();
+    state.peers = Arc::new(PeerClient::new(PeerBook::new(Some(file))));
+
+    let answers = Machine { st: Arc::new(state) }.peers().await;
+
+    assert_eq!(answers, vec![("velho".to_owned(), Ok(json!({"enabled": false})))]);
 }
