@@ -204,13 +204,31 @@ pub async fn spawn_state(mut state: hangar_server::routes::AppState) -> SocketAd
     hangar_server::accounts::quotas::disable_open_network_read();
     hangar_server::diag::disable_diary();
     // Teste que não escolheu pasta: sem isto, a limpeza de worktrees do servidor lê as configurações do HOME real.
-    if std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).is_some_and(|home| state.origins_home.as_os_str() == home) {
-        state.origins_home = std::env::temp_dir().join("hangar-test-empty-home");
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let empty_home = std::env::temp_dir().join("hangar-test-empty-home");
+    if home.as_ref().is_some_and(|home| state.origins_home.as_os_str() == home) {
+        state.origins_home = empty_home.clone();
+    }
+    // Lista que o teste não trocou é a da máquina: o tmux de verdade e as conversas do HOME real, lidas
+    // numa tarefa bloqueante que segura o fim do runtime do teste.
+    if state.list.env().dirs.as_ref().is_none_or(|dirs| home.as_ref().is_some_and(|home| dirs.home.as_os_str() == home)) {
+        state.list = empty_list(&empty_home);
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(hangar_server::routes::serve_with_state(listener, state));
     addr
+}
+
+/// Lista sem pane nenhum (o `true` responde vazio ao `list-panes`) e com as pastas dos agentes em `home`.
+fn empty_list(home: &Path) -> Arc<hangar_server::list::bridge::ListBridge> {
+    use hangar_server::list::bridge::{ListBridge, ListEnv, parse_dirs};
+    let dirs = parse_dirs(&json!({"home": home, "claude": home.join(".claude"), "codex_home": home.join(".codex"),
+        "pi_sessions": home.join(".pi/agent/sessions"), "omp_config": home.join(".omp"), "omp_agent": home.join(".omp/agent"),
+        "kimi_home": home.join(".kimi-code")}).to_string());
+    Arc::new(ListBridge::new(ListEnv { mux: hangar_server::list::mux::Mux::with_program("true", Duration::from_secs(5)),
+        capture_program: "true".into(), procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs },
+        hangar_server::list::facts::FactsClient::new()))
 }
 
 /// Python falso e servidor com a sessão `name` atendida pelo `Mods` (vida 1) por `link`: o começo dos
