@@ -18,21 +18,23 @@ export function applyAssistantEvent(serverId: string, data: string): void {
   useAssistantLive.setState((s) => ({ byServer: { ...s.byServer, [serverId]: next } }));
 }
 
-/** O Beta da máquina do Assistente (ou da ativa): desligado, o botão, a tela e a abertura não aparecem. */
-export const useAssistantBeta = create<{ beta: boolean }>(() => ({ beta: false }));
+/** O Beta da máquina do Assistente (ou da ativa): desligado, o botão, a tela e a abertura não aparecem. `owner` é o id do
+ * servidor dono, `null` sem nenhum ativo. */
+export const useAssistantBeta = create<{ beta: boolean; owner: string | null }>(() => ({ beta: false, owner: null }));
 
 /** Relê o Beta; sem resposta fica o último valor lido. Servidor sem o campo conta como fora do Beta. */
 export async function refreshAssistantBeta(servers: readonly Server[], activeId: string | null): Promise<boolean> {
   try {
-    const beta = assistantBetaMachine(await discoverAssistant(servers), activeId)?.status.settings.beta === true;
-    useAssistantBeta.setState({ beta });
+    const found = await discoverAssistant(servers);
+    const beta = assistantBetaMachine(found, activeId)?.status.settings.beta === true;
+    useAssistantBeta.setState({ beta, owner: found.owner?.server.id ?? null });
     return beta;
   } catch { return useAssistantBeta.getState().beta; }
 }
 
-/** O Assistente roda numa máquina só: a soma é a contagem da dona. */
-export const openCardsTotal = (byServer: Record<string, AssistantLive>) =>
-  Object.values(byServer).reduce((sum, live) => sum + live.openCards, 0);
+/** O Assistente roda numa máquina só: conta só a dona, e uma que deixou de ser pode ainda ter cartões abertos. */
+export const ownerOpenCards = (byServer: Record<string, AssistantLive>, owner: string | null) =>
+  (owner ? byServer[owner]?.openCards ?? 0 : 0);
 
 // O cartão do Iniciar vai até a tela de criação por aqui: callback e objeto não cabem nos parâmetros da rota.
 let pendingStart: { serverId: string; card: AssistantCard } | null = null;

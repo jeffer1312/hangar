@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Switch } from 'react-native';
-import { assistantBetaMachine, discoverAssistant, errorText, putAssistantSettings, type AssistantPlace } from '@hangar/core';
+import { assistantBetaMachine, discoverAssistant, errorText, putAssistantBeta, type AssistantPlace } from '@hangar/core';
 import { SettingsRow } from '../config/SettingsRow';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
-import { useAssistantBeta } from './model';
+import { refreshAssistantBeta, useAssistantBeta } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** Assistente (Beta) nas Configurações: grava na máquina do Assistente (ou na ativa, sem nenhuma), que é quem roda as
- * rodadas. Ligar o Beta não liga o Assistente. */
+/** Assistente (Beta) nas Configurações: grava só o Beta na máquina do Assistente (a ligada, mesmo fora do Beta; sem
+ * nenhuma, a ativa), que é quem roda as rodadas. Ligar o Beta não liga um Assistente desligado. */
 export function AssistantBetaRow() {
   const servers = useServers((s) => s.servers);
   const activeId = useServers((s) => s.activeId);
@@ -20,9 +20,10 @@ export function AssistantBetaRow() {
   const load = useCallback(async () => {
     setBusy(true); setError('');
     try {
-      const found = assistantBetaMachine(await discoverAssistant(servers), activeId);
+      const discovery = await discoverAssistant(servers);
+      const found = assistantBetaMachine(discovery, activeId);
       setTarget(found);
-      useAssistantBeta.setState({ beta: found?.status.settings.beta === true });
+      useAssistantBeta.setState({ beta: found?.status.settings.beta === true, owner: discovery.owner?.server.id ?? null });
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }, [servers, activeId]);
@@ -31,12 +32,13 @@ export function AssistantBetaRow() {
   const toggle = async (on: boolean) => {
     if (!target || busy) return;
     setBusy(true); setError('');
-    const { enabled, times, weekdays, model, budget_usd } = target.status.settings;
     try {
-      const settings = await putAssistantSettings(target.server, { enabled, times, weekdays, model, budget_usd, beta: on });
+      const status = await putAssistantBeta(target.server, on);
       haptic.success();
-      setTarget({ ...target, status: { ...target.status, settings } });
-      useAssistantBeta.setState({ beta: settings.beta === true });
+      setTarget({ ...target, status });
+      useAssistantBeta.setState({ beta: status.settings.beta === true });
+      // Ligar o Beta pode ter feito desta a dona: a contagem do botão segue ela.
+      void refreshAssistantBeta(servers, activeId);
     } catch (e) { haptic.error(); setError(errorText(e)); }
     finally { setBusy(false); }
   };

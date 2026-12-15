@@ -76,6 +76,8 @@ export const startAssistantCard = (server: Server, id: string) => apiFetchForSer
 /** Rodada com mais de 30 dias foi apagada: 404. */
 export const getAssistantRound = (server: Server, id: string) => apiFetchForServer<AssistantRound>(server, `${root}/rounds/${encodeURIComponent(id)}`);
 export const putAssistantSettings = (server: Server, settings: AssistantSettingsInput) => apiFetchForServer<AssistantSettings>(server, `${root}/settings`, json('PUT', settings));
+/** Grava só o Beta e devolve o estado da máquina; o `PUT /settings` ignora o campo. Só o dono: 403 `assistant_owner_only`. */
+export const putAssistantBeta = (server: Server, beta: boolean) => apiFetchForServer<AssistantStatus>(server, `${root}/beta`, json('PUT', { beta }));
 export const deleteAssistantNote = (server: Server, id: string) => apiFetchForServer<void>(server, `${root}/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
 /** Desligado: 409 `assistant_disabled`. */
 export const runAssistant = (server: Server) => apiFetchForServer<void>(server, `${root}/run`, { method: 'POST' });
@@ -94,16 +96,18 @@ function compareOwnerKeys([atA, machineA]: readonly [string | null, string], [at
   return order(machineA, machineB);
 }
 
-/** Entre as máquinas com o Assistente ativo, a de menor chave; `null` sem nenhuma. */
-export function pickOwner<T extends { status: AssistantStatus }>(candidates: readonly T[]): T | null {
-  let owner: T | null = null;
+function lowestOwnerKey<T extends { status: AssistantStatus }>(candidates: readonly T[]): T | null {
+  let lowest: T | null = null;
   for (const candidate of candidates) {
-    if (!assistantActive(candidate.status.settings)) continue;
     const key = assistantOwnerKey(candidate.status.settings, candidate.status.machine);
-    if (!owner || compareOwnerKeys(key, assistantOwnerKey(owner.status.settings, owner.status.machine)) < 0) owner = candidate;
+    if (!lowest || compareOwnerKeys(key, assistantOwnerKey(lowest.status.settings, lowest.status.machine)) < 0) lowest = candidate;
   }
-  return owner;
+  return lowest;
 }
+
+/** Entre as máquinas com o Assistente ativo, a de menor chave; `null` sem nenhuma. */
+export const pickOwner = <T extends { status: AssistantStatus }>(candidates: readonly T[]): T | null =>
+  lowestOwnerKey(candidates.filter((c) => assistantActive(c.status.settings)));
 
 export interface AssistantPlace { server: Server; status: AssistantStatus }
 /** A resposta de uma máquina: `null` é servidor sem o recurso (404); sem `status`, ficou o `error`. */
@@ -130,10 +134,13 @@ export async function discoverAssistant(servers: readonly Server[]): Promise<Ass
   return { owner, unknown: answers.flatMap((a) => ('error' in a ? [a.server] : [])), answers };
 }
 
-/** A máquina que decide o Beta e recebe o interruptor: a dona ou, sem nenhuma, a ativa (ou a primeira própria), pela
- * resposta que a descoberta já tem. `null` sem máquina ou quando ela não tem o recurso; a falha de leitura dela sobe. */
+/** A máquina que decide o Beta e recebe o interruptor: a dona; sem dona, a que tem o Assistente ligado mesmo fora do
+ * Beta (é ela que rodaria); sem nenhuma, a ativa (ou a primeira própria), pela resposta que a descoberta já tem. `null`
+ * sem máquina ou quando ela não tem o recurso; a falha de leitura dela sobe. */
 export function assistantBetaMachine(found: AssistantDiscovery, activeId: string | null): AssistantPlace | null {
   if (found.owner) return found.owner;
+  const enabled = lowestOwnerKey(found.answers.flatMap((a) => (a.status?.settings.enabled ? [{ server: a.server, status: a.status }] : [])));
+  if (enabled) return enabled;
   const target = found.answers.find((a) => a.server.id === activeId) ?? found.answers[0];
   if (!target) return null;
   if ('error' in target) throw target.error;

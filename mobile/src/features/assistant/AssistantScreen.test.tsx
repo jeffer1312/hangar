@@ -26,6 +26,7 @@ vi.mock('../../stores/servers', async () => {
 
 import { useServers } from '../../stores/servers';
 import { AssistantScreen } from './AssistantScreen';
+import { applyAssistantEvent, useAssistantLive } from './model';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
@@ -46,7 +47,7 @@ let fetchMock: MockInstance<typeof globalThis.fetch>;
 type Integration = { id: string; name: string; logo: string | null; status: string; readable: boolean };
 let status: { settings: typeof settings; machine: string; running: boolean; next_run_at: string | null; integrations: Integration[] };
 let messages: unknown[];
-let routes: Record<string, (init?: RequestInit) => Response | Promise<Response>>;
+let routes: Record<string, (init?: RequestInit, url?: URL) => Response | Promise<Response>>;
 const json = (value: unknown, code = 200) => new Response(JSON.stringify(value), { status: code });
 const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([url, init]) => new URL(String(url)).pathname === path && (init?.method ?? 'GET') === method);
 
@@ -71,7 +72,7 @@ beforeEach(() => {
   fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const route = routes[`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`];
     if (!route) throw new Error(`Rota inesperada: ${init?.method ?? 'GET'} ${String(url)}`);
-    return route(init);
+    return route(init, new URL(String(url)));
   });
   host = document.createElement('div'); root = createRoot(host);
 });
@@ -143,6 +144,16 @@ it('envia a mensagem do dono; falha mantém o texto', async () => {
   await act(async () => button(m.assistant_send())!.click());
   await until(() => expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(''));
   expect(host.textContent).toContain('ignora o #random');
+});
+
+it('evento de conversa sem mensagem nova relê a página mais nova: o cartão aprovado aparece enviado', async () => {
+  useAssistantLive.setState({ byServer: {} });
+  routes['GET /api/assistant/messages'] = (_init, url) => json({ messages: url?.searchParams.has('after') ? [] : messages });
+  await mount(); await opened();
+  messages = [...base.slice(0, 4), { ...base[4], card: { ...action, state: 'sent' } }];
+  await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: true, open_cards: 0 })));
+  await until(() => expect(host.textContent).toContain(m.assistant_state_sent()));
+  expect(calls('/api/assistant/messages').some(([url]) => new URL(String(url)).searchParams.get('after') === 'm5')).toBe(true);
 });
 
 it('sem conversa mostra o vazio', async () => {

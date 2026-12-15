@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { assistantBetaMachine, cardLinkIds, discoverAssistant, parseAssistantTimes, pickOwner, splitCardLinks, type AssistantStatus } from './assistant';
+import { assistantBetaMachine, cardLinkIds, discoverAssistant, parseAssistantTimes, pickOwner, putAssistantBeta, splitCardLinks, type AssistantStatus } from './assistant';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import type { Server } from './servers';
 
@@ -63,6 +63,23 @@ it('máquina do Beta: a dona, senão a ativa pela resposta que a descoberta já 
   expect(assistantBetaMachine(found, 'old')).toBeNull();
   expect(() => assistantBetaMachine(found, 'down')).toThrow('fetch failed');
   expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+it('máquina do Beta sem dona: a que tem o Assistente ligado fora do Beta vence a ativa', () => {
+  const answer = (id: string, enabled: boolean, extra: Partial<AssistantStatus['settings']> = {}) => ({ server: server(id), status: status(enabled, id, extra) });
+  const found = { owner: null, unknown: [], answers: [answer('a', false), answer('b', true, { beta: false }), answer('c', true, { beta: false, enabled_at: '2026-12-01T08:00:00Z' })] };
+  expect(assistantBetaMachine(found, 'a')?.server.id).toBe('b');
+  expect(assistantBetaMachine({ ...found, answers: [answer('a', false), answer('d', false)] }, 'a')?.server.id).toBe('a');
+});
+
+it('o interruptor do Beta grava só o campo beta em PUT /api/assistant/beta', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(status(true, 'a')), { status: 200 }));
+  const answer = await putAssistantBeta(server('a'), true);
+  const [url, init] = fetch.mock.calls[0];
+  expect(new URL(String(url)).pathname).toBe('/api/assistant/beta');
+  expect(init?.method).toBe('PUT');
+  expect(JSON.parse(String(init?.body))).toEqual({ beta: true });
+  expect(answer.settings.enabled).toBe(true);
 });
 
 it('lê horários separados por vírgula e recusa qualquer um inválido', () => {

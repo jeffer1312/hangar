@@ -76,10 +76,11 @@ export function AssistantScreen() {
     if (asked) {
       try {
         const status = await getAssistant(asked);
-        if (assistantActive(status.settings)) { setPhase({ kind: 'on', server: asked, status }); return; }
+        if (assistantActive(status.settings)) { useAssistantBeta.setState({ owner: asked.id }); setPhase({ kind: 'on', server: asked, status }); return; }
       } catch { /* a descoberta abaixo pergunta a todas */ }
     }
     const found = await discoverAssistant(list);
+    useAssistantBeta.setState({ owner: found.owner?.server.id ?? null });
     if (found.owner) { setPhase({ kind: 'on', ...found.owner }); return; }
     if (found.unknown.length) { setPhase({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) }); return; }
     // Nenhuma ativa: liga na ativa (ou na primeira própria), pela resposta que a descoberta já tem.
@@ -236,7 +237,8 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   }, [server]);
   useEffect(() => { void load(); }, [load]);
 
-  // Só as mensagens depois da última conhecida; página cheia pode ter deixado buraco, e a mais nova inteira entra.
+  // Só as mensagens depois da última conhecida. Volta vazia é mudança no lugar (estado de cartão) e página cheia pode ter
+  // deixado buraco: nos dois casos a mais nova entra inteira.
   const loadAfter = useCallback(async () => {
     const current = messagesRef.current;
     const last = current?.[current.length - 1];
@@ -246,8 +248,8 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       const fresh = (await getAssistantMessages(server, { after: last.id, limit: PAGE })).messages;
       if (mine !== generation.current) return;
       setLoadError('');
-      if (fresh.length >= PAGE) { await load(); return; }
-      if (fresh.length) setMessages((list) => [...(list ?? []), ...fresh.filter((x) => !list?.some((y) => y.id === x.id))]);
+      if (!fresh.length || fresh.length >= PAGE) { await load(); return; }
+      setMessages((list) => [...(list ?? []), ...fresh.filter((x) => !list?.some((y) => y.id === x.id))]);
     } catch (e) {
       if (mine === generation.current) setLoadError(errorText(e));
     }
