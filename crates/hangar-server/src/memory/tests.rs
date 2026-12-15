@@ -568,6 +568,22 @@ async fn memory_layer_tools_refuse_bad_layer_and_topic() {
     }
 }
 
+#[tokio::test]
+async fn memory_first_prompt_finds_a_personal_note() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let st = Arc::new(state(tmp.path()));
+    let api = super::router(st.clone());
+    let note = json!({"title":"Lista de encomendas","body":"Confirmar o pacote no balcão.","layer":"pessoal"});
+    post(&api, json!({"action":"save","note":note}), Some(SID), StatusCode::OK).await;
+    let first = post(&api, json!({"action":"recall_start","turn_id":"first","query":"Lista de encomendas"}), Some(SID), StatusCode::OK).await;
+    assert_eq!(first["accepted"], true);
+    st.recall.completed.notified().await;
+    let taken = post(&api, json!({"action":"recall_take","turn_id":"first"}), Some(SID), StatusCode::OK).await;
+    let text = taken["context"].as_str().unwrap();
+    assert!(text.contains("pessoal:notes/lista-de-encomendas") && text.contains("Confirmar o pacote"), "{text}");
+}
+
 async fn config_request(app: &Router, body: Option<Value>, expected: StatusCode) -> Value {
     let req = match body {
         Some(payload) => Request::put("/api/memory/config")

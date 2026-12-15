@@ -120,3 +120,45 @@ fn memory_first_prompt_preserves_late_identifiers_and_requires_whole_tokens() {
         1
     );
 }
+
+#[test]
+fn memory_first_prompt_reaches_layers_and_one_level_of_links() {
+    use crate::layer::{Layer, open};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = crate::project::open_store_with_label(root, &"c".repeat(64), Some("App")).unwrap();
+    let personal = open(root, Layer::Personal).unwrap();
+    let knowledge = open(root, Layer::Knowledge).unwrap();
+    let decision = |id: Option<&str>, title: &str, body: &str| Draft {
+        id: id.map(str::to_owned),
+        title: title.into(),
+        body: body.into(),
+        kind: Kind::Decision,
+        ..Default::default()
+    };
+    knowledge.save(decision(Some("rust/xwin"), "Compilação cruzada", "Usar cargo xwin para gerar o exe.")).unwrap();
+    personal
+        .save(decision(
+            None,
+            "Retenção de comprovantes",
+            "Guardar comprovantes de pagamento por ano. Ver [xwin](../../_conhecimento/rust/xwin.md).",
+        ))
+        .unwrap();
+    let query = useful("Como funciona a retenção dos comprovantes de pagamento?").unwrap();
+    let hits = select_layers(&project, root, &query, None).unwrap();
+    let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(ids, ["pessoal:decisions/retencao-de-comprovantes", "conhecimento:rust/xwin"]);
+
+    let body = render_layers(&project, root, &hits, "claude", &[]).unwrap();
+    assert!(body.contains("[pessoal:decisions/retencao-de-comprovantes, v1]") && body.contains("cargo xwin"), "{body}");
+    let opened = [("pessoal:decisions/retencao-de-comprovantes".to_owned(), 1)];
+    let repeated = render_layers(&project, root, &hits, "claude", &opened).unwrap();
+    assert!(!repeated.contains("Guardar comprovantes") && repeated.contains("cargo xwin"), "{repeated}");
+    let codex = render_layers(&project, root, &hits, "codex", &[]).unwrap();
+    assert!(codex.contains("memory_read com id pessoal:decisions/retencao-de-comprovantes"));
+
+    project.save(decision(None, "Retenção de comprovantes no app", "Comprovantes de pagamento ficam no app.")).unwrap();
+    let first = select_layers(&project, root, &query, None).unwrap();
+    assert_eq!(first[0].id, "decisions/retencao-de-comprovantes-no-app");
+    assert!(first.len() <= 4);
+}

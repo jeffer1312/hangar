@@ -3,11 +3,13 @@ use std::collections::BTreeMap;
 
 use hangar_dream::secrets::scrub;
 
+use crate::layer::{Layer, qualify, split};
 use crate::store::{Note, Store, Validity};
 use crate::{Error, fingerprint, semantic, summary};
 
 const MAX_TERMS: usize = 8;
 const MAX_HITS: usize = 2;
+const MAX_LINKED: usize = 2;
 const IGNORED: &str = "sim não nao oi olá ola ok boa bom dia noite tarde tudo bem continua continue continuar segue siga seguir faça faca fazer pode podes vamos isso aquilo assim valeu obrigado obrigada por favor simplesmente agora para você voce quero preciso aqui sobre qual onde com como porquê que dos das uma uns nas nos esse essa este esta aquela aquele meu minha the and with how this that what where why please thanks okay yes go certo prosseguir prossiga combinado perfeito beleza correto vale segue prossiga adiante aprovado aprovo pode vale blz feito vai manda bora ótimo otimo tranquilo tranquilo concordo finalize";
 
 pub struct Prompt {
@@ -195,6 +197,10 @@ pub fn render(
             Err(error) => return Err(error),
         }
     }
+    Ok(render_notes(&notes, provider, opened))
+}
+
+fn render_notes(notes: &[Note], provider: &str, opened: &[(String, u64)]) -> String {
     if provider == "claude" {
         let fresh: Vec<_> = notes
             .iter()
@@ -202,7 +208,7 @@ pub fn render(
             .cloned()
             .collect();
         if !fresh.is_empty() {
-            return Ok(crate::brief::render(&fresh));
+            return crate::brief::render(&fresh);
         }
     }
     let mut message="Memória privada do projeto no Hangar. Há referências históricas relacionadas ao pedido. Confira a fonte antes de agir.".to_owned();
@@ -210,11 +216,116 @@ pub fn render(
         let method = match provider {
             "codex" | "claude" => format!("memory_read com id {}", note.id),
             "pi" | "omp" => format!("hangar-send --memory read {}", note.id),
-            _ => return Ok(String::new()),
+            _ => return String::new(),
         };
         message.push_str(&format!("\n- {method} (revisão {})", note.revision));
     }
-    Ok(message)
+    message
+}
+
+/// Seleção nas três camadas: projeto primeiro, depois Pessoal e Conhecimento, até [MAX_HITS]
+/// acertos e mais [MAX_LINKED] notas ligadas a eles (um nível). IDs de camada vêm qualificados.
+///
+/// # Errors
+/// Como [select].
+pub fn select_layers(
+    project: &Store,
+    memory_root: &std::path::Path,
+    prompt: &Prompt,
+    vector: Option<&[f32]>,
+) -> Result<Vec<Hit>, Error> {
+    let layers = open_layers(memory_root)?;
+    let mut hits = select(project, prompt, vector)?;
+    for (layer, store) in &layers {
+        for mut hit in select(store, prompt, None)? {
+            hit.id = qualify(*layer, &hit.id);
+            hits.push(hit);
+        }
+    }
+    hits.truncate(MAX_HITS);
+    let mut linked: Vec<Hit> = Vec::new();
+    for index in 0..hits.len() {
+        let Some(note) = resolve(project, &layers, &hits[index].id)? else { continue };
+        let (layer, _) = split(&hits[index].id);
+        for link in &note.links {
+            if linked.len() == MAX_LINKED {
+                break;
+            }
+            let target = match split(link) {
+                (Layer::Project, local) => qualify(layer, local),
+                _ => link.clone(),
+            };
+            if hits.iter().chain(&linked).any(|h| h.id == target) {
+                continue;
+            }
+            if let Some(found) = resolve(project, &layers, &target)?
+                && found.validity == Validity::Current
+            {
+                linked.push(Hit { id: target, revision: found.revision, digest: digest(&found) });
+            }
+        }
+    }
+    hits.extend(linked);
+    Ok(hits)
+}
+
+/// Como [render], resolvendo cada ID qualificado na camada dele.
+///
+/// # Errors
+/// Como [render].
+pub fn render_layers(
+    project: &Store,
+    memory_root: &std::path::Path,
+    hits: &[Hit],
+    provider: &str,
+    opened: &[(String, u64)],
+) -> Result<String, Error> {
+    let layers = open_layers(memory_root)?;
+    let mut notes = Vec::new();
+    for hit in hits.iter().take(MAX_HITS + MAX_LINKED) {
+        match resolve(project, &layers, &hit.id)? {
+            Some(note)
+                if note.revision == hit.revision
+                    && note.validity == Validity::Current
+                    && digest(&note) == hit.digest =>
+            {
+                notes.push(note)
+            }
+            _ => return Ok(String::new()),
+        }
+    }
+    Ok(render_notes(&notes, provider, opened))
+}
+
+fn open_layers(memory_root: &std::path::Path) -> Result<Vec<(Layer, Store)>, Error> {
+    let mut layers = Vec::new();
+    for layer in Layer::EXTRA {
+        let store = crate::layer::open(memory_root, layer)?;
+        if store.path().is_dir() {
+            layers.push((layer, store));
+        }
+    }
+    Ok(layers)
+}
+
+/// A nota com o ID qualificado no lugar do local; camada ausente ou nota apagada é `None`.
+fn resolve(project: &Store, layers: &[(Layer, Store)], id: &str) -> Result<Option<Note>, Error> {
+    let (layer, local) = split(id);
+    let store = match layer {
+        Layer::Project => project,
+        _ => match layers.iter().find(|(l, _)| *l == layer) {
+            Some((_, store)) => store,
+            None => return Ok(None),
+        },
+    };
+    match store.get(local) {
+        Ok(mut note) => {
+            note.id = id.to_owned();
+            Ok(Some(note))
+        }
+        Err(Error::NotFound | Error::Invalid) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
