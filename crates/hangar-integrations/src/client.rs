@@ -35,7 +35,9 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use crate::builtin::{AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinApi, BuiltinAuth, builtin_account, serve_builtin};
+use crate::builtin::{
+    AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinApi, BuiltinAuth, builtin_account, save_account_label, serve_builtin,
+};
 use crate::model::{AuthConfig, BuiltinService, IntegrationConfig, Transport, config_fingerprint};
 use http_client::McpHttpClient;
 use crate::registry::{IntegrationRegistry, RegistryError};
@@ -81,6 +83,12 @@ impl Default for ClientConfig {
 pub trait TokenRefresher: Send + Sync {
     fn refresh<'a>(&'a self, integration_id: &'a str)
     -> BoxFuture<'a, Result<String, ClientError>>;
+
+    /// O provedor recusou `access_token` de vez (revogado, conta desativada): marca o login como expirado
+    /// se esse ainda for o token do cofre.
+    fn mark_rejected<'a>(&'a self, _integration_id: &'a str, _access_token: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Erros operacionais do cliente MCP e do gerenciador de ciclo de vida.
@@ -315,12 +323,14 @@ impl McpClientManager {
         self
     }
 
-    /// Time e usuário donos do token de uma integração nativa, consultados no provedor.
+    /// Time e usuário donos do token de uma integração nativa, consultados no provedor; o rótulo da conta é
+    /// gravado se o token consultado ainda for o do cofre.
     ///
     /// # Errors
     ///
     /// [`ClientError::AuthRequired`] sem token, [`ClientError::AuthExpired`] quando o provedor recusa o
-    /// token e a renovação falha, e [`ClientError::Transport`] nas outras falhas do provedor.
+    /// token e a renovação falha, [`ClientError::Transport`] na falha que passa sozinha e
+    /// [`ClientError::Protocol`] nas outras recusas do provedor.
     pub async fn builtin_account(
         &self,
         config: &IntegrationConfig,
@@ -328,7 +338,9 @@ impl McpClientManager {
     ) -> Result<BuiltinAccount, ClientError> {
         let secrets = self.inner.secrets.get(&config.id).await?.unwrap_or_default();
         let auth = builtin_auth(config, &secrets, None, self.inner.refresher.clone())?;
-        builtin_account(service, &self.inner.builtin, auth).await
+        let (account, used) = builtin_account(service, &self.inner.builtin, auth).await?;
+        save_account_label(self.inner.registry.clone(), &self.inner.secrets, &config.id, used, account.label()).await;
+        Ok(account)
     }
 
     /// Lista os `integration_id` com conexão atualmente ativa em memória.

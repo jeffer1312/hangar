@@ -107,20 +107,31 @@ fn ok(body: Value) -> Reply {
     Reply { status: StatusCode::OK, retry_after: None, body }
 }
 
-/// Renovador de teste: conta as chamadas e só devolve o token quando a porta tem licença.
+/// Renovador de teste: conta as chamadas, só devolve o token quando a porta tem licença e grava os tokens
+/// recusados de vez.
 struct TestRefresher {
     calls: AtomicUsize,
     token: &'static str,
     gate: Semaphore,
+    rejected: Mutex<Vec<String>>,
 }
 
 impl TestRefresher {
     fn new(token: &'static str) -> Arc<Self> {
-        Arc::new(Self { calls: AtomicUsize::new(0), token, gate: Semaphore::new(Semaphore::MAX_PERMITS) })
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            token,
+            gate: Semaphore::new(Semaphore::MAX_PERMITS),
+            rejected: Mutex::default(),
+        })
     }
 
     fn held() -> Arc<Self> {
-        Arc::new(Self { calls: AtomicUsize::new(0), token: "xoxp-renovado", gate: Semaphore::new(0) })
+        Arc::new(Self { calls: AtomicUsize::new(0), token: "xoxp-renovado", gate: Semaphore::new(0), rejected: Mutex::default() })
+    }
+
+    fn rejected(&self) -> Vec<String> {
+        self.rejected.lock().expect("trava do renovador").clone()
     }
 }
 
@@ -132,6 +143,12 @@ impl TokenRefresher for TestRefresher {
             self.gate.acquire().await.expect("porta do renovador aberta").forget();
             Ok(self.token.to_owned())
         })
+    }
+
+    fn mark_rejected<'a>(&'a self, integration_id: &'a str, access_token: &'a str) -> BoxFuture<'a, ()> {
+        assert_eq!(integration_id, "slack-1");
+        self.rejected.lock().expect("trava do renovador").push(access_token.to_owned());
+        Box::pin(async {})
     }
 }
 
@@ -453,6 +470,56 @@ async fn token_refused_after_renewal_is_an_error_without_a_second_renewal() {
     assert!(text.contains("invalid_auth"), "{text}");
     assert_eq!(refresher.calls.load(Ordering::SeqCst), 1);
     assert_eq!(double.recorded().len(), 2);
+    assert_eq!(refresher.rejected(), ["xoxp-renovado"], "marca expirado o token que o Slack recusou por último");
+}
+
+#[tokio::test]
+async fn revoked_token_marks_the_login_expired_and_a_passing_failure_does_not() {
+    let double = SlackDouble::start(vec![
+        Reply { status: StatusCode::TOO_MANY_REQUESTS, retry_after: Some("30"), body: json!({ "ok": false, "error": "ratelimited" }) },
+        ok(json!({ "ok": false, "error": "internal_error" })),
+        ok(json!({ "ok": false, "error": "channel_not_found" })),
+        ok(json!({ "ok": false, "error": "token_revoked" })),
+    ])
+    .await;
+    let refresher = TestRefresher::new("xoxp-renovado");
+    let client = connect(&double, Some(refresher.clone())).await;
+
+    for _ in 0..3 {
+        let (is_error, text) = call(&client, "channel_history", json!({ "channel": "C1" })).await;
+        assert!(is_error, "{text}");
+    }
+    assert!(refresher.rejected().is_empty(), "falha de passagem ou de pedido não derruba o login");
+
+    let text = call_lost_login(&client, "channel_history", json!({ "channel": "C1" })).await;
+    assert!(text.contains("token_revoked"), "{text}");
+    assert_eq!(refresher.rejected(), ["xoxp-atual"]);
+    assert_eq!(refresher.calls.load(Ordering::SeqCst), 0, "token revogado não gasta renovação");
+}
+
+#[tokio::test]
+async fn account_tells_a_passing_failure_from_a_provider_refusal() {
+    for (reply, passing) in [
+        (Reply { status: StatusCode::TOO_MANY_REQUESTS, retry_after: None, body: json!({ "ok": false }) }, true),
+        (Reply { status: StatusCode::BAD_GATEWAY, retry_after: None, body: json!({}) }, true),
+        (ok(json!({ "ok": false, "error": "service_unavailable" })), true),
+        (ok(json!({ "ok": false, "error": "missing_scope" })), false),
+    ] {
+        let double = SlackDouble::start(vec![reply]).await;
+        let auth = BuiltinAuth {
+            integration_id: "slack-1".to_owned(),
+            access_token: Zeroizing::new("xoxp-atual".to_owned()),
+            refresher: None,
+        };
+
+        let error = slack_server(&BuiltinApi::with_slack_base(double.base.clone()), auth)
+            .account()
+            .await
+            .expect_err("auth.test falha");
+
+        assert_eq!(matches!(error, ClientError::Transport(_)), passing, "{error:?}");
+        assert_eq!(matches!(error, ClientError::Protocol(_)), !passing, "{error:?}");
+    }
 }
 
 #[tokio::test]

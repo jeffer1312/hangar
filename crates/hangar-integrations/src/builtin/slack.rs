@@ -148,28 +148,39 @@ impl SlackServer {
         Ok(Value::Object(out))
     }
 
-    pub(super) async fn account(&self) -> Result<BuiltinAccount, ClientError> {
+    /// A conta e o token que o `auth.test` usou (o renovado, se o Slack recusou o primeiro).
+    pub(super) async fn account(&self) -> Result<(BuiltinAccount, Zeroizing<String>), ClientError> {
         let body = self.call("auth.test", Vec::new()).await.map_err(|error| {
             if error.lost_login() {
                 ClientError::AuthExpired(error.to_string())
-            } else {
+            } else if error.transient() {
                 ClientError::Transport(error.to_string())
+            } else {
+                ClientError::Protocol(error.to_string())
             }
         })?;
         let text = |key: &str| body[key].as_str().unwrap_or_default().to_owned();
-        Ok(BuiltinAccount { team: text("team"), user: text("user") })
+        let used = self.token.lock().await.clone();
+        Ok((BuiltinAccount { team: text("team"), user: text("user") }, used))
     }
 
-    /// Chama o método e, se o Slack recusar o token, renova uma vez e repete.
+    /// Chama o método e, se o Slack recusar o token, renova uma vez e repete. Token recusado de vez marca o
+    /// login como expirado no cofre, para a recusa sobreviver ao reinício.
     async fn call(&self, method: &str, form: Vec<(&str, String)>) -> Result<Value, SlackError> {
-        let used = self.token.lock().await.clone();
-        match (self.post(method, &form, &used).await, &self.refresher) {
-            (Err(SlackError::Api(code)), Some(refresher)) if is_auth_error(&code) => {
-                let fresh = self.renew(refresher.as_ref(), &used).await?;
-                self.post(method, &form, &fresh).await
-            }
-            (other, _) => other,
+        let mut used = self.token.lock().await.clone();
+        let mut result = self.post(method, &form, &used).await;
+        if let (Err(SlackError::Api(code)), Some(refresher)) = (&result, &self.refresher)
+            && is_auth_error(code)
+        {
+            used = self.renew(refresher.as_ref(), &used).await?;
+            result = self.post(method, &form, &used).await;
         }
+        if let (Err(error @ SlackError::Api(_)), Some(refresher)) = (&result, &self.refresher)
+            && error.lost_login()
+        {
+            refresher.mark_rejected(&self.integration_id, &used).await;
+        }
+        result
     }
 
     /// A trava fica presa durante a renovação: chamadas paralelas com o mesmo token recusado
@@ -235,6 +246,17 @@ impl SlackError {
             _ => false,
         }
     }
+
+    /// Falha que passa sozinha: limite, rede, Slack fora do ar ou renovação que não chegou ao provedor.
+    fn transient(&self) -> bool {
+        match self {
+            Self::RateLimited(_) | Self::Network(_) => true,
+            Self::Http(status) => *status >= 500,
+            Self::Api(code) => is_transient(code),
+            Self::Refresh(error) => matches!(error, ClientError::Transport(_) | ClientError::Timeout(_)),
+            Self::MissingArgument(_) => false,
+        }
+    }
 }
 
 impl std::fmt::Display for SlackError {
@@ -296,6 +318,10 @@ pub(super) fn user_token(body: &[u8]) -> Result<TokenResponse, OAuthError> {
             return Err(OAuthError::InvalidGrant(format!(
                 "{error}: autorização expirada ou revogada pelo provedor"
             )));
+        }
+        // Rede, não login: o chamador recebe erro comum e os tokens ficam.
+        if is_transient(&error) {
+            return Err(OAuthError::Network(format!("o Slack está indisponível agora ({error})")));
         }
         let (code, message) = map_oauth_error_code(&error, None);
         return Err(OAuthError::ProviderError {
@@ -389,6 +415,10 @@ fn tool(name: &'static str, description: &'static str, properties: Value, requir
 
 fn is_auth_error(code: &str) -> bool {
     matches!(code, "invalid_auth" | "token_expired")
+}
+
+fn is_transient(code: &str) -> bool {
+    matches!(code, "internal_error" | "service_unavailable" | "fatal_error" | "request_timeout" | "ratelimited")
 }
 
 // Renovar não traz de volta app removido, token revogado ou conta desativada.

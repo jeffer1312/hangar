@@ -2990,7 +2990,7 @@ async fn mcp_transport_failure_returns_the_wrapped_reason() {
 #[derive(Default)]
 struct FakeSlackApi {
     calls: StdMutex<Vec<(String, String)>>,
-    auth_test_reply: StdMutex<Option<(StatusCode, Value)>>,
+    replies: StdMutex<std::collections::HashMap<&'static str, (StatusCode, Value)>>,
     refresh_error: StdMutex<Option<&'static str>>,
 }
 
@@ -3010,8 +3010,8 @@ impl FakeSlackApi {
         self.calls.lock().unwrap().clone()
     }
 
-    fn answer_auth_test(&self, status: StatusCode, body: Value) {
-        *self.auth_test_reply.lock().unwrap() = Some((status, body));
+    fn answer(&self, method: &'static str, status: StatusCode, body: Value) {
+        self.replies.lock().unwrap().insert(method, (status, body));
     }
 
     fn fail_refresh(&self, error: &'static str) {
@@ -3033,9 +3033,7 @@ async fn fake_slack_api(
     let form: std::collections::HashMap<String, String> =
         form_urlencoded::parse(&body).into_owned().collect();
     state.calls.lock().unwrap().push((method.clone(), bearer.clone()));
-    if method == "auth.test"
-        && let Some((status, body)) = state.auth_test_reply.lock().unwrap().clone()
-    {
+    if let Some((status, body)) = state.replies.lock().unwrap().get(method.as_str()).cloned() {
         return (status, [(header::RETRY_AFTER, "30")], body.to_string()).into_response();
     }
     if method == "oauth.v2.access"
@@ -3287,20 +3285,26 @@ async fn slack_app_test_reports_a_revoked_token_as_expired_login_and_a_rate_limi
         let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
         login_slack_app(scene.addr).await;
 
-        slack.answer_auth_test(StatusCode::OK, json!({"ok": false, "error": "token_revoked"}));
+        slack.answer("auth.test", StatusCode::TOO_MANY_REQUESTS, json!({"ok": false, "error": "ratelimited"}));
+        let (status, limited) =
+            owner_json(scene.addr, reqwest::Method::POST, "/api/integrations/slack-app/test", None).await;
+        assert_eq!(status, 502, "{limited}");
+        let msg = limited["detail"]["msg"].as_str().unwrap();
+        assert!(msg.contains("429") && msg.contains("30 s"), "{msg}");
+        let view = slack_app_view(scene.addr).await;
+        assert_eq!(view["status"], "ready", "limite do Slack não rebaixa a integração: {view}");
+        assert!(view["last_error"].is_null(), "{view}");
+
+        slack.answer("auth.test", StatusCode::OK, json!({"ok": false, "error": "token_revoked"}));
         let (status, revoked) =
             owner_json(scene.addr, reqwest::Method::POST, "/api/integrations/slack-app/test", None).await;
         assert_eq!(status, 424, "{revoked}");
         assert_eq!(revoked["detail"]["code"], "auth_expired");
         let refreshes = slack.calls().iter().filter(|(m, _)| m == "oauth.v2.access").count();
         assert_eq!(refreshes, 1, "token revogado não gasta renovação: só a troca do login");
-
-        slack.answer_auth_test(StatusCode::TOO_MANY_REQUESTS, json!({"ok": false, "error": "ratelimited"}));
-        let (status, limited) =
-            owner_json(scene.addr, reqwest::Method::POST, "/api/integrations/slack-app/test", None).await;
-        assert_eq!(status, 502, "{limited}");
-        let msg = limited["detail"]["msg"].as_str().unwrap();
-        assert!(msg.contains("429") && msg.contains("30 s"), "{msg}");
+        assert_eq!(slack_app_view(scene.addr).await["status"], "auth_expired");
+        let stored = scene.state.integrations.secrets.get("slack-app").await.unwrap().unwrap();
+        assert!(stored.oauth.unwrap().auth_expired, "a recusa fica no cofre e sobrevive ao reinício");
 
         scene.shutdown().await;
     })
@@ -3331,4 +3335,60 @@ async fn slack_app_tool_call_with_failed_renewal_reports_expired_login_and_recor
     })
     .await
     .expect("teste da renovação do Slack nativo excedeu o tempo");
+}
+
+async fn slack_app_view(addr: SocketAddr) -> Value {
+    let (_, list) = owner_json(addr, reqwest::Method::GET, "/api/integrations", None).await;
+    list["integrations"].as_array().unwrap().iter().find(|e| e["id"] == "slack-app").cloned().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slack_app_tool_call_with_a_revoked_token_marks_the_login_expired_in_the_vault() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (slack_base, slack) = FakeSlackApi::start().await;
+        let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
+        login_slack_app(scene.addr).await;
+        slack.answer("search.messages", StatusCode::OK, json!({"ok": false, "error": "token_revoked"}));
+
+        let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
+        let failed = mcp
+            .call(
+                "integration_call",
+                json!({"integration": "slack-app", "tool": "search_messages", "arguments": {"query": "teste"}}),
+            )
+            .await;
+        assert!(first_text(&failed).starts_with("integration_auth_expired:"), "{failed}");
+        let stored = scene.state.integrations.secrets.get("slack-app").await.unwrap().unwrap();
+        assert!(stored.oauth.unwrap().auth_expired, "a recusa fica no cofre e sobrevive ao reinício");
+        assert_eq!(slack_app_view(scene.addr).await["status"], "auth_expired");
+
+        scene.shutdown().await;
+    })
+    .await
+    .expect("teste do token revogado do Slack nativo excedeu o tempo");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slack_app_edit_keeps_the_account_name_and_removing_the_login_clears_it() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (slack_base, _slack) = FakeSlackApi::start().await;
+        let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
+        login_slack_app(scene.addr).await;
+
+        let path = "/api/integrations/slack-app";
+        let (status, renamed) = owner_json(scene.addr, reqwest::Method::PATCH, path, Some(json!({"name": "Slack do time"}))).await;
+        assert_eq!(status, 200, "{renamed}");
+        assert_eq!(renamed["integration"]["account_label"], "Hangar Teste · contato");
+
+        let (status, cleared) = owner_json(scene.addr, reqwest::Method::PATCH, path, Some(json!({"secrets": null}))).await;
+        assert_eq!(status, 200, "{cleared}");
+        assert!(cleared["integration"]["account_label"].is_null(), "{cleared}");
+        let view = slack_app_view(scene.addr).await;
+        assert_eq!(view["status"], "auth_required");
+        assert!(view["account_label"].is_null(), "{view}");
+
+        scene.shutdown().await;
+    })
+    .await
+    .expect("teste da edição do Slack nativo excedeu o tempo");
 }

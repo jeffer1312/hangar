@@ -18,7 +18,7 @@ use hangar_integrations::{
     AuthConfig, ClientConfig, IntegrationConfig, IntegrationRegistry, IntegrationSecrets,
     IntegrationStatus, IntegrationUpdate, McpClientManager, MemoryKeyStore, OAUTH_CALLBACK_PATH,
     OAuthError, OAuthManager, OAuthOrigin, OAuthStartInput, OAuthStartOutcome, OAuthTokens,
-    BuiltinApi, BuiltinService, HangarAppOAuth, PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
+    BuiltinApi, BuiltinService, ClientError, HangarAppOAuth, PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
     compute_status, find_preset,
 };
 use ring::digest::{SHA256, digest};
@@ -3600,6 +3600,7 @@ struct FakeSlack {
     token_forms: Vec<HashMap<String, String>>,
     auth_test_bearers: Vec<String>,
     refresh_error: Option<&'static str>,
+    refresh_reply: Option<(StatusCode, Value)>,
     refreshes: usize,
 }
 
@@ -3627,6 +3628,10 @@ async fn fake_slack_token(State(state): State<FakeSlackState>, body: Bytes) -> R
             "is_enterprise_install": false
         }),
         Some("authorization_code") => json!({ "ok": false, "error": "invalid_code" }),
+        Some("refresh_token") if slack.refresh_reply.is_some() => {
+            let (status, body) = slack.refresh_reply.clone().unwrap();
+            return json_response(status, body);
+        }
         Some("refresh_token") => match slack.refresh_error {
             Some(error) => json!({ "ok": false, "error": error }),
             None => {
@@ -3830,4 +3835,124 @@ async fn hangar_app_refresh_rotates_the_token_and_expired_refresh_asks_to_reconn
         assert!(stored.oauth.as_ref().unwrap().auth_expired, "{error}");
         assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::AuthExpired);
     }
+}
+
+#[tokio::test]
+async fn hangar_app_refresh_that_fails_for_a_while_keeps_the_login_and_is_not_an_expired_login() {
+    let (addr, slack) = spawn_fake_slack().await;
+    let env = TestEnv::new();
+    let cfg = slack_app_config("slack");
+    env.registry.create(cfg.clone()).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+
+    for (status, body) in [
+        (StatusCode::OK, json!({ "ok": false, "error": "internal_error" })),
+        (StatusCode::OK, json!({ "ok": false, "error": "service_unavailable" })),
+        (StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "temporarily_unavailable" })),
+        (StatusCode::BAD_REQUEST, json!({ "error": "temporarily_unavailable" })),
+        (StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "server_error" })),
+        (StatusCode::TOO_MANY_REQUESTS, json!({ "error": "rate_limited" })),
+        (StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "invalid_grant" })),
+    ] {
+        slack.lock().unwrap().refresh_reply = Some((status, body.clone()));
+        let err = TokenRefresher::refresh(&oauth, "slack").await.unwrap_err();
+        assert!(matches!(err, ClientError::Transport(_)), "{status} {body}: {err:?}");
+        let stored = env.secrets.get("slack").await.unwrap().unwrap();
+        let tokens = stored.oauth.as_ref().unwrap();
+        assert!(!tokens.auth_expired, "{status} {body}");
+        assert_eq!(tokens.access_token.as_str(), "xoxp-1");
+        assert_eq!(tokens.refresh_token.as_deref().map(String::as_str), Some("xoxe-1-r1"));
+        assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::Ready);
+    }
+}
+
+#[tokio::test]
+async fn token_refused_by_the_provider_marks_the_login_expired_only_while_it_is_the_stored_one() {
+    let (addr, _slack) = spawn_fake_slack().await;
+    let env = TestEnv::new();
+    let cfg = slack_app_config("slack");
+    env.registry.create(cfg.clone()).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+
+    TokenRefresher::mark_rejected(&oauth, "slack", "xoxp-de-antes-da-reconexao").await;
+    let stored = env.secrets.get("slack").await.unwrap().unwrap();
+    assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::Ready, "reconexão mais nova fica");
+
+    TokenRefresher::mark_rejected(&oauth, "slack", "xoxp-1").await;
+    let stored = env.secrets.get("slack").await.unwrap().unwrap();
+    assert!(stored.oauth.as_ref().unwrap().auth_expired);
+    assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::AuthExpired);
+}
+
+/// Slack cujo `auth.test` espera a porta abrir antes de responder a conta "Antiga · eu".
+async fn spawn_gated_slack(arrived: Arc<Notify>, gate: Arc<Notify>) -> SocketAddr {
+    let app = Router::new()
+        .route("/api/oauth.v2.access", post(fake_slack_token))
+        .with_state(FakeSlackState::default())
+        .route(
+            "/api/auth.test",
+            post(move || async move {
+                arrived.notify_one();
+                gate.notified().await;
+                json_response(StatusCode::OK, json!({ "ok": true, "team": "Antiga", "user": "eu" }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+/// Outro login trocou o token e o nome da conta enquanto o `auth.test` do anterior estava em voo.
+async fn relogin_as(env: &TestEnv, token: &'static str, label: &str) {
+    env.secrets
+        .update_with("slack", move |slot| {
+            slot.as_mut().unwrap().oauth.as_mut().unwrap().access_token = Zeroizing::new(token.to_owned());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    env.registry.set_account_label("slack", Some(label.to_owned())).unwrap();
+}
+
+#[tokio::test]
+async fn late_auth_test_of_an_older_login_does_not_overwrite_the_newer_account_name() {
+    let (arrived, gate) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let addr = spawn_gated_slack(arrived.clone(), gate.clone()).await;
+    let env = TestEnv::new();
+    env.registry.create(slack_app_config("slack")).unwrap();
+    let oauth = Arc::new(slack_app_manager(&env, addr));
+
+    // Retorno do login.
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+    let callback = tokio::spawn({
+        let oauth = oauth.clone();
+        async move { oauth.handle_callback(&state, Some("slack-code"), None, None).await }
+    });
+    arrived.notified().await;
+    relogin_as(&env, "xoxp-novo", "Nova · eu").await;
+    gate.notify_one();
+    callback.await.unwrap().unwrap();
+    assert_eq!(env.registry.get("slack").unwrap().unwrap().account_label.as_deref(), Some("Nova · eu"));
+
+    // Botão Testar.
+    let clients = env.client_manager(oauth.clone()).with_builtin_api(BuiltinApi::with_slack_base(format!("http://{addr}/api")));
+    let cfg = env.registry.get("slack").unwrap().unwrap();
+    let testing = tokio::spawn(async move { clients.builtin_account(&cfg, BuiltinService::Slack).await });
+    arrived.notified().await;
+    relogin_as(&env, "xoxp-mais-novo", "Mais nova · eu").await;
+    gate.notify_one();
+    testing.await.unwrap().unwrap();
+    assert_eq!(env.registry.get("slack").unwrap().unwrap().account_label.as_deref(), Some("Mais nova · eu"));
+
+    // Sem login no meio, o teste grava o nome que leu.
+    let clients = env.client_manager(oauth).with_builtin_api(BuiltinApi::with_slack_base(format!("http://{addr}/api")));
+    gate.notify_one();
+    let cfg = env.registry.get("slack").unwrap().unwrap();
+    clients.builtin_account(&cfg, BuiltinService::Slack).await.unwrap();
+    assert_eq!(env.registry.get("slack").unwrap().unwrap().account_label.as_deref(), Some("Antiga · eu"));
 }

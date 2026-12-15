@@ -16,6 +16,8 @@ use crate::catalog::HangarAppOAuth;
 use crate::client::{ClientError, TokenRefresher};
 use crate::model::BuiltinService;
 use crate::oauth::{OAuthError, TokenResponse};
+use crate::registry::IntegrationRegistry;
+use crate::secrets::SecretStore;
 
 const DUPLEX_BUFFER_BYTES: usize = 64 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -96,19 +98,48 @@ pub(crate) fn serve_builtin(service: BuiltinService, api: &BuiltinApi, auth: Bui
     }
 }
 
-/// Conta dona do token, pelo `auth.test` do provedor; token recusado é renovado uma vez.
+/// Conta dona do token, pelo `auth.test` do provedor, e o token usado; token recusado é renovado uma vez.
 ///
 /// # Errors
 ///
 /// [`ClientError::AuthExpired`] quando o provedor recusa o token e a renovação falha ou falta;
-/// [`ClientError::Transport`] nas demais falhas do provedor.
+/// [`ClientError::Transport`] na falha que passa sozinha (limite, rede, provedor fora do ar);
+/// [`ClientError::Protocol`] nas demais recusas do provedor.
 pub(crate) async fn builtin_account(
     service: BuiltinService,
     api: &BuiltinApi,
     auth: BuiltinAuth,
-) -> Result<BuiltinAccount, ClientError> {
+) -> Result<(BuiltinAccount, Zeroizing<String>), ClientError> {
     match service {
         BuiltinService::Slack => slack_server(api, auth).account().await,
+    }
+}
+
+/// Grava o rótulo só se `access_token` ainda for o do cofre: `auth.test` antigo não sobrescreve a conta de um
+/// login mais novo.
+pub(crate) async fn save_account_label(
+    registry: Arc<IntegrationRegistry>,
+    secrets: &SecretStore,
+    integration_id: &str,
+    access_token: Zeroizing<String>,
+    label: Option<String>,
+) {
+    let id = integration_id.to_owned();
+    let saved = secrets
+        .update_with(integration_id, move |slot| {
+            let current = slot
+                .as_ref()
+                .and_then(|secrets| secrets.oauth.as_ref())
+                .is_some_and(|oauth| oauth.access_token.as_str() == access_token.as_str());
+            Ok(current.then(|| registry.set_account_label(&id, label)))
+        })
+        .await;
+    // O rótulo é só exibição: o login vale mesmo sem ele.
+    match saved {
+        Ok(Some(Ok(_))) => {}
+        Ok(None) => tracing::debug!("login trocado durante o auth.test; o nome da conta antiga fica de fora"),
+        Ok(Some(Err(error))) => tracing::warn!(%error, "não deu para gravar o nome da conta"),
+        Err(error) => tracing::warn!(%error, "não deu para conferir o token antes de gravar o nome da conta"),
     }
 }
 

@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 use hangar_core::net::http_client;
 
-use crate::builtin::{self, BuiltinApi, BuiltinAuth, builtin_account};
+use crate::builtin::{self, BuiltinApi, BuiltinAuth, builtin_account, save_account_label};
 use crate::catalog::{HangarAppOAuth, find_preset, is_google_workspace_client};
 use crate::client::{ClientError, TokenRefresher};
 use crate::model::{
@@ -540,21 +540,19 @@ impl OAuthManager {
         persist_res?;
 
         if let Some((service, auth)) = account_auth {
-            let label = match tokio::time::timeout(ACCOUNT_LABEL_TIMEOUT, builtin_account(service, &self.builtin, auth)).await {
-                Ok(Ok(account)) => account.label(),
+            let used = auth.access_token.clone();
+            let (label, used) = match tokio::time::timeout(ACCOUNT_LABEL_TIMEOUT, builtin_account(service, &self.builtin, auth)).await {
+                Ok(Ok((account, used))) => (account.label(), used),
                 Ok(Err(error)) => {
                     tracing::warn!(%error, "auth.test falhou; a conta fica sem nome");
-                    None
+                    (None, used)
                 }
                 Err(_) => {
                     tracing::warn!("auth.test passou do prazo; a conta fica sem nome");
-                    None
+                    (None, used)
                 }
             };
-            // O rótulo é só exibição: o token já está no cofre e o login vale mesmo sem ele.
-            if let Err(error) = self.registry.set_account_label(&integration_id, label) {
-                tracing::warn!(%error, "não deu para gravar o nome da conta");
-            }
+            save_account_label(Arc::clone(&self.registry), &self.secrets, &integration_id, used, label).await;
         }
 
         Ok(OAuthCallbackResult {
@@ -854,6 +852,29 @@ impl OAuthManager {
                     return Ok(true);
                 }
                 Ok(false)
+            })
+            .await?;
+        Ok(marked)
+    }
+
+    /// Marca o login como expirado se `access_token` ainda for o do cofre: reconexão mais nova não é marcada.
+    ///
+    /// # Errors
+    ///
+    /// Erros do cofre de segredos.
+    pub async fn mark_token_rejected(&self, integration_id: &str, access_token: &str) -> Result<bool, OAuthError> {
+        let rejected = Zeroizing::new(access_token.to_owned());
+        let marked = self
+            .secrets
+            .update_with(integration_id, move |slot| {
+                let Some(oauth) = slot.as_mut().and_then(|secrets| secrets.oauth.as_mut()) else {
+                    return Ok(false);
+                };
+                if oauth.access_token.as_str() != rejected.as_str() {
+                    return Ok(false);
+                }
+                oauth.auth_expired = true;
+                Ok(true)
             })
             .await?;
         Ok(marked)
@@ -1285,8 +1306,18 @@ impl OAuthManager {
             .await
             .map_err(|reason| OAuthError::Network(format!("falha ao ler token: {reason}")))?;
 
+        // Provedor fora do ar ou limitando não é login perdido: vira erro de rede e os tokens ficam.
+        if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(OAuthError::Network(format!(
+                "endpoint de token retornou HTTP {}",
+                status.as_u16()
+            )));
+        }
         if !status.is_success() {
             if let Some((err_code, safe_msg)) = extract_safe_oauth_error(&bytes, status.as_u16()) {
+                if matches!(err_code.as_str(), "temporarily_unavailable" | "server_error") {
+                    return Err(OAuthError::Network(safe_msg));
+                }
                 if (status == reqwest::StatusCode::BAD_REQUEST
                     || status == reqwest::StatusCode::UNAUTHORIZED)
                     && matches!(
@@ -1354,6 +1385,14 @@ impl TokenRefresher for OAuthManager {
                     OAuthError::Registry(err) => ClientError::Registry(err),
                     OAuthError::Secrets(err) => ClientError::Secrets(err),
                 })
+        })
+    }
+
+    fn mark_rejected<'a>(&'a self, integration_id: &'a str, access_token: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Err(error) = self.mark_token_rejected(integration_id, access_token).await {
+                tracing::warn!(%error, "token recusado pelo provedor e não marcado como expirado");
+            }
         })
     }
 }

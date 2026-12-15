@@ -1073,6 +1073,11 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
                 }
                 return secret_store_error(err);
             }
+            // Sem credencial não há conta conectada para nomear.
+            match state.integrations.registry.set_account_label(id, None) {
+                Ok(cfg) => updated = cfg,
+                Err(error) => tracing::warn!(%error, "credenciais apagadas e o nome da conta ficou"),
+            }
             None
         }
         Some(Some(patch)) => {
@@ -1373,16 +1378,14 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
     let account_label = match config.transport {
         // Integração nativa lista as ferramentas sem falar com o provedor: o `auth.test` confere o token.
         Transport::Builtin { service } => match state.integrations.clients.builtin_account(&config, service).await {
-            Ok(account) => {
-                let label = account.label();
-                // O rótulo é só exibição: o teste passou mesmo se a gravação falhar.
-                if let Err(error) = state.integrations.registry.set_account_label(id, label.clone()) {
-                    tracing::warn!(%error, "não deu para gravar o nome da conta");
-                }
-                label
-            }
-            // Texto nosso (código do Slack, espera do 429), sem eco do provedor: vale mostrar.
+            Ok(account) => account.label(),
+            // Texto nosso (código do Slack, espera do 429), sem eco do provedor: vale mostrar. Falha que passa
+            // sozinha fica na resposta e no log, sem rebaixar a integração.
             Err(ClientError::Transport(reason)) => {
+                tracing::warn!(integration = id, %reason, "teste da integração falhou de passagem");
+                return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
+            }
+            Err(ClientError::Protocol(reason)) => {
                 state.integrations.record_error(id, reason.clone());
                 return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
             }
