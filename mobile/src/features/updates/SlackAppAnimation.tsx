@@ -28,7 +28,7 @@ const noop = () => {};
 
 const SLACK: IntegrationPreset = {
   id: 'slack-app',
-  name: 'Slack',
+  name: m.news_demo_slack(),
   category: 'productivity',
   description: m.news_slack_app_description(),
   url: 'https://slack.com',
@@ -41,7 +41,7 @@ const SLACK: IntegrationPreset = {
 
 const CONNECTED: IntegrationView = {
   id: 'slack-app',
-  name: 'Slack',
+  name: m.news_demo_slack(),
   preset: 'slack-app',
   enabled: true,
   transport: { kind: 'builtin', service: 'slack' },
@@ -54,7 +54,7 @@ const CONNECTED: IntegrationView = {
   updated_at: 0,
   status: 'ready',
   brand: { icon: 'slack', color: '#4A154B' },
-  account_label: 'Hangar Teste · contato',
+  account_label: m.news_demo_slack_account(),
 };
 
 /** Linha tocada, folha aberta, Conectar apertado e conta conectada no instante `t`. */

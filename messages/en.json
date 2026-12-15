@@ -14649,6 +14649,8 @@
   "mobile_tour_tip_slack_app_title": "Slack in one click",
   "mobile_tour_tip_slack_app_body": "Tap Slack, then Connect: allow it in the browser and your agents can search and read your messages. Sending a message asks for your approval.",
   "news_slack_app_description": "Search, read and send Slack messages in one click, without creating an app.",
+  "news_demo_slack": "Slack",
+  "news_demo_slack_account": "Hangar Test · contato",
   "native_settings_central_beta": "Start screen (Central)",
   "native_settings_central_beta_hint": "Replaces the empty start screen with the modular Central dashboard, 3D Tunnel logo, and configurable widgets.",
   "native_settings_central_beta_off": "Current",

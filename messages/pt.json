@@ -14649,6 +14649,8 @@
   "mobile_tour_tip_slack_app_title": "Slack com um clique",
   "mobile_tour_tip_slack_app_body": "Toque no Slack e em Conectar: autorize no navegador e os agentes passam a buscar e ler suas mensagens. Mandar mensagem pede sua aprovação.",
   "news_slack_app_description": "Busca, leitura e envio de mensagens no Slack com um clique, sem criar app.",
+  "news_demo_slack": "Slack",
+  "news_demo_slack_account": "Hangar Teste · contato",
   "native_settings_central_beta": "Tela inicial (Central)",
   "native_settings_central_beta_hint": "Substitui a tela inicial vazia pela Central modular com logo Túnel 3D e widgets configuráveis.",
   "native_settings_central_beta_off": "Atual",

@@ -25,7 +25,7 @@ it('movimento reduzido para no Slack já conectado, com o time e o usuário da c
   try {
     const text = container.textContent ?? '';
     expect(text).toContain(m.integrations_configured_heading());
-    expect(text).toContain('Hangar Teste · contato');
+    expect(text).toContain(m.news_demo_slack_account());
     expect(text).toContain(m.integrations_status_ready());
   } finally {
     act(() => root.unmount());
