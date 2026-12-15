@@ -11,7 +11,8 @@ use axum::response::Response;
 use axum::routing::get;
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{Message, MessageKind, Settings};
+use hangar_api::assistant::{Message, MessageKind, RoundStatus, RoundTrigger, Settings};
+use hangar_assistant::{Next, next_round};
 use hangar_server::assistant::enable::{Machine, Probe, auto_enable, run, save, settle_conflict};
 use hangar_server::groups::peers::{PeerBook, PeerClient};
 use hangar_server::routes::AppState;
@@ -147,6 +148,26 @@ async fn assistant_enable_beta_switch_does_not_count_as_the_owner_configuring() 
 
     let times = Settings { beta: true, enabled: true, times: vec!["09:00".into()], ..Settings::default() };
     assert!(save(&state, &store, times, now()).unwrap().configured, "mudar outra coisa junto é o dono mexendo");
+}
+
+#[tokio::test]
+async fn assistant_enable_beta_back_on_counts_as_turning_on_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    // Ligado há dias, com o Beta desligado desde a última rodada agendada.
+    let days_ago = Utc.with_ymd_and_hms(2026, 12, 11, 20, 0, 0).unwrap();
+    let on = Settings { enabled: true, beta: true, enabled_at: Some("2026-12-10T09:00:00Z".into()), ..Settings::default() };
+    store.save_settings(Settings { beta: false, ..on.clone() }, days_ago).unwrap();
+    let last = store.start_round(RoundTrigger::Schedule, None, days_ago).unwrap();
+    let last = store.finish_round(&last.id, RoundStatus::Done, None, Vec::new(), days_ago + chrono::Duration::minutes(1)).unwrap();
+
+    let saved = save(&state, &store, on, now()).unwrap();
+
+    assert_eq!(saved.enabled_at.as_deref(), Some("2026-12-15T11:00:00Z"), "religar o Beta conta como ligar de novo");
+    assert!(!saved.configured, "o interruptor do Beta continua não sendo o dono mexendo");
+    let next = next_round(&saved, Some(&last), Some(&last), now(), &chrono_tz::UTC);
+    assert!(matches!(next, Some(Next::At(at)) if at > now()), "sem rodada de recuperação cobrindo os dias parados: {next:?}");
 }
 
 #[tokio::test]

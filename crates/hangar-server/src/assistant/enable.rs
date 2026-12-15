@@ -133,8 +133,9 @@ pub async fn auto_enable(st: &AppState, probe: &dyn Probe) -> Result<bool, Error
 }
 
 /// O `PUT /settings`: o dono mexeu (`configured`), menos quando só o Beta mudou, para o liga-sozinho seguir valendo.
-/// Ligar grava quando, a boas-vindas e pede a primeira rodada, e a conferência das máquinas (`run`) roda na hora;
-/// desligar (ou sair do Beta) para a rodada em curso e mantém as mensagens.
+/// Ligar (ou religar o Beta com ele ligado) grava quando; ligar também grava a boas-vindas e pede a primeira rodada, e
+/// a conferência das máquinas (`run`) roda na hora; desligar (ou sair do Beta) para a rodada em curso e mantém as
+/// mensagens.
 ///
 /// # Errors
 ///
@@ -146,10 +147,13 @@ pub fn save(st: &AppState, store: &Store, mut settings: Settings, now: DateTime<
         let beta_only = settings.beta != before.beta
             && Settings { beta: before.beta, configured: before.configured, enabled_at: before.enabled_at.clone(), notes: before.notes.clone(), ..settings.clone() } == before;
         settings.configured = before.configured || !beta_only;
+        // Fora do Beta ele não roda: voltar a rodar (ligar, ou religar o Beta com ele ligado) é ligar de novo, e a
+        // primeira rodada olha no máximo 24 h antes disso, sem recuperar os dias parados.
+        let running = |s: &Settings| s.enabled && s.beta;
         settings.enabled_at = match (before.enabled, settings.enabled) {
             (_, false) => None,
-            (true, true) => before.enabled_at.clone(),
-            (false, true) => Some(stamp(now)),
+            (true, true) if running(&before) || !settings.beta => before.enabled_at.clone(),
+            (_, true) => Some(stamp(now)),
         };
         (before, store.save_settings(settings, now)?)
     };
