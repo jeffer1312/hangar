@@ -577,6 +577,42 @@ async fn fleet_machines_link_every_scope_without_approval() {
 }
 
 #[tokio::test]
+async fn a_scope_paused_on_the_other_machine_does_not_hold_back_the_rest() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    for name in ["outro", "mais-um"] {
+        let id = hangar_core::ids::sha256_hex(name.as_bytes());
+        project::open_store_with_label(&a.root(), &id, Some(name))
+            .unwrap()
+            .save(Draft {
+                title: name.into(),
+                body: "Nota de outro projeto.".into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let projects = project::list_projects(&a.root()).unwrap();
+    // Só o último da lista fica livre na outra máquina: os recusados vêm antes dele.
+    let (wanted, refused) = projects.split_last().unwrap();
+    assert!(!refused.is_empty());
+    for project in refused {
+        settings::pause(&b.root(), &project.id, true).unwrap();
+    }
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    let approved: Vec<_> = book
+        .links
+        .iter()
+        .filter(|link| link.remote.is_some())
+        .map(|link| link.local.scope().to_owned())
+        .collect();
+    assert_eq!(approved, vec![wanted.id.clone()]);
+}
+
+#[tokio::test]
 async fn machines_offering_the_same_scope_at_once_end_on_one_channel() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;
@@ -604,15 +640,8 @@ async fn machines_offering_the_same_scope_at_once_end_on_one_channel() {
 }
 
 async fn configure(machine: &Machine, change: Value) {
-    let request = Request::put("/api/memory/config")
-        .header("content-type", "application/json")
-        .body(Body::from(change.to_string()))
-        .unwrap();
-    let response = memory::router(machine.st.clone())
-        .oneshot(request)
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let app = memory::router(machine.st.clone());
+    memory::tests::config_request(&app, Some(change), StatusCode::OK).await;
 }
 
 #[tokio::test]

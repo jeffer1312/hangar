@@ -45,12 +45,15 @@ pub struct SemanticGrant {
     pub nonce: String,
 }
 
-// A versão anterior recusa campos desconhecidos no arquivo principal.
+// A versão anterior recusa campos desconhecidos no arquivo principal. A concessão antiga por
+// projeto não vale mais: a escolha única das Configurações a substitui. O mapa fica gravado
+// vazio porque a versão anterior o exige.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SemanticSettings {
     generation: u64,
     revision: u64,
+    #[serde(default)]
     projects: BTreeMap<String, SemanticGrant>,
     /// Escolha única que vale para todo projeto e camada desta máquina.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,8 +63,6 @@ struct SemanticSettings {
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    #[serde(skip)]
-    pub semantic_projects: BTreeMap<String, SemanticGrant>,
     #[serde(skip)]
     pub semantic_all: Option<SemanticGrant>,
     #[serde(skip)]
@@ -133,7 +134,6 @@ pub fn read(hangar_dir: &Path) -> Result<Settings, Error> {
             if state.enabled
                 && let Some(semantic) = read_semantic(&root, state.generation)
             {
-                state.semantic_projects = semantic.projects;
                 state.semantic_all = semantic.all;
                 state.semantic_revision = semantic.revision;
             }
@@ -151,14 +151,7 @@ fn read_semantic(root: &Path, generation: u64) -> Option<SemanticSettings> {
         return None;
     }
     let state: SemanticSettings = serde_json::from_slice(&read_replaced(&path).ok()?).ok()?;
-    if state.generation != generation
-        || state.revision == 0
-        || !state
-            .projects
-            .iter()
-            .all(|(project, grant)| valid_project(project) && valid_grant(grant))
-        || !state.all.iter().all(valid_grant)
-    {
+    if state.generation != generation || state.revision == 0 || !state.all.iter().all(valid_grant) {
         return None;
     }
     Some(state)
@@ -425,7 +418,6 @@ pub fn update_config(
                 .map_err(|_| Error::Unavailable)?;
         }
         if !value {
-            settings.semantic_projects.clear();
             settings.semantic_all = None;
             settings.semantic_revision = 0;
         }
@@ -565,10 +557,9 @@ pub fn set_semantic_all(hangar_dir: &Path, enable: bool, first_prompt: bool) -> 
         return Err(Error::Disabled);
     }
     let current = state.semantic_all.as_ref().map(|grant| grant.first_prompt);
-    if current == enable.then_some(first_prompt) && state.semantic_projects.is_empty() {
+    if current == enable.then_some(first_prompt) {
         return Ok(());
     }
-    state.semantic_projects.clear();
     state.semantic_all = enable.then(|| SemanticGrant {
         first_prompt,
         profile: crate::semantic::PROFILE.to_owned(),
@@ -582,12 +573,9 @@ pub fn set_semantic_all(hangar_dir: &Path, enable: bool, first_prompt: bool) -> 
 }
 
 impl Settings {
-    /// A concessão de um projeto: a própria ou a derivada da escolha única, com um nonce por
-    /// projeto para que a suspensão de um envio incerto não pare os outros.
+    /// A concessão de um projeto, derivada da escolha única com um nonce por projeto para que
+    /// a suspensão de um envio incerto não pare os outros.
     pub fn semantic_grant(&self, project: &str) -> Option<SemanticGrant> {
-        if let Some(grant) = self.semantic_projects.get(project) {
-            return Some(grant.clone());
-        }
         let all = self.semantic_all.as_ref()?;
         let derived = crate::fingerprint(format!("{}\0{project}", all.nonce).as_bytes());
         Some(SemanticGrant {
@@ -595,6 +583,14 @@ impl Settings {
             profile: all.profile.clone(),
             nonce: derived[..32].to_owned(),
         })
+    }
+
+    /// A escolha única: busca por significado ligada e, com ela, o envio do primeiro pedido.
+    #[must_use]
+    pub fn semantic_choice(&self) -> (bool, bool) {
+        self.semantic_all
+            .as_ref()
+            .map_or((false, false), |grant| (true, grant.first_prompt))
     }
 }
 
@@ -606,7 +602,7 @@ fn write_semantic(root: &Path, settings: &Settings) -> Result<(), Error> {
     let data = serde_json::to_vec(&SemanticSettings {
         generation: settings.generation,
         revision: settings.semantic_revision,
-        projects: settings.semantic_projects.clone(),
+        projects: BTreeMap::new(),
         all: settings.semantic_all.clone(),
     })
     .map_err(|_| Error::Invalid)?;
@@ -790,7 +786,7 @@ mod tests {
             std::fs::write(dir.join("memory/settings.json"), legacy.to_string()).unwrap();
             let current = read(dir).unwrap();
             assert_eq!(current.enabled, enabled);
-            assert!(current.semantic_projects.is_empty());
+            assert!(current.semantic_all.is_none());
         }
     }
 

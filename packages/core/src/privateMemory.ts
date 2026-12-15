@@ -2,7 +2,7 @@ import { apiFetchForServer } from './api';
 import type { CodexAccount } from './credenciais';
 import { claudeAccountFolder } from './format';
 import * as m from './paraglide/messages';
-import type { MemoryChoice, MemorySync, SyncCommand } from './memorySync';
+import type { MemorySync, SyncCommand } from './memorySync';
 import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
 import type { Server } from './servers';
 import type { AggSession, ConfigDirInfo } from './types';
@@ -53,12 +53,8 @@ export interface MemorySemantic {
   state: 'off' | 'no_key' | 'indexing' | 'ready' | 'paused' | 'unavailable' | 'suspended' | 'quota' | 'invalid_key';
   indexed: number;
   total: number;
-  estimated_usd: number;
-  cost_per_million_usd: number;
   profile: string;
   consent_id: string;
-  first_prompt_supported?: boolean;
-  first_prompt?: boolean;
 }
 export interface MemoryResults {
   notes: MemoryNote[];
@@ -138,12 +134,11 @@ export function memorySummaryChoices(config: Pick<MemoryConfig, 'api_available' 
   return result;
 }
 
-export function memoryMetadata(note: MemoryNote | MemoryChoice) {
+export function memoryMetadata(note: MemoryNote) {
   const kind = {note: m.memory_beta_note, decision: m.memory_beta_decision, solution: m.memory_beta_solution, summary: m.memory_beta_summary_kind, inbox: m.memory_beta_inbox};
   const validity = {current: m.memory_beta_current, superseded: m.memory_beta_superseded, invalid: m.memory_beta_invalid, conflicted: m.memory_beta_conflicted};
   return [note.pinned && m.memory_beta_star(), kind[note.kind](), validity[note.validity](),
-    'revision' in note ? m.memory_beta_revision({revision: note.revision, date: note.updated_at.slice(0, 10)})
-      : [note.updated_at, note.hash.slice(0, 8), note.evidence ? m.memory_beta_source({source:note.evidence}) : m.memory_beta_missing_source()].join(' · ')].filter(Boolean).join(' · ');
+    m.memory_beta_revision({revision: note.revision, date: note.updated_at.slice(0, 10)})].filter(Boolean).join(' · ');
 }
 
 const configPath = '/api/memory/config';

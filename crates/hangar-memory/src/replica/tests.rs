@@ -15,6 +15,10 @@ fn edit(store: &Store, id: &str, revision: u64, body: &str) {
         .unwrap();
 }
 
+fn settled(store: &Store) -> bool {
+    !Journal::open(store).unwrap().conflicted()
+}
+
 fn send(source: &Store, dest: &Store) -> Cursor {
     let after = received(dest, CHANNEL).unwrap();
     let transfer = batch(source, &after, MAX_BYTES).unwrap();
@@ -42,7 +46,7 @@ fn offline_edits_converge_on_one_version_without_a_choice_and_keep_the_other_in_
         "Azul"
     };
     for store in [&a, &b] {
-        assert!(status(store).unwrap().conflicts.is_empty());
+        assert!(settled(store));
         let note = store.get("rota").unwrap();
         assert_eq!(note.validity, Validity::Current);
         assert_eq!(note.body, chosen.body);
@@ -68,7 +72,7 @@ fn the_same_note_imported_on_both_machines_stays_one_version() {
     send(&b, &a);
     send(&a, &b);
     for store in [&a, &b] {
-        assert!(status(store).unwrap().conflicts.is_empty());
+        assert!(settled(store));
         let note = store.get("rota").unwrap();
         assert_eq!(note.validity, Validity::Current);
         assert_eq!(note.body, "Mesmo texto");
@@ -125,7 +129,7 @@ fn a_delete_beats_a_concurrent_edit_and_an_older_backup_even_on_a_new_channel() 
     for store in [&a, &b, &restored] {
         assert!(store.is_deleted("rota").unwrap());
         assert!(store.current_notes().unwrap().is_empty());
-        assert!(status(store).unwrap().conflicts.is_empty());
+        assert!(settled(store));
     }
     let copy = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
     assert!(copy.frames.iter().all(|frame| frame.content.is_none()));
@@ -321,7 +325,7 @@ fn restored_backup_fills_a_header_only_page_without_reviving_superseded_text() {
     assert_eq!(received(&b, CHANNEL).unwrap(), current);
     assert_eq!(b.get("rota").unwrap().body, "B".repeat(64 * 1024));
     assert_eq!(b.history("rota").unwrap().len(), 2);
-    assert!(status(&b).unwrap().conflicts.is_empty());
+    assert!(settled(&b));
     b.delete("rota", 2).unwrap();
     assert_eq!(apply(&b, CHANNEL, replay).unwrap(), cursor);
     assert_eq!(received(&b, CHANNEL).unwrap(), current);
@@ -410,7 +414,7 @@ fn undo_of_an_independent_import_preserves_the_other_machines_reimport() {
     send(&a, &b);
     for store in [&a, &b] {
         apply(store, &fingerprint(b"backup"), old.clone()).unwrap();
-        assert!(status(store).unwrap().conflicts.is_empty());
+        assert!(settled(store));
         let notes = store.current_notes().unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].evidence, Some(format!("Importação {last}")));
@@ -425,14 +429,44 @@ fn undo_of_one_conflicting_import_restores_the_remaining_version() {
     let first = import_source(&a);
     let other = import_source(&b);
     send(&a, &b);
-    assert!(status(&b).unwrap().conflicts.is_empty());
+    assert!(settled(&b));
     crate::portable::undo(&a, &first).unwrap();
     send(&a, &b);
     send(&b, &a);
     for store in [&a, &b] {
-        assert!(status(store).unwrap().conflicts.is_empty());
+        assert!(settled(store));
         let notes = store.current_notes().unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].evidence, Some(format!("Importação {other}")));
     }
+}
+
+#[test]
+fn versions_left_in_conflict_by_an_older_version_are_settled_on_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("desktop"));
+    let b = Store::new(&dir.path().join("notebook"));
+    edit(&a, "rota", 0, "Azul");
+    send(&a, &b);
+    edit(&a, "rota", 1, "Verde");
+    edit(&b, "rota", 1, "Amarelo");
+    // Aceita o lote como a versão anterior fazia, sem a escolha automática.
+    let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
+    let mut end = transfer.after.clone();
+    let mut chain = Vec::new();
+    for frame in &transfer.frames {
+        end = end.advance(&digest(&frame.header).unwrap()).unwrap();
+        chain.push(end.hash.clone());
+    }
+    {
+        let _guard = b.lock().unwrap();
+        let mut journal = Journal::open(&b).unwrap();
+        journal
+            .accept(&b, CHANNEL, transfer.after.seq, chain, transfer.frames)
+            .unwrap();
+    }
+    assert!(!settled(&b));
+    assert_eq!(status(&b).unwrap().notes, 1);
+    assert!(settled(&b));
+    assert!(["Verde", "Amarelo"].contains(&b.get("rota").unwrap().body.as_str()));
 }

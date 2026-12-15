@@ -7447,7 +7447,8 @@ mudam. Tirar a máquina do `peers.json` faz a outra recusar os lotes e novas ofe
 
 Duas versões concorrentes da mesma nota não esperam mais escolha: as duas máquinas escolhem a de
 data mais recente (empate pelo hash) e gravam a mesma entrada de junção, e a outra versão fica no
-histórico da nota.
+histórico da nota. Versões em conflito gravadas antes disso se resolvem do mesmo jeito no próximo
+lote recebido ou ao consultar o estado da sincronização.
 
 As escolhas da memória (ligada, modo, modelo e reserva dos resumos, busca por significado e envio
 do primeiro pedido) vão às outras máquinas por `POST /api/memory/settings/peer`, com carimbo em
@@ -7499,10 +7500,10 @@ locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor
 
 A escolha é uma só, em `PUT /api/memory/config` (`semantic` e `first_prompt`), e vale para todos
 os projetos e camadas; cada projeto deriva dela o próprio aceite. A API do dono em `/api/memory`
-usa `semantic_status` para o estado do projeto, e `semantic` continua aceito para clientes antigos,
-com o mesmo efeito em todos os projetos. O aceite depende da vida e do projeto resolvidos no servidor, do
-acervo mostrado, da ativação da beta e do perfil exato. O MCP e a CLI podem consultar,
-mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
+usa `semantic_status` para o estado do projeto; a ação antiga `semantic`, de autorizar projeto a
+projeto, saiu. A autorização antiga por projeto também deixou de valer: quem a tinha escolhe uma
+vez nas configurações. O aceite depende da vida e do projeto resolvidos no servidor, da ativação
+da beta e do perfil exato. O MCP e a CLI podem consultar, mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
 em `query_consent`. Assim, um cliente antigo não envia sem querer um rascunho ao voltar
 da leitura. O servidor resolve primeiro a chave OpenRouter vinculada a `memory_semantic` no
 cadastro central de Chaves de API (`api-keys.json`, `0600`) e, sem vínculo, mantém leitura

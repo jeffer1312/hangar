@@ -26,7 +26,7 @@ mod shared;
 pub(crate) mod summary;
 pub(crate) mod team;
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FallbackChange {
     provider: String,
@@ -34,7 +34,7 @@ struct FallbackChange {
     model: Option<String>,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
     enabled: bool,
@@ -81,22 +81,19 @@ async fn apply_change(
     apis: &summary::AvailableApis,
     change: Change,
 ) -> Result<settings::Settings, Error> {
-    let api_id = apis.dictation.as_ref().map(|(id, _)| id.clone());
-    match change.summary {
-        Some(settings::SummaryMode::Api) if api_id.is_none() || api_id != change.api_id => {
-            return Err(Error::Conflict);
-        }
-        Some(settings::SummaryMode::DreamApi) if !apis.dream_api => return Err(Error::Conflict),
-        Some(settings::SummaryMode::OpenRouter) if !apis.openrouter => {
-            return Err(Error::Conflict);
-        }
-        _ => {}
+    if change
+        .summary
+        .as_ref()
+        .is_some_and(|mode| !apis.serves(mode, change.api_id.as_deref()))
+    {
+        return Err(Error::Conflict);
     }
-    let destination = api_id;
+    let destination = apis.dictation.as_ref().map(|(id, _)| id.clone());
     let default_on_enable = summary::default_summary_mode(apis);
     let home = st.accounts.env.home.clone();
     let hangar_dir = st.hangar_dir.clone();
-    let reindex = change.storage_dir.is_some() || change.semantic.is_some() || change.first_prompt.is_some();
+    let semantic_change = change.semantic.is_some() || change.first_prompt.is_some();
+    let reindex = change.storage_dir.is_some() || semantic_change;
     let value = tokio::task::spawn_blocking(move || {
         let summary_model = change.summary_model.map(|raw| {
             let trimmed = raw.trim();
@@ -138,14 +135,12 @@ async fn apply_change(
             destination,
             storage,
         )?;
-        if !updated.enabled || change.semantic.is_none() && change.first_prompt.is_none() {
+        if !updated.enabled || !semantic_change {
             return Ok(updated);
         }
-        let current = updated.semantic_all.as_ref();
-        let semantic = change.semantic.unwrap_or(current.is_some());
-        let first_prompt = change
-            .first_prompt
-            .unwrap_or(current.is_some_and(|grant| grant.first_prompt));
+        let (semantic, first_prompt) = updated.semantic_choice();
+        let semantic = change.semantic.unwrap_or(semantic);
+        let first_prompt = change.first_prompt.unwrap_or(first_prompt);
         settings::with_enabled(&hangar_dir, updated.generation, |_| {
             settings::set_semantic_all(&hangar_dir, semantic, first_prompt)
         })?;
@@ -199,15 +194,10 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
     match outcome {
         Ok(value) => {
             let effective_storage = settings::effective_storage_dir(&st.hangar_dir, &value);
-            let mode = match &value.summary {
-                settings::SummaryMode::Api if value.api_destination != api_id => {
-                    settings::SummaryMode::Manual
-                }
-                settings::SummaryMode::DreamApi if !apis.dream_api => settings::SummaryMode::Manual,
-                settings::SummaryMode::OpenRouter if !apis.openrouter => {
-                    settings::SummaryMode::Manual
-                }
-                other => other.clone(),
+            let mode = if apis.serves(&value.summary, value.api_destination.as_deref()) {
+                value.summary.clone()
+            } else {
+                settings::SummaryMode::Manual
             };
             let effective_model = summary::effective_model(
                 &mode,
@@ -237,8 +227,8 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
                     "api_available": api_id.is_some(),
                     "api_id": api_id,
                     "api_label": api_label,
-                    "semantic": value.semantic_all.is_some(),
-                    "first_prompt": value.semantic_all.as_ref().is_some_and(|grant| grant.first_prompt),
+                    "semantic": value.semantic_choice().0,
+                    "first_prompt": value.semantic_choice().1,
                     "semantic_available": semantic_available,
                     "storage_dir": value.storage_dir,
                     "effective_storage_dir": effective_storage.to_string_lossy(),
@@ -432,12 +422,6 @@ pub(crate) enum Action {
     },
     RecallStop {
         turn_id: String,
-    },
-    Semantic {
-        #[serde(default)]
-        first_prompt: bool,
-        enabled: bool,
-        consent_id: String,
     },
     Team {
         command: Value,
@@ -830,10 +814,7 @@ async fn execute(
     }
     let dir = st.hangar_dir.clone();
     let available = !agent
-        && matches!(
-            action,
-            Action::SemanticStatus | Action::Semantic { .. } | Action::Pause { .. }
-        )
+        && matches!(action, Action::SemanticStatus | Action::Pause { .. })
         && embedding::available(&st).await;
     let state = st.clone();
     let path = authorized.cwd.clone();
@@ -893,24 +874,8 @@ async fn execute(
                     project::bind(&root, &path, &target)?;
                     return Ok(json!({"bound":true}));
                 }
-                Action::Semantic {
-                    enabled,
-                    consent_id,
-                    first_prompt,
-                } => {
-                    return embedding::configure(
-                        &state,
-                        store,
-                        enabled,
-                        &consent_id,
-                        available,
-                        first_prompt,
-                    );
-                }
                 Action::SemanticStatus => {
-                    return Ok(
-                        json!({"semantic":embedding::status(&state, store, true,available)?}),
-                    );
+                    return Ok(json!({"semantic":embedding::status(&state, store, available)?}));
                 }
                 Action::Pause { paused } => {
                     settings::pause(&root, &check.project, paused)?;

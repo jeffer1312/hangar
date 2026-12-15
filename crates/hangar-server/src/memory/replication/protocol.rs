@@ -14,6 +14,7 @@ use hangar_memory::{
     settings,
     store::Store,
 };
+use hangar_peer_store::client::PeerError;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -95,13 +96,10 @@ pub(super) async fn accept(st: &AppState, offer: Offer) -> Result<String, Error>
         return Err(Error::Disabled);
     }
     let remote = Card::decode(offer.card.trim())?;
-    let machine = st.current_server_id();
-    let fleet = st.peers.enabled_ids();
+    let (machine, peers) = super::fleet(st);
     if machine.is_empty()
         || remote.peer() != machine
-        || !fleet
-            .iter()
-            .any(|peer| peer == remote.machine() && peer != &machine)
+        || !peers.iter().any(|peer| peer == remote.machine())
         || offer.label.len() > 256
         || offer.label.chars().any(char::is_control)
     {
@@ -113,7 +111,7 @@ pub(super) async fn accept(st: &AppState, offer: Offer) -> Result<String, Error>
         if settings::paused(root, remote.scope()) {
             return Err(Error::Disabled);
         }
-        let local = book.settle(root, &key, &machine, remote)?;
+        let local = book.approve(root, &key, &machine, remote)?;
         book.save(root)?;
         local.encode()
     })
@@ -130,10 +128,7 @@ pub(super) async fn link_key(st: &AppState, generation: u64) -> Result<Arc<Ident
 
 /// Abre o escopo recebido, criando o projeto com o nome da outra máquina ou a camada fixa.
 pub(super) fn open_scope(root: &std::path::Path, scope: &str, label: &str) -> Result<Store, Error> {
-    if let Some(layer) = hangar_memory::layer::Layer::EXTRA
-        .into_iter()
-        .find(|layer| layer.id().as_deref() == Some(scope))
-    {
+    if let Some(layer) = hangar_memory::layer::Layer::from_id(scope) {
         return hangar_memory::layer::open(root, layer);
     }
     let label = label.trim();
@@ -313,7 +308,11 @@ pub(in crate::memory) async fn call<T: DeserializeOwned>(
         st.peers
             .call(peer, reqwest::Method::POST, path, Some(&body))
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|error| match error {
+                // A máquina respondeu e recusou: está no ar, só não aceita este pedido.
+                PeerError::Refused { .. } => Error::Disabled,
+                _ => Error::Unavailable,
+            })?
             .ok_or(Error::Unavailable)?
     };
     if encode(&value)?.len() > LIMIT {

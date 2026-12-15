@@ -19,7 +19,6 @@ pub(super) struct Source {
 pub(super) struct Manifest {
     pub(super) fingerprint: String,
     pub(super) distinct: usize,
-    pub(super) bytes: usize,
     pub(super) parts: Vec<Part>,
 }
 
@@ -53,7 +52,6 @@ impl Source {
     pub(super) fn manifest(&self, store: &Store) -> Result<Manifest, Error> {
         let mut parts = Vec::new();
         let mut hashes = HashSet::new();
-        let mut bytes = 0;
         let mut content = Vec::new();
         for id in &self.ids {
             let note = store.latest(id)?;
@@ -64,9 +62,7 @@ impl Source {
             content.push((id, note.revision, fingerprint(text.as_bytes())));
             for (position, part) in segments(&note.title, &note.body).enumerate() {
                 let hash = fingerprint(part.as_bytes());
-                if hashes.insert(hash.clone()) {
-                    bytes += part.len();
-                }
+                hashes.insert(hash.clone());
                 parts.push(Part {
                     id: id.clone(),
                     position,
@@ -78,7 +74,6 @@ impl Source {
         Ok(Manifest {
             fingerprint: digest(&(PROFILE, store.project_id()?, content))?,
             distinct: hashes.len(),
-            bytes,
             parts,
         })
     }

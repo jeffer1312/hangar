@@ -152,7 +152,7 @@ export function Notes({server,scope}: {server:Server;scope:MemoryScope}) {
     <SyncPanel api={api} busy={busy} request={request} onBack={() => {
       setSyncOpen(false);
       void request(reload);
-    }} renderBody={text => <Body text={text} />} />
+    }} />
   </>;
   if (teamSeed !== undefined && list?.team_supported) return <>{status}
     <DecisionPanel api={api} busy={busy} request={request} seed={teamSeed} onBack={() => setTeamSeed(undefined)} />

@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use hangar_core::fs::atomic_write;
 
-use super::{
-    Choice, Conflict, Content, Cursor, Frame, Header, Operation, Stats, digest, encode, valid_hash,
-};
+use super::{Content, Cursor, Frame, Header, Operation, Stats, digest, encode, valid_hash};
 use crate::Error;
 use crate::store::{self, Note, Store, Validity};
 
@@ -123,39 +121,19 @@ impl Journal {
             .unwrap_or_default())
     }
 
-    pub(super) fn status(&self, store: &Store) -> Result<Stats, Error> {
-        let mut stats = Stats {
+    pub(super) fn status(&self) -> Stats {
+        Stats {
             head: self.head(),
-            notes: 0,
-            conflicts: Vec::new(),
-        };
-        for (id, state) in &self.notes {
-            if state.deleted || state.undone || state.heads.is_empty() {
-                continue;
-            }
-            stats.notes += 1;
-            if state.heads.len() > 1 {
-                let mut choices = Vec::new();
-                for (hash, source) in &state.heads {
-                    let note = source.read(store, id)?;
-                    choices.push(Choice {
-                        hash: state.token(hash)?,
-                        pinned: note.pinned,
-                        updated_at: note.updated_at,
-                        kind: note.kind,
-                        validity: note.validity,
-                        evidence: note.evidence,
-                        title: note.title,
-                        body: note.body,
-                    });
-                }
-                stats.conflicts.push(Conflict {
-                    id: id.clone(),
-                    choices,
-                });
-            }
+            notes: self
+                .notes
+                .values()
+                .filter(|state| !state.deleted && !state.undone && !state.heads.is_empty())
+                .count(),
         }
-        Ok(stats)
+    }
+
+    pub(super) fn conflicted(&self) -> bool {
+        self.notes.values().any(State::conflicted)
     }
 
     pub(super) fn frame(&self, store: &Store, entry: &Entry) -> Result<Frame, Error> {
@@ -299,23 +277,6 @@ impl Journal {
         self.commit(store, pending)
     }
 
-    pub(super) fn resolve(mut self, store: &Store, id: &str, hash: &str) -> Result<(), Error> {
-        let state = self
-            .notes
-            .get(id)
-            .filter(|s| s.heads.len() > 1)
-            .ok_or(Error::Conflict)?;
-        for (candidate, source) in &state.heads {
-            if state.token(candidate)? == hash {
-                let mut note = source.read(store, id)?;
-                note.revision = state.revision.checked_add(1).ok_or(Error::Unavailable)?;
-                self.record(id, note.revision, Some(&note), false)?;
-                return self.commit(store, vec![Publish::Write(note)]);
-            }
-        }
-        Err(Error::Conflict)
-    }
-
     /// Escolhe sozinho entre versões concorrentes: vence a de `updated_at` mais novo, com o
     /// hash desempatando. As duas máquinas aplicam a mesma regra às mesmas versões, gravam a
     /// mesma entrada e convergem; a versão preterida fica no histórico da nota.
@@ -323,7 +284,7 @@ impl Journal {
         let conflicted: Vec<String> = self
             .notes
             .iter()
-            .filter(|(_, state)| !state.deleted && !state.undone && state.heads.len() > 1)
+            .filter(|(_, state)| state.conflicted())
             .map(|(id, _)| id.clone())
             .collect();
         let mut pending = Vec::new();
@@ -486,8 +447,8 @@ impl Journal {
 }
 
 impl State {
-    fn token(&self, hash: &str) -> Result<String, Error> {
-        digest(&(hash, &self.heads))
+    fn conflicted(&self) -> bool {
+        !self.deleted && !self.undone && self.heads.len() > 1
     }
 
     // A versão removida pode estar no Markdown mais recente ou ter causado um conflito.

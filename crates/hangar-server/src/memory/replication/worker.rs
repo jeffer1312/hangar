@@ -56,7 +56,12 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             let machine = st.current_server_id();
             let peers = st.peers.enabled_ids();
             let mut key = None;
+            // Sem depósito, cada vínculo com uma máquina fora do ar esperaria o prazo inteiro.
+            let mut offline = HashSet::new();
             for link in links.iter().filter(|v| v.active(&machine, &peers)) {
+                if link.relay.is_none() && offline.contains(link.local.peer()) {
+                    continue;
+                }
                 if key.is_none() {
                     key = Some(st.memory_sync.key(false).await)
                 }
@@ -74,9 +79,12 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     }
                     _ => Some("key"),
                 };
+                if problem == Some("unreachable") {
+                    offline.insert(link.local.peer().to_owned());
+                }
                 let problem = match problem {
-                    Some(reason @ ("offline" | "relay" | "gap")) => {
-                        let code = if reason == "offline" {
+                    Some(reason @ ("offline" | "unreachable" | "relay" | "gap")) => {
+                        let code = if matches!(reason, "offline" | "unreachable") {
                             "memory_sync_unavailable"
                         } else {
                             "memory_depot_unavailable"
@@ -106,26 +114,25 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
 /// Liga cada escopo local (projetos e camadas) a cada máquina ativa da frota que ainda não o
 /// tem aprovado. Máquina fora do ar fica para a próxima volta sem travar as outras.
 pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Error> {
-    let machine = st.current_server_id();
-    let mut peers = st.peers.enabled_ids();
-    peers.retain(|peer| peer != &machine);
+    let (machine, peers) = super::fleet(st);
     if machine.is_empty() || peers.is_empty() {
         return Ok(());
     }
     let wanted = peers.clone();
     let missing = locked(st, generation, move |root, book| {
+        let linked: HashSet<(&str, &str)> = book
+            .links
+            .iter()
+            .filter(|link| link.remote.is_some())
+            .map(|link| (link.local.scope(), link.local.peer()))
+            .collect();
         let mut missing = Vec::new();
         for project in hangar_memory::project::list_projects(root)? {
             if settings::paused(root, &project.id) {
                 continue;
             }
             for peer in &wanted {
-                let linked = book.links.iter().any(|link| {
-                    link.local.scope() == project.id
-                        && link.local.peer() == peer
-                        && link.remote.is_some()
-                });
-                if !linked {
+                if !linked.contains(&(project.id.as_str(), peer.as_str())) {
                     missing.push((project.id.clone(), project.label.clone(), peer.clone()));
                 }
             }
@@ -167,9 +174,9 @@ pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Err
         if remote.machine() != peer || remote.peer() != machine || remote.scope() != scope {
             continue;
         }
-        let (settle_key, me) = (key.clone(), machine.clone());
+        let (approve_key, me) = (key.clone(), machine.clone());
         locked(st, generation, move |root, book| {
-            book.settle(root, &settle_key, &me, remote)?;
+            book.approve(root, &approve_key, &me, remote)?;
             book.save(root)
         })
         .await?;
@@ -190,6 +197,7 @@ async fn run(
         .map_err(|_| "storage")?;
     let id = ticket(&data).map_err(|_| "storage")?;
     let direct = protocol::call::<Envelope>(st, link.local.peer(), EXCHANGE, &data).await;
+    let unreachable = matches!(direct, Err(Error::Unavailable));
     if let Ok(ack) = direct {
         let cursor = link.receipt(key, &id, ack).map_err(|_| "key")?;
         let gap = cursor != end;
@@ -220,7 +228,11 @@ async fn run(
         return Ok(more || gap || incoming);
     }
     if link.relay.is_none() {
-        return Err("offline");
+        return Err(if unreachable {
+            "unreachable"
+        } else {
+            "offline"
+        });
     }
     // Mesmo sem mudanças locais a caixa pode ter uma remessa do outro lado.
     let received = pull(st, generation, link, key).await;

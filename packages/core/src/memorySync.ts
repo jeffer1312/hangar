@@ -6,8 +6,7 @@ export type SyncCommand =
   | {op: 'status'}
   | {op: 'host'; enabled: boolean}
   | ({op: 'retry'} & Peer)
-  | ({op: 'relay'; relay: string | null} & Peer)
-  | {op: 'resolve'; id: string; hash: string};
+  | ({op: 'relay'; relay: string | null} & Peer);
 
 export interface MemoryLink {
   peer: string;
@@ -22,8 +21,6 @@ export interface MemoryLink {
   problem: string | null;
 }
 
-export type MemoryChoice = Pick<MemoryNote, 'title' | 'body' | 'pinned' | 'kind' | 'validity' | 'updated_at' | 'evidence'> & {hash:string};
-
 export interface MemorySync {
   machine: string;
   peers: string[];
@@ -31,7 +28,6 @@ export interface MemorySync {
   head: number;
   hosting: boolean;
   links: MemoryLink[];
-  conflicts: {id: string; choices: MemoryChoice[]}[];
 }
 
 export function syncProblem(problem: string | null, blocked?: MemoryLink['blocked']) {

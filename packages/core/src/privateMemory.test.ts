@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { syncProblem, type MemorySync } from './memorySync';
-import { memoryMetadata, memoryScope, memoryCorrection, memorySummaryChoices, sameSummaryMode, memorySettings, memorySemanticDescription, projectMemory } from './privateMemory';
+import { memoryScope, memoryCorrection, memorySummaryChoices, sameSummaryMode, memorySettings, memorySemanticDescription, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 
@@ -110,8 +110,7 @@ it('recusa a troca de escopo com notas abertas e prende a escrita ao primeiro pr
 });
 
 it('distingue a ausência de chave da busca desligada', () => {
-  const status = {enabled:false, available:false, state:'off' as const, indexed:0, total:0,
-    estimated_usd:0, cost_per_million_usd:0.02, profile:'qwen', consent_id:'aceite'};
+  const status = {enabled:false, available:false, state:'off' as const, indexed:0, total:0, profile:'qwen', consent_id:'aceite'};
   expect(memorySemanticDescription(status)).toBe(m.memory_semantic_no_key());
   expect(memorySemanticDescription({...status, available:true})).toBe(m.memory_semantic_off());
 });
@@ -119,8 +118,7 @@ it('distingue a ausência de chave da busca desligada', () => {
 it('consulta o progresso da busca só no projeto aberto pela busca', async () => {
   const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
   const scope = { session:'agente', lifecycle_id:'vida' };
-  const semantic = {enabled:true, available:true, state:'indexing', indexed:0, total:2,
-    estimated_usd:0.0001, cost_per_million_usd:0.02, profile:'qwen', consent_id:'aceite'};
+  const semantic = {enabled:true, available:true, state:'indexing', indexed:0, total:2, profile:'qwen', consent_id:'aceite'};
   _resetApiEnvForTests();
   configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   const fetch = vi.spyOn(globalThis, 'fetch');
@@ -144,8 +142,7 @@ it('consulta o progresso da busca só no projeto aberto pela busca', async () =>
 it('só envia o consentimento de busca explícita com texto e significado ativado', async () => {
   const server = { id:'demo', baseUrl:'https://memory.test', label:'Teste', token:'owner' };
   const identity = { session:'privada', lifecycle_id:'vida' };
-  const semantic = {enabled:true, available:true, state:'ready' as const, indexed:2, total:2,
-    estimated_usd:0, cost_per_million_usd:0.02, profile:'qwen', consent_id:'atual'};
+  const semantic = {enabled:true, available:true, state:'ready' as const, indexed:2, total:2, profile:'qwen', consent_id:'atual'};
   _resetApiEnvForTests();
   configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   const fetch = vi.spyOn(globalThis, 'fetch');
@@ -170,8 +167,7 @@ it('só envia o consentimento de busca explícita com texto e significado ativad
 });
 
 it('indica texto local em falha transitória e orienta reautorização na suspensão', () => {
-  const status = {enabled:true, available:true, indexed:3, total:3,
-    estimated_usd:0, cost_per_million_usd:0.02, profile:'qwen', consent_id:'teste'};
+  const status = {enabled:true, available:true, indexed:3, total:3, profile:'qwen', consent_id:'teste'};
   expect(memorySemanticDescription({...status, state:'unavailable'})).toBe(m.memory_beta_local());
   expect(memorySemanticDescription({...status, state:'suspended'})).toBe(m.memory_semantic_suspended());
 });
@@ -181,7 +177,7 @@ it('pede o estado da sincronização só no projeto aberto pela busca', async ()
   const scope = {session:'teste', lifecycle_id:'vida'};
   const api = projectMemory(server,scope);
   const status: MemorySync = {
-    machine:'origem', peers:['destino'], notes:5, head:8, hosting:false, conflicts:[],
+    machine:'origem', peers:['destino'], notes:5, head:8, hosting:false,
     links:[{peer:'destino', card:'cartão daqui', approved:true, relay:null,
       confirmed:8, pending:0, deposited:0, received:3, problem:null}],
   };
@@ -218,14 +214,3 @@ it('mostra bloqueios reais durante a reconexão automática', () => {
   expect(syncProblem(null)).toBeUndefined();
 });
 
-it('distingue versões com conteúdo igual e fixação, origem ou instante diferentes', () => {
-  const choice = {title:'Igual', body:'Igual', kind:'decision' as const, pinned:false, validity:'current' as const,
-    hash:'abcdef12', updated_at:'2026-12-12T00:30:00Z', evidence:'anotação'};
-  const label = memoryMetadata(choice);
-  expect(label).toContain('anotação');
-  expect(label).toContain(choice.updated_at);
-  expect(label).toContain(choice.hash);
-  expect(label).not.toContain(m.memory_beta_star());
-  expect(memoryMetadata({...choice,pinned:true})).toContain(m.memory_beta_star());
-  expect(memoryMetadata({...choice,kind:'inbox'})).toContain(m.memory_beta_inbox());
-});

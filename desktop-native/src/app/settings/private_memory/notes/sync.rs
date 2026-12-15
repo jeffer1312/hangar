@@ -8,7 +8,6 @@ pub(super) struct Status {
     notes: u64,
     head: u64,
     links: Vec<Link>,
-    conflicts: Vec<Conflict>,
 }
 
 #[derive(Deserialize)]
@@ -23,24 +22,6 @@ struct Link {
     pending: u64,
     received: u64,
     problem: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Conflict {
-    id: String,
-    choices: Vec<Choice>,
-}
-
-#[derive(Deserialize)]
-struct Choice {
-    hash: String,
-    title: String,
-    body: String,
-    kind: String,
-    validity: String,
-    pinned: bool,
-    evidence: Option<String>,
-    updated_at: String,
 }
 
 #[derive(Default)]
@@ -168,39 +149,6 @@ impl Notebook {
                         ))
                         .child(confirm),
                 );
-        }
-        for conflict in &status.conflicts {
-            view = view.child(muted(t("memory_sync_conflict")));
-            for choice in &conflict.choices {
-                let id = format!("sync-choice-{}-{}", conflict.id, choice.hash);
-                let version = format!(
-                    "{} · {}",
-                    choice.updated_at,
-                    choice.hash.get(..8).unwrap_or(&choice.hash)
-                );
-                let metadata = note_label(&choice.kind, &choice.validity, choice.pinned, &version);
-                let source = note_source(choice.evidence.as_deref());
-                let warning = format!(
-                    "{}\n{metadata}\n{source}",
-                    tr_shared("memory_sync_resolving", &[("title", &choice.title)])
-                );
-                view = view
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(choice.title.clone()),
-                    )
-                    .child(muted(metadata))
-                    .child(muted(source))
-                    .child(markdown_block(id.clone(), choice.body.clone()))
-                    .child(self.review_action(
-                        id,
-                        "memory_sync_choose",
-                        warning,
-                        json!({"op":"resolve","id":conflict.id,"hash":choice.hash}),
-                        cx,
-                    ));
-            }
         }
         if status.links.is_empty() && !status.peers.is_empty() {
             view = view.child(muted(t("memory_sync_empty")));

@@ -101,36 +101,24 @@ async fn preview(api: &axum::Router) -> Value {
     .await
 }
 
+async fn choose(api: &axum::Router, change: Value) -> Value {
+    super::super::tests::config_request(api, Some(change), StatusCode::OK).await
+}
+
 async fn switch(st: &Arc<AppState>, active: bool) -> (String, Value) {
     let api = super::super::router(st.clone());
-    let before = preview(&api).await;
-    let id = before["scope_id"].as_str().unwrap().to_owned();
-    let status = post(
-        &api,
-        json!({"action":"semantic","enabled":active,"scope_id":id,
-        "consent_id":before["semantic"]["consent_id"]}),
-        None,
-        StatusCode::OK,
-    )
-    .await;
+    choose(&api, json!({"enabled":true,"semantic":active})).await;
+    let status = preview(&api).await;
     assert_eq!(status["semantic"]["enabled"], active);
-    (id, status)
+    (status["scope_id"].as_str().unwrap().to_owned(), status)
 }
 
 #[tokio::test]
-async fn memory_embedding_consent_is_bound_to_snapshot_and_reaches_every_project() {
+async fn memory_embedding_choice_reaches_every_project_and_stops_on_disable() {
     let dir = tempfile::tempdir().unwrap();
     let st = Arc::new(setup(dir.path()));
     let api = super::super::router(st.clone());
-    let initial = preview(&api).await;
-    let stale = json!({"action":"semantic","enabled":true,"scope_id":initial["scope_id"],
-        "consent_id":initial["semantic"]["consent_id"]});
     create(&st, "alteração");
-    post(&api, stale, None, StatusCode::CONFLICT).await;
-    let latest = preview(&api).await;
-    assert!(latest["semantic"]["estimated_usd"].as_f64().unwrap() > 0.);
-    let approved = json!({"action":"semantic","enabled":true,"scope_id":latest["scope_id"],
-        "consent_id":latest["semantic"]["consent_id"]});
     let (id, enabled) = switch(&st, true).await;
     assert_eq!(enabled["semantic"]["state"], "indexing");
     let grant = permission(&st, &id).unwrap();
@@ -140,19 +128,11 @@ async fn memory_embedding_consent_is_bound_to_snapshot_and_reaches_every_project
     let other = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
     assert_eq!(other["semantic"]["enabled"], true);
     headless(dir.path(), "alpha");
-    let previous = enabled["semantic"]["consent_id"].clone();
-    post(
-        &api,
-        json!({"action":"semantic","scope_id":id,"enabled":false,"consent_id":previous}),
-        None,
-        StatusCode::OK,
-    )
-    .await;
+    switch(&st, false).await;
     headless(dir.path(), "beta");
     let other = post(&api, json!({"action":"search"}), None, StatusCode::OK).await;
     assert_eq!(other["semantic"]["enabled"], false);
     headless(dir.path(), "alpha");
-    post(&api, approved, None, StatusCode::CONFLICT).await;
     assert!(matches!(
         advance(&st, settings.generation, &id, &grant).await,
         Err(Error::Disabled)
@@ -462,16 +442,14 @@ async fn memory_first_prompt_only_uses_vectors_with_the_specific_permission() {
         let st = Arc::new(app);
         let api = super::super::router(st.clone());
         let note = create(&st, "Acervo da biblioteca");
+        let active = choose(
+            &api,
+            json!({"enabled":true,"semantic":true,"first_prompt":enabled}),
+        )
+        .await;
+        assert_eq!(active["first_prompt"], enabled);
         let consent = preview(&api).await;
-        assert_eq!(consent["semantic"]["first_prompt_supported"], true);
         let id = consent["scope_id"].as_str().unwrap();
-        let mut change = json!({"action":"semantic","enabled":true,"scope_id":id,
-            "consent_id":consent["semantic"]["consent_id"]});
-        if enabled {
-            change["first_prompt"] = json!(true);
-        }
-        let active = post(&api, change, None, StatusCode::OK).await;
-        assert_eq!(active["semantic"]["first_prompt"], enabled);
         let grant = permission(&st, id).unwrap();
         let generation = settings::read(&st.hangar_dir).unwrap().generation;
         advance(&st, generation, id, &grant).await.unwrap();
@@ -603,21 +581,7 @@ async fn one_settings_choice_turns_on_meaning_search_for_every_project_and_layer
     )
     .unwrap();
     let api = super::super::router(st.clone());
-    let request = axum::http::Request::put("/api/memory/config")
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(
-            json!({"enabled":true,"semantic":true}).to_string(),
-        ))
-        .unwrap();
-    let response = tower::ServiceExt::oneshot(api, request).await.unwrap();
-    let status = response.status();
-    let body: Value = serde_json::from_slice(
-        &axum::body::to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = choose(&api, json!({"enabled":true,"semantic":true})).await;
     assert_eq!(body["semantic"], true);
     let config = settings::read(&st.hangar_dir).unwrap();
     let ids: Vec<String> = granted(&st, &config)
@@ -629,15 +593,12 @@ async fn one_settings_choice_turns_on_meaning_search_for_every_project_and_layer
     assert!(ids.contains(&personal.id().unwrap()));
     // O primeiro pedido só entra com a escolha própria, também única para todos os projetos.
     assert_eq!(body["first_prompt"], false);
-    let request = axum::http::Request::put("/api/memory/config")
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(
-            json!({"enabled":true,"first_prompt":true}).to_string(),
-        ))
-        .unwrap();
-    let api = super::super::router(st.clone());
-    let response = tower::ServiceExt::oneshot(api, request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    choose(&api, json!({"enabled":true,"first_prompt":true})).await;
     let config = settings::read(&st.hangar_dir).unwrap();
-    assert!(config.semantic_grant(&personal.id().unwrap()).unwrap().first_prompt);
+    assert!(
+        config
+            .semantic_grant(&personal.id().unwrap())
+            .unwrap()
+            .first_prompt
+    );
 }

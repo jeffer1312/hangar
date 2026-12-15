@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { memoryMetadata, syncProblem, type MemoryChoice, type MemoryLink, type MemorySync, type projectMemory, type SyncCommand, type SyncReview } from '@hangar/core';
+import { useCallback, useEffect, useState } from 'react';
+import { syncProblem, type MemoryLink, type MemorySync, type projectMemory, type SyncCommand, type SyncReview } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { PickerRow, PlainRow } from '../dream/rows';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
@@ -9,10 +9,9 @@ type Props = {
   busy: boolean;
   request: (action: () => Promise<void>) => Promise<void>;
   onBack: () => void;
-  renderBody: (text: string) => ReactNode;
 };
 
-export function SyncPanel({ api, busy, request, onBack, renderBody }: Props) {
+export function SyncPanel({ api, busy, request, onBack }: Props) {
   const [status, setStatus] = useState<MemorySync>();
   const [review, setReview] = useState<SyncReview>();
   const [notice, setNotice] = useState<string>();
@@ -27,7 +26,7 @@ export function SyncPanel({ api, busy, request, onBack, renderBody }: Props) {
       setStatus(data);
     } catch (failure) {
       const { code, status } = (failure as {code?: string; status?: number}) ?? {};
-      if (code === 'memory_scope_changed' || status === 403 || (status === 409 && code !== 'memory_conflict')) throw failure;
+      if (code === 'memory_scope_changed' || status === 403 || status === 409) throw failure;
       setStatus(undefined);
       setError(code === 'memory_invalid' ? m.memory_sync_invalid()
         : code === 'memory_unavailable' ? m.memory_sync_key() : m.memory_sync_failure());
@@ -52,16 +51,8 @@ export function SyncPanel({ api, busy, request, onBack, renderBody }: Props) {
   </>;
   return <>{header}
     {notice ? <MachineHelp>{notice}</MachineHelp> : null}
-    {status.conflicts.map(conflict => <MachineGroup key={conflict.id}>
-      <MachineHelp>{m.memory_sync_conflict()}</MachineHelp>
-      {conflict.choices.map(choice => <Version key={choice.hash} choice={choice}
-        disabled={busy} onPress={() => setReview({
-          command: {op:'resolve', id:conflict.id, hash:choice.hash},
-          description:[m.memory_sync_resolving({title:choice.title}), memoryMetadata(choice)].join('\n'), label:m.memory_sync_choose(),
-        })}>{renderBody(choice.body)}</Version>)}
-    </MachineGroup>)}
     {!status.links.length && status.peers.length ? <MachineHelp>{m.memory_sync_empty()}</MachineHelp> : null}
-    {status.links.map(link => <Connection key={link.card} link={link} peers={status.peers.filter(id => id !== status.machine)}
+    {status.links.map(link => <Connection key={link.card} link={link} peers={status.peers}
       busy={busy} send={send} />)}
     {!status.peers.length ? <MachineHelp>{m.memory_sync_peers()}</MachineHelp> : null}
     {status.machine || status.hosting ? <MachineGroup>
@@ -72,14 +63,6 @@ export function SyncPanel({ api, busy, request, onBack, renderBody }: Props) {
           })} />
         : <MachineRow title={m.memory_sync_enable()} action disabled={busy} onPress={() => send({op:'host', enabled:true})} />}
     </MachineGroup> : null}
-  </>;
-}
-
-function Version({choice,children,disabled,onPress}: {choice:MemoryChoice;children:ReactNode;disabled:boolean;onPress:()=>void}) {
-  return <>
-    <PlainRow title={choice.title} description={memoryMetadata(choice)}/>
-    {children}
-    <MachineRow title={m.memory_sync_choose()} action disabled={disabled} onPress={onPress}/>
   </>;
 }
 

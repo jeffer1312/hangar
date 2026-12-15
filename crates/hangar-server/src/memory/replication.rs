@@ -85,10 +85,6 @@ pub(crate) enum Command {
     Host {
         enabled: bool,
     },
-    Resolve {
-        id: String,
-        hash: String,
-    },
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -216,34 +212,41 @@ impl Book {
         peer: &str,
         scope: &str,
     ) -> Result<Card, Error> {
-        if let Some(link) = self
+        let index = self.slot(key, machine, peer, scope)?;
+        Ok(self.links[index].local.clone())
+    }
+
+    fn slot(
+        &mut self,
+        key: &Identity,
+        machine: &str,
+        peer: &str,
+        scope: &str,
+    ) -> Result<usize, Error> {
+        if let Some(index) = self
             .links
             .iter()
-            .find(|v| v.local.scope() == scope && v.local.peer() == peer)
+            .position(|v| v.local.scope() == scope && v.local.peer() == peer)
         {
-            key.verify_local(&link.local)?;
-            return Ok(link.local.clone());
+            key.verify_local(&self.links[index].local)?;
+            return Ok(index);
         }
-        let local = key.card(machine, peer, scope)?;
-        self.links.push(Link::new(local.clone()));
-        Ok(local)
+        self.links.push(Link::new(key.card(machine, peer, scope)?));
+        Ok(self.links.len() - 1)
     }
 
     /// Aprova o cartão da outra máquina da frota para o mesmo escopo. Um cartão novo dela
     /// (identidade refeita, backup restaurado) substitui o anterior e recomeça o envio.
-    fn settle(
+    fn approve(
         &mut self,
         root: &Path,
         key: &Identity,
         machine: &str,
         remote: Card,
     ) -> Result<Card, Error> {
-        let local = self.offer(key, machine, remote.machine(), remote.scope())?;
-        let link = self
-            .links
-            .iter_mut()
-            .find(|v| v.local == local)
-            .ok_or(Error::Conflict)?;
+        let index = self.slot(key, machine, remote.machine(), remote.scope())?;
+        let link = &mut self.links[index];
+        let local = link.local.clone();
         if link.remote.as_ref() == Some(&remote) {
             return Ok(local);
         }
@@ -302,6 +305,14 @@ fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Resul
     Ok(())
 }
 
+/// Esta máquina e as outras máquinas ativas da frota.
+pub(in crate::memory) fn fleet(st: &AppState) -> (String, Vec<String>) {
+    let machine = st.current_server_id();
+    let mut peers = st.peers.enabled_ids();
+    peers.retain(|id| id != &machine);
+    (machine, peers)
+}
+
 pub(super) fn manage(
     st: &Arc<AppState>,
     root: &Path,
@@ -311,9 +322,7 @@ pub(super) fn manage(
 ) -> Result<Value, Error> {
     let mut book = Book::read(root, generation)?;
     let scope = store.project_id()?;
-    let machine = st.current_server_id();
-    let mut peers = st.peers.enabled_ids();
-    peers.retain(|id| id != &machine);
+    let (machine, peers) = fleet(st);
     let blocked = |link: &Link| {
         if settings::paused(root, scope) {
             Some("capture")
@@ -362,10 +371,6 @@ pub(super) fn manage(
                 link.cleanup.clear();
             }
         }
-        Command::Resolve { id, hash } => {
-            replica::resolve(store, &id, &hash)?;
-            st.embeddings.changed();
-        }
     }
     if changed {
         book.save(root)?;
@@ -407,6 +412,6 @@ pub(super) fn manage(
     }
     Ok(
         json!({"machine":machine,"peers":peers,"hosting":book.hosting,"notes":stats.notes,
-        "head":stats.head.seq,"links":links,"conflicts":stats.conflicts}),
+        "head":stats.head.seq,"links":links}),
     )
 }

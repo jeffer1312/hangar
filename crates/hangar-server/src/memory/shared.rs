@@ -32,6 +32,12 @@ struct Stamp {
     pushed: BTreeMap<String, i64>,
 }
 
+impl Stamp {
+    fn version(&self) -> (i64, &str) {
+        (self.stamp, &self.origin)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Shared {
@@ -81,9 +87,7 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
     if stamp.stamp == 0 {
         return Ok(());
     }
-    let machine = st.current_server_id();
-    let mut peers = st.peers.enabled_ids();
-    peers.retain(|peer| peer != &machine);
+    let (_, peers) = replication::fleet(st);
     let missing: Vec<_> = peers
         .into_iter()
         .filter(|peer| {
@@ -97,6 +101,7 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
         return Ok(());
     }
     let current = settings::read(&st.hangar_dir)?;
+    let (semantic, first_prompt) = current.semantic_choice();
     let shared = Shared {
         stamp: stamp.stamp,
         origin: stamp.origin.clone(),
@@ -104,11 +109,8 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
         summary: current.summary,
         summary_model: current.summary_model,
         summary_fallback: current.summary_fallback,
-        semantic: current.semantic_all.is_some(),
-        first_prompt: current
-            .semantic_all
-            .as_ref()
-            .is_some_and(|grant| grant.first_prompt),
+        semantic,
+        first_prompt,
     };
     let mut delivered = false;
     for peer in missing {
@@ -122,7 +124,7 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
     }
     // Uma escolha mais nova pode ter chegado enquanto a entrega estava em andamento.
     let now = read(&st.hangar_dir)?;
-    if delivered && (now.stamp, &now.origin) == (stamp.stamp, &stamp.origin) {
+    if delivered && now.version() == stamp.version() {
         write(&st.hangar_dir, &stamp)?;
     }
     Ok(())
@@ -143,18 +145,15 @@ pub(super) async fn receive_route(State(st): State<Arc<AppState>>, req: Request)
 /// depende de algo que esta máquina não tem (API, conta) fica como está aqui.
 pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, Error> {
     let local = read(&st.hangar_dir)?;
-    if (shared.stamp, &shared.origin) <= (local.stamp, &local.origin) {
+    if (shared.stamp, shared.origin.as_str()) <= local.version() {
         return Ok(false);
     }
     let apis = summary::available_apis(st).await;
     let api_id = apis.dictation.as_ref().map(|(id, _)| id.clone());
-    let summary = match &shared.summary {
-        settings::SummaryMode::Api if api_id.is_none() => None,
-        settings::SummaryMode::DreamApi if !apis.dream_api => None,
-        settings::SummaryMode::OpenRouter if !apis.openrouter => None,
-        settings::SummaryMode::Account { .. } => None,
-        mode => Some(mode.clone()),
-    };
+    // A conta escolhida é desta máquina e não vale nas outras.
+    let summary = (!matches!(shared.summary, settings::SummaryMode::Account { .. })
+        && apis.serves(&shared.summary, api_id.as_deref()))
+    .then(|| shared.summary.clone());
     let fallback = shared.summary_fallback.map_or(
         FallbackChange {
             provider: String::new(),
@@ -194,12 +193,8 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
         };
         super::apply_change(st, &apis, change).await?;
     }
-    let pushed = st
-        .peers
-        .enabled_ids()
-        .into_iter()
-        .map(|peer| (peer, shared.stamp))
-        .collect();
+    let (_, peers) = replication::fleet(st);
+    let pushed = peers.into_iter().map(|peer| (peer, shared.stamp)).collect();
     write(
         &st.hangar_dir,
         &Stamp {
