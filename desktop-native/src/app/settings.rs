@@ -232,8 +232,11 @@ fn find(query: &str) -> Vec<Found> {
         .filter(|(title, _)| crate::tray::SUPPORTED || *title != "settings_tray")
         .filter(|(title, _)| cfg!(target_os = "linux") || !matches!(*title, "settings_chrome_autofill" | "settings_full_chrome"))
         .map(move |&(title, desc)| (Found { page, row: Some(title) }, row_text(title), desc.map(row_text).unwrap_or_default())));
-    // Páginas que ainda não têm linhas continuam achadas pelo nome e abrem no aviso delas.
-    let pages = Page::sections().map(|page| (Found { page, row: None }, page.title(), String::new()));
+    // Quem já conhecia o Manual pode continuar procurando pelo nome antigo.
+    let pages = Page::sections().map(|page| {
+        let alias = if page == Page::Manual { tr_shared("manual_title", &[]) } else { String::new() };
+        (Found { page, row: None }, page.title(), alias)
+    });
     let all: Vec<_> = rows.chain(pages).collect();
     let texts: Vec<(String, String)> = all.iter().map(|(_, title, desc)| (title.clone(), desc.clone())).collect();
     matching(query, &texts).into_iter().map(|n| all[n].0).collect()
@@ -1619,6 +1622,14 @@ fn segment_button(id: &str, n: usize, count: usize, label: &str, on: bool, enabl
 #[cfg(test)]
 mod tests {
     use super::{fold, matching};
+
+    #[test]
+    fn tutorial_search_keeps_the_old_manual_name() {
+        use super::{Page, find};
+        for query in [Page::Manual.title(), crate::i18n::tr_shared("manual_title", &[])] {
+            assert!(find(&query).iter().any(|hit| hit.page == Page::Manual && hit.row.is_none()));
+        }
+    }
 
     #[test]
     fn text_sizes_keep_the_old_labels_before_the_themes() {

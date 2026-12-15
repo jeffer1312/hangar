@@ -229,7 +229,7 @@ mod artifacts;
 mod stats;
 mod search;
 mod topbar;
-mod tutorials;
+pub(crate) mod tutorials;
 mod voice_ui;
 mod quotes;
 mod questions;

@@ -1,4 +1,4 @@
-//! Página Manual: artigos por tarefa, em categorias nas abas do cabeçalho, e o artigo com o índice "Nesta página" ao lado.
+//! Tutoriais em vídeo e guias por tarefa, com uma busca em todas as categorias.
 use super::*;
 use super::guide::{self, Article, Category};
 use crate::app::vault::muted;
@@ -13,10 +13,22 @@ impl Hangar {
             div().w(px(240.)).max_w_full().child(Input::new(&query).small().cleanable(true).aria_label(tr("manual_search"))
                 .prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))));
         let header = self.page_top("settings_page_manual", tr("manual_lead")).toolbar(bar);
-        if let Some(wait) = self.guide_wait(&self.guide.manual, "manual", Hangar::load_manual, cx) { return SettingsPage::new(header, wait); }
         let categories = self.guide.manual.ok().cloned().unwrap_or_default();
-        let Some(current) = guide::current_category(&categories, self.guide.category.as_deref()) else {
-            return SettingsPage::new(header, muted(tr("manual_empty")));
+        let current = guide::current_category(&categories, self.guide.category.as_deref());
+        let show_videos = !text.is_empty() || current.is_none_or(|c| c.id == "comecar");
+        let mut body = div().flex().flex_col().gap_4();
+        let mut has_video = false;
+        if show_videos && let Some(cards) = tutorials::cards(&text, wide_column_width(window.viewport_size().width.into())) {
+            has_video = true;
+            let videos = div().relative().flex().flex_col()
+                .child(guide::group_heading(tr_shared("tutorials_all", &[]), None).mt_0()).child(cards);
+            body = body.child(popup::anchor(videos, crate::tour::anchors::TUTORIAL_GALLERY));
+        }
+        if let Some(wait) = self.guide_wait(&self.guide.manual, "manual", Hangar::load_manual, cx) {
+            return SettingsPage::new(header, body.child(wait));
+        }
+        let Some(current) = current else {
+            return SettingsPage::new(header, body.when(!has_video, |el| el.child(muted(tr("manual_empty")))));
         };
         // Com busca, o resultado vem de todas as categorias; sem ela, a da aba.
         let (heading, articles): (String, Vec<(&Category, &Article)>) = if text.is_empty() {
@@ -24,13 +36,14 @@ impl Hangar {
         } else {
             (tr("manual_results"), guide::manual_matches(&categories, &text))
         };
-        let list = if articles.is_empty() { muted(tr("manual_none_match")) } else {
+        if articles.is_empty() {
+            body = body.when(!has_video, |el| el.child(muted(tr("manual_none_match"))));
+        } else {
             let mut group = settings_box();
             for (category, article) in articles { group = group.child(self.article_row(category, article, cx)); }
-            group
-        };
-        let body = div().flex().flex_col().child(guide::group_heading(heading, None).mt_0()).child(list).children(self.latest_news(cx));
-        SettingsPage::new(header, body)
+            body = body.child(div().flex().flex_col().child(guide::group_heading(heading, None).mt_0()).child(group));
+        }
+        SettingsPage::new(header, body.when(text.is_empty(), |el| el.children(self.latest_news(cx))))
     }
 
     /// As categorias, no desenho das abas da Aparência, na faixa do cabeçalho; só na lista, não no artigo.
@@ -62,7 +75,7 @@ impl Hangar {
             .on_click(cx.listener(move |this, _, window, cx| this.show_article(button_id.clone(), window, cx)));
         let description = if article.summary.is_empty() { div() } else { div().whitespace_normal().child(article.summary.clone()) };
         setting_row(false, guide::article_icon(article.icon.as_deref()), article.title.clone(), description, true, open.into_any_element())
-            .id(SharedString::from(format!("manual-row-{}-{}", category.id, article.id))).cursor_pointer().hover(|el| el.bg(theme::hover()))
+            .id(SharedString::from(format!("manual-row-{}-{}", category.id, article.id))).cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.show_article(row_id.clone(), window, cx)))
             .into_any_element()
     }
@@ -85,7 +98,7 @@ impl Hangar {
             .label(tr("guide_date_link").replace("{date}", &guide::day_short(date))).accessibility_label(title.to_owned())
             .on_click(cx.listener(move |this, _, window, cx| this.show_news_page(button_id.clone(), false, window, cx)));
         setting_row(false, IconName::Sparkles, title.to_owned(), div(), true, view.into_any_element())
-            .id(SharedString::from(format!("{prefix}-row-{id}"))).cursor_pointer().hover(|el| el.bg(theme::hover()))
+            .id(SharedString::from(format!("{prefix}-row-{id}"))).cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.show_news_page(row_id.clone(), false, window, cx)))
             .into_any_element()
     }
