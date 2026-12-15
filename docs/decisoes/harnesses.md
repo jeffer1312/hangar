@@ -558,6 +558,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `config.toml` da conta tem `[mcp_servers.hangar]` com `url`: override de MCP ausente derruba o
   `thread/start` com `invalid transport`, e num MCP stdio com `http_headers is not supported for stdio`.
   O ambiente do pool tira `CP_SESSION_KEY` e `CP_SESSION_NAME` herdados do servidor. Ver [MCP sem identidade no pool](#mcp-sem-identidade-no-pool-do-codex-13122026).
+- **Codex sem terminal: entrada posta no turno só conta lida quando o Codex a lê, e turno calado é parado sozinho.**
+  O ok do `turn/steer` só põe a entrada no buffer do turno; a leitura chega como mensagem do usuário no
+  turno (`item/started`). O fim do turno, parado, falho ou concluído, e a queda do processo apagam o buffer: a
+  entrada não lida volta a esperar na fila (`Action::Requeue`; a resposta de cartão vira linha nova) e sai em
+  seguida como entrada normal, sem a pessoa reenviar. Turno sem nenhum evento desta conversa por
+  `TURN_STALL_AFTER`, sem comando, ferramenta, pedido ou compactação abertos, é parado pelo Hangar com
+  `turn/interrupt`; se nem isso responder, o detector do processo mudo o reinicia. Na prova pelo rollout, a
+  linha de textos iguais vai para a entrega mais recente que a precede. Ver
+  [entrada perdida no turno travado](#entrada-perdida-no-turno-travado-do-codex-14122026).
 - **Pool do Codex sem terminal: app-server mudo é encerrado, e o turno sem resposta não prende a fila.**
   Pedido da conversa sem nenhuma linha do protocolo (resposta ou notificação; stderr não conta) desde que saiu, por 120 s (`UNRESPONSIVE_AFTER` em
   `runtime/codex_pool.rs`), faz o pool matar o processo (término e, sem o grupo inteiro fora em 5 s, `SIGKILL`
@@ -1498,6 +1507,29 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   conversa criada noutra conta para na tela "This session belongs to another account" e a troca
   automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
   [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).
+
+## Entrada perdida no turno travado do Codex (14/12/2026)
+
+Caso real numa sessão Codex sem terminal: o turno parou de mandar eventos no meio da resposta final, por
+cerca de três minutos, sem nada no rollout nem no log do Codex. Nesse intervalo chegaram duas mensagens do
+dono e uma resposta a um cartão de pergunta, todas postas no turno pelo `turn/steer`. Nenhuma aparece no
+rollout. Com o Parar, as três se perderam; só deu certo quando o dono reenviou como turno novo.
+
+Lido no código do `codex app-server`: o ok do `turn/steer` sai assim que a entrada entra no buffer do
+turno (`pending_input`), não quando o modelo a lê. A leitura grava a mensagem e emite o item de mensagem do
+usuário; o aborto do turno limpa o buffer (`clear_pending`) sem aviso. O Hangar tratava o ok como entrega.
+Na fila, a primeira mensagem perdida apareceu confirmada e o reenvio, que chegou, virou "não chegou": a
+conferência casava a linha de texto igual com a entrada mais antiga, na ordem dos ids das operações.
+
+Provas unitárias, com o caso reduzido: `lost_steer_an_unread_steer_goes_back_to_the_queue_when_the_turn_is_stopped`,
+`lost_steer_a_steer_the_codex_read_is_not_sent_again`,
+`lost_steer_an_unread_steer_goes_back_to_the_queue_when_the_process_dies`,
+`lost_steer_a_card_answer_put_in_a_stopped_turn_is_sent_again`, `lost_steer_a_silent_turn_is_stopped_by_itself`
+(comando rodando calado não conta), `lost_steer_requeue_puts_a_delivered_entry_back_in_line`,
+`lost_steer_redelivery_puts_the_row_back_or_queues_the_answer_text` e
+`lost_steer_proof_of_two_equal_texts_goes_to_the_latest_dispatch`. O turno travado de verdade não foi
+reproduzido contra um Codex real. A leitura do código do Codex foi feita numa versão de desenvolvimento, não
+exatamente na instalada.
 
 ## App-server do Codex mudo e fila presa (13/12/2026)
 
@@ -5138,14 +5170,38 @@ quanto na retomada, a requisição continha uma ocorrência do marcador de `CLAU
 beta desligada, havia também uma do marcador de `MEMORY.md` e zero do índice do Hangar.
 Com a beta ligada, as contagens ficaram em zero para `MEMORY.md` e uma para o Hangar.
 A injeção pelo envio do prompt podia reaparecer no histórico. Por isso só o evento
-`SessionStart` entrega o índice ao Claude. O orçamento é de oito notas vigentes e 4.096 bytes
-UTF-8, incluindo aviso de omissão e referências por ID.
+`SessionStart` entrega o índice ao Claude. O orçamento era de oito notas vigentes e 4.096 bytes
+UTF-8, incluindo aviso de omissão e referências por ID; desde 15/12/2026 a abertura tem três blocos
+e teto de 9.500 caracteres ([abertura em camadas](#abertura-da-memória-em-camadas-15122026)).
 
 O lançador define `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` antes da partida e conserva a escolha
 herdada para relançamentos com a beta desligada. A reserva sem identidade confirmada não
 pode receber o índice. O Hangar não altera os arquivos do Claude nem desinstala plugins.
 Pi e omp usam a ponte da conversa principal e o Antigravity usa o hook de abertura.
-Codex e Kimi consultam sob demanda pela integração disponível na sessão.
+O Kimi consulta sob demanda pela integração disponível na sessão; o Codex também consultava só
+assim até 15/12/2026, quando passou a receber a abertura pelo `SessionStart`.
+
+## Abertura da memória em camadas (15/12/2026)
+
+A abertura passou a ter três blocos (Pessoal, Projeto e Conhecimento) e chega a todos os agentes
+com a memória do Hangar. O teto é de 9.500 caracteres: o Claude Code aceita até 10.000 no
+`additionalContext` do `SessionStart` e, acima disso, entrega ao modelo só uma prévia de 2.000.
+
+- **Codex:** ganhou a abertura que não tinha. A configuração da conversa que o Hangar abre declara
+  um hook `SessionStart` com o mesmo comando dos hooks de recall, prazo de 5 segundos (montar as
+  três camadas demora mais que os 2 do recall) e o `trusted_hash` calculado sobre o JSON canônico do
+  grupo. Toda origem pede a abertura (`startup`, `resume`, `clear`, `compact` e `fork`), porque cada
+  uma começa um contexto novo para o modelo. O evento não tem `turn_id`; a saída usa
+  `hookEventName: "SessionStart"`. O servidor guarda o que a abertura mostrou também para o Codex,
+  e o primeiro pedido não repete essas notas.
+- **Claude, Pi, omp e Antigravity:** recebem a abertura nova pelo mesmo caminho de antes (o hook
+  de abertura do Claude, a ponte da conversa principal no Pi e no omp, o hook de abertura do
+  Antigravity). O Kimi segue fora: não recebe `HANGAR_MEMORY_BETA` nem o MCP do Hangar.
+
+Prova com o Codex 0.177.3, `HOME` e `CODEX_HOME` isolados e o modelo trocado por um servidor HTTP
+local que só registra o pedido: o Codex confiou no hook pelo hash, rodou o `SessionStart` com o
+payload do schema (`cwd`, `hook_event_name`, `model`, `permission_mode`, `session_id`, `source` e
+`transcript_path`) e o texto devolvido chegou no pedido ao modelo.
 
 ## Memórias do Claude no Codex (11/09/2026, CLI 0.154.0)
 

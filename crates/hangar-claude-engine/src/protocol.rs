@@ -135,6 +135,9 @@ pub enum Effect {
     UsageLimit { limit: UsageLimit },
     /// A API recusou o login da conta no turno; vai ao diário com o estado da credencial.
     AuthFailed { code: String },
+    /// Codex sem terminal: a entrada posta no turno pelo `turn/steer` que o Codex não chegou a ler se perdeu com o
+    /// fim do turno ou do processo. Volta a esperar na fila: a linha da operação, ou uma nova com `text`.
+    Redeliver { operation_id: String, text: String },
     /// Fim de turno com o porquê (`hangar-auto-continue`): a parada passageira continua sozinha, a resposta
     /// normal zera a corrente do registro. `line_id` é a linha (Claude) ou o turno (Codex); `at` em segundos.
     TurnStopped { kind: hangar_auto_continue::StopKind, line_id: Option<String>, at: f64 },

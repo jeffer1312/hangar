@@ -208,8 +208,12 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
 /// gravado no transcript quando o script termina, e a pergunta feita no mesmo script chegaria antes do mock.
 fn announce(st: &AppState, name: &str, key: &str, jsonl: &std::path::Path, out: &Value) {
     let Some(page) = out["result"].get("hangar_page") else { return };
+    let Some(id) = page["id"].as_str().filter(|id| !id.is_empty()) else {
+        tracing::warn!(session = %name, "página publicada sem id: não vai ao chat aberto");
+        return;
+    };
     let data = json!({"tool": "mcp__hangar__html_render", "hangar_page": page, "ts": crate::queue_feed::wall_now()});
-    st.side.hubs.publish_page(name, key, jsonl, &data.to_string());
+    st.side.hubs.publish_page(name, key, jsonl, id, &data.to_string());
 }
 
 /// Resposta da página publicada; o `console` da medição deixa o erro de script à vista de quem publicou.

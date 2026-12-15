@@ -11,7 +11,9 @@ use hangar_dream::project::{canonical_root, sanitize};
 use hangar_dream::secrets::scrub;
 use serde::Serialize;
 
+use super::layers::{GENERAL, in_topic, supersede};
 use super::{Entry, MAX_ENTRIES, Preview, assign_ids, build_entry, content_sig, finish, import};
+use crate::layer::{self, Layer};
 use crate::store::{Kind, reject_symlink};
 use crate::{Error, fingerprint, project};
 
@@ -236,6 +238,15 @@ pub fn import_by_project(
         entry.2.push(src);
     }
 
+    let homes = home_folders(home);
+    let accounts: BTreeSet<String> = by_project
+        .values()
+        .flat_map(|(_, _, srcs)| srcs.iter().map(|s| s.account.clone()))
+        .collect();
+    let mut layers: BTreeMap<Layer, Routed> = BTreeMap::new();
+    for entry in user_rules(home, &accounts) {
+        layers.entry(Layer::Personal).or_default().push(None, entry);
+    }
     let mut total_imported = 0usize;
     let mut projects = Vec::new();
     for (project_id, (project_label, cwd, srcs)) in by_project {
@@ -245,12 +256,26 @@ pub fn import_by_project(
         // Só as que trouxeram notas caem junto quando o projeto passa do limite.
         let mut contributed = Vec::new();
         for src in &srcs {
-            match read_entries(home, &src.source_id) {
+            let at_home = homes.contains(&src.folder);
+            match read_typed(home, &src.source_id) {
                 Ok(entries) => {
                     if !entries.is_empty() {
                         contributed.push(src.source_id.clone());
                     }
-                    for entry in entries {
+                    for (entry, user) in entries {
+                        // O que vale em todo projeto sai do projeto: o perfil do usuário e, na
+                        // home, as regras; o resto da home é referência sem projeto.
+                        let target = if user || (at_home && entry.kind == Kind::Decision) {
+                            Layer::Personal
+                        } else if at_home {
+                            Layer::Knowledge
+                        } else {
+                            Layer::Project
+                        };
+                        if target != Layer::Project {
+                            layers.entry(target).or_default().push(Some(&project_id), entry);
+                            continue;
+                        }
                         // Passar uma nota do limite basta para o `finish` recusar o projeto inteiro;
                         // várias contas do mesmo projeto não acumulam todos os corpos.
                         if combined_entries.len() > MAX_ENTRIES {
@@ -327,6 +352,12 @@ pub fn import_by_project(
             error,
         });
     }
+    // Camada sem nota não entra no relatório.
+    for (layer, routed) in layers.into_iter().filter(|(_, r)| !r.entries.is_empty()) {
+        let result = import_routed(memory_root, layer, routed);
+        total_imported += result.imported;
+        projects.push(result);
+    }
     for (project_label, error) in unresolved.into_values() {
         projects.push(ProjectImportResult {
             project_id: String::new(),
@@ -359,9 +390,144 @@ pub fn preview_dir(home: &Path, spec: &str) -> Result<Preview, Error> {
     finish(entries)
 }
 
+/// Notas que vão para uma camada, com o projeto de onde cada uma saiu.
+#[derive(Default)]
+struct Routed {
+    entries: Vec<Entry>,
+    seen: BTreeSet<String>,
+    /// Projeto de origem de cada nota roteada, repetidas inclusive: toda cópia antiga é trocada.
+    origins: Vec<(String, Entry)>,
+}
+
+impl Routed {
+    fn push(&mut self, project: Option<&str>, entry: Entry) {
+        if let Some(project) = project {
+            self.origins.push((project.to_owned(), entry.clone()));
+        }
+        push_unique(&mut self.entries, &mut self.seen, entry);
+    }
+}
+
+fn import_routed(memory_root: &Path, layer: Layer, routed: Routed) -> ProjectImportResult {
+    let mut result = ProjectImportResult {
+        project_id: layer.id().unwrap_or_default(),
+        project_label: layer.label().to_owned(),
+        imported: 0,
+        skipped: 0,
+        batch: String::new(),
+        failed_sources: Vec::new(),
+        error: None,
+    };
+    let outcome = (|| -> Result<(), Error> {
+        let mut entries = routed.entries;
+        let preview = if layer == Layer::Knowledge {
+            in_topic(entries, GENERAL)?
+        } else {
+            assign_ids(&mut entries);
+            finish(entries)?
+        };
+        let total = preview.entries.len();
+        let selected = preview.entries.iter().map(|e| e.id.clone()).collect();
+        let digest = preview.digest.clone();
+        let (batch, imported) = import(&layer::open(memory_root, layer)?, preview, &digest, selected)?;
+        result.imported = imported;
+        result.skipped = total.saturating_sub(imported);
+        result.batch.clone_from(&batch);
+        if !batch.is_empty() {
+            let origins: Vec<(String, &Entry)> =
+                routed.origins.iter().map(|(p, e)| (p.clone(), e)).collect();
+            supersede(memory_root, layer, &batch, &origins)?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = outcome {
+        result.error = Some(err.to_string());
+    }
+    result
+}
+
+/// Nomes que a pasta da home recebe em `projects/`, pelo caminho dado e pelo real.
+fn home_folders(home: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for path in [Some(home.to_path_buf()), home.canonicalize().ok()].into_iter().flatten() {
+        if let Some(s) = path.to_str() {
+            out.insert(sanitize(s));
+        }
+    }
+    out
+}
+
+/// `rules/memoria-do-usuario.md` das contas, uma nota por seção `## `. O `rules/` de uma conta
+/// pode ser link para o de outra: segue o link só dentro da home e lê cada arquivo real uma vez.
+fn user_rules(home: &Path, accounts: &BTreeSet<String>) -> Vec<Entry> {
+    let Ok(root) = home.canonicalize() else {
+        return Vec::new();
+    };
+    let mut read = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for account in accounts {
+        let Ok(path) = home.join(account).join("rules/memoria-do-usuario.md").canonicalize() else {
+            continue;
+        };
+        if !path.starts_with(&root) || !read.insert(path.clone()) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for (title, body) in rule_sections(&raw) {
+            let name = format!("claude:rules/memoria-do-usuario.md#{title}");
+            if let Ok(entry) = build_entry(Some(&name), scrub(&title).into_owned(), scrub(&body).into_owned(), Kind::Decision) {
+                push_unique(&mut out, &mut seen, entry);
+            }
+        }
+    }
+    out
+}
+
+/// Seções `## ` com o título do documento na frente: "Respostas" sozinho não diz do que trata.
+fn rule_sections(raw: &str) -> Vec<(String, String)> {
+    let text = raw.replace("\r\n", "\n").trim_start_matches('\u{feff}').to_owned();
+    let mut document = None;
+    let mut sections: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        if let Some(h1) = line.strip_prefix("# ") {
+            document.get_or_insert_with(|| h1.trim().to_owned());
+        } else if let Some(h2) = line.strip_prefix("## ") {
+            let title = match &document {
+                Some(doc) => format!("{doc} — {}", h2.trim()),
+                None => h2.trim().to_owned(),
+            };
+            sections.push((title, String::new()));
+        } else if let Some((_, body)) = sections.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    sections
+        .into_iter()
+        .filter_map(|(title, body)| {
+            let body = body.trim().to_owned();
+            (!title.is_empty() && !body.is_empty()).then_some((title, body))
+        })
+        .collect()
+}
+
+fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
+    Ok(read_typed(home, spec)?.into_iter().map(|(entry, _)| entry).collect())
+}
+
 // Pasta legível sem nota aproveitável devolve lista vazia. Nota que não pôde ser lida ou que a
 // importação recusa derruba a pasta inteira: pulá-la faria a importação parecer completa.
-fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
+// Cada nota sai com a marca do tipo `user` do Claude, o perfil de quem usa.
+fn read_typed(home: &Path, spec: &str) -> Result<Vec<(Entry, bool)>, Error> {
     let (account, folder) = parse_source_spec(spec)?;
     let claude = home.join(account);
     let projects = claude.join("projects");
@@ -416,14 +582,16 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
         if raw.contains('\0') {
             return Err(Error::Invalid);
         }
-        let Some((title, body, kind)) = convert_claude_note(&name, &raw) else {
+        let Some((title, body, kind, user)) = convert_claude_note(&name, &raw) else {
             continue;
         };
         let scrubbed_title = scrub(&title).into_owned();
         let scrubbed_body = scrub(&body).into_owned();
         let source_name = format!("claude:{account}/{folder}/{name}");
         let entry = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind)?;
-        push_unique(&mut entries, &mut seen, entry);
+        if seen.insert(content_sig(entry.kind, &entry.title, &entry.body)) {
+            entries.push((entry, user));
+        }
         if entries.len() > MAX_ENTRIES {
             return Err(Error::Invalid);
         }
@@ -445,7 +613,9 @@ fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
                 let source_name =
                     format!("claude:{account}/{folder}/{idx_name}#{idx}:{scrubbed_title}");
                 let entry = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind)?;
-                push_unique(&mut entries, &mut seen, entry);
+                if seen.insert(content_sig(entry.kind, &entry.title, &entry.body)) {
+                    entries.push((entry, false));
+                }
                 if entries.len() > MAX_ENTRIES {
                     return Err(Error::Invalid);
                 }
@@ -944,7 +1114,7 @@ fn format_label(folder: &str, home_prefix: &str) -> String {
     stripped.trim_start_matches('-').to_owned()
 }
 
-fn convert_claude_note(file_name: &str, raw: &str) -> Option<(String, String, Kind)> {
+fn convert_claude_note(file_name: &str, raw: &str) -> Option<(String, String, Kind, bool)> {
     let clean = raw.replace("\r\n", "\n");
     let text = clean.trim_start_matches('\u{feff}').trim();
     if text.is_empty() {
@@ -991,6 +1161,7 @@ fn convert_claude_note(file_name: &str, raw: &str) -> Option<(String, String, Ki
     }
 
     let lower_stem = file_name.to_lowercase();
+    let user = meta.kind.as_deref().is_some_and(|k| k.eq_ignore_ascii_case("user"));
     let kind = match meta.kind.as_deref().map(str::to_lowercase).as_deref() {
         Some("feedback" | "rule" | "decision") => Kind::Decision,
         Some("solution" | "resolution" | "fix") => Kind::Solution,
@@ -1012,7 +1183,7 @@ fn convert_claude_note(file_name: &str, raw: &str) -> Option<(String, String, Ki
         _ => Kind::Inbox,
     };
 
-    Some((title, body, kind))
+    Some((title, body, kind, user))
 }
 
 #[derive(Default)]
@@ -1074,10 +1245,15 @@ fn parse_claude_frontmatter(text: &str) -> (ClaudeFrontmatter, &str, bool) {
 mod tests {
     use super::*;
 
+    // O TEMP do Windows pode vir com nome curto (`RUNNER~1`); o Claude grava o `cwd` com o nome longo.
+    fn long_path(path: &Path) -> PathBuf {
+        hangar_core::fs::without_verbatim(fs::canonicalize(path).unwrap())
+    }
+
     #[test]
     fn claude_import_discovers_matching_project_and_converts_frontmatter_to_okf_entries() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
+        let home = &long_path(dir.path());
         let repo = home.join("projetos/meu-app");
         fs::create_dir_all(&repo).unwrap();
         let folder = sanitize(repo.to_str().unwrap());
@@ -1137,7 +1313,7 @@ mod tests {
     #[test]
     fn claude_global_import_scans_multiple_accounts_and_routes_each_project_to_readable_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
+        let home = &long_path(dir.path());
         let memory_root = home.join(".hangar/memory");
         let app_a = home.join("projetos/app-alfa");
         let app_b = home.join("projetos/app-beta");
@@ -1158,7 +1334,7 @@ mod tests {
             home.join(".claude/projects")
                 .join(&folder_a)
                 .join("sess.jsonl"),
-            format!("{{\"cwd\":\"{}\"}}\n", app_a.display()),
+            format!("{}\n", serde_json::json!({ "cwd": app_a })),
         )
         .unwrap();
         fs::write(
@@ -1186,6 +1362,107 @@ mod tests {
         // Segunda execução é idempotente (0 novas notas).
         let second = import_by_project(home, &memory_root, None).unwrap();
         assert_eq!(second.imported_notes, 0);
+    }
+
+    #[test]
+    fn claude_import_routes_personal_and_home_notes_to_the_layers_and_supersedes_old_copies() {
+        use crate::layer::Layer;
+        use crate::store::{Draft, Validity};
+        let dir = tempfile::tempdir().unwrap();
+        let home = &long_path(dir.path());
+        let memory_root = home.join(".hangar/memory");
+        let app = home.join("projetos/app");
+        fs::create_dir_all(&app).unwrap();
+        let source_in = |account: &str, cwd: &Path| {
+            let folder = sanitize(cwd.to_str().unwrap());
+            let base = home.join(account).join("projects").join(&folder);
+            fs::create_dir_all(base.join("memory")).unwrap();
+            let line = format!("{}\n", serde_json::json!({ "cwd": cwd }));
+            fs::write(base.join("sess.jsonl"), line).unwrap();
+            base.join("memory")
+        };
+        let source = |cwd: &Path| source_in(".claude", cwd);
+        let mem = source(&app);
+        let note = |name: &str, kind: &str, body: &str| {
+            format!("---\nname: {name}\ntype: {kind}\n---\n{body}\n")
+        };
+        fs::write(mem.join("user_role.md"), note("Papel do usuário", "user", "Programador Rust.")).unwrap();
+        fs::write(mem.join("feedback_app.md"), note("Regra do app", "feedback", "Validar entrada.")).unwrap();
+        // A segunda conta do Claude tem a mesma nota no mesmo projeto: a cópia antiga é trocada uma vez.
+        let other = source_in(".claude-2", &app);
+        fs::write(other.join("user_role.md"), note("Papel do usuário", "user", "Programador Rust.")).unwrap();
+        let mem_home = source(home);
+        fs::write(mem_home.join("feedback_emoji.md"), note("Sem emojis", "feedback", "Nunca usar emojis.")).unwrap();
+        fs::write(mem_home.join("reference_kubectl.md"), note("Contexto do kubectl", "reference", "Use --context.")).unwrap();
+        let linked = "Ver [o contexto](reference_kubectl.md).";
+        fs::write(mem_home.join("reference_logs.md"), note("Logs do kubectl", "reference", linked)).unwrap();
+        fs::create_dir_all(home.join(".claude/rules")).unwrap();
+        fs::write(
+            home.join(".claude/rules/memoria-do-usuario.md"),
+            "# Preferências\n\n## Decisões\n- Decida pelo recomendado.\n\n## Respostas\n- Responda direto.\n",
+        )
+        .unwrap();
+        // A importação anterior gravou a nota do usuário no projeto.
+        let app_id = project::resolve(&memory_root, &app).unwrap();
+        let app_store = project::open_store(&memory_root, &app_id, Some(&app)).unwrap();
+        let old = app_store
+            .save(Draft {
+                id: Some("notes/papel-do-usuario".into()),
+                title: "Papel do usuário".into(),
+                body: "Programador Rust.".into(),
+                kind: Kind::Note,
+                ..Draft::default()
+            })
+            .unwrap();
+
+        // A importação anterior também gravou na pasta da home a nota com link.
+        let home_id = project::resolve(&memory_root, home).unwrap();
+        let home_store = project::open_store(&memory_root, &home_id, Some(home)).unwrap();
+        home_store
+            .save(Draft {
+                id: Some("notes/logs-do-kubectl".into()),
+                title: "Logs do kubectl".into(),
+                body: linked.into(),
+                kind: Kind::Note,
+                ..Draft::default()
+            })
+            .unwrap();
+
+        let report = import_by_project(home, &memory_root, None).unwrap();
+        let private = crate::settings::private_root(&memory_root).unwrap();
+        for path in [
+            "_pessoal/notes/papel-do-usuario.md",
+            "_pessoal/decisions/sem-emojis.md",
+            "_pessoal/decisions/preferencias-decisoes.md",
+            "_pessoal/decisions/preferencias-respostas.md",
+            "_conhecimento/geral/contexto-do-kubectl.md",
+            "app/decisions/regra-do-app.md",
+        ] {
+            assert!(private.join(path).is_file(), "{path}");
+        }
+        // A nota com link para outra nota da memória também tem a cópia antiga trocada.
+        let logs = home_store.get("notes/logs-do-kubectl").unwrap();
+        assert_eq!(logs.validity, Validity::Superseded, "{}", logs.body);
+        let copy = app_store.get("notes/papel-do-usuario").unwrap();
+        assert_eq!(copy.validity, Validity::Superseded);
+        assert!(copy.body.contains("](../../_pessoal/notes/papel-do-usuario.md)"), "{}", copy.body);
+        let personal = report
+            .projects
+            .iter()
+            .find(|p| p.project_id == Layer::Personal.id().unwrap())
+            .unwrap();
+        assert_eq!((personal.imported, personal.project_label.as_str()), (4, "Pessoal"));
+        assert_eq!(personal.error, None);
+
+        let again = import_by_project(home, &memory_root, None).unwrap();
+        assert_eq!(again.imported_notes, 0);
+
+        super::super::undo_layer(&memory_root, Layer::Personal, &personal.batch).unwrap();
+        assert!(!private.join("_pessoal/notes/papel-do-usuario.md").exists());
+        let restored = app_store.get("notes/papel-do-usuario").unwrap();
+        assert_eq!(restored.validity, Validity::Current);
+        assert_eq!(restored.body, "Programador Rust.");
+        assert!(restored.revision > old.revision);
     }
 
     #[test]

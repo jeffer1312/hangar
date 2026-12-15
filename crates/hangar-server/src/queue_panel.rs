@@ -1,7 +1,7 @@
 //! Painel da fila: a lista das mensagens que esperam a vez no Hangar, na ordem de entrega, para todos os
 //! aparelhos do chat. Lida da projeção da fila (o mesmo arquivo do `/history`) e publicada pelo hub como evento
-//! `queue`. `actions` diz se o Rust escreve nesta sessão: sem ele (terminal que o Rust não assumiu, entrada
-//! doente), o painel aparece sem botões. `removed` leva as que esperavam na publicação anterior e sumiram da
+//! `queue`. `actions` diz se o Rust mexe nesta fila (tirar, editar, mover) e `steer` se ele entrega agora (orientar):
+//! sem eles (terminal que o Rust não assumiu, ator encerrado), o painel aparece sem botões. `removed` leva as que esperavam na publicação anterior e sumiram da
 //! projeção (apagadas noutro aparelho): todo aparelho retira a bolha `queued-<id>` delas.
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -19,8 +19,8 @@ pub const EVENT: &str = "queue";
 /// Releitura sem aviso do observador: cobre a pasta que ainda não existia e a troca de dono da sessão.
 const REREAD: Duration = Duration::from_secs(5);
 
-pub fn payload(entries: &[Value], actions: bool) -> Value {
-    json!({"entries": entries, "actions": actions})
+pub fn payload(entries: &[Value], actions: bool, steer: bool) -> Value {
+    json!({"entries": entries, "actions": actions, "steer": steer})
 }
 
 /// As que esperavam na última publicação e já não estão na projeção, em qualquer estado.
@@ -43,7 +43,7 @@ pub async fn watch(hub: Weak<Hub>, ctx: SideCtx, wake: Arc<Notify>) {
     // O início da conversa não muda depois de achado: só se procura enquanto o transcript não o tem.
     let mut start_ts = 0.0;
     // Tempo esgotado no retrato do ator (entregando) mantém os botões como estavam.
-    let mut actions = false;
+    let (mut actions, mut steer) = (false, false);
     let mut ticked = true;
     loop {
         let Some(live) = hub.upgrade() else { return };
@@ -71,19 +71,19 @@ pub async fn watch(hub: Weak<Hub>, ctx: SideCtx, wake: Arc<Notify>) {
             let probe = ticked || read_key.is_none();
             let health = async {
                 match ctx.runtime.get() {
-                    Some(registry) if probe => Some(registry.write_health(&live.name).await.unwrap_or(actions)),
+                    Some(registry) if probe => Some(registry.queue_panel_caps(&live.name).await.unwrap_or((actions, steer))),
                     Some(_) => None,
-                    None => Some(false),
+                    None => Some((false, false)),
                 }
             };
             let (read, health) = tokio::join!(read, health);
             let mut changed = health.is_some();
-            if let Some(health) = health { actions = health; }
+            if let Some(caps) = health { (actions, steer) = caps; }
             match read {
                 Ok((_, None)) => {}
                 Ok((key, Some(Ok(fresh)))) => {
                     if !probe && let Some(registry) = ctx.runtime.get() {
-                        actions = registry.write_health(&live.name).await.unwrap_or(actions);
+                        (actions, steer) = registry.queue_panel_caps(&live.name).await.unwrap_or((actions, steer));
                     }
                     start_ts = key.1;
                     read_key = Some(key);
@@ -97,7 +97,7 @@ pub async fn watch(hub: Weak<Hub>, ctx: SideCtx, wake: Arc<Notify>) {
                 }
             }
             if let (true, Some(panel)) = (changed, &panel) {
-                let data = payload(&panel.entries, actions);
+                let data = payload(&panel.entries, actions, steer);
                 let text = data.to_string();
                 let gone = removed(&waiting, &panel.present);
                 if last.as_deref() != Some(text.as_str()) || !gone.is_empty() {

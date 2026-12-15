@@ -12,6 +12,7 @@ use crate::Context;
 pub use recall::recall;
 
 const RECALL_TIMEOUT: Duration = Duration::from_millis(150);
+const BRIEF_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(super) fn output(
     stdin: &[u8],
@@ -68,12 +69,13 @@ pub fn brief(
         Session::managed(context, sid)?,
         server,
         json!({"action":"brief"}),
-        Duration::from_secs(3),
+        BRIEF_TIMEOUT,
     )?;
-    content(&response)
+    context_text(&response)
 }
 
-fn content(result: &Value) -> Option<String> {
+/// O texto de contexto da resposta do servidor (abertura ou recall); vazio é ausência.
+pub fn context_text(result: &Value) -> Option<String> {
     result["context"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -81,6 +83,7 @@ fn content(result: &Value) -> Option<String> {
 }
 
 /// O pool do Codex fornece a chave por conversa e não herda a identidade do pane.
+/// A abertura (`brief`) tem o prazo dela; as etapas do recall, o prazo curto do turno.
 pub fn recall_request(
     key: &str,
     sid: &str,
@@ -88,6 +91,11 @@ pub fn recall_request(
     server: impl FnOnce() -> Result<(String, String), String>,
     body: Value,
 ) -> Option<Value> {
+    let timeout = if body["action"] == "brief" {
+        BRIEF_TIMEOUT
+    } else {
+        RECALL_TIMEOUT
+    };
     request(
         Session {
             key,
@@ -97,7 +105,7 @@ pub fn recall_request(
         },
         server,
         body,
-        RECALL_TIMEOUT,
+        timeout,
     )
 }
 

@@ -56,7 +56,7 @@ pub fn recall(
         return None;
     }
     let reply = request(json!({"action":"recall_take", "turn_id":active}))?;
-    let content = super::content(&reply);
+    let content = super::context_text(&reply);
     // Uma resposta vazia pode ser de outra ferramenta enquanto a primeira ainda recebe o contexto.
     if reply["pending"] == true
         || (content.is_none() && reply["finished_without_match"] != true)

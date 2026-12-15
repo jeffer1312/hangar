@@ -102,7 +102,8 @@ pub(super) fn record_opening(
     scope: &Scope,
     shown: Vec<(String, u64)>,
 ) -> Result<(), Error> {
-    if scope.provider == "claude" && !shown.is_empty() {
+    // Só Claude e Codex recebem a abertura pelo hook e o recall do primeiro pedido.
+    if matches!(scope.provider.as_str(), "claude" | "codex") && !shown.is_empty() {
         let mut opened = st.recall.opened.lock().map_err(|_| Error::Unavailable)?;
         if opened.len() >= MAX_ACTIVE
             && let Some(key) = opened.keys().next().cloned()
@@ -281,7 +282,7 @@ async fn search(
             if !work.pending() {
                 return Err(Error::Disabled);
             }
-            let hits = recall::select(store, &prompt, None)?;
+            let hits = recall::select_layers(store, &state.hangar_dir.join("memory"), &prompt, None)?;
             let mut snapshot = settings::read(&state.hangar_dir)?;
             let grant = snapshot
                 .semantic_projects
@@ -312,7 +313,7 @@ async fn search(
                 if now != resumed {
                     return Err(Error::Disabled);
                 }
-                recall::select(store, &prompt, Some(&vector))
+                recall::select_layers(store, &state.hangar_dir.join("memory"), &prompt, Some(&vector))
             })
         })
         .await
@@ -387,7 +388,7 @@ pub(super) async fn take(
                 .get(&opening_key(&current))
                 .cloned()
                 .unwrap_or_default();
-            let context = recall::render(store, &ready.hits, &current.provider, &shown)?;
+            let context = recall::render_layers(store, &st.hangar_dir.join("memory"), &ready.hits, &current.provider, &shown)?;
             let mut phase = attempt.phase.lock().map_err(|_| Error::Unavailable)?;
             if !matches!(*phase, Phase::Collecting) || !attempt.live() || context.is_empty() {
                 return Ok(empty());
@@ -425,6 +426,11 @@ pub(super) fn ready(st: &AppState) -> bool {
         .unwrap()
         .values()
         .any(|a| matches!(*a.phase.lock().unwrap(), Phase::Ready(_)))
+}
+
+#[cfg(test)]
+pub(super) fn openings(st: &AppState) -> usize {
+    st.recall.opened.lock().unwrap().len()
 }
 
 #[cfg(test)]

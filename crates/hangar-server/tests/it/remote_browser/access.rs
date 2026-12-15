@@ -165,15 +165,13 @@ async fn real_discovery_owner_guest_and_external_resources_close() {
         let shares = ambient.path().join("shares.json");
         std::fs::write(&shares, "ambient-invalid-shares").unwrap();
         let bin = support::git_probe(ambient.path());
-        let dirs = serde_json::json!({"home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-            "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),"omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")});
         let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", &test, "--nocapture"]).env_clear().current_dir(ambient.path())
             .kill_on_drop(true)
             .env("HOME", &home).env("USERPROFILE", &home).env("XDG_CACHE_HOME", home.join("cache"))
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("HANGAR_LIST_DIRS", dirs.to_string()).env("HANGAR_SHARES_FILE", &shares)
+            .env("HANGAR_LIST_DIRS", crate::fake::dirs_json(&home)).env("HANGAR_SHARES_FILE", &shares)
             .env("CP_CLAUDE_CONFIG_DIRS", home.join(".claude")).env("REMOTE_BROWSER_AMBIENT_PROBE", "1");
         let output = tokio::time::timeout(Duration::from_secs(30), command.output()).await
             .expect("sonda do ambiente não encerrou").unwrap();

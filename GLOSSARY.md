@@ -53,3 +53,31 @@ Termos de domínio do Hangar. Quando um nome já existe com outro sentido no có
 - **Exemplos:** impedir que um e-mail malicioso no Gmail ou um comentário em issue no GitHub dê ordens escondidas ao agente (prompt injection) ou despeje megabytes no contexto.
 - **Limites:** segue a mesma linha de defesa já usada nas ferramentas de WhatsApp; não substitui a política de permissão de escrita.
 - **Referências:** [crates/hangar-server/src/mcp/whatsapp.rs](crates/hangar-server/src/mcp/whatsapp.rs).
+
+## Camada de memória
+
+- **Definição:** divisão da memória privada do Hangar (beta) pelo alcance do que a nota vale. São três: **Projeto** (vale só no repositório ou pasta da sessão), **Pessoal** (vale em qualquer projeto e agente do dono) e **Conhecimento** (referência reutilizável por tema, consultada quando o tema aparece). A camada decide quando a nota entra na sessão; a categoria (Decisão, Nota, Solução, Resumo, Entrada) continua dizendo o que a nota é. Cada camada extra é um acervo OKF próprio, em `private/_pessoal` e `private/_conhecimento`, e as ferramentas dos agentes citam as notas delas pelo ID qualificado (`pessoal:decisions/sem-emojis`, `conhecimento:rust/cargo-xwin`); a nota do projeto mantém o ID sem prefixo.
+- **Exemplos:** "a resposta é sempre em português brasileiro com acentos" é Pessoal; "como compilar Rust para Windows com `cargo xwin`" é Conhecimento no tema `rust`; "a rota `/internal` sobe o `RUST_SERVER_PROTOCOL`" é Projeto do Hangar.
+- **Limites:** as três são privadas do dono. Por enquanto as camadas Pessoal e Conhecimento ficam só na máquina em que foram gravadas: a sincronização entre máquinas ainda nasce da sessão de um projeto. A publicação para a equipe continua sendo só de decisões de projeto. Quem mantém as notas são os agentes, sem edição humana arquivo a arquivo: o que é capturado sozinho das sessões entra no Projeto, a nota gravada de propósito pelo agente leva a camada que ele escolher, e o Sonho eleva para Pessoal ou Conhecimento o que não é só do projeto e junta duplicatas por conta própria. O histórico Git de cada camada guarda as versões anteriores.
+- **Referências:** [crates/hangar-memory/src/layer.rs](crates/hangar-memory/src/layer.rs), [crates/hangar-memory/src/brief.rs](crates/hangar-memory/src/brief.rs).
+
+## Memória Pessoal
+
+- **Definição:** camada de memória com as preferências e regras do dono que valem em qualquer projeto e em qualquer agente com a memória do Hangar (Claude, Codex, Pi, omp e Antigravity). No início de toda sessão entra o índice dela, uma linha por nota com título e primeira frase, como o `MEMORY.md` do Claude; o texto completo vem por consulta pelo ID.
+- **Exemplos:** escrever sem emojis; não usar "rampa" para carga; decidir pela opção recomendada sem perguntar o óbvio.
+- **Limites:** com a beta ligada, o Sonho não gera mais o `memoria-do-usuario.md`: a importação do Claude traz uma nota por seção `## ` do arquivo, e o Sonho passa a consolidar a camada sozinho. Enquanto o arquivo continuar na pasta `rules/` da conta, o Claude Code o carrega por conta própria e o conteúdo fica nos dois lugares. O Kimi não recebe a memória do Hangar. Não guarda segredo nem detalhe de um projeto só.
+- **Referências:** [crates/hangar-memory/src/portable/claude.rs](crates/hangar-memory/src/portable/claude.rs), [crates/hangar-memory/src/brief.rs](crates/hangar-memory/src/brief.rs).
+
+## Conhecimento (camada de memória)
+
+- **Definição:** camada de memória com referência reutilizável entre projetos, organizada por tema de um segmento só (`rust`, `kubectl`, `delphi`, `geral`). No início da sessão entram as notas dos temas que combinam com a pasta dela, lidos na raiz do Git e nas subpastas do primeiro nível (um `Cargo.toml` chama `rust`, arquivos `.pas` chamam `delphi`, e `geral` vem sempre), com teto de tamanho, mais uma linha com os outros temas e a contagem de cada um. O resto vem pela busca: a explícita olha as três camadas, e a automática roda só no primeiro pedido da conversa.
+- **Exemplos:** convenções de Rust da casa, como usar o kubectl nos clusters, como subir uma VM de teste.
+- **Limites:** não é preferência de comportamento (isso é Pessoal) nem decisão de um repositório (isso é Projeto). Nota sem tema não entra nesta camada. Tema que não combina com a pasta não entra no início, mas continua encontrável pela busca.
+- **Referências:** [crates/hangar-memory/src/layer.rs](crates/hangar-memory/src/layer.rs), [crates/hangar-memory/src/recall.rs](crates/hangar-memory/src/recall.rs).
+
+## Grafo de memória
+
+- **Definição:** as ligações entre notas da memória (links Markdown OKF de uma nota para outra), em qualquer camada. Cada nota guarda os links que saem dela; o link para outra camada usa o caminho relativo até a pasta dela (`../../_pessoal/decisions/sem-emojis.md`). Os agentes criam os links: ao gravar, com as até cinco notas parecidas que o servidor devolve das três camadas; no Sonho, que liga notas relacionadas, também a notas do catálogo das camadas, e corrige os links de notas fundidas, superadas ou elevadas. A busca do primeiro pedido traz junto até duas notas ligadas às que encontrou, um nível só.
+- **Exemplos:** a decisão de projeto "a rota `/internal` sobe o protocolo" ligada ao tema `rust` do Conhecimento; a preferência Pessoal "sem emojis" ligada às decisões de projeto que a aplicaram.
+- **Limites:** os links que chegam (`backlinks`) são calculados dentro de cada acervo: a nota Pessoal não lista os projetos que apontam para ela. A camada não tem link de volta para um projeto, cuja pasta muda de máquina para máquina; a origem da nota elevada fica no `evidence`. Link para nota apagada ou superada é corrigido pelo Sonho, nunca à mão.
+- **Referências:** [crates/hangar-memory/src/store/hit.rs](crates/hangar-memory/src/store/hit.rs), [crates/hangar-memory/src/recall.rs](crates/hangar-memory/src/recall.rs).

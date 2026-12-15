@@ -89,6 +89,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Preview, Error> {
                 }),
                 kind: entry.kind,
                 legacy_id: entry.legacy_id.clone(),
+                dir: entry.dir.clone(),
             })
             .collect();
         let ids = final_ids(&entries);

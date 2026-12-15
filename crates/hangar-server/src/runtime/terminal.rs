@@ -689,7 +689,7 @@ impl Executor {
                     let field=if matches!(&action,Action::GiveUp {..}) {self.read_composer().await} else {Some(true)};
                     let result=match action {
                         Action::Finish {id,status,result}=>self.native_receipt(&id,status,result).await,
-                        Action::ClaimBatch {..}|Action::Claim {..}|Action::SetDelivered {value:false,..}|Action::BumpAttempts {..}|Action::Reconcile {..}|Action::ReplaceRows {..}|Action::Prepare {..}|Action::BeginDispatch {..}|Action::MarkWriting {..}|Action::BindDispatch {..}|Action::BindDispatchIfPrepared {..}|Action::Recover|Action::Confirm {..}|Action::ConfirmOccurrence {..}|Action::ConfirmLegacy {..}|Action::SetRuntimeState {..}|Action::LateRpcResolution {..}=>Err(error("terminal_queue_action")),
+                        Action::ClaimBatch {..}|Action::Claim {..}|Action::SetDelivered {value:false,..}|Action::Requeue {..}|Action::BumpAttempts {..}|Action::Reconcile {..}|Action::ReplaceRows {..}|Action::Prepare {..}|Action::BeginDispatch {..}|Action::MarkWriting {..}|Action::BindDispatch {..}|Action::BindDispatchIfPrepared {..}|Action::Recover|Action::Confirm {..}|Action::ConfirmOccurrence {..}|Action::ConfirmLegacy {..}|Action::SetRuntimeState {..}|Action::LateRpcResolution {..}=>Err(error("terminal_queue_action")),
                         // Desistir com o nosso texto no campo deixaria a pessoa com ele preso: vale para
                         // qualquer cliente, inclusive o que não esconde o Descartar.
                         Action::GiveUp {..} if field==Some(false)=>Err(RuntimeError::new(GIVE_UP_COMPOSER_BUSY,"há texto no campo do terminal")),
