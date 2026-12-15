@@ -408,6 +408,8 @@ pub enum Action {
     Claim { min_ts:f64, limit:Option<usize>, entry_id:Option<String> },
     ClaimBatch { min_ts:f64 },
     SetDelivered { entry_id:String, value:bool, steered:bool },
+    /// A entrada entregue que o agente não chegou a ler volta a esperar a vez, para a drenagem levá-la de novo.
+    Requeue { entry_id:String },
     Abandon { entry_id:String },
     GiveUp { entry_id:String },
     /// Entregue há mais de `grace` s e sem prova vira desistida; o prazo conta do despacho (`dispatched_ts`) ou da
@@ -1509,6 +1511,21 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
             }
             Value::Null
         }
+        Action::Requeue { entry_id } => {
+            if protected.contains(&entry_id) { return Err(invalid("entrega incerta não pode voltar para a fila")); }
+            let Some(row) = state.rows.iter_mut().find(|r| row_id(r) == entry_id && r["delivered"] == true && r["confirmed"] != true) else { return Ok(json!(false)) };
+            row["delivered"] = json!(false);
+            if let Some(fields) = row.as_object_mut() {
+                // O prazo de prova recomeça no despacho novo; a orientação perdida não é mais orientação.
+                for key in ["steered","consumed","desistiu","desistiu_ts","claimed_ts","dispatched_ts","attempt_ts"] { fields.remove(key); }
+            }
+            for op in state.operations.iter_mut().filter(|(key, op)| !key.starts_with(CALL_PREFIX) && op.entry_id.as_deref() == Some(entry_id.as_str())
+                && op.status == Status::Accepted).map(|(_, op)| op) {
+                op.status = Status::Deferred;
+                op.result = json!({"operation_id":op.id,"disposition":"deferred","payload":{"code":"requeued"}});
+            }
+            json!(true)
+        }
         Action::Abandon { entry_id } => {
             if let Some(row) = state.rows.iter_mut().find(|r| row_id(r) == entry_id) {
                 row["delivered"] = json!(true); row["desistiu"] = json!(true); row["desistiu_ts"] = json!(clock.epoch_s);
@@ -2272,6 +2289,28 @@ mod headless_delivery_tests {
         store.exec(1,"claim:x",clock(11.0),Action::Claim { min_ts:0.0,limit:Some(1),entry_id:None }).unwrap();
         store.exec(1,"stop-recover:x",clock(12.0),Action::Recover).unwrap();
         assert_eq!(row(&store,"a")["delivered"],false,"reivindicada e nunca despachada ficou como entregue");
+    }
+
+
+    #[test]
+    fn lost_steer_requeue_puts_a_delivered_entry_back_in_line() {
+        let dir=tempfile::tempdir().unwrap(); let mut store=store(&dir);
+        append(&mut store,"steer",10.0);
+        store.exec(1,"claim",clock(11.0),Action::Claim { min_ts:0.0,limit:None,entry_id:Some("steer".into()) }).unwrap();
+        store.exec(1,"prepare",clock(11.0),Action::Prepare { id:"steer".into(),payload:json!({"kind":"steer"}),entry_id:Some("steer".into()) }).unwrap();
+        store.exec(1,"begin",clock(11.0),Action::BeginDispatch { id:"steer".into(),wire_id:"w-steer".into(),staged:false }).unwrap();
+        store.exec(1,"finish",clock(11.5),Action::Finish { id:"steer".into(),status:Status::Accepted,result:json!({}) }).unwrap();
+        store.exec(1,"steered",clock(11.5),Action::SetDelivered { entry_id:"steer".into(),value:true,steered:true }).unwrap();
+        store.exec(1,"consumed",clock(11.5),Action::MarkConsumed { entry_ids:vec!["steer".into()] }).unwrap();
+
+        store.exec(1,"requeue",clock(200.0),Action::Requeue { entry_id:"steer".into() }).unwrap();
+        let waiting=row(&store,"steer");
+        assert_eq!(waiting["delivered"],false,"a entrada volta a esperar a vez");
+        assert!(waiting["steered"].is_null() && waiting["consumed"].is_null());
+        let claimed=store.exec(1,"claim-again",clock(201.0),Action::Claim { min_ts:0.0,limit:None,entry_id:None }).unwrap();
+        assert_eq!(claimed[0]["id"],"steer","a drenagem leva a mesma entrada de novo");
+        let op=store.exec(1,"prepare-again",clock(201.0),Action::Prepare { id:"steer".into(),payload:json!({"kind":"steer"}),entry_id:Some("steer".into()) }).unwrap();
+        assert_eq!(op["status"],"prepared","a operação aceita antes sai de novo como tentativa nova");
     }
 
     #[test]
