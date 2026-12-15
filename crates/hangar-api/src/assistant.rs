@@ -1,0 +1,155 @@
+//! Contrato do Assistente: mensagens, cartões, rodadas e configuração, comuns ao servidor e ao app nativo.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    /// UTC, RFC 3339.
+    pub at: String,
+    #[serde(default)]
+    pub round: Option<String>,
+    pub kind: MessageKind,
+    pub text: String,
+    #[serde(default)]
+    pub card: Option<Card>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageKind {
+    Assistant,
+    Owner,
+    /// A rodada que não achou nada para avisar ("11:00 · nada novo").
+    Quiet,
+    System,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    pub id: String,
+    #[serde(flatten)]
+    pub body: CardBody,
+    pub state: CardState,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// O conteúdo do cartão, pelo campo `type`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum CardBody {
+    Task {
+        title: String,
+        /// Vira o pedido da sessão aberta pelo Iniciar.
+        context: String,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        links: Vec<String>,
+    },
+    Action {
+        integration: String,
+        tool: String,
+        arguments: Value,
+        /// Montada pelo servidor a partir dos argumentos, nunca pelo modelo.
+        preview: String,
+        /// A configuração da integração quando a ação foi proposta: mudou, o Aprovar recusa.
+        config_fingerprint: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardState {
+    Open,
+    Started,
+    Approved,
+    Sent,
+    Uncertain,
+    Failed,
+    Hidden,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Round {
+    pub id: String,
+    pub trigger: RoundTrigger,
+    /// Desde quando a rodada procura novidades (UTC, RFC 3339).
+    #[serde(default)]
+    pub since: Option<String>,
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    pub status: RoundStatus,
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Só a ferramenta e os argumentos de cada chamada, nunca o que voltou.
+    #[serde(default)]
+    pub calls: Vec<RoundCall>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoundTrigger {
+    Schedule,
+    Catchup,
+    Owner,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoundStatus {
+    Running,
+    Done,
+    Failed,
+    Limited,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoundCall {
+    pub tool: String,
+    pub arguments: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub enabled: bool,
+    /// O dono já mexeu na configuração: o ligar automático não a muda mais.
+    pub configured: bool,
+    /// "HH:MM" no fuso da máquina.
+    pub times: Vec<String>,
+    /// Domingo = 0, como nas tarefas agendadas.
+    pub weekdays: Vec<u32>,
+    pub model: String,
+    /// Teto de gasto de cada rodada.
+    pub budget_usd: f64,
+    pub notes: Vec<Note>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub id: String,
+    pub text: String,
+    pub at: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            configured: false,
+            times: ["08:00", "11:00", "14:00", "17:00", "20:00"]
+                .map(String::from)
+                .to_vec(),
+            weekdays: vec![1, 2, 3, 4, 5],
+            model: "sonnet".into(),
+            budget_usd: 0.5,
+            notes: Vec::new(),
+        }
+    }
+}

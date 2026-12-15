@@ -1,0 +1,579 @@
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+
+use hangar_api::assistant::{
+    Card, CardBody, CardState, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
+    RoundTrigger, Settings,
+};
+use hangar_scheduled_tasks::{Schedule, next_run};
+
+use crate::Error;
+
+/// Rodada mais velha que isso é apagada: o registro só ajuda a entender avisos recentes.
+const ROUND_DAYS: i64 = 30;
+const PAGE_MAX: usize = 200;
+const TEXT_MAX: usize = 32 * 1024;
+const NOTE_MAX: usize = 2000;
+const NOTES_MAX: usize = 100;
+const BUDGET_MAX_USD: f64 = 10.0;
+
+pub struct Store {
+    connection: Mutex<Connection>,
+}
+
+impl Store {
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando a pasta ou o banco não abrem.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let parent = path.parent().ok_or_else(Error::unavailable)?;
+        std::fs::create_dir_all(parent).map_err(|_| Error::unavailable())?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path).map_err(|_| Error::unavailable())?;
+        let connection = Connection::open(path).map_err(|_| Error::unavailable())?;
+        connection
+            .busy_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| Error::unavailable())?;
+        connection
+            .execute_batch(
+                "PRAGMA synchronous=FULL;
+                CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, card_id TEXT UNIQUE, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS rounds (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, started INTEGER NOT NULL, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);",
+            )
+            .map_err(|_| Error::unavailable())?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+        })
+    }
+
+    /// Grava uma mensagem; o cartão dela nasce `open`. Texto vazio só com cartão.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para texto ou cartão fora dos limites.
+    pub fn add_message(
+        &self,
+        kind: MessageKind,
+        text: &str,
+        round: Option<&str>,
+        card: Option<CardBody>,
+        now: DateTime<Utc>,
+    ) -> Result<Message, Error> {
+        if text.len() > TEXT_MAX
+            || text.contains('\0')
+            || (text.trim().is_empty() && card.is_none())
+        {
+            return Err(Error::invalid(
+                "A mensagem precisa de texto com até 32 KiB.",
+            ));
+        }
+        if let Some(body) = &card {
+            validate_card(body)?;
+        }
+        let message = Message {
+            id: hangar_core::ids::random_hex(16),
+            at: stamp(now),
+            round: round.map(str::to_owned),
+            kind,
+            text: text.to_owned(),
+            card: card.map(|body| Card {
+                id: hangar_core::ids::random_hex(16),
+                body,
+                state: CardState::Open,
+                error: None,
+            }),
+        };
+        self.transaction(|tx| {
+            let body = serde_json::to_string(&message).map_err(|_| Error::unavailable())?;
+            let card_id = message.card.as_ref().map(|card| card.id.as_str());
+            tx.execute(
+                "INSERT INTO messages(id, card_id, body) VALUES(?1, ?2, ?3)",
+                params![message.id, card_id, body],
+            )
+            .map_err(|_| Error::unavailable())?;
+            Ok(message)
+        })
+    }
+
+    /// As até `limit` mensagens anteriores a `before` (ou as últimas), da mais velha para a mais nova.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `before` não é uma mensagem gravada.
+    pub fn messages(&self, before: Option<&str>, limit: usize) -> Result<Vec<Message>, Error> {
+        let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        let cursor: i64 = match before {
+            Some(id) => connection
+                .query_row("SELECT seq FROM messages WHERE id=?1", [id], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(|_| Error::unavailable())?
+                .ok_or_else(|| Error::missing("A mensagem"))?,
+            None => i64::MAX,
+        };
+        let mut messages: Vec<Message> = read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
+            params![cursor, limit],
+        )?;
+        messages.reverse();
+        Ok(messages)
+    }
+
+    /// Os cartões ainda `open`, do mais velho para o mais novo.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn open_cards(&self) -> Result<Vec<Card>, Error> {
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        let messages: Vec<Message> = read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE json_extract(body, '$.card.state') = 'open' ORDER BY seq",
+            [],
+        )?;
+        Ok(messages
+            .into_iter()
+            .filter_map(|message| message.card)
+            .collect())
+    }
+
+    /// `open` → `started` (tarefa) | `approved` (ação) | `hidden`; `approved` → `sent` | `uncertain` |
+    /// `failed`. Os outros estados são finais: nada volta a `open`.
+    ///
+    /// # Errors
+    ///
+    /// - `assistant_not_found` para cartão que não existe.
+    /// - `assistant_card_not_open` (409) ao iniciar, aprovar ou esconder cartão que não está aberto.
+    /// - `assistant_card_state` (409) para as outras mudanças fora da regra.
+    /// - `assistant_invalid` ao iniciar uma ação ou aprovar uma tarefa.
+    pub fn set_card_state(
+        &self,
+        id: &str,
+        next: CardState,
+        error: Option<&str>,
+    ) -> Result<Card, Error> {
+        self.transaction(|tx| {
+            let mut message: Message = tx
+                .query_row("SELECT body FROM messages WHERE card_id=?1", [id], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()
+                .map_err(|_| Error::unavailable())?
+                .ok_or_else(|| Error::missing("O cartão"))
+                .and_then(|body| parse(&body))?;
+            let card = message
+                .card
+                .as_mut()
+                .ok_or_else(|| Error::missing("O cartão"))?;
+            check_transition(card, next)?;
+            card.state = next;
+            card.error = error.map(|error| error.chars().take(400).collect());
+            let card = card.clone();
+            write_message(tx, &message)?;
+            Ok(card)
+        })
+    }
+
+    /// Abre uma rodada `running` e apaga as que começaram há mais de 30 dias.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn start_round(
+        &self,
+        trigger: RoundTrigger,
+        since: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<Round, Error> {
+        let round = Round {
+            id: hangar_core::ids::random_hex(16),
+            trigger,
+            since: since.map(stamp),
+            started_at: stamp(now),
+            finished_at: None,
+            status: RoundStatus::Running,
+            account: None,
+            calls: Vec::new(),
+        };
+        self.transaction(|tx| {
+            let cutoff = (now - Duration::days(ROUND_DAYS)).timestamp();
+            tx.execute("DELETE FROM rounds WHERE started < ?1", [cutoff])
+                .map_err(|_| Error::unavailable())?;
+            let body = serde_json::to_string(&round).map_err(|_| Error::unavailable())?;
+            tx.execute(
+                "INSERT INTO rounds(id, started, body) VALUES(?1, ?2, ?3)",
+                params![round.id, now.timestamp(), body],
+            )
+            .map_err(|_| Error::unavailable())?;
+            Ok(round)
+        })
+    }
+
+    /// # Errors
+    ///
+    /// - `assistant_invalid` para `status` = `running`.
+    /// - `assistant_not_found` para rodada apagada ou inexistente.
+    /// - `assistant_round_finished` (409) para rodada já encerrada.
+    pub fn finish_round(
+        &self,
+        id: &str,
+        status: RoundStatus,
+        account: Option<&str>,
+        calls: Vec<RoundCall>,
+        now: DateTime<Utc>,
+    ) -> Result<Round, Error> {
+        if status == RoundStatus::Running {
+            return Err(Error::invalid("A rodada termina com outro estado."));
+        }
+        self.transaction(|tx| {
+            let mut round = read_round(tx, id)?;
+            if round.status != RoundStatus::Running {
+                return Err(Error::new(
+                    409,
+                    "assistant_round_finished",
+                    "A rodada já terminou.",
+                ));
+            }
+            round.status = status;
+            round.finished_at = Some(stamp(now));
+            round.account = account.map(str::to_owned);
+            round.calls = calls;
+            write_round(tx, &round)?;
+            Ok(round)
+        })
+    }
+
+    /// # Errors
+    ///
+    /// `assistant_not_found` para rodada apagada ou inexistente.
+    pub fn round(&self, id: &str) -> Result<Round, Error> {
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        read_round(&connection, id)
+    }
+
+    /// A rodada aberta por último.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn last_round(&self) -> Result<Option<Round>, Error> {
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        Ok(read_bodies(
+            &connection,
+            "SELECT body FROM rounds ORDER BY seq DESC LIMIT 1",
+            [],
+        )?
+        .pop())
+    }
+
+    /// Depois de o servidor parar no meio: a ação aprovada vira `uncertain` (pode ter saído) e a rodada
+    /// `running` vira `failed`.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn recover(&self, now: DateTime<Utc>) -> Result<(), Error> {
+        self.transaction(|tx| {
+            let approved: Vec<Message> = read_bodies(
+                tx,
+                "SELECT body FROM messages WHERE json_extract(body, '$.card.state') = 'approved'",
+                [],
+            )?;
+            for mut message in approved {
+                if let Some(card) = message.card.as_mut() {
+                    card.state = CardState::Uncertain;
+                    card.error =
+                        Some("O servidor parou durante o envio. Confira antes de repetir.".into());
+                }
+                write_message(tx, &message)?;
+            }
+            let running: Vec<Round> = read_bodies(
+                tx,
+                "SELECT body FROM rounds WHERE json_extract(body, '$.status') = 'running'",
+                [],
+            )?;
+            for mut round in running {
+                round.status = RoundStatus::Failed;
+                round.finished_at = Some(stamp(now));
+                write_round(tx, &round)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// A configuração gravada, ou a padrão.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn settings(&self) -> Result<Settings, Error> {
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        read_settings(&connection)
+    }
+
+    /// Grava a configuração. As notas não entram por aqui: ficam as gravadas cujo `id` ainda está na
+    /// lista recebida. As configurações só apagam notas; quem cria é `add_note`.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para horário, dia, modelo ou teto inválido.
+    pub fn save_settings(
+        &self,
+        mut settings: Settings,
+        now: DateTime<Utc>,
+    ) -> Result<Settings, Error> {
+        validate_settings(&mut settings, now)?;
+        self.transaction(|tx| {
+            let stored = read_settings(tx)?;
+            settings.notes = stored
+                .notes
+                .into_iter()
+                .filter(|note| settings.notes.iter().any(|kept| kept.id == note.id))
+                .collect();
+            write_settings(tx, &settings)?;
+            Ok(settings)
+        })
+    }
+
+    /// # Errors
+    ///
+    /// `assistant_invalid` para nota vazia, longa demais ou acima do limite de notas.
+    pub fn add_note(&self, text: &str, now: DateTime<Utc>) -> Result<Note, Error> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > NOTE_MAX || text.contains('\0') {
+            return Err(Error::invalid(
+                "A nota precisa de texto com até 2000 caracteres.",
+            ));
+        }
+        let note = Note {
+            id: hangar_core::ids::random_hex(16),
+            text: text.to_owned(),
+            at: stamp(now),
+        };
+        self.transaction(|tx| {
+            let mut settings = read_settings(tx)?;
+            if settings.notes.len() >= NOTES_MAX {
+                return Err(Error::invalid(
+                    "O Assistente já tem 100 notas. Apague alguma antes.",
+                ));
+            }
+            settings.notes.push(note.clone());
+            write_settings(tx, &settings)?;
+            Ok(note)
+        })
+    }
+
+    fn transaction<R>(
+        &self,
+        run: impl FnOnce(&Transaction<'_>) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        let mut connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::unavailable())?;
+        let result = run(&tx)?;
+        tx.commit().map_err(|_| Error::unavailable())?;
+        Ok(result)
+    }
+}
+
+/// O banco do Assistente: `~/.hangar/assistant/assistant.sqlite3`.
+pub fn store_path(home: &Path) -> PathBuf {
+    home.join(".hangar/assistant/assistant.sqlite3")
+}
+
+fn stamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn validate_card(body: &CardBody) -> Result<(), Error> {
+    let ok = match body {
+        CardBody::Task {
+            title,
+            context,
+            cwd,
+            provider,
+            links,
+        } => {
+            short(title, 200)
+                && !context.trim().is_empty()
+                && context.len() <= TEXT_MAX
+                && cwd.as_deref().is_none_or(|cwd| short(cwd, 4096))
+                && provider
+                    .as_deref()
+                    .is_none_or(|provider| short(provider, 64))
+                && links.len() <= 20
+                && links.iter().all(|link| short(link, 2048))
+        }
+        CardBody::Action {
+            integration,
+            tool,
+            arguments,
+            preview,
+            config_fingerprint,
+        } => {
+            short(integration, 128)
+                && short(tool, 256)
+                && short(config_fingerprint, 256)
+                && preview.len() <= TEXT_MAX
+                && serde_json::to_vec(arguments).is_ok_and(|raw| raw.len() <= TEXT_MAX)
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "O cartão tem campos vazios ou grandes demais.",
+        ))
+    }
+}
+
+/// Texto curto de uma linha: não vazio, sem caractere de controle.
+fn short(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+fn check_transition(card: &Card, next: CardState) -> Result<(), Error> {
+    use CardState::{Approved, Failed, Hidden, Open, Sent, Started, Uncertain};
+    match (card.state, next, &card.body) {
+        (Open, Hidden, _)
+        | (Open, Started, CardBody::Task { .. })
+        | (Open, Approved, CardBody::Action { .. })
+        | (Approved, Sent | Uncertain | Failed, _) => Ok(()),
+        (Open, Started | Approved, _) => Err(Error::invalid(
+            "Tarefa se inicia e ação se aprova; este cartão é do outro tipo.",
+        )),
+        (_, Started | Approved | Hidden, _) => Err(Error::new(
+            409,
+            "assistant_card_not_open",
+            "Este cartão já foi usado ou escondido.",
+        )),
+        _ => Err(Error::new(
+            409,
+            "assistant_card_state",
+            "O cartão não pode mudar para este estado.",
+        )),
+    }
+}
+
+fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), Error> {
+    settings.times.sort();
+    settings.weekdays.sort_unstable();
+    if settings.times.is_empty()
+        || settings.times.len() > 24
+        || settings.times.windows(2).any(|pair| pair[0] == pair[1])
+    {
+        return Err(Error::invalid("Escolha de 1 a 24 horários diferentes."));
+    }
+    // O mesmo formato e a mesma regra das tarefas agendadas, que calculam a próxima rodada.
+    for time in &settings.times {
+        let schedule = Schedule::Weekly {
+            time: time.clone(),
+            weekdays: settings.weekdays.clone(),
+        };
+        next_run(&schedule, now, &Utc).map_err(|error| Error::invalid(error.message))?;
+    }
+    let model_ok = !settings.model.is_empty()
+        && settings.model.len() <= 64
+        && settings
+            .model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'[' | b']'));
+    if !model_ok {
+        return Err(Error::invalid("Informe o nome do modelo, como sonnet."));
+    }
+    if !(settings.budget_usd.is_finite()
+        && settings.budget_usd > 0.0
+        && settings.budget_usd <= BUDGET_MAX_USD)
+    {
+        return Err(Error::invalid(
+            "O teto por rodada fica entre US$ 0 e US$ 10.",
+        ));
+    }
+    Ok(())
+}
+
+fn parse<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Error> {
+    serde_json::from_str(body).map_err(|_| Error::unavailable())
+}
+
+fn read_bodies<T: serde::de::DeserializeOwned>(
+    connection: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<T>, Error> {
+    let mut statement = connection.prepare(sql).map_err(|_| Error::unavailable())?;
+    let rows = statement
+        .query_map(params, |row| row.get::<_, String>(0))
+        .map_err(|_| Error::unavailable())?;
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(parse(&row.map_err(|_| Error::unavailable())?)?);
+    }
+    Ok(items)
+}
+
+fn write_message(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {
+    let body = serde_json::to_string(message).map_err(|_| Error::unavailable())?;
+    tx.execute(
+        "UPDATE messages SET body=?2 WHERE id=?1",
+        params![message.id, body],
+    )
+    .map_err(|_| Error::unavailable())?;
+    Ok(())
+}
+
+fn read_round(connection: &Connection, id: &str) -> Result<Round, Error> {
+    let body: String = connection
+        .query_row("SELECT body FROM rounds WHERE id=?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(|_| Error::unavailable())?
+        .ok_or_else(|| Error::missing("A rodada"))?;
+    parse(&body)
+}
+
+fn write_round(tx: &Transaction<'_>, round: &Round) -> Result<(), Error> {
+    let body = serde_json::to_string(round).map_err(|_| Error::unavailable())?;
+    tx.execute(
+        "UPDATE rounds SET body=?2 WHERE id=?1",
+        params![round.id, body],
+    )
+    .map_err(|_| Error::unavailable())?;
+    Ok(())
+}
+
+fn read_settings(connection: &Connection) -> Result<Settings, Error> {
+    connection
+        .query_row("SELECT body FROM settings WHERE id=1", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(|_| Error::unavailable())?
+        .map_or_else(|| Ok(Settings::default()), |body| parse(&body))
+}
+
+fn write_settings(tx: &Transaction<'_>, settings: &Settings) -> Result<(), Error> {
+    let body = serde_json::to_string(settings).map_err(|_| Error::unavailable())?;
+    tx.execute(
+        "INSERT INTO settings(id, body) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        [body],
+    )
+    .map_err(|_| Error::unavailable())?;
+    Ok(())
+}
