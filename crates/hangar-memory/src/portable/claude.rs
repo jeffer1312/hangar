@@ -1373,20 +1373,24 @@ mod tests {
         let memory_root = home.join(".hangar/memory");
         let app = home.join("projetos/app");
         fs::create_dir_all(&app).unwrap();
-        let source = |cwd: &Path| {
+        let source_in = |account: &str, cwd: &Path| {
             let folder = sanitize(cwd.to_str().unwrap());
-            let base = home.join(".claude/projects").join(&folder);
+            let base = home.join(account).join("projects").join(&folder);
             fs::create_dir_all(base.join("memory")).unwrap();
             let line = format!("{}\n", serde_json::json!({ "cwd": cwd }));
             fs::write(base.join("sess.jsonl"), line).unwrap();
             base.join("memory")
         };
+        let source = |cwd: &Path| source_in(".claude", cwd);
         let mem = source(&app);
         let note = |name: &str, kind: &str, body: &str| {
             format!("---\nname: {name}\ntype: {kind}\n---\n{body}\n")
         };
         fs::write(mem.join("user_role.md"), note("Papel do usuário", "user", "Programador Rust.")).unwrap();
         fs::write(mem.join("feedback_app.md"), note("Regra do app", "feedback", "Validar entrada.")).unwrap();
+        // A segunda conta do Claude tem a mesma nota no mesmo projeto: a cópia antiga é trocada uma vez.
+        let other = source_in(".claude-2", &app);
+        fs::write(other.join("user_role.md"), note("Papel do usuário", "user", "Programador Rust.")).unwrap();
         let mem_home = source(home);
         fs::write(mem_home.join("feedback_emoji.md"), note("Sem emojis", "feedback", "Nunca usar emojis.")).unwrap();
         fs::write(mem_home.join("reference_kubectl.md"), note("Contexto do kubectl", "reference", "Use --context.")).unwrap();
@@ -1430,6 +1434,7 @@ mod tests {
             .find(|p| p.project_id == Layer::Personal.id().unwrap())
             .unwrap();
         assert_eq!((personal.imported, personal.project_label.as_str()), (4, "Pessoal"));
+        assert_eq!(personal.error, None);
 
         let again = import_by_project(home, &memory_root, None).unwrap();
         assert_eq!(again.imported_notes, 0);

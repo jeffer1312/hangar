@@ -816,7 +816,7 @@ async fn execute(
                     state.memory_sync.wake.notify_one();
                 }
                 if agent && saving {
-                    layers::attach_related(&root, store, which, &mut result)?;
+                    layers::attach_related(&root, store, which, &mut result);
                 }
                 if agent && result.get("note").is_some() {
                     privacy::disclose(&dir, check.identity())?;
@@ -851,7 +851,7 @@ async fn execute(
                     let mut result = json!({"note": store.save(draft)?});
                     state.embeddings.changed();
                     state.memory_sync.wake.notify_one();
-                    layers::attach_related(&root, store, Layer::Project, &mut result)?;
+                    layers::attach_related(&root, store, Layer::Project, &mut result);
                     return Ok(result);
                 }
                 Action::Forget { id, expected_revision, confirm: true } if agent => {
@@ -879,7 +879,7 @@ async fn execute(
                 let changed = matches!(other,Action::Save{..}|Action::Forget{..}|Action::Import{..}|Action::UndoImport{..});
                 let mut result = perform(store,other,&home)?;
                 if changed { state.embeddings.changed(); state.memory_sync.wake.notify_one(); }
-                if agent && saving { layers::attach_related(&root, store, Layer::Project, &mut result)?; }
+                if agent && saving { layers::attach_related(&root, store, Layer::Project, &mut result); }
                 result
             };
             if agent

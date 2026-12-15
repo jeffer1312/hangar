@@ -394,7 +394,8 @@ async fn review(
             (parsed, 0.0)
         }
         Some(Err(_)) | None => {
-            run_via_dream_payer(ctx, state, pid, idx, &ps, &sources, catalog.as_ref(), model).await?
+            let reading = Reading { sources: &sources, catalog: catalog.as_ref() };
+            run_via_dream_payer(ctx, state, pid, idx, &ps, reading, model).await?
         }
     };
     // Só aqui se sabe que a promoção pode reaproveitar uma nota lida, que entra nas cadeias.
@@ -579,14 +580,19 @@ async fn review(
     Ok(Some(counts))
 }
 
+/// O que a revisão lê: as notas do lote e, num projeto, o catálogo das camadas.
+struct Reading<'a> {
+    sources: &'a BTreeMap<String, Source>,
+    catalog: Option<&'a BTreeMap<String, CatalogEntry>>,
+}
+
 async fn run_via_dream_payer(
     ctx: &Ctx<'_>,
     state: &mut State,
     pid: &str,
     idx: usize,
     ps: &hangar_dream::state::ProjectState,
-    sources: &BTreeMap<String, Source>,
-    catalog: Option<&BTreeMap<String, CatalogEntry>>,
+    reading: Reading<'_>,
     model: &dyn Model,
 ) -> Result<(Analysis, f64), String> {
     let limits = Limits {
@@ -615,7 +621,7 @@ async fn run_via_dream_payer(
     )
     .private();
     let payer = run::Payer::new(auth, &fallback).observed(&recorder);
-    let result = run::review::analyze_full(sources, catalog, tmp.path(), &payer, cap, model).await;
+    let result = run::review::analyze_full(reading.sources, reading.catalog, tmp.path(), &payer, cap, model).await;
     let spent = payer.spent();
     super::charge(ctx, state, &spent);
     let analysis = result.map_err(|e| e.to_string())?;
@@ -1347,9 +1353,11 @@ pub(in crate::dream) fn undo(
     {
         return Err("dream_memory_changed".into());
     }
-    // O projeto e cada camada em que a rodada gravou.
+    // O projeto e cada camada em que a rodada gravou; a rodada que falhou depois de elevar pode ter
+    // gravado só na camada.
     let places: Vec<&super::PlaceChange> = record.places.iter().filter(|p| !p.after.is_empty()).collect();
-    if places.first().is_none_or(|p| p.root != record.project) {
+    let ours = |root: &str| root == record.project || Layer::EXTRA.iter().any(|l| *root == format!("{PREFIX}{}", l.id().unwrap_or_default()));
+    if places.is_empty() || !places.iter().all(|p| ours(&p.root)) {
         return Err("dream_run_not_found".into());
     }
     let expected_evidence = format!("Sonho {}", record.run_id);

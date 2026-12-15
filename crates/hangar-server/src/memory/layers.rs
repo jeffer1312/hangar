@@ -168,8 +168,15 @@ pub(super) fn append_search(root: &Path, query: &str, limit: usize, result: &mut
     Ok(())
 }
 
-/// Notas parecidas nas três camadas para o agente ligar à que acabou de gravar.
-pub(super) fn attach_related(root: &Path, project: &Store, saved: Layer, result: &mut Value) -> Result<(), Error> {
+/// Notas parecidas nas três camadas para o agente ligar à que acabou de gravar. A nota já está
+/// gravada: falha ao ler uma camada deixa a lista vazia, sem transformar a gravação em erro.
+pub(super) fn attach_related(root: &Path, project: &Store, saved: Layer, result: &mut Value) {
+    if related(root, project, saved, result).is_err() {
+        result["related"] = json!([]);
+    }
+}
+
+fn related(root: &Path, project: &Store, saved: Layer, result: &mut Value) -> Result<(), Error> {
     let Some(note) = result.get("note") else { return Ok(()) };
     let (Some(id), Some(title)) = (note["id"].as_str(), note["title"].as_str()) else {
         return Ok(());

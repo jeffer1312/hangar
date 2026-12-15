@@ -60,9 +60,13 @@ pub fn layered(
         "Pessoal (vale em todo projeto e agente):",
         index.iter().map(|n| (index_line("pessoal", n), *n)),
         PERSONAL_MAX_CHARS,
+        false,
     );
-    let current: Vec<&Note> = project.iter().filter(|n| n.validity == Validity::Current).take(MAX_NOTES).collect();
-    out.block(Layer::Project, "Projeto:", current.iter().map(|n| (note_line(n, &mut false), *n)), PROJECT_UNTIL_CHARS);
+    // A busca traz uma nota além do limite só para avisar que há mais.
+    let current: Vec<&Note> = project.iter().filter(|n| n.validity == Validity::Current).collect();
+    let more = current.len() > MAX_NOTES;
+    let lines = current.iter().take(MAX_NOTES).map(|n| (note_line(n, &mut false), *n));
+    out.block(Layer::Project, "Projeto:", lines, PROJECT_UNTIL_CHARS, more);
     let mut others = std::collections::BTreeMap::<&str, usize>::new();
     let mut topical = Vec::new();
     for note in knowledge.iter().filter(|n| indexable(n)) {
@@ -75,7 +79,7 @@ pub fn layered(
     }
     let topics: Vec<&str> = matched.iter().map(String::as_str).filter(|t| topical.iter().any(|n| n.id.starts_with(&format!("{t}/")))).collect();
     let title = format!("Conhecimento (temas desta pasta: {}):", topics.join(", "));
-    out.block(Layer::Knowledge, &title, topical.iter().map(|n| (index_line("conhecimento", n), *n)), LAYERED_MAX_CHARS);
+    out.block(Layer::Knowledge, &title, topical.iter().map(|n| (index_line("conhecimento", n), *n)), LAYERED_MAX_CHARS, false);
     if !others.is_empty() {
         let list: Vec<String> = others.iter().map(|(t, n)| format!("{t} ({n})")).collect();
         out.push_free(&format!("\nOutros temas: {}. Consulte com memory_search.", list.join(", ")), LAYERED_MAX_CHARS);
@@ -104,7 +108,8 @@ impl Opening {
         true
     }
 
-    fn block<'a>(&mut self, layer: Layer, title: &str, lines: impl Iterator<Item = (String, &'a Note)>, limit: usize) {
+    /// `more` avisa que a lista recebida já veio cortada.
+    fn block<'a>(&mut self, layer: Layer, title: &str, lines: impl Iterator<Item = (String, &'a Note)>, limit: usize, more: bool) {
         let mut lines = lines.peekable();
         if lines.peek().is_none() {
             return;
@@ -114,7 +119,7 @@ impl Opening {
         if !self.push_free(&header, limit.saturating_sub(reserve)) {
             return;
         }
-        let mut omitted = false;
+        let mut omitted = more;
         for (line, note) in lines {
             if !self.push_free(&format!("\n{line}"), limit.saturating_sub(reserve)) {
                 omitted = true;
@@ -291,6 +296,16 @@ mod tests {
         assert!(text.contains("pessoal:decisions/p0") && text.contains("decisions/x0"));
         assert!(text.contains("memory_search"));
         assert!(layered(&[], &[], &[], &matched).0.is_empty());
+    }
+
+    #[test]
+    fn layered_opening_tells_when_the_project_has_more_notes() {
+        let project: Vec<Note> = (0..=MAX_NOTES)
+            .map(|i| note(&format!("decisions/x{i}"), "Projeto", "Curta.", Kind::Decision))
+            .collect();
+        let (text, shown) = layered(&project, &[], &[], &Default::default());
+        assert_eq!(shown.len(), MAX_NOTES);
+        assert!(!text.contains("decisions/x8") && text.ends_with(BLOCK_OMITTED), "{text}");
     }
 
     #[test]

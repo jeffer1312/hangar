@@ -1189,3 +1189,42 @@ async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every
     assert_eq!(store.get("notes/xwin").unwrap().validity, Validity::Current);
     assert!(!store.get("solutions/k").unwrap().links.contains(&rule));
 }
+
+#[tokio::test]
+async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
+    use hangar_memory::layer::{self, Layer};
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let personal = layer::open(&app.hangar_dir.join("memory"), Layer::Personal).unwrap();
+    // A elevação gravou na camada e a gravação no projeto falhou: o registro só tem a camada.
+    let note = personal
+        .save(Draft {
+            id: Some("decisions/sem-emojis".into()),
+            title: "Sem emojis".into(),
+            body: "Nunca usar emojis.".into(),
+            kind: Kind::Decision,
+            evidence: Some("Sonho r1 (de App: decisions/emojis)".into()),
+            ..Draft::default()
+        })
+        .unwrap();
+    let project = format!("{PREFIX}{}", "a".repeat(64));
+    let mut written = super::super::place("local", &format!("{PREFIX}{}", Layer::Personal.id().unwrap()), None, BTreeMap::new());
+    written.after.insert(note.id.clone(), format!("v{}", note.revision));
+    written.written = true;
+    let record = RunRecord {
+        run_id: "r1".into(),
+        project: project.clone(),
+        at: chrono::DateTime::UNIX_EPOCH,
+        cost_usd: 0.0,
+        places: vec![super::super::place("local", &project, None, BTreeMap::new()), written],
+        cursors_before: BTreeMap::new(),
+        last_dream_before: None,
+        deferred_before: BTreeMap::new(),
+    };
+    let mut saved = State::default();
+    saved.projects.entry(project).or_default().last_run_id = Some("r1".into());
+    undo(&app.hangar_dir, generation, &record, &saved).unwrap();
+    assert!(matches!(personal.get("decisions/sem-emojis"), Err(Error::NotFound)));
+}

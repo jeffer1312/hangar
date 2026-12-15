@@ -1,6 +1,6 @@
 //! Importação para as camadas Pessoal e Conhecimento, e a troca da cópia que uma importação
 //! anterior deixou no projeto.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -165,6 +165,8 @@ pub(super) fn supersede(
                 continue;
             };
             let notes = store.current_notes()?;
+            // A mesma nota pode vir de duas fontes do projeto (duas contas do Claude): troca uma vez.
+            let mut replaced = BTreeSet::new();
             for entry in entries {
                 let sig = content_sig(entry.kind, &entry.title, &entry.body);
                 let Some(new_id) = placed.get(&sig) else {
@@ -176,6 +178,9 @@ pub(super) fn supersede(
                 }) else {
                     continue;
                 };
+                if !replaced.insert(note.id.clone()) {
+                    continue;
+                }
                 let link = layer::link(Layer::Project, &note.id, layer, new_id)
                     .ok_or(Error::Invalid)?;
                 let saved = store.save(Draft {
