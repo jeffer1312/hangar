@@ -277,7 +277,6 @@ impl Handler {
         let store = self.st.assistant.store(&self.st.hangar_dir).map_err(store_error)?;
         self.st.assistant.write(&round.id, |writes| {
             let message = store.add_message(MessageKind::Assistant, text, Some(&round.id), card, Utc::now()).map_err(store_error)?;
-            writes.messages += 1;
             if notify {
                 writes.notify.push(message.id.clone());
                 writes.notify_text = Some(message.text.clone());

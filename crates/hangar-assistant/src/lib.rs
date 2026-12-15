@@ -3,6 +3,7 @@
 
 mod dispatcher;
 mod error;
+pub mod prompt;
 mod schedule;
 mod store;
 

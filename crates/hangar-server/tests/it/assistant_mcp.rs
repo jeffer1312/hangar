@@ -291,5 +291,6 @@ async fn assistant_mcp_remembers_only_when_the_owner_asked() {
     success(&round.call("assistant_remember", json!({"note": "Prefiro avisos curtos"})).await);
     let notes = store.settings().unwrap().notes;
     assert_eq!(notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Prefiro avisos curtos"]);
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1, "a nota conta: a rodada não vira \"Nada novo.\"");
     scene.shutdown().await;
 }

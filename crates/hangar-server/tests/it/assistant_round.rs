@@ -1,6 +1,7 @@
-//! A rodada do Assistente com um executor falso: silêncio, texto lido com "limit" e a segunda conta.
+//! A rodada do Assistente com um executor falso: silêncio, texto lido com "limit", a segunda conta e a parada.
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
@@ -141,4 +142,81 @@ async fn assistant_round_limit_on_every_account_is_limited() {
     assert_eq!(fake.accounts().len(), 2, "uma segunda tentativa só");
     assert_eq!(round.status, RoundStatus::Limited);
     assert_eq!(last.kind, MessageKind::System);
+}
+
+/// Pede a parada como o desligar faria e só sai quando ela chega à tentativa.
+struct Stopping(Arc<AppState>);
+
+impl Executor for Stopping {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            let mut stop = attempt.stop;
+            self.0.assistant.stop_round();
+            tokio::time::timeout(Duration::from_secs(5), stop.changed()).await.expect("a parada chega à tentativa").unwrap();
+            Err(Failure::Stopped)
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+#[tokio::test]
+async fn assistant_round_stopped_fails_and_closes_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let stopping = Stopping(state.clone());
+
+    let round = run_round(&state, &stopping, RoundTrigger::Schedule, None, now()).await.unwrap();
+    assert_eq!(round.status, RoundStatus::Failed);
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let last = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!((last.kind, last.text.as_str()), (MessageKind::System, "Rodada interrompida."));
+    assert!(state.assistant.end_round(&round.id).is_none(), "o token da rodada parada não vale mais");
+
+    let fake = Fake::new(Vec::new(), vec![(vec![SUCCESS], 0, "")]);
+    let (next, _) = self::round(&state, &fake).await;
+    assert_eq!(next.status, RoundStatus::Done, "a parada vale só para a rodada em curso");
+}
+
+/// Grava pelo MCP, como o modelo faria, e então bate no limite.
+struct PostsThenLimited {
+    state: Arc<AppState>,
+    runs: Mutex<usize>,
+}
+
+impl Executor for PostsThenLimited {
+    fn run<'a>(&'a self, _attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            *self.runs.lock().unwrap() += 1;
+            let store = self.state.assistant.store(&self.state.hangar_dir).unwrap();
+            let round = store.last_round().unwrap().expect("a rodada já foi aberta");
+            self.state.assistant.write(&round.id, |_| Ok(())).unwrap();
+            Ok(Output { code: 1, stdout: String::new(), stderr: LIMIT_STDERR.to_owned() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(two_accounts()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+#[tokio::test]
+async fn assistant_round_limit_after_a_write_does_not_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let posts = PostsThenLimited { state: state.clone(), runs: Mutex::new(0) };
+
+    let round = run_round(&state, &posts, RoundTrigger::Schedule, None, now()).await.unwrap();
+    assert_eq!(*posts.runs.lock().unwrap(), 1, "a outra conta repetiria o que já foi gravado");
+    assert_eq!(round.status, RoundStatus::Limited);
 }

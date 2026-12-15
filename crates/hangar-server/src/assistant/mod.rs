@@ -28,7 +28,7 @@ pub struct ActiveRound {
 /// O que a rodada gravou pelo MCP: o fim dela decide entre a linha `quiet` e o push.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoundWrites {
-    /// Mensagens e cartões gravados.
+    /// Gravações aceitas: mensagens, cartões e notas.
     pub messages: usize,
     /// Ids das mensagens gravadas com `notify`, na ordem.
     pub notify: Vec<String>,
@@ -46,12 +46,20 @@ pub struct Assistant {
     store: OnceLock<Arc<Store>>,
     rounds: Mutex<HashMap<String, Grant>>,
     changed: watch::Sender<u64>,
+    /// Muda a cada `stop_round`; a rodada em curso para quando ele muda.
+    stop: watch::Sender<u64>,
     dispatch: OnceLock<DispatchHandle>,
 }
 
 impl Default for Assistant {
     fn default() -> Self {
-        Self { store: OnceLock::new(), rounds: Mutex::default(), changed: watch::Sender::new(0), dispatch: OnceLock::new() }
+        Self {
+            store: OnceLock::new(),
+            rounds: Mutex::default(),
+            changed: watch::Sender::new(0),
+            stop: watch::Sender::new(0),
+            dispatch: OnceLock::new(),
+        }
     }
 }
 
@@ -64,6 +72,16 @@ impl Assistant {
     /// Avisa quem segue `changed`; as rotas que gravam no Assistente também chamam.
     pub fn mark_changed(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Para a rodada em curso (desligar o Assistente): ela termina `failed`, sem push. A seguinte roda normal.
+    pub fn stop_round(&self) {
+        self.stop.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// O sinal de parada visto a partir de agora: `changed()` só acorda num `stop_round` posterior.
+    pub(crate) fn stop_signal(&self) -> watch::Receiver<u64> {
+        self.stop.subscribe()
     }
 
     /// O despachante desta máquina, depois da subida (`spawn`): `settings_changed` e `request`.
@@ -98,6 +116,11 @@ impl Assistant {
         self.rounds().remove(round_id).map(|grant| grant.writes)
     }
 
+    /// O que a rodada aberta já gravou.
+    pub(crate) fn writes(&self, round_id: &str) -> Option<RoundWrites> {
+        self.rounds().get(round_id).map(|grant| grant.writes.clone())
+    }
+
     pub(crate) fn round_for_token(&self, token: &[u8]) -> Option<ActiveRound> {
         if token.is_empty() {
             return None;
@@ -115,10 +138,15 @@ impl Assistant {
     /// Grava pela rodada só enquanto ela está aberta. O registro fica preso durante a gravação: o
     /// `end_round` espera a que está em curso, e depois dele nada entra (Parar ou prazo no meio de uma
     /// chamada).
-    pub(crate) fn write<T>(&self, round_id: &str, write: impl FnOnce(&mut RoundWrites) -> Result<T, String>) -> Result<T, String> {
+    ///
+    /// # Errors
+    ///
+    /// `ROUND_CLOSED` com a rodada fechada, ou o erro da própria gravação.
+    pub fn write<T>(&self, round_id: &str, write: impl FnOnce(&mut RoundWrites) -> Result<T, String>) -> Result<T, String> {
         let mut rounds = self.rounds();
         let grant = rounds.get_mut(round_id).ok_or_else(|| ROUND_CLOSED.to_owned())?;
         let out = write(&mut grant.writes)?;
+        grant.writes.messages += 1;
         drop(rounds);
         self.mark_changed();
         Ok(out)
