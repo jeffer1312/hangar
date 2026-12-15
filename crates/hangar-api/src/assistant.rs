@@ -179,6 +179,44 @@ pub struct Note {
     pub at: String,
 }
 
+impl Settings {
+    /// Ligado e no Beta: só assim roda rodada, há próximo horário e a máquina disputa ser a dona.
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.enabled && self.beta
+    }
+}
+
+/// A chave da máquina dona: entre as máquinas com `Settings::active`, fica a de menor chave. `enabled_at` ausente
+/// vem antes de qualquer data (ligou antes de existir o campo), depois a data, e o nome da máquina desempata.
+#[must_use]
+pub fn owner_key<'a>(settings: &'a Settings, machine: &'a str) -> (Option<&'a str>, &'a str) {
+    (settings.enabled_at.as_deref(), machine)
+}
+
+/// `GET /api/assistant`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    pub settings: Settings,
+    /// A máquina que respondeu.
+    pub machine: String,
+    pub running: bool,
+    /// Próxima rodada agendada (RFC 3339, UTC), contada no fuso da máquina; só com `Settings::active`.
+    pub next_run_at: Option<String>,
+    pub integrations: Vec<Integration>,
+}
+
+/// O evento `assistant` do SSE da lista; só o dono recebe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListEvent {
+    /// Houve gravação: a tela pede as mensagens depois da última que conhece (`after`). A primeira publicação só conta.
+    pub messages_changed: bool,
+    pub open_cards: usize,
+    /// Há rodada em curso; o evento sai também quando ela começa.
+    pub running: bool,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
