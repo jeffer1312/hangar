@@ -1269,7 +1269,7 @@ pub(crate) fn sanitize(note: &mut Note) -> Result<(), Error> {
 }
 
 // Dentro de pasta, `rev`, `undone` e `deleted` colidiriam com as refs da nota plana de mesmo nome.
-fn valid_segment(seg: &str) -> bool {
+pub(crate) fn valid_segment(seg: &str) -> bool {
     valid_name(seg) && !matches!(seg, "rev" | "undone" | "deleted")
 }
 

@@ -99,7 +99,7 @@ impl Note {
             let Some(resolved) = resolve_target(&self.id, target) else {
                 continue;
             };
-            if resolved != self.id && valid_id(&resolved) {
+            if resolved != self.id && (valid_id(&resolved) || crate::layer::valid_qualified(&resolved)) {
                 relations.insert(Relation {
                     id: resolved,
                     kind: "link".into(),
@@ -119,19 +119,28 @@ fn resolve_target(source_id: &str, target: &str) -> Option<String> {
     } else {
         Vec::new()
     };
+    // Subir além da raiz do store só vale para a pasta reservada de uma camada, um nível acima.
+    let mut layer = None;
+    let mut escaped = false;
     for piece in md_path.trim_start_matches('/').split('/') {
         match piece {
             "" | "." => {}
+            ".." if parts.is_empty() && !escaped && layer.is_none() => escaped = true,
             ".." => {
                 parts.pop()?;
             }
+            seg if escaped && layer.is_none() => layer = Some(crate::layer::Layer::from_dir(seg)?),
             seg => parts.push(seg),
         }
     }
-    if parts.is_empty() {
+    if parts.is_empty() || escaped && layer.is_none() {
         return None;
     }
-    Some(parts.join("/"))
+    let local = parts.join("/");
+    Some(match layer {
+        Some(layer) => crate::layer::qualify(layer, &local),
+        None => local,
+    })
 }
 
 // Ambas as direções vêm ordenadas por ID e tipo.
