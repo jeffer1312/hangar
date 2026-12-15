@@ -183,6 +183,40 @@ a{color:var(--text);text-decoration:none}
 .step p{color:var(--secondary)}
 .step .mono{font-size:14px;line-height:20px;color:var(--accent)}
 
+#tutorials{padding-block:clamp(56px,7vw,88px);scroll-margin-top:-32px}
+.tutorial-link{color:var(--mint);font-weight:500;display:inline-flex;align-items:center;gap:8px;min-height:44px}
+.tutorial-link:hover{text-decoration:underline;text-underline-offset:4px}
+.tutorial-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;list-style:none;padding:0;margin:0}
+.tutorial{display:block;color:var(--text);background:var(--surface);border:1px solid var(--line-strong);border-radius:16px;overflow:hidden}
+.tutorial-cover{position:relative;display:block;aspect-ratio:16/9;overflow:hidden;background:var(--petrol)}
+.tutorial-cover img,.tutorial-cover video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.tutorial-cover video{opacity:0;pointer-events:none}
+.tutorial-cover video.playing{opacity:1}
+.tutorial-time{position:absolute;right:10px;bottom:10px;color:white;background:var(--petrol);border-radius:6px;font:500 13px/1.4 var(--mono);padding:3px 7px}
+.tutorial-info{display:flex;align-items:center;gap:12px;padding:16px 18px;min-height:82px}
+.tutorial-info .mono{color:var(--mint);font-size:14px}
+.tutorial-title{font-size:clamp(17px,1.65vw,22px);font-weight:500;line-height:1.2;letter-spacing:-.02em;text-wrap:balance}
+.tutorial-play{margin-left:auto;flex:none;display:grid;place-items:center;width:42px;height:42px;background:var(--petrol);color:var(--mint);border-radius:50%}
+.tutorial-play::before{content:"";border:8px solid transparent;border-left:12px solid currentColor;margin-right:-12px}
+.tutorial:is(:hover,:focus-visible){border-color:var(--mint)}
+.tutorial:is(:hover,:focus-visible) .tutorial-play{background:var(--mint);color:var(--petrol)}
+html:has(.tutorial-dialog[open]){overflow:hidden}
+.tutorial-dialog{color:var(--text);background:var(--surface);padding:0;border:0;border-radius:16px;overflow:auto;max-height:94dvh;max-width:94vw;width:min(1120px,calc((94dvh - 72px)*16/9))}
+.tutorial-dialog.portrait{width:min(94vw,calc((94dvh - 72px)*9/16))}
+.tutorial-dialog::backdrop{background:rgb(3 9 13/.86)}
+.tutorial-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 10px 10px 18px}
+.hg .tutorial-bar h3{font-size:18px;line-height:1.18}
+.tutorial-bar button{width:44px;height:44px;cursor:pointer;border:0;border-radius:50%;background:var(--raised);color:var(--text);font:24px/1 var(--sans)}
+.tutorial-dialog video{display:block;width:100%;aspect-ratio:16/9;background:black}
+.tutorial-dialog.portrait video{aspect-ratio:9/16}
+.tutorial-error{padding:16px}
+.tutorial-dialog:has(.tutorial-error:not([hidden])) video{display:none}
+@media (max-width:1050px){.nav .tutorial-nav{display:none}.tutorial-info{padding:12px;gap:8px}.tutorial-list{gap:12px}}
+@media (max-width:760px){.tutorial-list{grid-template-columns:1fr;gap:24px}.tutorial-info{padding:12px 16px;min-height:68px}.tutorial-title{font-size:20px}}
+@media (prefers-reduced-motion:no-preference){
+  .tutorial-cover video{transition:opacity .2s var(--ease)}
+  .tutorial-play{transition:background .2s var(--ease),color .2s var(--ease)}
+}
 .center{text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center}
 .center .body-lg{max-width:560px}
 .dl-grid{margin-top:40px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}

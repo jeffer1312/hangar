@@ -30,8 +30,8 @@ export function VaultAnimation({ width }: { width: number }) {
     {/* O cartão fica no layout mesmo invisível: a altura dele não muda de um quadro para outro. */}
     <Animated.View style={[styles.card, card]}>
       <VaultApprovalRows
-        request={{ entry_name: m.vault_app_news_entry(), origin: m.vault_app_news_origin(), target: m.vault_app_news_command(), reason: '' }}
-        allowPressed={t >= PRESS} onAllow={noop} onDeny={noop} />
+        request={{ entry_name: m.vault_app_news_entry(), origin: m.vault_app_news_origin(), use: 'exec', target: m.vault_app_news_command(), reason: '' }}
+        allowPressed={t >= PRESS} compact onAllow={noop} onDeny={noop} />
     </Animated.View>
     <Animated.View style={[styles.result, result]}>
       <MachineGroup>

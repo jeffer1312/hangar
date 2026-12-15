@@ -13,9 +13,11 @@ const panel = (...ids: string[]): QueuePanel => ({ actions: true, entries: ids.m
 describe('queuePanel', () => {
   it('lê o evento do servidor e recusa forma torta', () => {
     expect(parseQueuePanel({ entries: [{ id: 'a', text: 'x', ts: 2 }], actions: true }))
-      .toEqual({ actions: true, entries: [{ id: 'a', text: 'x', ts: 2 }] });
+      .toEqual({ actions: true, steer: true, entries: [{ id: 'a', text: 'x', ts: 2 }] });
     expect(parseQueuePanel({ entries: 'x' })).toBeNull();
-    expect(parseQueuePanel({ entries: [{ id: 1 }], actions: true })).toEqual({ actions: true, entries: [] });
+    expect(parseQueuePanel({ entries: [{ id: 1 }], actions: true })).toEqual({ actions: true, steer: true, entries: [] });
+    // Agente fora do ar: tirar, editar e mover seguem; orientar não.
+    expect(parseQueuePanel({ entries: [], actions: true, steer: false })).toEqual({ actions: true, steer: false, entries: [] });
   });
   it('sem o evento, deriva só as que esperam e sem ações', () => {
     const events = [q('a'), q('b', { queued_delivered: true }), q('c', { desistiu: true }), { kind: 'user_msg', id: 'real', text: 'x' } as ChatEvent];

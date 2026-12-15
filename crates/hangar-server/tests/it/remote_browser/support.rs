@@ -64,7 +64,7 @@ pub async fn isolated_with_timeout(test: &str, deadline: Duration, inspect: impl
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("TMPDIR", root.path().join("tmp"))
         .env("CLAUDE_CONFIG_DIR", home.join(".claude")).env("CODEX_HOME", home.join(".codex"))
-        .env("CP_CLAUDE_CONFIG_DIRS", home.join(".claude")).env("HANGAR_LIST_DIRS", dirs_json(&home))
+        .env("CP_CLAUDE_CONFIG_DIRS", home.join(".claude")).env("HANGAR_LIST_DIRS", crate::fake::dirs_json(&home))
         .env("HANGAR_SHARES_FILE", home.join("shares.json"))
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
     let output = tokio::time::timeout(deadline, command.output()).await
@@ -80,12 +80,6 @@ pub async fn isolated_with_timeout(test: &str, deadline: Duration, inspect: impl
     // O filho já saiu: nenhuma tarefa dele pode escrever depois desta conferência.
     inspect(root.path());
     true
-}
-
-fn dirs_json(home: &Path) -> String {
-    json!({"home":home,"claude":home.join(".claude"),"codex_home":home.join(".codex"),
-        "pi_sessions":home.join(".pi/agent/sessions"),"omp_config":home.join(".omp"),
-        "omp_agent":home.join(".omp/agent"),"kimi_home":home.join(".kimi-code")}).to_string()
 }
 
 #[cfg(unix)]
@@ -287,7 +281,7 @@ exec '{discovery}' "$@"
         let source = root.path().join("home/.claude");
         std::fs::rename(source.join("projects"), home.join(".claude/projects")).unwrap();
         std::fs::rename(source.join(".hangar-state"), home.join(".claude/.hangar-state")).unwrap();
-        let dirs = parse_dirs(&dirs_json(&home));
+        let dirs = parse_dirs(&crate::fake::dirs_json(&home));
         let upstream = RefusingServer::new().await;
         let cfg = Config { listen: "127.0.0.1:0".parse().unwrap(),
             internal_secret: SECRET.into(), auth_token: OWNER.into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1") };

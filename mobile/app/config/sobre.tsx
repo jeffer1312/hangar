@@ -15,6 +15,7 @@ import { toast } from '../../src/ui/Toast';
 import { useServers } from '../../src/stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { setTipsOff, useTour } from '../../src/features/tour/store';
+import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { PRIVACY_URL } from '../../src/features/config/privacy';
 const REPO = 'https://github.com/jeffer1312/hangar';
 const SPONSOR_URL = 'https://pmedico.com';
@@ -72,8 +73,10 @@ export default function Sobre() {
         </SectionCard>
       ) : null}
       <SectionCard icon="Sparkles" title={m.native_tour_replay()}>
-        <SettingsRow title={m.native_tours_menu_title()} description={m.mobile_tours_intro()}
-          onPress={() => router.push('/tours' as never)} />
+        <TourAnchor id="settings-tutorials">
+          <SettingsRow title={m.native_tours_menu_title()} description={m.mobile_tours_intro()}
+            onPress={() => router.push('/tours' as never)} />
+        </TourAnchor>
         <SettingsRow title={m.native_tour_tips_show()} description={m.mobile_tour_tips_desc()}
           right={<Switch accessibilityLabel={m.native_tour_tips_show()} value={tipsOn} onValueChange={(on) => setTipsOff(!on)} />} />
       </SectionCard>

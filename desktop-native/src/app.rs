@@ -229,6 +229,7 @@ mod artifacts;
 mod stats;
 mod search;
 mod topbar;
+mod tutorials;
 mod voice_ui;
 mod quotes;
 mod questions;

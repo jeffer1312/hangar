@@ -3352,3 +3352,111 @@ fn a_completed_or_interrupted_turn_emits_its_stop() {
         assert_eq!(stops(&effects),vec![(want,Some("turn-1".into()),1_800_000_012.0)],"{status}");
     }
 }
+
+fn turn_running(engine:&mut Engine) {
+    let start = frames(&engine.command(op("first",OperationKind::Input,json!({"text":"primeira"})),clock(11.0)).unwrap())[0].clone();
+    assert_eq!(start["method"],"turn/start");
+    line(engine,json!({"id":start["id"],"result":{"turn":{"id":"turn-1","status":"inProgress"}}}),11.5);
+}
+fn steered(engine:&mut Engine,operation:&str,text:&str,time:f64) -> Vec<Effect> {
+    let steer = frames(&engine.command(op(operation,OperationKind::Steer,json!({"text":text})),clock(time)).unwrap())[0].clone();
+    assert_eq!(steer["method"],"turn/steer");
+    line(engine,json!({"id":steer["id"],"result":{"turnId":"turn-1"}}),time + 0.1)
+}
+fn turn_ended(engine:&mut Engine,status:&str,time:f64) -> Vec<Effect> {
+    line(engine,json!({"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":status}}}),time)
+}
+fn redelivered(effects:&[Effect]) -> Vec<(String,String)> {
+    effects.iter().filter_map(|e|match e { Effect::Redeliver { operation_id,text }=>Some((operation_id.clone(),text.clone())),_=>None }).collect()
+}
+fn consumed(effects:&[Effect],operation:&str) -> bool {
+    effects.iter().any(|e|matches!(e,Effect::InputConsumed { operation_id } if operation_id == operation))
+}
+
+#[test]
+fn lost_steer_an_unread_steer_goes_back_to_the_queue_when_the_turn_is_stopped() {
+    let mut engine = engine();
+    turn_running(&mut engine);
+    let accepted = steered(&mut engine,"steer-1","ta travado?",12.0);
+    assert!(!consumed(&accepted,"steer-1"),"o ok do turn/steer só põe a entrada no buffer do turno");
+    let ended = turn_ended(&mut engine,"interrupted",200.0);
+    assert_eq!(redelivered(&ended),vec![("steer-1".to_owned(),"ta travado?".to_owned())]);
+}
+
+#[test]
+fn lost_steer_a_steer_the_codex_read_is_not_sent_again() {
+    let mut engine = engine();
+    turn_running(&mut engine);
+    steered(&mut engine,"steer-1","ta travado?",12.0);
+    let read = line(&mut engine,json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1",
+        "item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"ta travado?"}]}}}),13.0);
+    assert!(consumed(&read,"steer-1"),"a mensagem do usuário no turno é a leitura da entrada");
+    assert!(redelivered(&turn_ended(&mut engine,"interrupted",200.0)).is_empty());
+}
+
+#[test]
+fn lost_steer_an_unread_steer_goes_back_to_the_queue_when_the_process_dies() {
+    let mut engine = engine();
+    turn_running(&mut engine);
+    steered(&mut engine,"steer-1","ta travado?",12.0);
+    let died = line(&mut engine,json!({"type":"cano_saiu","rc":-9}),200.0);
+    assert_eq!(redelivered(&died),vec![("steer-1".to_owned(),"ta travado?".to_owned())]);
+}
+
+#[test]
+fn lost_steer_a_card_answer_put_in_a_stopped_turn_is_sent_again() {
+    let mut engine = bare_engine();
+    let store = identified(&mut engine);
+    turn_running(&mut engine);
+    let request = ask_async(&mut engine,"q-1","Qual tema?",11.8);
+    let token = async_token(&engine,&store,&request);
+    let answer = frames(&engine.command(RuntimeCommand { operation_id:"answer-1".into(),kind:OperationKind::AnswerQuestions,
+        payload:json!({"request_id":request,"interaction_id":token,"steer":true,
+            "answers":[{"question_id":"answer","kind":"option","indices":[0]}]}) },clock(12.0)).unwrap())[0].clone();
+    assert_eq!(answer["method"],"turn/steer");
+    line(&mut engine,json!({"id":answer["id"],"result":{"turnId":"turn-1"}}),12.1);
+    let ended = turn_ended(&mut engine,"interrupted",200.0);
+    assert_eq!(redelivered(&ended),vec![("answer-1".to_owned(),"> Qual tema?\n\nA".to_owned())]);
+}
+
+#[test]
+fn lost_steer_a_silent_turn_is_stopped_by_itself() {
+    let interrupts = |effects:&[Effect]| frames(effects).into_iter().filter(|f|f["method"] == "turn/interrupt").collect::<Vec<_>>();
+    let mut silent = engine();
+    turn_running(&mut silent);
+    assert!(interrupts(&silent.apply(EngineInput::Tick,clock(130.0)).unwrap()).is_empty(),"dois minutos calado ainda é turno pensando");
+    let stopped = interrupts(&silent.apply(EngineInput::Tick,clock(1000.0)).unwrap());
+    assert_eq!(stopped.len(),1,"turno sem evento nenhum é destravado sozinho");
+    assert_eq!(stopped[0]["params"]["turnId"],"turn-1");
+
+    let mut busy = engine();
+    turn_running(&mut busy);
+    line(&mut busy,json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1",
+        "item":{"type":"commandExecution","id":"c-1","processId":"p-1","command":"sleep 900","commandActions":[]}}}),12.0);
+    assert!(interrupts(&busy.apply(EngineInput::Tick,clock(1000.0)).unwrap()).is_empty(),"comando rodando calado não é turno travado");
+}
+
+#[test]
+fn lost_steer_a_steer_read_before_its_ok_is_not_sent_again() {
+    let mut engine = engine();
+    turn_running(&mut engine);
+    let steer = frames(&engine.command(op("steer-1",OperationKind::Steer,json!({"text":"ta travado?"})),clock(12.0)).unwrap())[0].clone();
+    // A notificação da leitura e a resposta do pedido saem por caminhos diferentes do Codex: a leitura pode vir antes.
+    line(&mut engine,json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1",
+        "item":{"type":"userMessage","id":"u-1","content":[{"type":"text","text":"ta travado?"}]}}}),12.05);
+    let accepted = line(&mut engine,json!({"id":steer["id"],"result":{"turnId":"turn-1"}}),12.1);
+    assert!(consumed(&accepted,"steer-1"),"lida antes do ok, a entrada já está entregue");
+    assert!(redelivered(&turn_ended(&mut engine,"interrupted",200.0)).is_empty());
+}
+
+#[test]
+fn lost_steer_a_steer_equal_to_the_turn_prompt_still_goes_back_unread() {
+    let mut engine = engine();
+    turn_running(&mut engine);
+    // A mensagem que abriu o turno aparece lida; o steer de mesmo texto ainda não.
+    line(&mut engine,json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1",
+        "item":{"type":"userMessage","id":"u-0","content":[{"type":"text","text":"primeira"}]}}}),11.6);
+    let accepted = steered(&mut engine,"steer-1","primeira",12.0);
+    assert!(!consumed(&accepted,"steer-1"),"a leitura da abertura do turno não é a do steer");
+    assert_eq!(redelivered(&turn_ended(&mut engine,"interrupted",200.0)),vec![("steer-1".to_owned(),"primeira".to_owned())]);
+}

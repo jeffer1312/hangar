@@ -1792,7 +1792,8 @@ impl Hangar {
     }
 
     pub(super) fn render_connect(&mut self, cx: &mut Context<Self>) -> SettingsPage {
-        let mut header = PageHeader::new(Page::Connect.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()));
+        let mut header = PageHeader::new(Page::Connect.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
+            .action(tutorials::connect());
         // Fora do "ligado" a página é um formulário ou um aviso: fica na largura de leitura, encostada à esquerda.
         let narrow = |page: Div| page.w_full().max_w(px(720.));
         let mut page = div().flex().flex_col().gap_4();

@@ -57,6 +57,14 @@ export function discardsHeld(e: ChatEvent, problem?: string | null): boolean {
   return holdsQueue(e, problem) && problem !== 'terminal_input_delivery_composer_busy';
 }
 
+/** Mesmo evento com os mesmos campos: chaves iguais, valor idêntico ou objeto de mesmo conteúdo. */
+export function sameEvent(a: ChatEvent, b: ChatEvent): boolean {
+  const keys = Object.keys(a) as (keyof ChatEvent)[];
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && (
+    Object.is(a[key], b[key])
+    || (typeof a[key] === 'object' && typeof b[key] === 'object' && JSON.stringify(a[key]) === JSON.stringify(b[key]))));
+}
+
 export function queuedMessages(events: ChatEvent[], provider?: string | null, headless = false): ChatEvent[] {
   return events.filter(e => waitsInQueue(e, provider, headless));
 }
@@ -114,11 +122,13 @@ const TRUNCATED_TS_SLACK_S = 1;
 /** Mensagem real que chegou pelo REST aposenta a bolha da fila dona da linha, como o caminho do SSE
  *  (Chat.svelte). Só reais que não estavam na tela, e só bolhas enfileiradas antes dela; a real cuja
  *  bolha o Chat já aposentou (`retiredBefore`) não leva outra junto. */
-function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, retiredBefore: ChatEvent[], eligibleQueued?: ReadonlySet<string>):
-  { events: ChatEvent[]; retired: string[] } {
+function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, retiredBefore: ChatEvent[], eligibleQueued?: ReadonlySet<string>,
+  unsureOwners: ChatEvent[] = []): { events: ChatEvent[]; retired: string[] } {
   let out = events;
   const retired: string[] = [];
   let pending = retiredBefore.filter((e) => !!e.text);
+  let unsure = unsureOwners.filter((e) => !!e.text);
+  const retire = (i: number) => { retired.push(out[i].id); out = [...out.slice(0, i), ...out.slice(i + 1)]; };
   for (const real of events) {
     if (real.kind !== 'user_msg' || !real.text || real.id.startsWith('queued-') || !fresh.has(real.id)) continue;
     const consumed = donoDaLinha(real.text, pending.map((e) => e.text!));
@@ -126,10 +136,12 @@ function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, 
     const filas = out.flatMap((e, i) => (e.kind === 'user_msg' && e.id.startsWith('queued-') && e.text
       && (!eligibleQueued || eligibleQueued.has(e.id))
       && (real.ts == null || e.queued_ts == null || real.ts + (e.queued_delivered === true && Number.isInteger(real.ts) ? TRUNCATED_TS_SLACK_S : 0) >= e.queued_ts) ? [{ i, text: e.text }] : []));
+    // Bolha que saiu da tela com o mesmo texto deixa a dona incerta: nenhuma da cauda sai por adivinhação. A
+    // confirmação do servidor (`queued_confirmed`) tira depois a que de fato virou esta mensagem.
+    const own = donoDaLinha(real.text, unsure.map((e) => e.text!));
+    if (own >= 0) { unsure = unsure.filter((_, i) => i !== own); continue; }
     const dono = donoDaLinha(real.text, filas.map((f) => f.text));
-    if (dono < 0) continue;
-    retired.push(out[filas[dono].i].id);
-    out = [...out.slice(0, filas[dono].i), ...out.slice(filas[dono].i + 1)];
+    if (dono >= 0) retire(filas[dono].i);
   }
   return { events: out, retired };
 }
@@ -149,7 +161,9 @@ export function mergeHistoryWithLive(
 }
 
 /** Igual ao `mergeHistoryWithLive`, devolvendo também as bolhas da fila aposentadas: quem chama as
- *  soma ao que já retirou, para a reconexão do SSE não devolvê-las. */
+ *  soma ao que já retirou, para a reconexão do SSE não devolvê-las. `dropStaleQueued`: na costura, a bolha
+ *  da fila de `cachedEvents` que o servidor não devolve mais sai (a fila mudou com a tela fora do ar), e a
+ *  que ele devolve vem com os campos dele. */
 export function mergeHistoryWithLiveRetiring(
   history: ChatEvent[],
   current: ChatEvent[],
@@ -158,6 +172,7 @@ export function mergeHistoryWithLiveRetiring(
     removedIds?: ReadonlySet<string>;
     cachedEvents?: ReadonlySet<ChatEvent>;
     retireQueuedFromCurrent?: boolean;
+    dropStaleQueued?: boolean;
   } = {},
 ): { events: ChatEvent[]; retired: string[] } {
   const removed = options.removedIds ?? new Set<string>();
@@ -167,6 +182,7 @@ export function mergeHistoryWithLiveRetiring(
   const fresh = new Set(clean.filter(e => !onScreen.has(e.id)).map(e => e.id));
   current = current.filter(e => !removed.has(e.id));
   let merged: ChatEvent[];
+  let gone: (e: ChatEvent) => boolean = () => false;
   if (!hasSeam(clean, current)) {
     const live = options.preserveNoSeam
       ? current
@@ -176,6 +192,8 @@ export function mergeHistoryWithLiveRetiring(
     merged = [...clean, ...live];
   } else {
     const historyIds = new Set(clean.map(e => e.id));
+    const stale = options.dropStaleQueued ? options.cachedEvents : undefined;
+    gone = (e: ChatEvent) => !!stale?.has(e) && e.id.startsWith('queued-') && !historyIds.has(e.id);
     const positions = new Map(current.map((e, i) => [e.id, i]));
     const first = current.findIndex(e => historyIds.has(e.id));
     // A fila também chega por SSE; um eco novo não é parte do histórico anterior à cauda.
@@ -187,16 +205,26 @@ export function mergeHistoryWithLiveRetiring(
       const position = positions.get(event.id);
       if (position !== undefined) {
         while (cursor < position) {
-          const preceding = current[cursor++];
+          const index = cursor++;
+          const preceding = current[index];
+          // Antes da costura a cauda do servidor não cobre: a bolha dali fica.
+          if (index > first && gone(preceding)) continue;
           if (!historyIds.has(preceding.id) && !precedingIds.has(preceding.id)) merged.push(preceding);
         }
         cursor = Math.max(cursor, position + 1);
       }
-      merged.push(position === undefined ? event : current[position]);
+      const changed = position !== undefined && stale?.has(current[position]) && event.id.startsWith('queued-')
+        && !sameEvent(event, current[position]);
+      merged.push(position === undefined || changed ? event : current[position]);
     }
-    merged.push(...current.slice(cursor).filter(e => !historyIds.has(e.id)));
+    merged.push(...current.slice(cursor).filter(e => !historyIds.has(e.id) && !gone(e)));
   }
   const events = merged.filter(e => !removed.has(e.id));
   // Filas que vieram no próprio REST podem ser posteriores às mensagens reais dele.
-  return retireQueuedCoveredBy(events, fresh, retiredBefore, options.retireQueuedFromCurrent ? onScreen : undefined);
+  // A que sumiu da cauda não é aposentada: se ainda estiver na fila, o reenvio do SSE a traz de volta. Ela segue
+  // como dona possível da mensagem real de mesmo texto, para não aposentar a outra no lugar dela.
+  // Só as que saíram da tela; o estado de entrega delas é de antes do fundo, então ficam como donas possíveis.
+  const shownAfter = new Set(events);
+  const dropped = current.filter((e) => gone(e) && !shownAfter.has(e));
+  return retireQueuedCoveredBy(events, fresh, retiredBefore, options.retireQueuedFromCurrent ? onScreen : undefined, dropped);
 }

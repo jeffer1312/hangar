@@ -1328,7 +1328,7 @@ mod tests {
         assert!(chat.queue_panel().entries.is_empty());
         chat.take_unsynced();
         let entry = crate::queue_panel::QueueEntry { id: "a".into(), text: "um".into(), ts: None };
-        chat.set_queue_panel(Some(crate::queue_panel::QueuePanel { entries: vec![entry], actions: true }));
+        chat.set_queue_panel(Some(crate::queue_panel::QueuePanel { entries: vec![entry], actions: true, steer: true }));
         assert_eq!(chat.take_unsynced(), 1);
         assert!(chat.queue_panel().actions);
         chat.set_queue_panel(Some(crate::queue_panel::QueuePanel::default()));

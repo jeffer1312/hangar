@@ -25,6 +25,7 @@ import { groupHex } from './SessionSection';
 import type { ListGroup } from './sessionSections';
 import { createForegroundReturnTracker } from '../../net/foregroundTracker';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PILL_DO_ESTADO: Record<State, 'working' | 'idle' | 'input' | 'dead'> = {
@@ -205,7 +206,10 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
             <Text style={[styles.emptyTxt, { color: muted }]}>{m.comum_carregando()}</Text>
           </View>
         ) : failed.length === 0 ? (
-          <Text style={[styles.emptyTxt, styles.emptyPad, { color: muted }]}>{m.conversas_vazio()}</Text>
+          <View style={styles.emptyPad}>
+            <Text style={[styles.emptyTxt, { color: muted }]}>{m.conversas_vazio()}</Text>
+            <FirstChatTutorial />
+          </View>
         ) : null
       }
       ListFooterComponent={

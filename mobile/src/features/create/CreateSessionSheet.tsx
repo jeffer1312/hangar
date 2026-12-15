@@ -26,6 +26,7 @@ import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { antigravityAccountLabel } from '../accounts/antigravity';
 import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
 import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
+import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
 import { semEsforco } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
 import { useServers } from '../../stores/servers';
@@ -1461,7 +1462,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         ))}
       </View>
     </View>
-  ) : null;
+  ) : layout === 'conversation' ? <FirstChatTutorial serverId={active.id} /> : null;
 
   const blocked = contextBusy || retomando || !!retomavel || (!!picked && !codexReady);
   const branchBlocked = !!(worktree?.new_branch && branchTaken);

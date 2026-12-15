@@ -49,6 +49,18 @@ Tudo em `/assets/media/` (vídeos, capas, imagens, `og.png`) sai `immutable` por
 de `media/` precisa do mesmo tratamento. Endereço que não existe cai no `static/404.html` (sem ele o Pages
 responderia com o `index.html` e status 200, e um CSS apagado viraria HTML guardado como imutável).
 
+## Tutoriais que os apps abrem
+
+O menu de ajuda abre `/#tutorials`. Os atalhos usam `/#tutorial-install`,
+`/#tutorial-first-chat` e `/#tutorial-connect`. Em inglês, troque `/` por `/en/`.
+Preserve esses endereços ao atualizar os vídeos. Publique o site antes de distribuir
+os apps com esses atalhos.
+
+As capas, prévias mudas e versões horizontal e vertical ficam em
+`site/media/tutorials/`. Ao substituir um vídeo, mude a versão nos nomes dos arquivos
+e nas referências de `site/src/page.html`. Confira a duração no cartão. O player escolhe
+o formato ao abrir e aguarda o toque para tocar quando a pessoa vem do app.
+
 ## Regravar vídeos
 
 Só Linux/Hyprland. Abre janelas na tela de quem grava.
