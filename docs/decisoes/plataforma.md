@@ -602,7 +602,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **A sessão sabe de onde o dono escreveu, sem marca na conversa.** O envio da pessoa leva
   `X-Hangar-Client` (`desktop`, `ios`, `android`, `pwa`; sem ele, o user-agent do app do celular), e o
   `/input` do dono grava a origem em `~/.hangar/origem-mensagens.json` (`hangar_agent_hooks::origin`)
-  ANTES da entrega. O `nav-hook` põe uma linha só no contexto do agente: celular, desktop desta ou de
+  ANTES da entrega; cada registro vale para uma mensagem só (o gancho o consome, entrega que falha o
+  tira). O `nav-hook` põe uma linha só no contexto do agente: celular, desktop desta ou de
   outra máquina; recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
   prefixo. `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o
   celular só avisa, e a tool avisa a sessão; o recado de pergunta de filha leva os caminhos que ela
@@ -8709,8 +8710,11 @@ conversa (o leitor do transcript trata `hook_additional_context` como anexo sile
   a última mensagem diz melhor onde ele está.
 
 O registro guarda as 40 mensagens mais novas do dono com sessão, app, se o app está na máquina da sessão
-(pedido de loopback sem `X-Forwarded-For`) e o começo da mensagem (80 caracteres, espaços juntados). O
+(cliente de loopback pela regra de proxy confiável do servidor) e o começo da mensagem (80 caracteres, espaços juntados). O
 gancho casa a mensagem do prompt pelo começo (mensagem curta casa inteira) na sessão dele, até um dia
 atrás; sem casar, não diz nada (mensagem digitada no terminal não passa pelo `/input`). Gravar antes da
-entrega é o que faz o gancho, disparado pela entrega, já achar a linha. O navegador do PC não se
+entrega é o que faz o gancho, disparado pela entrega, já achar a linha. O registro vale para uma mensagem
+só: o gancho o consome ao usar (trava de arquivo dividida com o servidor), e o servidor o tira quando a
+entrega falha. Sem isso, um "sim" digitado no terminal à tarde herdava a origem do "sim" mandado pelo
+celular de manhã. Sem o nome da própria sessão o gancho também não diz nada. O navegador do PC não se
 identifica (o `deviceIdentity` da web só existe em tela de toque) e fica sem linha.
