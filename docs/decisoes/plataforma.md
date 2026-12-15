@@ -7588,6 +7588,56 @@ que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente
 A proteção vale nas rotas do Hangar. Quem executa comandos com a conta do dono ainda tem
 as permissões dessa conta no sistema de arquivos.
 
+## Camadas da memória privada (15/12/2026)
+
+Além do projeto, a memória da beta tem duas camadas que valem fora dele: **Pessoal**
+(preferências e regras do dono, em qualquer projeto e agente) e **Conhecimento** (referência
+reutilizável por tema). Cada uma é um acervo OKF próprio, em `private/_pessoal` e
+`private/_conhecimento`, registrado com um ID fixo (`fingerprint("layer:pessoal")` e
+`fingerprint("layer:conhecimento")`). O `_` inicial nunca sai do nome de pasta de um projeto, então
+não há colisão, e o link entre camadas tem o mesmo caminho em toda máquina. Ler uma camada vazia
+não cria a pasta. As ferramentas dos agentes citam as notas das camadas pelo ID qualificado
+(`pessoal:decisions/x`, `conhecimento:<tema>/x`); a nota do projeto segue sem prefixo. O tema do
+Conhecimento é um segmento só e não pode repetir o nome de uma categoria.
+
+Quem mantém as camadas são os agentes e o Sonho, sem manutenção humana arquivo a arquivo.
+
+- **Abertura:** três blocos, Pessoal, Projeto e Conhecimento, num teto de 9.500 caracteres. O
+  Claude Code aceita até 10.000 no `additionalContext`; acima disso o modelo só vê uma prévia de
+  2.000. A Pessoal entra como índice (título e primeira frase), até 6.000 caracteres; o Projeto vai
+  até 8.500 somados; o Conhecimento traz as notas dos temas da pasta, lidos na raiz do Git e nas
+  subpastas do primeiro nível, e uma linha com os outros temas. Bloco cortado termina avisando que
+  há mais notas na busca.
+- **Ferramentas:** `memory_search` do agente procura nas três camadas e marca a camada de cada
+  acerto; `read`, `history`, `save` e `forget` aceitam o ID qualificado; `memory_save` recebe
+  `layer` e, no Conhecimento, `topic` obrigatório. A resposta do save traz até cinco notas parecidas
+  das três camadas, com o caminho relativo pronto para o link.
+- **Primeiro pedido:** a busca automática põe os acertos do projeto na frente, completa com os das
+  camadas até dois e traz até duas notas ligadas a eles, um nível só.
+- **Importação do Claude:** o tipo `user` vai para a Pessoal; nas pastas da home do usuário, as
+  regras (`feedback`) também, e o resto vai para o Conhecimento no tema `geral`. O
+  `rules/memoria-do-usuario.md` de cada conta escolhida entra na Pessoal, uma nota por seção `## `;
+  o `rules/` de uma conta que é link para o de outra só é seguido dentro da home, e cada arquivo
+  real é lido uma vez. A cópia que uma importação anterior deixou no projeto fica superada, com link
+  para a nota da camada. Reimportar não duplica.
+- **Rota do dono:** `POST /api/memory/layer` com `preview`, `import` e `undo`, para trazer um
+  pacote OKF ou Markdown (como a exportação do ai-memory) direto numa camada. O agente recebe 403.
+  O desfazer apaga o lote da camada e devolve ao projeto as cópias que ele tinha superado, salvo a
+  cópia editada depois da troca.
+- **Sonho:** as camadas são revisadas como projetos e ficam ligadas enquanto o Sonho de algum
+  projeto estiver, salvo se o dono desligar a camada. A revisão de um projeto recebe o catálogo das
+  camadas (até 64 notas e 16 KB, as que mais dividem palavras com o lote primeiro) e pode elevar uma
+  nota: a cópia nasce na camada, com a origem no `evidence`, e a original fica superada com link
+  para ela. Nota com o mesmo título já na camada vira link, sem cópia; Conhecimento sem tema é
+  descartado. Link e substituição aceitam o ID do catálogo como destino. O Desfazer confere o
+  projeto e cada camada da rodada antes de gravar em qualquer um. A revisão de uma camada não tem
+  catálogo nem elevação.
+
+Limites deste passo: as camadas ficam só na máquina em que foram gravadas, porque a sincronização
+nasce da sessão de um projeto; o Kimi não recebe a memória; o Antigravity fica só com a abertura e
+a consulta explícita; as telas do dono buscam só no projeto; e, enquanto o `memoria-do-usuario.md`
+estiver na pasta `rules/` da conta, o Claude Code o carrega e o conteúdo fica nos dois lugares.
+
 ## Sonho da memória (13/11/2026)
 
 Fontes: o vídeo "A Anthropic revelou como faz os agentes do Claude corrigirem a própria memória
