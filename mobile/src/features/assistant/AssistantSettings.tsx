@@ -1,21 +1,19 @@
 import { useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { ScrollView } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { deleteAssistantNote, putAssistantSettings, type AssistantStatus, type Server } from '@hangar/core';
+import { deleteAssistantNote, errorText, parseAssistantTimes, putAssistantSettings, type AssistantStatus, type Server } from '@hangar/core';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
 import { SettingRow } from '../create/SettingRow';
-import { useSettingsColors } from '../config/colors';
-import { taskWeekdays } from '../scheduledTasks/TaskRow';
+import { WeekdayChips } from '../scheduledTasks/WeekdayChips';
 import { haptic } from '../../ui/haptics';
-import { formatBudget, parseTimes } from './model';
+import { formatBudget } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const MODELS = ['sonnet', 'opus', 'haiku'];
 
 /** Configurações do Assistente: ligado, horários, dias, modelo, teto por rodada, máquina e as notas apagáveis. */
 export function AssistantSettingsView({ server, status, onSaved }: { server: Server; status: AssistantStatus; onSaved: (status: AssistantStatus) => void }) {
-  const c = useSettingsColors();
   const s = status.settings;
   const [enabled, setEnabled] = useState(s.enabled);
   const [times, setTimes] = useState(s.times.join(', '));
@@ -26,10 +24,9 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
-  const names = taskWeekdays();
 
   const save = async () => {
-    const parsedTimes = parseTimes(times);
+    const parsedTimes = parseAssistantTimes(times);
     const parsedBudget = Number(budget.replace(',', '.'));
     if (!parsedTimes) { setError(m.assistant_settings_times_invalid()); return; }
     if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) { setError(m.assistant_settings_budget_invalid()); return; }
@@ -37,8 +34,8 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
     try {
       const settings = await putAssistantSettings(server, { enabled, times: parsedTimes, weekdays: [...days].sort(), model, budget_usd: parsedBudget });
       haptic.success(); setSaved(m.assistant_settings_saved());
-      onSaved({ ...status, enabled: settings.enabled, settings });
-    } catch (e) { haptic.error(); setError(e instanceof Error ? e.message : m.assistant_error_generic()); }
+      onSaved({ ...status, settings });
+    } catch (e) { haptic.error(); setError(errorText(e)); }
     finally { setBusy(false); }
   };
   const removeNote = async (id: string) => {
@@ -48,7 +45,7 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
       const left = notes.filter((n) => n.id !== id);
       setNotes(left);
       onSaved({ ...status, settings: { ...status.settings, notes: left } });
-    } catch (e) { haptic.error(); setError(e instanceof Error ? e.message : m.assistant_error_generic()); }
+    } catch (e) { haptic.error(); setError(errorText(e)); }
     finally { setBusy(false); }
   };
 
@@ -61,16 +58,7 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
       <MachineField label={m.assistant_settings_times()} value={times} onChangeText={setTimes} placeholder="08:00, 14:00" editable={!busy} />
     </MachineGroup>
     <MachineHelp>{m.assistant_settings_times_hint()}</MachineHelp>
-    <View style={styles.days} accessibilityLabel={m.assistant_settings_days()}>
-      {[1, 2, 3, 4, 5, 6, 0].map((day) => {
-        const on = days.includes(day);
-        return <Pressable key={day} accessibilityRole="checkbox" accessibilityLabel={names[day]} accessibilityState={{ checked: on, disabled: busy }} disabled={busy}
-          onPress={() => { haptic.selection(); setDays(on ? days.filter((d) => d !== day) : [...days, day]); }}
-          style={[styles.day, { borderColor: on ? c.accentText : c.borderStrong, backgroundColor: on ? c.accentDim : 'transparent' }]}>
-          <Text style={[styles.dayText, { color: on ? c.accentText : c.muted }]}>{names[day]}</Text>
-        </Pressable>;
-      })}
-    </View>
+    <WeekdayChips value={days} disabled={busy} label={m.assistant_settings_days()} onChange={(next) => { haptic.selection(); setDays(next); }} />
     <MachineGroup>
       <SettingRow icon="Sparkles" label={m.assistant_settings_model()} value={model} disabled={busy}
         actions={[...new Set([...MODELS, s.model])].map((id) => ({ id, title: id, state: id === model ? 'on' as const : 'off' as const }))} onAction={setModel} />
@@ -90,7 +78,4 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
 
 const styles = StyleSheet.create((theme) => ({
   page: { padding: theme.base.space[3], gap: theme.base.space[3], paddingBottom: theme.base.space[8] },
-  days: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[1] },
-  day: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[2] },
-  dayText: { fontSize: theme.base.text.xs },
 }));

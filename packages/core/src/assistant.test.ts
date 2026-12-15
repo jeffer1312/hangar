@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { discoverAssistant } from './assistant';
+import { assistantBetaMachine, cardLinkIds, discoverAssistant, parseAssistantTimes, pickOwner, splitCardLinks, type AssistantStatus } from './assistant';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import type { Server } from './servers';
 
 const server = (id: string, extra: Partial<Server> = {}): Server => ({ id, label: id, baseUrl: `https://${id}.test`, token: `token-${id}`, ...extra });
-const status = (enabled: boolean, machine: string) => ({ enabled, machine, running: false,
-  settings: { enabled, configured: false, times: ['08:00'], weekdays: [1], model: 'sonnet', budget_usd: 0.5, notes: [] } });
+const status = (enabled: boolean, machine: string, extra: Partial<AssistantStatus['settings']> = {}): AssistantStatus => ({
+  machine, running: false, next_run_at: null, integrations: [],
+  settings: { enabled, beta: true, configured: false, enabled_at: null, times: ['08:00'], weekdays: [1], model: 'sonnet', budget_usd: 0.5, notes: [], ...extra },
+});
 
 beforeEach(() => {
   _resetApiEnvForTests();
@@ -33,5 +35,59 @@ it('acha a máquina ligada; a que falhou fica desconhecida, a antiga e a desliga
 
 it('nenhuma ligada e todas responderam: sem dona e sem desconhecidas', async () => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(status(false, 'x')), { status: 200 }));
-  expect(await discoverAssistant([server('a'), server('b')])).toEqual({ owner: null, unknown: [] });
+  const found = await discoverAssistant([server('a'), server('b')]);
+  expect(found.owner).toBeNull();
+  expect(found.unknown).toEqual([]);
+});
+
+it('dona: só ligada e no Beta; ligou sem data primeiro, depois a mais antiga, depois o nome', () => {
+  const pick = (...list: AssistantStatus[]) => pickOwner(list.map((s) => ({ status: s })))?.status.machine ?? null;
+  expect(pick(status(true, 'a', { beta: false }), status(false, 'b'))).toBeNull();
+  expect(pick(status(true, 'a', { enabled_at: '2026-12-01T08:00:00Z' }), status(true, 'b'))).toBe('b');
+  expect(pick(status(true, 'a', { enabled_at: '2026-12-02T08:00:00Z' }), status(true, 'b', { enabled_at: '2026-12-01T08:00:00Z' }))).toBe('b');
+  expect(pick(status(true, 'b', { enabled_at: '2026-12-01T08:00:00Z' }), status(true, 'a', { enabled_at: '2026-12-01T08:00:00Z' }))).toBe('a');
+  expect(pick(status(true, 'z'), status(true, 'a', { beta: false }))).toBe('z');
+});
+
+it('máquina do Beta: a dona, senão a ativa pela resposta que a descoberta já tem', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const host = new URL(String(input instanceof Request ? input.url : input)).hostname;
+    if (host === 'old.test') return new Response('{"detail":"Not Found"}', { status: 404 });
+    if (host === 'down.test') throw new TypeError('fetch failed');
+    return new Response(JSON.stringify(status(false, host, { beta: host === 'b.test' })), { status: 200 });
+  });
+  const found = await discoverAssistant([server('a'), server('b'), server('old'), server('down')]);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(assistantBetaMachine(found, 'b')?.status.settings.beta).toBe(true);
+  expect(assistantBetaMachine(found, null)?.server.id).toBe('a');
+  expect(assistantBetaMachine(found, 'old')).toBeNull();
+  expect(() => assistantBetaMachine(found, 'down')).toThrow('fetch failed');
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+it('lê horários separados por vírgula e recusa qualquer um inválido', () => {
+  expect(parseAssistantTimes('14:00, 08:00 14:00')).toEqual(['08:00', '14:00']);
+  expect(parseAssistantTimes('08:00, 25:00')).toBeNull();
+  expect(parseAssistantTimes('8:00')).toBeNull();
+  expect(parseAssistantTimes('  ')).toBeNull();
+});
+
+it('resumo: cada link de cartão vira item, e a linha de baixo é o motivo dele', () => {
+  const text = '**Bom dia, Ana!**\nDuas coisas hoje.\n- [Revisar o PR](assistant-card:k1)\n  O Ciclano pediu.\n- [Responder](assistant-card:k2)\nEle te marcou.\n\nFim.';
+  expect(splitCardLinks(text)).toEqual([
+    { kind: 'markdown', text: '**Bom dia, Ana!**\nDuas coisas hoje.' },
+    { kind: 'card', id: 'k1', title: 'Revisar o PR', bullet: true },
+    { kind: 'why', text: 'O Ciclano pediu.' },
+    { kind: 'card', id: 'k2', title: 'Responder', bullet: true },
+    { kind: 'why', text: 'Ele te marcou.' },
+    { kind: 'markdown', text: 'Fim.' },
+  ]);
+  expect(cardLinkIds(text)).toEqual(['k1', 'k2']);
+});
+
+it('link no meio da frase mantém o texto antes dele', () => {
+  expect(splitCardLinks('Ela confirmou a demo. [Mandar o link](assistant-card:k3)')).toEqual([
+    { kind: 'markdown', text: 'Ela confirmou a demo.' },
+    { kind: 'card', id: 'k3', title: 'Mandar o link', bullet: false },
+  ]);
 });

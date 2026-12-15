@@ -5,9 +5,9 @@ import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  approveAssistantCard, discoverAssistant, getAssistant, getAssistantMessages, getAssistantRound, hideAssistantCard, listIntegrations,
-  postAssistantMessage, putAssistantSettings, runAssistant,
-  type AssistantCard, type AssistantStatus, type Server,
+  approveAssistantCard, assistantActive, assistantBetaMachine, cardLinkIds, discoverAssistant, errorText, getAssistant, getAssistantMessages,
+  getAssistantRound, hasCardLinks, hideAssistantCard, postAssistantMessage, putAssistantSettings, runAssistant,
+  type AssistantCard, type AssistantMessage, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { Screen } from '../../ui/Screen';
 import { Icon } from '../../ui/Icon';
@@ -16,17 +16,14 @@ import { ComposerBox, ComposerDock, ComposerInput, ComposerViewport } from '../.
 import { Pill } from '../config/PageHeader';
 import { Notice } from '../machines/parts';
 import { taskWeekdays } from '../scheduledTasks/TaskRow';
-import { ownServers, useServers } from '../../stores/servers';
+import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { AssistantSettingsView } from './AssistantSettings';
 import { AppsCard } from './AssistantApps';
 import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
-import {
-  cardLinkIds, catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantBeta, useAssistantLive,
-  type AssistantMessageView, type AssistantStatusView,
-} from './model';
+import { catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantBeta, useAssistantLive } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PAGE = 100;
@@ -35,10 +32,7 @@ const FIRST_STAGGER = 8;
 type Phase =
   | { kind: 'loading' }
   | { kind: 'error'; text: string }
-  | { kind: 'off'; server: Server | null; status: AssistantStatusView | null }
-  | { kind: 'on'; server: Server; status: AssistantStatusView };
-
-const failText = (e: unknown) => (e instanceof Error && e.message) || m.assistant_error_generic();
+  | { kind: 'off' | 'on'; server: Server; status: AssistantStatus };
 
 async function turnOnAssistant(server: Server, status: AssistantStatus) {
   const { times, weekdays, model, budget_usd } = status.settings;
@@ -51,21 +45,6 @@ function nextRunText(at: string | null | undefined) {
   const next = new Date(at);
   if (Number.isNaN(next.getTime())) return '';
   return next.toDateString() === new Date().toDateString() ? hhmm(next) : `${taskWeekdays()[next.getDay()]} ${hhmm(next)}`;
-}
-
-/** Integrações que o Assistente lê; servidor sem a lista no status cai nas integrações ligadas. */
-function useReadingNames(server: Server | null, status: AssistantStatusView | null) {
-  const fromStatus = status ? readingNames(status) : null;
-  const [fallback, setFallback] = useState<string[] | null>(null);
-  const needs = !!server && !!status && fromStatus === null;
-  useEffect(() => {
-    if (!needs || !server) return;
-    let alive = true;
-    // Sem a lista (convidado, falha) só não cita as integrações.
-    listIntegrations(server).then((list) => { if (alive) setFallback(list.filter((i) => i.enabled).map((i) => i.name)); }, () => {});
-    return () => { alive = false; };
-  }, [needs, server?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  return fromStatus ?? fallback;
 }
 
 /** O Assistente da máquina dona: conversa, cartões, campo e configurações. `?server=` (push) tenta essa máquina primeiro. */
@@ -97,32 +76,28 @@ export function AssistantScreen() {
     if (asked) {
       try {
         const status = await getAssistant(asked);
-        if (status.enabled) { if (status.settings.beta !== true) leave(); else setPhase({ kind: 'on', server: asked, status }); return; }
+        if (assistantActive(status.settings)) { setPhase({ kind: 'on', server: asked, status }); return; }
       } catch { /* a descoberta abaixo pergunta a todas */ }
     }
     const found = await discoverAssistant(list);
-    if (found.owner) { if (found.owner.status.settings.beta !== true) leave(); else setPhase({ kind: 'on', ...found.owner }); return; }
+    if (found.owner) { setPhase({ kind: 'on', ...found.owner }); return; }
     if (found.unknown.length) { setPhase({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) }); return; }
-    // Nenhuma ligada: liga na ativa (ou na primeira própria), que vira a máquina do Assistente.
-    const own = ownServers(list).filter((s) => !s.disabled);
-    const target = own.find((s) => s.id === activeId) ?? own[0] ?? null;
-    if (!target) { leave(); return; }
-    let status: AssistantStatus;
-    try { status = await getAssistant(target); }
-    catch (e) { if (errorStatus(e) === 404) leave(); else setPhase({ kind: 'error', text: failText(e) }); return; }
-    if (status.settings.beta !== true) { leave(); return; }
-    setPhase({ kind: 'off', server: target, status });
+    // Nenhuma ativa: liga na ativa (ou na primeira própria), pela resposta que a descoberta já tem.
+    const target = assistantBetaMachine(found, activeId);
+    if (target?.status.settings.beta !== true) { leave(); return; }
+    setPhase({ kind: 'off', ...target });
   }, [wanted, activeId]);
   useEffect(() => { void discover(); }, [discover]);
 
   // A abertura aparece uma vez: ao ligar pela primeira vez, ou na primeira visita depois que ele ligou sozinho.
-  const canIntro = phase.kind === 'on' || (phase.kind === 'off' && !!phase.server && !!phase.status);
+  const canIntro = phase.kind === 'on' || phase.kind === 'off';
   useEffect(() => { if (canIntro && !introSeen()) setIntro(true); }, [canIntro]);
 
   const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
   const on = phase.kind === 'on' ? phase : null;
   const off = phase.kind === 'off' ? phase : null;
-  const names = useReadingNames(on?.server ?? null, on?.status ?? null);
+  const onStatus = on?.status;
+  const names = useMemo(() => (onStatus ? readingNames(onStatus) : []), [onStatus]);
   return (
     <Screen>
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
@@ -132,19 +107,19 @@ export function AssistantScreen() {
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
           : view === 'settings' ? <AssistantSettingsView server={phase.server} status={phase.status}
-            onSaved={(status) => { if (status.enabled) setPhase({ ...phase, status }); else void discover(); }} />
+            onSaved={(status) => { if (status.settings.enabled) setPhase({ ...phase, status }); else void discover(); }} />
           : <Chat key={phase.server.id} server={phase.server} status={phase.status} names={names}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
-      {intro && (on || (off?.server && off.status)) ? <AssistantIntro enabled={!!on}
-        onTurnOn={async () => { if (off?.server && off.status) await turnOnAssistant(off.server, off.status); }}
+      {intro && (on || off) ? <AssistantIntro enabled={!!on}
+        onTurnOn={async () => { if (off) await turnOnAssistant(off.server, off.status); }}
         onClose={(turnedOn) => { setIntro(false); if (turnedOn) void discover(); }} /> : null}
     </Screen>
   );
 }
 
 function Header({ phase, names, settings, onBack, onSettings, onStatus }: {
-  phase: Phase; names: string[] | null; settings: boolean; onBack: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
+  phase: Phase; names: readonly string[]; settings: boolean; onBack: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const { theme } = useUnistyles();
   const focused = useIsFocused();
@@ -153,12 +128,12 @@ function Header({ phase, names, settings, onBack, onSettings, onStatus }: {
   const [error, setError] = useState('');
   const openCards = useAssistantLive((s) => (on ? s.byServer[on.server.id]?.openCards ?? 0 : 0));
   const when = nextRunText(on?.status.next_run_at);
-  const line = on ? [on.status.machine, on.status.running ? m.assistant_running() : when ? m.assistant_next_round({ time: when }) : '', names?.join(', ')].filter(Boolean).join(' · ') : '';
+  const line = on ? [on.status.machine, on.status.running ? m.assistant_running() : when ? m.assistant_next_round({ time: when }) : '', names.join(', ')].filter(Boolean).join(' · ') : '';
   const run = async () => {
     if (!on || running) return;
     setRunning(true); setError('');
     try { await runAssistant(on.server); haptic.success(); onStatus({ ...on.status, running: true }); }
-    catch (e) { haptic.error(); setError(failText(e)); }
+    catch (e) { haptic.error(); setError(errorText(e)); }
     finally { setRunning(false); }
   };
   return (
@@ -184,34 +159,34 @@ function Header({ phase, names, settings, onBack, onSettings, onStatus }: {
   );
 }
 
-function Off({ server, status, onDone }: { server: Server | null; status: AssistantStatus | null; onDone: () => void }) {
+function Off({ server, status, onDone }: { server: Server; status: AssistantStatus; onDone: () => void }) {
   const { theme } = useUnistyles();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const turnOn = async () => {
-    if (!server || !status || busy) return;
+    if (busy) return;
     setBusy(true); setError('');
     try { await turnOnAssistant(server, status); haptic.success(); onDone(); }
-    catch (e) { haptic.error(); setError(failText(e)); setBusy(false); }
+    catch (e) { haptic.error(); setError(errorText(e)); setBusy(false); }
   };
   return (
     <Centered>
       <AssistantMark size={36} color={theme.tokens.text.secondary} />
       <Text style={styles.offTitle}>{m.assistant_off_title()}</Text>
-      <Muted>{server ? m.assistant_off_body() : m.assistant_not_supported()}</Muted>
-      {server && status ? <Pill label={m.assistant_turn_on()} icon="Power" onPress={() => void turnOn()} disabled={busy} /> : null}
+      <Muted>{m.assistant_off_body()}</Muted>
+      <Pill label={m.assistant_turn_on()} icon="Power" onPress={() => void turnOn()} disabled={busy} />
       {error ? <Notice text={error} error /> : null}
     </Centered>
   );
 }
 
 export function Chat({ server, status, names, onDisabled, onStatus }: {
-  server: Server; status: AssistantStatusView; names: string[] | null; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
+  server: Server; status: AssistantStatus; names: readonly string[]; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const router = useRouter();
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
-  const [messages, setMessages] = useState<AssistantMessageView[] | null>(null);
+  const [messages, setMessages] = useState<AssistantMessage[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
@@ -223,10 +198,25 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const [focused, setFocused] = useState(false);
   const [unseen, setUnseen] = useState(0);
   const rms = useSharedValue(0);
-  const listRef = useRef<FlatList<AssistantMessageView>>(null);
+  const listRef = useRef<FlatList<AssistantMessage>>(null);
   const atEnd = useRef(true);
   const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
+  const openCards = useAssistantLive((s) => s.byServer[server.id]?.openCards ?? 0);
   const generation = useRef(0);
+  // Lidos pelos callbacks estáveis da lista sem recriá-los a cada mudança.
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const onStatusRef = useRef(onStatus);
+  onStatusRef.current = onStatus;
+  const roundsRef = useRef(rounds);
+  roundsRef.current = rounds;
+  const openRoundsRef = useRef(openRounds);
+  openRoundsRef.current = openRounds;
+  const inFlight = useRef(new Set<string>());
+  // O dono escreveu: a rodada que isso acorda muda o "rodando" do cabeçalho.
+  const roundAsked = useRef(false);
 
   // A página mais nova; as mais velhas já carregadas ficam na frente dela.
   const load = useCallback(async () => {
@@ -241,17 +231,49 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
         return [...current!.slice(0, cut), ...latest];
       });
     } catch (e) {
-      if (mine === generation.current) setLoadError(failText(e));
+      if (mine === generation.current) setLoadError(errorText(e));
     }
   }, [server]);
-  useEffect(() => { void load(); }, [load, changes]);
-  // A rodada que acabou muda a conversa: o "rodando" do cabeçalho acompanha.
-  useEffect(() => { if (changes) getAssistant(server).then(onStatus, () => {}); }, [changes]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void load(); }, [load]);
+
+  // Só as mensagens depois da última conhecida; página cheia pode ter deixado buraco, e a mais nova inteira entra.
+  const loadAfter = useCallback(async () => {
+    const current = messagesRef.current;
+    const last = current?.[current.length - 1];
+    if (!last) { await load(); return; }
+    const mine = ++generation.current;
+    try {
+      const fresh = (await getAssistantMessages(server, { after: last.id, limit: PAGE })).messages;
+      if (mine !== generation.current) return;
+      setLoadError('');
+      if (fresh.length >= PAGE) { await load(); return; }
+      if (fresh.length) setMessages((list) => [...(list ?? []), ...fresh.filter((x) => !list?.some((y) => y.id === x.id))]);
+    } catch (e) {
+      if (mine === generation.current) setLoadError(errorText(e));
+    }
+  }, [server, load]);
+
+  // Evento da lista: conversa nova traz só o que veio depois; a contagem de cartões mudou, algum cartão já carregado
+  // mudou de estado e a página mais nova volta inteira. O status só é relido quando pode ter mudado.
+  const live = useRef({ changes, openCards });
+  useEffect(() => {
+    const before = live.current;
+    live.current = { changes, openCards };
+    const cardsMoved = before.openCards !== openCards;
+    if (!cardsMoved && before.changes === changes) return;
+    void (cardsMoved ? load() : loadAfter());
+    const { running, next_run_at: next } = statusRef.current;
+    const due = !!next && Date.parse(next) <= Date.now();
+    if (cardsMoved || running || due || roundAsked.current) {
+      roundAsked.current = false;
+      getAssistant(server).then((fresh) => onStatusRef.current(fresh), () => {});
+    }
+  }, [changes, openCards, load, loadAfter, server]);
 
   // Entrada das mensagens: decidida no render em que elas chegam, para a linha já montar animada.
   const seen = useRef<Set<string> | null>(null);
   const enter = useRef(new Map<string, number>());
-  const counted = useRef<AssistantMessageView[] | null>(null);
+  const counted = useRef<AssistantMessage[] | null>(null);
   if (messages && messages !== counted.current) {
     counted.current = messages;
     if (!seen.current) {
@@ -262,11 +284,11 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       fresh.forEach((x, i) => { seen.current!.add(x.id); enter.current.set(x.id, i * 120); });
     }
   }
-  const takeEnter = (id: string) => {
+  const takeEnter = useCallback((id: string) => {
     const delay = enter.current.get(id);
     enter.current.delete(id);
     return reduced || delay === undefined ? undefined : enterUp(delay);
-  };
+  }, [reduced]);
 
   // Mensagem nova com a conversa rolada para cima vira o "↓ N novidades".
   const lastId = useRef<string | null>(null);
@@ -293,36 +315,44 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       setHasMore(page.length >= PAGE);
       page.forEach((x) => seen.current?.add(x.id));
       setMessages((current) => [...page.filter((x) => !current?.some((y) => y.id === x.id)), ...(current ?? [])]);
-    } catch (e) { setNotice(failText(e)); }
+    } catch (e) { setNotice(errorText(e)); }
   };
 
-  const patchCard = (card: AssistantCard) => setMessages((current) => current?.map((x) => (x.card?.id === card.id ? { ...x, card } : x)) ?? current);
-  const cardAction = async (card: AssistantCard, action: (server: Server, id: string) => Promise<AssistantCard>) => {
-    if (busyCards.has(card.id)) return;
-    setBusyCards((s) => new Set(s).add(card.id)); setNotice('');
-    try { patchCard(await action(server, card.id)); haptic.success(); }
-    catch (e) {
+  const cardAction = useCallback(async (card: AssistantCard, action: (server: Server, id: string) => Promise<AssistantCard>) => {
+    if (inFlight.current.has(card.id)) return;
+    inFlight.current.add(card.id);
+    setBusyCards(new Set(inFlight.current)); setNotice('');
+    try {
+      const next = await action(server, card.id);
+      setMessages((current) => current?.map((x) => (x.card?.id === next.id ? { ...x, card: next } : x)) ?? current);
+      haptic.success();
+    } catch (e) {
       const code = errorCode(e);
       // Já não está aberto (outra tela agiu): vale como feito, e a conversa mostra o estado real.
       if (code === 'assistant_card_not_open') void load();
       else if (code === 'assistant_card_stale') { setNotice(m.assistant_card_stale()); void load(); }
-      else { haptic.error(); setNotice(failText(e)); }
-    } finally { setBusyCards((s) => { const n = new Set(s); n.delete(card.id); return n; }); }
-  };
-  const handlers: CardHandlers = {
+      else { haptic.error(); setNotice(errorText(e)); }
+    } finally {
+      inFlight.current.delete(card.id);
+      setBusyCards(new Set(inFlight.current));
+    }
+  }, [server, load]);
+  const handlers = useMemo<CardHandlers>(() => ({
     busy: busyCards,
     onHide: (c) => void cardAction(c, hideAssistantCard),
     onApprove: (c) => void cardAction(c, approveAssistantCard),
     onStart: (card) => { setPendingStart({ serverId: server.id, card }); router.push('/assistant-start' as never); },
-  };
-  const toggleRound = async (id: string) => {
-    const opening = !openRounds.has(id);
+  }), [busyCards, cardAction, server.id, router]);
+  const toggleRound = useCallback(async (id: string) => {
+    const opening = !openRoundsRef.current.has(id);
     setOpenRounds((s) => { const n = new Set(s); if (opening) n.add(id); else n.delete(id); return n; });
-    if (!opening || (rounds[id] && rounds[id] !== 'loading' && !('error' in (rounds[id] as object)))) return;
+    // Só busca o que ainda não tem, ou o que falhou; a rodada apagada fica como está.
+    const known = roundsRef.current[id];
+    if (!opening || (known !== undefined && !(typeof known === 'object' && 'error' in known))) return;
     setRounds((r) => ({ ...r, [id]: 'loading' }));
     try { const round = await getAssistantRound(server, id); setRounds((r) => ({ ...r, [id]: round })); }
-    catch (e) { setRounds((r) => ({ ...r, [id]: errorStatus(e) === 404 ? 'gone' : { error: failText(e) } })); }
-  };
+    catch (e) { setRounds((r) => ({ ...r, [id]: errorStatus(e) === 404 ? 'gone' : { error: errorText(e) } })); }
+  }, [server]);
   const send = async () => {
     const body = text.trim();
     if (!body || sending) return;
@@ -333,10 +363,11 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       atEnd.current = true;
       listRef.current?.scrollToOffset({ offset: 0, animated: !reduced });
       setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
+      roundAsked.current = true;
       haptic.success();
     } catch (e) {
       if (errorCode(e) === 'assistant_disabled') { onDisabled(); return; }
-      haptic.error(); setNotice(failText(e));
+      haptic.error(); setNotice(errorText(e));
     } finally { setSending(false); }
   };
   // Conectar abre as integrações da máquina do Assistente, que passa a ser a ativa.
@@ -350,6 +381,12 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const cards = useMemo(() => new Map((messages ?? []).flatMap((x) => (x.card ? [[x.card.id, x.card] as const] : []))), [messages]);
   const cited = useMemo(() => new Set((messages ?? []).flatMap((x) => (x.text ? cardLinkIds(x.text) : []))), [messages]);
   const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || (x.card && !cited.has(x.card.id))).reverse(), [messages, cited]);
+  // A linha só recebe o mapa de cartões quando cita algum: as outras ficam iguais e a memória dela vale.
+  const renderItem = useCallback(({ item }: { item: AssistantMessage }) => <Animated.View entering={takeEnter(item.id)}>
+    <MessageRow message={item} serverId={server.id} cards={item.text && hasCardLinks(item.text) ? cards : undefined}
+      cardCited={!!item.card && cited.has(item.card.id)} handlers={handlers}
+      round={item.round ? rounds[item.round] : undefined} roundOpen={!!item.round && openRounds.has(item.round)} onRound={toggleRound} />
+  </Animated.View>, [takeEnter, server.id, cards, cited, handlers, rounds, openRounds, toggleRound]);
   const apps = catalogApps(status);
   const appsCard = apps.length ? <AppsCard apps={apps} onConnect={connect} /> : null;
   const reading = status.running ? <ReadingRow names={names} /> : null;
@@ -364,17 +401,14 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       {reading}
     </View>
     // Invertida: a conversa abre no fim e cresce para baixo, como um chat.
-    : <FlatList ref={listRef} inverted data={shown} keyExtractor={(x) => x.id} contentContainerStyle={styles.feed} keyboardShouldPersistTaps="handled"
+    : <FlatList ref={listRef} inverted data={shown} keyExtractor={messageKey} contentContainerStyle={styles.feed} keyboardShouldPersistTaps="handled"
       onScroll={onScroll} scrollEventThrottle={100}
       ListHeaderComponent={reading}
       ListFooterComponent={hasMore || appsCard ? <View style={styles.top}>
         {hasMore ? <View style={styles.olderRow}><Pill label={m.assistant_older()} onPress={() => void older()} /></View> : null}
         {appsCard}
       </View> : null}
-      renderItem={({ item }) => <Animated.View entering={takeEnter(item.id)}>
-        <MessageRow message={item} serverId={server.id} cards={cards} cited={cited} handlers={handlers}
-          round={item.round ? rounds[item.round] : undefined} roundOpen={!!item.round && openRounds.has(item.round)} onRound={toggleRound} />
-      </Animated.View>} />;
+      renderItem={renderItem} />;
   return (
     <ComposerViewport>
       {messages !== null && loadError ? <Notice text={loadError} error /> : null}
@@ -405,6 +439,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   );
 }
 
+const messageKey = (x: AssistantMessage) => x.id;
 const Centered = ({ children }: { children: React.ReactNode }) => <View style={styles.centered}>{children}</View>;
 const Muted = ({ children }: { children: React.ReactNode }) => <Text style={styles.muted}>{children}</Text>;
 

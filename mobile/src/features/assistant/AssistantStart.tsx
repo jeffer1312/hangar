@@ -3,7 +3,7 @@ import { Platform, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
-import { startAssistantCard } from '@hangar/core';
+import { errorText, startAssistantCard } from '@hangar/core';
 import { Screen } from '../../ui/Screen';
 import { toast } from '../../ui/Toast';
 import { CreateSessionSheet } from '../create/CreateSessionSheet';
@@ -23,7 +23,7 @@ export function AssistantStart() {
   const created = () => {
     clearPendingStart();
     startAssistantCard(server, card.id).catch((e: unknown) =>
-      toast.erro(m.assistant_start_failed({ error: e instanceof Error ? e.message : m.assistant_error_generic() })));
+      toast.erro(m.assistant_start_failed({ error: errorText(e) })));
   };
   return (
     <Screen independent={Platform.OS !== 'android'}>

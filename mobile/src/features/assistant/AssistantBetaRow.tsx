@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Switch } from 'react-native';
-import { putAssistantSettings, type AssistantStatus, type Server } from '@hangar/core';
+import { assistantBetaMachine, discoverAssistant, errorText, putAssistantSettings, type AssistantPlace } from '@hangar/core';
 import { SettingsRow } from '../config/SettingsRow';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
-import { assistantBetaMachine, useAssistantBeta } from './model';
+import { useAssistantBeta } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
-
-const failText = (e: unknown) => (e instanceof Error && e.message) || m.assistant_error_generic();
 
 /** Assistente (Beta) nas Configurações: grava na máquina do Assistente (ou na ativa, sem nenhuma), que é quem roda as
  * rodadas. Ligar o Beta não liga o Assistente. */
@@ -15,17 +13,17 @@ export function AssistantBetaRow() {
   const servers = useServers((s) => s.servers);
   const activeId = useServers((s) => s.activeId);
   const beta = useAssistantBeta((s) => s.beta);
-  const [target, setTarget] = useState<{ server: Server; status: AssistantStatus } | null>(null);
+  const [target, setTarget] = useState<AssistantPlace | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
     setBusy(true); setError('');
     try {
-      const found = await assistantBetaMachine(servers, activeId);
+      const found = assistantBetaMachine(await discoverAssistant(servers), activeId);
       setTarget(found);
       useAssistantBeta.setState({ beta: found?.status.settings.beta === true });
-    } catch (e) { setError(failText(e)); }
+    } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }, [servers, activeId]);
   useEffect(() => { void load(); }, [load]);
@@ -39,7 +37,7 @@ export function AssistantBetaRow() {
       haptic.success();
       setTarget({ ...target, status: { ...target.status, settings } });
       useAssistantBeta.setState({ beta: settings.beta === true });
-    } catch (e) { haptic.error(); setError(failText(e)); }
+    } catch (e) { haptic.error(); setError(errorText(e)); }
     finally { setBusy(false); }
   };
 

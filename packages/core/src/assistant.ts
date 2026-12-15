@@ -1,5 +1,6 @@
 // Contrato do Assistente: espelha `crates/hangar-api/src/assistant.rs` (nomes e valores do serde).
 import { apiFetchForServer } from './api';
+import { validDreamHour } from './dream';
 import type { Server } from './servers';
 import { ownUpdatableServers } from './updateAll';
 
@@ -40,9 +41,10 @@ export type AssistantIntegrationStatus = 'connected' | 'auth_required' | 'disabl
 export interface AssistantIntegration {
   id: string; name: string; logo: AssistantIntegrationLogo | null; status: AssistantIntegrationStatus; readable: boolean;
 }
+/** `GET /api/assistant` (`hangar_api::assistant::Status`). */
 export interface AssistantStatus {
-  enabled: boolean; settings: AssistantSettings; machine: string; running: boolean;
-  /** Próxima rodada agendada (RFC 3339, UTC), calculada no fuso da máquina dona; `null` desligado ou sem horário. */
+  settings: AssistantSettings; machine: string; running: boolean;
+  /** Próxima rodada agendada (RFC 3339, UTC), calculada no fuso da máquina dona; `null` fora de `assistantActive` ou sem horário. */
   next_run_at: string | null;
   integrations: AssistantIntegration[];
 }
@@ -54,9 +56,11 @@ const json = (method: string, body: unknown): RequestInit => ({ method, body: JS
 const cardPath = (id: string, action: string) => `${root}/cards/${encodeURIComponent(id)}/${action}`;
 
 export const getAssistant = (server: Server) => apiFetchForServer<AssistantStatus>(server, root);
-export function getAssistantMessages(server: Server, opts: { before?: string; limit?: number } = {}) {
+/** Em ordem crescente: `before` traz as anteriores a ela, `after` as posteriores; sem os dois, as mais novas. */
+export function getAssistantMessages(server: Server, opts: { before?: string; after?: string; limit?: number } = {}) {
   const query = new URLSearchParams();
   if (opts.before) query.set('before', opts.before);
+  if (opts.after) query.set('after', opts.after);
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));
   const qs = query.toString();
   return apiFetchForServer<{ messages: AssistantMessage[] }>(server, `${root}/messages${qs ? `?${qs}` : ''}`);
@@ -76,25 +80,116 @@ export const deleteAssistantNote = (server: Server, id: string) => apiFetchForSe
 /** Desligado: 409 `assistant_disabled`. */
 export const runAssistant = (server: Server) => apiFetchForServer<void>(server, `${root}/run`, { method: 'POST' });
 
+/** Ligado e no Beta (`Settings::active`): só assim ele roda, aparece e tem próxima rodada. */
+export const assistantActive = (settings: Pick<AssistantSettings, 'enabled' | 'beta'>) => settings.enabled && settings.beta === true;
+
+/** A chave da máquina dona (`hangar_api::assistant::owner_key`): `enabled_at` ausente primeiro, depois o mais antigo,
+ * depois o nome da máquina. */
+export const assistantOwnerKey = (settings: Pick<AssistantSettings, 'enabled_at'>, machine: string): readonly [string | null, string] =>
+  [settings.enabled_at ?? null, machine];
+
+const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+function compareOwnerKeys([atA, machineA]: readonly [string | null, string], [atB, machineB]: readonly [string | null, string]) {
+  if (atA !== atB) return atA === null ? -1 : atB === null ? 1 : order(atA, atB);
+  return order(machineA, machineB);
+}
+
+/** Entre as máquinas com o Assistente ativo, a de menor chave; `null` sem nenhuma. */
+export function pickOwner<T extends { status: AssistantStatus }>(candidates: readonly T[]): T | null {
+  let owner: T | null = null;
+  for (const candidate of candidates) {
+    if (!assistantActive(candidate.status.settings)) continue;
+    const key = assistantOwnerKey(candidate.status.settings, candidate.status.machine);
+    if (!owner || compareOwnerKeys(key, assistantOwnerKey(owner.status.settings, owner.status.machine)) < 0) owner = candidate;
+  }
+  return owner;
+}
+
+export interface AssistantPlace { server: Server; status: AssistantStatus }
+/** A resposta de uma máquina: `null` é servidor sem o recurso (404); sem `status`, ficou o `error`. */
+export type AssistantAnswer = { server: Server; status: AssistantStatus | null } | { server: Server; status?: undefined; error: unknown };
+
 export interface AssistantDiscovery {
-  /** A primeira máquina, na ordem da lista, com o Assistente ligado. */
-  owner: { server: Server; status: AssistantStatus } | null;
+  owner: AssistantPlace | null;
   /** Sem resposta útil (rede, prazo, erro do servidor): pode ser a dona, então "nenhuma ligada" não é certo. */
   unknown: Server[];
+  /** Cada máquina própria, na ordem da lista. */
+  answers: AssistantAnswer[];
 }
 
 /** Acha a máquina do Assistente perguntando a cada máquina própria; 404 é servidor sem o recurso, conta como desligado. */
 export async function discoverAssistant(servers: readonly Server[]): Promise<AssistantDiscovery> {
-  const answers = await Promise.all(ownUpdatableServers(servers).map(async (server) => {
+  const answers = await Promise.all(ownUpdatableServers(servers).map(async (server): Promise<AssistantAnswer> => {
     try {
       return { server, status: await getAssistant(server) };
-    } catch (e) {
-      return { server, status: (e as { status?: unknown } | null)?.status === 404 ? null : undefined };
+    } catch (error) {
+      return (error as { status?: unknown } | null)?.status === 404 ? { server, status: null } : { server, error };
     }
   }));
-  const found = answers.find((a) => a.status?.enabled);
-  return {
-    owner: found?.status ? { server: found.server, status: found.status } : null,
-    unknown: answers.filter((a) => a.status === undefined).map((a) => a.server),
+  const owner = pickOwner(answers.flatMap((a) => (a.status ? [{ server: a.server, status: a.status }] : [])));
+  return { owner, unknown: answers.flatMap((a) => ('error' in a ? [a.server] : [])), answers };
+}
+
+/** A máquina que decide o Beta e recebe o interruptor: a dona ou, sem nenhuma, a ativa (ou a primeira própria), pela
+ * resposta que a descoberta já tem. `null` sem máquina ou quando ela não tem o recurso; a falha de leitura dela sobe. */
+export function assistantBetaMachine(found: AssistantDiscovery, activeId: string | null): AssistantPlace | null {
+  if (found.owner) return found.owner;
+  const target = found.answers.find((a) => a.server.id === activeId) ?? found.answers[0];
+  if (!target) return null;
+  if ('error' in target) throw target.error;
+  return target.status ? { server: target.server, status: target.status } : null;
+}
+
+/** "08:00, 14:00" → ["08:00","14:00"], sem repetidos e em ordem; qualquer horário inválido (ou nenhum) devolve null. */
+export function parseAssistantTimes(text: string): string[] | null {
+  const parts = text.split(/[,;\s]+/).filter(Boolean);
+  if (!parts.length || !parts.every(validDreamHour)) return null;
+  return [...new Set(parts)].sort();
+}
+
+/** Texto da mensagem partido nos links de cartão (`[título](assistant-card:id)`): o resto continua markdown. */
+export type AssistantMessagePiece =
+  | { kind: 'markdown'; text: string }
+  | { kind: 'card'; id: string; title: string; bullet: boolean }
+  | { kind: 'why'; text: string };
+const CARD_LINK = /\[([^\]\n]+)\]\(assistant-card:([^)\s]+)\)/g;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
+
+export const hasCardLinks = (text: string) => text.includes('](assistant-card:');
+
+export const cardLinkIds = (text: string): string[] => [...text.matchAll(CARD_LINK)].map((x) => x[2]);
+
+export function splitCardLinks(text: string): AssistantMessagePiece[] {
+  const out: AssistantMessagePiece[] = [];
+  let buffer: string[] = [];
+  let afterCard = false;
+  const flush = () => {
+    const chunk = buffer.join('\n').trim();
+    if (chunk) out.push({ kind: 'markdown', text: chunk });
+    buffer = [];
   };
+  for (const line of text.split('\n')) {
+    const links = [...line.matchAll(CARD_LINK)];
+    if (!links.length) {
+      // A linha logo abaixo do item é o motivo dele, até a linha vazia ou o próximo item.
+      if (afterCard && line.trim() && !LIST_ITEM.test(line)) { out.push({ kind: 'why', text: line.trim() }); continue; }
+      afterCard = false;
+      buffer.push(line);
+      continue;
+    }
+    flush();
+    const bullet = LIST_ITEM.test(line);
+    let rest = line.replace(LIST_ITEM, '');
+    for (const link of rest.matchAll(CARD_LINK)) {
+      const at = rest.indexOf(link[0]);
+      const before = rest.slice(0, at).trim();
+      if (before) out.push({ kind: 'markdown', text: before });
+      out.push({ kind: 'card', id: link[2], title: link[1], bullet: bullet && !before });
+      rest = rest.slice(at + link[0].length);
+    }
+    if (rest.trim()) out.push({ kind: 'why', text: rest.trim() });
+    afterCard = true;
+  }
+  flush();
+  return out;
 }

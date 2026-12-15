@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withTiming,
@@ -7,7 +7,7 @@ import Animated, {
 import Svg, { Path } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import type { AssistantCard, AssistantRound } from '@hangar/core';
+import { hasCardLinks, splitCardLinks, type AssistantCard, type AssistantMessage, type AssistantMessagePiece as MessagePiece, type AssistantRound } from '@hangar/core';
 import { AssistantBubble, mkMarkdownStyle, mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
 import { UserBubble } from '../../chat/UserBubble';
 import { BubbleActions } from '../../chat/BubbleActions';
@@ -16,7 +16,7 @@ import { superficie } from '../../theme/superficie';
 import { Pill } from '../config/PageHeader';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { ASSISTANT_GLOW } from './AssistantMark';
-import { hasCardLinks, hhmm, splitCardLinks, type AssistantMessageView, type MessagePiece } from './model';
+import { hhmm } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type RoundView = AssistantRound | 'loading' | 'gone' | { error: string };
@@ -27,6 +27,8 @@ export interface CardHandlers {
   onStart: (card: AssistantCard) => void;
 }
 type Markdown = ReturnType<typeof mkMarkdownStyle>;
+type Theme = ReturnType<typeof useUnistyles>['theme'];
+const NO_CARDS: ReadonlyMap<string, AssistantCard> = new Map();
 
 // A lista é invertida (o fim da conversa embaixo): dentro da célula o eixo Y está virado, então o
 // deslocamento negativo começa abaixo do lugar e sobe.
@@ -42,8 +44,10 @@ export const enterUp = (delay: number): EntryExitAnimationFunction => () => {
   };
 };
 
-export function MessageRow({ message, serverId, cards, cited, handlers, round, roundOpen, onRound }: {
-  message: AssistantMessageView; serverId: string; cards: ReadonlyMap<string, AssistantCard>; cited: ReadonlySet<string>;
+/** Memorizada: `cards` só chega à mensagem que cita cartão (as outras recebem o mapa vazio fixo), para a linha não
+ * redesenhar a cada mudança da conversa. */
+export const MessageRow = memo(function MessageRow({ message, serverId, cards = NO_CARDS, cardCited, handlers, round, roundOpen, onRound }: {
+  message: AssistantMessage; serverId: string; cards?: ReadonlyMap<string, AssistantCard>; cardCited: boolean;
   handlers: CardHandlers; round?: RoundView; roundOpen: boolean; onRound: (id: string) => void;
 }) {
   const { theme } = useUnistyles();
@@ -59,7 +63,7 @@ export function MessageRow({ message, serverId, cards, cited, handlers, round, r
     </View>;
   }
   if (message.kind === 'owner') return <UserBubble text={message.text} serverId={serverId} ts={ts} />;
-  const card = message.card && !cited.has(message.card.id) ? message.card : null;
+  const card = message.card && !cardCited ? message.card : null;
   const text = message.text
     ? message.summary ? <SummaryCard text={message.text} cards={cards} handlers={handlers} ts={ts} serverId={serverId} />
       : hasCardLinks(message.text) ? <View style={styles.rich}>
@@ -73,7 +77,7 @@ export function MessageRow({ message, serverId, cards, cited, handlers, round, r
     {card ? <CardView card={card} busy={handlers.busy.has(card.id)} handlers={handlers} /> : null}
     {card && !message.text ? <Text style={styles.time}>{hhmm(new Date(message.at))}</Text> : null}
   </View>;
-}
+});
 
 /** Mensagem com `summary: true`: o resumo da manhã, com o desenho no canto e a saudação em destaque. */
 function SummaryCard({ text, cards, handlers, ts, serverId }: {
@@ -131,6 +135,18 @@ const STATE_TEXT: Partial<Record<AssistantCard['state'], () => string>> = {
   sent: m.assistant_state_sent, uncertain: m.assistant_state_uncertain,
 };
 const stateText = (card: AssistantCard) => (card.state === 'failed' ? m.assistant_state_failed({ error: card.error ?? '' }) : STATE_TEXT[card.state]?.());
+const stateColor = (card: AssistantCard, theme: Theme, muted: string) =>
+  card.state === 'failed' || card.state === 'uncertain' ? theme.tokens.status.error
+    : card.state === 'sent' || card.state === 'started' ? theme.tokens.status.success : muted;
+
+/** Iniciar (tarefa) ou Aprovar (ação) do cartão aberto; `approve` troca o Aprovar direto, `approveLabel` o rótulo dele. */
+function ActionPill({ card, busy, handlers, approve = handlers.onApprove, approveLabel = m.assistant_approve() }: {
+  card: AssistantCard; busy: boolean; handlers: CardHandlers; approve?: (card: AssistantCard) => void; approveLabel?: string;
+}) {
+  const task = card.type === 'task';
+  return <Pill label={task ? m.assistant_start() : approveLabel} icon={task ? 'Play' : 'Send'} disabled={busy}
+    onPress={() => (task ? handlers.onStart(card) : approve(card))} />;
+}
 
 /** O cartão citado na mensagem: o título abre o cartão inteiro; a ação fica sempre à vista. */
 function CardLink({ title, bullet, card, handlers }: { title: string; bullet: boolean; card?: AssistantCard; handlers: CardHandlers }) {
@@ -147,7 +163,6 @@ function CardLink({ title, bullet, card, handlers }: { title: string; bullet: bo
     ]);
   };
   const status = card ? stateText(card) : undefined;
-  const bad = card?.state === 'failed' || card?.state === 'uncertain';
   return <View style={styles.linkWrap}>
     <View style={styles.linkRow}>
       {bullet ? <View style={[styles.bullet, { backgroundColor: theme.tokens.text.muted }]} /> : null}
@@ -155,10 +170,8 @@ function CardLink({ title, bullet, card, handlers }: { title: string; bullet: bo
         accessibilityRole={card ? 'button' : 'text'} accessibilityState={card ? { expanded: open } : undefined}>
         <Text style={[styles.linkText, { color: card ? theme.tokens.accent.base : theme.tokens.text.primary }]}>{title}</Text>
       </Pressable>
-      {card?.state === 'open' ? <Pill label={card.type === 'task' ? m.assistant_start() : m.assistant_link_approve()}
-        icon={card.type === 'task' ? 'Play' : 'Send'} disabled={busy}
-        onPress={() => (card.type === 'task' ? handlers.onStart(card) : approve(card))} />
-        : status ? <Text style={[styles.linkState, { color: bad ? theme.tokens.status.error : card?.state === 'sent' || card?.state === 'started' ? theme.tokens.status.success : c.muted }]}
+      {card?.state === 'open' ? <ActionPill card={card} busy={busy} handlers={handlers} approve={approve} approveLabel={m.assistant_link_approve()} />
+        : card && status ? <Text style={[styles.linkState, { color: stateColor(card, theme, c.muted) }]}
           accessibilityLiveRegion="polite" numberOfLines={2}>{status}</Text> : null}
     </View>
     {open && card ? <CardView card={card} busy={busy} handlers={handlers} /> : null}
@@ -169,7 +182,6 @@ export function CardView({ card, busy, handlers }: { card: AssistantCard; busy: 
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const status = stateText(card);
-  const bad = card.state === 'failed' || card.state === 'uncertain';
   return <View style={[styles.card, { borderColor: c.border }]}>
     {card.type === 'task' ? <>
       <Text style={styles.tag}>{m.assistant_task_tag()}</Text>
@@ -184,10 +196,9 @@ export function CardView({ card, busy, handlers }: { card: AssistantCard; busy: 
     </>}
     {card.state === 'open' ? <View style={styles.cardActions}>
       <Pill label={m.assistant_hide()} onPress={() => handlers.onHide(card)} disabled={busy} />
-      <Pill label={card.type === 'task' ? m.assistant_start() : m.assistant_approve()} icon={card.type === 'task' ? 'Play' : 'Send'}
-        onPress={() => (card.type === 'task' ? handlers.onStart(card) : handlers.onApprove(card))} disabled={busy} />
+      <ActionPill card={card} busy={busy} handlers={handlers} />
     </View> : status ? <Text selectable accessibilityLiveRegion="polite"
-      style={[styles.tag, { color: bad ? theme.tokens.status.error : card.state === 'sent' || card.state === 'started' ? theme.tokens.status.success : c.muted }]}>{status}</Text> : null}
+      style={[styles.tag, { color: stateColor(card, theme, c.muted) }]}>{status}</Text> : null}
   </View>;
 }
 
@@ -200,11 +211,11 @@ function RoundCalls({ round }: { round?: RoundView }) {
 }
 
 /** "● ● ● lendo Slack, Gmail…" enquanto a rodada corre. */
-export function ReadingRow({ names }: { names: string[] | null }) {
+export function ReadingRow({ names }: { names: readonly string[] }) {
   const reduced = useReducedMotion();
   return <View style={styles.reading} accessibilityLiveRegion="polite">
     <View style={styles.dots}>{[0, 1, 2].map((k) => <Dot key={k} index={k} still={reduced} />)}</View>
-    <Text style={styles.readingText}>{names?.length ? m.assistant_reading({ names: names.join(', ') }) : m.assistant_reading_generic()}</Text>
+    <Text style={styles.readingText}>{names.length ? m.assistant_reading({ names: names.join(', ') }) : m.assistant_reading_generic()}</Text>
   </View>;
 }
 

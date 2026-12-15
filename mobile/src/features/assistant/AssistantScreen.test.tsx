@@ -21,7 +21,7 @@ vi.mock('../../stores/sessions', () => ({ useSessions: { getState: () => ({ reta
 vi.mock('../../stores/servers', async () => {
   const { create } = await import('zustand');
   const useServers = create(() => ({ servers: [] as { id: string; label: string; baseUrl: string; token: string }[], activeId: null as string | null }));
-  return { useServers, ownServers: <T,>(list: T[]) => list };
+  return { useServers };
 });
 
 import { useServers } from '../../stores/servers';
@@ -43,7 +43,8 @@ const base = [
 let root: Root;
 let host: HTMLDivElement;
 let fetchMock: MockInstance<typeof globalThis.fetch>;
-let status: { enabled: boolean; settings: typeof settings; machine: string; running: boolean };
+type Integration = { id: string; name: string; logo: string | null; status: string; readable: boolean };
+let status: { settings: typeof settings; machine: string; running: boolean; next_run_at: string | null; integrations: Integration[] };
 let messages: unknown[];
 let routes: Record<string, (init?: RequestInit) => Response | Promise<Response>>;
 const json = (value: unknown, code = 200) => new Response(JSON.stringify(value), { status: code });
@@ -54,12 +55,15 @@ beforeEach(() => {
   h.push.mockReset(); h.back.mockReset(); h.params = {};
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
-  status = { enabled: true, settings, machine: 'jefferson-pc', running: false };
+  // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
+  status = { settings, machine: 'jefferson-pc', running: false, next_run_at: null, integrations: [
+    { id: 'slack', name: 'Slack', logo: 'slack', status: 'connected', readable: true },
+    { id: 'google-gmail', name: 'Gmail', logo: 'gmail', status: 'connected', readable: false },
+  ] };
   messages = base;
   routes = {
     'GET /api/assistant': () => json(status),
     'GET /api/assistant/messages': () => json({ messages }),
-    'GET /api/integrations': () => json({ integrations: [{ name: 'Slack', enabled: true }, { name: 'Gmail', enabled: false }] }),
     'GET /api/assistant/rounds/r1': () => json({ id: 'r1', trigger: 'schedule', since: null, started_at: at, finished_at: at, status: 'done', account: null,
       calls: [{ tool: 'search_messages', arguments: { query: 'to:me' } }] }),
     'GET /api/assistant/rounds/r-velha': () => json({ detail: { code: 'assistant_not_found', msg: 'A rodada não existe.' } }, 404),
@@ -148,9 +152,9 @@ it('sem conversa mostra o vazio', async () => {
 });
 
 it('desligado oferece ligar, manda a configuração inteira e abre a conversa', async () => {
-  status = { ...status, enabled: false, settings: { ...settings, enabled: false } };
+  status = { ...status, settings: { ...settings, enabled: false } };
   routes['PUT /api/assistant/settings'] = (init) => {
-    status = { ...status, enabled: true };
+    status = { ...status, settings: { ...status.settings, enabled: true } };
     return json({ ...settings, ...JSON.parse(String(init?.body)) });
   };
   await mount();
@@ -173,7 +177,7 @@ it('fora do Beta a tela volta sem conversa nem convite para ligar', async () => 
   await mount();
   await until(() => expect(h.back).toHaveBeenCalled());
   expect(host.textContent).not.toContain(m.assistant_task_tag());
-  status = { ...status, enabled: false, settings: { ...settings, enabled: false, beta: false } };
+  status = { ...status, settings: { ...settings, enabled: false, beta: false } };
   h.back.mockReset();
   await act(async () => { root.unmount(); root = createRoot(host); });
   await mount();

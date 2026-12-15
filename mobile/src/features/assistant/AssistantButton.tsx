@@ -17,11 +17,12 @@ export function AssistantButton() {
   // Coberta por outra tela, a inicial não anima.
   const focused = useIsFocused();
   const open = useAssistantLive((s) => openCardsTotal(s.byServer));
-  const servers = useServers((s) => s.servers);
+  // Só o que muda a descoberta: trocar o array por outro igual não pergunta às máquinas de novo.
+  const machines = useServers((s) => s.servers.map((x) => [x.id, x.disabled, x.invite, x.ephemeral, x.removed].join(':')).join('|'));
   const activeId = useServers((s) => s.activeId);
   const beta = useAssistantBeta((s) => s.beta);
   const anchor = useTourAnchor('home-assistant');
-  useEffect(() => { void refreshAssistantBeta(servers, activeId); }, [servers, activeId]);
+  useEffect(() => { void refreshAssistantBeta(useServers.getState().servers, activeId); }, [machines, activeId]);
   if (!beta) return null;
   return (
     <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>

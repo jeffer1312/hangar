@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { superficie } from '../../theme/superficie';
 import { withAlpha } from '../config/colors';
-import type { AssistantIntegration, AssistantLogo } from './model';
+import type { AssistantIntegration, AssistantIntegrationLogo as AssistantLogo } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Logos oficiais das marcas (Wikimedia Commons), como estão: aqui o app aparece como o dono o reconhece.
