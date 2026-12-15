@@ -1,10 +1,11 @@
 import { AppState, Platform } from 'react-native';
 import { runtimeVersion, updateId } from 'expo-updates';
 import Constants from 'expo-constants';
-import { baseOf, configureDiag, criarTransporteDiag, getTelemetry, isOwnMachine, isServerParked, registrarDiag,
-  SETTINGS_CONSENT_SCOPE, subscribeRoutes, TELEMETRY_CONSENT_SCOPE, UNCONFIRMED_BASE, type EventoDiag, type Server, type TelemetrySetting } from '@hangar/core';
+import { baseOf, configureDiag, criarTransporteDiag, errorClass, getTelemetry, isOwnMachine, isServerParked, registrarDiag,
+  SETTINGS_CONSENT_SCOPE, subscribeRoutes, TELEMETRY_CONSENT_SCOPE, UNCONFIRMED_BASE, UNREACHABLE_DELAYS_MS, type EventoDiag, type Server,
+  type TelemetrySetting } from '@hangar/core';
 import { useServers } from '../stores/servers';
-import { fatalTelemetryEvent, onFatalErrorStored, replayFatalError } from './fatalErrors';
+import { fatalTelemetryEvent, onFatalErrorStored, replayFatalError, type FatalErrorReport } from './fatalErrors';
 import { setTelemetrySavedListener } from './telemetrySaved';
 import { holdDiagUploads, isDiagUploadHeld, releaseDiagHold, setDiagHoldFlushListener } from './diagHold';
 import { createForegroundReturnTracker } from './foregroundTracker';
@@ -12,8 +13,6 @@ import { createForegroundReturnTracker } from './foregroundTracker';
 let iniciado = false;
 // O tempo na tela sai neste compasso; o servidor recusa mais que isso num evento.
 const VISIBLE_EVERY_MS = 5 * 60 * 1000;
-// A mesma espera crescente do envio comum do diário.
-const REPLAY_RETRY_MS = [10_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000];
 const trimBase = (base: string) => base.replace(/\/+$/, '');
 const destination = (server: Server) => trimBase(server.baseUrl);
 type SettingsSnapshot = Pick<EventoDiag, 'values' | 'device'> & {
@@ -107,27 +106,26 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
   configureDiag({ registrar, novoReq: () => `${cli}-${(++seq).toString(36)}` });
   // O motivo sai pelo envio comum, uma vez por motivo em cada abertura: as novas tentativas não enchem o diário.
   const replayFailures = new Set<string>();
-  const replayFailed = (codigo: string) => {
+  // Só a falha do próprio envio pede nova tentativa; sem servidor ou rota, as inscrições abaixo chamam de novo.
+  let retryWanted = false;
+  const replayFailed = (codigo: string, classe?: string) => {
+    retryWanted = true;
     if (replayFailures.has(codigo)) return;
     replayFailures.add(codigo);
-    registrar({ evento: 'app.crash_report_failed', nivel: 'aviso', codigo });
+    registrar({ evento: 'app.crash_report_failed', nivel: 'aviso', codigo, classe });
   };
   let replayAttempt = 0;
   let replayTimer: ReturnType<typeof setTimeout> | undefined;
   const replay = () => {
     clearTimeout(replayTimer);
-    let failed = false;
-    void replayFatalError(async (report) => {
-      const sent = await sendFatal(report);
-      if (!sent) failed = true;
-      return sent;
-    }).catch(() => { failed = true; }).finally(() => {
-      if (!failed) { replayAttempt = 0; return; }
+    retryWanted = false;
+    void replayFatalError(sendFatal).catch(() => { retryWanted = true; }).finally(() => {
+      if (!retryWanted) return;
       // Sem isto, a queda que falhou ao sair só tentava de novo quando o servidor, a rota ou o primeiro plano mudassem.
-      replayTimer = setTimeout(maybeReplay, REPLAY_RETRY_MS[Math.min(replayAttempt++, REPLAY_RETRY_MS.length - 1)]);
+      replayTimer = setTimeout(maybeReplay, UNREACHABLE_DELAYS_MS[Math.min(replayAttempt++, UNREACHABLE_DELAYS_MS.length - 1)]);
     });
   };
-  const sendFatal = async (report: Parameters<Parameters<typeof replayFatalError>[0]>[0]) => {
+  const sendFatal = async (report: FatalErrorReport) => {
     const server = ownActive();
     if (!server || !server.token) return false;
     const base = trimBase(baseOf(server));
@@ -154,13 +152,14 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
         body: JSON.stringify({ eventos }), signal: AbortSignal.timeout(8000),
       });
     } catch (e) {
-      replayFailed(e instanceof Error ? e.name : 'rede');
+      replayFailed(e instanceof Error ? e.name : 'erro', errorClass(e));
       return false;
     }
     if (!response.ok) { replayFailed(String(response.status)); return false; }
     const ack: unknown = await response.json().catch(() => null);
     const recorded = !!ack && typeof ack === 'object' && 'gravadas' in ack && ack.gravadas === eventos.length;
-    if (!recorded) replayFailed('ack_mismatch');
+    if (recorded) replayAttempt = 0;
+    else replayFailed('ack_mismatch');
     return recorded;
   };
   const sendDiag = () => {

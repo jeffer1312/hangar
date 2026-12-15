@@ -7,7 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::events::{API_ROUTES, CLIENT_CODES, CONTEXT, Code, ERROR_CLASSES, FAMILIES, FEATURE_ROUTES, HEALTH, MCP_CAUSES, NATIVE_FRAMES_MAX, SERVER_CODES,
+use crate::events::{API_ROUTES, CLIENT_CODES, CONTEXT, Code, ERROR_CLASSES, FAMILIES, FEATURE_ROUTES, HEALTH, MCP_CAUSES, SERVER_CODES,
     SESSION_UPLOAD_FEATURE, TARGETS, closed};
 use crate::state::Collection;
 use crate::wire::{MAX_COUNT, MAX_RECORD_FIELDS, MAX_RECORD_TRAIL, MAX_RECORDS, MAX_TRAIL_STEPS, Record, Step};
@@ -150,7 +150,8 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
                 ("runtime", runtime.strip_prefix("native-").unwrap_or(runtime)), ("panic_at", text("panic_at")), ("exit", text("exit"))] {
                 if let Some(value) = closed(CONTEXT, key, value).filter(|_| !value.is_empty()) { ctx.insert(key.into(), value); }
             }
-            for (i, frame) in text("frames").split_whitespace().take(NATIVE_FRAMES_MAX).enumerate() {
+            // Só as chaves `frame_N` da tabela `CONTEXT` saem: ela é o teto de quadros.
+            for (i, frame) in text("frames").split_whitespace().enumerate() {
                 let key = format!("frame_{i}");
                 if let Some(value) = closed(CONTEXT, &key, frame) { ctx.insert(key, value); }
             }

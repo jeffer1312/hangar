@@ -56,6 +56,8 @@ let previousRoute: string | undefined;
 let replaying = false;
 let replayAgain = false;
 const storedListeners = new Set<() => void>();
+// Quem só mostra o relatório: ouve também a confirmação do envio, que não pede outro envio.
+const changedListeners = new Set<() => void>();
 // O fatal do JS termina em abort, e o iOS manda essa queda numa abertura seguinte, com a hora da entrega e não a da queda:
 // a ligação é pela contagem de aberturas, não pelo relógio.
 const SAME_CRASH_LAUNCHES = 2;
@@ -70,15 +72,7 @@ export function setFatalErrorRoute(segments: readonly string[]): void {
   const next = `/${segments.join('/')}`;
   if (next === route) return;
   route = next;
-  try {
-    lastLifeRoute();
-    prefs.set(ROUTE_KEY, route);
-  } catch { /* sem a tela gravada, a queda nativa sai sem rota */ }
-}
-
-function lastLifeRoute(): string {
-  previousRoute ??= prefs.getString(ROUTE_KEY) ?? '';
-  return previousRoute;
+  try { prefs.set(ROUTE_KEY, route); } catch { /* sem a tela gravada, a queda nativa sai sem rota */ }
 }
 
 function safeMessage(value: unknown): string {
@@ -201,9 +195,10 @@ export function readFatalError(): FatalErrorReport | null {
   return readStored()?.report ?? null;
 }
 
-/** Verdadeiro enquanto o servidor não confirmou que gravou o relatório no diário. */
-export function readFatalErrorPending(): boolean {
-  return readStored()?.pending === true;
+/** O relatório e se ele ainda espera o servidor confirmar que o gravou no diário, numa leitura só. */
+export function readFatalErrorState(): { report: FatalErrorReport; pending: boolean } | null {
+  const stored = readStored();
+  return stored ? { report: stored.report, pending: stored.pending === true } : null;
 }
 
 // O aviso sai uma vez por erro; o relatório continua em Ajustes > Sobre.
@@ -218,6 +213,12 @@ export function takeFatalErrorNotice(): boolean {
 export function onFatalErrorStored(listener: () => void): () => void {
   storedListeners.add(listener);
   return () => { storedListeners.delete(listener); };
+}
+
+export function onFatalErrorChanged(listener: () => void): () => void {
+  storedListeners.add(listener);
+  changedListeners.add(listener);
+  return () => { storedListeners.delete(listener); changedListeners.delete(listener); };
 }
 
 export function signalName(signal: number | undefined): string | undefined {
@@ -252,7 +253,7 @@ export function nativeCrashReport(summary: unknown, metadata: FatalErrorMetadata
     timestamp: new Date(at).toISOString(), name: signal ?? exception ?? 'NativeCrash',
     message: [exception, signal].filter(Boolean).join(' · ') || '[redacted]',
     // De outro binário, a queda pode ser de uma vida anterior à última tela gravada.
-    route: s.sameBinary === true ? lastLifeRoute() : '', stack: native.frames.join('\n'), componentStack: '',
+    route: s.sameBinary === true ? previousRoute ?? '' : '', stack: native.frames.join('\n'), componentStack: '',
     // A atualização pelo ar da vida que caiu não chega no resumo; o runtime atual só vale se o binário é o mesmo.
     metadata: { platform: metadata.platform, version: build(s.appVersion) ?? metadata.version, runtime: s.sameBinary === true ? metadata.runtime : undefined },
     kind: 'native', native,
@@ -300,6 +301,8 @@ type NativeCrashModule = { pending(): string | null; consume(json: string): void
 export function installNativeCrashCapture(native: NativeCrashModule | null | undefined, metadata: FatalErrorMetadata): void {
   if (!native || nativeInstalled) return;
   nativeInstalled = true;
+  // Antes da primeira tela desta abertura: o que está gravado ainda é a tela da vida anterior.
+  try { previousRoute = prefs.getString(ROUTE_KEY) ?? ''; } catch { previousRoute = ''; }
   const take = () => {
     try {
       const raw = native.pending();
@@ -363,7 +366,11 @@ export async function replayFatalError(send: (report: FatalErrorReport) => Promi
       const current = readStored();
       // O lado nativo que chega durante o envio completa o mesmo erro: não pede outro envio.
       const sent = (report: FatalErrorReport) => JSON.stringify({ ...report, native: report.kind ? report.native : undefined });
-      if (current && sent(current.report) === sent(stored.report)) prefs.set(KEY, JSON.stringify({ ...current, pending: false }));
+      if (current && sent(current.report) === sent(stored.report)) {
+        prefs.set(KEY, JSON.stringify({ ...current, pending: false }));
+        // A tela do último erro troca o "ainda não enviado" sem precisar reabrir.
+        for (const listener of changedListeners) listener();
+      }
       // Tirado do lugar durante o envio, ele foi à fila de pendentes; já entregue, sai dela.
       else if (current?.backlog?.length) {
         prefs.set(KEY, JSON.stringify({ ...current, backlog: current.backlog.filter((r) => sent(r) !== sent(stored.report)) } satisfies StoredError));

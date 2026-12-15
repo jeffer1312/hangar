@@ -1,6 +1,6 @@
 const RESEND_DELAY_MS = 10_000;
 // A falha de uma máquina desligada tem destino nela mesma; insistir pesa na VPN do iPhone.
-const UNREACHABLE_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000];
+export const UNREACHABLE_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000];
 
 /** Fila limitada em memória. O destino pertence ao evento; credenciais são consultadas no envio. */
 export function criarTransporteDiag(addressFor: (destino: string) => string | { token: string; baseUrl: string } | null | undefined) {

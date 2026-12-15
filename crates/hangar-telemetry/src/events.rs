@@ -882,9 +882,6 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("frame_4", Kind::Frame), ("frame_5", Kind::Frame), ("frame_6", Kind::Frame), ("frame_7", Kind::Frame),
 ];
 
-/// Quadros da queda nativa que saem, a partir de `frame_0`.
-pub const NATIVE_FRAMES_MAX: usize = 8;
-
 /// O valor que sai para `key` numa das tabelas: `None` para chave desconhecida (fica fora), `other` para
 /// valor fora da lista.
 pub fn closed(table: &[(&str, Kind)], key: &str, value: &str) -> Option<String> {

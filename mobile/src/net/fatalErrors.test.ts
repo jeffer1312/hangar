@@ -321,10 +321,10 @@ it('a queda nativa traz a tela da vida que caiu, não a desta abertura', async (
   (await import('./fatalErrors')).setFatalErrorRoute(['s', '[server]', '[name]']);
   vi.resetModules();
   const errors = await import('./fatalErrors');
-  // A abertura seguinte já desenhou outra tela quando o MetricKit entrega.
-  errors.setFatalErrorRoute(['index']);
+  // O index.js liga a captura antes da primeira tela; o MetricKit entrega quando a abertura já desenhou outra.
   const native = fakeNative();
   errors.installNativeCrashCapture(native, meta);
+  errors.setFatalErrorRoute(['index']);
   native.deliver(crash);
   expect(errors.readFatalError()?.route).toBe('/s/[server]/[name]');
   expect(errors.nativeCrashReport({ ...crash, sameBinary: false }, meta)?.route).toBe('');
