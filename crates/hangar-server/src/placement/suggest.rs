@@ -20,8 +20,10 @@ use crate::session_write::{detail_body, json_response};
 
 /// O valor de `machine` que pede a escolha.
 pub const AUTO: &str = "auto";
-/// Quanto cada máquina tem para responder os fatos: a que passa disso sai da escolha.
-const FACTS_WAIT: Duration = Duration::from_secs(2);
+/// Quanto cada máquina tem para responder os fatos: a que passa disso sai da escolha. Ligada e ocupada (processador
+/// alto, acesso pela internet) ela leva mais que 2 s; acima dos 8 s de conexão do `PeerClient`, a que nem conecta
+/// cai antes como inalcançável, e só a que conectou e demorou chega aqui.
+const FACTS_WAIT: Duration = Duration::from_secs(10);
 
 /// O que a abertura faz depois da escolha.
 pub enum Step {
@@ -293,7 +295,7 @@ where L: std::future::Future<Output = Result<MachineFacts, &'static str>>, O: st
     Ok((choose(ctx, &only(&seen), config, now), seen))
 }
 
-/// Os fatos das máquinas ligadas do `peers.json`; a que não responde em 2 s fica fora, e a que se diz esta também.
+/// Os fatos das máquinas ligadas do `peers.json`; a que não responde em `FACTS_WAIT` fica fora, e a que se diz esta também.
 async fn gather(st: &Arc<AppState>, project: Option<&ProjectId>, local: &str) -> Vec<(String, MachineFacts)> {
     let peers = st.peers.clone();
     let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
@@ -354,12 +356,16 @@ async fn peer_facts(st: &AppState, key: String, path: &str) -> Result<(String, M
     read
 }
 
-/// A máquina pedida que não deu os fatos. A que respondeu recusando não é "confira se está ligada".
+/// A máquina pedida que não deu os fatos. Só a inalcançável ouve "confira se está ligada": a que respondeu recusando
+/// e a que conectou mas passou do prazo (ligada e ocupada) não.
 fn peer_unavailable(server: &str, dropped: Option<&Dropped>) -> OpenError {
     // A causa vem crua de lá (corpo, erro do serde): curta, como no diário.
     let cause = dropped.map(|d| d.cause.chars().take(300).collect::<String>());
     let msg = match (dropped, &cause) {
         (Some(d), Some(cause)) if d.answered => format!("{server} não deu os fatos do balanceamento: {cause}"),
+        (Some(d), _) if d.code == "placement_peer_timeout" => format!("{server} não respondeu aos fatos do balanceamento a tempo \
+            ({} s): pode estar ocupada ou com a rede lenta; tente de novo ou abra com `{server}::<nome>`", FACTS_WAIT.as_secs()),
+        (_, Some(cause)) => format!("{server} não respondeu aos fatos do balanceamento ({cause}); confira se ela está ligada"),
         _ => format!("{server} não respondeu aos fatos do balanceamento; confira se ela está ligada"),
     };
     OpenError::new(503, "placement_peer_unavailable", msg)
@@ -584,10 +590,18 @@ mod tests {
         let garbled = read_facts("vm".into(), Ok(Some(json!({"server_id": 3})))).unwrap_err();
         assert_eq!((garbled.code, garbled.answered), ("placement_peer_unreadable", true));
         assert_eq!(read_facts("vm".into(), Ok(None)).unwrap_err().code, "placement_peer_unreadable");
-        let silent = Dropped { code: "placement_peer_timeout", cause: "vm não respondeu em 2 s".into(), answered: false };
-        let error = peer_unavailable("vm", Some(&silent));
-        assert!(error.msg.contains("confira se ela está ligada"), "{}", error.msg);
-        assert_eq!((&error.params["cause"], &error.params["detalhe"]), (&json!("vm não respondeu em 2 s"), &json!("placement_peer_timeout")));
+        let late = Dropped { code: "placement_peer_timeout", cause: "vm não respondeu em 10 s".into(), answered: false };
+        let error = peer_unavailable("vm", Some(&late));
+        assert!(!error.msg.contains("ligada") && error.msg.contains("a tempo"), "{}", error.msg);
+        assert_eq!((&error.params["cause"], &error.params["detalhe"]), (&json!("vm não respondeu em 10 s"), &json!("placement_peer_timeout")));
+        let off = read_facts("vm".into(), Err(PeerError::Transport("vm inacessível: conexão recusada".into()))).unwrap_err();
+        let error = peer_unavailable("vm", Some(&off));
+        assert!(error.msg.contains("confira se ela está ligada") && error.msg.contains("conexão recusada"), "{}", error.msg);
+    }
+
+    #[test]
+    fn a_busy_machine_has_more_than_the_measured_three_seconds_to_answer_the_facts() {
+        assert!(FACTS_WAIT >= Duration::from_secs(10), "{FACTS_WAIT:?}");
     }
 
     #[test]

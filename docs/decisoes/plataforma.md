@@ -156,7 +156,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Mesma raiz git de sessão aberta e trabalho não publicado ficam; regras do dono vencem a carga;
   limite, não pontuação. O id da máquina é o `CP_SERVER_ID` que ela informa nos fatos. O pedido
   encaminhado vai com `machine` fixada e a herança só da criadora, lida aqui sem a resolução da abertura.
-  Prazos: fatos 2 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
+  Prazos: fatos 10 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
   `~/.hangar/placement.json`, gravadas pela tela em todas as máquinas.
   [Decisão](#balanceamento-de-sessões-entre-máquinas-27112026).
 - **Trocar o nome da sessão é do Rust (`session_rename/`), com desfazer.** Tudo que recusa vem antes
@@ -1218,7 +1218,7 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   núcleos; Windows: uso na hora pelo sysinfo), repositórios conhecidos (worktrees, pastas recentes
   de 30 dias e um nível da pasta de clone, com o `origin` normalizado) e a pasta de clone. Nada roda
   em segundo plano: a consulta só sai quando a local está acima do limite ou uma regra aponta outra
-  máquina, em paralelo, 2 s cada; quem não responde ou está `enabled: false` sai. Rota inexistente
+  máquina, em paralelo, 10 s cada; quem não responde ou está `enabled: false` sai. Rota inexistente
   lá (404 sem código) é versão sem o balanceamento: entra como incapaz, e a tela diz isso.
 - **Mesma pasta.** A raiz git do pedido igual (comparação exata) ao `git_cwd` de uma sessão aberta;
   a pasta pessoal não conta. Pasta sem git que não é a pessoal fica aqui. Uma reserva de 30 s
@@ -1242,13 +1242,20 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   temporária e renomeia no fim; `origin` começando por `-` ou pasta relativa são recusados
   (`placement_clone_invalid`). Clone que falha (inclusive repositório privado sem credencial lá) é
   erro visível e a sessão não abre.
-- **Prazos.** Fatos: 2 s por máquina. Abertura lá: 150 s (`OPEN_TIMEOUT`), divididos com a busca no
+- **Prazos.** Fatos: 10 s por máquina (emenda de 15/12, abaixo). Abertura lá: 150 s (`OPEN_TIMEOUT`), divididos com a busca no
   remoto, que leva no máximo 60 s: preparar a conta, buscar e criar a worktree passa dos 30 s, e a
   criação não manda nada antes de terminar. Clone: o `git clone` tem 600 s lá, e quem espera tem
   660 s (`CLONE_TIMEOUT`), para não desistir com o clone ainda correndo. Cliente: o MCP passou a ser
   registrado com 900 s (`TOOL_TIMEOUT_S` do `mcp-register`, antes 660 s, que o cofre ainda cabe) e
   o `hangar-send --new` espera 900 s com máquina pedida (`auto` ou id) e 120 s sem ela. O pior
-  caso, 2 × 2 s + 660 s + 150 s = 814 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
+  caso, 2 × 10 s + 660 s + 150 s = 830 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
+- **Emenda de 15/12/2026: fatos em 10 s, e "não respondeu a tempo" separado de "desligada".** Com 2 s, a
+  abertura num notebook ligado e ocupado (processador em 56%, fatos em 2,9 s) falhou quatro vezes seguidas com
+  `placement_peer_unavailable` e o texto "confira se ela está ligada". O prazo passou dos 8 s de conexão do
+  `PeerClient`: a máquina que nem conecta cai antes, como inalcançável (`placement_peer_unreachable`, "confira se
+  ela está ligada", com a causa); só a que conectou e passou do prazo chega a `placement_peer_timeout`, com "não
+  respondeu a tempo (10 s): pode estar ocupada ou com a rede lenta". Custo: com uma máquina muda, a escolha
+  automática espera até 10 s em vez de 2 s.
 - **Perguntar.** No agente, `ask` devolve 409 `placement_ask` com a sugestão, só quando ela sai desta
   máquina (a que fica aqui abre direto); o agente pergunta à pessoa e abre de novo com a máquina escolhida. Na tela, `ask` ainda não tem desenho: a Nova
   conversa abre sem máquina marcada.
