@@ -832,8 +832,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (`accounts/refresh_guard.rs`: `settle` olha `.oauth_refresh.lock` em toda pasta `.claude*` da home e no
   `CLAUDE_CONFIG_DIR` do servidor, ignora trava de dono morto e para em 10 s). Vale para cano, pane,
   janela de renovação e auxiliar; auxiliar cancelado ou no prazo usa `SettlingChild` ou o `finish` dela, nunca
-  `terminate`/`start_kill` síncrono no `Drop`. Matar no meio da renovação apaga o login da conta. Ficam de fora:
-  o servidor saindo sem runtime e a varredura de órfãos da subida no Windows. Ver
+  `terminate`/`start_kill` síncrono no `Drop`. Matar no meio da renovação apaga o login da conta. A varredura de órfãos da subida também espera.
+  Fica de fora o servidor saindo sem runtime. Trava com data mais velha que 20 s conta como abandonada. Ver
   [medição](accounts-uploads-rust.md#matar-o-claude-no-meio-da-renovação-apaga-o-login-15122026).
 - **O diálogo de confiança do Claude Code derruba três coisas**: a chave do pre-trust usa barra
   normal no Windows, `is_overlay` tem que ignorar as linhas em branco do fim do pane, e o Enter

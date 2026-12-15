@@ -8,6 +8,9 @@ pub const SETTLE_LIMIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 const LOCK: &str = ".oauth_refresh.lock";
 const OWNER: &str = ".oauth_refresh.lock.owner";
+/// O Claude Code renova a data da trava enquanto a segura e toma a de um morto em ~10 s: mais velha que
+/// isto é abandonada, mesmo com o pid reaproveitado por outro processo.
+const STALE: Duration = Duration::from_secs(20);
 
 /// Espera as renovações de token Claude em curso na máquina terminarem, até [`SETTLE_LIMIT`]. Olha todas
 /// as pastas de conta: quem chama não precisa saber de qual conta é o processo que vai matar.
@@ -17,7 +20,9 @@ pub async fn settle() {
 
 pub(crate) async fn settle_in(dirs: &[PathBuf], limit: Duration) {
     let deadline = tokio::time::Instant::now() + limit;
-    while dirs.iter().any(|dir| live_lock(dir)) {
+    let multi = tokio::runtime::Handle::current().runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread;
+    let busy = || dirs.iter().any(|dir| live_lock(dir));
+    while if multi { tokio::task::block_in_place(busy) } else { busy() } {
         if tokio::time::Instant::now() >= deadline {
             tracing::warn!(code = "claude_refresh_settle_timeout", "a trava de renovação do Claude não saiu no prazo; o término segue");
             return;
@@ -26,22 +31,30 @@ pub(crate) async fn settle_in(dirs: &[PathBuf], limit: Duration) {
     }
 }
 
-/// As pastas `.claude*` da home e o `CLAUDE_CONFIG_DIR` do servidor.
+/// As pastas `.claude*` da home, a conta base do servidor e as contas fixas (`CP_CLAUDE_CONFIG_DIRS`).
 fn account_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).into_iter().collect();
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-    if let Some(entries) = home.and_then(|home| std::fs::read_dir(home).ok()) {
+    let env = super::environment::AccountEnvironment::capture();
+    let mut dirs = vec![env.claude_base.clone()];
+    for item in env.claude_fixed.split(',').map(str::trim).filter(|item| !item.is_empty()) {
+        // "Rótulo:caminho"; no Windows o "C:\" do caminho não é rótulo.
+        let pair = item.split_once(':').filter(|(label, tail)| {
+            !(cfg!(windows) && label.len() == 1 && label.as_bytes()[0].is_ascii_alphabetic() && tail.starts_with(['\\', '/']))
+        });
+        dirs.push(PathBuf::from(pair.map_or(item, |(_, path)| path)));
+    }
+    if let Ok(entries) = std::fs::read_dir(&env.home) {
         dirs.extend(entries.flatten()
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(".claude"))
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-            .map(|entry| entry.path()));
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir()));
     }
     dirs
 }
 
 /// Trava presente cujo dono ainda vive. Sem `.owner` legível conta como viva: o dono pode estar gravando.
 fn live_lock(dir: &Path) -> bool {
-    if !dir.join(LOCK).exists() {
+    let Ok(lock) = std::fs::metadata(dir.join(LOCK)) else { return false };
+    if lock.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE) {
         return false;
     }
     let owner = std::fs::read(dir.join(OWNER)).ok()
@@ -85,7 +98,9 @@ pub async fn finish(tree: &mut impl OwnedTree) {
 }
 
 async fn finish_in(tree: &mut impl OwnedTree, dirs: Option<Vec<PathBuf>>) {
-    if tree.active().unwrap_or(true) {
+    let multi = tokio::runtime::Handle::current().runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread;
+    let active = if multi { tokio::task::block_in_place(|| tree.active()) } else { tree.active() };
+    if active.unwrap_or(true) {
         settle_in(&dirs.unwrap_or_else(account_dirs), SETTLE_LIMIT).await;
     }
     terminal_process::finish(tree).await;

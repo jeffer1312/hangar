@@ -1766,6 +1766,7 @@ impl RuntimeRegistry {
         }
         let watcher=self.watcher_ref().ok_or_else(||refused(NEW_ALIVE,"sem a vigia do terminal para fechar a tentativa"))?;
         let session=crate::session_open::terminal::target(cfg!(windows),name);
+        crate::accounts::refresh_guard::settle().await;
         let mux = watcher.spawn_mux();
         let program = watcher.mux_program();
         let pane = mux.run(vec![program.clone(), "display-message".into(), "-p".into(), "-t".into(), session.clone(), "#{pane_pid}".into()]).await;
@@ -1775,7 +1776,6 @@ impl RuntimeRegistry {
             return Err(cleanup_uncertain("o terminal não comprovou a chave da tentativa; nenhum processo foi encerrado"));
         }
         let lives = tree(pid).map_err(|error| cleanup_uncertain(&error.message))?;
-        crate::accounts::refresh_guard::settle().await;
         let killed = mux.run(vec![program, "kill-session".into(), "-t".into(), session]).await;
         if killed.code != Some(0) && !(killed.code == Some(1) && crate::list::mux::is_absence(&killed.stderr)) {
             return Err(cleanup_uncertain("o multiplexador não confirmou o fechamento do terminal"));
