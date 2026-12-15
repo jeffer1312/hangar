@@ -159,9 +159,29 @@ impl Notice {
                 text => text.replace("{reason}", reason),
             },
             Self::VaultRequest { origin, label, .. } => clip(&msg(locale, "cofre_pedido").replace("{origin}", origin).replace("{label}", label)),
-            Self::Assistant(text) => clip(text),
+            Self::Assistant(text) => clip(&plain(text)),
         }
     }
+}
+
+/// O texto do Assistente é markdown: o aviso mostra o título do cartão no lugar do link, sem negrito nem marcador
+/// de lista.
+fn plain(text: &str) -> String {
+    static CARD_LINK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\[([^\]]*)\]\(assistant-card:[^)]*\)").unwrap());
+    let text = CARD_LINK.replace_all(text, "$1").replace("**", "");
+    text.lines()
+        .map(|line| {
+            let line = line.trim();
+            let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
+            match line.split_once(". ") {
+                Some((n, rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest,
+                _ => line,
+            }
+        })
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// O cartão que o aviso abre no app, com o id da máquina que o criou.

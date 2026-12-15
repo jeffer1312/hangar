@@ -143,21 +143,39 @@ fn untouched(settings: &Settings) -> bool {
     settings.beta && !settings.enabled && !settings.configured
 }
 
-/// O `PUT /settings`: o dono mexeu (`configured`), menos quando só o Beta mudou, para o liga-sozinho seguir valendo.
-/// Ligar (ou religar o Beta com ele ligado) grava quando; ligar também grava a boas-vindas e pede a primeira rodada, e
-/// a conferência das máquinas (`run`) roda na hora; desligar (ou sair do Beta) para a rodada em curso e mantém as
-/// mensagens. Lê e grava o banco: no async, só dentro de `blocking`.
+/// O `PUT /settings`: o dono mexeu (`configured`). O Beta fica como está gravado: só o `PUT /beta` (`set_beta`) o
+/// muda. Lê e grava o banco: no async, só dentro de `blocking`.
 ///
 /// # Errors
 ///
 /// `assistant_invalid` para configuração inválida; `assistant_unavailable` quando o banco falha.
 pub fn save(st: &AppState, store: &Store, mut settings: Settings, now: DateTime<Utc>) -> Result<Settings, Error> {
+    store_settings(st, store, now, |before| {
+        settings.beta = before.beta;
+        settings.configured = true;
+        settings
+    })
+}
+
+/// O `PUT /beta`: grava só o Beta. Não é o dono mexendo no Assistente (`configured` e `enabled` ficam), para o
+/// liga-sozinho seguir valendo; religar o Beta com ele ligado é ligar de novo (`enabled_at`). Lê e grava o banco: no
+/// async, só dentro de `blocking`.
+///
+/// # Errors
+///
+/// `assistant_unavailable` quando o banco falha.
+pub fn set_beta(st: &AppState, store: &Store, beta: bool, now: DateTime<Utc>) -> Result<Settings, Error> {
+    store_settings(st, store, now, |before| Settings { beta, ..before.clone() })
+}
+
+/// Grava o que `next` monta da configuração gravada. Ligar (ou religar o Beta com ele ligado) grava quando; ligar
+/// também grava a boas-vindas e pede a primeira rodada, e a conferência das máquinas (`run`) roda na hora; desligar
+/// (ou sair do Beta) para a rodada em curso e mantém as mensagens.
+fn store_settings(st: &AppState, store: &Store, now: DateTime<Utc>, next: impl FnOnce(&Settings) -> Settings) -> Result<Settings, Error> {
     let (before, saved) = {
         let _guard = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
         let before = store.settings()?;
-        let beta_only = settings.beta != before.beta
-            && Settings { beta: before.beta, configured: before.configured, enabled_at: before.enabled_at.clone(), notes: before.notes.clone(), ..settings.clone() } == before;
-        settings.configured = before.configured || !beta_only;
+        let mut settings = next(&before);
         // Fora do Beta ele não roda: voltar a rodar (ligar, ou religar o Beta com ele ligado) é ligar de novo, e a
         // primeira rodada olha no máximo 24 h antes disso, sem recuperar os dias parados.
         settings.enabled_at = match (before.enabled, settings.enabled) {
@@ -238,7 +256,8 @@ fn turned_on(st: &AppState, store: &Store, now: DateTime<Utc>) {
     st.assistant.mark_changed();
     match st.assistant.dispatch() {
         Some(dispatch) => dispatch.request(RoundTrigger::Manual),
-        None => tracing::warn!(code = "assistant_dispatch_missing", "Assistente ligado sem despachante para a primeira rodada"),
+        // Na subida, antes do despachante: ele roda a primeira rodada que faltar quando subir.
+        None => tracing::info!(code = "assistant_dispatch_missing", "Assistente ligado antes do despachante; a primeira rodada fica para a subida dele"),
     }
 }
 
@@ -352,6 +371,7 @@ mod tests {
         st.hangar_dir = dir.path().to_path_buf();
         let st = Arc::new(st);
         let store = st.assistant.store(&st.hangar_dir).unwrap();
+        store.save_settings(Settings { beta: true, ..Settings::default() }, Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap()).unwrap();
         // Desligado há três dias: a primeira rodada depois de religar olha só as 24 h antes do ligar.
         let old = store.start_round(RoundTrigger::Schedule, None, Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap()).unwrap();
         store.finish_round(&old.id, RoundStatus::Done, None, Vec::new(), Utc.with_ymd_and_hms(2026, 12, 12, 8, 1, 0).unwrap()).unwrap();

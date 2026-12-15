@@ -347,3 +347,20 @@ fn store_finish_round_keeps_200_calls_with_short_arguments() {
     );
     assert_eq!(store.round(&round.id).unwrap(), done);
 }
+
+/// A pasta do banco só o dono abre (também a criada antes, aberta para todos), e o -wal e o -shm não se leem de fora.
+#[cfg(unix)]
+#[test]
+fn store_keeps_the_folder_and_the_wal_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("assistant");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _store = Store::open(&folder.join("assistant.sqlite3")).unwrap();
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&folder), 0o700);
+    for name in ["assistant.sqlite3", "assistant.sqlite3-wal", "assistant.sqlite3-shm"] {
+        assert_eq!(mode(&folder.join(name)) & 0o077, 0, "{name}");
+    }
+}

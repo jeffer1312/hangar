@@ -857,12 +857,7 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     let Some(feed) = feed else { return };
     if last.assistant_retry.is_some_and(|at| now < at) { return }
     let (assistant, dir) = (feed.assistant.clone(), feed.dir.clone());
-    let read = tokio::task::spawn_blocking(move || {
-        let store = assistant.store(&dir)?;
-        let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
-        Ok::<_, hangar_assistant::Error>((store.open_card_count()?, running))
-    })
-    .await;
+    let read = tokio::task::spawn_blocking(move || assistant.store(&dir).and_then(|store| assistant_counts(&store))).await;
     let (open_cards, running) = match read {
         Ok(Ok(read)) => read,
         failed => {
@@ -880,6 +875,14 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     next.assistant_seq += 1;
     last.assistant_published = true;
     tx.send_replace(Arc::new(next));
+}
+
+/// Os cartões abertos e a rodada em curso. Fora de `Settings::active` as telas escondem o Assistente: o selo da
+/// lista não conta cartão que ninguém vê.
+fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, bool), hangar_assistant::Error> {
+    let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
+    let open_cards = if store.settings()?.active() { store.open_card_count()? } else { 0 };
+    Ok((open_cards, running))
 }
 
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o
@@ -1278,6 +1281,22 @@ async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Servic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assistant_counts_no_open_card_outside_active() {
+        use chrono::TimeZone;
+        use hangar_api::assistant::{CardBody, MessageKind, Settings};
+        let dir = tempfile::tempdir().unwrap();
+        let store = hangar_assistant::Store::open(&hangar_assistant::store_path(dir.path())).unwrap();
+        let now = chrono::Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
+        let task = CardBody::Task { title: "Revisar".into(), context: "PR 12".into(), cwd: None, provider: None, links: Vec::new() };
+        store.add_message(MessageKind::Assistant, "", None, Some(task), now).unwrap();
+        // Ligado, mas fora do Beta.
+        store.save_settings(Settings { enabled: true, ..Settings::default() }, now).unwrap();
+        assert_eq!(assistant_counts(&store).unwrap(), (0, false));
+        store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
+        assert_eq!(assistant_counts(&store).unwrap(), (1, false));
+    }
 
     fn published(sessions: &str, seq: u64) -> Published {
         Published { sessions: Some(sse_frame("sessions", sessions, None)), sessions_seq: seq, ..Default::default() }

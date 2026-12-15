@@ -64,6 +64,13 @@ fn since_floor(settings: &Settings, since: Option<DateTime<Utc>>) -> Option<Date
     Some(since.map_or(floor, |since| since.max(floor)))
 }
 
+/// Ativo e sem rodada desde o ligar: a primeira rodada pedida pelo ligar se perdeu (o servidor subiu ligado,
+/// ou parou antes de rodá-la).
+fn first_round_missing(settings: &Settings, last: Option<&Round>) -> bool {
+    let Some(on) = settings.enabled_at.as_deref().and_then(crate::parse_stamp) else { return false };
+    settings.active() && last.and_then(|round| crate::parse_stamp(&round.started_at)).is_none_or(|started| started < on)
+}
+
 /// Guarda o pedido; `owner` vence `manual`.
 fn keep_request(shared: &Shared, trigger: RoundTrigger) {
     let mut pending = shared.pending.lock().unwrap_or_else(PoisonError::into_inner);
@@ -90,12 +97,16 @@ impl Dispatcher {
     }
 
     pub async fn run(self) {
+        // Só na primeira leitura: o pedido da primeira rodada que o ligar fez antes de o despachante existir.
+        let mut boot = true;
         loop {
             // O pedido sai antes da leitura: assim o descarte por "desligado" só usa configuração lida
             // depois dele, e o "liga e pede" do dono não se perde.
             let requested = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner).take();
             let step = match self.read().await {
                 Ok((settings, last, last_scheduled)) => {
+                    let missed = std::mem::take(&mut boot) && first_round_missing(&settings, last.as_ref());
+                    let requested = requested.or(missed.then_some(RoundTrigger::Manual));
                     self.step(&settings, last.as_ref(), last_scheduled.as_ref(), requested)
                 }
                 Err(error) => {
@@ -142,7 +153,7 @@ impl Dispatcher {
             return Step::Run(trigger, since_floor(settings, last.and_then(round_end)));
         }
         let now = self.host.now();
-        match next_round(settings, last, last_scheduled, now, &self.host.timezone()) {
+        match next_round(settings, last_scheduled, now, &self.host.timezone()) {
             Some(Next::Now { trigger, since }) => Step::Run(trigger, since_floor(settings, since)),
             Some(Next::At(at)) => Step::Sleep((at - now).to_std().unwrap_or(Duration::ZERO).min(MAX_SLEEP)),
             None => Step::Sleep(MAX_SLEEP),

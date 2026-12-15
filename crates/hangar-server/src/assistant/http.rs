@@ -12,7 +12,7 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MessageKind, Round, RoundStatus, RoundTrigger, Settings,
+    CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MessageKind, RoundStatus, RoundTrigger, Settings,
     Status,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
@@ -76,18 +76,7 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
     let query = req.uri().query().unwrap_or_default().to_owned();
     let parts: Vec<&str> = path["/api/assistant".len()..].split('/').filter(|part| !part.is_empty()).collect();
     match (method.as_str(), parts.as_slice()) {
-        ("GET", []) => {
-            let read = with_store(st, |store| {
-                let settings = store.settings()?;
-                let last = store.last_round()?;
-                let running = last.as_ref().is_some_and(|round| round.status == RoundStatus::Running);
-                let next_run_at = next_run_at(store, &settings, last.as_ref(), Utc::now())?;
-                Ok((settings, running, next_run_at))
-            });
-            let (read, integrations) = tokio::join!(read, integrations(st));
-            let (settings, running, next_run_at) = read?;
-            Ok(json!(Status { settings, machine: crate::dream::this_machine(st), running, next_run_at, integrations }))
-        }
+        ("GET", []) => status(st).await,
         ("GET", ["messages"]) => with_store(st, move |store| messages(store, &query)).await,
         ("POST", ["messages"]) => {
             #[derive(Deserialize)]
@@ -117,25 +106,26 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             with_store(st, move |store| Ok(json!(store.round(&id)?))).await
         }
         ("PUT", ["settings"]) => {
-            // Campo ausente volta ao padrão, menos o `beta`, que só o interruptor do Beta manda; `notes` é ignorado
-            // pelo banco.
-            let raw: Value = body(req).await?;
-            let sent_beta = raw.get("beta").is_some();
-            let mut settings: Settings = serde_json::from_value(raw).map_err(|_| Error::invalid("corpo inválido"))?;
+            // Campo ausente volta ao padrão; `beta` (do `PUT /beta`) e `notes` são ignorados.
+            let settings: Settings = body(req).await?;
             let state = st.clone();
-            let (was_beta, saved) = with_store(st, move |store| {
-                let before = store.settings()?;
-                if !sent_beta {
-                    settings.beta = before.beta;
-                }
-                Ok((before.beta, super::enable::save(&state, store, settings, Utc::now())?))
-            })
-            .await?;
-            // Ligar o Beta não liga o Assistente: o liga-sozinho confere de novo se pode.
-            if saved.beta && !was_beta {
+            let saved = with_store(st, move |store| super::enable::save(&state, store, settings, Utc::now())).await?;
+            Ok(json!(saved))
+        }
+        ("PUT", ["beta"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Beta {
+                beta: bool,
+            }
+            let Beta { beta } = body(req).await?;
+            let state = st.clone();
+            with_store(st, move |store| super::enable::set_beta(&state, store, beta, Utc::now())).await?;
+            // Ligar o Beta não liga o Assistente: o liga-sozinho confere se pode.
+            if beta {
                 super::enable::integration_ready(st.clone());
             }
-            Ok(json!(saved))
+            status(st).await
         }
         ("DELETE", ["notes", id]) => {
             let id = (*id).to_owned();
@@ -156,14 +146,27 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
     }
 }
 
+/// O `GET /api/assistant`, também a resposta do `PUT /beta`.
+async fn status(st: &Arc<AppState>) -> Result<Value, Error> {
+    let read = with_store(st, |store| {
+        let settings = store.settings()?;
+        let running = store.last_round()?.is_some_and(|round| round.status == RoundStatus::Running);
+        let next_run_at = next_run_at(store, &settings, Utc::now())?;
+        Ok((settings, running, next_run_at))
+    });
+    let (read, integrations) = tokio::join!(read, integrations(st));
+    let (settings, running, next_run_at) = read?;
+    Ok(json!(Status { settings, machine: crate::dream::this_machine(st), running, next_run_at, integrations }))
+}
+
 /// A próxima rodada agendada, calculada aqui no fuso desta máquina: os clientes não fazem a conta no relógio do
 /// aparelho. A que já venceu sai agora; fora de `Settings::active` não há.
-fn next_run_at(store: &Store, settings: &Settings, last: Option<&Round>, now: DateTime<Utc>) -> Result<Option<String>, Error> {
+fn next_run_at(store: &Store, settings: &Settings, now: DateTime<Utc>) -> Result<Option<String>, Error> {
     if !settings.active() {
         return Ok(None);
     }
     let last_scheduled = store.last_scheduled_round()?;
-    let at = match next_round(settings, last, last_scheduled.as_ref(), now, &super::round::local_zone()) {
+    let at = match next_round(settings, last_scheduled.as_ref(), now, &super::round::local_zone()) {
         None => None,
         Some(Next::At(at)) => Some(at),
         Some(Next::Now { .. }) => Some(now),
@@ -257,47 +260,44 @@ async fn change(st: &Arc<AppState>, id: &str, next: CardState) -> Result<Value, 
     Ok(json!(card))
 }
 
-/// O cartão vira `approved` antes de tudo: o segundo clique leva 409 e nada sai duas vezes. Depois dele o
-/// cartão só termina em `sent`, `failed` ou `uncertain`. Sem envio, a configuração que mudou desde a
-/// proposta (também entre a conferência e o envio) dá `failed` e 409 `assistant_card_stale`, e o registro de
-/// integrações ilegível dá `failed` e 503 `assistant_unavailable`.
+/// As conferências que não enviam nada vêm antes de aprovar: a falha nelas dá 409 `assistant_card_stale` (a
+/// integração não aceita mais a ação como foi proposta) ou 503 `assistant_unavailable` (registro ilegível,
+/// autenticação local ou descoberta das ferramentas), e o cartão continua aberto para outro clique. Depois o cartão
+/// vira `approved` (o segundo clique leva 409 e nada sai duas vezes) e só termina em `sent`, `failed` ou
+/// `uncertain`; a configuração que muda entre a conferência e o envio dá `failed` e 409 `assistant_card_stale`.
 async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
-    // Registro ilegível antes de aprovar: o cartão fica aberto para outro clique.
-    routes
-        .st
-        .integrations
-        .registry
-        .load()
-        .map_err(|error| Error::new(503, "assistant_unavailable", checked::map_registry_error(error)))?;
     let id = id.to_owned();
+    let card = {
+        let id = id.clone();
+        with_store(&routes.st, move |store| store.card(&id)).await?
+    };
+    // A conferência pode ir à rede: cartão já usado responde antes dela, como o `set_card_state` responderia.
+    if card.state != CardState::Open {
+        return Err(Error::new(409, "assistant_card_not_open", "Este cartão já foi usado ou escondido."));
+    }
+    let CardBody::Action { integration, tool, arguments, config_fingerprint: proposed, .. } = card.body else {
+        return Err(Error::invalid("só cartão de ação se aprova"));
+    };
+    let (config, tool, fingerprint) = admission(&routes.st, &routes.api, &integration, &tool, &proposed).await?;
     let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
     routes.st.assistant.mark_changed();
     let (st, api) = (routes.st.clone(), routes.api.clone());
     // Tarefa própria: o cliente que desiste no meio não deixa o cartão preso em `approved`.
     let sent = tokio::spawn(async move {
         let card_id = card.id;
-        let CardBody::Action { integration, tool, arguments, config_fingerprint: proposed, .. } = card.body else {
-            return Err(Error::invalid("só cartão de ação se aprova"));
-        };
-        let (state, answer) = match admission(&st, &api, &integration, &tool, &proposed).await {
-            Err(answer) => (CardState::Failed, answer),
-            Ok((config, tool, fingerprint)) => {
-                let started = Arc::new(AtomicBool::new(false));
-                let sent = checked::admit_and_send(&st, &api, None, config, &tool, arguments, fingerprint, true, false,
-                    started.clone()).await;
-                match sent {
-                    Ok(output) if !output.is_error => (CardState::Sent, Answer::Card(None)),
-                    Ok(output) => (CardState::Failed, Answer::Card(Some(format!("o servidor da integração recusou: {}", output.text)))),
-                    // O pedido saiu: o efeito do outro lado é desconhecido, e o cartão não oferece reenviar.
-                    Err(error) if started.load(Ordering::SeqCst) => (CardState::Uncertain, Answer::Card(Some(error.into()))),
-                    // A admissão relê a configuração: o que mudou depois da conferência daqui também é cartão vencido.
-                    Err(SendError::Stale(reason)) => {
-                        (CardState::Failed, Answer::Stale(format!("a integração mudou durante o envio; nada foi enviado ({reason})")))
-                    }
-                    Err(SendError::Unavailable(reason)) => (CardState::Failed, Answer::Unavailable(reason)),
-                    Err(SendError::Other(reason)) => (CardState::Failed, Answer::Card(Some(reason))),
-                }
+        let started = Arc::new(AtomicBool::new(false));
+        let sent = checked::admit_and_send(&st, &api, None, config, &tool, arguments, fingerprint, true, false, started.clone()).await;
+        let (state, answer) = match sent {
+            Ok(output) if !output.is_error => (CardState::Sent, Answer::Card(None)),
+            Ok(output) => (CardState::Failed, Answer::Card(Some(format!("o servidor da integração recusou: {}", output.text)))),
+            // O pedido saiu: o efeito do outro lado é desconhecido, e o cartão não oferece reenviar.
+            Err(error) if started.load(Ordering::SeqCst) => (CardState::Uncertain, Answer::Card(Some(error.into()))),
+            // A admissão relê a configuração: o que mudou depois da conferência daqui também é cartão vencido.
+            Err(SendError::Stale(reason)) => {
+                (CardState::Failed, Answer::Stale(format!("a integração mudou durante o envio; nada foi enviado ({reason})")))
             }
+            Err(SendError::Unavailable(reason)) => (CardState::Failed, Answer::Unavailable(reason)),
+            Err(SendError::Other(reason)) => (CardState::Failed, Answer::Card(Some(reason))),
         };
         let reason = answer.reason().map(str::to_owned);
         let card = with_store(&st, move |store| store.set_card_state(&card_id, state, reason.as_deref())).await;
@@ -334,14 +334,15 @@ impl Answer {
 }
 
 /// O que o `config_fingerprint` não cobre também se confere: ligada, sem restrição de projeto (o Assistente
-/// não roda dentro de um), a ferramenta ainda existe e a política ainda deixa escrever.
+/// não roda dentro de um), a ferramenta ainda existe e a política ainda deixa escrever. Nada sai daqui.
 async fn admission(st: &AppState, api: &Router, integration: &str, tool: &str, proposed: &str)
-    -> Result<(IntegrationConfig, DiscoveredTool, [u8; 32]), Answer> {
-    let stale = |what: &str| Answer::Stale(format!("{what} depois da proposta; nada foi enviado"));
+    -> Result<(IntegrationConfig, DiscoveredTool, [u8; 32]), Error> {
+    let stale = |what: &str| Error::new(409, "assistant_card_stale", format!("{what} depois da proposta; nada foi enviado"));
+    let unavailable = |reason: String| Error::new(503, "assistant_unavailable", reason);
     let config = match st.integrations.registry.get(integration) {
         Ok(Some(config)) => config,
         Ok(None) => return Err(stale("a integração foi removida")),
-        Err(error) => return Err(Answer::Unavailable(checked::map_registry_error(error))),
+        Err(error) => return Err(unavailable(checked::map_registry_error(error))),
     };
     if super::fingerprint_hex(&config) != proposed {
         return Err(stale("o destino ou a autenticação da integração mudou"));
@@ -355,8 +356,8 @@ async fn admission(st: &AppState, api: &Router, integration: &str, tool: &str, p
     let found = match st.integrations.tools_cache.get_tool(&config.id, tool) {
         Some(found) => Some(found),
         None => {
-            checked::check_local_auth_state(st, &config).await.map_err(|reason| Answer::Card(Some(reason)))?;
-            let tools = checked::discover_tools_checked(st, api, &config.id, None).await.map_err(|reason| Answer::Card(Some(reason)))?;
+            checked::check_local_auth_state(st, &config).await.map_err(unavailable)?;
+            let tools = checked::discover_tools_checked(st, api, &config.id, None).await.map_err(unavailable)?;
             tools.into_iter().find(|found| found.name == tool)
         }
     };

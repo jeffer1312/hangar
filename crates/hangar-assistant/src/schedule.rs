@@ -10,7 +10,7 @@ const LATE_AFTER: Duration = Duration::minutes(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
-    /// Roda já; `since` é o fim da última rodada.
+    /// Roda já; `since` é o fim da última `schedule`/`catchup`.
     Now {
         trigger: RoundTrigger,
         since: Option<DateTime<Utc>>,
@@ -19,12 +19,13 @@ pub enum Next {
 }
 
 /// A próxima rodada agendada depois do fim da última `schedule`/`catchup` (`last_scheduled`) ou do ligar
-/// (`enabled_at`), o que veio depois; `since` sai da última de qualquer tipo (`last`). `None` = fora de
-/// `Settings::active` ou sem horário. Vários horários perdidos dão uma rodada só, porque a conta parte da última.
+/// (`enabled_at`), o que veio depois; `since` também sai da última `schedule`/`catchup`: a rodada `owner` ou
+/// `manual` no meio olha só o que o dono pediu e não encolhe a janela da agendada. O despachante limita o `since`
+/// a 24 h antes do ligar. `None` = fora de `Settings::active` ou sem horário. Vários horários perdidos dão uma
+/// rodada só, porque a conta parte da última.
 #[must_use]
 pub fn next_round(
     settings: &Settings,
-    last: Option<&Round>,
     last_scheduled: Option<&Round>,
     now: DateTime<Utc>,
     zone: &Tz,
@@ -32,7 +33,7 @@ pub fn next_round(
     if !settings.active() {
         return None;
     }
-    let since = last.and_then(round_end);
+    let since = last_scheduled.and_then(round_end);
     // Rodada `owner` ou `manual` não conta: atravessar as 08:00 não pode engolir o resumo das 08:00.
     // O ligar conta: a rodada `manual` dele já cobre o horário perdido antes, sem um `catchup` logo atrás.
     // Sem base (ou com ela no futuro, relógio corrigido depois), recua LATE_AFTER: `next_run` pede

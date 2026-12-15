@@ -60,7 +60,8 @@ pub struct RoundWrites {
 struct Grant {
     token: String,
     trigger: RoundTrigger,
-    writes: RoundWrites,
+    /// `None` depois do `end_round`. Presa durante a gravação da rodada: o fim dela espera a que está em curso.
+    writes: Arc<Mutex<Option<RoundWrites>>>,
 }
 
 pub struct Assistant {
@@ -128,18 +129,22 @@ impl Assistant {
     /// `end_round`.
     pub fn begin_round(&self, round_id: &str, trigger: RoundTrigger) -> String {
         let token = hangar_core::ids::random_hex(32);
-        self.rounds().insert(round_id.to_owned(), Grant { token: token.clone(), trigger, writes: RoundWrites::default() });
+        let writes = Arc::new(Mutex::new(Some(RoundWrites::default())));
+        self.rounds().insert(round_id.to_owned(), Grant { token: token.clone(), trigger, writes });
         token
     }
 
-    /// Fecha o MCP da rodada: o token deixa de valer no pedido seguinte. `None` = rodada desconhecida.
+    /// Fecha o MCP da rodada: o token deixa de valer no pedido seguinte, e a gravação em curso termina antes.
+    /// `None` = rodada desconhecida.
     pub fn end_round(&self, round_id: &str) -> Option<RoundWrites> {
-        self.rounds().remove(round_id).map(|grant| grant.writes)
+        let slot = self.rounds().remove(round_id)?.writes;
+        lock(&slot).take()
     }
 
     /// O que a rodada aberta já gravou.
     pub(crate) fn writes(&self, round_id: &str) -> Option<RoundWrites> {
-        self.rounds().get(round_id).map(|grant| grant.writes.clone())
+        let slot = self.slot(round_id)?;
+        lock(&slot).clone()
     }
 
     pub(crate) fn round_for_token(&self, token: &[u8]) -> Option<ActiveRound> {
@@ -156,24 +161,84 @@ impl Assistant {
         found
     }
 
-    /// Grava pela rodada só enquanto ela está aberta. O registro fica preso durante a gravação: o
-    /// `end_round` espera a que está em curso, e depois dele nada entra (Parar ou prazo no meio de uma
-    /// chamada).
+    /// Grava pela rodada só enquanto ela está aberta. Fica presa só a desta rodada, não o registro de todas: o
+    /// `end_round` espera a gravação em curso, e depois dele nada entra (Parar ou prazo no meio de uma chamada).
     ///
     /// # Errors
     ///
     /// `ROUND_CLOSED` com a rodada fechada, ou o erro da própria gravação.
     pub fn write<T>(&self, round_id: &str, write: impl FnOnce(&mut RoundWrites) -> Result<T, String>) -> Result<T, String> {
-        let mut rounds = self.rounds();
-        let grant = rounds.get_mut(round_id).ok_or_else(|| ROUND_CLOSED.to_owned())?;
-        let out = write(&mut grant.writes)?;
-        grant.writes.messages += 1;
-        drop(rounds);
+        let closed = || ROUND_CLOSED.to_owned();
+        let slot = self.slot(round_id).ok_or_else(closed)?;
+        let mut guard = lock(&slot);
+        let writes = guard.as_mut().ok_or_else(closed)?;
+        let out = write(writes)?;
+        writes.messages += 1;
+        drop(guard);
         self.mark_changed();
         Ok(out)
     }
 
+    fn slot(&self, round_id: &str) -> Option<Arc<Mutex<Option<RoundWrites>>>> {
+        self.rounds().get(round_id).map(|grant| grant.writes.clone())
+    }
+
     fn rounds(&self) -> MutexGuard<'_, HashMap<String, Grant>> {
-        self.rounds.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.rounds)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hangar_api::assistant::RoundTrigger;
+
+    use super::{Assistant, ROUND_CLOSED};
+
+    /// A gravação não prende o registro das rodadas: o token de outra rodada se confere no meio dela.
+    #[test]
+    fn write_leaves_the_round_registry_free() {
+        let assistant = Assistant::default();
+        assistant.begin_round("r1", RoundTrigger::Manual);
+        let other = assistant.begin_round("r2", RoundTrigger::Owner);
+        let seen = assistant.write("r1", |_| Ok(assistant.round_for_token(other.as_bytes()).map(|round| round.id))).unwrap();
+        assert_eq!(seen.as_deref(), Some("r2"));
+        assert_eq!(assistant.end_round("r1").map(|writes| writes.messages), Some(1));
+        assert_eq!(assistant.write("r1", |_| Ok(())), Err(ROUND_CLOSED.to_owned()), "depois do fim nada entra");
+    }
+
+    /// O fim da rodada que chega no meio de uma gravação espera por ela e a conta; a seguinte encontra a rodada fechada.
+    #[test]
+    fn end_round_waits_for_the_write_in_flight() {
+        let assistant = Arc::new(Assistant::default());
+        let token = assistant.begin_round("r1", RoundTrigger::Manual);
+        let (entered, inside) = std::sync::mpsc::channel();
+        let (go, release) = std::sync::mpsc::channel::<()>();
+        let writer = {
+            let assistant = assistant.clone();
+            std::thread::spawn(move || assistant.write("r1", |_| {
+                entered.send(()).unwrap();
+                release.recv().unwrap();
+                Ok(())
+            }))
+        };
+        inside.recv().unwrap();
+        let ender = {
+            let assistant = assistant.clone();
+            std::thread::spawn(move || assistant.end_round("r1"))
+        };
+        // O token sai antes de o fim esperar a gravação: daqui em diante ele está esperando.
+        while assistant.round_for_token(token.as_bytes()).is_some() {
+            std::thread::yield_now();
+        }
+        go.send(()).unwrap();
+        assert_eq!(writer.join().unwrap(), Ok(()));
+        assert_eq!(ender.join().unwrap().map(|writes| writes.messages), Some(1), "o fim contou a gravação em curso");
+        assert_eq!(assistant.write("r1", |_| Ok(())), Err(ROUND_CLOSED.to_owned()));
     }
 }

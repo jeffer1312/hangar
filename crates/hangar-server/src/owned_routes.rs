@@ -346,7 +346,7 @@ mod tests {
             (Method::GET, "/api/assistant"), (Method::GET, "/api/assistant/messages"), (Method::POST, "/api/assistant/messages"),
             (Method::POST, "/api/assistant/cards/c1/hide"), (Method::POST, "/api/assistant/cards/c1/approve"),
             (Method::POST, "/api/assistant/cards/c1/start"), (Method::GET, "/api/assistant/rounds/r1"),
-            (Method::PUT, "/api/assistant/settings"), (Method::DELETE, "/api/assistant/notes/n1"), (Method::POST, "/api/assistant/run"),
+            (Method::PUT, "/api/assistant/settings"), (Method::PUT, "/api/assistant/beta"), (Method::DELETE, "/api/assistant/notes/n1"), (Method::POST, "/api/assistant/run"),
         ] {
             assert!(rust_route(&method, path), "rota do Assistente fora do Rust: {method} {path}");
         }

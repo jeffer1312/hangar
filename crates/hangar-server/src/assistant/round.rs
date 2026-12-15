@@ -405,16 +405,24 @@ impl Host for ServerHost {
     }
 }
 
-/// Sobe o despachante. Com o banco que não abre, a tarefa termina sem ele.
+/// Espera entre as tentativas de abrir o banco na subida: começa em 5 s e dobra até 5 min.
+const OPEN_RETRY_FIRST: Duration = Duration::from_secs(5);
+const OPEN_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+
+/// Sobe o despachante. Com o banco que não abre (disco cheio, pasta sem permissão), tenta de novo até abrir.
 pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // A recuperação da parada anterior é da primeira abertura do banco (`Store::open`), seja daqui ou de uma
         // rota: as rotas já servem quando esta subida roda.
-        let store = match with_store(&st, |store| Ok(store.clone())).await {
-            Ok(store) => store,
-            Err(error) => {
-                tracing::warn!(code = error.code, "banco do Assistente não abriu; o despachante fica parado");
-                return;
+        let mut wait = OPEN_RETRY_FIRST;
+        let store = loop {
+            match with_store(&st, |store| Ok(store.clone())).await {
+                Ok(store) => break store,
+                Err(error) => {
+                    tracing::warn!(code = error.code, retry_secs = wait.as_secs(), "banco do Assistente não abriu; o despachante tenta de novo");
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(OPEN_RETRY_MAX);
+                }
             }
         };
         let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });

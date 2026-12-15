@@ -129,3 +129,34 @@ async fn dispatcher_runs_nothing_outside_the_beta() {
     handle.request(RoundTrigger::Owner);
     no_more_calls(&mut s.calls).await;
 }
+
+/// A agendada das 08:00 terminou 08:05 e o dono conversou das 10:00 às 10:01: a das 11:00 olha desde 08:05.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_owner_round_does_not_shrink_the_next_scheduled_window() {
+    let mut s = setup(at("2026-12-15T11:00:20-03:00"));
+    let scheduled = s.store.start_round(RoundTrigger::Schedule, None, at("2026-12-15T08:00:00-03:00")).unwrap();
+    s.store.finish_round(&scheduled.id, RoundStatus::Done, None, Vec::new(), at("2026-12-15T08:05:00-03:00")).unwrap();
+    let owner = s.store.start_round(RoundTrigger::Owner, None, at("2026-12-15T10:00:00-03:00")).unwrap();
+    s.store.finish_round(&owner.id, RoundStatus::Done, None, Vec::new(), at("2026-12-15T10:01:00-03:00")).unwrap();
+    s.gate.add_permits(10);
+    let (_handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    tokio::spawn(dispatcher.run());
+
+    assert_eq!(s.calls.recv().await, Some((RoundTrigger::Schedule, Some(at("2026-12-15T08:05:00-03:00")))));
+    no_more_calls(&mut s.calls).await;
+}
+
+/// Ligado pouco antes de o servidor parar, sem a primeira rodada: ela roda na subida, olhando 24 h antes do ligar.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_boot_runs_the_first_round_the_turning_on_lost() {
+    let now = at("2026-12-15T10:00:00-03:00");
+    let mut s = setup(now);
+    let on = Settings { enabled: true, beta: true, enabled_at: Some("2026-12-15T12:59:00Z".into()), ..Settings::default() };
+    s.store.save_settings(on, now).unwrap();
+    s.gate.add_permits(10);
+    let (_handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    tokio::spawn(dispatcher.run());
+
+    assert_eq!(s.calls.recv().await, Some((RoundTrigger::Manual, Some(at("2026-12-14T12:59:00Z")))));
+    no_more_calls(&mut s.calls).await;
+}

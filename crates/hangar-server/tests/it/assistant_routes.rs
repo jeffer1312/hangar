@@ -229,7 +229,7 @@ async fn assistant_routes_refuse_guests() {
     let card = scene.propose(&gh);
     let approve = format!("/api/assistant/cards/{card}/approve");
     for (method, path) in [(Method::GET, "/api/assistant"), (Method::GET, "/api/assistant/messages"),
-        (Method::PUT, "/api/assistant/settings"), (Method::POST, approve.as_str())] {
+        (Method::PUT, "/api/assistant/settings"), (Method::PUT, "/api/assistant/beta"), (Method::POST, approve.as_str())] {
         let (status, body) = scene.send(method.clone(), path, None, true).await;
         assert_eq!((status, code(&body)), (403, &json!("assistant_owner_only")), "{method} {path}");
     }
@@ -253,15 +253,37 @@ async fn assistant_routes_stay_off_outside_the_beta() {
         assert_eq!((status, code(&reply)), (409, &json!("assistant_disabled")), "ligado fora do Beta: {path}");
     }
 
+    // O `PUT /settings` não muda o Beta: só o `PUT /beta`.
     let mut beta = on.clone();
     beta["beta"] = json!(true);
     let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(beta)).await;
-    assert_eq!((status, &saved["beta"]), (200, &json!(true)), "{saved}");
-    // A tela de configurações do Assistente não manda o campo: o Beta fica como estava.
-    let (_, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(on)).await;
+    assert_eq!((status, &saved["beta"]), (200, &json!(false)), "{saved}");
+
+    let (status, body) = scene.call(Method::PUT, "/api/assistant/beta", Some(json!({"beta": true}))).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["machine"].is_string() && body["integrations"].is_array(), "devolve o estado como o GET: {body}");
+    assert_eq!((&body["settings"]["beta"], &body["settings"]["enabled"], &body["settings"]["configured"]),
+        (&json!(true), &json!(true), &json!(true)), "só o Beta muda: {body}");
+    let mut off = on.clone();
+    off["beta"] = json!(false);
+    let (_, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(off)).await;
     assert_eq!(saved["beta"], json!(true), "{saved}");
     let (status, _) = scene.call(Method::POST, "/api/assistant/messages", Some(json!({"text": "oi"}))).await;
     assert_eq!(status, 200);
+
+    let (status, body) = scene.call(Method::PUT, "/api/assistant/beta", Some(json!({"beta": false, "enabled": false}))).await;
+    assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "o corpo só leva o Beta");
+    scene.shutdown().await;
+}
+
+/// O interruptor do Beta não é o dono mexendo no Assistente: não marca `configured` nem liga.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_beta_route_writes_only_the_beta() {
+    let scene = Scene::new().await;
+    let (status, body) = scene.call(Method::PUT, "/api/assistant/beta", Some(json!({"beta": true}))).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((&body["settings"]["beta"], &body["settings"]["enabled"], &body["settings"]["configured"]),
+        (&json!(true), &json!(false), &json!(false)), "{body}");
     scene.shutdown().await;
 }
 
@@ -281,7 +303,8 @@ async fn assistant_routes_follow_the_client_contract() {
         assert_eq!((status, code(&reply)), (409, &json!("assistant_disabled")), "{path}");
     }
 
-    let settings = json!({"enabled": true, "beta": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5,
+    assert_eq!(scene.call(Method::PUT, "/api/assistant/beta", Some(json!({"beta": true}))).await.0, 200);
+    let settings = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5,
         "notes": [{"id": "n1", "text": "nota inventada pelo corpo", "at": "2026-12-15T10:00:00Z"}]});
     let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(settings)).await;
     assert_eq!(status, 200, "{saved}");
@@ -342,16 +365,35 @@ async fn assistant_routes_refuse_a_card_the_integration_no_longer_accepts() {
     scene.state.integrations.registry.update("gh", IntegrationUpdate { transport: Some(other), ..Default::default() }).unwrap();
     let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{moved}/approve"), None).await;
     assert_eq!((status, code(&body)), (409, &json!("assistant_card_stale")), "{body}");
-    assert_eq!(scene.card_state(&moved).await, "failed");
+    assert_eq!(scene.card_state(&moved).await, "open", "a recusa antes de aprovar deixa o cartão aberto");
+    assert!(scene.calls().is_empty(), "nada saiu para fora");
+
+    // De volta ao destino da proposta, o mesmo cartão se aprova.
+    let back = Transport::RemoteHttp { url: scene.upstream_url.clone(), header_names: Vec::new() };
+    scene.state.integrations.registry.update("gh", IntegrationUpdate { transport: Some(back), ..Default::default() }).unwrap();
+    let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{moved}/approve"), None).await;
+    assert_eq!((status, &body["state"]), (200, &json!("sent")), "{body}");
 
     // Somente leitura não muda o fingerprint, e mesmo assim barra o envio.
-    let back = Transport::RemoteHttp { url: scene.upstream_url.clone(), header_names: Vec::new() };
-    scene.state.integrations.registry.update("gh", IntegrationUpdate {
-        transport: Some(back), policy: Some(PermissionPolicy::ReadOnly), ..Default::default()
-    }).unwrap();
+    scene.state.integrations.registry.update("gh", IntegrationUpdate { policy: Some(PermissionPolicy::ReadOnly), ..Default::default() }).unwrap();
     let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{read_only}/approve"), None).await;
     assert_eq!((status, code(&body)), (409, &json!("assistant_card_stale")), "{body}");
-    assert!(scene.calls().is_empty(), "nada saiu para fora");
+    assert_eq!(scene.card_state(&read_only).await, "open");
+    assert_eq!(scene.calls(), ["create_issue"], "só o cartão aprovado saiu");
+    scene.shutdown().await;
+}
+
+/// A lista das ferramentas que não se lê não envia nada: 503, e o cartão continua aberto para outro clique.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_keep_the_card_open_when_the_tools_cannot_be_listed() {
+    let scene = Scene::new().await;
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let down = scene.register("down", &format!("http://{}/mcp", closed.local_addr().unwrap()));
+    drop(closed);
+    let card = scene.propose(&down);
+    let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{card}/approve"), None).await;
+    assert_eq!((status, code(&body)), (503, &json!("assistant_unavailable")), "{body}");
+    assert_eq!(scene.card_state(&card).await, "open");
     scene.shutdown().await;
 }
 
@@ -454,6 +496,7 @@ async fn assistant_status_sends_the_next_run_and_the_integrations() {
     }).unwrap();
     let read = DiscoveredTool { name: "search_threads".into(), description: None, input_schema: json!({}), read_only_hint: Some(true) };
     scene.state.integrations.tools_cache.set("gmail", vec![read]);
+    assert_eq!(scene.call(Method::PUT, "/api/assistant/beta", Some(json!({"beta": true}))).await.0, 200);
     let settings = json!({"enabled": true, "times": ["09:00"], "weekdays": [0, 1, 2, 3, 4, 5, 6], "model": "sonnet", "budget_usd": 0.5});
     let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(settings)).await;
     assert_eq!(status, 200, "{saved}");

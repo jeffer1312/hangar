@@ -220,3 +220,27 @@ async fn assistant_round_limit_after_a_write_does_not_retry() {
     assert_eq!(*posts.runs.lock().unwrap(), 1, "a outra conta repetiria o que já foi gravado");
     assert_eq!(round.status, RoundStatus::Limited);
 }
+
+/// Banco que não abre na subida: o despachante tenta de novo e sobe quando ele abre, sem reiniciar o servidor.
+#[tokio::test(start_paused = true)]
+async fn assistant_dispatcher_retries_until_the_store_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    // Um arquivo no lugar da pasta do banco: a abertura falha até ele sair.
+    let blocker = dir.path().join("assistant");
+    std::fs::write(&blocker, b"").unwrap();
+    let state = state(dir.path());
+    let task = hangar_server::assistant::spawn(state.clone());
+    // Relógio parado: as tentativas de 0, 5, 15 e 35 s falham antes de o arquivo sair.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(state.assistant.dispatch().is_none());
+
+    std::fs::remove_file(&blocker).unwrap();
+    tokio::time::timeout(Duration::from_secs(600), async {
+        while state.assistant.dispatch().is_none() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .expect("o despachante sobe quando o banco abre");
+    task.abort();
+}

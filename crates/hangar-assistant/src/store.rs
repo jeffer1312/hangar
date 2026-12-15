@@ -43,6 +43,12 @@ impl Store {
         let mut recovered = RECOVERED.lock().unwrap_or_else(PoisonError::into_inner);
         let parent = path.parent().ok_or_else(Error::unavailable)?;
         std::fs::create_dir_all(parent).map_err(|_| Error::unavailable())?;
+        // A conversa e os argumentos das ações são do dono: a pasta só ele abre, também a criada antes.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).map_err(|_| Error::unavailable())?;
+        }
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -54,7 +60,8 @@ impl Store {
         let connection = Connection::open(path)?;
         connection.busy_timeout(std::time::Duration::from_secs(2))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        // FULL: uma queda de energia não perde o `approved` gravado antes do envio, e o cartão não sai duas vezes.
+        connection.pragma_update(None, "synchronous", "FULL")?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, card_id TEXT UNIQUE, body TEXT NOT NULL);
@@ -63,6 +70,17 @@ impl Store {
                 CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;",
             )?;
+        // O -wal e o -shm já existem depois do CREATE; o SQLite copia o modo do banco, e aqui ele fica explícito.
+        #[cfg(unix)]
+        for suffix in ["-wal", "-shm"] {
+            use std::os::unix::fs::PermissionsExt;
+            let mut side = path.as_os_str().to_owned();
+            side.push(suffix);
+            match std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o600)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Error::unavailable()),
+                _ => {}
+            }
+        }
         let store = Self {
             connection: Mutex::new(connection),
         };
@@ -217,6 +235,18 @@ impl Store {
             .into_iter()
             .filter_map(|message| message.card)
             .collect())
+    }
+
+    /// # Errors
+    ///
+    /// `assistant_not_found` para cartão inexistente.
+    pub fn card(&self, id: &str) -> Result<Card, Error> {
+        let connection = self.lock()?;
+        let body: String = connection
+            .query_row("SELECT body FROM messages WHERE card_id=?1", [id], |row| row.get(0))
+            .optional()?
+            .ok_or_else(|| Error::missing("O cartão"))?;
+        parse::<Message>(&body)?.card.ok_or_else(|| Error::missing("O cartão"))
     }
 
     /// `open` → `started` (tarefa) | `approved` (ação) | `hidden`; `approved` → `sent` | `uncertain` |

@@ -132,3 +132,9 @@ fn the_assistant_push_opens_the_message_with_the_subscription_server() {
     let long = out(&"a".repeat(300)).payload(&json!({})).unwrap();
     assert_eq!(long["body"], json!(format!("{}…", "a".repeat(159))));
 }
+
+#[test]
+fn assistant_push_shows_plain_text() {
+    let text = "**Bom dia!**\n\n- [Revisar o PR 12](assistant-card:abc) pede **você**\n* Ler o Slack\n2. Responder o Bob";
+    assert_eq!(Notice::Assistant(text.into()).body("pt"), "Bom dia!\nRevisar o PR 12 pede você\nLer o Slack\nResponder o Bob");
+}
