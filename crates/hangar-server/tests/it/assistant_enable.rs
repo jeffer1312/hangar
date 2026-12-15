@@ -11,18 +11,18 @@ use axum::response::Response;
 use axum::routing::get;
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{Message, MessageKind, RoundStatus, RoundTrigger, Settings};
+use hangar_api::assistant::{Message, MessageKind, RoundStatus, RoundTrigger, Settings, Status};
 use hangar_assistant::{Next, next_round};
 use hangar_server::assistant::enable::{Machine, Probe, auto_enable, run, save, settle_conflict};
 use hangar_server::groups::peers::{PeerBook, PeerClient};
 use hangar_server::routes::AppState;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::fake::config;
 
 /// Esta máquina tem `claude`, conta lida e integração de leitura; os peers respondem o que o teste manda.
 struct Fake {
-    peers: Vec<(String, Result<Value, String>)>,
+    peers: Vec<(String, Result<Status, String>)>,
     now: DateTime<Utc>,
 }
 
@@ -35,7 +35,7 @@ impl Probe for Fake {
         Box::pin(async { true })
     }
 
-    fn peers(&self) -> BoxFuture<'_, Vec<(String, Result<Value, String>)>> {
+    fn peers(&self) -> BoxFuture<'_, Vec<(String, Result<Status, String>)>> {
         let peers = self.peers.clone();
         Box::pin(async move { peers })
     }
@@ -45,8 +45,19 @@ impl Probe for Fake {
     }
 }
 
-fn peer(answer: Result<Value, String>) -> Fake {
+fn peer(answer: Result<Status, String>) -> Fake {
     Fake { peers: vec![("notebook".to_owned(), answer)], now: now() }
+}
+
+/// A resposta de um peer com esta configuração.
+fn answer(settings: Settings) -> Result<Status, String> {
+    Ok(Status { settings, ..Status::default() })
+}
+
+/// Um peer ativo (ligado e no Beta), chamado "notebook", que ligou em `enabled_at`.
+fn active(enabled_at: Option<&str>) -> Result<Status, String> {
+    let settings = Settings { enabled: true, beta: true, enabled_at: enabled_at.map(str::to_owned), ..Settings::default() };
+    Ok(Status { settings, machine: "notebook".into(), ..Status::default() })
 }
 
 fn now() -> DateTime<Utc> {
@@ -81,7 +92,7 @@ async fn assistant_enable_first_integration_turns_on_once() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
     beta_on(&state);
-    let fake = peer(Ok(json!({"enabled": false})));
+    let fake = peer(Ok(Status::default()));
 
     assert!(auto_enable(&state, &fake).await.unwrap(), "a primeira integração de leitura liga o Assistente");
     let on = settings(&state);
@@ -115,11 +126,11 @@ async fn assistant_enable_peer_on_or_configured_keeps_it_off() {
     let state = state(dir.path());
     beta_on(&state);
 
-    let on = peer(Ok(json!({"enabled": true, "machine": "notebook"})));
+    let on = peer(active(None));
     assert!(!auto_enable(&state, &on).await.unwrap());
     assert!(!settings(&state).enabled, "peer ligado bloqueia");
 
-    let turned_off = peer(Ok(json!({"enabled": false, "settings": {"enabled": false, "configured": true}})));
+    let turned_off = peer(answer(Settings { configured: true, ..Settings::default() }));
     assert!(!auto_enable(&state, &turned_off).await.unwrap());
     assert!(!settings(&state).enabled, "desligar numa máquina não deixa outra ligar sozinha");
     assert!(messages(&state).is_empty());
@@ -130,7 +141,7 @@ async fn assistant_enable_stays_off_outside_the_beta() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
 
-    assert!(!auto_enable(&state, &peer(Ok(json!({"enabled": false})))).await.unwrap(), "fora do Beta o liga-sozinho não roda");
+    assert!(!auto_enable(&state, &peer(Ok(Status::default()))).await.unwrap(), "fora do Beta o liga-sozinho não roda");
     assert!(!settings(&state).enabled);
     assert!(messages(&state).is_empty());
 }
@@ -144,7 +155,7 @@ async fn assistant_enable_beta_switch_does_not_count_as_the_owner_configuring() 
     let saved = save(&state, &store, Settings { beta: true, ..Settings::default() }, now()).unwrap();
     assert!(saved.beta && !saved.enabled, "ligar o Beta não liga o Assistente");
     assert!(!saved.configured, "o interruptor do Beta não é o dono mexendo no Assistente");
-    assert!(auto_enable(&state, &peer(Ok(json!({"enabled": false})))).await.unwrap(), "com o Beta, o liga-sozinho segue como antes");
+    assert!(auto_enable(&state, &peer(Ok(Status::default()))).await.unwrap(), "com o Beta, o liga-sozinho segue como antes");
 
     let times = Settings { beta: true, enabled: true, times: vec!["09:00".into()], ..Settings::default() };
     assert!(save(&state, &store, times, now()).unwrap().configured, "mudar outra coisa junto é o dono mexendo");
@@ -178,12 +189,16 @@ async fn assistant_enable_two_on_the_newer_turns_off() {
     let mine = Settings { enabled: true, beta: true, enabled_at: Some("2026-12-15T10:00:00Z".into()), ..Settings::default() };
     store.save_settings(mine, now()).unwrap();
 
-    let newer = peer(Ok(json!({"enabled": true, "machine": "notebook", "settings": {"enabled_at": "2026-12-15T10:30:00Z"}})));
+    let newer = peer(active(Some("2026-12-15T10:30:00Z")));
     assert_eq!(settle_conflict(&state, &newer).await.unwrap(), None, "esta ligou primeiro e fica");
     assert!(settings(&state).enabled);
     assert!(messages(&state).is_empty());
 
-    let older = peer(Ok(json!({"enabled": true, "machine": "notebook", "settings": {"enabled_at": "2026-12-14T09:00:00Z"}})));
+    let outside_beta = Settings { enabled: true, enabled_at: Some("2026-12-14T09:00:00Z".into()), ..Settings::default() };
+    assert_eq!(settle_conflict(&state, &peer(answer(outside_beta))).await.unwrap(), None, "fora do Beta o peer não disputa");
+    assert!(settings(&state).enabled);
+
+    let older = peer(active(Some("2026-12-14T09:00:00Z")));
     assert_eq!(settle_conflict(&state, &older).await.unwrap().as_deref(), Some("notebook"));
     let off = settings(&state);
     assert!(!off.enabled, "a que ligou depois se desliga");
@@ -201,7 +216,7 @@ async fn assistant_enable_turning_on_by_hand_checks_the_machines_at_once() {
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     let mut changed = state.assistant.changed();
     // O notebook ligou antes; a conferência de 15 min não chegaria dentro do prazo do teste.
-    let older = peer(Ok(json!({"enabled": true, "machine": "notebook", "settings": {"enabled_at": "2026-12-14T09:00:00Z"}})));
+    let older = peer(active(Some("2026-12-14T09:00:00Z")));
     tokio::spawn(run(state.clone(), older));
     // Relógio parado: ele só avança quando o laço já fez a primeira conferência e espera os 15 min.
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -247,5 +262,5 @@ async fn assistant_enable_old_peer_counts_as_off_and_this_machine_is_not_a_peer(
 
     let answers = Machine { st: Arc::new(state) }.peers().await;
 
-    assert_eq!(answers, vec![("velho".to_owned(), Ok(json!({"enabled": false})))]);
+    assert_eq!(answers, vec![("velho".to_owned(), Ok(Status::default()))]);
 }

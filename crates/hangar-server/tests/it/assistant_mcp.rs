@@ -269,7 +269,7 @@ async fn assistant_mcp_proposes_only_writes_allowed_by_policy_and_schema() {
     });
     assert!(scene.upstream_calls().is_empty(), "propor não envia nada");
     let writes = scene.state.assistant.end_round("r1").unwrap();
-    assert_eq!((writes.messages, writes.notify.len()), (1, 0));
+    assert_eq!((writes.messages, writes.notify), (1, None));
     scene.shutdown().await;
 }
 
@@ -285,7 +285,7 @@ async fn assistant_mcp_remembers_only_when_the_owner_asked() {
     assert!(store.settings().unwrap().notes.is_empty());
     let posted = success(&round.call("assistant_post", json!({"text": "PR aprovado", "notify": true})).await);
     let writes = scene.state.assistant.end_round("agenda").unwrap();
-    assert_eq!(writes.notify, [posted["message_id"].as_str().unwrap()]);
+    assert_eq!(writes.notify, Some((posted["message_id"].as_str().unwrap().to_owned(), "PR aprovado".to_owned())));
 
     let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
     let mut round = RoundClient::open(scene.addr, &token).await;

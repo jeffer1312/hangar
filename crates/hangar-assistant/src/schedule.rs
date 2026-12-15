@@ -19,8 +19,8 @@ pub enum Next {
 }
 
 /// A próxima rodada agendada depois do fim da última `schedule`/`catchup` (`last_scheduled`) ou do ligar
-/// (`enabled_at`), o que veio depois; `since` sai da última de qualquer tipo (`last`). `None` = desligado
-/// ou sem horário. Vários horários perdidos dão uma rodada só, porque a conta parte da última.
+/// (`enabled_at`), o que veio depois; `since` sai da última de qualquer tipo (`last`). `None` = fora de
+/// `Settings::active` ou sem horário. Vários horários perdidos dão uma rodada só, porque a conta parte da última.
 #[must_use]
 pub fn next_round(
     settings: &Settings,
@@ -29,7 +29,7 @@ pub fn next_round(
     now: DateTime<Utc>,
     zone: &Tz,
 ) -> Option<Next> {
-    if !settings.enabled {
+    if !settings.active() {
         return None;
     }
     let since = last.and_then(round_end);
@@ -37,11 +37,7 @@ pub fn next_round(
     // O ligar conta: a rodada `manual` dele já cobre o horário perdido antes, sem um `catchup` logo atrás.
     // Sem base (ou com ela no futuro, relógio corrigido depois), recua LATE_AFTER: `next_run` pede
     // horário estritamente depois dela, e a partir de `now` o horário da vez nunca venceria.
-    let enabled_at = settings
-        .enabled_at
-        .as_deref()
-        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.with_timezone(&Utc));
+    let enabled_at = settings.enabled_at.as_deref().and_then(crate::parse_stamp);
     let after = [last_scheduled.and_then(round_end), enabled_at]
         .into_iter()
         .flatten()
@@ -66,6 +62,5 @@ pub fn next_round(
 
 /// O fim da rodada; a que não terminou conta do começo.
 pub(crate) fn round_end(round: &Round) -> Option<DateTime<Utc>> {
-    let at = round.finished_at.as_deref().unwrap_or(&round.started_at);
-    DateTime::parse_from_rfc3339(at).ok().map(|at| at.with_timezone(&Utc))
+    crate::parse_stamp(round.finished_at.as_deref().unwrap_or(&round.started_at))
 }

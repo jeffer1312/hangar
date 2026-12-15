@@ -1,5 +1,5 @@
 //! O pedido da rodada: as regras fixas e o contexto que o servidor junta (notas, conversa, cartões, a máquina).
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use hangar_api::assistant::{Card, Message, Note, RoundTrigger};
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ pub fn is_morning(trigger: RoundTrigger, messages: &[Message], now: DateTime<Tz>
     }
     let today = now.date_naive();
     !messages.iter().filter(|m| m.summary).any(|m| {
-        DateTime::parse_from_rfc3339(&m.at).is_ok_and(|at| at.with_timezone(&now.timezone()).date_naive() == today)
+        crate::parse_stamp(&m.at).is_some_and(|at| at.with_timezone(&now.timezone()).date_naive() == today)
     })
 }
 
@@ -62,7 +62,7 @@ pub fn prompt(c: &Context<'_>) -> String {
         // `after:` do Slack não inclui o próprio dia: um dia antes cobre o fuso e a hora.
         Some(since) => out.push_str(&format!(
             "\nProcure o que chegou desde {} (no search_messages: after:{}).",
-            since.to_rfc3339_opts(SecondsFormat::Secs, true),
+            crate::stamp(since),
             (since.with_timezone(&c.now.timezone()) - Duration::days(1)).format("%Y-%m-%d"),
         )),
         None => out.push_str("\nÉ a primeira rodada: olhe só as últimas 24 horas e monte o after: do search_messages a partir de agora."),

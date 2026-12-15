@@ -13,8 +13,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use hangar_api::assistant::{CardBody, Message, MessageKind, RoundTrigger};
 use hangar_integrations::{
-    DiscoveredTool, IntegrationConfig, IntegrationStatus, MAX_ARGUMENTS_PREVIEW_CHARS, PermissionPolicy, compute_status,
-    config_fingerprint, format_arguments_preview,
+    DiscoveredTool, IntegrationConfig, MAX_ARGUMENTS_PREVIEW_CHARS, ToolAccess, classify_tool_access, format_arguments_preview,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject, ListToolsResult,
@@ -29,6 +28,7 @@ use serde_json::{Map, Value, json};
 use super::ActiveRound;
 use crate::mcp::identity::Origin;
 use crate::mcp::integrations as checked;
+use crate::mcp::tools::dict;
 use crate::routes::AppState;
 
 const INSTRUCTIONS: &str = "Assistente do Hangar. Leia as integrações com integrations_list, integration_tools e \
@@ -155,21 +155,19 @@ struct NoteArgs {
     note: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
     Read,
     Propose,
 }
 
-/// `read` só com `read_only_hint == Some(true)`; `propose` quando a política aceita escrita. A ferramenta
-/// de escrita numa integração "Somente leitura" não tem acesso nenhum.
-fn access(config: &IntegrationConfig, tool: &DiscoveredTool) -> Option<Access> {
-    if tool.read_only_hint == Some(true) {
-        Some(Access::Read)
-    } else if config.policy == PermissionPolicy::ReadOnly {
-        None
-    } else {
-        Some(Access::Propose)
+/// A política das integrações (`classify_tool_access`) vista pela rodada: o que lê sem aprovação é `read`, o
+/// bloqueado não tem acesso nenhum e o resto só sai como cartão (`propose`), mesmo o "sempre permitido".
+pub(crate) fn access(config: &IntegrationConfig, tool: &DiscoveredTool) -> Option<Access> {
+    match classify_tool_access(config.policy, &config.allowed_tools, tool.read_only_hint, &tool.name) {
+        ToolAccess::Read => Some(Access::Read),
+        ToolAccess::Blocked => None,
+        ToolAccess::AllowedAlways | ToolAccess::AskWrite => Some(Access::Propose),
     }
 }
 
@@ -193,10 +191,7 @@ impl Handler {
                 let (config, tools) = self.usable(&a.integration).await?;
                 let tool = find(&config, tools, &a.tool)?;
                 if access(&config, &tool) != Some(Access::Read) {
-                    return Err(format!(
-                        "assistant_read_only: a ferramenta '{}' da integração '{}' pode alterar dados; proponha com assistant_propose_action",
-                        tool.name, config.id
-                    ));
+                    return Err(checked::assistant_read_only(&tool.name, &config.id));
                 }
                 checked::execute_checked_call(st, &self.api, &st.current_server_id(), &HeaderMap::new(), Origin::Assistant.as_str(),
                     Origin::Assistant, None, config, &tool.name, Value::Object(arguments), None, None, false,
@@ -204,13 +199,13 @@ impl Handler {
             }
             "assistant_post" => {
                 let a: PostArgs = parse(raw)?;
-                let message = self.write(round, &a.text, None, a.notify, a.summary)?;
+                let message = self.write(round, a.text, None, a.notify, a.summary).await?;
                 Ok(dict(json!({"message_id": message.id})))
             }
             "assistant_suggest_task" => {
                 let a: TaskArgs = parse(raw)?;
                 let card = CardBody::Task { title: a.title, context: a.context, cwd: a.cwd, provider: a.provider, links: a.links };
-                Ok(dict(card_reply(self.write(round, "", Some(card), false, false)?)))
+                Ok(dict(card_reply(self.write(round, String::new(), Some(card), false, false).await?)))
             }
             "assistant_propose_action" => {
                 let a: ToolArgs = parse(raw)?;
@@ -235,23 +230,26 @@ impl Handler {
                         "assistant_invalid_arguments: os argumentos passam de {MAX_ARGUMENTS_PREVIEW_CHARS} caracteres e não caberiam inteiros na prévia; encurte o texto"
                     ));
                 }
-                let fingerprint: String = config_fingerprint(&config).iter().map(|b| format!("{b:02x}")).collect();
                 let card = CardBody::Action {
+                    config_fingerprint: super::fingerprint_hex(&config),
                     integration: config.id,
                     tool: tool.name,
                     preview: format_arguments_preview(&arguments),
-                    config_fingerprint: fingerprint,
                     arguments,
                 };
-                Ok(dict(card_reply(self.write(round, "", Some(card), false, false)?)))
+                Ok(dict(card_reply(self.write(round, String::new(), Some(card), false, false).await?)))
             }
             "assistant_remember" => {
                 let a: NoteArgs = parse(raw)?;
                 if round.trigger != RoundTrigger::Owner {
                     return Err("assistant_remember_owner_only: nota só se grava quando o dono pede na conversa".into());
                 }
-                let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
-                let note = st.assistant.write(&round.id, |_| store.add_note(&a.note, Utc::now()).map_err(store_error))?;
+                let (st, round_id) = (self.st.clone(), round.id.clone());
+                let note = off_thread(move || {
+                    let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
+                    st.assistant.write(&round_id, |_| store.add_note(&a.note, Utc::now()).map_err(store_error))
+                })
+                .await?;
                 Ok(dict(json!({"note_id": note.id})))
             }
             _ => Err(format!("Unknown tool: {name}")),
@@ -278,38 +276,36 @@ impl Handler {
         Ok((config, tools))
     }
 
-    fn write(&self, round: &ActiveRound, text: &str, card: Option<CardBody>, notify: bool, summary: bool) -> Result<Message, String> {
-        let store = self.st.assistant.store(&self.st.hangar_dir).map_err(store_error)?;
-        self.st.assistant.write(&round.id, |writes| {
-            let message = if summary {
-                store.add_summary(text, Some(&round.id), Utc::now())
-            } else {
-                store.add_message(MessageKind::Assistant, text, Some(&round.id), card, Utc::now())
-            }
-            .map_err(store_error)?;
-            if notify {
-                writes.notify.push(message.id.clone());
-                writes.notify_text = Some(message.text.clone());
-            }
-            Ok(message)
+    async fn write(&self, round: &ActiveRound, text: String, card: Option<CardBody>, notify: bool, summary: bool) -> Result<Message, String> {
+        let (st, round_id) = (self.st.clone(), round.id.clone());
+        off_thread(move || {
+            let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
+            st.assistant.write(&round_id, |writes| {
+                let message = if summary {
+                    store.add_summary(&text, Some(&round_id), Utc::now())
+                } else {
+                    store.add_message(MessageKind::Assistant, &text, Some(&round_id), card, Utc::now())
+                }
+                .map_err(store_error)?;
+                if notify {
+                    writes.notify = Some((message.id.clone(), message.text.clone()));
+                }
+                Ok(message)
+            })
         })
+        .await
     }
 }
 
 async fn integrations_list(st: &AppState) -> Result<Value, String> {
     let configs = st.integrations.registry.list().map_err(checked::map_registry_error)?;
-    let last_errors = st.integrations.last_errors_snapshot();
     let mut out = Vec::new();
     for cfg in configs.into_iter().filter(|cfg| cfg.enabled) {
         if !cfg.projects.is_empty() {
             out.push(json!({"id": cfg.id, "name": cfg.name, "available": false, "reason": RESTRICTED}));
             continue;
         }
-        let secrets = st.integrations.secrets.get(&cfg.id).await.map_err(checked::map_secret_store_error)?;
-        let mut status = compute_status(&cfg, secrets.as_ref());
-        if status == IntegrationStatus::Ready && last_errors.contains_key(&cfg.id) {
-            status = IntegrationStatus::Error;
-        }
+        let status = checked::integration_status(st, &cfg).await?;
         let tools_count = st.integrations.tools_cache.get(&cfg.id).map_or(0, |tools| tools.len());
         out.push(json!({"id": cfg.id, "name": cfg.name, "available": true, "status": status, "policy": cfg.policy, "tools_count": tools_count}));
     }
@@ -387,10 +383,9 @@ fn store_error(error: hangar_assistant::Error) -> String {
     format!("{}: {}", error.code, error.message)
 }
 
-fn dict(value: Value) -> CallToolResult {
-    let mut result = CallToolResult::success(vec![ContentBlock::text(serde_json::to_string_pretty(&value).unwrap_or_default())]);
-    result.structured_content = Some(value);
-    result
+/// O banco (SQLite, disco) fora do executor.
+async fn off_thread<T: Send + 'static>(run: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(run).await.map_err(|_| store_error(hangar_assistant::Error::unavailable()))?
 }
 
 #[cfg(test)]

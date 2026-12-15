@@ -60,6 +60,26 @@ fn store_pages_messages_before_a_cursor_oldest_first() {
 }
 
 #[test]
+fn store_pages_messages_after_a_cursor_and_counts_open_cards() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let ids: Vec<String> = (0..4)
+        .map(|n| store.add_message(MessageKind::Assistant, &format!("m{n}"), None, None, now).unwrap().id)
+        .collect();
+    let texts = |page: Vec<hangar_api::assistant::Message>| page.into_iter().map(|m| m.text).collect::<Vec<_>>();
+    assert_eq!(texts(store.messages_after(&ids[0], 2).unwrap()), ["m1", "m2"]);
+    assert!(store.messages_after(&ids[3], 10).unwrap().is_empty());
+    assert_eq!(store.messages_after("unknown", 10).unwrap_err().status, 404);
+
+    assert_eq!(store.open_card_count().unwrap(), 0);
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap();
+    store.add_message(MessageKind::Assistant, "", None, Some(action()), now).unwrap();
+    assert_eq!(store.open_card_count().unwrap(), 2);
+    store.set_card_state(&card.id, CardState::Hidden, None).unwrap();
+    assert_eq!(store.open_card_count().unwrap(), store.open_cards().unwrap().len());
+}
+
+#[test]
 fn store_hidden_card_never_reopens() {
     let (_dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");

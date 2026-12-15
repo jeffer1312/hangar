@@ -130,7 +130,7 @@ pub struct Tools {
 }
 
 /// Resultado de dicionário: o texto indentado e o mesmo valor estruturado, como o SDK do Python.
-pub(super) fn dict(value: Value) -> CallToolResult {
+pub(crate) fn dict(value: Value) -> CallToolResult {
     let mut result = CallToolResult::success(vec![ContentBlock::text(serde_json::to_string_pretty(&value).unwrap_or_default())]);
     result.structured_content = Some(value);
     result

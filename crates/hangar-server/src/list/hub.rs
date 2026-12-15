@@ -255,8 +255,8 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     whatsapp_outbox: Option<Arc<hangar_whatsapp::outbox::Feed>>,
     /// Host do último `connect` publicado; `None` antes do primeiro.
     connect: Option<Option<String>>,
-    /// Cartões abertos do último `assistant` publicado; com a última leitura em falha, quando tentar de novo.
-    assistant: Option<usize>, assistant_retry: Option<tokio::time::Instant>,
+    /// Já saiu um `assistant`; com a última leitura em falha, quando tentar de novo.
+    assistant_published: bool, assistant_retry: Option<tokio::time::Instant>,
     notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
     work_reviews_read: Option<(u64, Arc<Vec<SessionRow>>, Arc<crate::list::facts::ListFacts>)> }
@@ -349,8 +349,8 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
             if let Some(json) = devices.current() { publish_devices(&hub.tx, &mut last, json); }
             // A primeira volta e, depois de uma leitura com falha, a volta seguinte ao prazo; no resto quem publica é o
             // `changed` do Assistente. Depois da falha a conversa pode ter mudado sem aviso: a tela recarrega.
-            if last.assistant.is_none() || last.assistant_retry.is_some() {
-                let changed = last.assistant.is_some();
+            if !last.assistant_published || last.assistant_retry.is_some() {
+                let changed = last.assistant_published;
                 publish_assistant(&hub.tx, &mut last, assistant.as_ref(), changed, tokio::time::Instant::now(), &diag).await;
             }
         }
@@ -857,9 +857,14 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     let Some(feed) = feed else { return };
     if last.assistant_retry.is_some_and(|at| now < at) { return }
     let (assistant, dir) = (feed.assistant.clone(), feed.dir.clone());
-    let read = tokio::task::spawn_blocking(move || assistant.store(&dir).and_then(|store| store.open_cards()).map(|cards| cards.len())).await;
-    let open_cards = match read {
-        Ok(Ok(count)) => count,
+    let read = tokio::task::spawn_blocking(move || {
+        let store = assistant.store(&dir)?;
+        let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
+        Ok::<_, hangar_assistant::Error>((store.open_card_count()?, running))
+    })
+    .await;
+    let (open_cards, running) = match read {
+        Ok(Ok(read)) => read,
         failed => {
             let code = match failed { Ok(Err(error)) => error.code, _ => "assistant_task_failed" };
             if last.assistant_retry.replace(now + ASSISTANT_RETRY).is_none() {
@@ -870,9 +875,10 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     };
     last.assistant_retry = None;
     let mut next = (**tx.borrow()).clone();
-    next.assistant = Some(sse_frame("assistant", &json!({"messages_changed": messages_changed, "open_cards": open_cards}).to_string(), None));
+    let event = hangar_api::assistant::ListEvent { messages_changed, open_cards, running };
+    next.assistant = Some(sse_frame("assistant", &serde_json::to_string(&event).unwrap_or_default(), None));
     next.assistant_seq += 1;
-    last.assistant = Some(open_cards);
+    last.assistant_published = true;
     tx.send_replace(Arc::new(next));
 }
 
@@ -1709,7 +1715,7 @@ mod tests {
         publish_assistant(&tx, &mut last, Some(&feed), true, t0 + Duration::from_secs(59), &diag).await;
         assert!(tx.borrow().assistant.is_none(), "antes do prazo nem tenta abrir, mesmo com o banco já bom");
         publish_assistant(&tx, &mut last, Some(&feed), true, t0 + Duration::from_secs(60), &diag).await;
-        assert!(tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(b"event: assistant\r\ndata: {\"messages_changed\":true,\"open_cards\":0}")),
+        assert!(tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(b"event: assistant\r\ndata: {\"messages_changed\":true,\"open_cards\":0,\"running\":false}")),
             "passado o prazo, abre e publica");
     }
 }

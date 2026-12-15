@@ -1,7 +1,7 @@
 //! A rodada do Assistente: um `claude -p` enxuto (sem perfil, sem ferramenta própria) que só fala com o
 //! `/mcp/assistant/`, pelo token da rodada num arquivo de `--mcp-config` 0600 apagado ao fim.
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -9,11 +9,12 @@ use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
-use hangar_assistant::{Dispatcher, Error, Host, HostFuture};
+use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store, parse_stamp};
 use hangar_dream::run::ModelError;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use super::{blocking, with_store};
 use crate::claude_p::Output;
 use crate::dream::cli::{self, Failure, Login, Spec};
 use crate::routes::AppState;
@@ -154,9 +155,10 @@ pub async fn run_round(
     let since = since.map(|since| since.min(now));
     // Antes de abrir: um `stop_round` daqui em diante já para esta rodada.
     let stop = st.assistant.stop_signal();
-    let store = st.assistant.store(&st.hangar_dir)?;
-    let round = store.start_round(trigger, since, now)?;
+    let (store, round) = with_store(st, move |store| Ok((store.clone(), store.start_round(trigger, since, now)?))).await?;
     let token = st.assistant.begin_round(&round.id, trigger);
+    // A lista avisa que a rodada começou (`ListEvent::running`).
+    st.assistant.mark_changed();
     let _grant = EndRound { assistant: &st.assistant, round_id: &round.id };
     let calls = Mutex::new(Vec::new());
     let mut account = None;
@@ -175,17 +177,21 @@ pub async fn run_round(
             (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {}", reason.replace(&token, "[token]")))))
         }
     };
-    if let Some((kind, text)) = note
-        && let Err(error) = store.add_message(kind, &text, Some(&round.id), None, end)
-    {
-        tracing::warn!(code = error.code, "mensagem do fim da rodada do Assistente não gravada");
-    }
     let calls = calls.into_inner().unwrap_or_else(PoisonError::into_inner);
     let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
-    let finished = store.finish_round(&round.id, status, account.as_deref(), calls, end);
+    let round_id = round.id.clone();
+    let finished = blocking(move || {
+        if let Some((kind, text)) = note
+            && let Err(error) = store.add_message(kind, &text, Some(&round_id), None, end)
+        {
+            tracing::warn!(code = error.code, "mensagem do fim da rodada do Assistente não gravada");
+        }
+        store.finish_round(&round_id, status, account.as_deref(), calls, end)
+    })
+    .await;
     st.assistant.mark_changed();
     let finished = finished?;
-    if !stopped && let (Some(id), Some(text)) = (writes.notify.last(), writes.notify_text.as_deref()) {
+    if !stopped && let Some((id, text)) = &writes.notify {
         match crate::push::send::Sender::from_state(st.clone()) {
             Ok(sender) => sender.assistant(&st.current_server_id(), id, text),
             Err(code) => tracing::warn!(code, "push do Assistente sem configuração"),
@@ -196,7 +202,7 @@ pub async fn run_round(
 
 /// O que as tentativas de uma rodada dividem.
 struct Run<'a> {
-    store: &'a hangar_assistant::Store,
+    store: &'a Arc<Store>,
     round: &'a Round,
     token: &'a str,
     calls: &'a Mutex<Vec<RoundCall>>,
@@ -207,29 +213,29 @@ struct Run<'a> {
 /// Roda na conta da vez e, no limite, uma segunda vez noutra. `account` fica com a última usada.
 async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account: &mut Option<Option<String>>) -> Outcome {
     let Run { store, round, token, calls, stop, now } = *run;
-    let settings = match store.settings() {
-        Ok(settings) => settings,
+    let store = store.clone();
+    // `last_summary`, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
+    let read = blocking(move || {
+        Ok((store.settings()?, store.messages(None, MESSAGES_IN_PROMPT)?, store.open_cards()?, store.last_summary()?))
+    });
+    let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
+    let (settings, messages, cards, last_summary) = match read {
+        Ok(read) => read,
         Err(error) => return Outcome::Failed(error.message),
     };
-    let context = match (store.messages(None, MESSAGES_IN_PROMPT), store.open_cards()) {
-        (Ok(messages), Ok(cards)) => (messages, cards),
-        (Err(error), _) | (_, Err(error)) => return Outcome::Failed(error.message),
-    };
-    // O último resumo, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
-    let last_summary = match store.last_summary() {
-        Ok(summary) => summary,
-        Err(error) => return Outcome::Failed(error.message),
-    };
-    let machine = executor.machine().await;
-    let since = round.since.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|s| s.with_timezone(&Utc));
+    let rows = rows.unwrap_or_else(|e| {
+        tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
+        Vec::new()
+    });
+    let since = round.since.as_deref().and_then(parse_stamp);
     let local_now = now.with_timezone(&local_zone());
     let text = prompt(&Context {
         trigger: round.trigger,
         since,
         now: local_now,
         notes: &settings.notes,
-        messages: &context.0,
-        cards: &context.1,
+        messages: &messages,
+        cards: &cards,
         folders: &machine.folders,
         agents: &machine.agents,
         owner: machine.owner.as_deref(),
@@ -249,10 +255,6 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             calls.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
         }
     };
-    let rows = executor.quotas(false).await.unwrap_or_else(|e| {
-        tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
-        Vec::new()
-    });
     let mut current = crate::claude_p::order(&rows).swap_remove(0);
     let mut tries = 0;
     loop {
@@ -348,9 +350,11 @@ pub(crate) fn local_zone() -> Tz {
     hangar_scheduled_tasks::zone_or_utc(iana_time_zone::get_timezone().ok().as_deref())
 }
 
-/// O nome do dono: o campo GECOS do usuário do sistema ou, sem ele, o `user.name` do git global.
+/// O nome do dono: o campo GECOS do usuário do sistema ou, sem ele, o `user.name` do git global. Lido uma vez
+/// por processo: o git roda como processo filho.
 fn owner_name() -> Option<String> {
-    gecos_name().or_else(git_name)
+    static OWNER: OnceLock<Option<String>> = OnceLock::new();
+    OWNER.get_or_init(|| gecos_name().or_else(git_name)).clone()
 }
 
 #[cfg(unix)]
@@ -401,19 +405,21 @@ impl Host for ServerHost {
     }
 }
 
-/// Sobe o despachante. `None` quando o banco não abre.
-pub fn spawn(st: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
-    // A recuperação da parada anterior é da primeira abertura do banco (`Store::open`), seja daqui ou de uma
-    // rota: as rotas já servem quando esta subida roda.
-    let store = match st.assistant.store(&st.hangar_dir) {
-        Ok(store) => store,
-        Err(error) => {
-            tracing::warn!(code = error.code, "banco do Assistente não abriu; o despachante fica parado");
-            return None;
-        }
-    };
-    let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
-    let (handle, dispatcher) = Dispatcher::new(store, host);
-    let _ = st.assistant.dispatch.set(handle);
-    Some(tokio::spawn(async move { dispatcher.run().await }))
+/// Sobe o despachante. Com o banco que não abre, a tarefa termina sem ele.
+pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        // A recuperação da parada anterior é da primeira abertura do banco (`Store::open`), seja daqui ou de uma
+        // rota: as rotas já servem quando esta subida roda.
+        let store = match with_store(&st, |store| Ok(store.clone())).await {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::warn!(code = error.code, "banco do Assistente não abriu; o despachante fica parado");
+                return;
+            }
+        };
+        let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
+        let (handle, dispatcher) = Dispatcher::new(store, host);
+        let _ = st.assistant.dispatch.set(handle);
+        dispatcher.run().await;
+    })
 }

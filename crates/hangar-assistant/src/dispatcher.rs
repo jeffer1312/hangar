@@ -57,10 +57,10 @@ impl DispatchHandle {
 /// A primeira rodada depois de ligar (ou religar após muito tempo) olha no máximo 24 h antes do ligar; nas
 /// seguintes o fim da anterior já passou do ligar e nada muda.
 fn since_floor(settings: &Settings, since: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
-    let Some(on) = settings.enabled_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
+    let Some(on) = settings.enabled_at.as_deref().and_then(crate::parse_stamp) else {
         return since;
     };
-    let floor = on.with_timezone(&Utc) - chrono::Duration::hours(24);
+    let floor = on - chrono::Duration::hours(24);
     Some(since.map_or(floor, |since| since.max(floor)))
 }
 
@@ -134,7 +134,7 @@ impl Dispatcher {
         last_scheduled: Option<&Round>,
         requested: Option<RoundTrigger>,
     ) -> Step {
-        if !settings.enabled || !settings.beta {
+        if !settings.active() {
             // Desligado (ou fora do Beta): o pedido feito antes não roda quando religar.
             return Step::Sleep(MAX_SLEEP);
         }

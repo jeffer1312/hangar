@@ -6,11 +6,11 @@ pub struct Error {
 }
 
 impl Error {
-    pub(crate) fn invalid(message: impl Into<String>) -> Self {
+    pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(400, "assistant_invalid", message)
     }
 
-    pub(crate) fn unavailable() -> Self {
+    pub fn unavailable() -> Self {
         Self::new(
             503,
             "assistant_unavailable",
@@ -18,7 +18,7 @@ impl Error {
         )
     }
 
-    pub(crate) fn missing(what: &str) -> Self {
+    pub fn missing(what: &str) -> Self {
         Self::new(
             404,
             "assistant_not_found",
@@ -26,12 +26,25 @@ impl Error {
         )
     }
 
-    pub(crate) fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             status,
             code,
             message: message.into(),
         }
+    }
+}
+
+/// Banco ou corpo gravado ilegível: o armazenamento está indisponível, sem detalhe para a tela.
+impl From<rusqlite::Error> for Error {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::unavailable()
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(_: serde_json::Error) -> Self {
+        Self::unavailable()
     }
 }
 

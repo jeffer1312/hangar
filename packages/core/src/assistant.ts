@@ -49,7 +49,7 @@ export interface AssistantStatus {
   integrations: AssistantIntegration[];
 }
 /** Evento `assistant` do SSE da lista. */
-export interface AssistantListEvent { messages_changed: boolean; open_cards: number }
+export interface AssistantListEvent { messages_changed: boolean; open_cards: number; running: boolean }
 
 const root = '/api/assistant';
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });

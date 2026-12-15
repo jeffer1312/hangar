@@ -204,35 +204,102 @@ async fn ensure_project_allowed(
     st: &AppState,
     config: &IntegrationConfig,
     target_session: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), SendError> {
     if config.projects.is_empty() {
         return Ok(());
     }
     let Some(session_name) = target_session.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Err(format!(
+        return Err(SendError::Stale(format!(
             "integration_project_denied: a integração '{}' é restrita por projeto e exige uma sessão elegível",
             config.id
-        ));
+        )));
     };
     let paths = resolve_session_paths(st, session_name).await?;
     if paths_match_projects(&paths, &config.projects) {
         Ok(())
     } else {
-        Err(format!(
+        Err(SendError::Stale(format!(
             "integration_project_denied: a sessão '{session_name}' não pertence aos projetos permitidos pela integração '{}'",
             config.id
-        ))
+        )))
     }
 }
 
-pub(crate) fn load_integration(st: &AppState, id: &str) -> Result<IntegrationConfig, String> {
+pub(crate) fn load_integration(st: &AppState, id: &str) -> Result<IntegrationConfig, SendError> {
     match st.integrations.registry.get(id) {
         Ok(Some(cfg)) => Ok(cfg),
-        Ok(None) => Err(format!(
+        Ok(None) => Err(SendError::Stale(format!(
             "integration_not_found: integração '{id}' não encontrada"
-        )),
-        Err(err) => Err(map_registry_error(err)),
+        ))),
+        Err(err @ (RegistryError::Io(_) | RegistryError::Corrupted(_))) => {
+            Err(SendError::Unavailable(map_registry_error(err)))
+        }
+        Err(err @ RegistryError::NotFound(_)) => Err(SendError::Stale(map_registry_error(err))),
+        Err(err) => Err(SendError::Other(map_registry_error(err))),
     }
+}
+
+/// Por que uma chamada não foi admitida ou enviada. O Aprovar do cartão do Assistente responde diferente a cada
+/// uma; para os outros chamadores vale só o texto (`String::from`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SendError {
+    /// A integração não aceita mais a chamada como foi admitida: removida, desligada, destino ou autenticação
+    /// trocados, restrita a projeto ou em Somente leitura. Nada saiu.
+    Stale(String),
+    /// O registro de integrações não se leu. Nada saiu.
+    Unavailable(String),
+    /// O resto (autenticação, compartilhamento, rede, recusa do servidor externo).
+    Other(String),
+}
+
+impl SendError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Stale(reason) | Self::Unavailable(reason) | Self::Other(reason) => reason,
+        }
+    }
+}
+
+impl From<String> for SendError {
+    fn from(reason: String) -> Self {
+        Self::Other(reason)
+    }
+}
+
+impl From<SendError> for String {
+    fn from(error: SendError) -> Self {
+        match error {
+            SendError::Stale(reason) | SendError::Unavailable(reason) | SendError::Other(reason) => reason,
+        }
+    }
+}
+
+/// A recusa da escrita direta pelo Assistente: a escrita dele vira cartão.
+pub(crate) fn assistant_read_only(tool: &str, integration: &str) -> String {
+    format!(
+        "assistant_read_only: a ferramenta '{tool}' da integração '{integration}' pode alterar dados; proponha com assistant_propose_action"
+    )
+}
+
+/// O estado de uma integração para as listas: o de `compute_status`, e `Error` para a pronta cuja última chamada falhou.
+pub(crate) async fn integration_status(st: &AppState, config: &IntegrationConfig) -> Result<IntegrationStatus, String> {
+    let secrets = st.integrations.secrets.get(&config.id).await.map_err(map_secret_store_error)?;
+    let status = compute_status(config, secrets.as_ref());
+    Ok(if status == IntegrationStatus::Ready && st.integrations.last_errors_snapshot().contains_key(&config.id) {
+        IntegrationStatus::Error
+    } else {
+        status
+    })
+}
+
+/// A ferramenta só lê, pela política única (`classify_tool_access`): chama sem aprovação.
+pub(crate) fn is_read_tool(config: &IntegrationConfig, tool: &DiscoveredTool) -> bool {
+    classify_tool_access(config.policy, &config.allowed_tools, tool.read_only_hint, &tool.name) == ToolAccess::Read
+}
+
+/// Há ferramenta só de leitura entre as já descobertas; `None` = ferramentas ainda não descobertas (nada é descoberto aqui).
+pub(crate) fn has_read_tool(st: &AppState, config: &IntegrationConfig) -> Option<bool> {
+    st.integrations.tools_cache.get(&config.id).map(|tools| tools.iter().any(|tool| is_read_tool(config, tool)))
 }
 
 /// Garante que integrações marcadas como expiradas localmente não sejam chamadas sem reconexão.
@@ -640,12 +707,10 @@ pub(crate) async fn execute_checked_call(
         discovered.read_only_hint,
         &discovered.name,
     );
-    // O Assistente só lê; a escrita dele vira cartão para o dono aprovar.
+    // O Assistente só lê; a escrita dele vira cartão para o dono aprovar. O `/mcp/assistant/` já recusa antes; esta
+    // segunda conferência fica para quem chegar aqui por outro caminho.
     if origin == Origin::Assistant && access != ToolAccess::Read {
-        return Err(format!(
-            "assistant_read_only: a ferramenta '{}' da integração '{}' pode alterar dados; proponha com assistant_propose_action",
-            discovered.name, config.id
-        ));
+        return Err(assistant_read_only(&discovered.name, &config.id));
     }
 
     let mut waited_for_approval = false;
@@ -799,7 +864,7 @@ pub(crate) async fn admit_and_send(
     approved: bool,
     from_pinned_alias: bool,
     external_started: Arc<AtomicBool>,
-) -> Result<McpCallOutput, String> {
+) -> Result<McpCallOutput, SendError> {
     check_local_auth_state(st, &config).await?;
 
     // Revalidação obrigatória na admissão de todo envio (com ou sem cartão): impede TOCTOU de
@@ -809,22 +874,22 @@ pub(crate) async fn admit_and_send(
     }
     config = load_integration(st, &config.id)?;
     if !config.enabled {
-        return Err(format!(
+        return Err(SendError::Stale(format!(
             "integration_disabled: integração '{}' está desabilitada",
             config.id
-        ));
+        )));
     }
     if from_pinned_alias && !config.pinned {
-        return Err(format!(
+        return Err(SendError::Other(format!(
             "integration_unpinned: integração '{}' foi desafixada; use integration_call",
             config.id
-        ));
+        )));
     }
     if config_fingerprint(&config) != expected_config_fp {
-        return Err(format!(
+        return Err(SendError::Stale(format!(
             "integration_config_changed: o destino ou autenticação da integração '{}' mudou; tente novamente",
             config.id
-        ));
+        )));
     }
     ensure_project_allowed(st, &config, target_session).await?;
     let admitted_access = classify_tool_access(
@@ -835,16 +900,16 @@ pub(crate) async fn admit_and_send(
     );
     match admitted_access {
         ToolAccess::Blocked => {
-            return Err(format!(
+            return Err(SendError::Stale(format!(
                 "integration_read_only: a integração '{}' está em modo somente leitura e bloqueia a ferramenta '{}'",
                 config.id, tool.name
-            ));
+            )));
         }
         ToolAccess::AskWrite if !approved => {
-            return Err(format!(
+            return Err(SendError::Other(format!(
                 "integration_approval_required: a permissão de '{}' na integração '{}' mudou e exige nova aprovação",
                 tool.name, config.id
-            ));
+            )));
         }
         ToolAccess::Read | ToolAccess::AllowedAlways | ToolAccess::AskWrite => {}
     }
@@ -856,7 +921,7 @@ pub(crate) async fn admit_and_send(
         started: external_started.clone(),
         armed: true,
     };
-    let guard_rejection = Arc::new(std::sync::Mutex::new(None::<String>));
+    let guard_rejection = Arc::new(std::sync::Mutex::new(None::<SendError>));
     let guard_rejection_cb = Arc::clone(&guard_rejection);
     let guard_id = config.id.clone();
     let guard_tool = tool.clone();
@@ -874,7 +939,7 @@ pub(crate) async fn admit_and_send(
                 let guard_id = guard_id.clone();
                 let guard_tool = guard_tool.clone();
                 async move {
-                    let check: Result<tokio::sync::OwnedMutexGuard<()>, String> = async {
+                    let check: Result<tokio::sync::OwnedMutexGuard<()>, SendError> = async {
                         // Sincroniza a admissão com mutações administrativas (`PATCH`/`DELETE`/`AllowAlways`)
                         // mantendo a trava até a requisição entrar na fila do transporte.
                         let admin_guard = st.integrations.lock_integration(&guard_id).await;
@@ -893,22 +958,22 @@ pub(crate) async fn admit_and_send(
                         }
                         let fresh = load_integration(st, &guard_id)?;
                         if !fresh.enabled {
-                            return Err(format!(
+                            return Err(SendError::Stale(format!(
                                 "integration_disabled: integração '{}' está desabilitada",
                                 fresh.id
-                            ));
+                            )));
                         }
                         if from_pinned_alias && !fresh.pinned {
-                            return Err(format!(
+                            return Err(SendError::Other(format!(
                                 "integration_unpinned: integração '{}' foi desafixada; use integration_call",
                                 fresh.id
-                            ));
+                            )));
                         }
                         if config_fingerprint(&fresh) != expected_config_fp {
-                            return Err(format!(
+                            return Err(SendError::Stale(format!(
                                 "integration_config_changed: o destino ou autenticação da integração '{}' mudou; tente novamente",
                                 fresh.id
-                            ));
+                            )));
                         }
                         match classify_tool_access(
                             fresh.policy,
@@ -916,14 +981,14 @@ pub(crate) async fn admit_and_send(
                             guard_tool.read_only_hint,
                             &guard_tool.name,
                         ) {
-                            ToolAccess::Blocked => Err(format!(
+                            ToolAccess::Blocked => Err(SendError::Stale(format!(
                                 "integration_read_only: a ferramenta '{}' da integração '{}' exige escrita e a política atual é somente leitura",
                                 guard_tool.name, fresh.id
-                            )),
-                            ToolAccess::AskWrite if !approved => Err(format!(
+                            ))),
+                            ToolAccess::AskWrite if !approved => Err(SendError::Other(format!(
                                 "integration_approval_required: a permissão de '{}' na integração '{}' mudou e exige nova aprovação",
                                 guard_tool.name, fresh.id
-                            )),
+                            ))),
                             ToolAccess::Read | ToolAccess::AllowedAlways | ToolAccess::AskWrite => {
                                 Ok(admin_guard)
                             }
@@ -932,9 +997,10 @@ pub(crate) async fn admit_and_send(
                     .await;
                     match check {
                         Ok(admin_guard) => Ok(admin_guard),
-                        Err(msg) => {
+                        Err(error) => {
+                            let msg = error.message().to_owned();
                             *guard_rejection.lock().unwrap_or_else(PoisonError::into_inner) =
-                                Some(msg.clone());
+                                Some(error);
                             Err(ClientError::Protocol(msg))
                         }
                     }
@@ -958,7 +1024,7 @@ pub(crate) async fn admit_and_send(
                 shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS)
                     .await?;
             }
-            return Err(map_client_error(st, &config.id, err));
+            return Err(SendError::Other(map_client_error(st, &config.id, err)));
         }
     };
     st.integrations.clear_error(&config.id);

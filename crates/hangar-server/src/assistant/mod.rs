@@ -10,11 +10,33 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use hangar_api::assistant::RoundTrigger;
-use hangar_assistant::{DispatchHandle, Error, Store};
+use hangar_assistant::{DispatchHandle, Error, Store, store_path};
+use hangar_integrations::{IntegrationConfig, config_fingerprint};
 use subtle::ConstantTimeEq;
 use tokio::sync::watch;
 
+use crate::routes::AppState;
+
 pub use round::spawn;
+
+/// Roda o acesso ao banco (SQLite, disco) fora do executor; a tarefa que cai vira `assistant_unavailable`.
+pub(crate) async fn blocking<T: Send + 'static>(run: impl FnOnce() -> Result<T, Error> + Send + 'static) -> Result<T, Error> {
+    tokio::task::spawn_blocking(run).await.map_err(|_| Error::unavailable())?
+}
+
+/// O banco do Assistente desta máquina (aberto no primeiro uso) dentro de `blocking`.
+pub(crate) async fn with_store<T: Send + 'static>(
+    st: &Arc<AppState>,
+    run: impl FnOnce(&Arc<Store>) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    let st = st.clone();
+    blocking(move || run(&st.assistant.store(&st.hangar_dir)?)).await
+}
+
+/// O `config_fingerprint` em hex, como o cartão de ação o guarda.
+pub(crate) fn fingerprint_hex(config: &IntegrationConfig) -> String {
+    config_fingerprint(config).iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// Recusa da gravação que chegou depois do fim da rodada.
 pub(crate) const ROUND_CLOSED: &str = "assistant_round_closed: a rodada terminou";
@@ -31,10 +53,8 @@ pub struct ActiveRound {
 pub struct RoundWrites {
     /// Gravações aceitas: mensagens, cartões e notas.
     pub messages: usize,
-    /// Ids das mensagens gravadas com `notify`, na ordem.
-    pub notify: Vec<String>,
-    /// O texto da última mensagem com `notify`: a frase do push da rodada.
-    pub notify_text: Option<String>,
+    /// Id e texto da última mensagem gravada com `notify`: o push da rodada.
+    pub notify: Option<(String, String)>,
 }
 
 struct Grant {
@@ -90,8 +110,8 @@ impl Assistant {
         self.dispatch.get()
     }
 
-    /// O banco em `<hangar_dir>/assistant/assistant.sqlite3` (o `store_path` da pasta pessoal),
-    /// aberto no primeiro uso; falha de abertura não fica guardada.
+    /// O banco em `store_path(hangar_dir)`, aberto no primeiro uso; falha de abertura não fica guardada.
+    /// Abre e lê o disco: no async, só dentro de `blocking`.
     ///
     /// # Errors
     ///
@@ -100,7 +120,7 @@ impl Assistant {
         if let Some(store) = self.store.get() {
             return Ok(store.clone());
         }
-        let opened = Arc::new(Store::open(&hangar_dir.join("assistant").join("assistant.sqlite3"))?);
+        let opened = Arc::new(Store::open(&store_path(hangar_dir))?);
         Ok(self.store.get_or_init(|| opened).clone())
     }
 

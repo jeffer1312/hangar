@@ -270,7 +270,9 @@ async fn assistant_routes_follow_the_client_contract() {
     let scene = Scene::new().await;
     let (status, body) = scene.call(Method::GET, "/api/assistant", None).await;
     assert_eq!(status, 200);
-    assert_eq!((&body["enabled"], &body["running"], &body["settings"]["configured"]), (&json!(false), &json!(false), &json!(false)));
+    assert_eq!((&body["settings"]["enabled"], &body["running"], &body["settings"]["configured"]), (&json!(false), &json!(false), &json!(false)));
+    assert!(body.get("enabled").is_none(), "o ligado vem só em settings: {body}");
+    assert_eq!(body["next_run_at"], Value::Null, "desligado não tem próxima rodada");
     assert!(body["machine"].is_string(), "{body}");
 
     for path in ["/api/assistant/messages", "/api/assistant/run"] {
@@ -289,6 +291,12 @@ async fn assistant_routes_follow_the_client_contract() {
     assert_eq!((status, &message["kind"], &message["text"]), (200, &json!("owner"), &json!("oi")));
     let (_, page) = scene.call(Method::GET, "/api/assistant/messages?limit=10", None).await;
     assert_eq!(page["messages"].as_array().unwrap().last().unwrap()["id"], message["id"]);
+    let first = page["messages"][0]["id"].as_str().unwrap();
+    assert_ne!(first, message["id"], "ligar grava a boas-vindas antes");
+    let (_, newer) = scene.call(Method::GET, &format!("/api/assistant/messages?after={first}"), None).await;
+    assert_eq!(newer["messages"].as_array().unwrap().iter().map(|m| &m["id"]).collect::<Vec<_>>(), [&message["id"]]);
+    let (status, both) = scene.call(Method::GET, &format!("/api/assistant/messages?after={first}&before={first}"), None).await;
+    assert_eq!((status, code(&both)), (400, &json!("assistant_invalid")));
 
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
     let task = CardBody::Task { title: "Revisar PR".into(), context: "PR 12".into(), cwd: None, provider: None, links: Vec::new() };

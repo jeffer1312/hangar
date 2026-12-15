@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use hangar_api::assistant::{
@@ -12,7 +12,7 @@ use hangar_api::assistant::{
 };
 use hangar_scheduled_tasks::{Schedule, next_run};
 
-use crate::Error;
+use crate::{Error, stamp};
 
 /// Rodada mais velha que isso é apagada: o registro só ajuda a entender avisos recentes.
 const ROUND_DAYS: i64 = 30;
@@ -51,19 +51,18 @@ impl Store {
             options.mode(0o600);
         }
         options.open(path).map_err(|_| Error::unavailable())?;
-        let connection = Connection::open(path).map_err(|_| Error::unavailable())?;
-        connection
-            .busy_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| Error::unavailable())?;
+        let connection = Connection::open(path)?;
+        connection.busy_timeout(std::time::Duration::from_secs(2))?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection
             .execute_batch(
-                "PRAGMA synchronous=FULL;
-                CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, card_id TEXT UNIQUE, body TEXT NOT NULL);
+                "CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, card_id TEXT UNIQUE, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS rounds (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, started INTEGER NOT NULL, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;",
-            )
-            .map_err(|_| Error::unavailable())?;
+                CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;",
+            )?;
         let store = Self {
             connection: Mutex::new(connection),
         };
@@ -139,13 +138,12 @@ impl Store {
             summary,
         };
         self.transaction(|tx| {
-            let body = serde_json::to_string(&message).map_err(|_| Error::unavailable())?;
+            let body = serde_json::to_string(&message)?;
             let card_id = message.card.as_ref().map(|card| card.id.as_str());
             tx.execute(
                 "INSERT INTO messages(id, card_id, body) VALUES(?1, ?2, ?3)",
                 params![message.id, card_id, body],
-            )
-            .map_err(|_| Error::unavailable())?;
+            )?;
             Ok(message)
         })
     }
@@ -157,15 +155,9 @@ impl Store {
     /// `assistant_not_found` quando `before` não é uma mensagem gravada.
     pub fn messages(&self, before: Option<&str>, limit: usize) -> Result<Vec<Message>, Error> {
         let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
-        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
-        let cursor: i64 = match before {
-            Some(id) => connection
-                .query_row("SELECT seq FROM messages WHERE id=?1", [id], |row| {
-                    row.get(0)
-                })
-                .optional()
-                .map_err(|_| Error::unavailable())?
-                .ok_or_else(|| Error::missing("A mensagem"))?,
+        let connection = self.lock()?;
+        let cursor = match before {
+            Some(id) => message_seq(&connection, id)?,
             None => i64::MAX,
         };
         let mut messages: Vec<Message> = read_bodies(
@@ -177,13 +169,44 @@ impl Store {
         Ok(messages)
     }
 
+    /// As até `limit` primeiras mensagens depois de `after`, da mais velha para a mais nova.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `after` não é uma mensagem gravada.
+    pub fn messages_after(&self, after: &str, limit: usize) -> Result<Vec<Message>, Error> {
+        let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
+        let connection = self.lock()?;
+        let cursor = message_seq(&connection, after)?;
+        read_bodies(
+            &connection,
+            "SELECT body FROM messages WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            params![cursor, limit],
+        )
+    }
+
+    /// Quantos cartões estão `open`, pelo índice `messages_card_state`, sem ler as mensagens.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn open_card_count(&self) -> Result<usize, Error> {
+        let connection = self.lock()?;
+        let count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or_default())
+    }
+
     /// Os cartões ainda `open`, do mais velho para o mais novo.
     ///
     /// # Errors
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn open_cards(&self) -> Result<Vec<Card>, Error> {
-        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        let connection = self.lock()?;
         let messages: Vec<Message> = read_bodies(
             &connection,
             // Pelo índice `messages_card_state`: a expressão e o `card_id IS NOT NULL` são os dele.
@@ -216,8 +239,7 @@ impl Store {
                 .query_row("SELECT body FROM messages WHERE card_id=?1", [id], |row| {
                     row.get::<_, String>(0)
                 })
-                .optional()
-                .map_err(|_| Error::unavailable())?
+                .optional()?
                 .ok_or_else(|| Error::missing("O cartão"))
                 .and_then(|body| parse(&body))?;
             let card = message
@@ -256,12 +278,11 @@ impl Store {
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;
-            let body = serde_json::to_string(&round).map_err(|_| Error::unavailable())?;
+            let body = serde_json::to_string(&round)?;
             tx.execute(
                 "INSERT INTO rounds(id, started, body) VALUES(?1, ?2, ?3)",
                 params![round.id, now.timestamp(), body],
-            )
-            .map_err(|_| Error::unavailable())?;
+            )?;
             Ok(round)
         })
     }
@@ -317,7 +338,7 @@ impl Store {
     ///
     /// `assistant_not_found` para rodada apagada ou inexistente.
     pub fn round(&self, id: &str) -> Result<Round, Error> {
-        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        let connection = self.lock()?;
         read_round(&connection, id)
     }
 
@@ -327,7 +348,7 @@ impl Store {
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn last_round(&self) -> Result<Option<Round>, Error> {
-        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        let connection = self.lock()?;
         Ok(read_bodies(
             &connection,
             "SELECT body FROM rounds ORDER BY seq DESC LIMIT 1",
@@ -342,7 +363,7 @@ impl Store {
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn last_summary(&self) -> Result<Option<Message>, Error> {
-        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        let connection = self.lock()?;
         Ok(read_bodies(
             &connection,
             "SELECT body FROM messages WHERE json_extract(body, '$.summary') = 1 ORDER BY seq DESC LIMIT 1",
@@ -357,7 +378,7 @@ impl Store {
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn last_scheduled_round(&self) -> Result<Option<Round>, Error> {
-        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        let connection = self.lock()?;
         Ok(read_bodies(
             &connection,
             "SELECT body FROM rounds WHERE json_extract(body, '$.trigger') IN ('schedule', 'catchup') ORDER BY seq DESC LIMIT 1",
@@ -407,7 +428,7 @@ impl Store {
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn settings(&self) -> Result<Settings, Error> {
-        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        let connection = self.lock()?;
         read_settings(&connection)
     }
 
@@ -477,27 +498,32 @@ impl Store {
         })
     }
 
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>, Error> {
+        self.connection.lock().map_err(|_| Error::unavailable())
+    }
+
     fn transaction<R>(
         &self,
         run: impl FnOnce(&Transaction<'_>) -> Result<R, Error>,
     ) -> Result<R, Error> {
-        let mut connection = self.connection.lock().map_err(|_| Error::unavailable())?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::unavailable())?;
+        let mut connection = self.lock()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let result = run(&tx)?;
-        tx.commit().map_err(|_| Error::unavailable())?;
+        tx.commit()?;
         Ok(result)
     }
 }
 
-/// O banco do Assistente: `~/.hangar/assistant/assistant.sqlite3`.
-pub fn store_path(home: &Path) -> PathBuf {
-    home.join(".hangar/assistant/assistant.sqlite3")
+/// O banco do Assistente dentro da pasta do Hangar (`~/.hangar`).
+pub fn store_path(hangar_dir: &Path) -> PathBuf {
+    hangar_dir.join("assistant").join("assistant.sqlite3")
 }
 
-fn stamp(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn message_seq(connection: &Connection, id: &str) -> Result<i64, Error> {
+    connection
+        .query_row("SELECT seq FROM messages WHERE id=?1", [id], |row| row.get(0))
+        .optional()?
+        .ok_or_else(|| Error::missing("A mensagem"))
 }
 
 fn validate_card(body: &CardBody) -> Result<(), Error> {
@@ -608,7 +634,7 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
 }
 
 fn parse<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Error> {
-    serde_json::from_str(body).map_err(|_| Error::unavailable())
+    Ok(serde_json::from_str(body)?)
 }
 
 fn read_bodies<T: serde::de::DeserializeOwned>(
@@ -616,31 +642,27 @@ fn read_bodies<T: serde::de::DeserializeOwned>(
     sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<T>, Error> {
-    let mut statement = connection.prepare(sql).map_err(|_| Error::unavailable())?;
-    let rows = statement
-        .query_map(params, |row| row.get::<_, String>(0))
-        .map_err(|_| Error::unavailable())?;
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map(params, |row| row.get::<_, String>(0))?;
     let mut items = Vec::new();
     for row in rows {
-        items.push(parse(&row.map_err(|_| Error::unavailable())?)?);
+        items.push(parse(&row?)?);
     }
     Ok(items)
 }
 
 fn purge_rounds(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<(), Error> {
     let cutoff = (now - Duration::days(ROUND_DAYS)).timestamp();
-    tx.execute("DELETE FROM rounds WHERE started < ?1", [cutoff])
-        .map_err(|_| Error::unavailable())?;
+    tx.execute("DELETE FROM rounds WHERE started < ?1", [cutoff])?;
     Ok(())
 }
 
 fn write_message(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {
-    let body = serde_json::to_string(message).map_err(|_| Error::unavailable())?;
+    let body = serde_json::to_string(message)?;
     tx.execute(
         "UPDATE messages SET body=?2 WHERE id=?1",
         params![message.id, body],
-    )
-    .map_err(|_| Error::unavailable())?;
+    )?;
     Ok(())
 }
 
@@ -649,19 +671,17 @@ fn read_round(connection: &Connection, id: &str) -> Result<Round, Error> {
         .query_row("SELECT body FROM rounds WHERE id=?1", [id], |row| {
             row.get(0)
         })
-        .optional()
-        .map_err(|_| Error::unavailable())?
+        .optional()?
         .ok_or_else(|| Error::missing("A rodada"))?;
     parse(&body)
 }
 
 fn write_round(tx: &Transaction<'_>, round: &Round) -> Result<(), Error> {
-    let body = serde_json::to_string(round).map_err(|_| Error::unavailable())?;
+    let body = serde_json::to_string(round)?;
     tx.execute(
         "UPDATE rounds SET body=?2 WHERE id=?1",
         params![round.id, body],
-    )
-    .map_err(|_| Error::unavailable())?;
+    )?;
     Ok(())
 }
 
@@ -670,17 +690,15 @@ fn read_settings(connection: &Connection) -> Result<Settings, Error> {
         .query_row("SELECT body FROM settings WHERE id=1", [], |row| {
             row.get::<_, String>(0)
         })
-        .optional()
-        .map_err(|_| Error::unavailable())?
+        .optional()?
         .map_or_else(|| Ok(Settings::default()), |body| parse(&body))
 }
 
 fn write_settings(tx: &Transaction<'_>, settings: &Settings) -> Result<(), Error> {
-    let body = serde_json::to_string(settings).map_err(|_| Error::unavailable())?;
+    let body = serde_json::to_string(settings)?;
     tx.execute(
         "INSERT INTO settings(id, body) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
         [body],
-    )
-    .map_err(|_| Error::unavailable())?;
+    )?;
     Ok(())
 }
