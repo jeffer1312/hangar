@@ -109,10 +109,17 @@ describe('logins pendentes do celular', () => {
     const stop = onOAuthFinished(heard);
     rememberPendingOAuth(authorize('s-ok'), work, 0);
     rememberPendingOAuth(authorize('s-bad'), work, 0);
-    finish.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('400: invalid_grant'));
+    let answer!: (ok: boolean) => void;
+    finish.mockReturnValueOnce(new Promise<boolean>((resolve) => { answer = resolve; }))
+      .mockRejectedValueOnce(new Error('400: invalid_grant'));
     await finishPendingOAuth({ state: 'inventado', code: 'c1' }, [work], 1_000);
     expect(heard).not.toHaveBeenCalled();
-    await finishPendingOAuth({ state: 's-ok', code: 'c1' }, [work], 1_000);
+    const ok = finishPendingOAuth({ state: 's-ok', code: 'c1' }, [work], 1_000);
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    expect(heard).not.toHaveBeenCalled();
+    answer(true);
+    await ok;
+    expect(heard.mock.calls).toEqual([['work']]);
     await finishPendingOAuth({ state: 's-bad', code: 'c1' }, [work], 1_000);
     expect(heard.mock.calls).toEqual([['work'], ['work']]);
     stop();
