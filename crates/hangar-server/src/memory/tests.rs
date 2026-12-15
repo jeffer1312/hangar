@@ -519,6 +519,55 @@ async fn memory_brief_layers_personal_index_and_knowledge_of_the_folder() {
     assert!(!text.contains("kubectl/ctx") && text.contains("Outros temas: kubectl (1)"), "{text}");
 }
 
+#[tokio::test]
+async fn memory_layer_tools_save_read_search_and_relate_across_layers() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let save = |note: Value| json!({"action":"save","note":note});
+    let personal = post(&api, save(json!({"title":"Sem emojis","body":"Nunca usar emojis.","kind":"decision","layer":"pessoal"})), Some(SID), StatusCode::OK).await;
+    assert_eq!(personal["note"]["id"], "pessoal:decisions/sem-emojis");
+    assert_eq!(personal["note"]["layer"], "pessoal");
+    assert!(tmp.path().join(".hangar/memory/private/_pessoal/decisions/sem-emojis.md").is_file());
+
+    let knowledge = post(&api, save(json!({"title":"Emojis no terminal","body":"O terminal mostra emojis.","layer":"conhecimento","topic":"rust"})), Some(SID), StatusCode::OK).await;
+    assert_eq!(knowledge["note"]["id"], "conhecimento:rust/emojis-no-terminal");
+
+    let project = post(&api, save(json!({"title":"Emojis no changelog","body":"Tirar emojis do changelog.","kind":"decision"})), Some(SID), StatusCode::OK).await;
+    let related = project["related"].as_array().unwrap();
+    let rule = related.iter().find(|r| r["id"] == "pessoal:decisions/sem-emojis").expect("regra Pessoal relacionada");
+    assert_eq!(rule["link"], "../../_pessoal/decisions/sem-emojis.md");
+    assert!(related.iter().all(|r| r["id"] != project["note"]["id"]));
+
+    let read = post(&api, json!({"action":"read","id":"pessoal:decisions/sem-emojis"}), Some(SID), StatusCode::OK).await;
+    assert_eq!(read["note"]["body"], "Nunca usar emojis.");
+    let found = post(&api, json!({"action":"search","query":"emojis"}), Some(SID), StatusCode::OK).await;
+    let layers: Vec<&str> = found["notes"].as_array().unwrap().iter().map(|n| n["layer"].as_str().unwrap()).collect();
+    assert!(layers.contains(&"projeto") && layers.contains(&"pessoal") && layers.contains(&"conhecimento"), "{layers:?}");
+
+    let edited = post(&api, save(json!({"id":"pessoal:decisions/sem-emojis","expected_revision":1,"title":"Sem emojis","body":"Nunca usar emojis em nada."})), Some(SID), StatusCode::OK).await;
+    assert_eq!(edited["note"]["revision"], 2);
+    post(&api, json!({"action":"forget","id":"pessoal:decisions/sem-emojis","expected_revision":1,"confirm":true}), Some(SID), StatusCode::CONFLICT).await;
+    post(&api, json!({"action":"forget","id":"pessoal:decisions/sem-emojis","expected_revision":2,"confirm":true}), Some(SID), StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn memory_layer_tools_refuse_bad_layer_and_topic() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    for note in [
+        json!({"title":"T","body":"B","layer":"equipe"}),
+        json!({"title":"T","body":"B","layer":"conhecimento"}),
+        json!({"title":"T","body":"B","layer":"conhecimento","topic":"inbox"}),
+        json!({"title":"T","body":"B","layer":"conhecimento","topic":"linguagem/rust"}),
+        json!({"title":"T","body":"B","layer":"pessoal","topic":"rust"}),
+        json!({"id":"pessoal:decisions/x","expected_revision":1,"title":"T","body":"B","layer":"conhecimento"}),
+    ] {
+        post(&api, json!({"action":"save","note":note}), Some(SID), StatusCode::BAD_REQUEST).await;
+    }
+}
+
 async fn config_request(app: &Router, body: Option<Value>, expected: StatusCode) -> Value {
     let req = match body {
         Some(payload) => Request::put("/api/memory/config")

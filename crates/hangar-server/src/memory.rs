@@ -321,6 +321,12 @@ pub(crate) struct SaveInput {
     pinned: Option<bool>,
     #[serde(default)]
     validity: Option<hangar_memory::store::Validity>,
+    /// `projeto` (padrão), `pessoal` ou `conhecimento`.
+    #[serde(default)]
+    layer: Option<String>,
+    /// Tema da nota nova do Conhecimento (`rust`, `kubectl`).
+    #[serde(default)]
+    topic: Option<String>,
 }
 
 impl SaveInput {
@@ -795,6 +801,27 @@ async fn execute(
             if privacy::excluded(&dir, check.identity()) || crate::machine_move::guard::blocks(&home, &check.name) {
                 return Err(Error::UnknownProject);
             }
+            let which = layers::target(&action)?;
+            let saving = matches!(action, Action::Save { .. });
+            if which != Layer::Project {
+                let writing = saving || matches!(action, Action::Forget { .. });
+                if agent && writing {
+                    privacy::disclose(&dir, check.identity())?;
+                }
+                let layer_store = hangar_memory::layer::open(&root, which)?;
+                let mut result = layers::execute(&layer_store, which, action, agent)?;
+                if writing {
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                }
+                if agent && saving {
+                    layers::attach_related(&root, store, which, &mut result)?;
+                }
+                if agent && result.get("note").is_some() {
+                    privacy::disclose(&dir, check.identity())?;
+                }
+                return Ok(result);
+            }
             let other = match action {
                 Action::Sync { command } => {
                     return replication::manage(&state, &root, generation, store, command, sync_key.as_deref());
@@ -817,32 +844,14 @@ async fn execute(
                     return Ok(result);
                 }
                 Action::Save { note } if agent && note.id.is_some() => {
-                    let id = note.id.as_deref().ok_or(Error::Invalid)?;
-                    let existing = store.read_hit(id)?;
-                    if existing.note.revision != note.expected_revision {
-                        return Err(Error::Conflict);
-                    }
-                    let evidence = if existing.note.kind == hangar_memory::store::Kind::Summary {
-                        existing.note.evidence
-                    } else {
-                        note.evidence.or(existing.note.evidence)
-                    };
-                    let draft = Draft {
-                        id: note.id,
-                        expected_revision: note.expected_revision,
-                        title: note.title,
-                        body: note.body,
-                        kind: note.kind.unwrap_or(existing.note.kind),
-                        evidence,
-                        pinned: existing.note.pinned,
-                        validity: note.validity.unwrap_or(existing.note.validity),
-                    };
+                    let draft = layers::edit_draft(store, note)?;
                     // Marcar antes de gravar: falha depois da gravação esconderia uma edição já feita.
                     privacy::disclose(&dir, check.identity())?;
-                    let saved = store.save(draft)?;
+                    let mut result = json!({"note": store.save(draft)?});
                     state.embeddings.changed();
                     state.memory_sync.wake.notify_one();
-                    return Ok(json!({"note": saved}));
+                    layers::attach_related(&root, store, Layer::Project, &mut result)?;
+                    return Ok(result);
                 }
                 Action::Forget { id, expected_revision, confirm: true } if agent => {
                     privacy::disclose(&dir, check.identity())?;
@@ -867,8 +876,9 @@ async fn execute(
                 json!({"context":context})
             } else {
                 let changed = matches!(other,Action::Save{..}|Action::Forget{..}|Action::Import{..}|Action::UndoImport{..});
-                let result = perform(store,other,&home)?;
+                let mut result = perform(store,other,&home)?;
                 if changed { state.embeddings.changed(); state.memory_sync.wake.notify_one(); }
+                if agent && saving { layers::attach_related(&root, store, Layer::Project, &mut result)?; }
                 result
             };
             if agent
@@ -952,6 +962,9 @@ async fn execute_search(
                     return Ok(Step::Escalate(local));
                 }
                 let mut result = embedding::local_results(local, &query_local, limit);
+                if agent {
+                    layers::append_search(&root, &query_local, clamped, &mut result)?;
+                }
                 if !agent {
                     result["paused"] = json!(settings::paused(&root, &check.project));
                     result["storage_path"] = json!(store.path().to_string_lossy());
@@ -1000,6 +1013,9 @@ async fn execute_search(
                     }
                     let mut result =
                         embedding::results_with_local(&state, store, &query, limit, local, vector)?;
+                    if agent {
+                        layers::append_search(&root, &query, clamped, &mut result)?;
+                    }
                     if !agent {
                         result["paused"] = json!(settings::paused(&root, &check.project));
                         result["storage_path"] = json!(store.path().to_string_lossy());
@@ -1131,6 +1147,8 @@ pub(crate) async fn tool(
         .await
         .map_err(|e| e.to_string())
 }
+
+mod layers;
 
 #[cfg(test)]
 mod tests;
