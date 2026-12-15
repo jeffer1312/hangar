@@ -13,8 +13,8 @@ const START_CHARS: usize = 80;
 const MATCH_SECS: f64 = 24.0 * 3600.0;
 /// Recado de outra sessão diz onde o dono falou por último, se foi há menos disso.
 const LAST_SEEN_SECS: f64 = 6.0 * 3600.0;
-const FAR: &str = "Lá não abre endereço local desta máquina (127.0.0.1, localhost): página vai pelo `html_render` com `html`, \
-    nunca com `url` local; imagem vai pelo caminho absoluto numa linha de texto da resposta, nunca só dentro da pergunta.";
+const FAR: &str = "Lá endereço local desta máquina (127.0.0.1, localhost) só abre pelo túnel de portas do app, e só porta que a \
+    sessão listou: página vai pelo `html_render` com `html`; imagem vai pelo caminho absoluto numa linha de texto da resposta.";
 const OTHER_DESKTOP: &str = "Endereço local desta máquina (127.0.0.1, localhost) só abre lá pela `url` do `html_render`, que o \
     app repassa; link solto para ele não abre.";
 
@@ -53,9 +53,16 @@ fn save(path: &Path, value: Value) -> std::io::Result<()> {
 
 fn start(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(START_CHARS).collect() }
 
+fn read_value(path: &Path) -> Value {
+    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
 fn read(path: &Path) -> Vec<Value> {
-    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|value| value.as_array().cloned()).unwrap_or_default()
+    match read_value(path) { Value::Array(entries) => entries, _ => Vec::new() }
+}
+
+fn read_map(path: &Path) -> serde_json::Map<String, Value> {
+    match read_value(path) { Value::Object(map) => map, _ => serde_json::Map::new() }
 }
 
 /// Grava a mensagem do dono à sessão `session`; `local` = o app está na máquina da sessão; `machine` = o nome do
@@ -75,24 +82,13 @@ pub fn record(home: &Path, session: &str, client: Client, local: bool, machine: 
     save(&last, Value::Object(by_session))
 }
 
-fn read_map(path: &Path) -> serde_json::Map<String, Value> {
-    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|value| value.as_object().cloned()).unwrap_or_default()
-}
-
 /// Onde o dono está, pela última mensagem dele à sessão.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Device { Phone, ThisDesktop, OtherDesktop(Option<String>) }
 
 /// O aparelho da última mensagem do dono a `session`, se veio há menos de seis horas.
 pub fn last_device(home: &Path, session: &str, now: f64) -> Option<Device> {
-    let entry = read_map(&last_file(home)).remove(session)?;
-    if now - ts(&entry) >= LAST_SEEN_SECS { return None; }
-    Some(match origin(&entry)? {
-        (Client::Phone, ..) => Device::Phone,
-        (Client::Desktop, true, _) => Device::ThisDesktop,
-        (Client::Desktop, false, machine) => Device::OtherDesktop(machine.map(str::to_owned)),
-    })
+    read_map(&last_file(home)).remove(session).filter(|entry| now - ts(entry) < LAST_SEEN_SECS).and_then(|entry| origin(&entry))
 }
 
 /// Tira o registro gravado em `now` para `session`: a mensagem não chegou, e um texto igual digitado depois não é dela.
@@ -118,16 +114,22 @@ fn same_message(wanted: &str, start: &str) -> bool {
 
 fn ts(entry: &Value) -> f64 { entry["ts"].as_f64().unwrap_or(0.0) }
 
-fn origin(entry: &Value) -> Option<(Client, bool, Option<&str>)> {
-    Some((Client::parse(entry["cliente"].as_str()?)?, entry["local"].as_bool().unwrap_or(false), entry["maquina"].as_str()))
+fn origin(entry: &Value) -> Option<Device> {
+    Some(match (Client::parse(entry["cliente"].as_str()?)?, entry["local"].as_bool().unwrap_or(false)) {
+        (Client::Phone, _) => Device::Phone,
+        (Client::Desktop, true) => Device::ThisDesktop,
+        (Client::Desktop, false) => Device::OtherDesktop(entry["maquina"].as_str().map(str::to_owned)),
+    })
 }
 
-fn describe((client, local, machine): (Client, bool, Option<&str>)) -> (String, Option<&'static str>) {
-    match (client, local, machine) {
-        (Client::Phone, ..) => ("pelo celular".into(), Some(FAR)),
-        (Client::Desktop, true, _) => ("pelo app desktop desta máquina".into(), None),
-        (Client::Desktop, false, Some(machine)) => (format!("pelo app desktop de outra máquina ({machine})"), Some(OTHER_DESKTOP)),
-        (Client::Desktop, false, None) => ("pelo app desktop de outra máquina".into(), Some(OTHER_DESKTOP)),
+fn describe(device: &Device) -> (String, Option<&'static str>) {
+    match device {
+        Device::Phone => ("pelo celular".into(), Some(FAR)),
+        Device::ThisDesktop => ("pelo app desktop desta máquina".into(), None),
+        Device::OtherDesktop(machine) => (match machine {
+            Some(machine) => format!("pelo app desktop de outra máquina ({machine})"),
+            None => "pelo app desktop de outra máquina".into(),
+        }, Some(OTHER_DESKTOP)),
     }
 }
 
@@ -137,15 +139,17 @@ fn line(head: String, advice: Option<&str>) -> String {
 
 /// A linha do contexto para o prompt `prompt` da sessão `me`; `None` sem registro que diga a origem.
 pub(crate) fn text(prompt: &str, me: impl FnOnce() -> Option<String>, home: &Path, now: f64) -> Option<String> {
-    let entries = read(&file(home));
     if RELAY.is_match(prompt) {
-        let last = entries.iter().rev().find(|entry| now - ts(entry) < LAST_SEEN_SECS)?;
-        let (how, advice) = describe(origin(last)?);
+        // Pelo registro que não se consome: o da mensagem o gancho da outra sessão já levou.
+        let seen = read_map(&last_file(home));
+        let last = seen.values().filter(|entry| now - ts(entry) < LAST_SEEN_SECS).max_by(|a, b| ts(a).total_cmp(&ts(b)))?;
+        let (how, advice) = describe(&origin(last)?);
         let minutes = ((now - ts(last)) / 60.0).round().max(0.0) as u64;
         return Some(line(format!("[hangar] Recado de sessão, não do dono. O dono falou por último {how}, há {minutes} min."), advice));
     }
     let wanted = start(prompt);
     if wanted.is_empty() { return None; }
+    let entries = read(&file(home));
     let matches = |entry: &Value| now - ts(entry) < MATCH_SECS
         && entry["inicio"].as_str().is_some_and(|start| same_message(&wanted, start));
     if !entries.iter().any(matches) { return None; }
@@ -159,7 +163,7 @@ pub(crate) fn text(prompt: &str, me: impl FnOnce() -> Option<String>, home: &Pat
     let found = entries.remove(index);
     // Consumido: um texto igual digitado depois no terminal não herda esta origem. Sem a trava, só não consome.
     if held.is_ok() { let _ = save(&path, Value::Array(entries)); }
-    let (how, advice) = describe(origin(&found)?);
+    let (how, advice) = describe(&origin(&found)?);
     Some(line(format!("[hangar] O dono mandou esta mensagem {how}."), advice))
 }
 

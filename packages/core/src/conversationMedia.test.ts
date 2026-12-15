@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   attachmentFolder, conversationAttachments, conversationMedia, filterByOrigin, groupByDay, localDayStart,
-  messageAttachments, newestFirst, questionImages, sentFiles, userMessageFiles,
+  messageAttachments, newestFirst, questionImages, sentFiles, sentFilesOf, userMessageFiles,
 } from './conversationMedia';
 import type { ChatEvent } from './types';
 
@@ -120,6 +120,17 @@ describe('sentFiles', () => {
   it('ignores other tools and a call without files', () => {
     expect(sentFiles(send({ files: ['/tmp/a.png'] }, 'Read'))).toEqual([]);
     expect(sentFiles(send({}))).toEqual([]);
+  });
+
+  it('sentFilesOf joins the calls of a stretch, once per file, skipping other tools', () => {
+    const stretch = [
+      send({ files: ['/tmp/a.png', '/tmp/r.pdf'] }),
+      send({ files: ['/tmp/b.png'] }, 'Read'),
+      { ...send({ files: ['/tmp/r.pdf', '/tmp/c.mp4'] }), id: 's2' },
+      ev('assistant_msg', 'a1', '/tmp/d.png'),
+    ];
+    expect(sentFilesOf(stretch).map((r) => r.path)).toEqual(['/tmp/a.png', '/tmp/r.pdf', '/tmp/c.mp4']);
+    expect(sentFilesOf([])).toEqual([]);
   });
 });
 

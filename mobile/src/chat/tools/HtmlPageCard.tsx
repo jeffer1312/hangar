@@ -1,4 +1,4 @@
-import { memo, useCallback, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { Linking, Pressable, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -6,8 +6,7 @@ import { useRouter } from 'expo-router';
 import { frameHeight, localSiteTarget, localSiteUrl, pageExpandable, parseHostMessage, reservedHeight, type HtmlPageRef } from '@hangar/core';
 import { useAparencia } from '../../stores/aparencia';
 import { useServers } from '../../stores/servers';
-import { useSessions } from '../../stores/sessions';
-import { portTunnelSupported } from '../../../modules/port-tunnel/support';
+import { useListedPorts, useTunnelOpens } from '../portTunnelAccess';
 import { hasImageBackground } from '../../theme/aplicarMaterial';
 import { toast } from '../../ui/Toast';
 import { Icon } from '../../ui/Icon';
@@ -30,23 +29,24 @@ export const HtmlPageCard = memo(function HtmlPageCard(props: { page: HtmlPageRe
 // binário sem o túnel) fica só o aviso.
 function SiteCard({ title, url, sessionName, serverId }: { title: string; url: string; sessionName: string; serverId?: string }) {
   const router = useRouter();
-  const target = localSiteTarget(url);
+  const { local, target } = useMemo(() => {
+    const local = localSiteUrl(url);
+    return { local, target: local ? localSiteTarget(url) : null };
+  }, [url]);
   const server = useServers((s) => (serverId ? s.servers.find((x) => x.id === serverId) : undefined));
-  // O túnel só abre porta que a sessão listou: a mesma regra da tela dele.
-  const listed = useSessions((s) => !!target && !!s.rows.find((r) => r.serverId === serverId && r.name === sessionName)
-    ?.ports?.some((p) => p.port === target.port));
-  const [tunnel] = useState(() => portTunnelSupported());
+  const tunnel = useTunnelOpens(server);
+  const ports = useListedPorts(serverId, sessionName);
   const open = () => { Linking.openURL(url).catch((err: unknown) => toast.erro(err instanceof Error ? err.message : String(err))); };
   return (
     <View style={styles.site}>
       <Text style={styles.siteTitle} selectable>{title}</Text>
       <Text style={styles.note} selectable numberOfLines={2}>{url}</Text>
-      {target && listed && tunnel && server && !server.invite ? (
+      {target && tunnel && server && ports.includes(target.port) ? (
         <Pressable onPress={() => router.push(portTunnelHref(server.id, sessionName, target.port, target.path) as never)}
           style={styles.retry} accessibilityRole="button" hitSlop={8}>
           <Text style={styles.retryText}>{m.page_site_open_tunnel()}</Text>
         </Pressable>
-      ) : localSiteUrl(url) ? (
+      ) : local ? (
         <Text style={styles.note}>{m.page_site_local()}</Text>
       ) : (
         <Pressable onPress={open} style={styles.retry} accessibilityRole="link" hitSlop={8}>

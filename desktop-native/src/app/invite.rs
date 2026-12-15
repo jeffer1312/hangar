@@ -38,10 +38,13 @@ pub(super) fn parse_invite_link(raw: &str) -> Option<(String, String)> {
 pub(super) fn ends_invite(status: Option<u16>) -> bool { matches!(status, Some(401 | 410)) }
 
 /// O nome desta máquina, que o dono vê na lista de quem entrou.
-pub(crate) fn device_label() -> String {
+pub(super) fn device_label() -> String { computer_name().unwrap_or_else(|| "Hangar".into()) }
+
+/// O nome do computador, sem o substituto de quando ele não se acha.
+pub(crate) fn computer_name() -> Option<String> {
     let name = if cfg!(windows) { std::env::var("COMPUTERNAME").ok() }
         else { std::fs::read_to_string("/etc/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok()) };
-    name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Hangar".into())
+    name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
 }
 
 /// Este endereço já é um servidor do próprio usuário (não convite): o resgate nem sai, para não gastar o código, e a entrada

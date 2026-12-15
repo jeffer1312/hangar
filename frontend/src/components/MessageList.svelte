@@ -28,7 +28,7 @@
   import Spinner from './Spinner.svelte';
   import ImageBubble from './ImageBubble.svelte';
   import FileAttachment from './FileAttachment.svelte';
-  import { parseImageMessage, parseFilePaths, parsePeerMessage, parseRealtimeDelegation, sentFiles } from '@hangar/core';
+  import { parseImageMessage, parseFilePaths, parsePeerMessage, parseRealtimeDelegation, sentFilesOf } from '@hangar/core';
   import { lerRecadoOrq } from '../lib/orqRecado';
   import OrqPainelCard from './OrqPainelCard.svelte';
   import BastaoCard from './BastaoCard.svelte';
@@ -577,7 +577,7 @@
 
 <!-- O que o SendUserFile mandou fica à vista abaixo da chamada, com o trecho aberto ou fechado: é a razão da chamada. -->
 {#snippet sent(calls: ChatEvent[])}
-  {@const refs = calls.flatMap((ev) => sentFiles(ev)).filter((r, i, all) => all.findIndex((o) => o.path === r.path) === i)}
+  {@const refs = sentFilesOf(calls)}
   {#if refs.length}<FileAttachment {sessionName} {refs} />{/if}
 {/snippet}
 

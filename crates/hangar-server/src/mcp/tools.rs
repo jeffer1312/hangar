@@ -1880,8 +1880,7 @@ impl Tools {
         }.await;
         let url = opened.map_err(|e| noted(e, notice.as_deref()))?;
         let mut out = json!({"ok": true, "url": url});
-        let phone = (crate::session_write::input::owner_device(&self.st, &me).await == Some(hangar_agent_hooks::origin::Device::Phone))
-            .then(|| PHONE_BROWSER.to_owned());
+        let phone = crate::session_write::input::owner_on_phone(&self.st, &me).await.then(|| PHONE_BROWSER.to_owned());
         let avisos: Vec<String> = notice.into_iter().chain(phone).collect();
         if !avisos.is_empty() { out["avisos"] = json!(avisos); }
         Ok(dict(out))

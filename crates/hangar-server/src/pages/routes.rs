@@ -144,7 +144,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
     let key = info.session_key;
     let conv = PathBuf::from(&jsonl);
     if let Some(url) = site {
-        let phone = crate::session_write::input::owner_device(st, &b.session).await == Some(hangar_agent_hooks::origin::Device::Phone);
+        let phone = loopback_url(&url) && crate::session_write::input::owner_on_phone(st, &b.session).await;
         let out = publish_site(st, key.clone(), jsonl, title, height.unwrap_or(URL_HEIGHT), url, phone).await;
         announce(st, &b.session, &key, &conv, &out);
         return out;
@@ -357,17 +357,14 @@ fn loopback_url(url: &str) -> bool {
 }
 
 /// Modo URL: só o endereço vai para o disco; sem medição nem print.
-/// `phone`: a última mensagem do dono veio do celular, e o aviso ao agente diz isso.
+/// `phone`: endereço local com a última mensagem do dono vinda do celular; o aviso ao agente diz isso.
 async fn publish_site(st: &AppState, key: String, jsonl: String, title: String, height: u32, url: String, phone: bool) -> Value {
     let page = NewPage { html: String::new(), title: title.clone(), height: Some(height), heights: BTreeMap::new(), draft: false, own_theme: false, url: Some(url.clone()) };
     let pages = st.pages.clone();
     match tokio::task::spawn_blocking(move || pages.save(&key, &jsonl, &page).map_err(|e| (key, e))).await {
         Ok(Ok(id)) => {
-            let message = match (loopback_url(&url), phone) {
-                (false, _) => MESSAGE.to_owned(),
-                (true, false) => MESSAGE_LOCAL.to_owned(),
-                (true, true) => format!("{MESSAGE_LOCAL} {OWNER_ON_PHONE}"),
-            };
+            let message = if phone { format!("{MESSAGE_LOCAL} {OWNER_ON_PHONE}") }
+                else if loopback_url(&url) { MESSAGE_LOCAL.to_owned() } else { MESSAGE.to_owned() };
             json!({"ok": true, "result": {"hangar_page": {"id": id, "title": title, "height": height, "heights": {}, "own_theme": false, "url": url}, "message": message}})
         }
         Ok(Err((key, e))) => {

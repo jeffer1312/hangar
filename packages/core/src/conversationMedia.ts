@@ -67,12 +67,24 @@ function citedIn(texts: readonly unknown[]): FileRef[] {
   });
 }
 
+export function isSendUserFile(ev: ChatEvent): boolean {
+  return ev.kind === 'tool_use' && ev.tool_name?.toLowerCase() === 'senduserfile';
+}
+
+function sentPaths(ev: ChatEvent): unknown[] {
+  const files = isSendUserFile(ev) ? ev.tool_input?.files : undefined;
+  return Array.isArray(files) ? files : [];
+}
+
 /** Arquivos que o agente pôs diante da pessoa pelo `SendUserFile` do Claude Code: os caminhos vêm em `files`.
  *  Ficam à vista mesmo com o trecho de ferramentas fechado, porque são a razão da chamada. */
 export function sentFiles(ev: ChatEvent): FileRef[] {
-  if (ev.kind !== 'tool_use' || ev.tool_name?.toLowerCase() !== 'senduserfile') return [];
-  const files = ev.tool_input?.files;
-  return Array.isArray(files) ? citedIn(files) : [];
+  return citedIn(sentPaths(ev));
+}
+
+/** Os arquivos de todos os `SendUserFile` de um trecho, cada um uma vez: o trecho os mostra juntos. */
+export function sentFilesOf(events: readonly ChatEvent[]): FileRef[] {
+  return citedIn(events.flatMap(sentPaths));
 }
 
 /** Imagens citadas numa pergunta do AskUserQuestion (enunciado, opções e prévia), para virarem miniatura. */

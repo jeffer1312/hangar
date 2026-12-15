@@ -27,9 +27,11 @@ const MACHINE: &str = "X-Hangar-Machine";
 fn with_source(req: reqwest::RequestBuilder, source: &str) -> reqwest::RequestBuilder {
     let req = req.header(MESSAGE_SOURCE, source);
     if source != "person" { return req; }
+    // Lido uma vez; nome que não cabe num cabeçalho faria o envio inteiro falhar, e aí a mensagem vai sem ele.
+    static NAME: std::sync::LazyLock<Option<header::HeaderValue>> =
+        std::sync::LazyLock::new(|| crate::app::computer_name().and_then(|name| header::HeaderValue::from_str(&name).ok()));
     let req = req.header(CLIENT, "desktop");
-    // Nome que não cabe num cabeçalho faria o envio inteiro falhar: aí a mensagem vai sem ele.
-    match header::HeaderValue::from_str(&crate::app::device_label()) { Ok(name) => req.header(MACHINE, name), Err(_) => req }
+    match &*NAME { Some(name) => req.header(MACHINE, name.clone()), None => req }
 }
 
 /// Só para medir a abertura de uma sessão: `HANGAR_NATIVE_OPEN_TRACE=1` escreve no stderr cada etapa, em ms desde o

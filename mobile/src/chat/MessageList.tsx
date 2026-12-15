@@ -22,7 +22,7 @@ import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
 import { SentFiles } from './CitedFiles';
-import { locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
+import { isSendUserFile, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -349,7 +349,7 @@ export function MessageList({
         return (
           <>
             <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />
-            {sessionName ? <SentFiles parts={item.parts} sessionName={sessionName} serverId={serverId} /> : null}
+            {sessionName && item.parts.some(isSendUserFile) ? <SentFiles parts={item.parts} sessionName={sessionName} serverId={serverId} /> : null}
           </>
         );
       case 'tasks':

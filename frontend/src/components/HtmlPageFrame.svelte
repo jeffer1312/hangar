@@ -34,14 +34,17 @@
     if (!fullscreen) expanded = false;
   });
 
+  function base(): string {
+    const server = sessionServer();
+    return server ? baseOf(server) : getRouteBaseUrl();
+  }
+
   // O 127.0.0.1 do site é o da máquina da sessão: só abre num navegador que roda nela, com o PWA e o servidor da
   // sessão também no loopback. No celular abriria o próprio aparelho.
   function siteReachable(url: string): boolean {
     if (!localSiteUrl(url)) return true;
-    const server = sessionServer();
-    const base = server ? baseOf(server) : getRouteBaseUrl();
     try {
-      return isLocalMachineUrl(location.href) && isLocalMachineUrl(new URL(base || location.href, location.href).href);
+      return isLocalMachineUrl(location.href) && isLocalMachineUrl(new URL(base() || location.href, location.href).href);
     } catch {
       return false;
     }
@@ -50,18 +53,15 @@
   let seq = 0;
 
   function loadSource(): Promise<string> {
-    const server = sessionServer();
-    return fetchPageSource(pageUrls(server ? baseOf(server) : getRouteBaseUrl(), sessionName, page.id).source, fileAuthHeader(server));
+    return fetchPageSource(pageUrls(base(), sessionName, page.id).source, fileAuthHeader(sessionServer()));
   }
 
   async function load() {
     // Resposta de um pedido antigo (nova tentativa no meio) não sobrescreve a do mais novo.
     const mine = ++seq;
     status = 'loading';
-    const server = sessionServer();
     try {
-      const r = await fetch(pageUrls(server ? baseOf(server) : getRouteBaseUrl(), sessionName, page.id).raw,
-        { headers: fileAuthHeader(server) });
+      const r = await fetch(pageUrls(base(), sessionName, page.id).raw, { headers: fileAuthHeader(sessionServer()) });
       // O 404 da página vencida traz o código; sem ele (convidado, rota ausente) é erro.
       const code = r.status === 404 ? await r.json().then((b) => b?.detail?.code, () => null) : null;
       const next = pageFetchState(r.status, code);
