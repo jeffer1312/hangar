@@ -3388,7 +3388,10 @@ async fn transcript_turn_ended(queue:Arc<QueueActor>,receipt:Arc<std::sync::Mute
 #[allow(clippy::too_many_arguments)]
 async fn redeliver_unread(queue:Arc<QueueActor>,receipt:Arc<std::sync::Mutex<ReceiptIndex>>,path:std::path::PathBuf,conversation:Option<String>,
     generation:u64,sample:ClockSample,operation_id:&str,text:&str) -> Result<(),RuntimeError> {
-    prove_inputs(queue.clone(),receipt,path,conversation,generation,sample).await?;
+    if let Err(failure) = prove_inputs(queue.clone(),receipt,path,conversation,generation,sample).await {
+        // Sem a prova o risco é entrar duas vezes; sem devolver, ela se perderia calada.
+        tracing::warn!(code=%failure.code,operation=%operation_id,"rollout ilegível antes de devolver a entrada não lida; devolve sem a prova");
+    }
     redeliver_input(&queue,generation,sample,operation_id,text).await
 }
 

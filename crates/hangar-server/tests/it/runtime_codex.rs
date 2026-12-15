@@ -3448,3 +3448,15 @@ fn lost_steer_a_steer_read_before_its_ok_is_not_sent_again() {
     assert!(consumed(&accepted,"steer-1"),"lida antes do ok, a entrada já está entregue");
     assert!(redelivered(&turn_ended(&mut engine,"interrupted",200.0)).is_empty());
 }
+
+#[test]
+fn lost_steer_a_steer_equal_to_the_turn_prompt_still_goes_back_unread() {
+    let mut engine = engine();
+    turn_running(&mut engine);
+    // A mensagem que abriu o turno aparece lida; o steer de mesmo texto ainda não.
+    line(&mut engine,json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1",
+        "item":{"type":"userMessage","id":"u-0","content":[{"type":"text","text":"primeira"}]}}}),11.6);
+    let accepted = steered(&mut engine,"steer-1","primeira",12.0);
+    assert!(!consumed(&accepted,"steer-1"),"a leitura da abertura do turno não é a do steer");
+    assert_eq!(redelivered(&turn_ended(&mut engine,"interrupted",200.0)),vec![("steer-1".to_owned(),"primeira".to_owned())]);
+}

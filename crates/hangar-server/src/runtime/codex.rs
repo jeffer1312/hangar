@@ -362,6 +362,11 @@ struct RunningCommand { turn:String, process:String, command:String, started_at:
 /// Entrada que o `turn/steer` pôs no buffer do turno e o Codex ainda não leu.
 struct Unread { operation_id:String, text:String }
 
+/// O texto que um `turn/steer` mandou, como o Codex o devolve na mensagem do usuário.
+fn steer_text(params:&Value) -> String {
+    params["input"].as_array().into_iter().flatten().filter(|block|block["type"] == "text").filter_map(|block|block["text"].as_str()).collect()
+}
+
 fn user_text(content:&[wire::UserInput]) -> String {
     content.iter().filter_map(|block|match block { wire::UserInput::Text { text }=>Some(text.as_str()),_=>None }).collect()
 }
@@ -2554,8 +2559,7 @@ impl Engine {
                 if let Some(entry) = reserved_entry(&rpc) { self.finish_reservation(&entry); }
                 if self.headless {
                     if !rpc.operation_id.is_empty() {
-                        let text:String = rpc.params["input"].as_array().into_iter().flatten().filter(|block|block["type"] == "text")
-                            .filter_map(|block|block["text"].as_str()).collect();
+                        let text = steer_text(&rpc.params);
                         if let Some(index) = self.read_texts.iter().position(|read|read.trim() == text.trim()) {
                             self.read_texts.remove(index);
                             effects.push(Effect::InputConsumed { operation_id: rpc.operation_id.clone() });
@@ -3008,11 +3012,13 @@ impl Engine {
                     crate::telemetry_hooks::terminal::codex(&self.state.session, &self.thread_id, &line);
                 }
                 self.async_questions.observe(&self.thread_id,&n.item,&params["item"]);
-                if self.headless && started && current && let wire::ThreadItem::UserMessage { content,.. } = &n.item {
+                if self.headless && current && let wire::ThreadItem::UserMessage { content,.. } = &n.item {
                     let text = user_text(content);
-                    match self.unread.iter().position(|unread|unread.text.trim() == text.trim()) {
-                        Some(index) => effects.push(Effect::InputConsumed { operation_id:self.unread.remove(index).operation_id }),
-                        None => self.read_texts.push(text),
+                    if let Some(index) = self.unread.iter().position(|unread|unread.text.trim() == text.trim()) {
+                        effects.push(Effect::InputConsumed { operation_id:self.unread.remove(index).operation_id });
+                    } else if started && self.rpc.values().any(|rpc|rpc.method == "turn/steer" && !rpc.timed_out && steer_text(&rpc.params).trim() == text.trim()) {
+                        // Só a leitura de um steer ainda sem ok: a mensagem que abriu o turno não é a dele.
+                        self.read_texts.push(text);
                     }
                 }
                 let kind = params["item"]["type"].as_str().unwrap_or("");
