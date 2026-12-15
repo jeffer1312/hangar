@@ -3747,7 +3747,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
         <!-- Cartão NATIVO, o mesmo do AskUserQuestion: aqui há uma pergunta e opções de verdade, e
              o OptionButtons cru é o fallback de picker raspado do pane — sem Cancelar, que ali só
              mandaria Esc e fecharia o seletor do Codex sem resolver nada. -->
-        <AskQuestionCard open payload={codexPayload} escapes={false}
+        <AskQuestionCard open payload={codexPayload} escapes={false} {sessionName}
                          onSubmit={responderCodex} onClose={abrirTerminalReal} />
       {:else if !codexEntrada?.startup_steps?.length}
         <p class="chat-error-hint" role="status">{codexEntrada?.label || m.chat_sem_thread_codex_hint()}</p>
@@ -4192,6 +4192,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
       onClose={closeAsk}
       onCancel={cancelAsk}
       onFallback={openMirror}
+      {sessionName}
     />
   {/if}
 </div>

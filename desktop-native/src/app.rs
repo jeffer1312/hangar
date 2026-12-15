@@ -121,6 +121,7 @@ mod pair_accept;
 mod external;
 mod servers;
 pub(crate) use servers::{ServerEntry, new_id as new_server_id};
+pub(crate) use invite::computer_name;
 // Partes de vista que a miniatura das novidades (`crate::news`) também desenha.
 pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;

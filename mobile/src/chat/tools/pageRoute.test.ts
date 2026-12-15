@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pageFromParams, pageScreenHref, portFromParam } from './pageRoute';
+import { pageFromParams, pageScreenHref, portFromParam, portTunnelHref, tunnelPathFromParam } from './pageRoute';
 
 const page = { id: 'p1', title: 'Gráfico & vendas', height: null, heights: {}, ownTheme: false };
 
@@ -26,5 +26,13 @@ describe('rota da página em tela cheia', () => {
     expect(portFromParam('3000')).toBe(3000);
     expect(portFromParam(['65535'])).toBe(65535);
     for (const bad of ['', '0', '65536', '-1', '80.5', 'abc', undefined]) expect(portFromParam(bad)).toBeNull();
+  });
+
+  it('o túnel leva o caminho do site, que volta igual; fora de um caminho da porta, abre a raiz', () => {
+    const href = portTunnelHref('srv', 'sessao-1', 5173, '/app?a=1#/board');
+    expect(href).toBe('/s/srv/sessao-1/port?port=5173&path=%2Fapp%3Fa%3D1%23%2Fboard');
+    expect(tunnelPathFromParam(new URLSearchParams(href.split('?')[1]).get('path') ?? undefined)).toBe('/app?a=1#/board');
+    expect(portTunnelHref('srv', 'sessao-1', 3000)).toBe('/s/srv/sessao-1/port?port=3000');
+    for (const bad of ['', 'evil.com', 'http://x/', '/a b', '/a\\b', undefined]) expect(tunnelPathFromParam(bad)).toBe('/');
   });
 });

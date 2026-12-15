@@ -7,12 +7,13 @@ import { useShallow } from 'zustand/react/shallow';
 import { createWebhook, openPortPreview, PortNotPageError, stopPortServer, type PortEntry } from '@hangar/core';
 import * as Clipboard from 'expo-clipboard';
 import { toast } from '../ui/Toast';
-import { portTunnelSupported } from '../../modules/port-tunnel/support';
 import { Sheet } from '../ui/Sheet';
 import { haptic } from '../ui/haptics';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { PortRow, PortsBody, PortsLoading, PortsStatus } from './PortsPieces';
+import { useTunnelOpens } from './portTunnelAccess';
+import { portTunnelHref } from './tools/pageRoute';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const reason = (e: unknown) => (e instanceof Error ? e.message.replace(/^\d{3}: /, '') : String(e));
@@ -37,15 +38,13 @@ export function PortsSheet({ open, onClose, serverId, name }: { open: boolean; o
   const [failure, setFailure] = useState<{ port: number; text: string } | null>(null);
   const [stopping, setStopping] = useState<number | null>(null);
   const router = useRouter();
-  // Convite não tem `/api/port-tunnel`: só o dono abre pelo túnel.
-  const [tunnel] = useState(() => portTunnelSupported());
-  const inApp = tunnel && !!server && !server.invite;
+  const inApp = useTunnelOpens(server);
   const afterDismiss = useRef<(() => void) | null>(null);
 
   const openInApp = (p: PortEntry) => {
     haptic.selection();
     // O iOS precisa concluir o fechamento da folha antes de empilhar outra tela.
-    afterDismiss.current = () => router.push(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/port?port=${p.port}` as never);
+    afterDismiss.current = () => router.push(portTunnelHref(serverId, name, p.port) as never);
     onClose();
   };
 
