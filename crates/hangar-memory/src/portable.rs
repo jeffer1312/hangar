@@ -1,6 +1,7 @@
 //! Importação e exportação em formato OKF v0.2. Os identificadores não dependem do caminho absoluto de origem.
 mod archive;
 mod claude;
+mod layers;
 
 pub use claude::{
     ClaudeProjectGroup, ClaudeSource, GlobalImportReport, ProjectImportResult,
@@ -8,6 +9,7 @@ pub use claude::{
     list_project_groups as list_claude_project_groups,
     list_sources as list_claude_sources, preview_dir as preview_claude,
 };
+pub use layers::{for_layer, import_layer, undo_layer};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,7 +27,7 @@ const BREAK: &str = "\n\n<!-- hangar-note -->\n\n";
 const DOCUMENT_LIMIT: usize = 64 * 1024;
 pub(super) const MAX_ENTRIES: usize = 2048;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Entry {
     pub id: String,
     pub title: String,
@@ -35,6 +37,18 @@ pub struct Entry {
     // Identidade das importações anteriores ao nome legível: repetir a mesma origem não duplica a nota.
     #[serde(skip)]
     legacy_id: String,
+    /// Pasta do ID fora das categorias: o tema, quando a nota vai para o Conhecimento.
+    #[serde(skip)]
+    dir: Option<String>,
+}
+
+impl Entry {
+    fn slug(&self, suffix: Option<&str>) -> String {
+        match &self.dir {
+            Some(dir) => crate::store::slug_id_in(dir, &self.title, suffix),
+            None => slug_id(self.kind, &self.title, suffix),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -126,6 +140,7 @@ fn build_entry(
         body,
         kind,
         legacy_id,
+        dir: None,
     })
 }
 
@@ -135,7 +150,7 @@ fn content_sig(kind: Kind, title: &str, body: &str) -> String {
 
 fn content_id(entry: &Entry) -> String {
     let sig = content_sig(entry.kind, &entry.title, &entry.body);
-    slug_id(entry.kind, &entry.title, Some(&sig[..6]))
+    entry.slug(Some(&sig[..6]))
 }
 
 /// Homônimos de conteúdos diferentes levam todos o sufixo do conteúdo, então a identidade
@@ -145,12 +160,12 @@ fn assign_ids<'a>(entries: impl IntoIterator<Item = &'a mut Entry>) {
     let mut contents: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for entry in &entries {
         contents
-            .entry(slug_id(entry.kind, &entry.title, None))
+            .entry(entry.slug(None))
             .or_default()
             .insert(content_sig(entry.kind, &entry.title, &entry.body));
     }
     for entry in &mut entries {
-        let plain = slug_id(entry.kind, &entry.title, None);
+        let plain = entry.slug(None);
         entry.id = if contents.get(&plain).is_some_and(|sigs| sigs.len() > 1) {
             content_id(&**entry)
         } else {
@@ -173,10 +188,10 @@ fn final_ids(entries: &[Entry]) -> Vec<String> {
         let mut id = entry.id.clone();
         if !seen_ids.insert(id.clone()) {
             let short = &sig[..6];
-            id = slug_id(entry.kind, &entry.title, Some(short));
+            id = entry.slug(Some(short));
             let mut n = 2usize;
             while !seen_ids.insert(id.clone()) {
-                id = slug_id(entry.kind, &entry.title, Some(&format!("{short}-{n}")));
+                id = entry.slug(Some(&format!("{short}-{n}")));
                 n += 1;
             }
         }
@@ -447,7 +462,7 @@ fn free_id(
     taken: &BTreeSet<String>,
 ) -> Result<Slot, Error> {
     let mut candidates = vec![entry.id.clone()];
-    for id in [slug_id(entry.kind, &entry.title, None), content_id(entry)] {
+    for id in [entry.slug(None), content_id(entry)] {
         if !candidates.contains(&id) {
             candidates.push(id);
         }
@@ -528,6 +543,19 @@ pub fn export(store: &Store) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layer_preview_moves_notes_into_the_topic_and_keeps_their_links() {
+        use crate::layer::Layer;
+        let md = format!("# Alfa\n\nVer [Beta](beta.md).{BREAK}# Beta\n\nSegunda.");
+        let preview = for_layer(preview(&md).unwrap(), Layer::Knowledge, Some("rust")).unwrap();
+        let ids: Vec<&str> = preview.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["rust/alfa", "rust/beta"]);
+        assert!(preview.entries[0].body.contains("](/rust/beta.md)"), "{}", preview.entries[0].body);
+        for (layer, topic) in [(Layer::Knowledge, None), (Layer::Personal, Some("rust")), (Layer::Project, None)] {
+            assert!(matches!(for_layer(super::preview(&md).unwrap(), layer, topic), Err(Error::Invalid)));
+        }
+    }
     use crate::store::Draft;
 
     fn apply(store: &Store, data: Preview) -> Result<(String, usize), Error> {

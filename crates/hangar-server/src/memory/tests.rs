@@ -965,3 +965,57 @@ fn memory_opening_is_remembered_for_claude_and_codex_only() {
     }
     assert_eq!(super::recall::openings(&st), 2);
 }
+
+async fn layer_post(app: &Router, payload: Value, agent: bool, expected: StatusCode) -> Value {
+    let mut request = Request::post("/api/memory/layer").header("content-type", "application/json");
+    if agent {
+        request = request.header("x-hangar-key", KEY).header("x-hangar-session", NAME);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(payload.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, expected, "{body}");
+    body
+}
+
+#[tokio::test]
+async fn memory_layer_route_imports_into_a_topic_undoes_and_refuses_agents() {
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let md = "# cargo xwin\n\nCompila para Windows.";
+    let base = json!({"layer":"conhecimento","topic":"rust","markdown":md});
+    let with = |extra: Value| {
+        let mut body = base.clone();
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let preview = layer_post(&api, with(json!({"action":"preview"})), false, StatusCode::OK).await;
+    assert_eq!(preview["entries"][0]["id"], "rust/cargo-xwin");
+    let import = with(json!({"action":"import","digest":preview["digest"],"selected":["rust/cargo-xwin"]}));
+    let imported = layer_post(&api, import.clone(), false, StatusCode::OK).await;
+    assert_eq!(imported["imported"], 1);
+    let file = tmp.path().join(".hangar/memory/private/_conhecimento/rust/cargo-xwin.md");
+    assert!(file.is_file());
+    let again = layer_post(&api, import, false, StatusCode::OK).await;
+    assert_eq!(again["imported"], 0);
+
+    let undo = json!({"action":"undo","layer":"conhecimento","batch":imported["batch"]});
+    assert_eq!(layer_post(&api, undo, false, StatusCode::OK).await["undone"], true);
+    assert!(!file.exists());
+
+    for refused in [
+        json!({"action":"preview","layer":"conhecimento","markdown":md}),
+        json!({"action":"preview","layer":"projeto","markdown":md}),
+        json!({"action":"preview","layer":"pessoal","topic":"rust","markdown":md}),
+    ] {
+        layer_post(&api, refused, false, StatusCode::BAD_REQUEST).await;
+    }
+    let agent = json!({"action":"preview","layer":"pessoal","markdown":md});
+    layer_post(&api, agent, true, StatusCode::FORBIDDEN).await;
+}

@@ -1,12 +1,23 @@
 //! Ferramentas dos agentes nas camadas Pessoal e Conhecimento: o ID qualificado
-//! (`pessoal:decisions/x`) escolhe o store, e as respostas devolvem IDs qualificados.
+//! (`pessoal:decisions/x`) escolhe o store, e as respostas devolvem IDs qualificados. A rota do
+//! dono importa nas camadas e desfaz o lote.
 use std::path::Path;
+use std::sync::Arc;
 
+use axum::body::to_bytes;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use hangar_core::http::json_response;
 use hangar_memory::layer::{self, Layer};
+use hangar_memory::portable;
 use hangar_memory::store::{Draft, Kind, Store};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Action, Error, SaveInput};
+use super::{Action, Error, SaveInput, settings};
+use crate::mcp::identity;
+use crate::routes::AppState;
 
 const RELATED: usize = 5;
 
@@ -182,7 +193,7 @@ pub(super) fn attach_related(root: &Path, project: &Store, saved: Layer, result:
             if which == saved && hit.note.id == from {
                 continue;
             }
-            let link = link_path(saved, &from, which, &hit.note.id);
+            let link = hangar_memory::layer::link(saved, &from, which, &hit.note.id);
             related.push(json!({"id": target, "title": hit.note.title, "layer": which.prefix(), "link": link}));
         }
         Ok(())
@@ -196,13 +207,84 @@ pub(super) fn attach_related(root: &Path, project: &Store, saved: Layer, result:
     Ok(())
 }
 
-/// Caminho relativo OKF da nota gravada até o alvo. Sem caminho estável (camada para projeto,
-/// cuja pasta muda por máquina) não há link, só o ID.
-fn link_path(from_layer: Layer, from: &str, to_layer: Layer, to: &str) -> Option<String> {
-    if from_layer == to_layer {
-        return Some(hangar_memory::store::relative_link(from, to));
+/// Pedido do dono para importar numa camada (o ai-memory exporta em OKF) ou desfazer o lote.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum LayerRequest {
+    Preview {
+        layer: String,
+        topic: Option<String>,
+        markdown: Option<String>,
+        okf_base64: Option<String>,
+    },
+    Import {
+        layer: String,
+        topic: Option<String>,
+        markdown: Option<String>,
+        okf_base64: Option<String>,
+        digest: String,
+        selected: Vec<String>,
+    },
+    Undo {
+        layer: String,
+        batch: String,
+    },
+}
+
+/// `POST /api/memory/layer`: só do dono; o agente grava nas camadas pelo `memory_save`.
+pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Response {
+    if identity::presented(req.headers()) {
+        return super::denied();
     }
-    let dir = to_layer.dir()?;
-    let depth = from.matches('/').count() + 1;
-    Some(format!("{}{dir}/{to}.md", "../".repeat(depth)))
+    let Ok(raw) = to_bytes(req.into_body(), 4 * 1024 * 1024).await else {
+        return super::failure(Error::Invalid);
+    };
+    let Ok(request) = serde_json::from_slice::<LayerRequest>(&raw) else {
+        return super::failure(Error::Invalid);
+    };
+    let hangar_dir = st.hangar_dir.clone();
+    let home = st.accounts.env.home.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let cfg = settings::read(&hangar_dir)?;
+        if !cfg.enabled {
+            return Err(Error::Disabled);
+        }
+        settings::with_enabled(&hangar_dir, cfg.generation, |root| layer_action(root, &home, request))
+    })
+    .await;
+    match outcome {
+        Ok(Ok(value)) => {
+            if value["imported"].as_u64().is_some_and(|n| n > 0) || value["undone"] == true {
+                st.embeddings.changed();
+                st.memory_sync.wake.notify_one();
+            }
+            json_response(StatusCode::OK, value)
+        }
+        Ok(Err(e)) => super::failure(e),
+        Err(_) => super::failure(Error::Unavailable),
+    }
+}
+
+fn layer_action(root: &Path, home: &Path, request: LayerRequest) -> Result<Value, Error> {
+    let target = |name: &str| match Layer::parse(name) {
+        Some(Layer::Project) | None => Err(Error::Invalid),
+        Some(layer) => Ok(layer),
+    };
+    Ok(match request {
+        LayerRequest::Preview { layer, topic, markdown, okf_base64 } => {
+            let data = super::preview(markdown, okf_base64, None, home)?;
+            json!(portable::for_layer(data, target(&layer)?, topic.as_deref())?)
+        }
+        LayerRequest::Import { layer, topic, markdown, okf_base64, digest, selected } => {
+            let which = target(&layer)?;
+            let data = super::preview(markdown, okf_base64, None, home)?;
+            let data = portable::for_layer(data, which, topic.as_deref())?;
+            let (batch, imported) = portable::import_layer(root, which, data, &digest, selected)?;
+            json!({"batch":batch,"imported":imported})
+        }
+        LayerRequest::Undo { layer, batch } => {
+            portable::undo_layer(root, target(&layer)?, &batch)?;
+            json!({"undone":true})
+        }
+    })
 }

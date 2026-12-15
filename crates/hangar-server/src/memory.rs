@@ -54,6 +54,7 @@ pub(crate) fn router(st: Arc<AppState>) -> Router {
             "/api/memory/claude/import",
             axum::routing::post(claude_import_global),
         )
+        .route("/api/memory/layer", axum::routing::post(layers::route))
         .route("/api/memory", axum::routing::post(request))
         .with_state(st)
 }

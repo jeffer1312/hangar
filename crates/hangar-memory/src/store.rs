@@ -89,7 +89,7 @@ pub fn slug_id(kind: Kind, title: &str, suffix: Option<&str>) -> String {
     slug_id_in(category_dir(kind), title, suffix)
 }
 
-fn slug_id_in(dir: &str, title: &str, suffix: Option<&str>) -> String {
+pub(crate) fn slug_id_in(dir: &str, title: &str, suffix: Option<&str>) -> String {
     let mut slug = slugify(title);
     if let Some(sfx) = suffix.filter(|s| !s.is_empty()) {
         let max_base = 63usize.saturating_sub(sfx.len());

@@ -98,6 +98,17 @@ pub fn open(memory_root: &Path, layer: Layer) -> Result<Store, Error> {
     Ok(Store::with_project(&private.join(dir), id, Some(layer.label().to_owned())))
 }
 
+/// Link OKF relativo de `from` até `to`. Fora do mesmo store, sobe até `private/` e entra na
+/// pasta da camada de destino; o projeto não tem pasta fixa, então não é destino entre camadas.
+pub fn link(from_layer: Layer, from: &str, to_layer: Layer, to: &str) -> Option<String> {
+    if from_layer == to_layer {
+        return Some(crate::store::relative_link(from, to));
+    }
+    let dir = to_layer.dir()?;
+    let depth = from.matches('/').count() + 1;
+    Some(format!("{}{dir}/{to}.md", "../".repeat(depth)))
+}
+
 /// Tema do Conhecimento: um segmento slug que não colide com as pastas de categoria.
 pub fn valid_topic(topic: &str) -> bool {
     const RESERVED: [&str; 7] = ["inbox", "sessions", "decisions", "notes", "solutions", "index", "log"];
