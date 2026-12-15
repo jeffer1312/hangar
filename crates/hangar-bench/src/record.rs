@@ -25,11 +25,15 @@ pub(crate) fn graded(status: &str) -> bool {
 /// Teto do nome de sessão no servidor.
 const SESSION_NAME_MAX: usize = 64;
 
-/// Pastas de uma rodada sob `~/.hangar/bench`.
+/// Variável que troca a raiz das cópias.
+pub(crate) const WORK_ENV: &str = "HANGAR_BENCH_WORK";
+
+/// Pastas de uma rodada: registros sob `~/.hangar/bench`, cópias sob [`work_root`].
 #[derive(Debug, Clone)]
 pub(crate) struct RunPaths {
     pub root: PathBuf,
     pub run_id: String,
+    pub work_root: PathBuf,
 }
 
 impl RunPaths {
@@ -49,10 +53,61 @@ impl RunPaths {
         self.run_dir().join("exec").join(exec_id)
     }
 
-    /// `work/<run_id>/<exec_id>`, com `agent/` e `grade/` dentro.
-    pub(crate) fn work_dir(&self, exec_id: &str) -> PathBuf {
-        self.root.join("work").join(&self.run_id).join(exec_id)
+    /// `<raiz das cópias>/<run_id>`.
+    pub(crate) fn run_work_dir(&self) -> PathBuf {
+        self.work_root.join(&self.run_id)
     }
+
+    /// `<raiz das cópias>/<run_id>/<exec_id>`, com `agent/` e `grade/` dentro.
+    pub(crate) fn work_dir(&self, exec_id: &str) -> PathBuf {
+        self.run_work_dir().join(exec_id)
+    }
+}
+
+/// Raiz das cópias do agente e da nota, fora da pasta do usuário: o Claude Code lê o `CLAUDE.md` de cada ancestral
+/// do cwd, e `~/.claude/CLAUDE.md` seria um deles. `HANGAR_BENCH_WORK` troca a raiz.
+///
+/// # Errors
+///
+/// Pasta que não se cria, ou a do Unix que existe e não é deste usuário.
+pub(crate) fn work_root(bench_root: &Path) -> Result<PathBuf, String> {
+    if let Some(custom) = std::env::var_os(WORK_ENV).filter(|value| !value.is_empty()) {
+        let path = std::path::absolute(PathBuf::from(custom)).map_err(|error| format!("{WORK_ENV}: {error}"))?;
+        std::fs::create_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        return Ok(path);
+    }
+    default_work_root(bench_root)
+}
+
+/// `/var/tmp/hangar-bench-<uid>`: em disco (cada cópia leva um ambiente de dependências inteiro, e `/tmp` costuma ser
+/// tmpfs), só do dono.
+#[cfg(unix)]
+fn default_work_root(bench_root: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let at = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
+    // O dono da pasta da bancada, criada por este processo, é o usuário que roda.
+    std::fs::create_dir_all(bench_root).map_err(|error| at(bench_root, error))?;
+    let uid = std::fs::metadata(bench_root).map_err(|error| at(bench_root, error))?.uid();
+    let root = PathBuf::from(format!("/var/tmp/hangar-bench-{uid}"));
+    match std::fs::create_dir(&root) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(at(&root, error)),
+        _ => {}
+    }
+    // Pasta compartilhada: outro usuário pode ter criado o nome antes, ou deixado um link no lugar.
+    let meta = std::fs::symlink_metadata(&root).map_err(|error| at(&root, error))?;
+    if !meta.is_dir() || meta.uid() != uid {
+        return Err(format!("{}: não é uma pasta deste usuário; apague-a ou use {WORK_ENV}", root.display()));
+    }
+    hangar_core::fs::chmod(&root, 0o700).map_err(|error| at(&root, error))?;
+    Ok(root)
+}
+
+/// No Windows fica a pasta da bancada; a conferência das instruções do Claude marca o que vier da pasta do usuário.
+#[cfg(not(unix))]
+fn default_work_root(bench_root: &Path) -> Result<PathBuf, String> {
+    let root = bench_root.join("work");
+    std::fs::create_dir_all(&root).map_err(|error| format!("{}: {error}", root.display()))?;
+    Ok(root)
 }
 
 /// Uma execução: um caso com um competidor. O `exec_id` é `<caso>__<competidor>`; com `--repeat` acima de 1, ganha
@@ -395,6 +450,8 @@ pub(crate) struct RunFile {
     /// Execuções de cada par caso × competidor (`--repeat`).
     pub repeat: u32,
     pub keep_copies: bool,
+    /// Raiz das cópias (`HANGAR_BENCH_WORK` ou o padrão), para a retomada usar a mesma.
+    pub work_root: String,
     /// Saída de `<cli> --version` por harness usado; nula quando o comando falhou.
     pub versions: BTreeMap<String, Option<String>>,
     pub estimate: Value,
@@ -432,6 +489,8 @@ pub(crate) struct SavedRun {
     pub parallel: usize,
     pub repeat: u32,
     pub keep_copies: bool,
+    /// Ausente em rodada gravada antes do campo.
+    pub work_root: Option<PathBuf>,
     pub versions: BTreeMap<String, Option<String>>,
 }
 
@@ -471,6 +530,7 @@ pub(crate) fn read_run(path: &Path) -> Result<SavedRun, String> {
         // Rodada de antes do `--repeat`: uma execução por par.
         repeat: raw["repeat"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1).max(1),
         keep_copies: raw["keep_copies"].as_bool().unwrap_or(false),
+        work_root: raw["work_root"].as_str().filter(|path| !path.is_empty()).map(PathBuf::from),
         versions,
     })
 }

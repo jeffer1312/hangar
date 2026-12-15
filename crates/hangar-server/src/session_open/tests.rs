@@ -1721,9 +1721,16 @@ fn what_the_creation_changed_by_itself_is_in_the_log() {
     let capture = Capture(output.clone());
     let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false).with_writer(move || capture.clone()).finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // O tracing guarda num cache global se cada callsite interessa. Com um só dispatcher vivo no processo,
+    // ele pergunta só ao da thread que passa primeiro pelo callsite: outro teste, sem subscriber, passando
+    // pelo warn do `resolve_open` grava "nunca" e o aviso desta thread some. Com um segundo dispatcher vivo,
+    // o tracing pergunta a todos os registrados, este incluído.
+    let _ask_every_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
     let (_, fixture) = create_fixtures().into_iter().find(|(n, _)| n == "create_quota_switch").unwrap();
     let request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
+    // Outra thread, sem subscriber, passa antes pelo mesmo warn, como fazem os testes vizinhos.
+    std::thread::scope(|s| { s.spawn(|| { resolve::resolve_open(&request, &OWNER, &FixtureFacts::of(&fixture)).unwrap(); }); });
     let warning = resolve::resolve_open(&request, &OWNER, &FixtureFacts::of(&fixture)).unwrap().warnings.remove(0);
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join(".claude")).unwrap();

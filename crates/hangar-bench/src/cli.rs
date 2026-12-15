@@ -332,7 +332,9 @@ where
 {
     let nanos = std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(0, |elapsed| elapsed.as_nanos());
     // Em disco, não no `$TMPDIR`: cada cópia leva um ambiente de dependências inteiro, e `/tmp` costuma ser tmpfs.
-    let root = bench_root().map_or_else(|_| std::env::temp_dir(), |bench| bench.join("work"));
+    let root = bench_root()
+        .and_then(|bench| record::work_root(&bench))
+        .map_err(|message| Failure { status: "grade_error", message: format!("raiz das cópias: {message}"), exit: 1 })?;
     let work = root.join(format!("cli-{}-{nanos}", std::process::id()));
     let runtime = runtime().map_err(|message| Failure { status: "grade_error", message, exit: 1 })?;
     let result = runtime.block_on(async {
@@ -446,7 +448,7 @@ fn estimate_only(parsed: &Args) -> ExitCode {
 }
 
 fn show_report(run_id: &str, json: bool) -> ExitCode {
-    let loaded = bench_root().and_then(|root| report::load(&RunPaths { root, run_id: run_id.to_owned() }.run_dir()));
+    let loaded = bench_root().and_then(|root| report::load(&root.join("runs").join(run_id)));
     let (run, execs, unreadable) = match loaded {
         Ok(loaded) => loaded,
         Err(message) => return fail(&message),
@@ -482,6 +484,10 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         Ok(root) => root,
         Err(message) => return fail(&message),
     };
+    let work_root = match record::work_root(&root) {
+        Ok(work_root) => work_root,
+        Err(message) => return fail(&format!("raiz das cópias: {message}")),
+    };
     let env = parsed.env.unwrap_or(BenchEnv::Clean);
     let (suite, cases, competitors) = match load_selection(parsed, &root, Some(env)) {
         Ok(selection) => selection,
@@ -508,7 +514,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         while root.join("runs").join(&run_id).exists() {
             run_id = record::new_run_id();
         }
-        let paths = RunPaths { root: root.clone(), run_id: run_id.clone() };
+        let paths = RunPaths { root: root.clone(), run_id: run_id.clone(), work_root: work_root.clone() };
         let _lock = match record::RunLock::acquire(&paths.run_dir()) {
             Ok(lock) => lock,
             Err(message) => return fail(&message),
@@ -533,6 +539,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
             parallel,
             repeat,
             keep_copies: parsed.keep_copies,
+            work_root: work_root.to_string_lossy().into_owned(),
             versions: versions.clone(),
             estimate: estimate::to_json(&estimate, parsed.max_usd),
         };
@@ -550,11 +557,16 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
         Ok(root) => root,
         Err(message) => return fail(&message),
     };
-    let paths = RunPaths { root, run_id: run_id.to_owned() };
-    let saved = match record::read_run(&paths.run_file()) {
+    let saved = match record::read_run(&root.join("runs").join(run_id).join("run.json")) {
         Ok(saved) => saved,
         Err(message) => return fail(&message),
     };
+    // A rodada continua na raiz em que começou; a gravada antes do campo ganha a de agora.
+    let work_root = match saved.work_root.clone().map_or_else(|| record::work_root(&root), Ok) {
+        Ok(work_root) => work_root,
+        Err(message) => return fail(&format!("raiz das cópias: {message}")),
+    };
+    let paths = RunPaths { root, run_id: run_id.to_owned(), work_root };
     let loaded = Suite::load(&saved.suite_path).map_err(|error| error.to_string()).and_then(|suite| {
         let cases = load_cases(&suite, &saved.cases)?;
         Ok((suite, cases))

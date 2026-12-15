@@ -18,7 +18,7 @@ use crate::grade;
 use crate::junit::Results;
 use crate::leak::{self, Patterns};
 use crate::record::{EffectiveRecord, EventLog, EventSummary, FileChange, Record, RunPaths, exec_id, graded, session_name};
-use crate::suite::{Case, Competitor, Suite};
+use crate::suite::{Case, Competitor, Harness, Suite};
 use crate::usage::{self, EffortCheck};
 
 /// Ritmo da espera. Os testes encurtam tudo.
@@ -351,7 +351,19 @@ pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTree
             }
         }
     }
+    remove_if_empty(&plan.paths.run_work_dir());
     Ok(summary)
+}
+
+/// A pasta das cópias da rodada sai quando não sobrou cópia nela; a que ainda tem uma (sessão sem fechar,
+/// `--keep-copies`) fica.
+fn remove_if_empty(dir: &Path) {
+    match std::fs::remove_dir(dir) {
+        Err(error) if !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) => {
+            eprintln!("hangar-server bench: a pasta {} não saiu: {error}", dir.display());
+        }
+        _ => {}
+    }
 }
 
 fn result_line(result: &ExecResult) -> String {
@@ -755,15 +767,18 @@ impl<D: Driver> ExecRun<'_, D> {
         let patterns = Patterns {
             suite: plan.suite.dir.clone(),
             bench_root: plan.paths.root.clone(),
+            work_root: plan.paths.work_root.clone(),
             own_copy: self.work.join("agent"),
             repos: plan.repos.iter().map(|(_, clone)| clone.clone()).collect(),
             solution_commit: self.case.solution_commit.clone(),
         };
         let read = tokio::task::spawn_blocking(move || {
-            (usage::read(harness, &transcript, engine, &pricing), leak::scan(harness, &transcript, &patterns))
+            // O ambiente limpo não alcança as instruções que o Claude acha nos ancestrais do cwd.
+            let instructions = (harness == Harness::Claude).then(|| leak::foreign_instructions(&transcript, &patterns.own_copy));
+            (usage::read(harness, &transcript, engine, &pricing), leak::scan(harness, &transcript, &patterns), instructions)
         })
         .await;
-        let (usage, leaks) = match read {
+        let (usage, leaks, instructions) = match read {
             Ok(pair) => pair,
             Err(error) => {
                 self.emit("failed", json!({"phase": "usage", "error": error.to_string()}));
@@ -793,6 +808,26 @@ impl<D: Driver> ExecRun<'_, D> {
         match leaks {
             Ok(leaks) => self.record.leak_suspects = leaks,
             Err(error) => self.emit("failed", json!({"phase": "leak", "error": error.to_string()})),
+        }
+        match instructions {
+            Some(Ok(paths)) => self.mark_instructions(paths),
+            Some(Err(error)) => self.emit("failed", json!({"phase": "instructions", "error": error.to_string()})),
+            None => {}
+        }
+    }
+
+    /// Instrução do Claude lida fora da cópia (`~/.claude/CLAUDE.md`, um `CLAUDE.md` de pasta acima): o ambiente
+    /// limpo ficou parcial. No do usuário é o esperado, e nada muda.
+    fn mark_instructions(&mut self, paths: Vec<String>) {
+        if self.shared.plan.env != BenchEnv::Clean || paths.is_empty() {
+            return;
+        }
+        self.record.env = "clean_partial".to_owned();
+        for path in paths {
+            let mark = format!("claude_instructions:{path}");
+            if !self.record.env_left_on.contains(&mark) {
+                self.record.env_left_on.push(mark);
+            }
         }
     }
 
@@ -923,15 +958,21 @@ mod tests {
             self.sessions.lock().unwrap().len()
         }
 
-        /// Uma resposta do Claude com uso e esforço `high`.
-        fn transcript(&self, name: &str) -> String {
+        /// Uma resposta do Claude com uso e esforço `high`; o modelo `instructed` também carrega um `CLAUDE.md` de fora
+        /// da cópia e outro de dentro.
+        fn transcript(&self, name: &str, model: &str, cwd: &str) -> String {
             let path = self.transcripts.join(format!("{name}.jsonl"));
             std::fs::create_dir_all(&self.transcripts).unwrap();
             let line = json!({"type": "assistant", "timestamp": "2026-12-14T12:00:00.000Z", "requestId": "r1", "effort": "high",
                 "message": {"id": "m1", "model": "claude-opus-5-5", "role": "assistant", "content": [
                     {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}],
                     "usage": {"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0, "output_tokens": 5}}});
-            std::fs::write(&path, format!("{line}\n")).unwrap();
+            let mut text = format!("{line}\n");
+            if model == "instructed" {
+                let files = json!([{"path": "/home/u/.claude/CLAUDE.md", "type": "Project"}, {"path": format!("{cwd}/CLAUDE.md"), "type": "Project"}]);
+                text.insert_str(0, &format!("{}\n", json!({"type": "attachment", "attachment": {"type": "instructions", "files": files}})));
+            }
+            std::fs::write(&path, text).unwrap();
             path.to_string_lossy().into_owned()
         }
     }
@@ -941,7 +982,7 @@ mod tests {
             self.opened.lock().unwrap().push(body.clone());
             let name = body["name"].as_str().unwrap().to_owned();
             let model = self.override_model.lock().unwrap().clone().unwrap_or_else(|| body["model"].as_str().unwrap().to_owned());
-            let jsonl = self.transcript(&name);
+            let jsonl = self.transcript(&name, &model, body["cwd"].as_str().unwrap_or_default());
             let mut sessions = self.sessions.lock().unwrap();
             let late = self.open_times_out.load(Ordering::SeqCst);
             let hidden = if late { 3 } else { 0 };
@@ -1029,7 +1070,7 @@ mod tests {
     fn make_plan(toy: &Toy, competitors: Vec<Competitor>, parallel: usize, keep_copies: bool) -> Arc<Plan> {
         let suite = Suite::load(&toy.root.path().join("suite")).unwrap();
         Arc::new(Plan {
-            paths: RunPaths { root: toy.root.path().join("bench"), run_id: "abc123-20261214-120000".into() },
+            paths: RunPaths { root: toy.root.path().join("bench"), run_id: "abc123-20261214-120000".into(), work_root: toy.root.path().join("work") },
             suite,
             cases: vec![toy.case.clone()],
             competitors,
@@ -1099,6 +1140,7 @@ mod tests {
         assert!(exec_dir.join("diff.patch").is_file() && exec_dir.join("junit.xml").is_file());
         assert_eq!(events_of(&plan, "TOY-1__cc"), ["copy_ready", "session_opened", "agent_done", "session_closed", "graded", "recorded"]);
         assert!(!plan.paths.work_dir("TOY-1__cc").exists(), "cópia apagada depois da nota");
+        assert!(!plan.paths.run_work_dir().exists(), "a pasta das cópias da rodada sai vazia");
         assert_eq!(driver.closed(), ["bench-abc123-TOY-1-cc"]);
         let body = &driver.opened.lock().unwrap()[0];
         assert_eq!((body["bench_env"].as_str(), body["headless"].as_bool()), (Some("clean"), Some(true)));
@@ -1240,6 +1282,18 @@ mod tests {
         let board = crate::report::build(&plan.paths.run_id, &run, &execs, unreadable, &plan.pricing);
         assert_eq!((board.competitors[0].mean_pct, board.competitors[0].executions), (Some(100.0), 2));
         assert_eq!(board.competitors[0].variation_by_case, BTreeMap::from([("TOY-1".to_owned(), 0.0)]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn claude_instructions_outside_the_copy_make_the_clean_env_partial() {
+        let toy = toy::standard();
+        let plan = make_plan(&toy, vec![competitor("cc", "instructed", None)], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        run_all(&driver, &plan).await;
+        let record = record_of(&plan, "TOY-1__cc");
+        assert_eq!(record["env"], "clean_partial");
+        // O CLAUDE.md da própria cópia é do repositório e não conta.
+        assert_eq!(record["env_left_on"], json!(["claude_instructions:/home/u/.claude/CLAUDE.md"]));
     }
 
     #[tokio::test(flavor = "multi_thread")]

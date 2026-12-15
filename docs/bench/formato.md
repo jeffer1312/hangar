@@ -25,8 +25,16 @@ Todo arquivo TOML recusa campo desconhecido. `format = 1` é obrigatório no `su
   runs/<run_id>/run.json            rodada: suíte (caminho + commit), competidores, ambiente, repeat, versões, estimativa
   runs/<run_id>/events.jsonl        um evento por fase, em append
   runs/<run_id>/exec/<exec_id>/     prompt.md, reply.md, diff.patch, junit.xml, grade.log, record.json
-  work/<run_id>/<exec_id>/{agent,grade}/   cópias; apagadas depois da nota (salvo --keep-copies)
+
+<raiz das cópias>/                  /var/tmp/hangar-bench-<uid>/ (0700) no Unix; ~/.hangar/bench/work/ no Windows
+  <run_id>/<exec_id>/{agent,grade}/ cópias; apagadas depois da nota (salvo --keep-copies), e a pasta da rodada
+                                    sai quando fica vazia
 ```
+
+A raiz das cópias fica fora da pasta do usuário: o Claude Code lê o `CLAUDE.md` de cada pasta acima do cwd, e
+`~/.claude/CLAUDE.md` seria uma delas. `HANGAR_BENCH_WORK` troca a raiz; o `run.json` grava a usada
+(`work_root`), e o `--resume` continua nela. No Windows a cópia fica na pasta do usuário, e a conferência das
+instruções (`claude_instructions`, abaixo) marca o que o Claude ler de fora dela.
 
 Os caminhos de `hidden/` e `helpers/` são relativos à raiz do repositório. Um mesmo caminho não pode
 estar nas duas pastas, e `hidden/` não pode ficar vazia.
@@ -121,7 +129,10 @@ effort = "high"
 - `env`: `clean` (só harness, modelo e instruções do repositório), `user` (o ambiente de quem roda) ou
   `clean_partial` (pedido limpo, mas o harness não deixou desligar tudo). `env_left_on` lista o que ficou ligado
   (ex.: `"codex_global_instructions"`, `"codex_user_config"`) e `env_removed` o que saiu além do pedido (ex.:
-  `"codex_project_hooks"`). O placar mostra a marca junto do competidor.
+  `"codex_project_hooks"`). No Claude limpo, cada arquivo de instrução que o transcript mostra carregado fora da
+  cópia do agente (anexo `instructions`, como um `CLAUDE.md` de pasta acima) entra como
+  `"claude_instructions:<caminho>"` e deixa o `env` em `clean_partial`. O placar mostra a marca junto do
+  competidor.
 - `turns` = respostas do modelo na conversa principal (Claude: par `(requestId, message.id)` distinto, sem
   subagentes; Codex e Antigravity: respostas com uso próprio). Tokens e custo do Claude somam os subagentes
   (`tokens_scope: "all"`); Codex e Antigravity contam só a conversa principal (`"main"`).

@@ -1373,7 +1373,9 @@ instalado em `~/.local/bin` junto com o `hangar-send`. `hangar-bench --help` lis
 - **Competidores**: `~/.hangar/bench/competitors.toml` (outro arquivo com `--competitors-file`).
 - **Rodadas**: `~/.hangar/bench/runs/<run_id>/`, com o `run.json`, os eventos e uma pasta por execução
   (enunciado, resposta, diff, JUnit e o `record.json` com nota, tempo, tokens e custo). As cópias do
-  repositório ficam em `~/.hangar/bench/work/` e são apagadas depois da nota (salvo `--keep-copies`).
+  repositório ficam fora da pasta do usuário, em `/var/tmp/hangar-bench-<uid>/` (no Windows,
+  `~/.hangar/bench/work/`), e são apagadas depois da nota (salvo `--keep-copies`); `HANGAR_BENCH_WORK=<pasta>`
+  troca essa raiz.
 
 ```bash
 hangar-bench estimate --suite ~/suites/app --competitors cc-opus,codex          # custo previsto, sem rodar

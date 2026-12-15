@@ -203,6 +203,16 @@ fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
     }
 }
 
+/// `US$ 1.23`; o zero sai sem sinal (a soma de valores minúsculos pode dar `-0.00`).
+pub(crate) fn usd(value: f64) -> String {
+    let text = format!("{value:.2}");
+    if text.trim_start_matches('-').bytes().all(|byte| byte == b'0' || byte == b'.') {
+        "US$ 0.00".to_owned()
+    } else {
+        format!("US$ {text}")
+    }
+}
+
 /// Tokens de uma execução (`[input, cache_read, cache_write, output]`) pela tabela. O registro não separa o cache
 /// de 1 h: toda escrita sai pela tarifa de 5 min.
 pub(crate) fn price(model: &str, [input, cache_read, cache_write, output]: [i64; 4], pricing: &Pricing) -> SessionCost {
@@ -652,12 +662,12 @@ fn cost_line(cost: &CostSummary, scopes: &[String]) -> String {
     let mut out = if cost.with_cost == 0 {
         "sem valor".to_owned()
     } else {
-        let mut text = format!("US$ {:.2}", cost.total_usd);
+        let mut text = usd(cost.total_usd);
         if cost.estimated > 0 {
             let _ = write!(text, " ({} de {} estimado(s) pela tabela)", cost.estimated, cost.with_cost);
         }
         if let Some(per_case) = cost.per_case_usd {
-            let _ = write!(text, " · US$ {per_case:.2} por caso");
+            let _ = write!(text, " · {} por caso", usd(per_case));
         }
         text
     };
@@ -697,7 +707,7 @@ fn matrix(report: &Report) -> String {
                 text.push('!');
             }
             if let Some(usd) = cell.cost.usd {
-                let _ = write!(text, " US$ {usd:.2}");
+                let _ = write!(text, " {}", self::usd(usd));
                 if cell.cost.source == Some("table_estimate") {
                     estimated = true;
                     text.push('*');
@@ -892,7 +902,7 @@ mod tests {
         let report = build("r", &run(&[&a, &b], &["C1", "C2"]), &execs(&records), Vec::new(), &pricing);
         assert_eq!(report.competitors[1].missing_cases, ["C2"]);
         let text = text(&report);
-        assert!(text.contains("  caso  a                  b\n"), "{text}");
+        assert!(text.contains("  caso  a                   b\n"), "{text}");
         assert!(text.contains("  C1    75.0% r2 US$ 1.00   account_limit\n"), "{text}");
         assert!(text.contains("  C2    100.0% r0 US$ 1.00  —\n"), "{text}");
         assert!(text.contains("    sem registro: C2\n"), "{text}");
@@ -902,6 +912,11 @@ mod tests {
         assert_eq!(value["competitors"][0]["id"], "a");
         assert_eq!(value["cases"][0]["cells"]["b"]["status"], "account_limit");
         assert_eq!(value["leak_suspects"][0]["kind"], "suite");
+    }
+
+    #[test]
+    fn zero_money_has_no_sign() {
+        assert_eq!((usd(-0.0), usd(-0.001), usd(0.0), usd(1.234), usd(-1.5)), ("US$ 0.00".into(), "US$ 0.00".into(), "US$ 0.00".into(), "US$ 1.23".into(), "US$ -1.50".into()));
     }
 
     #[test]

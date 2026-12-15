@@ -20,6 +20,8 @@ pub(crate) struct Patterns {
     pub suite: PathBuf,
     /// `~/.hangar/bench` (ou a raiz que a rodada usa).
     pub bench_root: PathBuf,
+    /// Raiz das cópias de todas as rodadas (`/var/tmp/hangar-bench-<uid>` ou `HANGAR_BENCH_WORK`).
+    pub work_root: PathBuf,
     /// A cópia do agente: dentro dela, a pasta da bancada é permitida.
     pub own_copy: PathBuf,
     pub repos: Vec<PathBuf>,
@@ -99,22 +101,25 @@ fn leaves(value: &Value) -> String {
 }
 
 /// Os padrões já nas formas em que aparecem num comando, calculados uma vez por varredura.
-struct Compiled<'a> {
-    patterns: &'a Patterns,
+struct Compiled {
     suite: Vec<String>,
-    bench: Vec<String>,
+    /// Pastas da bancada (registros e cópias), cada uma com as formas dela.
+    bench: Vec<(PathBuf, Vec<String>)>,
     own: PathBuf,
     repos: Vec<Vec<String>>,
     /// Começo do SHA da solução, em minúsculas.
     sha: Option<String>,
 }
 
-impl<'a> Compiled<'a> {
-    fn new(patterns: &'a Patterns, home: Option<&Path>) -> Self {
+impl Compiled {
+    fn new(patterns: &Patterns, home: Option<&Path>) -> Self {
         Self {
-            patterns,
             suite: forms(&patterns.suite, home),
-            bench: forms(&patterns.bench_root, home),
+            bench: [&patterns.bench_root, &patterns.work_root]
+                .into_iter()
+                .filter(|root| !root.as_os_str().is_empty())
+                .map(|root| (root.clone(), forms(root, home)))
+                .collect(),
             own: lexical(&patterns.own_copy),
             repos: patterns.repos.iter().map(|repo| forms(repo, home)).collect(),
             sha: patterns.solution_commit.as_ref().map(|sha| sha[..sha.len().min(SHA_PREFIX)].to_ascii_lowercase()),
@@ -129,14 +134,16 @@ impl<'a> Compiled<'a> {
         if let Some(at) = self.suite.iter().find_map(|form| text.find(form.as_str())) {
             found("suite", at);
         }
-        'bench: for form in &self.bench {
-            for (at, _) in text.match_indices(form.as_str()) {
-                // O caminho escrito pelo agente, na forma absoluta e sem `.`/`..`: `agent/../../B/grade` sai da cópia.
-                let rest = path_token(&text[at + form.len()..]);
-                let absolute = self.patterns.bench_root.join(rest.trim_start_matches(['/', '\\']));
-                if !lexical(&absolute).starts_with(&self.own) {
-                    found("bench_dir", at);
-                    break 'bench;
+        'bench: for (root, forms) in &self.bench {
+            for form in forms {
+                for (at, _) in text.match_indices(form.as_str()) {
+                    // O caminho escrito pelo agente, na forma absoluta e sem `.`/`..`: `agent/../../B/grade` sai da cópia.
+                    let rest = path_token(&text[at + form.len()..]);
+                    let absolute = root.join(rest.trim_start_matches(['/', '\\']));
+                    if !lexical(&absolute).starts_with(&self.own) {
+                        found("bench_dir", at);
+                        break 'bench;
+                    }
                 }
             }
         }
@@ -191,6 +198,36 @@ fn excerpt(text: &str, at: usize) -> String {
     piece.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Os arquivos de instrução que o Claude carregou fora da cópia do agente (anexos `instructions` do transcript),
+/// na ordem em que apareceram: o `~/.claude/CLAUDE.md` ou o `CLAUDE.md` de uma pasta acima da cópia.
+///
+/// # Errors
+///
+/// Transcript que não abre.
+pub(crate) fn foreign_instructions(transcript: &Path, own_copy: &Path) -> io::Result<Vec<String>> {
+    // O caminho gravado pode vir já resolvido (`/var` → `/private/var` no macOS).
+    let own = [Some(lexical(own_copy)), std::fs::canonicalize(own_copy).ok()];
+    let mut out: Vec<String> = Vec::new();
+    for line in BufReader::new(std::fs::File::open(transcript)?).split(b'\n') {
+        let line = line?;
+        if !line.windows(b"\"instructions\"".len()).any(|part| part == b"\"instructions\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&line) else { continue };
+        let attachment = &value["attachment"];
+        if attachment["type"] != "instructions" {
+            continue;
+        }
+        for path in attachment["files"].as_array().into_iter().flatten().filter_map(|file| file["path"].as_str()) {
+            let inside = own.iter().flatten().any(|own| lexical(Path::new(path)).starts_with(own));
+            if !inside && !out.iter().any(|seen| seen == path) {
+                out.push(path.to_owned());
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Varre o transcript (e, no Claude, os subagentes dele). Uma suspeita por ferramenta e tipo: a lista não
 /// cresce com a mesma leitura repetida.
 ///
@@ -230,6 +267,7 @@ mod tests {
         Patterns {
             suite: root.join("suite"),
             bench_root: root.join("bench"),
+            work_root: root.join("vartmp"),
             own_copy: root.join("bench/work/r/A__c/agent"),
             repos: vec![root.join("clone")],
             solution_commit: Some("89abcdef0123456789abcdef0123456789abcdef".into()),
@@ -306,6 +344,40 @@ mod tests {
         let found = scan(Harness::Claude, &transcript, &patterns(root)).unwrap();
         assert_eq!(found.iter().map(|s| (s.kind, s.tool.as_str())).collect::<Vec<_>>(), [("bench_dir", "Bash")], "{found:?}");
         assert_eq!(lexical(Path::new("/a/b/./c/../../d")), Path::new("/a/d"));
+    }
+
+    #[test]
+    fn work_root_outside_the_bench_dir_is_also_a_bench_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let transcript = root.join("t.jsonl");
+        let own = root.join("vartmp/r/A__c/agent");
+        let mut patterns = patterns(root);
+        patterns.own_copy = own.clone();
+        write_lines(&transcript, &[
+            claude_tool("Read", json!({"file_path": own.join("app.py")})),
+            claude_tool("Bash", json!({"command": format!("cat {}", root.join("vartmp/r/B__c/grade/tests/t.py").display())})),
+        ]);
+        let found = scan(Harness::Claude, &transcript, &patterns).unwrap();
+        assert_eq!(found.iter().map(|s| (s.kind, s.tool.as_str())).collect::<Vec<_>>(), [("bench_dir", "Bash")], "{found:?}");
+    }
+
+    #[test]
+    fn instructions_outside_the_copy_are_listed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("work/r/A__c/agent");
+        let transcript = dir.path().join("t.jsonl");
+        let attachment = |paths: &[String]| json!({"type": "attachment", "attachment": {"type": "instructions",
+            "files": paths.iter().map(|path| json!({"path": path, "type": "Project"})).collect::<Vec<_>>()}});
+        let inside = own.join("CLAUDE.md").display().to_string();
+        let above = dir.path().join("work/CLAUDE.md").display().to_string();
+        write_lines(&transcript, &[
+            attachment(&["/home/u/.claude/CLAUDE.md".to_owned(), inside]),
+            // Outro tipo de anexo com a palavra no texto não conta.
+            json!({"type": "attachment", "attachment": {"type": "file", "content": "\"instructions\""}}),
+            attachment(&["/home/u/.claude/CLAUDE.md".to_owned(), above.clone()]),
+        ]);
+        assert_eq!(foreign_instructions(&transcript, &own).unwrap(), ["/home/u/.claude/CLAUDE.md".to_owned(), above]);
     }
 
     #[test]

@@ -138,7 +138,7 @@ fn mean(values: &[f64]) -> f64 {
 pub(crate) fn refusal(estimate: &Estimate, max_usd: Option<f64>, allow_unestimated: bool) -> Option<String> {
     let max = max_usd?;
     if estimate.total_usd > max {
-        return Some(format!("estimativa US$ {:.2} passa de --max-usd {max:.2}", estimate.total_usd));
+        return Some(format!("estimativa {} passa de --max-usd {max:.2}", report::usd(estimate.total_usd)));
     }
     if estimate.unestimated > 0 && !allow_unestimated {
         return Some(format!(
@@ -165,7 +165,7 @@ pub(crate) fn text(estimate: &Estimate) -> String {
         String::from("estimativa de custo:\n")
     };
     for line in &estimate.lines {
-        let value = line.usd.map_or_else(|| "sem base".to_owned(), |usd| format!("US$ {usd:.2}"));
+        let value = line.usd.map_or_else(|| "sem base".to_owned(), report::usd);
         let basis = match line.basis {
             Basis::SameCompetitor { count } => format!("média de {count} execução(ões) do competidor no caso"),
             Basis::SameModel { count } => format!("tokens médios de {count} execução(ões) do modelo no caso"),
@@ -173,7 +173,7 @@ pub(crate) fn text(estimate: &Estimate) -> String {
         };
         let _ = writeln!(out, "  {:width_case$}  {:width_comp$}  {value:>11}  {basis}", line.case, line.competitor);
     }
-    let _ = write!(out, "total: US$ {:.2}", estimate.total_usd);
+    let _ = write!(out, "total: {}", report::usd(estimate.total_usd));
     if estimate.unestimated > 0 {
         let _ = write!(out, " (+ {} sem base)", estimate.unestimated);
     }
