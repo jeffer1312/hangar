@@ -13,7 +13,6 @@ const TICK_MS = 60_000;
 
 // Some quando o evento `login_expiring` da máquina chega com a lista vazia (login refeito).
 export function LoginExpiringNotice({ server, accounts }: { server: Server; accounts: LoginExpiringAccount[] }) {
-  const { theme } = useUnistyles();
   const router = useRouter();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -29,19 +28,34 @@ export function LoginExpiringNotice({ server, accounts }: { server: Server; acco
 
   return (
     <View style={styles.box}>
-      <View style={styles.head}>
-        <Icon name="Clock" size={18} color={theme.tokens.status.warning} />
-        <View style={styles.headText}>
-          {accounts.map((account, index) => (
-            <Text key={`${index}:${account.label}`} style={[styles.title, { color: theme.tokens.text.primary }]} accessibilityRole="alert">
-              {loginExpiringText(account, now)}
-            </Text>
-          ))}
-        </View>
-      </View>
-      <Pressable onPress={open} accessibilityRole="button" style={[styles.button, { backgroundColor: theme.tokens.accent.base }]}>
-        <Text style={styles.buttonText}>{m.login_expiring_action()}</Text>
-      </Pressable>
+      <LoginExpiringLines accounts={accounts} now={now} />
+      <LoginExpiringAction onPress={open} />
     </View>
+  );
+}
+
+/** O relógio e uma linha por conta; também desenha a animação da novidade. */
+export function LoginExpiringLines({ accounts, now }: { accounts: LoginExpiringAccount[]; now: number }) {
+  const { theme } = useUnistyles();
+  return (
+    <View style={styles.head}>
+      <Icon name="Clock" size={18} color={theme.tokens.status.warning} />
+      <View style={styles.headText}>
+        {accounts.map((account, index) => (
+          <Text key={`${index}:${account.label}`} style={[styles.title, { color: theme.tokens.text.primary }]} accessibilityRole="alert">
+            {loginExpiringText(account, now)}
+          </Text>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+export function LoginExpiringAction({ onPress }: { onPress: () => void }) {
+  const { theme } = useUnistyles();
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" style={[styles.button, { backgroundColor: theme.tokens.accent.base }]}>
+      <Text style={styles.buttonText}>{m.login_expiring_action()}</Text>
+    </Pressable>
   );
 }
