@@ -24,6 +24,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::themes_routes::owns_path(path)
         || hangar_shortcut_transfer::owns_path(path)
         || crate::central::owns_path(path)
+        || crate::assistant::http::matches(path)
         || matches!(path, "/api/config-sync/apply" | "/api/update-channel") { return true; }
     if *method == Method::GET && matches!(path, "/api/config-sync/manifest" | "/api/config-sync/bundle") { return true; }
     if crate::ui::matches(method, path) || crate::dictation::http::matches(method, path)
@@ -337,6 +338,19 @@ mod tests {
         ] {
             assert!(rust_route(&method, path), "rota de voz fora do Rust: {method} {path}");
         }
+    }
+
+    #[test]
+    fn assistant_routes_belong_to_rust() {
+        for (method, path) in [
+            (Method::GET, "/api/assistant"), (Method::GET, "/api/assistant/messages"), (Method::POST, "/api/assistant/messages"),
+            (Method::POST, "/api/assistant/cards/c1/hide"), (Method::POST, "/api/assistant/cards/c1/approve"),
+            (Method::POST, "/api/assistant/cards/c1/start"), (Method::GET, "/api/assistant/rounds/r1"),
+            (Method::PUT, "/api/assistant/settings"), (Method::DELETE, "/api/assistant/notes/n1"), (Method::POST, "/api/assistant/run"),
+        ] {
+            assert!(rust_route(&method, path), "rota do Assistente fora do Rust: {method} {path}");
+        }
+        assert!(!rust_route(&Method::GET, "/api/assistants"));
     }
 
     #[test]

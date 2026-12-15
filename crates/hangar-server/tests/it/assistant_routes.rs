@@ -1,0 +1,339 @@
+//! `/api/assistant/*`: só o dono, o contrato que as telas leem e o Aprovar, que envia a ação uma vez só e
+//! diz quando o efeito do outro lado ficou desconhecido.
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use chrono::{DateTime, Utc};
+use hangar_api::assistant::{CardBody, MessageKind};
+use hangar_integrations::{
+    AuthConfig, IntegrationConfig, IntegrationUpdate, MemoryKeyStore, PermissionPolicy, Transport, config_fingerprint,
+    format_arguments_preview,
+};
+use hangar_server::integrations::IntegrationsService;
+use hangar_server::routes::{AppState, router};
+use reqwest::Method;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+use tokio::task::{JoinHandle, JoinSet};
+
+use crate::fake::{OWNER, client, config};
+
+/// O MCP de fora: `create_issue` escreve. Com `hang`, a chamada avisa que chegou e nunca responde.
+#[derive(Clone, Default)]
+struct Upstream {
+    calls: Arc<Mutex<Vec<String>>>,
+    hang: Option<Arc<Notify>>,
+}
+
+impl ServerHandler for Upstream {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        let schema = Arc::new(json!({"type": "object", "properties": {"title": {"type": "string"}}}).as_object().unwrap().clone());
+        Ok(ListToolsResult::with_all_items(vec![
+            Tool::new("create_issue", "Cria issue", schema).with_annotations(ToolAnnotations::new().read_only(false)),
+        ]))
+    }
+
+    async fn call_tool(&self, request: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        self.calls.lock().unwrap().push(request.name.to_string());
+        if let Some(entered) = &self.hang {
+            entered.notify_one();
+            std::future::pending::<()>().await;
+        }
+        Ok(CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::text("issue 1")])))
+    }
+}
+
+/// Serve o MCP de fora. `json`: resposta JSON sem sessão, para a queda da conexão não virar retomada do SSE.
+async fn serve_upstream(upstream: Upstream, json: bool) -> (SocketAddr, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let config = StreamableHttpServerConfig::default().with_legacy_session_mode(!json).with_json_response(json);
+    let service = StreamableHttpService::new(move || Ok(upstream.clone()), LocalSessionManager::default().into(), config);
+    let task = tokio::spawn(async move { axum::serve(listener, Router::new().nest_service("/mcp", service)).await.unwrap() });
+    (addr, task)
+}
+
+/// Repassa as conexões ao MCP de fora; `cut` derruba todas, como a rede caindo no meio da chamada.
+struct Proxy {
+    addr: SocketAddr,
+    accept: JoinHandle<()>,
+    conns: Arc<Mutex<JoinSet<()>>>,
+}
+
+impl Proxy {
+    async fn start(target: SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let conns = Arc::new(Mutex::new(JoinSet::new()));
+        let spawned = conns.clone();
+        let accept = tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                let Ok(mut outbound) = TcpStream::connect(target).await else { continue };
+                spawned.lock().unwrap().spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                });
+            }
+        });
+        Self { addr, accept, conns }
+    }
+
+    fn cut(&self) {
+        self.accept.abort();
+        self.conns.lock().unwrap().abort_all();
+    }
+}
+
+struct Scene {
+    _dir: TempDir,
+    addr: SocketAddr,
+    state: Arc<AppState>,
+    calls: Arc<Mutex<Vec<String>>>,
+    upstream_url: String,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Scene {
+    async fn new() -> Self {
+        Self::with_upstream(Upstream::default(), false).await
+    }
+
+    /// `json`: o MCP de fora responde JSON sem sessão (ver `serve_upstream`).
+    async fn with_upstream(upstream: Upstream, json: bool) -> Self {
+        let calls = upstream.calls.clone();
+        let (upstream_addr, upstream_task) = serve_upstream(upstream, json).await;
+        let dir = crate::physical_tempdir();
+        let root = dir.path().to_path_buf();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut cfg = config("127.0.0.1");
+        cfg.listen = addr;
+        let mut state = AppState::new(cfg);
+        state.hangar_dir = root.clone();
+        state.devices = Arc::new(hangar_server::devices::Registry::new(root.join("devices.json")));
+        state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(root.join("connect"), None));
+        state.integrations = Arc::new(IntegrationsService::with_key_store(&root, Arc::new(MemoryKeyStore::new())));
+        let state = Arc::new(state);
+        let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let server_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            _dir: dir,
+            addr,
+            state,
+            calls,
+            upstream_url: format!("http://{upstream_addr}/mcp"),
+            tasks: vec![upstream_task, server_task],
+        }
+    }
+
+    fn register(&self, id: &str, url: &str) -> IntegrationConfig {
+        self.state.integrations.registry.create(IntegrationConfig {
+            id: id.into(),
+            name: format!("Integração {id}"),
+            preset: None,
+            enabled: true,
+            transport: Transport::RemoteHttp { url: url.to_owned(), header_names: Vec::new() },
+            auth: AuthConfig::None,
+            policy: PermissionPolicy::ReadFreeAskWrite,
+            pinned: false,
+            projects: Vec::new(),
+            allowed_tools: BTreeSet::new(),
+            created_at: 1.0,
+            updated_at: 1.0,
+        }).unwrap()
+    }
+
+    /// O cartão que a rodada gravaria por `assistant_propose_action`, com o `config_fingerprint` de agora.
+    fn propose(&self, config: &IntegrationConfig) -> String {
+        let arguments = json!({"title": "Corrigir login"});
+        let card = CardBody::Action {
+            integration: config.id.clone(),
+            tool: "create_issue".into(),
+            preview: format_arguments_preview(&arguments),
+            config_fingerprint: config_fingerprint(config).iter().map(|b| format!("{b:02x}")).collect(),
+            arguments,
+        };
+        let store = self.state.assistant.store(&self.state.hangar_dir).unwrap();
+        store.add_message(MessageKind::Assistant, "", None, Some(card), at()).unwrap().card.unwrap().id
+    }
+
+    async fn call(&self, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+        self.send(method, path, body, false).await
+    }
+
+    async fn send(&self, method: Method, path: &str, body: Option<Value>, guest: bool) -> (u16, Value) {
+        let mut req = client().request(method, format!("http://{}{path}", self.addr)).bearer_auth(OWNER);
+        if guest {
+            req = req.header("x-hangar-guest", "1");
+        }
+        if let Some(body) = body {
+            req = req.header("content-type", "application/json").body(body.to_string());
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status().as_u16();
+        (status, serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap_or(Value::Null))
+    }
+
+    async fn card_state(&self, id: &str) -> Value {
+        let (_, body) = self.call(Method::GET, "/api/assistant/messages", None).await;
+        body["messages"].as_array().unwrap().iter().find(|m| m["card"]["id"] == id).unwrap()["card"]["state"].clone()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    async fn shutdown(self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        self.state.integrations.shutdown().await;
+    }
+}
+
+/// Hora fixa das mensagens gravadas direto no banco: nada aqui depende do relógio.
+fn at() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&Utc)
+}
+
+fn code(body: &Value) -> &Value {
+    &body["detail"]["code"]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_refuse_guests() {
+    let scene = Scene::new().await;
+    let gh = scene.register("gh", &scene.upstream_url);
+    let card = scene.propose(&gh);
+    let approve = format!("/api/assistant/cards/{card}/approve");
+    for (method, path) in [(Method::GET, "/api/assistant"), (Method::GET, "/api/assistant/messages"),
+        (Method::PUT, "/api/assistant/settings"), (Method::POST, approve.as_str())] {
+        let (status, body) = scene.send(method.clone(), path, None, true).await;
+        assert_eq!((status, code(&body)), (403, &json!("assistant_owner_only")), "{method} {path}");
+    }
+    assert!(scene.calls().is_empty(), "o convidado não aprova nada");
+    assert_eq!(scene.card_state(&card).await, "open");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_follow_the_client_contract() {
+    let scene = Scene::new().await;
+    let (status, body) = scene.call(Method::GET, "/api/assistant", None).await;
+    assert_eq!(status, 200);
+    assert_eq!((&body["enabled"], &body["running"], &body["settings"]["configured"]), (&json!(false), &json!(false), &json!(false)));
+    assert!(body["machine"].is_string(), "{body}");
+
+    for path in ["/api/assistant/messages", "/api/assistant/run"] {
+        let body = (path == "/api/assistant/messages").then(|| json!({"text": "oi"}));
+        let (status, reply) = scene.call(Method::POST, path, body).await;
+        assert_eq!((status, code(&reply)), (409, &json!("assistant_disabled")), "{path}");
+    }
+
+    let settings = json!({"enabled": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet", "budget_usd": 0.5,
+        "notes": [{"id": "n1", "text": "nota inventada pelo corpo", "at": "2026-12-15T10:00:00Z"}]});
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(settings)).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!((&saved["configured"], &saved["enabled"], &saved["notes"]), (&json!(true), &json!(true), &json!([])));
+
+    let (status, message) = scene.call(Method::POST, "/api/assistant/messages", Some(json!({"text": "oi"}))).await;
+    assert_eq!((status, &message["kind"], &message["text"]), (200, &json!("owner"), &json!("oi")));
+    let (_, page) = scene.call(Method::GET, "/api/assistant/messages?limit=10", None).await;
+    assert_eq!(page["messages"].as_array().unwrap().last().unwrap()["id"], message["id"]);
+
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let task = CardBody::Task { title: "Revisar PR".into(), context: "PR 12".into(), cwd: None, provider: None, links: Vec::new() };
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task), at()).unwrap().card.unwrap().id;
+    let hide = format!("/api/assistant/cards/{card}/hide");
+    let (status, hidden) = scene.call(Method::POST, &hide, None).await;
+    assert_eq!((status, &hidden["state"]), (200, &json!("hidden")));
+    let (status, again) = scene.call(Method::POST, &hide, None).await;
+    assert_eq!((status, code(&again)), (409, &json!("assistant_card_not_open")));
+
+    assert_eq!(scene.call(Method::GET, "/api/assistant/rounds/apagada", None).await.0, 404);
+    let (status, note) = scene.call(Method::DELETE, "/api/assistant/notes/n1", None).await;
+    assert_eq!((status, code(&note)), (404, &json!("assistant_note_not_found")));
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_approve_sends_once() {
+    let scene = Scene::new().await;
+    let gh = scene.register("gh", &scene.upstream_url);
+    let card = scene.propose(&gh);
+    let approve = format!("/api/assistant/cards/{card}/approve");
+
+    let (status, sent) = scene.call(Method::POST, &approve, None).await;
+    assert_eq!((status, &sent["state"]), (200, &json!("sent")), "{sent}");
+    assert_eq!(scene.calls(), ["create_issue"]);
+
+    let (status, again) = scene.call(Method::POST, &approve, None).await;
+    assert_eq!((status, code(&again)), (409, &json!("assistant_card_not_open")));
+    assert_eq!(scene.calls(), ["create_issue"], "o segundo clique não envia de novo");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_refuse_a_card_the_integration_no_longer_accepts() {
+    let scene = Scene::new().await;
+    let gh = scene.register("gh", &scene.upstream_url);
+    let moved = scene.propose(&gh);
+    let read_only = scene.propose(&gh);
+
+    // Outro destino depois da proposta: o `config_fingerprint` do cartão não confere mais.
+    let other = Transport::RemoteHttp { url: format!("{}/outro", scene.upstream_url), header_names: Vec::new() };
+    scene.state.integrations.registry.update("gh", IntegrationUpdate { transport: Some(other), ..Default::default() }).unwrap();
+    let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{moved}/approve"), None).await;
+    assert_eq!((status, code(&body)), (409, &json!("assistant_card_stale")), "{body}");
+    assert_eq!(scene.card_state(&moved).await, "failed");
+
+    // Somente leitura não muda o fingerprint, e mesmo assim barra o envio.
+    let back = Transport::RemoteHttp { url: scene.upstream_url.clone(), header_names: Vec::new() };
+    scene.state.integrations.registry.update("gh", IntegrationUpdate {
+        transport: Some(back), policy: Some(PermissionPolicy::ReadOnly), ..Default::default()
+    }).unwrap();
+    let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{read_only}/approve"), None).await;
+    assert_eq!((status, code(&body)), (409, &json!("assistant_card_stale")), "{body}");
+    assert!(scene.calls().is_empty(), "nada saiu para fora");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_mark_a_send_cut_midway_as_uncertain() {
+    let entered = Arc::new(Notify::new());
+    let scene = Scene::with_upstream(Upstream { hang: Some(entered.clone()), ..Default::default() }, true).await;
+    let upstream: SocketAddr = scene.upstream_url.trim_start_matches("http://").trim_end_matches("/mcp").parse().unwrap();
+    let proxy = Proxy::start(upstream).await;
+    let gh = scene.register("gh", &format!("http://{}/mcp", proxy.addr));
+    let card = scene.propose(&gh);
+
+    let approve = {
+        let (addr, card) = (scene.addr, card.clone());
+        tokio::spawn(async move {
+            let resp = client().post(format!("http://{addr}/api/assistant/cards/{card}/approve")).bearer_auth(OWNER).send().await.unwrap();
+            (resp.status().as_u16(), resp.json::<Value>().await.unwrap())
+        })
+    };
+    entered.notified().await;
+    proxy.cut();
+    let (status, body) = approve.await.unwrap();
+    assert_eq!((status, &body["state"]), (200, &json!("uncertain")), "{body}");
+    assert!(body["error"].as_str().is_some_and(|e| !e.is_empty()), "{body}");
+    assert_eq!(scene.calls(), ["create_issue"]);
+    scene.shutdown().await;
+}

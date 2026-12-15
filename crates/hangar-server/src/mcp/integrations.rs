@@ -12,7 +12,7 @@ use axum::Router;
 use axum::http::HeaderMap;
 use hangar_integrations::{
     ApprovalError, ApprovalResolution, ClientError, DiscoveredTool, IntegrationConfig,
-    IntegrationStatus, MAX_REASON_CHARS, OpenApprovalRequest, RegistryError, SecretKeyError,
+    IntegrationStatus, MAX_REASON_CHARS, McpCallOutput, OpenApprovalRequest, RegistryError, SecretKeyError,
     SecretStoreError, ToolAccess, ToolsCache, classify_tool_access, compute_status,
     config_fingerprint, format_arguments_preview, format_origin, guard::wrap_external_result,
     truncate_preview_chars,
@@ -759,6 +759,47 @@ pub(crate) async fn execute_checked_call(
         }
     }
 
+    let integration_id = config.id.clone();
+    let output = admit_and_send(
+        st,
+        api,
+        target_session,
+        config,
+        &discovered,
+        args_value,
+        expected_config_fp,
+        waited_for_approval,
+        from_pinned_alias,
+        external_started,
+    )
+    .await?;
+    let wrapped = wrap_external_result(&integration_id, &output.text);
+    if output.is_error {
+        Ok(CallToolResult::error(vec![ContentBlock::text(wrapped)]))
+    } else {
+        Ok(CallToolResult::success(vec![ContentBlock::text(wrapped)]))
+    }
+}
+
+/// Admissão e envio de uma chamada cuja aprovação já foi decidida (`approved`): revalida o que pode ter
+/// mudado desde a leitura (compartilhamento, `enabled`, fixação, destino, projeto e política) e repete a
+/// conferência presa à trava da integração, logo antes do envio. Chamam a `integration_call`, depois do
+/// pedido de aprovação, e o Aprovar do cartão do Assistente, em que o clique do dono é a aprovação.
+/// `external_started` vira `true` quando o pedido sai para o servidor externo: erro depois disso tem efeito
+/// remoto desconhecido.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_and_send(
+    st: &AppState,
+    api: &Router,
+    target_session: Option<&str>,
+    mut config: IntegrationConfig,
+    tool: &DiscoveredTool,
+    args_value: Value,
+    expected_config_fp: [u8; 32],
+    approved: bool,
+    from_pinned_alias: bool,
+    external_started: Arc<AtomicBool>,
+) -> Result<McpCallOutput, String> {
     check_local_auth_state(st, &config).await?;
 
     // Revalidação obrigatória na admissão de todo envio (com ou sem cartão): impede TOCTOU de
@@ -789,20 +830,20 @@ pub(crate) async fn execute_checked_call(
     let admitted_access = classify_tool_access(
         config.policy,
         &config.allowed_tools,
-        discovered.read_only_hint,
-        &discovered.name,
+        tool.read_only_hint,
+        &tool.name,
     );
     match admitted_access {
         ToolAccess::Blocked => {
             return Err(format!(
                 "integration_read_only: a integração '{}' está em modo somente leitura e bloqueia a ferramenta '{}'",
-                config.id, discovered.name
+                config.id, tool.name
             ));
         }
-        ToolAccess::AskWrite if !waited_for_approval => {
+        ToolAccess::AskWrite if !approved => {
             return Err(format!(
                 "integration_approval_required: a permissão de '{}' na integração '{}' mudou e exige nova aprovação",
-                discovered.name, config.id
+                tool.name, config.id
             ));
         }
         ToolAccess::Read | ToolAccess::AllowedAlways | ToolAccess::AskWrite => {}
@@ -811,20 +852,20 @@ pub(crate) async fn execute_checked_call(
     let mut cancel_guard = CancelWarningGuard {
         st,
         integration_id: config.id.clone(),
-        tool: discovered.name.clone(),
+        tool: tool.name.clone(),
         started: external_started.clone(),
         armed: true,
     };
     let guard_rejection = Arc::new(std::sync::Mutex::new(None::<String>));
     let guard_rejection_cb = Arc::clone(&guard_rejection);
     let guard_id = config.id.clone();
-    let guard_tool = discovered.clone();
+    let guard_tool = tool.clone();
     let call_result = st
         .integrations
         .clients
         .call_tool_guarded(
             &config.id,
-            &discovered.name,
+            &tool.name,
             args_value,
             Some(expected_config_fp),
             Some(external_started),
@@ -879,7 +920,7 @@ pub(crate) async fn execute_checked_call(
                                 "integration_read_only: a ferramenta '{}' da integração '{}' exige escrita e a política atual é somente leitura",
                                 guard_tool.name, fresh.id
                             )),
-                            ToolAccess::AskWrite if !waited_for_approval => Err(format!(
+                            ToolAccess::AskWrite if !approved => Err(format!(
                                 "integration_approval_required: a permissão de '{}' na integração '{}' mudou e exige nova aprovação",
                                 guard_tool.name, fresh.id
                             )),
@@ -927,12 +968,7 @@ pub(crate) async fn execute_checked_call(
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
     }
 
-    let wrapped = wrap_external_result(&config.id, &output.text);
-    if output.is_error {
-        Ok(CallToolResult::error(vec![ContentBlock::text(wrapped)]))
-    } else {
-        Ok(CallToolResult::success(vec![ContentBlock::text(wrapped)]))
-    }
+    Ok(output)
 }
 
 pub(super) async fn list_pinned_tools(

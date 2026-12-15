@@ -106,6 +106,9 @@ struct Published {
     /// `{host}` do Connect que os apps podem usar, ou `null`; só o dono recebe.
     connect: Option<Bytes>,
     connect_seq: u64,
+    /// `{messages_changed, open_cards}` do Assistente desta máquina; só o dono recebe.
+    assistant: Option<Bytes>,
+    assistant_seq: u64,
 }
 
 /// `clients`: listas do dono (o que o Python conta como app aberto); `guests`, as da 8766 e a
@@ -124,6 +127,8 @@ pub struct ListHub {
     whatsapp: std::sync::OnceLock<OutboxFeed>,
     /// Ligado na primeira lista do dono (`events`).
     connect: std::sync::OnceLock<Arc<Supervisor>>,
+    /// O Assistente e a pasta do banco dele; ligado na primeira lista do dono (`events`).
+    assistant: std::sync::OnceLock<(Arc<crate::assistant::Assistant>, PathBuf)>,
 }
 
 impl Default for ListHub {
@@ -135,6 +140,7 @@ impl Default for ListHub {
             integrations_approvals: watch::channel(Arc::default()).1,
             whatsapp: std::sync::OnceLock::new(),
             connect: std::sync::OnceLock::new(),
+            assistant: std::sync::OnceLock::new(),
         }
     }
 }
@@ -167,6 +173,11 @@ impl ListHub {
 
     /// A primeira ligação vale: o Connect do servidor é um só.
     pub fn bind_connect(&self, supervisor: &Arc<Supervisor>) { let _ = self.connect.set(supervisor.clone()); }
+
+    /// A primeira ligação vale: o Assistente do servidor é um só.
+    pub fn bind_assistant(&self, assistant: &Arc<crate::assistant::Assistant>, hangar_dir: &Path) {
+        let _ = self.assistant.set((assistant.clone(), hangar_dir.to_path_buf()));
+    }
 
     fn subscribe(self: &Arc<Self>, list: &Arc<ListBridge>, devices: &Arc<Registry>, diag: &DiagClient, owner: bool) -> Subscription {
         let mut r = lock(&self.refs);
@@ -244,6 +255,8 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     whatsapp_outbox: Option<Arc<hangar_whatsapp::outbox::Feed>>,
     /// Host do último `connect` publicado; `None` antes do primeiro.
     connect: Option<Option<String>>,
+    /// Cartões abertos do último `assistant` publicado e se a última leitura falhou.
+    assistant: Option<usize>, assistant_failed: bool,
     notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
     work_reviews_read: Option<(u64, Arc<Vec<SessionRow>>, Arc<crate::list::facts::ListFacts>)> }
@@ -286,9 +299,11 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let mut outbox = hub.whatsapp.get().cloned();
     let review = list.work_review.get().cloned();
     let mut connect = None;
+    let mut assistant = None;
     loop {
         bind_outbox(&hub, &mut outbox);
         bind_connect(&hub, &mut connect);
+        bind_assistant(&hub, &mut assistant);
         let clients = {
             let mut r = lock(&hub.refs);
             if r.clients + r.guests == 0 {
@@ -332,6 +347,8 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
             // Aparelho novo acorda pelo `changed`; aqui a primeira publicação e o aviso lido com a trava ocupada (o
             // retrato igual não sai de novo).
             if let Some(json) = devices.current() { publish_devices(&hub.tx, &mut last, json); }
+            // Só a primeira volta: depois, quem publica é o `changed` do Assistente.
+            if last.assistant.is_none() { publish_assistant(&hub.tx, &mut last, assistant.as_ref(), false, &diag).await; }
         }
         let tick = tokio::time::Instant::now() + list.tick();
         // Até o tique, escrita numa pasta de estado reclassifica só a sessão dela.
@@ -381,6 +398,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 () = devices.changed.notified(), if clients > 0 => {
                     if let Some(json) = devices.current() { publish_devices(&hub.tx, &mut last, json); }
+                    continue;
+                }
+                () = assistant_changed(&mut assistant), if clients > 0 => {
+                    publish_assistant(&hub.tx, &mut last, assistant.as_ref(), true, &diag).await;
                     continue;
                 }
                 w = files.recv() => w,
@@ -803,6 +824,49 @@ fn publish_connect(tx: &watch::Sender<Arc<Published>>, last: &mut Last, host: Op
     tx.send_replace(Arc::new(next));
 }
 
+/// O Assistente e o aviso de mudança dele (`Assistant::changed`).
+struct AssistantFeed { assistant: Arc<crate::assistant::Assistant>, dir: PathBuf, changed: watch::Receiver<u64> }
+
+/// Lista aberta antes da primeira do dono: até a ligação, o produtor o procura a cada volta.
+fn bind_assistant(hub: &ListHub, feed: &mut Option<AssistantFeed>) {
+    if feed.is_none() {
+        *feed = hub.assistant.get().map(|(assistant, dir)| AssistantFeed { assistant: assistant.clone(), dir: dir.clone(), changed: assistant.changed() });
+    }
+}
+
+async fn assistant_changed(feed: &mut Option<AssistantFeed>) {
+    if let Some(feed) = feed && feed.changed.changed().await.is_ok() {
+        return;
+    }
+    // Sem Assistente ligado, ou sem o emissor (que vive no estado do servidor): não há o que esperar.
+    std::future::pending().await
+}
+
+/// Fora da rodada: `messages_changed` diz à tela que recarregue a conversa; a primeira publicação só conta
+/// os cartões. Toda gravação sai, mesmo com a contagem igual (mensagem nova sem cartão). Leitura com falha
+/// mantém o último publicado.
+async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, feed: Option<&AssistantFeed>, messages_changed: bool, diag: &DiagClient) {
+    let Some(feed) = feed else { return };
+    let (assistant, dir) = (feed.assistant.clone(), feed.dir.clone());
+    let read = tokio::task::spawn_blocking(move || assistant.store(&dir).and_then(|store| store.open_cards()).map(|cards| cards.len())).await;
+    let open_cards = match read {
+        Ok(Ok(count)) => count,
+        failed => {
+            let code = match failed { Ok(Err(error)) => error.code, _ => "assistant_task_failed" };
+            if !std::mem::replace(&mut last.assistant_failed, true) {
+                diag.report("rust.list_assistant", "", code, "cartões do Assistente sem leitura; vale o último publicado");
+            }
+            return;
+        }
+    };
+    last.assistant_failed = false;
+    let mut next = (**tx.borrow()).clone();
+    next.assistant = Some(sse_frame("assistant", &json!({"messages_changed": messages_changed, "open_cards": open_cards}).to_string(), None));
+    next.assistant_seq += 1;
+    last.assistant = Some(open_cards);
+    tx.send_replace(Arc::new(next));
+}
+
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o
 /// túnel cai). É o texto que o `/api/alcance` anuncia: outro faria o app nativo pedir credencial a cada lista aberta.
 fn ready_host(status: &ConnectStatus) -> Option<String> {
@@ -853,7 +917,7 @@ fn nav_entries(nav: &[(String, crate::nav_requests::Marker)]) -> Vec<(String, f6
 
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, nav: HashMap<String, f64> }
+struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -910,6 +974,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
     if let Some(c) = p.connect.as_ref().filter(|_| sent.connect != p.connect_seq) {
         sent.connect = p.connect_seq;
         out.push(c.clone());
+    }
+    if let Some(a) = p.assistant.as_ref().filter(|_| sent.assistant != p.assistant_seq) {
+        sent.assistant = p.assistant_seq;
+        out.push(a.clone());
     }
     for (name, ts, frame) in p.nav.iter() {
         if sent.nav.get(name) != Some(ts) {
@@ -1068,6 +1136,7 @@ pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
                 }
             }
             st.hub.bind_connect(&st.connect_supervisor);
+            st.hub.bind_assistant(&st.assistant, &st.hangar_dir);
             tokio::spawn(client_loop(st.hub.subscribe(&st.list, &st.devices, &st.diag, true), tx));
         }
         (Some(grant), Some(share)) => {

@@ -956,7 +956,8 @@ fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
     let _ = state.mission_notify.state.set(Arc::downgrade(&state));
     // O MCP chama as tools pelas mesmas rotas que o `hangar-send` chama: o roteador público inteiro.
     let assistant = crate::assistant::mcp::router(state.clone(), api.clone());
-    api.clone().merge(crate::mcp::router(state.clone(), api)).merge(assistant)
+    let assistant_routes = crate::assistant::http::router(state.clone(), api.clone());
+    api.clone().merge(crate::mcp::router(state.clone(), api)).merge(assistant).merge(assistant_routes)
         // Por dentro do porteiro: o login do convidado e a marca `NotOwner` já estão no pedido.
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::telemetry_hooks::count_feature))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::login_guests::gate::guard))
