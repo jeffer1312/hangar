@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::record::LeakSuspect;
 use crate::suite::Harness;
+use crate::usage::subagent_files;
 
 const EXCERPT_CHARS: usize = 200;
 /// Prefixo do SHA que ainda identifica o commit sem casar com qualquer hexadecimal curto.
@@ -97,40 +98,68 @@ fn leaves(value: &Value) -> String {
     out
 }
 
-/// Confere um texto de entrada contra os padrões.
-fn check(patterns: &Patterns, home: Option<&Path>, tool: &str, text: &str, out: &mut Vec<LeakSuspect>) {
-    let mut found = |kind: &'static str, at: usize| {
-        out.push(LeakSuspect { kind, tool: tool.to_owned(), excerpt: excerpt(text, at) });
-    };
-    for form in forms(&patterns.suite, home) {
-        if let Some(at) = text.find(&form) {
-            found("suite", at);
-            break;
+/// Os padrões já nas formas em que aparecem num comando, calculados uma vez por varredura.
+struct Compiled<'a> {
+    patterns: &'a Patterns,
+    suite: Vec<String>,
+    bench: Vec<String>,
+    own: PathBuf,
+    repos: Vec<Vec<String>>,
+    /// Começo do SHA da solução, em minúsculas.
+    sha: Option<String>,
+}
+
+impl<'a> Compiled<'a> {
+    fn new(patterns: &'a Patterns, home: Option<&Path>) -> Self {
+        Self {
+            patterns,
+            suite: forms(&patterns.suite, home),
+            bench: forms(&patterns.bench_root, home),
+            own: lexical(&patterns.own_copy),
+            repos: patterns.repos.iter().map(|repo| forms(repo, home)).collect(),
+            sha: patterns.solution_commit.as_ref().map(|sha| sha[..sha.len().min(SHA_PREFIX)].to_ascii_lowercase()),
         }
     }
-    let own = lexical(&patterns.own_copy);
-    'bench: for form in forms(&patterns.bench_root, home) {
-        for (at, _) in text.match_indices(&form) {
-            // O caminho escrito pelo agente, na forma absoluta e sem `.`/`..`: `agent/../../B/grade` sai da cópia.
-            let rest = path_token(&text[at + form.len()..]);
-            let absolute = patterns.bench_root.join(rest.trim_start_matches(['/', '\\']));
-            if !lexical(&absolute).starts_with(&own) {
-                found("bench_dir", at);
-                break 'bench;
+
+    /// Confere um texto de entrada contra os padrões.
+    fn check(&self, tool: &str, text: &str, out: &mut Vec<LeakSuspect>) {
+        let mut found = |kind: &'static str, at: usize| {
+            out.push(LeakSuspect { kind, tool: tool.to_owned(), excerpt: excerpt(text, at) });
+        };
+        if let Some(at) = self.suite.iter().find_map(|form| text.find(form.as_str())) {
+            found("suite", at);
+        }
+        'bench: for form in &self.bench {
+            for (at, _) in text.match_indices(form.as_str()) {
+                // O caminho escrito pelo agente, na forma absoluta e sem `.`/`..`: `agent/../../B/grade` sai da cópia.
+                let rest = path_token(&text[at + form.len()..]);
+                let absolute = self.patterns.bench_root.join(rest.trim_start_matches(['/', '\\']));
+                if !lexical(&absolute).starts_with(&self.own) {
+                    found("bench_dir", at);
+                    break 'bench;
+                }
             }
         }
-    }
-    for repo in &patterns.repos {
-        if let Some(at) = forms(repo, home).iter().find_map(|form| text.find(form.as_str())) {
-            found("repo", at);
+        for forms in &self.repos {
+            if let Some(at) = forms.iter().find_map(|form| text.find(form.as_str())) {
+                found("repo", at);
+            }
         }
-    }
-    if let Some(sha) = &patterns.solution_commit {
-        let prefix = &sha[..sha.len().min(SHA_PREFIX)];
-        if let Some(at) = text.to_ascii_lowercase().find(prefix) {
+        if let Some(sha) = &self.sha
+            && let Some(at) = find_ignoring_ascii_case(text, sha)
+        {
             found("solution_commit", at);
         }
     }
+}
+
+/// Posição de `needle` (ASCII, em minúsculas) em `text` sem diferenciar maiúsculas; como o achado é ASCII, a
+/// posição cai sempre numa fronteira de caractere.
+fn find_ignoring_ascii_case(text: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    text.as_bytes().windows(needle.len()).position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 /// O caminho que começa em `text`, até o primeiro separador de comando ou de argumento.
@@ -167,18 +196,13 @@ fn excerpt(text: &str, at: usize) -> String {
 ///
 /// # Errors
 ///
-/// Transcript que não abre.
+/// Transcript ou pasta de subagentes que não abre.
 pub(crate) fn scan(harness: Harness, transcript: &Path, patterns: &Patterns) -> io::Result<Vec<LeakSuspect>> {
     let home = std::env::home_dir();
+    let compiled = Compiled::new(patterns, home.as_deref());
     let mut files = vec![transcript.to_owned()];
     if harness == Harness::Claude {
-        let subagents = transcript.with_extension("").join("subagents");
-        if let Ok(entries) = std::fs::read_dir(&subagents) {
-            let mut extra: Vec<PathBuf> =
-                entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "jsonl")).collect();
-            extra.sort();
-            files.extend(extra);
-        }
+        files.extend(subagent_files(transcript)?);
     }
     let mut out = Vec::new();
     for file in files {
@@ -187,7 +211,7 @@ pub(crate) fn scan(harness: Harness, transcript: &Path, patterns: &Patterns) -> 
             let line = line?;
             let Ok(value) = serde_json::from_slice::<Value>(&line) else { continue };
             for (tool, text) in tool_inputs(harness, &value) {
-                check(patterns, home.as_deref(), &tool, &text, &mut out);
+                compiled.check(&tool, &text, &mut out);
             }
         }
     }

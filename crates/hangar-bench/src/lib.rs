@@ -19,5 +19,4 @@ mod suite;
 mod usage;
 
 pub use cli::cli;
-pub use error::Error;
-pub use suite::{Case, Competitor, FORMAT, Grade, Harness, Repo, Suite, Tests, load_case};
+pub use suite::Harness;

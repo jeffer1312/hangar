@@ -8,7 +8,7 @@ use std::sync::Arc;
 use hangar_costs::pricing::{Pricing, default_dir};
 use serde::Serialize;
 
-use crate::driver::{BenchEnv, HttpDriver};
+use crate::driver::{self, BenchEnv, HttpDriver};
 use crate::error::ExecError;
 use crate::estimate;
 use crate::grade::{self, Grading, Lists};
@@ -21,9 +21,9 @@ use crate::suite::{Case, Competitor, FORMAT, Suite, load_case, load_case_unvalid
 const USAGE: &str = "hangar-server bench case check <caso> [--validate [--write] --repo <nome>=<clone>]\n\
 hangar-server bench grade <caso> --diff <patch> --repo <nome>=<clone> [--json]\n\
 hangar-server bench run --suite <dir> --competitors a,b --repo <nome>=<clone> [--cases x,y] [--env clean|user]\n\
-    [--parallel N] [--max-usd N] [--allow-unestimated] [--keep-copies] [--competitors-file <arquivo>]\n\
+    [--parallel N] [--repeat N] [--max-usd N] [--allow-unestimated] [--keep-copies] [--competitors-file <arquivo>]\n\
 hangar-server bench run --resume <run_id> [--repo <nome>=<clone>] [--parallel N]\n\
-hangar-server bench estimate --suite <dir> --competitors a,b [--cases x,y] [--competitors-file <arquivo>]\n\
+hangar-server bench estimate --suite <dir> --competitors a,b [--cases x,y] [--repeat N] [--competitors-file <arquivo>]\n\
 hangar-server bench report <run_id> [--json]\n\
   case check: confere o formato do caso (a pasta cases/<id> de uma suíte) e imprime o resumo\n\
     --validate  roda a nota na partida e com o solution.patch e confere as listas de [tests]\n\
@@ -32,6 +32,7 @@ hangar-server bench report <run_id> [--json]\n\
   run: abre uma sessão por caso × competidor no servidor desta máquina, dá a nota e grava em ~/.hangar/bench/runs\n\
     --env        clean (padrão: sem plugins, skills, hooks e memórias do usuário) ou user\n\
     --parallel   sessões vivas ao mesmo tempo (padrão 1)\n\
+    --repeat     execuções de cada caso × competidor na mesma rodada, para medir a variação (padrão 1)\n\
     --max-usd    não começa se a estimativa passar disso (ou se houver execução sem base, salvo --allow-unestimated)\n\
     --resume     termina só as execuções sem registro de uma rodada interrompida\n\
   estimate: o custo previsto pelas rodadas anteriores, sem rodar\n\
@@ -58,7 +59,7 @@ pub fn cli(args: &[String], server: impl FnOnce() -> Result<(String, String), St
         ["run"] => match &parsed.resume {
             Some(run_id) => {
                 if parsed.suite.is_some() || !parsed.competitors.is_empty() || !parsed.cases.is_empty() || parsed.env.is_some()
-                    || parsed.max_usd.is_some() || parsed.allow_unestimated || parsed.keep_copies || parsed.competitors_file.is_some()
+                    || parsed.repeat.is_some() || parsed.max_usd.is_some() || parsed.allow_unestimated || parsed.keep_copies || parsed.competitors_file.is_some()
                 {
                     return usage_error("--resume só aceita --repo e --parallel: o resto vem do run.json");
                 }
@@ -68,7 +69,7 @@ pub fn cli(args: &[String], server: impl FnOnce() -> Result<(String, String), St
         },
         ["estimate"] => {
             if parsed.resume.is_some() || parsed.env.is_some() || parsed.parallel.is_some() || parsed.keep_copies || parsed.max_usd.is_some() || parsed.allow_unestimated {
-                return usage_error("estimate aceita --suite, --competitors, --cases e --competitors-file");
+                return usage_error("estimate aceita --suite, --competitors, --cases, --repeat e --competitors-file");
             }
             estimate_only(&parsed)
         }
@@ -115,6 +116,7 @@ struct Args {
     cases: Vec<String>,
     env: Option<BenchEnv>,
     parallel: Option<usize>,
+    repeat: Option<u32>,
     max_usd: Option<f64>,
     allow_unestimated: bool,
     keep_copies: bool,
@@ -146,11 +148,15 @@ impl Args {
                 "--cases" => parsed.cases = list(&value("--cases")?),
                 "--env" => {
                     let text = value("--env")?;
-                    parsed.env = Some(BenchEnv::parse(&text).ok_or_else(|| format!("--env {text:?}: use clean ou user"))?);
+                    parsed.env = Some(driver::parse_env(&text).ok_or_else(|| format!("--env {text:?}: use clean ou user"))?);
                 }
                 "--parallel" => {
                     let text = value("--parallel")?;
                     parsed.parallel = Some(text.parse().ok().filter(|n| *n > 0).ok_or_else(|| format!("--parallel {text:?}: use um inteiro maior que 0"))?);
+                }
+                "--repeat" => {
+                    let text = value("--repeat")?;
+                    parsed.repeat = Some(text.parse().ok().filter(|n| *n > 0).ok_or_else(|| format!("--repeat {text:?}: use um inteiro maior que 0"))?);
                 }
                 "--max-usd" => {
                     let text = value("--max-usd")?;
@@ -174,7 +180,7 @@ impl Args {
 
     fn run_flag_used(&self) -> bool {
         self.suite.is_some() || !self.competitors.is_empty() || self.competitors_file.is_some() || !self.cases.is_empty()
-            || self.env.is_some() || self.parallel.is_some() || self.max_usd.is_some() || self.allow_unestimated
+            || self.env.is_some() || self.parallel.is_some() || self.repeat.is_some() || self.max_usd.is_some() || self.allow_unestimated
             || self.keep_copies || self.resume.is_some()
     }
 }
@@ -328,10 +334,7 @@ where
     // Em disco, não no `$TMPDIR`: cada cópia leva um ambiente de dependências inteiro, e `/tmp` costuma ser tmpfs.
     let root = bench_root().map_or_else(|_| std::env::temp_dir(), |bench| bench.join("work"));
     let work = root.join(format!("cli-{}-{nanos}", std::process::id()));
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => return Err(Failure { status: "grade_error", message: format!("runtime do tokio: {error}"), exit: 1 }),
-    };
+    let runtime = runtime().map_err(|message| Failure { status: "grade_error", message, exit: 1 })?;
     let result = runtime.block_on(async {
         tokio::select! {
             result = job(work.clone()) => Some(result),
@@ -393,14 +396,29 @@ fn pick_competitors(file: &Path, wanted: &[String]) -> Result<Vec<Competitor>, S
         .collect()
 }
 
-/// Suíte, casos e competidores do `run` e do `estimate`.
-fn load_selection(parsed: &Args, root: &Path) -> Result<(Suite, Vec<Case>, Vec<Competitor>), String> {
+/// Suíte, casos e competidores do `run` e do `estimate`. `env`: o ambiente do `run`; no limpo, o competidor
+/// cujo harness não o tem é recusado aqui, antes de qualquer cópia ou `setup`.
+fn load_selection(parsed: &Args, root: &Path, env: Option<BenchEnv>) -> Result<(Suite, Vec<Case>, Vec<Competitor>), String> {
     let suite_dir = parsed.suite.as_deref().ok_or("falta --suite <dir>")?;
     let suite = Suite::load(&canonical(suite_dir)?).map_err(|error| error.to_string())?;
     let cases = load_cases(&suite, &parsed.cases)?;
     let file = parsed.competitors_file.clone().unwrap_or_else(|| root.join("competitors.toml"));
     let competitors = pick_competitors(&file, &parsed.competitors)?;
+    if env == Some(BenchEnv::Clean)
+        && let Some(refusal) = competitors.iter().find_map(driver::clean_unsupported)
+    {
+        return Err(refusal);
+    }
     Ok((suite, cases, competitors))
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|error| format!("runtime do tokio: {error}"))
+}
+
+/// O servidor desta máquina, com endereço e senha de quem chama.
+fn connect(server: impl FnOnce() -> Result<(String, String), String>) -> Result<Arc<HttpDriver>, String> {
+    server().and_then(|(base, token)| HttpDriver::new(&base, token)).map(Arc::new).map_err(|message| format!("servidor do Hangar: {message}"))
 }
 
 fn pairs(cases: &[Case], competitors: &[Competitor]) -> Vec<(String, Competitor)> {
@@ -414,9 +432,9 @@ fn fail(message: &str) -> ExitCode {
 
 fn estimate_only(parsed: &Args) -> ExitCode {
     let result = bench_root().and_then(|root| {
-        let (_suite, cases, competitors) = load_selection(parsed, &root)?;
+        let (_suite, cases, competitors) = load_selection(parsed, &root, None)?;
         let history = estimate::load_history(&root, None);
-        Ok(estimate::estimate(&pairs(&cases, &competitors), &history, &Pricing::load(&default_dir())))
+        Ok(estimate::estimate(&pairs(&cases, &competitors), &history, &Pricing::load(&default_dir()), parsed.repeat.unwrap_or(1)))
     });
     match result {
         Ok(estimate) => {
@@ -464,7 +482,8 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         Ok(root) => root,
         Err(message) => return fail(&message),
     };
-    let (suite, cases, competitors) = match load_selection(parsed, &root) {
+    let env = parsed.env.unwrap_or(BenchEnv::Clean);
+    let (suite, cases, competitors) = match load_selection(parsed, &root, Some(env)) {
         Ok(selection) => selection,
         Err(message) => return fail(&message),
     };
@@ -473,19 +492,16 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         Err(message) => return fail(&message),
     };
     let pricing = Arc::new(Pricing::load(&default_dir()));
-    let estimate = estimate::estimate(&pairs(&cases, &competitors), &estimate::load_history(&root, None), &pricing);
+    let repeat = parsed.repeat.unwrap_or(1);
+    let estimate = estimate::estimate(&pairs(&cases, &competitors), &estimate::load_history(&root, None), &pricing, repeat);
     print!("{}", estimate::text(&estimate));
     if let Some(reason) = estimate::refusal(&estimate, parsed.max_usd, parsed.allow_unestimated) {
         eprintln!("hangar-server bench: {reason}");
         return ExitCode::from(1);
     }
-    let driver = match server().and_then(|(base, token)| HttpDriver::new(&base, token)) {
-        Ok(driver) => Arc::new(driver),
-        Err(message) => return fail(&format!("servidor do Hangar: {message}")),
-    };
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => return fail(&format!("runtime do tokio: {error}")),
+    let (driver, runtime) = match connect(server).and_then(|driver| Ok((driver, runtime()?))) {
+        Ok(pair) => pair,
+        Err(message) => return fail(&message),
     };
     runtime.block_on(async move {
         let mut run_id = record::new_run_id();
@@ -504,7 +520,6 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
             _ => {}
         }
         let versions = runner::cli_versions(&runner::harnesses(&competitors)).await;
-        let env = parsed.env.unwrap_or(BenchEnv::Clean);
         let parallel = parsed.parallel.unwrap_or(1);
         let run_file = RunFile {
             format: FORMAT,
@@ -513,9 +528,10 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
             suite: SuiteInfo { path: suite.dir.to_string_lossy().into_owned(), commit, dirty },
             cases: cases.iter().map(|case| case.id.clone()).collect(),
             competitors: competitors.iter().map(record::competitor_snapshot).collect(),
-            env: env.as_str(),
+            env: env.name(),
             repos: repos.iter().map(|(name, clone)| (name.clone(), clone.to_string_lossy().into_owned())).collect(),
             parallel,
+            repeat,
             keep_copies: parsed.keep_copies,
             versions: versions.clone(),
             estimate: estimate::to_json(&estimate, parsed.max_usd),
@@ -523,8 +539,8 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         if let Err(error) = run_file.write(&paths.run_file()) {
             return fail(&format!("{}: {error}", paths.run_file().display()));
         }
-        eprintln!("hangar-server bench: rodada {run_id} ({} execuções)", cases.len() * competitors.len());
-        let plan = Arc::new(Plan { paths, suite, cases, competitors, env, repos, parallel, keep_copies: parsed.keep_copies, versions, timing: Timing::REAL, pricing });
+        eprintln!("hangar-server bench: rodada {run_id} ({} execuções)", cases.len() * competitors.len() * repeat as usize);
+        let plan = Arc::new(Plan { paths, suite, cases, competitors, env, repos, parallel, repeat, keep_copies: parsed.keep_copies, versions, timing: Timing::REAL, pricing });
         finish_run(&plan, runner::run(driver, plan.clone(), &BTreeSet::new(), runner::interrupted()).await)
     })
 }
@@ -554,14 +570,10 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
         Ok(repos) => repos,
         Err(message) => return fail(&message),
     };
-    let Some(env) = BenchEnv::parse(&saved.env) else { return fail(&format!("run.json: env {:?} desconhecido", saved.env)) };
-    let driver = match server().and_then(|(base, token)| HttpDriver::new(&base, token)) {
-        Ok(driver) => Arc::new(driver),
-        Err(message) => return fail(&format!("servidor do Hangar: {message}")),
-    };
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => return fail(&format!("runtime do tokio: {error}")),
+    let Some(env) = driver::parse_env(&saved.env) else { return fail(&format!("run.json: env {:?} desconhecido", saved.env)) };
+    let (driver, runtime) = match connect(server).and_then(|driver| Ok((driver, runtime()?))) {
+        Ok(pair) => pair,
+        Err(message) => return fail(&message),
     };
     runtime.block_on(async move {
         // Antes de ler os eventos e de fechar qualquer sessão: outro processo na mesma rodada é recusado.
@@ -585,6 +597,7 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
             env,
             repos,
             parallel: parsed.parallel.unwrap_or(saved.parallel),
+            repeat: saved.repeat,
             keep_copies: saved.keep_copies,
             versions: saved.versions,
             timing: Timing::REAL,
@@ -729,34 +742,16 @@ fn is_blank_or_comment(line: &str) -> bool {
     line.is_empty() || line.starts_with('#')
 }
 
+/// Um id por linha, para o diff do `case.toml` mostrar só o que mudou; o escape de cada um é o do `toml`.
 fn tests_block(new: &[String], passing: &[String]) -> String {
     let list = |ids: &[String]| -> String {
         if ids.is_empty() {
-            return "[]".to_owned();
+            return toml::Value::Array(Vec::new()).to_string();
         }
-        let items: String = ids.iter().map(|id| format!("    {},\n", toml_string(id))).collect();
+        let items: String = ids.iter().map(|id| format!("    {},\n", toml::Value::String(id.clone()))).collect();
         format!("[\n{items}]")
     };
     format!("[tests]\nnew = {}\npassing = {}\n", list(new), list(passing))
-}
-
-/// String básica do TOML, com aspas e barras escapadas.
-fn toml_string(text: &str) -> String {
-    let mut out = String::from('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            ch if ch.is_control() => {
-                let _ = write!(out, "\\u{:04X}", u32::from(ch));
-            }
-            ch => out.push(ch),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn summary(suite: &Suite, case: &Case) -> String {
@@ -811,9 +806,10 @@ mod tests {
 
     #[test]
     fn tests_table_is_appended_when_missing() {
-        let text = rewrite_tests(CASE, &ids(&["t::a[x\"y]"]), &[]).unwrap();
+        let text = rewrite_tests(CASE, &ids(&["t::a[x\"y]", "t::b[\r\u{7f}]"]), &[]).unwrap();
         assert!(text.starts_with(CASE), "{text}");
-        assert!(text.ends_with("\n[tests]\nnew = [\n    \"t::a[x\\\"y]\",\n]\npassing = []\n"), "{text}");
+        // Aspas duplas viram string literal; CR e DEL saem escapados, e a releitura confere os dois.
+        assert!(text.ends_with("\n[tests]\nnew = [\n    't::a[x\"y]',\n    \"t::b[\\r\\u007F]\",\n]\npassing = []\n"), "{text}");
     }
 
     #[test]
@@ -856,7 +852,9 @@ mod tests {
     #[test]
     fn run_flags_parse_and_stay_out_of_the_other_commands() {
         let parsed = Args::parse(&ids(&["run", "--suite", "/s", "--competitors", "a, b,", "--cases", "X", "--env", "user",
-            "--parallel", "2", "--max-usd", "3.5", "--allow-unestimated", "--keep-copies"])).unwrap();
+            "--parallel", "2", "--repeat", "3", "--max-usd", "3.5", "--allow-unestimated", "--keep-copies"])).unwrap();
+        assert_eq!(parsed.repeat, Some(3));
+        assert!(Args::parse(&ids(&["run", "--repeat", "0"])).unwrap_err().contains("maior que 0"));
         assert_eq!((parsed.competitors.as_slice(), parsed.cases.as_slice()), (ids(&["a", "b"]).as_slice(), ids(&["X"]).as_slice()));
         assert_eq!((parsed.env, parsed.parallel, parsed.max_usd), (Some(BenchEnv::User), Some(2), Some(3.5)));
         assert!(parsed.allow_unestimated && parsed.keep_copies && parsed.run_flag_used());

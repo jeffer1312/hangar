@@ -347,6 +347,16 @@ fn a_bench_session_does_not_continue_alone_nor_keep_a_preference() {
     assert!(normal.spec.bench_env.is_none() && !normal.spec.auto_continue_off && normal.remember_provider, "omitido = sessão normal");
 }
 
+/// A marca lida do sidecar: só os dois nomes valem; ausente, nula, desconhecida ou de outro tipo = sessão normal.
+#[test]
+fn the_bench_mark_is_read_from_the_sidecar_by_name() {
+    assert_eq!(BenchEnv::of_meta(&json!({"bench_env": "clean"})), Some(BenchEnv::Clean));
+    assert_eq!(BenchEnv::of_meta(&json!({"bench_env": "user"})), Some(BenchEnv::User));
+    for meta in [json!({}), json!({"bench_env": null}), json!({"bench_env": "sujo"}), json!({"bench_env": true}), json!(null)] {
+        assert_eq!(BenchEnv::of_meta(&meta), None, "{meta}");
+    }
+}
+
 #[test]
 fn the_clean_bench_refuses_what_brings_back_someones_environment() {
     let open = |extra: serde_json::Value, env: &str| {

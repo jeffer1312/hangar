@@ -167,6 +167,10 @@ impl BenchEnv {
     pub fn name(self) -> &'static str {
         match self { Self::Clean => "clean", Self::User => "user" }
     }
+
+    /// A marca gravada no sidecar da sessão (`bench_env`). Ausente ou valor desconhecido = sessão normal: a única
+    /// leitura do sidecar, para o lançador e o spec remontado não divergirem sobre o que é bancada.
+    pub fn of_meta(meta: &Value) -> Option<Self> { Self::deserialize(&meta["bench_env"]).ok() }
 }
 
 impl AccountSource {

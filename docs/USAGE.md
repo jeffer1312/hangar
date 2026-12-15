@@ -1379,6 +1379,8 @@ instalado em `~/.local/bin` junto com o `hangar-send`. `hangar-bench --help` lis
 hangar-bench estimate --suite ~/suites/app --competitors cc-opus,codex          # custo previsto, sem rodar
 hangar-bench run --suite ~/suites/app --competitors cc-opus,codex \
   --repo app=$HOME/Projetos/app --cases CASE-1,CASE-2 --max-usd 5
+hangar-bench run --suite ~/suites/app --competitors cc-opus --repo app=$HOME/Projetos/app \
+  --repeat 3                                                                    # 3 vezes cada caso: variação de referência
 hangar-bench run --resume <run_id> --repo app=$HOME/Projetos/app             # termina o que faltou
 hangar-bench report <run_id>                                                  # placar (--json para máquina)
 ```

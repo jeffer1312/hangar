@@ -22,7 +22,7 @@ Todo arquivo TOML recusa campo desconhecido. `format = 1` é obrigatório no `su
 
 ~/.hangar/bench/
   competitors.toml                  competidores do usuário
-  runs/<run_id>/run.json            rodada: suíte (caminho + commit), competidores, ambiente, versões, estimativa
+  runs/<run_id>/run.json            rodada: suíte (caminho + commit), competidores, ambiente, repeat, versões, estimativa
   runs/<run_id>/events.jsonl        um evento por fase, em append
   runs/<run_id>/exec/<exec_id>/     prompt.md, reply.md, diff.patch, junit.xml, grade.log, record.json
   work/<run_id>/<exec_id>/{agent,grade}/   cópias; apagadas depois da nota (salvo --keep-copies)
@@ -65,6 +65,7 @@ passing = ["tests.test_x::test_b"]                # passam nos dois
 
 - `grade.command` roda por shell (`sh -c` no Unix, `cmd /C` no Windows) e precisa de `{junit}`, que o
   Hangar troca pelo caminho do JUnit XML, já escapado. O código de saída não decide a nota.
+- `id` é o nome da pasta `cases/<id>`: `--cases` e `--resume` acham o caso pela pasta; outro id é recusado.
 - Id do teste = `classname::name` do JUnit (pytest: `tests.api.test_x.TestY::test_z[p]`).
 - O `prompt.md` é recusado se tiver algum trecho de `forbidden_in_prompt`.
 
@@ -74,7 +75,7 @@ passing = ["tests.test_x::test_b"]                # passam nos dois
 [[competitor]]
 id = "cc-opus"                     # estável: agrupa o histórico (estimativa); não se repete
 name = "Claude Code · Opus"
-harness = "claude"                 # claude | codex | antigravity
+harness = "claude"                 # claude | codex | antigravity (este só com --env user)
 model = "claude-opus-5-5"
 effort = "high"                    # opcional
 account = "~/.claude-outra"        # opcional: config_dir (claude), codex_account (codex), conta do agy
@@ -99,7 +100,7 @@ effort = "high"
 ## record.json (uma execução)
 
 ```json
-{"format":1,"run_id":"…","exec_id":"…","case":"CASE-1","competitor":{"…snapshot…":"…"},"env":"clean|clean_partial|user",
+{"format":1,"run_id":"…","exec_id":"…","case":"CASE-1","competitor":{"…snapshot…":"…"},"repeat":1,"env":"clean|clean_partial|user",
  "env_left_on":[],"env_removed":[],
  "status":"ok|timeout|asked|agent_error|account_limit|setup_error|grade_error|invalid",
  "invalid_reason":null,
@@ -111,7 +112,7 @@ effort = "high"
  "turns":17,"files_changed":[{"path":"app/x.py","status":"M"}],
  "effective":{"model":"claude-opus-5-5","effort":"high","permission":"bypassPermissions","code_mode":false,"cli_version":"…"},
  "tokens_scope":"all|main","grade_note":null,
- "leak_suspects":[{"kind":"suite_path","tool":"Bash","excerpt":"…"}],"session":"bench-…","transcript":"<caminho>",
+ "leak_suspects":[{"kind":"suite","tool":"Bash","excerpt":"…"}],"session":"bench-…","transcript":"<caminho>",
  "base_sha":"…","reply_file":"reply.md"}
 ```
 
@@ -126,11 +127,29 @@ effort = "high"
   (`tokens_scope: "all"`); Codex e Antigravity contam só a conversa principal (`"main"`).
 - `grade_note: "setup_failed_after_agent_diff"`: o `setup` passou na cópia do agente e falhou na da nota (culpa do
   diff): a execução tem nota, com todos os testes novos e já passando contados como falha.
-- `leak_suspects`: entrada de ferramenta que citou a suíte, `~/.hangar/bench` fora da própria cópia, um `--repo` ou o
-  `solution_commit` (`kind`, ferramenta e trecho). Não anula a execução.
+- `leak_suspects`: entrada de ferramenta que citou a suíte (`kind: "suite"`), `~/.hangar/bench` fora da própria cópia
+  (`"bench_dir"`), um `--repo` (`"repo"`) ou o `solution_commit` (`"solution_commit"`), com a ferramenta e o
+  trecho; uma por ferramenta e tipo. Não anula a execução.
 - Média do competidor = média simples de `pct` das execuções com nota (`ok`, `timeout`, `asked`).
   `setup_error`, `grade_error`, `account_limit`, `agent_error` e `invalid` ficam sem nota, e o placar diz
   quantas e por quê.
+
+## Repetição (`run --repeat N`)
+
+Cada caso × competidor roda N vezes na mesma rodada (padrão 1), para medir a variação de referência.
+`run.json` grava `"repeat": N`, e o `--resume` usa o gravado. Com N > 1, o `exec_id` e o nome da sessão
+ganham a repetição (`<caso>__<competidor>__r2`, `bench-…-<caso>-<competidor>-r2`); com N = 1 ficam como sempre.
+O `record.json` diz qual é a repetição em `repeat` (1 quando N = 1). A estimativa multiplica cada par por N.
+
+No placar, com duas ou mais execuções com nota do mesmo competidor no mesmo caso:
+- a nota do caso é a média das repetições com nota, e a média do competidor é a média simples das notas por
+  caso (o caso repetido não pesa mais que os outros);
+- a **variação observada** de um caso é a maior `pct` menos a menor; no competidor, a média dessas diferenças e
+  a maior delas. No `--json`: `variation_by_case` (`{"<caso>": diferença}`) e
+  `variation: {"mean", "max", "n_cases"}` no competidor; `runs` e `variation` na célula do caso;
+- um teste só é suspeito se cada competidor comparado falhou nele em todas as repetições comparadas dele.
+
+Sem repetição, a saída do placar não muda.
 
 ## events.jsonl
 

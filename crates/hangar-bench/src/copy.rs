@@ -111,7 +111,6 @@ pub async fn prepare(clone: &Path, case: &Case, dest: &Path) -> Result<PreparedC
 /// # Errors
 ///
 /// `git add` ou `git diff` que falhou (o agente apagou o `.git`, por exemplo).
-#[allow(dead_code, reason = "chamado pela rodada (runner.rs)")]
 pub async fn agent_diff(copy: &PreparedCopy) -> Result<Vec<u8>, ExecError> {
     git(&copy.dir, ["add", "-A"]).await?;
     git(&copy.dir, [
@@ -267,14 +266,10 @@ pub(crate) fn io_error(path: &Path, source: io::Error) -> ExecError {
 
 /// Apaga arquivo, link ou pasta; o que não existe já está apagado.
 pub(crate) fn remove_entry(path: &Path) -> Result<(), ExecError> {
-    let result = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-        // Link para pasta no Windows sai com `remove_dir`.
-        Ok(_) => std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    };
-    result.map_err(|source| io_error(path, source))
+    match hangar_core::fs::remove_tree(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_error(path, error)),
+        _ => Ok(()),
+    }
 }
 
 /// `git` do bench: sem a configuração global e do sistema, sem hooks, identidade e data fixas e o

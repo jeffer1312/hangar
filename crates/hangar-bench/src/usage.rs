@@ -3,10 +3,9 @@
 //! As linhas saem das mesmas dobras da tela de custos (`ClaudeFold`, `codex::new_fold`, `new_agy_fold`),
 //! alimentadas em memória: a bancada não grava no índice de custos do usuário. Modelo, esforço e permissão
 //! efetivos vêm do `turn_facts` lendo a conversa inteira como um turno só.
-use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hangar_costs::claude::ClaudeFold;
@@ -18,7 +17,6 @@ use hangar_costs::{codex, session_cost, simple};
 use hangar_transcript::Provider;
 use hangar_transcript::turn_facts::read_turn;
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::suite::Harness;
 
@@ -85,14 +83,14 @@ pub(crate) fn read(harness: Harness, transcript: &Path, engine: bool, pricing: &
             (rows, turns, Provider::ClaudeHeadless, "all")
         }
         Harness::Codex => {
-            let mut counter = CodexTurns::default();
-            let rows = fold_file(transcript, codex::new_fold(transcript), |line| counter.line(line))?;
-            (rows, counter.total(), Provider::Codex, "main")
+            let mut fold = feed(transcript, codex::new_fold(transcript))?;
+            let turns = fold.responses();
+            (fold.close().costs, turns, Provider::Codex, "main")
         }
         Harness::Antigravity => {
-            let mut turns = 0;
-            let rows = fold_file(transcript, simple::new_agy_fold(transcript), |line| turns += u64::from(agy_response(line)))?;
-            (rows, turns, Provider::Antigravity, "main")
+            let mut fold = feed(transcript, simple::new_agy_fold(transcript))?;
+            let turns = fold.responses();
+            (fold.close().costs, turns, Provider::Antigravity, "main")
         }
     };
     // Acima do teto do `turn_facts` o recorte é recusado como dado inválido: tokens e custo continuam valendo.
@@ -105,7 +103,7 @@ pub(crate) fn read(harness: Harness, transcript: &Path, engine: bool, pricing: &
         tokens: sum(&rows),
         tokens_scope: scope,
         cost: cost(rows, engine, pricing),
-        turns,
+        turns: u64::try_from(turns).unwrap_or(u64::MAX),
         effective,
     })
 }
@@ -120,128 +118,46 @@ pub(crate) fn check_effort(requested: Option<&str>, effective: Option<&str>) -> 
     }
 }
 
+/// Os transcripts dos subagentes de uma conversa do Claude (`<id>/subagents/*.jsonl`), em ordem.
+///
+/// # Errors
+/// Pasta de subagentes ilegível: o uso e a varredura sairiam parciais com cara de completos.
+pub(crate) fn subagent_files(transcript: &Path) -> io::Result<Vec<PathBuf>> {
+    let listing = list_dir(&transcript.with_extension("").join("subagents"), |name| name.ends_with(".jsonl"), &mut Vec::new());
+    match listing.unread.first() {
+        Some(path) => Err(io::Error::other(format!("subagente ilegível em {}", path.display()))),
+        None => Ok(listing.files),
+    }
+}
+
 /// O transcript e os subagentes dele, cada um na sua dobra; tokens e custo somam todos. As respostas contam
 /// só a conversa principal, para comparar com o Codex e o agy, que não somam as filhas.
-fn claude_rows(transcript: &Path) -> io::Result<(Vec<UsageRow>, u64)> {
-    let subagents = list_dir(&transcript.with_extension("").join("subagents"), |n| n.ends_with(".jsonl"), &mut Vec::new());
-    // Subagente ilegível daria um uso parcial com cara de completo.
-    if let Some(path) = subagents.unread.first() {
-        return Err(io::Error::other(format!("subagente ilegível em {}", path.display())));
-    }
+fn claude_rows(transcript: &Path) -> io::Result<(Vec<UsageRow>, usize)> {
+    let subagents = subagent_files(transcript)?;
     let id = |path: &Path| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let mut counter = ClaudeTurns::default();
-    let mut rows = fold_file(transcript, ClaudeFold::new(id(transcript), false, false), |line| counter.line(line))?;
-    for path in subagents.files {
-        rows.extend(fold_file(&path, ClaudeFold::new(id(&path), true, true), |_| {})?);
+    let mut main = feed(transcript, ClaudeFold::new(id(transcript), false, false))?;
+    let turns = main.responses();
+    let mut rows = main.close().costs;
+    for path in subagents {
+        rows.extend(feed(&path, ClaudeFold::new(id(&path), true, true))?.close().costs);
     }
     // Mesmo tratamento das linhas Claude do relatório de custos.
     rows.retain(|row| !IGNORADOS.contains(&hangar_transcript::py::strip(&row.model)));
     for row in &mut rows { row.model = hangar_transcript::py::strip(&row.model).to_owned(); }
-    Ok((rows, counter.seen.len() as u64))
+    Ok((rows, turns))
 }
 
-/// Alimenta a dobra com cada linha do arquivo (a última, sem quebra, também) e devolve as linhas de custo.
-fn fold_file<F: Fold>(path: &Path, mut fold: F, mut also: impl FnMut(&[u8])) -> io::Result<Vec<UsageRow>> {
+/// Alimenta a dobra com cada linha do arquivo (a última, sem quebra, também); quem chama conta as respostas
+/// e fecha.
+fn feed<F: Fold>(path: &Path, mut fold: F) -> io::Result<F> {
     let mut reader = BufReader::new(File::open(path)?);
     let mut line = Vec::new();
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 { break; }
         fold.line(&line);
-        also(&line);
     }
-    Ok(fold.close().costs)
-}
-
-/// Respostas do Claude com uso, pela chave `(requestId, message.id)` (sem id, a própria linha). A cópia da
-/// última resposta do pai que abre um fork (depois de `fork-context-ref`, até o primeiro `user`) não conta,
-/// como no `ClaudeFold`.
-#[derive(Default)]
-struct ClaudeTurns {
-    seen: HashSet<(Value, Value)>,
-    fork_head: bool,
-    number: usize,
-}
-
-impl ClaudeTurns {
-    fn line(&mut self, raw: &[u8]) {
-        self.number += 1;
-        if !(contains(raw, b"\"assistant\"") || contains(raw, b"\"user\"") || contains(raw, b"\"fork-context-ref\"")) { return; }
-        let Ok(line) = serde_json::from_slice::<Value>(raw) else { return };
-        match line["type"].as_str() {
-            Some("fork-context-ref") => { self.fork_head = true; return; }
-            Some("user") => self.fork_head = false,
-            _ if self.fork_head => return,
-            _ => {}
-        }
-        if line["type"] != "assistant" || !line["message"]["usage"].is_object() { return; }
-        let model = line["message"]["model"].as_str().unwrap_or("");
-        if IGNORADOS.contains(&hangar_transcript::py::strip(model)) { return; }
-        let id = &line["message"]["id"];
-        let key = if id.as_str().is_some_and(|id| !id.is_empty()) {
-            (line["requestId"].clone(), id.clone())
-        } else {
-            (Value::Null, Value::from(self.number))
-        };
-        self.seen.insert(key);
-    }
-}
-
-/// Respostas do Codex com uso próprio: `token_usage_record` da conversa dona, uma por `response_id`; versão
-/// sem esse registro conta cada `token_count` cujo total mudou.
-#[derive(Default)]
-struct CodexTurns {
-    thread: Option<String>,
-    responses: HashSet<String>,
-    unnamed: u64,
-    counts: u64,
-    last_total: Option<Value>,
-}
-
-impl CodexTurns {
-    fn line(&mut self, raw: &[u8]) {
-        if !(contains(raw, b"session_meta") || contains(raw, b"token_usage_record") || contains(raw, b"token_count")) { return; }
-        let Ok(line) = serde_json::from_slice::<Value>(raw) else { return };
-        let payload = &line["payload"];
-        match line["type"].as_str() {
-            Some("session_meta") if self.thread.is_none() => {
-                self.thread = payload["id"].as_str().or_else(|| payload["session_id"].as_str()).map(str::to_owned);
-            }
-            Some("token_usage_record") if payload["usage"].is_object() => {
-                let thread = payload["thread_id"].as_str().filter(|t| !t.is_empty());
-                if thread.is_some_and(|t| self.thread.as_deref().is_some_and(|own| own != t)) { return; }
-                match payload["response_id"].as_str().filter(|id| !id.is_empty()) {
-                    Some(id) => { self.responses.insert(id.to_owned()); }
-                    None => self.unnamed += 1,
-                }
-            }
-            Some("event_msg") if payload["type"] == "token_count" => {
-                let total = &payload["info"]["total_token_usage"];
-                if total.is_object() && self.last_total.as_ref() != Some(total) {
-                    self.last_total = Some(total.clone());
-                    self.counts += 1;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn total(&self) -> u64 {
-        let records = self.responses.len() as u64 + self.unnamed;
-        if records > 0 { records } else { self.counts }
-    }
-}
-
-/// Resposta do agy com tokens, o mesmo critério da dobra dele.
-fn agy_response(raw: &[u8]) -> bool {
-    if !contains(raw, b"PLANNER_RESPONSE") { return false; }
-    let Ok(line) = serde_json::from_slice::<Value>(raw) else { return false };
-    line["type"] == "PLANNER_RESPONSE"
-        && ["input_tokens", "cache_read_tokens", "output_tokens"].iter().any(|key| line[*key].is_number())
-}
-
-fn contains(raw: &[u8], needle: &[u8]) -> bool {
-    raw.windows(needle.len()).any(|part| part == needle)
+    Ok(fold)
 }
 
 fn sum(rows: &[UsageRow]) -> Tokens {
@@ -280,7 +196,7 @@ fn cost(mut rows: Vec<UsageRow>, engine: bool, pricing: &Pricing) -> Cost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::io::Write;
 
     fn write_lines(path: &Path, lines: &[Value]) {

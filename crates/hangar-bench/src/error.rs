@@ -34,6 +34,9 @@ pub enum Error {
     /// Id que vira nome de pasta e de sessão: só letras, dígitos, `.`, `_` e `-`.
     #[error("{}: {field} {value:?} só aceita letras, dígitos, '.', '_' e '-' (até 40)", .file.display())]
     BadId { file: PathBuf, field: &'static str, value: String },
+    /// `--cases` e `--resume` acham o caso pela pasta `cases/<id>`; outro id ali seria outro caso.
+    #[error("{}: id {id:?} precisa ser o nome da pasta do caso ({folder:?})", .file.display())]
+    IdNotFolder { file: PathBuf, id: String, folder: String },
     /// O mesmo teste duas vezes (ou em `new` e `passing`) seria contado em dobro.
     #[error("{}: teste {id:?} repetido em [tests]", .file.display())]
     DuplicateTest { file: PathBuf, id: String },

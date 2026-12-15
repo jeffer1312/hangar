@@ -8,18 +8,19 @@ use std::path::Path;
 use hangar_costs::pricing::Pricing;
 use hangar_costs::py::LocalTs;
 use hangar_costs::rows::UsageRow;
-use hangar_costs::session_cost;
+use hangar_costs::session_cost::{self, SessionCost};
 use serde::Serialize;
 use serde_json::Value;
 
-/// Status com nota: só eles entram na média (contrato em `docs/bench/formato.md`).
-const GRADED: [&str; 3] = ["ok", "timeout", "asked"];
+use crate::record::graded;
 
 /// Uma execução lida do `record.json`, tolerante a campo ausente (rodada importada, formato antigo).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Exec {
     pub case: String,
     pub competitor: CompetitorInfo,
+    /// Qual repetição do par (`--repeat`); registro sem o campo é a única.
+    pub repeat: u64,
     pub env: String,
     pub env_left_on: Vec<String>,
     pub env_removed: Vec<String>,
@@ -110,6 +111,7 @@ pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
     Some(Exec {
         case: record["case"].as_str()?.to_owned(),
         competitor: CompetitorInfo::from_value(&record["competitor"])?,
+        repeat: record["repeat"].as_u64().unwrap_or(1),
         env: text_of(&record["env"]).unwrap_or_else(|| "?".to_owned()),
         env_left_on: strings(&record["env_left_on"]),
         env_removed: strings(&record["env_removed"]),
@@ -130,12 +132,12 @@ pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
 
 impl Exec {
     fn graded(&self) -> Option<(f64, u64)> {
-        if GRADED.contains(&self.status.as_str()) { self.score } else { None }
+        if graded(&self.status) { self.score } else { None }
     }
 
     /// Por que a execução ficou sem nota: o status, com o motivo do `invalid`; status com nota e sem `score` também.
     fn ungraded_reason(&self) -> String {
-        match (&self.invalid_reason, GRADED.contains(&self.status.as_str())) {
+        match (&self.invalid_reason, graded(&self.status)) {
             (_, true) => format!("{} sem score no registro", self.status),
             (Some(reason), false) => format!("{} ({reason})", self.status),
             (None, false) => self.status.clone(),
@@ -182,7 +184,7 @@ fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
     if exec.cost_null_reason.as_deref() == Some("engine_model_unknown") {
         return none("engine_model_unknown".to_owned());
     }
-    let Some([input, cache_read, cache_write, output]) = exec.tokens else {
+    let Some(tokens) = exec.tokens else {
         return none(exec.cost_null_reason.clone().unwrap_or_else(|| "no_tokens".to_owned()));
     };
     // Em motor, o modelo efetivo do transcript pode ser o apelido da Anthropic; o pedido é o do provedor.
@@ -190,12 +192,25 @@ fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
         (None, Some(model)) => model.clone(),
         _ => exec.competitor.model.clone(),
     };
-    // O registro não separa o cache de 1 h: toda escrita sai pela tarifa de 5 min, como na estimativa.
+    let estimate = price(&model, tokens, pricing);
+    match estimate.cost_usd {
+        Some(usd) => ExecCost { usd: Some(usd), source: Some("table_estimate"), null_reason: None },
+        None if !estimate.has_usage => none("no_usage".to_owned()),
+        None => {
+            let models = if estimate.missing_models.is_empty() { model } else { estimate.missing_models.join(", ") };
+            none(format!("missing_models: {models}"))
+        }
+    }
+}
+
+/// Tokens de uma execução (`[input, cache_read, cache_write, output]`) pela tabela. O registro não separa o cache
+/// de 1 h: toda escrita sai pela tarifa de 5 min.
+pub(crate) fn price(model: &str, [input, cache_read, cache_write, output]: [i64; 4], pricing: &Pricing) -> SessionCost {
     let row = UsageRow {
         ts: LocalTs(0),
         source: "bench".to_owned(),
         provider: String::new(),
-        model: model.clone(),
+        model: model.to_owned(),
         project: String::new(),
         session_id: String::new(),
         input,
@@ -210,15 +225,7 @@ fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
         regravado: 0,
         regravado_1h: 0,
     };
-    let estimate = session_cost::estimate_rows(vec![row], pricing);
-    match estimate.cost_usd {
-        Some(usd) => ExecCost { usd: Some(usd), source: Some("table_estimate"), null_reason: None },
-        None if !estimate.has_usage => none("no_usage".to_owned()),
-        None => {
-            let models = if estimate.missing_models.is_empty() { model } else { estimate.missing_models.join(", ") };
-            none(format!("missing_models: {models}"))
-        }
-    }
+    session_cost::estimate_rows(vec![row], pricing)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -249,7 +256,8 @@ pub(crate) struct CompetitorRow {
     pub env: Vec<EnvMark>,
     pub executions: usize,
     pub graded: usize,
-    /// Média simples de `pct` das execuções com nota, uma casa.
+    /// Média simples, uma casa, das notas por caso; com `--repeat`, a nota do caso é a média das repetições com
+    /// nota, e o caso repetido não pesa mais que os outros.
     pub mean_pct: Option<f64>,
     pub regressions: u64,
     /// Só das execuções com nota.
@@ -260,6 +268,19 @@ pub(crate) struct CompetitorRow {
     pub ungraded_by_status: BTreeMap<String, usize>,
     /// Casos da rodada sem `record.json` deste competidor (rodada interrompida).
     pub missing_cases: Vec<String>,
+    /// Por caso com duas ou mais execuções com nota: a maior `pct` menos a menor.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub variation_by_case: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variation: Option<Variation>,
+}
+
+/// A variação observada entre repetições do mesmo competidor: a média e a maior das diferenças por caso.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct Variation {
+    pub mean: f64,
+    pub max: f64,
+    pub n_cases: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -270,6 +291,13 @@ pub(crate) struct Cell {
     pub cost: ExecCost,
     pub agent_s: Option<u64>,
     pub grade_note: Option<String>,
+    /// Com repetição: quantas execuções a célula junta (a nota é a média das com nota, o custo a soma, o tempo a
+    /// média e as regressões a maior).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs: Option<usize>,
+    /// Com duas ou mais execuções com nota: a maior `pct` menos a menor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variation: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -282,7 +310,8 @@ pub(crate) struct CaseRow {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct SuspectCase {
     pub case: String,
-    /// Competidores cuja nota no caso entrou na comparação (com nota e sem `grade_note`).
+    /// Competidores cuja nota no caso entrou na comparação (com nota e sem `grade_note`). Com repetição, o
+    /// competidor só conta como falho num teste que falhou em todas as repetições comparadas dele.
     pub compared: usize,
     pub competitors: usize,
     pub tests: Vec<String>,
@@ -336,8 +365,9 @@ pub(crate) fn load(run_dir: &Path) -> Result<Loaded, String> {
             .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|error| error.to_string()))
             .and_then(|value| parse_record(&value).ok_or_else(|| "sem case ou competitor.id".to_owned()));
         match parsed {
-            Ok(exec) if execs.iter().any(|seen| seen.case == exec.case && seen.competitor.id == exec.competitor.id) => {
-                unreadable.push(format!("{}: registro repetido de {} × {}", path.display(), exec.case, exec.competitor.id));
+            Ok(exec) if execs.iter().any(|seen| seen.case == exec.case && seen.competitor.id == exec.competitor.id && seen.repeat == exec.repeat) => {
+                let repeat = if exec.repeat > 1 { format!(" (repetição {})", exec.repeat) } else { String::new() };
+                unreadable.push(format!("{}: registro repetido de {} × {}{repeat}", path.display(), exec.case, exec.competitor.id));
             }
             Ok(exec) => execs.push(exec),
             Err(reason) => unreadable.push(format!("{}: {reason}", path.display())),
@@ -380,24 +410,66 @@ pub(crate) fn build(run_id: &str, run: &Value, execs: &[Exec], unreadable: Vec<S
 }
 
 fn case_row(case: &str, execs: &[Exec], costs: &[ExecCost]) -> CaseRow {
-    let cells = execs
-        .iter()
-        .zip(costs)
-        .filter(|(exec, _)| exec.case == case)
-        .map(|(exec, cost)| {
-            let graded = exec.graded();
-            let cell = Cell {
-                status: exec.status.clone(),
-                pct: graded.map(|(pct, _)| pct),
-                regressions: graded.map(|(_, regressions)| regressions),
-                cost: cost.clone(),
-                agent_s: exec.agent_s,
-                grade_note: exec.grade_note.clone(),
-            };
-            (exec.competitor.id.clone(), cell)
-        })
-        .collect();
+    let mut groups: BTreeMap<String, Vec<(&Exec, &ExecCost)>> = BTreeMap::new();
+    for (exec, cost) in execs.iter().zip(costs).filter(|(exec, _)| exec.case == case) {
+        groups.entry(exec.competitor.id.clone()).or_default().push((exec, cost));
+    }
+    let cells = groups.into_iter().map(|(id, runs)| (id, cell(&runs))).collect();
     CaseRow { case: case.to_owned(), cells }
+}
+
+/// A célula de um competidor num caso; com uma execução, ela como está no registro.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "poucas execuções, tempo em segundos")]
+fn cell(runs: &[(&Exec, &ExecCost)]) -> Cell {
+    let graded: Vec<(&Exec, (f64, u64))> = runs.iter().filter_map(|(exec, _)| exec.graded().map(|grade| (*exec, grade))).collect();
+    let (first, first_cost) = runs[0];
+    if runs.len() == 1 {
+        let grade = first.graded();
+        return Cell {
+            status: first.status.clone(),
+            pct: grade.map(|(pct, _)| pct),
+            regressions: grade.map(|(_, regressions)| regressions),
+            cost: first_cost.clone(),
+            agent_s: first.agent_s,
+            grade_note: first.grade_note.clone(),
+            runs: None,
+            variation: None,
+        };
+    }
+    let pcts: Vec<f64> = graded.iter().map(|(_, (pct, _))| *pct).collect();
+    let priced: Vec<&ExecCost> = runs.iter().map(|(_, cost)| *cost).filter(|cost| cost.usd.is_some()).collect();
+    let cost = if priced.is_empty() {
+        first_cost.clone()
+    } else {
+        let estimated = priced.iter().any(|cost| cost.source == Some("table_estimate"));
+        ExecCost {
+            usd: Some(priced.iter().filter_map(|cost| cost.usd).sum()),
+            source: Some(if estimated { "table_estimate" } else { "record" }),
+            null_reason: None,
+        }
+    };
+    let times: Vec<u64> = graded.iter().filter_map(|(exec, _)| exec.agent_s).collect();
+    Cell {
+        // O status da primeira com nota; sem nenhuma, o da primeira.
+        status: graded.first().map_or(first, |(exec, _)| *exec).status.clone(),
+        pct: mean_tenths(&pcts),
+        regressions: graded.iter().map(|(_, (_, regressions))| *regressions).max(),
+        cost,
+        agent_s: (!times.is_empty()).then(|| (times.iter().sum::<u64>() as f64 / times.len() as f64).round() as u64),
+        grade_note: runs.iter().find_map(|(exec, _)| exec.grade_note.clone()),
+        runs: Some(runs.len()),
+        variation: spread(&pcts),
+    }
+}
+
+/// A maior nota menos a menor, uma casa; com menos de duas, nada.
+fn spread(pcts: &[f64]) -> Option<f64> {
+    if pcts.len() < 2 {
+        return None;
+    }
+    let max = pcts.iter().copied().fold(f64::MIN, f64::max);
+    let min = pcts.iter().copied().fold(f64::MAX, f64::min);
+    Some(((max - min) * 10.0).round() / 10.0)
 }
 
 #[allow(clippy::cast_precision_loss, reason = "poucas execuções")]
@@ -431,14 +503,31 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
             .collect(),
     };
     let times: Vec<u64> = graded.iter().filter_map(|(_, _, time)| *time).collect();
-    let pcts: Vec<f64> = graded.iter().map(|(pct, _, _)| *pct).collect();
+    // A nota de cada caso é a média das repetições com nota: o caso repetido não pesa mais que os outros.
+    let mut by_case: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    for (exec, _) in &mine {
+        if let Some((pct, _)) = exec.graded() {
+            by_case.entry(exec.case.as_str()).or_default().push(pct);
+        }
+    }
+    let case_means: Vec<f64> = by_case.values().filter_map(|pcts| mean_tenths(pcts)).collect();
+    let variation_by_case: BTreeMap<String, f64> =
+        by_case.iter().filter_map(|(case, pcts)| spread(pcts).map(|spread| ((*case).to_owned(), spread))).collect();
+    let variation = (!variation_by_case.is_empty()).then(|| {
+        let spreads: Vec<f64> = variation_by_case.values().copied().collect();
+        Variation {
+            mean: ((spreads.iter().sum::<f64>() / spreads.len() as f64) * 10.0).round() / 10.0,
+            max: spreads.iter().copied().fold(0.0, f64::max),
+            n_cases: spreads.len(),
+        }
+    });
     CompetitorRow {
         label: info.label(),
         info: info.clone(),
         env: env.into_iter().collect(),
         executions: mine.len(),
         graded: graded.len(),
-        mean_pct: mean_tenths(&pcts),
+        mean_pct: mean_tenths(&case_means),
         regressions: graded.iter().map(|(_, regressions, _)| regressions).sum(),
         mean_agent_s: (!times.is_empty()).then(|| times.iter().sum::<u64>() as f64 / times.len() as f64),
         cost,
@@ -446,6 +535,8 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
         ungraded,
         ungraded_by_status,
         missing_cases: cases.iter().filter(|case| !mine.iter().any(|(exec, _)| exec.case == **case)).cloned().collect(),
+        variation_by_case,
+        variation,
     }
 }
 
@@ -465,17 +556,25 @@ fn mean_tenths(values: &[f64]) -> Option<f64> {
 fn suspects(cases: &[String], competitors: usize, execs: &[Exec]) -> Vec<SuspectCase> {
     let mut out = Vec::new();
     for case in cases {
-        let compared: Vec<&Exec> = execs.iter().filter(|exec| exec.case == *case && exec.graded().is_some() && exec.grade_note.is_none()).collect();
-        let Some((first, rest)) = compared.split_first() else { continue };
-        if rest.is_empty() {
+        // Por competidor, os ids que falharam em todas as repetições comparadas dele.
+        let mut failed_by: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for exec in execs.iter().filter(|exec| exec.case == *case && exec.graded().is_some() && exec.grade_note.is_none()) {
+            let failed: BTreeSet<&str> = exec.failed.iter().map(String::as_str).collect();
+            failed_by
+                .entry(exec.competitor.id.as_str())
+                .and_modify(|seen| seen.retain(|id| failed.contains(id)))
+                .or_insert(failed);
+        }
+        if failed_by.len() < 2 {
             continue;
         }
-        let mut tests: BTreeSet<&str> = first.failed.iter().map(String::as_str).collect();
-        for exec in rest {
-            tests.retain(|id| exec.failed.iter().any(|failed| failed == id));
+        let mut sets = failed_by.values();
+        let mut tests = sets.next().cloned().unwrap_or_default();
+        for set in sets {
+            tests.retain(|id| set.contains(id));
         }
         if !tests.is_empty() {
-            out.push(SuspectCase { case: case.clone(), compared: compared.len(), competitors, tests: tests.into_iter().map(str::to_owned).collect() });
+            out.push(SuspectCase { case: case.clone(), compared: failed_by.len(), competitors, tests: tests.into_iter().map(str::to_owned).collect() });
         }
     }
     out
@@ -502,6 +601,17 @@ pub(crate) fn text(report: &Report) -> String {
         let mean = row.mean_pct.map_or_else(|| "sem nota".to_owned(), |pct| format!("{pct:.1}%"));
         let time = row.mean_agent_s.map_or_else(|| "?".to_owned(), |secs| format!("{secs:.0} s"));
         let _ = writeln!(out, "    média {mean} em {} com nota · regressões {} · tempo médio {time}", row.graded, row.regressions);
+        if let Some(variation) = &row.variation {
+            let cases: Vec<String> = row.variation_by_case.iter().map(|(case, spread)| format!("{case} {spread:.1}")).collect();
+            let _ = writeln!(
+                out,
+                "    variação observada: média {:.1} pp, maior {:.1} pp em {} caso(s) repetido(s) ({})",
+                variation.mean,
+                variation.max,
+                variation.n_cases,
+                cases.join("; ")
+            );
+        }
         let _ = writeln!(out, "    custo {}", cost_line(&row.cost, &row.tokens_scope));
         if row.ungraded.is_empty() {
             out.push_str("    sem nota: nenhuma\n");
@@ -576,6 +686,12 @@ fn matrix(report: &Report) -> String {
                 (Some(pct), Some(regressions)) => format!("{pct:.1}% r{regressions}"),
                 _ => cell.status.clone(),
             };
+            if let Some(runs) = cell.runs {
+                let _ = write!(text, " {runs}×");
+                if let Some(spread) = cell.variation {
+                    let _ = write!(text, " Δ{spread:.1}");
+                }
+            }
             if cell.grade_note.is_some() {
                 noted = true;
                 text.push('!');
@@ -598,6 +714,9 @@ fn matrix(report: &Report) -> String {
         let _ = writeln!(out, "  {}", cells.join("  ").trim_end());
     }
     out.push_str("  rN = regressões; — = sem registro\n");
+    if report.cases.iter().any(|row| row.cells.values().any(|cell| cell.runs.is_some())) {
+        out.push_str("  N× = execuções juntas na célula (nota média, maior regressão, custo somado); Δ = maior nota menos a menor\n");
+    }
     if estimated {
         out.push_str("  * custo estimado pela tabela (o registro não tem custo)\n");
     }
@@ -766,7 +885,7 @@ mod tests {
         let (_dir, pricing) = pricing();
         let (a, b) = (competitor("a", "claude", "m"), competitor("b", "codex", "m"));
         let records = [
-            record("C1", &a, 75.0, 2, &[], json!({"leak_suspects": [{"kind": "suite_path", "tool": "Bash", "excerpt": "cat ~/suite/x"}]})),
+            record("C1", &a, 75.0, 2, &[], json!({"leak_suspects": [{"kind": "suite", "tool": "Bash", "excerpt": "cat ~/suite/x"}]})),
             record("C1", &b, 0.0, 0, &[], json!({"status": "account_limit", "score": null, "cost": {"usd": null, "null_reason": "no_usage"}})),
             record("C2", &a, 100.0, 0, &[], json!({})),
         ];
@@ -777,12 +896,43 @@ mod tests {
         assert!(text.contains("  C1    75.0% r2 US$ 1.00   account_limit\n"), "{text}");
         assert!(text.contains("  C2    100.0% r0 US$ 1.00  —\n"), "{text}");
         assert!(text.contains("    sem registro: C2\n"), "{text}");
-        assert!(text.contains("  C1 × a  suite_path em Bash: cat ~/suite/x\n"), "{text}");
+        assert!(text.contains("  C1 × a  suite em Bash: cat ~/suite/x\n"), "{text}");
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["competitors"][0]["mean_pct"], json!(87.5));
         assert_eq!(value["competitors"][0]["id"], "a");
         assert_eq!(value["cases"][0]["cells"]["b"]["status"], "account_limit");
-        assert_eq!(value["leak_suspects"][0]["kind"], "suite_path");
+        assert_eq!(value["leak_suspects"][0]["kind"], "suite");
+    }
+
+    #[test]
+    fn repeats_average_by_case_and_show_the_variation() {
+        let (_dir, pricing) = pricing();
+        let (a, b) = (competitor("a", "claude", "m"), competitor("b", "codex", "m"));
+        let records = [
+            record("C1", &a, 50.0, 0, &["t::x", "t::y"], json!({"repeat": 1})),
+            record("C1", &a, 80.0, 1, &["t::x"], json!({"repeat": 2})),
+            record("C1", &a, 0.0, 0, &[], json!({"repeat": 3, "status": "account_limit", "score": null})),
+            record("C2", &a, 100.0, 0, &[], json!({})),
+            record("C1", &b, 40.0, 0, &["t::x", "t::y"], json!({})),
+        ];
+        let report = build("r", &run(&[&a, &b], &["C1", "C2"]), &execs(&records), Vec::new(), &pricing);
+        let row = &report.competitors[0];
+        // C1 vale (50 + 80) / 2 = 65; o competidor, (65 + 100) / 2 = 82,5: o caso repetido não pesa em dobro.
+        assert_eq!(row.mean_pct, Some(82.5));
+        assert_eq!(row.variation_by_case, BTreeMap::from([("C1".to_owned(), 30.0)]));
+        assert_eq!(row.variation, Some(Variation { mean: 30.0, max: 30.0, n_cases: 1 }));
+        let cell = &report.cases[0].cells["a"];
+        assert_eq!((cell.pct, cell.regressions, cell.runs, cell.variation), (Some(65.0), Some(1), Some(3), Some(30.0)));
+        // t::y falhou numa repetição de a só: não é suspeito; t::x falhou em todas as de a e na de b.
+        assert_eq!((report.suspect_tests[0].tests.as_slice(), report.suspect_tests[0].compared), (["t::x".to_owned()].as_slice(), 2));
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["competitors"][0]["variation"], json!({"mean": 30.0, "max": 30.0, "n_cases": 1}));
+        assert_eq!(value["competitors"][0]["variation_by_case"], json!({"C1": 30.0}));
+        assert!(value["competitors"][1].get("variation").is_none() && value["competitors"][1].get("variation_by_case").is_none());
+        assert!(value["cases"][1]["cells"]["a"].get("runs").is_none(), "sem repetição, a célula fica como antes");
+        let text = text(&report);
+        assert!(text.contains("variação observada: média 30.0 pp, maior 30.0 pp em 1 caso(s) repetido(s) (C1 30.0)"), "{text}");
+        assert!(text.contains("65.0% r1 3× Δ30.0 US$ 3.00"), "{text}");
     }
 
     #[test]

@@ -5,26 +5,25 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+pub(crate) use hangar_session_open_policy::BenchEnv;
+
 use crate::suite::{Competitor, Harness};
 
-/// Ambiente da sessão: `clean` (só harness, modelo e instruções do repositório) ou `user`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BenchEnv {
-    Clean,
-    User,
+/// `clean` ou `user`, pelo mesmo nome que o servidor lê.
+pub(crate) fn parse_env(value: &str) -> Option<BenchEnv> {
+    [BenchEnv::Clean, BenchEnv::User].into_iter().find(|env| env.name() == value)
 }
 
-impl BenchEnv {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Clean => "clean",
-            Self::User => "user",
-        }
-    }
-
-    pub(crate) fn parse(value: &str) -> Option<Self> {
-        [Self::Clean, Self::User].into_iter().find(|env| env.as_str() == value)
-    }
+/// O ambiente limpo só existe no Claude e no Codex: o `agy acp` não desliga as personalizações do usuário. Mesma
+/// recusa do servidor (`bench_clean_unsupported`), dada antes de montar cópia e rodar `setup`.
+pub(crate) fn clean_unsupported(competitor: &Competitor) -> Option<String> {
+    (competitor.harness == Harness::Antigravity).then(|| {
+        format!(
+            "bench_clean_unsupported: o ambiente limpo da bancada não existe no {}: ele não desliga as personalizações do usuário \
+             (competidor {:?}; use --env user)",
+            competitor.harness, competitor.id
+        )
+    })
 }
 
 /// O que a abertura devolveu e a rodada grava.
@@ -112,7 +111,7 @@ pub(crate) fn open_body(spec: &OpenSpec<'_>) -> Value {
         "model": competitor.model,
         "permission_mode": permission,
         "headless": true,
-        "bench_env": spec.env.as_str(),
+        "bench_env": spec.env.name(),
         "initial_prompt": spec.prompt,
     });
     if let Some(effort) = &competitor.effort {
@@ -138,9 +137,9 @@ pub(crate) fn open_body(spec: &OpenSpec<'_>) -> Value {
 
 /// `~/x` com a pasta do usuário: o servidor recebe caminho absoluto.
 fn expand_home(path: &str) -> String {
-    match (path.strip_prefix("~/"), std::env::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
-        _ => path.to_owned(),
+    match std::env::home_dir() {
+        Some(home) => hangar_core::account_env::expand(path, &home).to_string_lossy().into_owned(),
+        None => path.to_owned(),
     }
 }
 
@@ -219,7 +218,7 @@ impl HttpDriver {
     /// Endereço inválido ou cliente HTTP que não sobe.
     pub(crate) fn new(base: &str, token: String) -> Result<Self, String> {
         let base = reqwest::Url::parse(base).map_err(|error| format!("endereço do servidor {base:?}: {error}"))?;
-        let client = reqwest::Client::builder()
+        let client = hangar_core::net::http_client()
             .no_proxy()
             .connect_timeout(Duration::from_secs(10))
             .build()
@@ -361,6 +360,14 @@ mod tests {
         competitor.engine_account = Some("conta".into());
         let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env: BenchEnv::Clean, prompt: "p" });
         assert_eq!((body["engine"].as_str(), body["engine_account"].as_str()), (Some("motor"), Some("conta")));
+    }
+
+    #[test]
+    fn env_names_are_the_server_ones_and_clean_refuses_antigravity() {
+        assert_eq!((parse_env("clean"), parse_env("user"), parse_env("sujo")), (Some(BenchEnv::Clean), Some(BenchEnv::User), None));
+        let refusal = clean_unsupported(&competitor(Harness::Antigravity)).unwrap();
+        assert!(refusal.starts_with("bench_clean_unsupported: o ambiente limpo da bancada não existe no antigravity"), "{refusal}");
+        assert_eq!(clean_unsupported(&competitor(Harness::Codex)), None);
     }
 
     #[test]

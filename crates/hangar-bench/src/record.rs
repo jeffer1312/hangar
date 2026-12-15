@@ -13,6 +13,15 @@ use crate::grade::Score;
 use crate::suite::{Competitor, FORMAT, Harness};
 use crate::usage::{Cost, Tokens};
 
+/// Status com nota: só eles entram na média e na estimativa (contrato em `docs/bench/formato.md`).
+pub(crate) const GRADED: [&str; 3] = ["ok", "timeout", "asked"];
+
+/// Se o status de um registro tem nota.
+#[must_use]
+pub(crate) fn graded(status: &str) -> bool {
+    GRADED.contains(&status)
+}
+
 /// Teto do nome de sessão no servidor.
 const SESSION_NAME_MAX: usize = 64;
 
@@ -46,19 +55,25 @@ impl RunPaths {
     }
 }
 
-/// Uma execução: um caso com um competidor. O `exec_id` é `<caso>__<competidor>`.
+/// Uma execução: um caso com um competidor. O `exec_id` é `<caso>__<competidor>`; com `--repeat` acima de 1, ganha
+/// `__r<k>` (`repeat` = `Some(k)`), e rodada sem repetição fica com os nomes de antes.
 #[must_use]
-pub(crate) fn exec_id(case: &str, competitor: &str) -> String {
-    format!("{case}__{competitor}")
+pub(crate) fn exec_id(case: &str, competitor: &str, repeat: Option<u32>) -> String {
+    match repeat {
+        Some(k) => format!("{case}__{competitor}__r{k}"),
+        None => format!("{case}__{competitor}"),
+    }
 }
 
 /// `bench-<6 primeiros do run_id>-<caso>-<competidor>`, só com `[A-Za-z0-9_-]` (o servidor troca o resto) e
 /// até 64 caracteres. Passando do teto, o fim vira um resumo do nome inteiro: dois pares que dividem o começo
 /// não colidem, e a retomada acha o mesmo nome.
+/// Com repetição, `-r<k>` no fim.
 #[must_use]
-pub(crate) fn session_name(run_id: &str, case: &str, competitor: &str) -> String {
+pub(crate) fn session_name(run_id: &str, case: &str, competitor: &str, repeat: Option<u32>) -> String {
     let run6: String = run_id.chars().take(6).collect();
-    let full: String = format!("bench-{run6}-{case}-{competitor}")
+    let suffix = repeat.map_or_else(String::new, |k| format!("-r{k}"));
+    let full: String = format!("bench-{run6}-{case}-{competitor}{suffix}")
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
         .collect();
@@ -135,37 +150,13 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// `<6 hex>-<AAAAMMDD>-<HHMMSS>` em UTC: o começo distingue rodadas no nome das sessões; o resto situa no tempo.
 #[must_use]
 pub(crate) fn new_run_id() -> String {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write_u128(now.as_nanos());
-    hasher.write_u32(std::process::id());
-    let random = hasher.finish() & 0x00ff_ffff;
-    let (date, time) = utc_stamp(now.as_secs());
-    format!("{random:06x}-{date}-{time}")
-}
-
-/// `(AAAAMMDD, HHMMSS)` de segundos desde 1970, pelo calendário civil (Howard Hinnant).
-fn utc_stamp(secs: u64) -> (String, String) {
-    let days = i64::try_from(secs / 86_400).unwrap_or(0);
-    let rest = secs % 86_400;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (format!("{year:04}{month:02}{day:02}"), format!("{:02}{:02}{:02}", rest / 3600, rest % 3600 / 60, rest % 60))
+    format!("{}-{}", hangar_core::ids::random_hex(3), chrono::Utc::now().format("%Y%m%d-%H%M%S"))
 }
 
 /// Segundos desde 1970, com milissegundos: o `ts` dos eventos.
 #[must_use]
 pub(crate) fn now_ts() -> f64 {
-    let elapsed = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-    (elapsed.as_secs_f64() * 1000.0).round() / 1000.0
+    (hangar_core::clock::wall_now() * 1000.0).round() / 1000.0
 }
 
 /// `events.jsonl`: uma linha por evento, em append e com flush, para sobreviver à queda.
@@ -292,6 +283,8 @@ pub(crate) struct Record {
     pub exec_id: String,
     pub case: String,
     pub competitor: Value,
+    /// Qual repetição do par caso × competidor (1 a `--repeat`).
+    pub repeat: u32,
     /// `clean`, `clean_partial` ou `user`.
     pub env: String,
     pub env_left_on: Vec<String>,
@@ -318,13 +311,14 @@ pub(crate) struct Record {
 
 impl Record {
     /// Registro de uma execução que ainda não passou por fase nenhuma.
-    pub(crate) fn new(run_id: &str, exec_id: &str, case: &str, competitor: &Competitor, env: &str) -> Self {
+    pub(crate) fn new(run_id: &str, exec_id: &str, case: &str, repeat: u32, competitor: &Competitor, env: &str) -> Self {
         Self {
             format: FORMAT,
             run_id: run_id.to_owned(),
             exec_id: exec_id.to_owned(),
             case: case.to_owned(),
             competitor: competitor_snapshot(competitor),
+            repeat,
             env: env.to_owned(),
             env_left_on: Vec::new(),
             env_removed: Vec::new(),
@@ -398,6 +392,8 @@ pub(crate) struct RunFile {
     /// `--repo`: nome do repositório e o clone.
     pub repos: BTreeMap<String, String>,
     pub parallel: usize,
+    /// Execuções de cada par caso × competidor (`--repeat`).
+    pub repeat: u32,
     pub keep_copies: bool,
     /// Saída de `<cli> --version` por harness usado; nula quando o comando falhou.
     pub versions: BTreeMap<String, Option<String>>,
@@ -434,6 +430,7 @@ pub(crate) struct SavedRun {
     pub env: String,
     pub repos: Vec<(String, PathBuf)>,
     pub parallel: usize,
+    pub repeat: u32,
     pub keep_copies: bool,
     pub versions: BTreeMap<String, Option<String>>,
 }
@@ -471,6 +468,8 @@ pub(crate) fn read_run(path: &Path) -> Result<SavedRun, String> {
         env: raw["env"].as_str().ok_or_else(|| bad("env"))?.to_owned(),
         repos,
         parallel: raw["parallel"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(1).max(1),
+        // Rodada de antes do `--repeat`: uma execução por par.
+        repeat: raw["repeat"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(1).max(1),
         keep_copies: raw["keep_copies"].as_bool().unwrap_or(false),
         versions,
     })
@@ -495,14 +494,17 @@ mod tests {
 
     #[test]
     fn session_name_follows_the_pattern_and_fits_64() {
-        assert_eq!(session_name("a1b2c3-20261214-180000", "TOY-1", "cc-haiku"), "bench-a1b2c3-TOY-1-cc-haiku");
+        assert_eq!(session_name("a1b2c3-20261214-180000", "TOY-1", "cc-haiku", None), "bench-a1b2c3-TOY-1-cc-haiku");
+        assert_eq!(session_name("a1b2c3-20261214-180000", "TOY-1", "cc-haiku", Some(2)), "bench-a1b2c3-TOY-1-cc-haiku-r2");
+        assert_eq!((exec_id("TOY-1", "cc", None), exec_id("TOY-1", "cc", Some(2))), ("TOY-1__cc".to_owned(), "TOY-1__cc__r2".to_owned()));
         // O ponto vira hífen, como o servidor faria.
-        assert_eq!(session_name("a1b2c3-x", "v1.2", "c"), "bench-a1b2c3-v1-2-c");
+        assert_eq!(session_name("a1b2c3-x", "v1.2", "c", None), "bench-a1b2c3-v1-2-c");
         let long_case = "C".repeat(40);
-        let (one, two) = (session_name("a1b2c3", &long_case, &"x".repeat(40)), session_name("a1b2c3", &long_case, &format!("{}y", "x".repeat(39))));
+        let (one, two) = (session_name("a1b2c3", &long_case, &"x".repeat(40), None), session_name("a1b2c3", &long_case, &format!("{}y", "x".repeat(39)), None));
         assert!(one.len() <= 64 && two.len() <= 64, "{one} {two}");
         assert_ne!(one, two, "o resumo separa nomes que dividem o começo");
-        assert_eq!(one, session_name("a1b2c3", &long_case, &"x".repeat(40)), "estável para a retomada");
+        assert_eq!(one, session_name("a1b2c3", &long_case, &"x".repeat(40), None), "estável para a retomada");
+        assert_ne!(one, session_name("a1b2c3", &long_case, &"x".repeat(40), Some(2)), "a repetição não colide no resumo");
     }
 
     #[test]
@@ -510,9 +512,9 @@ mod tests {
         let id = new_run_id();
         let (random, rest) = id.split_at(6);
         assert!(random.bytes().all(|b| b.is_ascii_hexdigit()), "{id}");
-        assert_eq!(rest.len(), "-20261214-183012".len(), "{id}");
-        assert_eq!(utc_stamp(1_797_272_412), ("20261214".to_owned(), "182012".to_owned()));
-        assert_eq!(utc_stamp(951_782_400), ("20000229".to_owned(), "000000".to_owned()));
+        let shape: String = rest.chars().map(|c| if c.is_ascii_digit() { '9' } else { c }).collect();
+        assert_eq!(shape, "-99999999-999999", "{id}");
+        assert!(rest[1..5].parse::<u32>().is_ok_and(|year| year >= 2026), "{id}");
     }
 
     #[test]
@@ -570,9 +572,9 @@ mod tests {
 
     #[test]
     fn record_has_the_contract_fields() {
-        let record = Record::new("r", "A__c", "A", &competitor(), "clean");
+        let record = Record::new("r", "A__c", "A", 1, &competitor(), "clean");
         let value = serde_json::to_value(&record).unwrap();
-        for key in ["format", "run_id", "exec_id", "case", "competitor", "env", "env_left_on", "env_removed", "status",
+        for key in ["format", "run_id", "exec_id", "case", "competitor", "repeat", "env", "env_left_on", "env_removed", "status",
             "invalid_reason", "score", "failed", "time", "tokens", "cost", "turns", "files_changed", "effective",
             "leak_suspects", "session", "transcript", "base_sha", "reply_file", "grade_note"] {
             assert!(value.get(key).is_some(), "falta {key}: {value}");

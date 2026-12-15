@@ -5,12 +5,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use hangar_costs::pricing::Pricing;
-use hangar_costs::py::LocalTs;
-use hangar_costs::rows::UsageRow;
-use hangar_costs::session_cost;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::record::graded;
+use crate::report::{self, Exec};
 use crate::suite::Competitor;
 
 /// O que um registro anterior conta para a estimativa.
@@ -20,7 +19,7 @@ pub(crate) struct Past {
     pub competitor: String,
     pub model: String,
     pub usd: Option<f64>,
-    /// Registro com nota (`ok`, `timeout`, `asked`): só ele entra na média do competidor.
+    /// Registro com nota (`record::GRADED`): só ele entra na média do competidor.
     pub graded: bool,
     /// `[input, cache_read, cache_write, output]`.
     pub tokens: Option<[i64; 4]>,
@@ -42,6 +41,7 @@ pub(crate) enum Basis {
 pub(crate) struct Line {
     pub case: String,
     pub competitor: String,
+    /// As `repeat` execuções do par juntas.
     pub usd: Option<f64>,
     #[serde(flatten)]
     pub basis: Basis,
@@ -52,11 +52,27 @@ pub(crate) struct Estimate {
     pub lines: Vec<Line>,
     /// Soma das execuções com valor.
     pub total_usd: f64,
+    /// Execuções sem base (pares sem valor × `repeat`).
     pub unestimated: usize,
+    /// Execuções de cada par (`--repeat`).
+    pub repeat: u32,
 }
 
-/// Lê `<raiz>/runs/*/exec/*/record.json`, menos a rodada `skip` (a que está rodando). Registro ilegível é
-/// pulado: a estimativa só fica com menos base.
+impl Past {
+    fn of(exec: Exec) -> Self {
+        Self {
+            graded: graded(&exec.status),
+            case: exec.case,
+            competitor: exec.competitor.id,
+            model: exec.competitor.model,
+            usd: exec.cost_usd,
+            tokens: exec.tokens,
+        }
+    }
+}
+
+/// Lê `<raiz>/runs/*/exec/*/record.json` pelo mesmo leitor do placar, menos a rodada `skip` (a que está
+/// rodando). Registro ilegível é pulado: a estimativa só fica com menos base.
 pub(crate) fn load_history(bench_root: &Path, skip: Option<&str>) -> Vec<Past> {
     let mut out = Vec::new();
     let Ok(runs) = std::fs::read_dir(bench_root.join("runs")) else { return out };
@@ -68,38 +84,26 @@ pub(crate) fn load_history(bench_root: &Path, skip: Option<&str>) -> Vec<Past> {
         for exec in execs.flatten() {
             let Ok(text) = std::fs::read_to_string(exec.path().join("record.json")) else { continue };
             let Ok(record) = serde_json::from_str::<Value>(&text) else { continue };
-            if let Some(past) = past_of(&record) {
-                out.push(past);
+            if let Some(exec) = report::parse_record(&record) {
+                out.push(Past::of(exec));
             }
         }
     }
     out
 }
 
-fn past_of(record: &Value) -> Option<Past> {
-    let tokens = &record["tokens"];
-    let token = |key: &str| tokens[key].as_i64();
-    // Registro sem tokens (o piloto sem saída gravada) ainda pode ter custo.
-    let tokens = (|| Some([token("input")?, token("cache_read")?, token("cache_write")?, token("output")?]))();
-    Some(Past {
-        case: record["case"].as_str()?.to_owned(),
-        competitor: record["competitor"]["id"].as_str()?.to_owned(),
-        model: record["competitor"]["model"].as_str().unwrap_or_default().to_owned(),
-        usd: record["cost"]["usd"].as_f64(),
-        graded: matches!(record["status"].as_str(), Some("ok" | "timeout" | "asked")),
-        tokens,
-    })
-}
-
-/// A estimativa de cada par caso × competidor, na ordem da rodada.
-pub(crate) fn estimate(pairs: &[(String, Competitor)], history: &[Past], pricing: &Pricing) -> Estimate {
+/// A estimativa de cada par caso × competidor, na ordem da rodada, com as `repeat` execuções de cada par.
+pub(crate) fn estimate(pairs: &[(String, Competitor)], history: &[Past], pricing: &Pricing, repeat: u32) -> Estimate {
+    let repeat = repeat.max(1);
     let mut lines = Vec::with_capacity(pairs.len());
     for (case, competitor) in pairs {
-        lines.push(line(case, competitor, history, pricing));
+        let mut line = line(case, competitor, history, pricing);
+        line.usd = line.usd.map(|usd| usd * f64::from(repeat));
+        lines.push(line);
     }
     let total_usd = lines.iter().filter_map(|line| line.usd).sum();
-    let unestimated = lines.iter().filter(|line| line.usd.is_none()).count();
-    Estimate { lines, total_usd, unestimated }
+    let unestimated = lines.iter().filter(|line| line.usd.is_none()).count() * repeat as usize;
+    Estimate { lines, total_usd, unestimated, repeat }
 }
 
 fn line(case: &str, competitor: &Competitor, history: &[Past], pricing: &Pricing) -> Line {
@@ -119,26 +123,7 @@ fn line(case: &str, competitor: &Competitor, history: &[Past], pricing: &Pricing
     }
     let count = i64::try_from(tokens.len()).unwrap_or(i64::MAX);
     let average = |index: usize| tokens.iter().map(|t| t[index]).sum::<i64>() / count;
-    let row = UsageRow {
-        ts: LocalTs(0),
-        source: "bench".to_owned(),
-        provider: String::new(),
-        model: competitor.model.clone(),
-        project: String::new(),
-        session_id: String::new(),
-        input: average(0),
-        output: average(3),
-        cache_write: average(2),
-        cache_read: average(1),
-        subagente: false,
-        account_id: None,
-        codex_long_context: false,
-        cache_write_1h: 0,
-        fast: false,
-        regravado: 0,
-        regravado_1h: 0,
-    };
-    match session_cost::estimate_rows(vec![row], pricing).cost_usd {
+    match report::price(&competitor.model, [average(0), average(1), average(2), average(3)], pricing).cost_usd {
         Some(usd) => make(Some(usd), Basis::SameModel { count: tokens.len() }),
         None => make(None, Basis::None),
     }
@@ -166,14 +151,19 @@ pub(crate) fn refusal(estimate: &Estimate, max_usd: Option<f64>, allow_unestimat
 
 /// A estimativa para o `run.json`.
 pub(crate) fn to_json(estimate: &Estimate, max_usd: Option<f64>) -> Value {
-    json!({"lines": estimate.lines, "total_usd": estimate.total_usd, "unestimated": estimate.unestimated, "max_usd": max_usd})
+    json!({"lines": estimate.lines, "total_usd": estimate.total_usd, "unestimated": estimate.unestimated, "repeat": estimate.repeat,
+        "max_usd": max_usd})
 }
 
 /// O texto que `estimate` e `run` imprimem.
 pub(crate) fn text(estimate: &Estimate) -> String {
     let width_case = estimate.lines.iter().map(|line| line.case.len()).max().unwrap_or(0);
     let width_comp = estimate.lines.iter().map(|line| line.competitor.len()).max().unwrap_or(0);
-    let mut out = String::from("estimativa de custo:\n");
+    let mut out = if estimate.repeat > 1 {
+        format!("estimativa de custo ({} execuções de cada caso × competidor):\n", estimate.repeat)
+    } else {
+        String::from("estimativa de custo:\n")
+    };
     for line in &estimate.lines {
         let value = line.usd.map_or_else(|| "sem base".to_owned(), |usd| format!("US$ {usd:.2}"));
         let basis = match line.basis {
@@ -230,9 +220,13 @@ mod tests {
             // Sem nota: parou no limite da conta, não entra na média.
             Past { graded: false, ..past("A", "cc", "claude-opus-5-5", Some(0.1), None) },
         ];
-        let estimate = estimate(&[("A".into(), competitor("cc", "claude-opus-5-5"))], &history, &pricing);
+        let estimate = estimate(&[("A".into(), competitor("cc", "claude-opus-5-5"))], &history, &pricing, 1);
         assert_eq!(estimate.lines[0].usd, Some(1.5));
         assert_eq!(estimate.lines[0].basis, Basis::SameCompetitor { count: 2 });
+        // `--repeat 3`: três execuções do par.
+        let tripled = super::estimate(&[("A".into(), competitor("cc", "claude-opus-5-5"))], &history, &pricing, 3);
+        assert_eq!((tripled.lines[0].usd, tripled.total_usd), (Some(4.5), 4.5));
+        assert!(text(&tripled).starts_with("estimativa de custo (3 execuções de cada caso × competidor):\n"), "{}", text(&tripled));
     }
 
     #[test]
@@ -240,7 +234,7 @@ mod tests {
         let (_dir, pricing) = pricing();
         // Opus 5.5 na tabela embutida: entrada 4, saída 20, cache lido 0,2 por milhão.
         let history = [past("A", "outro", "claude-opus-5-5", None, Some([1_000_000, 1_000_000, 0, 100_000]))];
-        let estimate = estimate(&[("A".into(), competitor("cc-novo", "claude-opus-5-5"))], &history, &pricing);
+        let estimate = estimate(&[("A".into(), competitor("cc-novo", "claude-opus-5-5"))], &history, &pricing, 1);
         let usd = estimate.lines[0].usd.unwrap();
         assert!((usd - (4.0 + 0.2 + 2.0)).abs() < 1e-9, "{usd}");
         assert_eq!(estimate.lines[0].basis, Basis::SameModel { count: 1 });
@@ -251,7 +245,7 @@ mod tests {
         let (_dir, pricing) = pricing();
         let history = [past("A", "cc", "claude-opus-5-5", Some(3.0), None)];
         let pairs = [("A".into(), competitor("cc", "claude-opus-5-5")), ("B".into(), competitor("cc", "claude-opus-5-5"))];
-        let estimate = estimate(&pairs, &history, &pricing);
+        let estimate = estimate(&pairs, &history, &pricing, 1);
         assert_eq!((estimate.total_usd, estimate.unestimated), (3.0, 1));
         assert_eq!(estimate.lines[1].basis, Basis::None);
         assert!(refusal(&estimate, Some(2.0), true).unwrap().contains("passa de --max-usd"));

@@ -168,7 +168,7 @@ pub fn launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -> Res
 }
 
 /// Sessão da bancada no ambiente limpo (`bench_env: "clean"` no sidecar).
-pub fn bench_clean(meta:&Value) -> bool { meta["bench_env"] == "clean" }
+pub fn bench_clean(meta:&Value) -> bool { crate::session_open::BenchEnv::of_meta(meta) == Some(crate::session_open::BenchEnv::Clean) }
 
 /// A sessão Codex sem terminal sobe (ou volta a subir) no app-server compartilhado da conta. A bancada limpa nunca:
 /// as `-c` dela valem para o processo inteiro, e o pool a recusaria e deixaria sem processo.

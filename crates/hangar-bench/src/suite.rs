@@ -37,6 +37,7 @@ pub struct Suite {
 pub struct Repo {
     /// Só informativo: a cópia vem do clone local dado em `--repo <nome>=<clone>`.
     #[serde(default)]
+    #[allow(dead_code, reason = "aceito no formato para quem monta a suíte; a bancada não o usa")]
     pub url: Option<String>,
 }
 
@@ -195,6 +196,11 @@ impl Case {
         let mut case: Self = read_toml(&file)?;
         check_format(&file, case.format)?;
         check_id(&file, "id", &case.id)?;
+        // A rodada acha o caso pela pasta (`--cases`, `--resume`) e grava pelo id: os dois precisam ser o mesmo.
+        let folder = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if case.id != folder {
+            return Err(Error::IdNotFolder { file, id: case.id, folder });
+        }
         check_sha(&file, "commit", &case.commit)?;
         case.commit.make_ascii_lowercase();
         if let Some(solution) = &mut case.solution_commit {
@@ -450,6 +456,13 @@ mod tests {
     fn case_id_with_slash_is_refused() {
         let error = load_with(&valid_case().replace("id = \"CASE-1\"", "id = \"a/b\"")).unwrap_err();
         assert!(matches!(&error, Error::BadId { field: "id", value, .. } if value == "a/b"), "{error}");
+    }
+
+    #[test]
+    fn case_id_other_than_its_folder_is_refused() {
+        let error = load_with(&valid_case().replace("id = \"CASE-1\"", "id = \"CASE-2\"")).unwrap_err();
+        assert!(matches!(&error, Error::IdNotFolder { id, folder, .. } if id == "CASE-2" && folder == "CASE-1"), "{error}");
+        assert!(error.to_string().ends_with("case.toml: id \"CASE-2\" precisa ser o nome da pasta do caso (\"CASE-1\")"), "{error}");
     }
 
     #[test]
