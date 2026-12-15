@@ -80,7 +80,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   As outras rotas sem entrada no Rust levam o 404 do Rust. Entrada doente é 503
   `runtime_unhealthy`, corpo fora de forma é 422 `erro_corpo_invalido`, nunca repasse. Sessão sem
   terminal religando ao mesmo cano vivo não é entrada doente: a escrita vai ao ator e espera na
-  fila até religar. Cada sessão
+  fila até religar. Na sessão sem terminal doente, o painel da fila (tirar, editar, mover) vai ao
+  ator mesmo assim: a fila é dele e não depende do agente de pé. Cada sessão
   tem uma porta de entrada no Rust: o Python a fecha antes de congelar ou transferir a sessão
   (renomear, trocar de conta) e a reabre depois; fechada pela troca de conversa, recusa na hora
   (409), fechada por congelamento curto, a escrita espera. A saúde diz o que o Rust atende em
@@ -629,7 +630,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (PWA `srcdoc` com fetch autenticado, casca `blob:`, nativo em contexto de navegador próprio).
   Limpeza só pela varredura contra a lista; conjunto incerto não apaga nada. A fonte exibida,
   copiada ou salva vem do servidor, sem o que ele injetou; link da página e do chat passam pela
-  mesma `links::open_link`. Evidência em
+  mesma `links::open_link`. Ao conectar, o aparelho recebe de novo só as páginas que ainda não têm
+  cartão no transcript (o id procurado a partir do tamanho do arquivo na publicação). Evidência em
   [plataforma.md](#página-da-conversa-mora-no-rust-e-some-com-a-sessão).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
   O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
@@ -3313,6 +3315,13 @@ a página por sessão em `~/.hangar/paginas` e a conversa mostra o cartão: PWA 
   cartão, para Ctrl+W e F2 ficarem com a página. Na PWA e no app não há atalho: a web desktop está
   congelada e o celular não tem teclado de atalho.
 
+**Reenvio só das páginas sem cartão (14/12/2026).** O servidor guarda as 8 últimas páginas da conversa e
+as repetia a cada conexão do aparelho. O app decidia o que esconder pelo horário do começo do turno, que
+o Codex não grava: uma página com o cartão 1.000 itens acima, fora dos 400 carregados no celular,
+voltava ao fim da conversa enquanto a sessão trabalhava. Agora cada página guarda o tamanho do transcript
+na publicação, e o reenvio procura o id dela dali em diante; achou, o cartão já está gravado e a página
+sai da lista.
+
 ## Rascunho da página devolve o print, e o tema da página tem a paleta completa (15/10/2026)
 
 - **O rascunho (`html_render` com `draft=true`) devolve o print como bloco de imagem do MCP**, além do
@@ -4937,6 +4946,12 @@ Ver [fronteira](#perguntas-permissões-e-ciclo-de-vida-no-rust-fronteira-com-o-p
 Roteiro de medição (sem números ainda, vêm do uso real):
 [medicao-5-0.md](../migracao-rust/parte5-claude/medicao-5-0.md).
 
+**Painel da fila na sessão sem terminal doente (14/12/2026).** Um Codex sem terminal preso no laço de
+reabertura (corrigido no PR #985) ficou 8 h com "como estamos aqui?" na fila: o X do painel e o
+Descartar respondiam 503 `runtime_unhealthy`, e cada tentativa pedia outra reabertura. A fila é do
+ator (`runtime/actor.rs`, `Message::Queue`), que a atende com o cano caído; tirar, editar e mover
+passam a ir ao ator. Entrega (`/input`, `/steer`) e o resto continuam 503.
+
 ## Grupos: o Rust grava
 
 (08/10/2026, parte 6 entrega 1a, branch `hangar-server-parte6-grupos`; contrato interno 40.) No
@@ -5520,7 +5535,12 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   sessão (rota `/events`, canal privado, vigia da ligação, troca de conversa do ciclo de vida).
   Perguntando por conta própria, o `/events` sem o token do dono fazia uma consulta a mais.
 - `actions` mantém o último valor quando o retrato do ator não responde em 1 s (ele está entregando):
-  sem isso os botões piscavam a cada entrega. Entrada ausente ou doente desliga na hora.
+  sem isso os botões piscavam a cada entrega. Entrada ausente ou doente desliga na hora, menos a
+  sessão sem terminal cujo ator responde (item seguinte).
+- (14/12/2026) Sessão sem terminal com o agente fora do ar: o ator responde ao retrato e a fila é dele,
+  então `actions` fica ligado (tirar, editar e mover vão ao ator) e o evento leva `steer: false`, que
+  esconde Orientar, a única ação que pede o agente de pé. Ator encerrado (retrato com erro) desliga os
+  dois. Cliente sem o campo trata `steer` como `actions`.
 - A regra de "esperando" é uma só (`row_waits` em `runtime/queue.rs`): o painel lê a projeção, que
   não tem as operações; por um instante ele pode mostrar a linha que a drenagem acabou de pegar, e a
   ação nela volta 409.

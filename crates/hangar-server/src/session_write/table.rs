@@ -44,10 +44,15 @@ pub enum WriteRoute {
     QueueEdit, QueueReorder, QueueSteer,
     /// Rotas só do Codex (`/models`, `/model`, `/limits`, `/commands`…), com e sem terminal.
     CodexControl,
-    /// `/codex-permissions`: como `CodexControl`, e a única que atende o sem terminal caído (`route_write`).
+    /// `/codex-permissions`: como `CodexControl`, e atende o sem terminal caído (`route_write`).
     CodexPermission,
     /// Parar uma tarefa do Claude: o Rust responde por todo provedor, sem rota no Python.
     StopTask,
+}
+
+impl WriteRoute {
+    /// Tirar, editar e mover no painel: mexem só no arquivo da fila, sem pedir o agente de pé.
+    pub(crate) fn queue_only(self) -> bool { matches!(self, Self::QueueRemove | Self::QueueEdit | Self::QueueReorder) }
 }
 
 /// `Refused`: a rota não existe para esse provedor e modo; o Rust recusa com código, nada é escrito.

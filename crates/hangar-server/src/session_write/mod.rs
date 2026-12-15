@@ -273,16 +273,34 @@ pub(crate) async fn route_write(runtime: &RuntimeRegistry, name: &str, route: Wr
     if decide(route, provider, target.terminal) == Owner::Refused {
         return Write::Failed(RuntimeError::new(ROUTE_UNAVAILABLE, "esta ação não existe para este tipo de sessão; nada foi enviado"));
     }
-    if target.busy { target.healthy = runtime.settle_busy(name, &target).await; }
+    // Sem retrato no teto da escrita, o ator está preso: nada que espere a resposta dele passa adiante.
+    let mut unanswered = false;
+    if target.busy {
+        let settled = runtime.settle_busy(name, &target).await;
+        unanswered = settled.is_none();
+        target.healthy = settled.unwrap_or(false);
+    }
     // Exceção da entrada doente: o modo de permissão do Codex sem terminal cujo processo caiu e não voltou
     // é lido e gravado no arquivo da sessão, e vale na próxima subida (como no Python).
     if !target.healthy && route == WriteRoute::CodexPermission && dead_headless_codex(&target).await { return Write::Rust(pass_in, target); }
+    // Tirar, editar e mover na fila sem terminal mexem só na fila do ator, que atende com o agente fora do ar:
+    // sem isto, a mensagem de uma sessão que não consegue reabrir não sai da fila. Sem pedir a reabertura aqui:
+    // ela pararia o ator e cancelaria a ação já admitida; os outros caminhos de escrita e o SSE a pedem. Só com o
+    // ator respondendo: preso, a ação ficaria esperando sem prazo.
+    if !target.healthy && !target.terminal && !unanswered && route.queue_only() && actor_answers(&target).await {
+        return Write::Rust(pass_in, target);
+    }
     if !target.healthy {
         // O 503 fica; a reabertura que o Python fazia antes de entregar é pedida agora.
         runtime.request_reopen(name);
         return Write::Failed(RuntimeError::new("runtime_unhealthy", UNHEALTHY_MSG));
     }
     Write::Rust(pass_in, target)
+}
+
+/// O ator devolve o retrato: vivo, mesmo com o agente fora do ar. Encerrado, a escrita vai ao 503 com reabertura.
+async fn actor_answers(target: &WriteTarget) -> bool {
+    matches!(tokio::time::timeout(std::time::Duration::from_secs(1), target.handle.snapshot()).await, Ok(Ok(_)))
 }
 
 async fn dead_headless_codex(target: &WriteTarget) -> bool {

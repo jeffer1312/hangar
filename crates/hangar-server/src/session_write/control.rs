@@ -565,7 +565,7 @@ pub async fn term_input(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
 /// dormindo, com as respostas de sempre. `None`: outra rota, ou sessão acordada, que seguem o caminho comum.
 /// Orientar fica de fora: pedir a entrega agora é pedir para ela acordar.
 pub(super) async fn asleep_queue(runtime: &RuntimeRegistry, name: &str, route: WriteRoute, wait: std::time::Duration, parts: &Parts, bytes: &Bytes) -> Option<Response> {
-    if !matches!(route, WriteRoute::QueueRemove | WriteRoute::QueueEdit | WriteRoute::QueueReorder) { return None; }
+    if !route.queue_only() { return None; }
     let busy = || {
         let mut response = json_response(StatusCode::CONFLICT, busy_body());
         cors(&parts.headers, response.headers_mut());

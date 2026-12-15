@@ -345,8 +345,8 @@ impl Hangar {
         let read_only = self.selected.as_ref().is_some_and(|s| s.read_only());
         let stalled = stalled_notice(&panel, self.chat.state.problema.as_deref(), read_only);
         // A mensagem enviada com a sessão parada fica na conversa até ser entregue: não entra no painel.
-        let (mut entries, actions): (Vec<QueueEntry>, bool) =
-            (panel.entries.iter().filter(|e| !self.send_keeps_in_chat(&e.id)).cloned().collect(), panel.actions);
+        let (mut entries, actions, steer): (Vec<QueueEntry>, bool, bool) =
+            (panel.entries.iter().filter(|e| !self.send_keeps_in_chat(&e.id)).cloned().collect(), panel.actions, panel.steer);
         drop(panel);
         // A que saiu do campo com a sessão trabalhando já tem a linha dela, local, até a do servidor tomar o lugar.
         if let Some(text) = self.local_queue_text(&entries) { entries.push(QueueEntry { id: send_flight::LOCAL_QUEUE.into(), text, ts: None }); }
@@ -375,7 +375,7 @@ impl Hangar {
             return None;
         }
         // Fechando, ele mostra o que tinha, sem ações: a fila de verdade já esvaziou.
-        let (entries, actions) = if live { (entries, actions) } else { (self.queue.last.clone(), false) };
+        let (entries, actions, steer) = if live { (entries, actions, steer) } else { (self.queue.last.clone(), false, false) };
         // Recolhido, nenhuma linha é desenhada: não há de onde uma mensagem saia em viagem.
         self.queue.shown_text = (entries.len() == 1 && !self.queue.collapsed).then(|| entries[0].text.trim().to_owned());
         // Só a linha única e a linha local gravam o lugar; com outras, a medida anterior não é de ninguém.
@@ -396,7 +396,7 @@ impl Hangar {
             .child(div().font_family(theme::MONO).text_color(theme::faint()).child(entries.len().to_string()))
             .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronUp }, 14., theme::faint()));
         let list = (expanded && !entries.is_empty()).then(|| {
-            let rows: Vec<AnyElement> = (0..entries.len()).map(|i| self.render_queue_row(&entries, actions, i, window, cx)).collect();
+            let rows: Vec<AnyElement> = (0..entries.len()).map(|i| self.render_queue_row(&entries, (actions, steer), i, window, cx)).collect();
             div().id("queue-panel-list").max_h(px(LIST_MAX)).overflow_y_scroll().flex().flex_col().gap(px(ROW_GAP)).px(px(LIST_SIDE)).pb(px(LIST_PAD))
                 .children(rows)
         });
@@ -425,7 +425,8 @@ impl Hangar {
             .child(div().absolute().left_0().right_0().bottom(px(PANEL_GAP)).child(panel)).into_any_element())
     }
 
-    fn render_queue_row(&mut self, entries: &Rc<[QueueEntry]>, actions: bool, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// `(actions, steer)`: tirar, editar e mover; orientar, que pede o agente de pé.
+    fn render_queue_row(&mut self, entries: &Rc<[QueueEntry]>, (actions, steer): (bool, bool), i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let entry = &entries[i];
         let (id, text) = (entry.id.clone(), entry.text.clone());
         // A linha local ainda não existe no servidor: sem alça nem botões até a entrada dele tomar o lugar.
@@ -499,18 +500,19 @@ impl Hangar {
             return row.child(Button::new("queue-cancel-edit").ghost().xsmall().label(tr("cancel"))
                 .on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(window, cx)))).into_any_element();
         }
+        let steer_ok = steer;
         let (edit, steer, remove) = (id.clone(), id.clone(), id);
         let steered = text.clone();
         row.child(Button::new(SharedString::from(format!("queue-edit-{i}"))).ghost().xsmall().icon(IconName::Pencil)
                 .tooltip(tr_shared("queue_panel_edit", &[])).accessibility_label(tr_shared("queue_panel_edit", &[])).disabled(busy)
                 .on_click(cx.listener(move |this, _, window, cx| this.begin_queue_edit(&edit, window, cx))))
-            .child(Button::new(SharedString::from(format!("queue-steer-{i}"))).ghost().xsmall().icon(IconName::CornerUpRight)
+            .when(steer_ok, |row| row.child(Button::new(SharedString::from(format!("queue-steer-{i}"))).ghost().xsmall().icon(IconName::CornerUpRight)
                 .label(tr_shared("codex_orientar", &[])).tooltip(tr_shared("codex_orientar_ajuda", &[])).disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // A viagem até a conversa parte no clique: a bolha já nasce como destino dela.
                     this.send_takeoff_from_queue(&steered, cx);
                     this.act(Action::QueueSteer(steer.clone()), steer.clone(), cx)
-                })))
+                }))))
             .child(Button::new(SharedString::from(format!("queue-remove-{i}"))).ghost().xsmall().icon(IconName::Close)
                 .tooltip(tr_shared("queue_panel_remove", &[])).accessibility_label(tr_shared("queue_panel_remove", &[])).disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Action::QueueCancel(remove.clone()), remove.clone(), cx))))

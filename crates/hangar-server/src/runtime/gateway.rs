@@ -3701,12 +3701,14 @@ impl RuntimeRegistry {
         Some(WriteTarget { key,generation,provider,terminal,healthy:probed==Some(true),busy:probed.is_none(),handle })
     }
     /// Ocupado não é doente: a escrita que achou o ator ocupado espera a resposta dele até o teto; sem resposta, travado.
-    pub async fn settle_busy(&self,name:&str,target:&WriteTarget) -> bool {
+    /// A saúde depois de esperar o ator ocupado; `None`: não respondeu no teto da escrita (travado).
+    pub async fn settle_busy(&self,name:&str,target:&WriteTarget) -> Option<bool> {
         self.diag.report("runtime.write_actor_busy",name,"actor_busy","o ator não respondeu em 1 s; a escrita espera a vez dele");
-        probe_within(&target.handle,WRITE_BUSY_LIMIT).await.unwrap_or_else(|| {
+        let settled = probe_within(&target.handle,WRITE_BUSY_LIMIT).await;
+        if settled.is_none() {
             self.diag.report("runtime.write_actor_stuck",name,"actor_stuck","o ator não respondeu no teto da escrita; tratado como travado");
-            false
-        })
+        }
+        settled
     }
     /// A saúde que o painel da fila mostra: `None` quando o ator não respondeu no prazo (ocupado entregando),
     /// para quem pergunta manter o último valor em vez de piscar os botões a cada entrega. A adormecida não tem
@@ -3716,6 +3718,20 @@ impl RuntimeRegistry {
         match handle {
             Some(handle)=>probe(&handle).await,
             None=>Some(self.waking_key(name).is_none() && self.asleep(name).await.is_some()),
+        }
+    }
+    /// Os botões do painel da fila: `(tirar/editar/mover, orientar)`. Sem terminal, os três primeiros vão à fila do
+    /// ator mesmo com o agente fora do ar (`route_write`), e orientar segue a saúde da escrita; ator encerrado não
+    /// tem nenhum. `None`: o ator não respondeu no prazo, e o painel fica como estava.
+    pub async fn queue_panel_caps(&self,name:&str) -> Option<(bool,bool)> {
+        let handle = self.entries.lock().await.values().filter(|e|e.name==name).max_by_key(|e|e.generation).map(|e|e.handle.clone());
+        match handle {
+            Some(handle) if !handle.has_terminal() => match tokio::time::timeout(Duration::from_secs(1),handle.snapshot()).await {
+                Ok(Ok(view)) => Some((true,healthy(false,&view))),
+                Ok(Err(_)) => Some((false,false)),
+                Err(_) => None,
+            },
+            _ => self.write_health(name).await.map(|health|(health,health)),
         }
     }
     /// A entrada mais nova do nome é de terminal? Sem retrato: serve a decisão que vem antes da porta.

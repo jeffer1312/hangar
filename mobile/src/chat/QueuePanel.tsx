@@ -2,7 +2,7 @@
 // Configurações > Geral.
 // Toque longo na linha abre o menu (Subir, Descer, Orientar, Editar, Apagar), como o T3 mobile; tocar no
 // texto mostra a mensagem inteira. Fila vazia não ocupa espaço nenhum.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, ActionSheetIOS, ActivityIndicator, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import * as Haptics from 'expo-haptics';
@@ -93,6 +93,11 @@ function ReopenStalled({ serverId, name }: { serverId: string; name: string }) {
 export const QUEUE_PANEL_APPEAR_MS = QUEUE_APPEAR_MS;
 
 export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSteer, onRemove, onMove, reopen, locals = NO_LOCALS, route = null }: Props) {
+  // Orientar pede o agente de pé; tirar, editar e mover não.
+  const canSteer = panel.actions && panel.steer !== false;
+  // A folha do iOS guarda a lista de quando abriu: o toque confere se ainda dá para orientar.
+  const steerNow = useRef(canSteer);
+  steerNow.current = canSteer;
   const { theme } = useUnistyles();
   const [expanded, setExpanded] = useState(true);
   const [full, setFull] = useState<string | null>(null);
@@ -111,7 +116,7 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
     void Haptics.selectionAsync().catch(() => {});
     if (action === 'up') onMove(id, -1);
     else if (action === 'down') onMove(id, 1);
-    else if (action === 'steer') onSteer(id);
+    else if (action === 'steer') { if (steerNow.current) onSteer(id); }
     else if (action === 'edit') onEdit(id);
     else onRemove(id);
   };
@@ -138,7 +143,7 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
         <ScrollView style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
           {panel.entries.map((entry, index) => {
             const editing = editingId === entry.id;
-            const actions = menuActions({ index, count: panel.entries.length, busy, editing });
+            const actions = menuActions({ index, count: panel.entries.length, busy, editing }).filter((a) => a.id !== 'steer' || canSteer);
             const enabled = actions.filter((a) => !a.disabled);
             const openIOS = () => {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -176,18 +181,20 @@ export function QueuePanel({ panel, editingId, busy, onEdit, onCancelEdit, onSte
                 ) : null}
                 {panel.actions && !editing ? (
                   <>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={m.queue_panel_steer_message({ text: entry.text.replace(/\s+/g, ' ').trim().slice(0, 80) })}
-                      accessibilityHint={m.codex_orientar_ajuda()}
-                      accessibilityState={{ disabled: busy }}
-                      disabled={busy}
-                      onPress={() => pick(entry.id, 'steer')}
-                      hitSlop={6}
-                      style={[styles.iconBtn, busy && styles.disabled]}
-                    >
-                      <Icon name="CornerUpRight" size={16} color={theme.tokens.accent.base} />
-                    </Pressable>
+                    {canSteer ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={m.queue_panel_steer_message({ text: entry.text.replace(/\s+/g, ' ').trim().slice(0, 80) })}
+                        accessibilityHint={m.codex_orientar_ajuda()}
+                        accessibilityState={{ disabled: busy }}
+                        disabled={busy}
+                        onPress={() => pick(entry.id, 'steer')}
+                        hitSlop={6}
+                        style={[styles.iconBtn, busy && styles.disabled]}
+                      >
+                        <Icon name="CornerUpRight" size={16} color={theme.tokens.accent.base} />
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={m.queue_panel_remove()}

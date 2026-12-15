@@ -10,7 +10,8 @@ const PREFIX: &str = "queued-";
 pub struct QueueEntry { pub id: String, pub text: String, pub ts: Option<f64> }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct QueuePanel { pub entries: Vec<QueueEntry>, pub actions: bool }
+/// `actions`: tirar, editar e mover; `steer`: orientar, que pede o agente de pé (sem o campo, segue `actions`).
+pub struct QueuePanel { pub entries: Vec<QueueEntry>, pub actions: bool, pub steer: bool }
 
 /// Edição em curso; `saved_draft` é o rascunho que volta ao sair dela.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,7 +24,8 @@ pub fn parse(data: &Value) -> Option<QueuePanel> {
         text: e.get("text")?.as_str()?.to_owned(),
         ts: e.get("ts").and_then(Value::as_f64),
     })).collect();
-    Some(QueuePanel { entries, actions: data.get("actions").and_then(Value::as_bool) == Some(true) })
+    let actions = data.get("actions").and_then(Value::as_bool) == Some(true);
+    Some(QueuePanel { entries, actions, steer: data.get("steer").and_then(Value::as_bool).unwrap_or(actions) })
 }
 
 /// Ids que esperavam e foram apagados noutro aparelho (`removed` do evento): a bolha `queued-<id>` sai daqui também.
@@ -64,7 +66,7 @@ pub fn derived(events: &[ChatEvent]) -> QueuePanel {
     let entries = events.iter().filter(|e| derived_entry(e))
         .map(|e| QueueEntry { id: e.id[PREFIX.len()..].to_owned(), text: e.text.clone().unwrap_or_default(), ts: e.queued_ts })
         .collect();
-    QueuePanel { entries, actions: false }
+    QueuePanel { entries, actions: false, steer: false }
 }
 
 /// O painel do servidor emprestado; sem ele, o derivado das bolhas.
@@ -119,7 +121,7 @@ mod tests {
     use core::prelude::v1::test;
 
     fn panel(ids: &[&str]) -> QueuePanel {
-        QueuePanel { actions: true, entries: ids.iter().map(|id| QueueEntry { id: (*id).into(), text: format!("t {id}"), ts: Some(1.0) }).collect() }
+        QueuePanel { actions: true, steer: true, entries: ids.iter().map(|id| QueueEntry { id: (*id).into(), text: format!("t {id}"), ts: Some(1.0) }).collect() }
     }
     fn queued(id: &str, delivered: Option<bool>) -> ChatEvent {
         ChatEvent { kind: "user_msg".into(), id: format!("queued-{id}"), text: Some(format!("t {id}")), queued_delivered: delivered, ..Default::default() }
