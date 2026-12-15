@@ -12136,6 +12136,7 @@
   "native_settings_sleep_hours": "After {n} h",
   "native_sessions_server_outdated": "Outdated server: update Hangar on this machine to use this option.",
   "news_tags_sample_session": "payments-api",
+  "news_login_expiring_sample_account": "Work",
   "news_tags_sample_session_other": "new-site",
   "news_tags_sample_machine": "VPS",
   "news_tags_sample_account_work": "work",

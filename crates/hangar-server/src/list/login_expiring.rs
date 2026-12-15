@@ -8,6 +8,8 @@ use crate::accounts::claude_refresh::LoginFacts;
 
 /// O aviso aparece doze horas antes do vencimento.
 pub const WARN_S: f64 = 12.0 * 3600.0;
+/// Conta largada com o login vencido não fica com a faixa para sempre.
+const STALE_S: f64 = 24.0 * 3600.0;
 
 /// `{label, expires_at}` das contas com renovação que vence em até `WARN_S` (ou já venceu), da que vence primeiro.
 /// O rótulo do catálogo já traz o apelido da conta.
@@ -15,7 +17,9 @@ pub fn expiring(catalog: &Value, facts: impl Fn(&Path) -> LoginFacts, now: f64) 
     let mut out: Vec<(f64, Value)> = catalog.as_array().into_iter().flatten().filter_map(|row| {
         let path = row["path"].as_str()?;
         let login = facts(Path::new(path));
-        let at = login.refresh_expires_at.filter(|at| login.has_refresh && *at - now < WARN_S)?;
+        // Na recusa o CLI apaga os tokens: o login venceu na hora em que o arquivo foi regravado.
+        let at = if login.dead() { login.refresh_expires_at.or(login.written_at) } else { login.refresh_expires_at.filter(|_| login.has_refresh) }
+            .filter(|at| *at - now < WARN_S && now - *at < STALE_S)?;
         let label = row["label"].as_str().unwrap_or(path);
         Some((at, json!({"label": label, "expires_at": at})))
     }).collect();
@@ -45,6 +49,17 @@ mod tests {
     fn facts(refresh: bool, at: Option<f64>) -> LoginFacts {
         LoginFacts { stored: "arquivo", has_access: true, has_refresh: refresh, cleared: false, expires_at: None,
             refresh_expires_at: at, ended: None, written_at: None }
+    }
+
+    #[test]
+    fn a_login_erased_by_the_cli_stays_until_it_is_redone_and_an_old_one_goes() {
+        let now = 1_000_000.0;
+        let catalog = json!([{"path":"/apagada","label":"apagada"},{"path":"/largada","label":"largada"}]);
+        let rows = expiring(&catalog, |path| match path.to_str().unwrap() {
+            "/apagada" => LoginFacts { has_access: false, has_refresh: false, cleared: true, refresh_expires_at: None, written_at: Some(now - 600.0), ..facts(false, None) },
+            _ => facts(true, Some(now - 3.0 * 86400.0)),
+        }, now);
+        assert_eq!(rows, vec![json!({"label":"apagada","expires_at":now - 600.0})]);
     }
 
     #[test]

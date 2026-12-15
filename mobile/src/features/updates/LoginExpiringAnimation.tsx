@@ -23,8 +23,8 @@ const STEPS = [SHOW, PRESS, RELEASE] as const;
 // Movimento reduzido: a faixa já na lista, com o botão à vista.
 const STILL = 2.5;
 const FADE = { duration: 280 };
-// Nome de conta é dado do servidor, não texto de interface; o relógio parado dá sempre "3 h".
-const SAMPLE_ACCOUNTS: LoginExpiringAccount[] = [{ label: 'Trabalho', expires_at: 3 * 3600 }];
+// O relógio parado dá sempre "3 h".
+const sampleAccounts = (): LoginExpiringAccount[] => [{ label: m.news_login_expiring_sample_account(), expires_at: 3 * 3600 }];
 const SAMPLE_NOW = 0;
 const noop = () => {};
 
@@ -74,7 +74,7 @@ export function LoginExpiringAnimation({ width }: { width: number }) {
     >
       <Reveal shown={frame.shown} still={still}>
         <View style={noticeStyles.box}>
-          <LoginExpiringLines accounts={SAMPLE_ACCOUNTS} now={SAMPLE_NOW} />
+          <LoginExpiringLines accounts={sampleAccounts()} now={SAMPLE_NOW} />
           <Press on={frame.pressed} still={still}>
             <LoginExpiringAction onPress={noop} />
           </Press>

@@ -9,10 +9,10 @@ pub(super) struct Expiring {
 
 /// Evento `login_expiring` da lista: as contas que vencem em até 12 h ou já venceram; `None` corpo que não se lê.
 pub(super) fn parse(data: &serde_json::Value) -> Option<Vec<Expiring>> {
-    data.get("accounts")?.as_array()?.iter().map(|account| Some(Expiring {
+    Some(data.get("accounts")?.as_array()?.iter().filter_map(|account| Some(Expiring {
         label: account.get("label")?.as_str()?.to_owned(),
         expires_at: account.get("expires_at")?.as_f64()?,
-    })).collect()
+    })).collect())
 }
 
 /// A frase de uma conta, pelo tempo que falta em `now` (segundos Unix).
@@ -120,8 +120,8 @@ mod tests {
             Expiring { label: "B".into(), expires_at: 7. },
         ]);
         assert_eq!(parse(&json!({"accounts": []})), Some(Vec::new()));
-        assert_eq!(parse(&json!({"accounts": [{"label": "A"}]})), None);
-        assert_eq!(parse(&json!({"accounts": [{"label": 3, "expires_at": 1.0}]})), None);
+        assert_eq!(parse(&json!({"accounts": [{"label": "A"}, {"label": "B", "expires_at": 1.0}]})), Some(vec![Expiring { label: "B".into(), expires_at: 1.0 }]));
+        assert_eq!(parse(&json!({"accounts": [{"label": 3, "expires_at": 1.0}]})), Some(Vec::new()));
         assert_eq!(parse(&json!({})), None);
         assert_eq!(parse(&json!([])), None);
     }

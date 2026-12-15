@@ -496,14 +496,14 @@ fn only_new_rows(raw: Option<Vec<u8>>, rows: &[String]) -> Result<SourceCapture,
 }
 
 /// A conversa Claude de onde a sessão saiu, quando a ida está registrada e o arquivo dela ainda existe.
-fn claude_origin(previous: &TransferRecord, key: &str) -> Option<(String, PathBuf)> {
+fn claude_origin(previous: &TransferRecord, key: &str) -> Option<(String, PathBuf, String)> {
     let meta = &previous.origin_meta;
     if meta["provider"] != "claude" || meta["key"] != key {
         return None;
     }
     let sid = meta["session_id"].as_str().filter(|sid| !sid.is_empty())?;
     let jsonl = PathBuf::from(meta["jsonl"].as_str()?);
-    jsonl.is_file().then(|| (sid.to_owned(), jsonl))
+    jsonl.is_file().then(|| (sid.to_owned(), jsonl, previous.id.clone()))
 }
 
 /// Encadeia os turnos do outro agente depois da última mensagem da conversa original: o `--resume` segue a folha.
@@ -513,11 +513,18 @@ fn append_to_original(mut out: Vec<u8>, rows: &[u8], sid: &str) -> Result<Vec<u8
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .find(|line| crate::session_write::limit_switch::is_main_line(line) && line["isApiErrorMessage"] != true)
         .map_or(Value::Null, |line| line["uuid"].clone());
+    // Uma volta que falhou sem desfazer já deixou estes turnos: os uuids vêm da ida e não entram de novo.
+    let present: std::collections::HashSet<String> = String::from_utf8_lossy(&out).lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok()?["uuid"].as_str().map(str::to_owned)).collect();
     if !out.is_empty() && !out.ends_with(b"\n") {
         out.push(b'\n');
     }
     for line in rows.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
         let mut row: Value = serde_json::from_slice(line)?;
+        if row["uuid"].as_str().is_some_and(|uuid| present.contains(uuid)) {
+            parent = row["uuid"].clone();
+            continue;
+        }
         row["parentUuid"] = parent;
         row["sessionId"] = json!(sid);
         parent = row["uuid"].clone();
@@ -2327,7 +2334,10 @@ impl RuntimeRegistry {
         let path = store.base().join(format!("{}.origin.jsonl", record.id));
         super::super::queue::atomic_write(&path, &normalized).map_err(|_| error("session_transfer_source_unreadable"))?;
         let header = crate::session_open::baton::collect_dossier_header(&current.spec.cwd, current.spec.provider.name(), &source.to_string_lossy());
-        let context = hangar_conversation_transfer::portable_dossier_snapshot(&path, &header, hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
+        let context = hangar_conversation_transfer::portable_dossier_snapshot(&path, &header, hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET);
+        // O registro da volta não aponta para o recorte: ele não fica na pasta.
+        if let Err(e) = std::fs::remove_file(&path) { tracing::warn!(transfer=%record.id,kind=?e.kind(),"recorte da volta ao Claude não foi apagado"); }
+        let context = context?;
         Ok((context.items.len() > 1).then_some(context))
     }
 
@@ -2454,7 +2464,7 @@ impl RuntimeRegistry {
             find_previous_transfer(store,name,current.spec.provider,&source,&current.sid,&source_life_for_current(&current),codex_home)?
                 .and_then(|previous|claude_origin(&previous,&current.spec.key))
         };
-        let sid = back.as_ref().map_or_else(||id.clone(),|(sid,_)|sid.clone());
+        let sid = back.as_ref().map_or_else(||id.clone(),|(sid,_,_)|sid.clone());
         let (claude_mode, prev_non_plan) = map_to_claude_permission(canonical);
         let mut next = current.spec.clone();
         next.provider = crate::session_open::AgentProvider::Claude;
@@ -2505,13 +2515,14 @@ impl RuntimeRegistry {
                 else { self.prepare_portable_context(store, &mut record, &source, &current).await? };
             let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
             if omitted_images > 0 && let Some(meta) = record.destination_meta.as_mut() {meta["images_omitted"] = json!(true);}
+            // Na volta, os uuids vêm da ida: outra ida gera outros, e repetir esta volta não duplica os turnos.
+            let rows_key = back.as_ref().map_or(&id,|(_,_,ida)|ida);
             let rows = match &context {
-                // Gerados com o id da troca, os uuids não repetem os de uma volta anterior para a mesma conversa.
-                Some(context) => hangar_conversation_transfer::claude_history(context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?,
+                Some(context) => hangar_conversation_transfer::claude_history(context,rows_key,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?,
                 None => Vec::new(),
             };
             let raw = match &back {
-                Some((_,original)) => append_to_original(std::fs::read(original).map_err(|_|error("session_transfer_source_unreadable"))?,&rows,&sid)?,
+                Some((_,original,_)) => append_to_original(std::fs::read(original).map_err(|_|error("session_transfer_source_unreadable"))?,&rows,&sid)?,
                 None => {
                     if !rows.is_empty() {
                         record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:rows.len() as u64,
@@ -3273,7 +3284,7 @@ esac
             source: None, origin_meta: json!({"provider":provider,"key":key,"session_id":"sid-orig","jsonl":jsonl}),
             destination_meta: Some(json!({"provider":"codex"})), boundary: None, error_code: None, inline_pending: None,
         };
-        assert_eq!(claude_origin(&record("claude", "k"), "k"), Some(("sid-orig".to_owned(), jsonl.clone())));
+        assert_eq!(claude_origin(&record("claude", "k"), "k"), Some(("sid-orig".to_owned(), jsonl.clone(), "01234567-89ab-4cde-8fab-0123456789ab".to_owned())));
         assert_eq!(claude_origin(&record("claude", "outra"), "k"), None, "outra sessão com o mesmo nome");
         assert_eq!(claude_origin(&record("antigravity", "k"), "k"), None, "a ida não saiu do Claude");
         std::fs::remove_file(&jsonl).unwrap();
@@ -3299,6 +3310,8 @@ esac
         assert_eq!(added[1]["parentUuid"], "n1");
         assert!(added.iter().all(|row| row["sessionId"] == "sid"));
         assert_eq!(append_to_original(original.as_bytes().to_vec(), b"", "sid").unwrap(), original.as_bytes(), "sem turno novo, a original como está");
+        let again = append_to_original(out.clone().into_bytes(), rows.as_bytes(), "sid").unwrap();
+        assert_eq!(again, out.as_bytes(), "repetir a volta não duplica os turnos");
     }
 
     #[test]

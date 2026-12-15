@@ -2,6 +2,7 @@
 titulo: Aviso antes do login do Claude vencer
 tipo: novo
 onde: todos
+sistema: linux, windows
 experimente: Quando o aviso aparecer na lista de sessões, toque em Fazer login e refaça o login da conta.
 animacao: aviso-login-vencendo
 ---

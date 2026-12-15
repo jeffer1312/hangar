@@ -12136,6 +12136,7 @@
   "native_settings_sleep_hours": "Depois de {n} h",
   "native_sessions_server_outdated": "Servidor desatualizado: atualize o Hangar desta máquina para usar esta opção.",
   "news_tags_sample_session": "api-pagamentos",
+  "news_login_expiring_sample_account": "Trabalho",
   "news_tags_sample_session_other": "site-novo",
   "news_tags_sample_machine": "VPS",
   "news_tags_sample_account_work": "trabalho",

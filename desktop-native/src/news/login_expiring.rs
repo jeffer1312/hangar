@@ -18,7 +18,6 @@ const LEAVE: f32 = 4.2;
 /// Posições do ponteiro em relação ao canto do botão, do caminho até o aperto.
 const POINTER_AT: [(f32, f32); POINTER_STEPS as usize] = [(190., 38.), (150., 22.), (118., 8.)];
 /// Conta e prazo de exemplo: o login vence em 3 h.
-const SAMPLE_ACCOUNT: &str = "Trabalho";
 const SAMPLE_LEFT: f64 = 3. * 3600.;
 
 /// Abaixo desta largura (o cartão deitado do "Atualizar?") fica só o aviso.
@@ -57,7 +56,7 @@ fn banner(f: Frame) -> Stateful<Div> {
         chrome::small_icon(IconName::MousePointerClick, 16., theme::accent()).absolute().left(px(left)).top(px(top))
     });
     let button = app::login_expiring_button("news-login-expiring-open".into()).w_full().tab_stop(false).selected(f.pressed);
-    let lines = vec![app::login_expiring_line(SAMPLE_ACCOUNT, SAMPLE_LEFT)];
+    let lines = vec![app::login_expiring_line(&tr_shared("news_login_expiring_sample_account", &[]), SAMPLE_LEFT)];
     app::login_expiring_banner("news-login-expiring".into(), lines, div().relative().w_full().child(button).children(pointer))
 }
 
@@ -113,7 +112,8 @@ mod tests {
     #[test]
     fn the_sample_says_three_hours() {
         crate::i18n::english_in_this_thread(false);
-        assert_eq!(app::login_expiring_line(SAMPLE_ACCOUNT, SAMPLE_LEFT),
-            tr_shared("login_expiring_hours", &[("label", SAMPLE_ACCOUNT), ("hours", "3")]));
+        let account = tr_shared("news_login_expiring_sample_account", &[]);
+        assert_eq!(app::login_expiring_line(&account, SAMPLE_LEFT),
+            tr_shared("login_expiring_hours", &[("label", &account), ("hours", "3")]));
     }
 }

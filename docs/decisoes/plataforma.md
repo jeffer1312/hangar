@@ -544,7 +544,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Login Claude que vence em até 12 h aparece numa faixa por servidor, no nativo e no Expo.** O servidor
   relê a credencial das contas no máximo uma vez por minuto e publica o evento `login_expiring`
   (`{accounts:[{label, expires_at}]}`, só na lista do dono, `list/login_expiring.rs`); a faixa leva à tela
-  de Contas e some quando o login é refeito. [Motivo](#login-recusado-não-troca-de-agente-15122026).
+  de Contas e some quando o login é refeito. O login apagado pelo CLI na recusa conta como vencido na hora da
+  regravação, e o vencido há mais de 24 h sai (conta largada). No macOS a credencial mora no Keychain: lá a faixa
+  não aparece. [Motivo](#login-recusado-não-troca-de-agente-15122026).
 - **Redefinição guardada do Codex só vale com a janela de 7 dias em 100%.** O backend relê a cota
   antes de consumir, usa UUID idempotente por tentativa e força nova leitura após resultado definitivo.
 - **Uma configuração do Jev para navegador, orquestração, voz, Computer Use e escolha de envio.** `jev_api_key`,

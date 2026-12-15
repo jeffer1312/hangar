@@ -18,7 +18,7 @@ it('movimento reduzido para com a faixa da conta que vence em 3 h e o Fazer logi
   const root = createRoot(container);
   act(() => root.render(createElement(LoginExpiringAnimation, { width: 340 })));
   try {
-    expect(container.textContent).toContain(m.login_expiring_hours({ label: 'Trabalho', hours: 3 }));
+    expect(container.textContent).toContain(m.login_expiring_hours({ label: m.news_login_expiring_sample_account(), hours: 3 }));
     expect(container.textContent).toContain(m.login_expiring_action());
   } finally {
     act(() => root.unmount());
