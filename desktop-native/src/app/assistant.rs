@@ -1,17 +1,21 @@
 //! Assistente: a conversa com o assistente proativo da máquina dona (a que tem ele ligado). O botão da barra de cima
-//! abre esta página, achada perguntando `GET /api/assistant` a cada máquina própria. Mensagens, linhas de rodada sem
-//! novidade (com as chamadas que a rodada fez), cartões de tarefa e de ação, o campo de mensagem e as configurações em
-//! diálogo. A contagem do botão vem do evento `assistant` da lista de cada máquina.
+//! abre esta página, achada perguntando `GET /api/assistant` a cada máquina própria. Ela é a tela de conversa de uma
+//! sessão, com as mesmas peças: cabeçalho, texto do agente, bolha do dono, faixa recolhível do grupo (aqui, as rodadas
+//! sem novidade), cartão de pedido (tarefas e ações), compositor e rodapé. A contagem do botão vem do evento
+//! `assistant` da lista de cada máquina.
 use super::*;
-use super::costs::{empty_state, error_state, loading_state, page_frame};
+use super::costs::page_frame;
 use super::device::Remote;
 use chrono::{Datelike, Local, NaiveDateTime, NaiveTime};
+use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::switch::Switch;
 use hangar_api::assistant::{Card, CardBody, CardState, Message, MessageKind, Round, Settings};
 use serde::Deserialize;
 
 const TIMEOUT: u64 = 15;
 const PAGE: &str = "200";
+/// Os modelos que a rodada aceita, com o nome mostrado.
+const MODELS: [(&str, &str); 3] = [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")];
 
 /// `GET /api/assistant`.
 #[derive(Clone, Debug, Deserialize)]
@@ -53,14 +57,18 @@ pub(super) struct Assistant {
     /// A máquina dona (`key`).
     owner: Option<String>,
     messages: Remote<Vec<Message>>,
-    /// Rodadas abertas pela linha "ver o que li": `Ok(None)` é rodada apagada (404).
+    /// Chamadas das rodadas sem novidade já pedidas: `Ok(None)` é rodada apagada (404).
     rounds: HashMap<String, Remote<Option<Round>>>,
+    /// Faixas de rodadas sem novidade abertas, pela primeira mensagem de cada uma.
+    quiet_open: HashSet<String>,
+    /// O markdown de cada mensagem, refeito só quando o texto muda.
+    texts: HashMap<String, (String, Entity<TextViewState>)>,
     /// Ações em voo: id do cartão, `send`, `run`, `enable` ou `note:<id>`.
     busy: HashSet<String>,
     card_errors: HashMap<String, String>,
     /// A falha da última ação da página (mandar, rodar, ligar).
     notice: Option<String>,
-    input: Option<Entity<InputState>>,
+    input: Option<Entity<TextareaState>>,
     _input_events: Option<Subscription>,
     scroll: ScrollHandle,
     /// Cartões abertos por máquina, do evento `assistant`.
@@ -107,11 +115,57 @@ fn next_round(times: &[String], weekdays: &[u32], now: NaiveDateTime) -> Option<
     }).find(|at| *at > now)
 }
 
-/// "14:03" hoje, "12/12 14:03" em outro dia.
+/// A hora da mensagem como a das sessões (`stamp`): "14:03" hoje, com o dia antes em outro dia.
 fn when(at: &str) -> String {
-    let Ok(time) = chrono::DateTime::parse_from_rfc3339(at) else { return String::new() };
-    let local = time.with_timezone(&Local);
-    if local.date_naive() == Local::now().date_naive() { local.format("%H:%M").to_string() } else { local.format("%d/%m %H:%M").to_string() }
+    stamp(chrono::DateTime::parse_from_rfc3339(at).ok().map(|time| time.timestamp() as f64)).unwrap_or_default()
+}
+
+/// O que a conversa mostra: mensagens soltas e as rodadas sem novidade seguidas, juntas numa faixa só.
+enum Entry<'a> { Message(&'a Message), Quiet(Vec<&'a Message>) }
+
+fn entries(list: &[Message]) -> Vec<Entry<'_>> {
+    let mut out: Vec<Entry> = Vec::new();
+    for m in list {
+        match (m.kind == MessageKind::Quiet, out.last_mut()) {
+            (true, Some(Entry::Quiet(run))) => run.push(m),
+            (true, _) => out.push(Entry::Quiet(vec![m])),
+            (false, _) => out.push(Entry::Message(m)),
+        }
+    }
+    out
+}
+
+/// "11:00 e 14:00 · 2 checagens sem novidade"; uma só leva o texto da rodada.
+fn quiet_title(times: &[String], single: Option<&str>) -> String {
+    match times {
+        [] => String::new(),
+        [time] => format!("{time} · {}", single.map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).unwrap_or_else(|| tr("assistant_quiet"))),
+        _ => {
+            let (last, head) = times.split_last().unwrap_or((&times[0], &[]));
+            let list = if times.len() > 3 { tr("assistant_until").replace("{a}", &times[0]).replace("{b}", last) }
+                else { tr("assistant_and").replace("{a}", &head.join(", ")).replace("{b}", last) };
+            tr("assistant_quiet_group").replace("{horas}", &list).replace("{n}", &times.len().to_string())
+        }
+    }
+}
+
+/// Dias da semana em ordem de segunda a domingo; trechos seguidos de três ou mais viram "seg a sex".
+fn days_label(weekdays: &[u32]) -> String {
+    const KEYS: [&str; 7] = ["scheduled_weekday_sun", "scheduled_weekday_mon", "scheduled_weekday_tue", "scheduled_weekday_wed",
+        "scheduled_weekday_thu", "scheduled_weekday_fri", "scheduled_weekday_sat"];
+    let name = |day: u32| tr_shared(KEYS[day as usize % 7], &[]).to_lowercase();
+    let order: Vec<u32> = [1, 2, 3, 4, 5, 6, 0].into_iter().filter(|d| weekdays.contains(d)).collect();
+    let mut runs: Vec<Vec<u32>> = Vec::new();
+    for day in order {
+        let pos = |d: u32| (d + 6) % 7;
+        match runs.last_mut() {
+            Some(run) if pos(*run.last().unwrap_or(&day)) + 1 == pos(day) => run.push(day),
+            _ => runs.push(vec![day]),
+        }
+    }
+    runs.iter().flat_map(|run| if run.len() >= 3 {
+        vec![tr("assistant_until").replace("{a}", &name(run[0])).replace("{b}", &name(run[run.len() - 1]))]
+    } else { run.iter().map(|d| name(*d)).collect() }).collect::<Vec<_>>().join(", ")
 }
 
 /// Só o cartão aberto tem botões; `uncertain` nunca ganha um reenviar.
@@ -191,9 +245,10 @@ impl Hangar {
         self.command_panel = false;
         (self.assistant.open, self.assistant.selected, self.assistant.notice) = (true, self.assistant_selected(), None);
         if self.assistant.input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("assistant_placeholder")));
+            // O mesmo campo do compositor das sessões: cresce até 10 linhas, Enter envia e Shift+Enter quebra a linha.
+            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true).placeholder(tr("assistant_placeholder")));
             self.assistant._input_events = Some(cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.send_assistant_message(window, cx),
+                InputEvent::PressEnter { secondary: false, shift: false } => this.send_assistant_message(window, cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }));
@@ -404,8 +459,16 @@ impl Hangar {
             });
     }
 
-    fn toggle_assistant_round(&mut self, round: String, cx: &mut Context<Self>) {
-        if self.assistant.rounds.remove(&round).is_some() { return; }
+    /// Abre ou fecha a faixa de rodadas sem novidade; aberta, pede as chamadas das rodadas que ainda não vieram.
+    fn toggle_assistant_quiet(&mut self, key: String, rounds: Vec<String>, open: bool, cx: &mut Context<Self>) {
+        if !open { self.assistant.quiet_open.remove(&key); return; }
+        self.assistant.quiet_open.insert(key);
+        for round in rounds {
+            if !self.assistant.rounds.get(&round).is_some_and(|r| r.loading || r.ok().is_some()) { self.load_assistant_round(round, cx); }
+        }
+    }
+
+    fn load_assistant_round(&mut self, round: String, cx: &mut Context<Self>) {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
         let mut remote = Remote::default();
         let seq = remote.start();
@@ -464,6 +527,21 @@ impl Hangar {
                     Err(error) => if let Some(form) = this.assistant.form.as_mut() { form.error = Some(Self::assistant_failure(&error)); },
                 }
             });
+    }
+
+    /// O seletor de modelo do compositor grava direto na configuração da dona.
+    fn set_assistant_model(&mut self, model: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((api, Some(Ok(Some(status))))) = self.assistant_owner().map(|m| (m.api.clone(), m.status.clone())) else { return };
+        if status.settings.model == model || !self.assistant.busy.insert("model".into()) { return; }
+        self.assistant.notice = None;
+        let settings = Settings { model: model.into(), ..status.settings };
+        self.put_assistant_settings(api, settings, window, cx, |this, result, _, cx| {
+            this.assistant.busy.remove("model");
+            match result {
+                Ok(()) => this.reload_assistant_owner(cx),
+                Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error)),
+            }
+        });
     }
 
     fn open_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -548,6 +626,12 @@ impl Render for SettingsBody {
     }
 }
 
+/// Erro na coluna da conversa com o "tentar de novo", como a faixa de erro da sessão.
+fn assistant_error(error: String, retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    in_column(div().py_2().flex().flex_wrap().items_center().gap_2().text_sm().text_color(theme::warning()).whitespace_normal().child(error)
+        .child(Button::new("assistant-retry").small().ghost().label(tr("retry")).on_click(retry)))
+}
+
 fn faint_line(text: String) -> Div { div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(text) }
 
 fn field(label: String, control: impl IntoElement) -> Div {
@@ -578,47 +662,78 @@ impl Hangar {
             .into_any_element()
     }
 
-    pub(super) fn render_assistant(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = self.assistant_view();
-        let mut actions: Vec<AnyElement> = Vec::new();
-        if let View::Ready(machine, status) = &view {
-            let mut meta = vec![machine.label.clone()];
-            if !status.machine.is_empty() && status.machine != machine.label { meta[0] = status.machine.clone(); }
-            // ponytail: o horário é lido no fuso deste PC; a rodada usa o da máquina dona.
-            if let Some(next) = next_round(&status.settings.times, &status.settings.weekdays, Local::now().naive_local()) {
-                let at = if next.date() == Local::now().date_naive() { next.format("%H:%M").to_string() } else { next.format("%d/%m %H:%M").to_string() };
-                meta.push(tr("assistant_next_round").replace("{hora}", &at));
-            }
-            if status.running { meta.push(tr("assistant_running")); }
-            let running = status.running || self.assistant.busy.contains("run");
-            actions.push(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::muted()).child(meta.join(" · ")).into_any_element());
-            actions.push(Button::new("assistant-run").outline().small().icon(IconName::RefreshCw).label(tr("assistant_run_now"))
-                .loading(running).disabled(running)
-                .on_click(cx.listener(|this, _, _, cx| this.run_assistant(cx))).into_any_element());
-            actions.push(chrome::icon_button("assistant-settings", IconName::Settings, tr("assistant_settings_title"), cx)
-                .on_click(cx.listener(|this, _, window, cx| this.open_assistant_settings(window, cx))).into_any_element());
-        }
-        let header = self.costs_header(tr("assistant_title"), |this, window, cx| this.close_assistant(window, cx), actions, cx);
+        let header = self.render_assistant_header(&view, cx);
         let retry = cx.listener(|this, _, _, cx| this.discover_assistant(cx));
-        let body = match &view {
-            View::Loading => loading_state().into_any_element(),
-            View::NoMachine => error_state(tr("assistant_err_no_machine"), retry).into_any_element(),
-            View::Unreachable(labels) => error_state(tr("assistant_err_unreachable").replace("{maquinas}", &labels.join(", ")), retry).into_any_element(),
-            View::Off => self.render_assistant_off(cx),
-            View::Ready(..) => self.render_assistant_feed(cx),
+        let (body, ready) = match &view {
+            // Texto parado, como o "Carregando" da conversa: sem peça animada que siga girando depois.
+            View::Loading => (Some(in_column(div().py_2().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element()), None),
+            View::NoMachine => (Some(assistant_error(tr("assistant_err_no_machine"), retry).into_any_element()), None),
+            View::Unreachable(labels) => (Some(assistant_error(tr("assistant_err_unreachable").replace("{maquinas}", &labels.join(", ")), retry).into_any_element()), None),
+            View::Off => (Some(self.render_assistant_off(cx)), None),
+            View::Ready(_, status) => (None, Some((*status).clone())),
         };
-        page_frame(div().size_full().flex().flex_col().child(header).child(div().flex_1().min_h_0().flex().flex_col().child(body)))
+        let (body, bottom) = match (body, ready) {
+            (Some(body), _) => (body, None),
+            (None, Some(status)) => (self.render_assistant_feed(window, cx), Some(self.render_assistant_composer(&status, window, cx))),
+            (None, None) => (div().into_any_element(), None),
+        };
+        page_frame(div().size_full().flex().flex_col().child(header)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .children(bottom))
+    }
+
+    /// O cabeçalho da sessão: avatar ✦, nome, máquina, a descrição embaixo e, à direita, o selo de estado, Rodar agora
+    /// e as configurações.
+    fn render_assistant_header(&self, view: &View, cx: &mut Context<Self>) -> Div {
+        let beta = appearance::conversation_beta();
+        let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
+        let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
+        let state = match ready { Some(_) if running => "working", Some(_) => "idle", None => "" };
+        let look = chrome::AvatarLook::new("assistant", None, state, false);
+        let avatar = if look.working() { chrome::LiveAvatar::new("assistant-avatar", look, 26.).into_any_element() }
+            else { chrome::session_avatar(&look, 26., None).into_any_element() };
+        let machine = ready.map(|(m, s)| if s.machine.is_empty() { m.label.clone() } else { s.machine.clone() });
+        let place = machine.map(|machine| if beta {
+            div().min_w_0().flex().items_center().gap(px(6.)).text_size(px(14.)).text_color(theme::muted())
+                .child(chrome::small_icon(IconName::Server, 14., theme::muted())).child(div().min_w_0().truncate().child(machine))
+        } else {
+            div().min_w_0().flex().items_center().gap(px(4.)).text_color(theme::faint())
+                .child(chrome::small_icon(IconName::Monitor, 12., theme::faint())).child(div().min_w_0().truncate().child(machine))
+        });
+        let description = tr("assistant_description");
+        let description = div().id("assistant-description").h(px(super::session_description::LINE_HEIGHT)).min_w_0().flex().items_center()
+            .text_xs().text_color(theme::muted()).child(div().min_w_0().truncate().child(description));
+        let chip = ready.map(|_| if beta { chrome::beta_state_chip(state, tr(&format!("beta_chip_{state}")), None) }
+            else { chrome::state_chip(state, tr(&format!("chip_{state}")), true) });
+        let actions = ready.map(|_| [
+            Button::new("assistant-run").ghost().small().icon(IconName::RefreshCw).label(tr("assistant_run_now")).loading(running).disabled(running)
+                .on_click(cx.listener(|this, _, _, cx| this.run_assistant(cx))).into_any_element(),
+            chrome::icon_button("assistant-settings", IconName::Settings, tr("assistant_settings_title"), cx)
+                .on_click(cx.listener(|this, _, window, cx| this.open_assistant_settings(window, cx))).into_any_element(),
+        ]);
+        div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(10.))
+            .when(theme::is_floating(), |el| el.mx(px(4.)))
+            .child(avatar)
+            .child(div().flex_1().min_w_0().flex().flex_col().justify_center()
+                .child(div().min_w_0().flex().items_center().gap(px(10.))
+                    .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).when(beta, |el| el.text_size(px(17.))).child(tr("assistant_title")))
+                    .children(place))
+                .child(description))
+            .children(chip)
+            .children(actions.into_iter().flatten())
     }
 
     fn render_assistant_notice(&self) -> Option<Stateful<Div>> {
-        self.assistant.notice.clone().map(|notice| div().id("assistant-notice").role(Role::Alert).text_size(px(12.5))
-            .text_color(theme::danger_text()).whitespace_normal().child(notice))
+        self.assistant.notice.clone().map(|notice| div().id("assistant-notice").role(Role::Alert).py_1().text_xs()
+            .text_color(theme::warning()).whitespace_normal().child(notice))
     }
 
     fn render_assistant_off(&self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.assistant.busy.contains("enable");
         div().size_full().flex().flex_col().items_center().justify_center().gap(px(10.)).px(px(24.))
-            .child(chrome::small_icon(IconName::Sparkles, 28., theme::accent()))
+            .child(chrome::session_avatar(&chrome::AvatarLook::new("assistant", None, "", false), 56., None))
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("assistant_off_title")))
             .child(div().max_w(px(420.)).text_center().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("assistant_off_body")))
             .child(Button::new("assistant-enable").primary().label(tr("assistant_enable")).loading(busy).disabled(busy)
@@ -627,121 +742,217 @@ impl Hangar {
             .into_any_element()
     }
 
-    fn render_assistant_feed(&self, cx: &mut Context<Self>) -> AnyElement {
-        let messages = &self.assistant.messages;
-        let feed = match &messages.value {
-            None => loading_state().into_any_element(),
-            Some(Err(error)) => error_state(error.clone(), cx.listener(|this, _, _, cx| this.load_assistant_messages(cx))).into_any_element(),
-            Some(Ok(list)) if list.is_empty() => empty_state(tr("assistant_empty")).into_any_element(),
-            Some(Ok(list)) => div().w_full().flex().flex_col().gap(px(10.))
-                .children(list.iter().map(|m| self.render_assistant_message(m, cx))).into_any_element(),
+    fn render_assistant_feed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rows: Vec<AnyElement> = match self.assistant.messages.value.clone() {
+            None => vec![in_column(div().py_2().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element()],
+            Some(Err(error)) => vec![assistant_error(error, cx.listener(|this, _, _, cx| this.load_assistant_messages(cx))).into_any_element()],
+            Some(Ok(list)) if list.is_empty() => vec![in_column(div().py_2().text_sm().text_color(theme::muted()).whitespace_normal()
+                .child(tr("assistant_empty"))).into_any_element()],
+            Some(Ok(list)) => entries(&list).into_iter().flat_map(|entry| match entry {
+                Entry::Quiet(run) => vec![self.render_assistant_quiet(&run, window, cx)],
+                Entry::Message(m) => self.render_assistant_message(m, cx),
+            }).collect(),
         };
-        let scroll = div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
-            .child(div().w_full().flex().justify_center()
-                .child(div().w_full().max_w(px(760.)).px(px(24.)).py(px(20.)).child(feed)));
-        let composer = self.assistant.input.clone().map(|input| {
-            let empty = input.read(cx).value().trim().is_empty();
-            let sending = self.assistant.busy.contains("send");
-            div().w_full().flex().justify_center().pb(px(16.)).px(px(24.)).flex_shrink_0()
-                .child(div().w_full().max_w(px(760.)).flex().flex_col().gap(px(6.))
-                    .children(self.render_assistant_notice())
-                    .child(div().flex().items_center().gap(px(8.)).p(px(8.)).rounded(px(12.)).border_1().border_color(theme::control_border())
-                        .bg(theme::inset())
-                        .child(div().flex_1().min_w_0().child(Input::new(&input).appearance(false).aria_label(tr("assistant_placeholder"))))
-                        .child(Button::new("assistant-send").primary().small().icon(IconName::ArrowUp).accessibility_label(tr("assistant_send"))
-                            .tooltip(tr("assistant_send")).loading(sending).disabled(empty || sending)
-                            .on_click(cx.listener(|this, _, window, cx| this.send_assistant_message(window, cx))))))
-        });
-        div().size_full().flex().flex_col().child(scroll).children(composer).into_any_element()
+        div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
+            .child(div().w_full().pt(px(8.)).pb(px(16.)).flex().flex_col().children(rows))
+            .into_any_element()
     }
 
-    fn render_assistant_message(&self, m: &Message, cx: &mut Context<Self>) -> AnyElement {
-        match m.kind {
-            MessageKind::Quiet => {
+    /// O markdown da mensagem, guardado entre quadros como o da conversa.
+    fn assistant_text_view(&mut self, id: &str, source: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        match self.assistant.texts.get_mut(id) {
+            Some((text, view)) => {
+                if text != source { view.update(cx, |view, cx| view.set_text(source, cx)); *text = source.to_owned(); }
+                view.clone()
+            }
+            None => {
+                let view = cx.new(|cx| TextViewState::markdown(source, cx));
+                self.assistant.texts.insert(id.to_owned(), (source.to_owned(), view.clone()));
+                view
+            }
+        }
+    }
+
+    /// A mensagem como na conversa da sessão: a do dono na bolha do usuário, a do Assistente (e a de boas-vindas) como
+    /// o texto do agente, com hora e copiar ao passar o mouse; o cartão vem embaixo, no material das perguntas.
+    fn render_assistant_message(&mut self, m: &Message, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let user = m.kind == MessageKind::Owner;
+        if !m.text.trim().is_empty() {
+            let view = self.assistant_text_view(&m.id, &m.text, cx);
+            let dotted = !user && appearance::get().tool_look == appearance::ToolLook::Terminal;
+            let content = conversation_text(div().flex().flex_col().gap_2(), user).child(chat_text(&view, cx));
+            let copy = m.text.clone();
+            let actions = div().h(px(24.)).flex().items_center().gap_1().when(dotted, |el| el.pl(px(15.))).opacity(0.).group_hover(ROW_GROUP, |s| s.opacity(1.))
+                .child(div().text_xs().text_color(theme::faint()).child(when(&m.at)))
+                .child(CopyButton { id: SharedString::from(format!("assistant-copy-{}", m.id)).into(), value: std::rc::Rc::new(move |_: &App| copy.clone()) });
+            let row = div().id(SharedString::from(format!("assistant-message-{}", m.id))).group(ROW_GROUP).w_full().flex().flex_col().gap_2()
+                .map(|el| if user { el.items_end().child(user_bubble(content)) }
+                    else if dotted { el.child(terminal_look::assistant_text_row(content, conversation_line(false))) }
+                    else { el.child(content) })
+                .child(actions);
+            out.push(row_frame(row.into_any_element(), true, None).into_any_element());
+        }
+        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden) { out.push(self.render_assistant_card(card, cx)); }
+        out
+    }
+
+    /// Rodadas sem novidade seguidas: uma faixa só, no cartão da faixa do grupo, que abre e mostra as chamadas de cada uma.
+    fn render_assistant_quiet(&mut self, run: &[&Message], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let key = run[0].id.clone();
+        let times: Vec<String> = run.iter().map(|m| when(&m.at)).collect();
+        let title = quiet_title(&times, (run.len() == 1).then(|| run[0].text.as_str()));
+        let expanded = self.assistant.quiet_open.contains(&key);
+        let rounds: Vec<String> = run.iter().filter_map(|m| m.round.clone()).collect();
+        let focus = window.use_keyed_state(SharedString::from(format!("assistant-quiet-focus-{key}")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
+        let weak = cx.entity().downgrade();
+        let toggle_key = key.clone();
+        let header = AccordionTrigger::new(SharedString::from(format!("assistant-quiet-{key}"))).open(expanded).track_focus(&focus)
+            .flex().items_center().gap(px(10.)).min_w_0().px(px(10.)).py(px(7.)).cursor_pointer().hover(|el| el.bg(theme::hover()))
+            .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
+            .aria_label(title.clone())
+            .on_change(move |open, _, _, cx| {
+                let (key, rounds) = (toggle_key.clone(), rounds.clone());
+                let _ = weak.update(cx, |this, cx| { this.toggle_assistant_quiet(key, rounds, open, cx); cx.notify(); });
+            })
+            .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))
+            .child(chrome::small_icon(IconName::Sparkles, 14., theme::muted()))
+            .child(div().min_w_0().truncate().text_color(theme::muted()).child(title));
+        let list = expanded.then(|| div().id(SharedString::from(format!("assistant-quiet-list-{key}"))).max_h(px(320.)).overflow_y_scroll()
+            .flex().flex_col().py(px(4.)).border_t_1().border_color(theme::border())
+            .children(run.iter().map(|m| {
                 let text = if m.text.trim().is_empty() { tr("assistant_quiet") } else { m.text.trim().to_owned() };
-                let line = format!("{} · {text}", when(&m.at));
-                let Some(round) = m.round.clone() else { return div().flex().justify_center().child(faint_line(line)).into_any_element() };
-                let expanded = self.assistant.rounds.get(&round);
-                let toggle = round.clone();
-                let button = Button::new(SharedString::from(format!("assistant-quiet-{}", m.id))).ghost().xsmall().selected(expanded.is_some())
-                    .label(format!("{line} · {}", tr("assistant_quiet_calls")))
-                    .on_click(cx.listener(move |this, _, _, cx| { this.toggle_assistant_round(toggle.clone(), cx); cx.notify(); }));
-                let calls = expanded.map(|remote| {
-                    let lines: Vec<String> = match &remote.value {
+                let lines: Vec<String> = match m.round.as_ref().and_then(|r| self.assistant.rounds.get(r)) {
+                    None if m.round.is_none() => Vec::new(),
+                    None => vec![tr("loading")],
+                    Some(remote) => match &remote.value {
                         None => vec![tr("loading")],
                         Some(Err(error)) => vec![error.clone()],
                         Some(Ok(None)) => vec![tr("assistant_round_gone")],
                         Some(Ok(Some(round))) if round.calls.is_empty() => vec![tr("assistant_round_no_calls")],
                         Some(Ok(Some(round))) => round.calls.iter().map(call_text).collect(),
-                    };
-                    div().max_w_full().p(px(10.)).rounded(px(8.)).bg(theme::inset()).font_family(theme::MONO).text_size(px(11.5))
-                        .text_color(theme::muted()).flex().flex_col().gap(px(2.))
-                        .children(lines.into_iter().map(|line| div().whitespace_normal().child(line)))
-                });
-                div().flex().flex_col().items_center().gap(px(6.)).child(button).children(calls).into_any_element()
-            }
-            MessageKind::Owner => div().flex().justify_end()
-                .child(div().max_w(relative(0.8)).px(px(14.)).py(px(10.)).rounded(px(14.)).bg(theme::accent_dim()).text_color(theme::text())
-                    .text_sm().whitespace_normal().child(m.text.clone()))
-                .into_any_element(),
-            MessageKind::System => div().flex().justify_center().child(faint_line(m.text.clone())).into_any_element(),
-            MessageKind::Assistant => {
-                let bubble = (!m.text.trim().is_empty()).then(|| div().max_w(relative(0.85)).px(px(14.)).py(px(10.)).rounded(px(14.)).bg(theme::boxed())
-                    .border_1().border_color(theme::border()).text_sm()
-                    .child(TextView::markdown(SharedString::from(format!("assistant-msg-{}", m.id)), m.text.clone()).selectable(true).scrollable(false)));
-                let card = m.card.as_ref().filter(|c| c.state != CardState::Hidden).map(|c| self.render_assistant_card(c, cx));
-                div().flex().flex_col().items_start().gap(px(6.))
-                    .child(div().text_size(px(11.5)).text_color(theme::faint()).child(when(&m.at)))
-                    .children(bubble).children(card)
-                    .into_any_element()
-            }
-        }
+                    },
+                };
+                div().flex().flex_col().gap(px(3.)).mx(px(4.)).px(px(8.)).py(px(7.))
+                    .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
+                        .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(when(&m.at))).child("·")
+                        .child(div().min_w_0().truncate().child(text)))
+                    .children(lines.into_iter().map(|line| div().pl(px(4.)).font_family(theme::MONO).text_size(px(11.5)).text_color(theme::faint())
+                        .whitespace_normal().child(line)))
+            })));
+        in_column(super::linked_children::linked_frame().child(header).children(list)).py_1().into_any_element()
     }
 
-    fn render_assistant_card(&self, card: &Card, cx: &mut Context<Self>) -> Div {
+    /// Tarefa e ação no cartão de pedido da conversa (o de plano e opções): título na faixa, conteúdo e as ações embaixo.
+    fn render_assistant_card(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.assistant.busy.contains(&card.id);
-        let open = card_open(card);
-        let tag = |icon: IconName, text: String| div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted())
-            .child(chrome::small_icon(icon, 13., theme::muted())).child(div().min_w_0().truncate().child(text));
-        let (head, primary) = match &card.body {
+        let (title, body, primary) = match &card.body {
             CardBody::Task { title, context, cwd, provider, links } => {
                 let place: Vec<String> = cwd.iter().cloned().chain(provider.as_deref().map(|p| super::create::provider_name(p).to_owned())).collect();
-                (div().flex().flex_col().gap(px(6.))
-                    .child(tag(IconName::Lightbulb, tr("assistant_card_task")))
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title.clone()))
+                (tr("assistant_card_task"), div().flex().flex_col().gap(px(6.))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title.clone()))
                     .child(div().text_sm().text_color(theme::body_text()).whitespace_normal().child(context.clone()))
                     .when(!place.is_empty(), |el| el.child(faint_line(place.join(" · "))))
                     .children(links.iter().map(|link| faint_line(link.clone()))),
                  tr("assistant_start"))
             }
-            CardBody::Action { integration, tool, preview, .. } => (div().flex().flex_col().gap(px(6.))
-                    .child(tag(IconName::MessageSquare, format!("{} · {integration} · {tool}", tr("assistant_card_action"))))
+            CardBody::Action { integration, tool, preview, .. } => (tr("assistant_card_action"), div().flex().flex_col().gap(px(6.))
+                    .child(faint_line(format!("{integration} · {tool}")))
                     .child(div().p(px(10.)).rounded(px(8.)).bg(theme::inset()).font_family(theme::MONO).text_size(px(12.))
                         .text_color(theme::text()).whitespace_normal().child(preview.clone())),
                 tr("assistant_approve")),
         };
         let id = card.id.clone();
-        let buttons = open.then(|| {
+        let state = state_text(card).map(|text| {
+            let color = match card.state { CardState::Failed => theme::danger_text(), CardState::Uncertain => theme::warning(), _ => theme::muted() };
+            div().text_xs().text_color(color).whitespace_normal().child(text)
+        });
+        let error = self.assistant.card_errors.get(&card.id).cloned()
+            .map(|e| div().id(SharedString::from(format!("assistant-card-error-{id}"))).role(Role::Alert).text_xs()
+                .text_color(theme::danger_text()).whitespace_normal().child(e));
+        let buttons = card_open(card).then(|| {
             let (hide, act, task) = (id.clone(), id.clone(), card.clone());
-            div().flex().justify_end().gap_2()
-                .child(Button::new(SharedString::from(format!("assistant-hide-{id}"))).outline().small().label(tr("assistant_hide")).disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))))
-                .child(Button::new(SharedString::from(format!("assistant-go-{id}"))).primary().small().label(primary).loading(busy).disabled(busy)
+            [Button::new(SharedString::from(format!("assistant-hide-{id}"))).small().ghost().label(tr("assistant_hide")).disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))),
+                Button::new(SharedString::from(format!("assistant-go-{id}"))).small().primary().label(primary).loading(busy).disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| match task.body {
                         CardBody::Task { .. } => this.start_assistant_card(&task, window, cx),
                         CardBody::Action { .. } => this.assistant_card_action(act.clone(), "approve", cx),
-                    })))
+                    }))]
         });
-        let state = state_text(card).map(|text| {
-            let color = match card.state { CardState::Failed => theme::danger_text(), CardState::Uncertain => theme::warning(), _ => theme::muted() };
-            div().text_size(px(12.5)).text_color(color).whitespace_normal().child(text)
-        });
-        let error = self.assistant.card_errors.get(&card.id).cloned()
-            .map(|e| div().id(SharedString::from(format!("assistant-card-error-{id}"))).role(Role::Alert).text_size(px(12.5))
-                .text_color(theme::danger_text()).whitespace_normal().child(e));
-        div().w_full().max_w(px(560.)).p(px(14.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed())
-            .flex().flex_col().gap(px(10.))
-            .child(head).children(state).children(error).children(buttons)
+        let footer = div().flex().flex_wrap().items_center().gap_2()
+            .child(div().flex_1().min_w(px(120.)).flex().flex_col().gap_1().children(state).children(error))
+            .children(buttons.into_iter().flatten());
+        self.interaction_card(title, body.into_any_element(), footer.into_any_element())
+    }
+
+    /// O compositor da sessão (cartão, campo, seletor de modelo e Enviar) sem o que o Assistente não tem: pasta,
+    /// organização, permissão, anexo e ditado. O rodapé troca pasta, branch e contexto pela agenda dele.
+    fn render_assistant_composer(&mut self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(input) = self.assistant.input.clone() else { return div().into_any_element() };
+        let beta = appearance::conversation_beta();
+        let empty = input.read(cx).value().trim().is_empty();
+        let sending = self.assistant.busy.contains("send");
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        let field = div().id("assistant-composer-field").text_base().child(Textarea::new(&input).appearance(false).disabled(sending));
+        let model_id = status.settings.model.clone();
+        let model = MODELS.iter().find(|(id, _)| *id == model_id).map(|(_, name)| (*name).to_owned()).unwrap_or_else(|| model_id.clone());
+        let pill = if beta { beta_pill("assistant-model", "claude", None, model.clone(), None, cx) }
+            else { model_pill("assistant-model", "claude", model.clone(), None, None, cx) };
+        let weak = cx.entity().downgrade();
+        let pill = pill.disabled(self.assistant.busy.contains("model")).tooltip(tr("assistant_model"))
+            .accessibility_label(format!("{}: {model}", tr("assistant_model")))
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                MODELS.into_iter().fold(sidebar::menu_style(menu), |menu, (id, name)| {
+                    let weak = weak.clone();
+                    menu.item(PopupMenuItem::new(name).checked(model_id == id)
+                        .on_click(move |_, window, cx| { let _ = weak.update(cx, |this, cx| this.set_assistant_model(id, window, cx)); }))
+                })
+            });
+        let use_pill_button = match appearance::get().composer_button {
+            appearance::ComposerButton::Auto => beta,
+            appearance::ComposerButton::Pill => true,
+            appearance::ComposerButton::Circle => false,
+        };
+        let label = tr(if sending { "sending" } else { "send" });
+        let action = if use_pill_button { beta_send_button(!empty && !sending, label, cx) } else { send_button("assistant-send", !empty && !sending, label, cx) }
+            .on_click(cx.listener(|this, _, window, cx| this.send_assistant_message(window, cx)));
+        let card = composer_card(focused)
+            .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
+            .child(field)
+            .child(composer_control_row(Vec::<AnyElement>::new(), [pill.into_any_element()], action));
+        let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
+        div().id("assistant-composer").relative().flex_shrink_0().w_full().px(px(12.)).pb(px(10.)).flex().justify_center()
+            .child(column_box().relative().flex().flex_col()
+                .children(self.render_assistant_notice())
+                .child(panel)
+                .child(self.render_assistant_footer(status)))
+            .into_any_element()
+    }
+
+    /// O rodapé do compositor com a agenda: próxima rodada, dias, teto por rodada e cartões abertos.
+    fn render_assistant_footer(&self, status: &Status) -> Div {
+        let beta = appearance::conversation_beta();
+        let ink = if beta { theme::muted() } else { theme::faint() };
+        let item = |icon: IconName, text: String| div().min_w_0().flex().items_center().gap(px(6.))
+            .map(|el| if beta { el.text_size(px(13.)) } else { el.text_xs() }).text_color(ink)
+            .child(chrome::small_icon(icon, 14., ink)).child(div().max_w(px(240.)).truncate().child(text));
+        let settings = &status.settings;
+        // ponytail: o horário é lido no fuso deste PC; a rodada usa o da máquina dona.
+        let next = next_round(&settings.times, &settings.weekdays, Local::now().naive_local()).map(|next| {
+            let at = if next.date() == Local::now().date_naive() { next.format("%H:%M").to_string() } else { next.format("%d/%m %H:%M").to_string() };
+            tr("assistant_next_round").replace("{hora}", &at)
+        }).unwrap_or_else(|| tr("assistant_no_round"));
+        let budget = tr("assistant_budget_round").replace("{valor}", &format!("{:.2}", settings.budget_usd));
+        let open = self.assistant.messages.ok().map(|list| list.iter().filter(|m| m.card.as_ref().is_some_and(card_open)).count())
+            .or_else(|| self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied())).unwrap_or(0);
+        let cards = match open { 0 => tr("assistant_no_cards"), 1 => tr("assistant_open_cards_1"), n => tr("assistant_open_cards").replace("{n}", &n.to_string()) };
+        composer_footer()
+            .child(item(IconName::Clock, next))
+            .child(item(IconName::RotateCw, days_label(&settings.weekdays)))
+            .child(item(IconName::Wallet, budget))
+            .child(div().flex_1())
+            .child(item(IconName::Lightbulb, cards))
     }
 
     fn render_assistant_settings(&mut self, cx: &mut Context<Self>) -> Div {
@@ -765,7 +976,7 @@ impl Hangar {
                     cx.notify();
                 }))
         }));
-        let models = div().flex().gap(px(6.)).children([("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")].into_iter().map(|(id, name)| {
+        let models = div().flex().gap(px(6.)).children(MODELS.into_iter().map(|(id, name)| {
             let on = form.model == id;
             Button::new(SharedString::from(format!("assistant-model-{id}"))).small().map(|b| if on { b } else { b.outline() }).selected(on).label(name)
                 .on_click(cx.listener(move |this, _, _, cx| { if let Some(form) = this.assistant.form.as_mut() { form.model = id.into(); } cx.notify(); }))
@@ -806,7 +1017,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Card, CardBody, CardState, NaiveDateTime, Value, card_open, known_provider, next_round, parse_budget, parse_times, pick_owner, state_text, tr};
+    use super::{Card, CardBody, CardState, Entry, Message, MessageKind, NaiveDateTime, Value, card_open, entries, known_provider, next_round, parse_budget,
+        parse_times, pick_owner, state_text, tr};
     use chrono::NaiveDate;
 
     fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime { NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(h, min, 0).unwrap() }
@@ -857,6 +1069,17 @@ mod tests {
         assert!(state_text(&card(CardState::Open)).is_none());
         assert_eq!(state_text(&card(CardState::Uncertain)), Some(tr("assistant_card_uncertain")));
         assert!(state_text(&card(CardState::Failed)).unwrap().ends_with("timeout"));
+    }
+
+    #[test]
+    fn quiet_rounds_in_a_row_become_one_entry() {
+        let msg = |id: &str, kind| Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None };
+        let list = [msg("a", MessageKind::Quiet), msg("b", MessageKind::Quiet), msg("c", MessageKind::Assistant), msg("d", MessageKind::Quiet)];
+        let shape: Vec<String> = entries(&list).iter().map(|e| match e {
+            Entry::Message(m) => m.id.clone(),
+            Entry::Quiet(run) => run.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join("+"),
+        }).collect();
+        assert_eq!(shape, ["a+b", "c", "d"]);
     }
 
     #[test]

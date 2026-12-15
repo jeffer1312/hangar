@@ -810,6 +810,8 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
     // Sem agente conhecido, a marca do Hangar.
     let inner = match provider_logo(glyph, logo, if glyph == "codex" { theme::text() } else { color }) {
         Some(svg) => svg.into_any_element(),
+        // O Assistente não é um agente: a ✦ dele no lugar do logo.
+        None if glyph == "assistant" => small_icon(IconName::Sparkles, logo, theme::accent()).into_any_element(),
         None => hangar_mark(logo, theme::muted()).into_any_element(),
     };
     let badge = (side * 14. / 36.).max(8.);

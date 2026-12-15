@@ -457,6 +457,11 @@ pub(crate) fn split_model_label(text: &str) -> (String, Option<String>) {
     }
 }
 
+/// A linha de baixo do compositor (pasta, branch, anéis), que quebra em duas na coluna estreita.
+fn composer_footer() -> Div {
+    div().pt(px(7.)).px(px(6.)).flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(2.)).text_xs().text_color(theme::faint())
+}
+
 pub(crate) fn composer_control_row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, action: impl IntoElement) -> Div {
     div().w_full().flex().flex_wrap().items_center().gap_1().gap_y(px(4.))
         .child(div().flex_shrink_0().flex().items_center().gap_1().children(left))
@@ -8299,7 +8304,7 @@ impl Hangar {
                     .child(div().h(px(22.)).px(px(6.)).flex().items_center().text_color(theme::muted()).child(cost)));
             // Coluna estreita (painel direito aberto): os anéis descem para a linha de baixo em vez de vazar para baixo do
             // painel, que os cobria.
-            div().pt(px(7.)).px(px(6.)).flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(2.)).text_xs().text_color(theme::faint())
+            composer_footer()
                 .children(session.as_ref().map(|s| self.render_group_chips(s, cx)))
                 .child(place)
                 .children(review_chip)
@@ -12725,7 +12730,7 @@ impl Render for Hangar {
                 _ if self.worktrees.view.is_some() => el.child(self.render_worktrees(window, cx)),
                 _ if costs_page => el.child(self.render_costs(window, cx)),
                 _ if self.mission.open => el.child(self.render_mission(window, cx)),
-                _ if self.assistant.open => el.child(self.render_assistant(cx)),
+                _ if self.assistant.open => el.child(self.render_assistant(window, cx)),
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),
                 // Abas: a faixa em cima (ou embaixo), a conversa e o painel do outro lado, sem barra lateral.
                 (None, Some(bar)) if tabs => {
