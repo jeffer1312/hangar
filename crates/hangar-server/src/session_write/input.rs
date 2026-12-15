@@ -843,20 +843,38 @@ fn count_input(telemetry: Option<&hangar_telemetry::Telemetry>, message: Message
 
 static COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^/[a-z][a-z0-9:_-]{0,30}$").unwrap());
 use hangar_agent_hooks::origin::RELAY as FROM;
+/// Nome de computador: vai ao contexto do agente, então nada além de um nome curto.
+static MACHINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").unwrap());
 
 /// De onde o dono escreveu, para o `nav-hook` dizer ao agente. Grava antes da entrega, que dispara o hook; devolve
 /// a hora do registro, para tirá-lo se a entrega falhar.
 async fn note_origin(st: &AppState, name: &str, headers: &HeaderMap, peer: SocketAddr, text: &str) -> Option<f64> {
     if is_relay(text) || text.trim_start().starts_with('/') { return None; }
-    let client = message_client(headers)?;
+    let Some(client) = message_client(headers) else {
+        // App que não diz o aparelho (navegador do PC): o aparelho guardado da sessão não vale mais.
+        let (home, session) = (st.accounts.env.home.clone(), name.to_owned());
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::clear_last(&home, &session)).await {
+            tracing::warn!(session = %name, "aparelho antigo do dono não removido: {e}");
+        }
+        return None;
+    };
     let local = hangar_core::auth::is_loopback(&st.cfg.trusted.resolve(peer.ip(), headers).0);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or_default();
+    let machine = headers.get("x-hangar-machine").and_then(|v| v.to_str().ok()).map(str::trim)
+        .filter(|name| MACHINE.is_match(name)).map(str::to_owned);
+    let now = crate::queue_feed::wall_now();
     let (home, session, text) = (st.accounts.env.home.clone(), name.to_owned(), text.to_owned());
-    match tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::record(&home, &session, client, local, &text, now)).await {
+    match tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::record(&home, &session, client, local, machine.as_deref(), &text, now)).await {
         Ok(Ok(())) => Some(now),
         Ok(Err(e)) => { tracing::warn!(session = %name, "origem da mensagem não gravada: {e}"); None }
         Err(e) => { tracing::error!(panic = e.is_panic(), "gravação da origem da mensagem interrompida"); None }
     }
+}
+
+/// A última mensagem do dono a esta sessão, nas últimas horas, veio do celular.
+pub(crate) async fn owner_on_phone(st: &AppState, name: &str) -> bool {
+    let (home, session, now) = (st.accounts.env.home.clone(), name.to_owned(), crate::queue_feed::wall_now());
+    tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::last_device(&home, &session, now)).await
+        .is_ok_and(|device| device == Some(hangar_agent_hooks::origin::Device::Phone))
 }
 
 async fn forget_origin(st: &AppState, name: &str, at: f64) {

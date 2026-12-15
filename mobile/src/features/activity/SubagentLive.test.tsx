@@ -42,6 +42,8 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 // A lista leva a galeria e o salto da conversa, que avisam por toast; o sonner-native puxaria o react-native de verdade.
 vi.mock('../../ui/Toast', () => ({ toast: { ok: () => {}, erro: () => {} } }));
 // Ramos fora deste fluxo não montam; a lista, bolha e miniatura usadas abaixo são reais.
+// Os anexos puxam áudio, visor e imagem nativos que este ambiente de teste não tem.
+vi.mock('../../chat/CitedFiles', () => ({ CitedFiles: () => null, SentFiles: () => null }));
 vi.mock('../../chat/AssistantBubble', () => ({ AssistantBubble: () => null, mkMarkdownStyle: () => ({}), mkMutedMarkdownStyle: () => ({}) }));
 vi.mock('../../chat/BubbleActions', () => ({ BubbleActions: () => null }));
 vi.mock('../../chat/OrqTimelineEntry', () => ({ OrqTimelineEntry: () => null }));

@@ -31,6 +31,8 @@ vi.mock('./UserBubble', async () => {
   const { memo: m } = await import('react');
   return { UserBubble: m(({ eventId }: { eventId?: string }) => { renders.log.push(`user:${eventId}`); return null; }) };
 });
+// Os anexos puxam áudio, visor e imagem nativos que este ambiente de teste não tem.
+vi.mock('./CitedFiles', () => ({ CitedFiles: () => null, SentFiles: () => null }));
 vi.mock('./AssistantBubble', async () => {
   const { memo: m } = await import('react');
   return { AssistantBubble: m(({ eventId }: { eventId?: string }) => { renders.log.push(`assistant:${eventId}`); return null; }), mkMarkdownStyle: () => ({}) };

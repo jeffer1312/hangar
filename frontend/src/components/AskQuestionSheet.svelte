@@ -15,10 +15,12 @@
     /** Botão Cancelar do passo a passo; Esc e o fundo só escondem (`onClose`). */
     onCancel?: (payload: AskQuestionPayload) => void;
     onFallback: () => void; // abre o espelho TUI se algo falhar (reservado)
+    /** Repassado ao stepper: ver a prop lá. */
+    sessionName?: string;
   }
-  let { open, payload, onSubmit, onClose, onCancel }: Props = $props();
+  let { open, payload, onSubmit, onClose, onCancel, sessionName }: Props = $props();
 </script>
 
 <BottomSheet {open} {onClose} ariaLabel={m.ask_perguntas()} centered={desktop.atual}>
-  <AskQuestionStepper {open} {payload} {onSubmit} onClose={onCancel ?? onClose} />
+  <AskQuestionStepper {open} {payload} {onSubmit} onClose={onCancel ?? onClose} {sessionName} />
 </BottomSheet>

@@ -21,9 +21,11 @@ use crate::nav_requests::TICKET_PARAM;
 use crate::routes::{AppState, INFO_REASON, cors, gate, on_connect_port, on_guest_port, pass, route_failed};
 
 const MESSAGE: &str = "Mostrada ao leitor acima da resposta. Não mencione nem descreva a página; responda só o que ela não diz.";
-/// O endereço local é desta máquina: o desktop de outra máquina repassa a porta, o celular não alcança.
-const MESSAGE_LOCAL: &str = "Mostrada ao leitor acima da resposta no app desktop (de outra máquina, pela porta repassada). \
-    No celular o endereço local não abre: com o dono no celular, publique de novo com `html` ou mande print pelo caminho absoluto.";
+/// O endereço local é desta máquina: o desktop de outra máquina repassa a porta, o celular abre pelo túnel de porta.
+const MESSAGE_LOCAL: &str = "Mostrada ao leitor acima da resposta. O endereço local abre no app desktop (o de outra máquina \
+    pela porta repassada) e no app do celular pelo túnel de porta, só se a porta estiver na lista de portas desta sessão; \
+    porta fora da lista ou app antigo no celular: publique de novo com `html` ou mande print pelo caminho absoluto.";
+const OWNER_ON_PHONE: &str = "O dono está no celular agora.";
 const SHOT_WIDTH: u32 = 728;
 const DRAFT_WIDTH_MIN: u32 = 240;
 const DRAFT_WIDTH_MAX: u32 = 1600;
@@ -142,7 +144,8 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
     let key = info.session_key;
     let conv = PathBuf::from(&jsonl);
     if let Some(url) = site {
-        let out = publish_site(st, key.clone(), jsonl, title, height.unwrap_or(URL_HEIGHT), url).await;
+        let phone = loopback_url(&url) && crate::session_write::input::owner_on_phone(st, &b.session).await;
+        let out = publish_site(st, key.clone(), jsonl, title, height.unwrap_or(URL_HEIGHT), url, phone).await;
         announce(st, &b.session, &key, &conv, &out);
         return out;
     }
@@ -354,12 +357,14 @@ fn loopback_url(url: &str) -> bool {
 }
 
 /// Modo URL: só o endereço vai para o disco; sem medição nem print.
-async fn publish_site(st: &AppState, key: String, jsonl: String, title: String, height: u32, url: String) -> Value {
+/// `phone`: endereço local com a última mensagem do dono vinda do celular; o aviso ao agente diz isso.
+async fn publish_site(st: &AppState, key: String, jsonl: String, title: String, height: u32, url: String, phone: bool) -> Value {
     let page = NewPage { html: String::new(), title: title.clone(), height: Some(height), heights: BTreeMap::new(), draft: false, own_theme: false, url: Some(url.clone()) };
     let pages = st.pages.clone();
     match tokio::task::spawn_blocking(move || pages.save(&key, &jsonl, &page).map_err(|e| (key, e))).await {
         Ok(Ok(id)) => {
-            let message = if loopback_url(&url) { MESSAGE_LOCAL } else { MESSAGE };
+            let message = if phone { format!("{MESSAGE_LOCAL} {OWNER_ON_PHONE}") }
+                else if loopback_url(&url) { MESSAGE_LOCAL.to_owned() } else { MESSAGE.to_owned() };
             json!({"ok": true, "result": {"hangar_page": {"id": id, "title": title, "height": height, "heights": {}, "own_theme": false, "url": url}, "message": message}})
         }
         Ok(Err((key, e))) => {
