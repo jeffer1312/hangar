@@ -983,9 +983,10 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         return failed_before(&state, &timeline, health, UpdateError::Io(why)).await;
     }
     let before = installed(job.layout);
+    // Falha passageira no meio (índice fora do ar) não zera as recusas seguidas do WMI.
     let refusals = {
         let last = state.read();
-        if last.get("codigo").and_then(Value::as_str) == Some(RESTART_WMI_UNAVAILABLE) { last.get("recusas_wmi").and_then(Value::as_u64).unwrap_or(1) } else { 0 }
+        if is_harmless(last.get("codigo").and_then(Value::as_str).unwrap_or("")) { last.get("recusas_wmi").and_then(Value::as_u64).unwrap_or(0) } else { 0 }
     };
     if let Err(error)=state.try_write(executor::round_start(executor::TASK_UPDATE, json!({"fase": "rodando", "ok": null, "erro": null,
         "resgate": null, "voltou": null, "no_ar": null,
@@ -993,7 +994,7 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         "pid": std::process::id(), "backend_pid": null, "reiniciar_manual": false, "shell_mudou": false,
         "waiting_for_server_build": false, "request_id": null, "log": [], "avisos": [], "passos_invalidos": [],
         "origem": job.origin.map(executor::Origin::as_str), "canal": job.release.channel, "codigo": null, "duracoes": null,
-        "passo_falhou": null, "passo_saida": null, "recusas_wmi": null}))) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
+        "passo_falhou": null, "passo_saida": null, "recusas_wmi": refusals}))) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
     for note in &job.notes { state.warn(note); }
 
     timeline.step(&state, "baixar");

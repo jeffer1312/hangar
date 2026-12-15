@@ -659,7 +659,8 @@ async fn update_restart_refused_before_stopping_rolls_back_without_restarting() 
 }
 
 /// O WMI recusando rodada após rodada: as duas primeiras recusas seguidas não seguram; a terceira segura e
-/// relata como falha de reinício, ainda sem reiniciar a versão anterior. Depois dela a contagem recomeça.
+/// relata como falha de reinício, ainda sem reiniciar a versão anterior. Outra falha passageira no meio
+/// (índice fora do ar) não zera a contagem; depois da terceira ela recomeça.
 #[tokio::test]
 async fn update_third_refusal_in_a_row_before_stopping_holds_and_reports() {
     let refused = format!("{}: WMI nao respondeu em 2 tentativa(s) de 30 s", crate::update::RESTART_UNTOUCHED);
@@ -671,6 +672,10 @@ async fn update_third_refusal_in_a_row_before_stopping_holds_and_reports() {
     let release = fake.release();
     for (round, codigo, recusas) in [(1, "update_restart_wmi_unavailable", 1), (2, "update_restart_wmi_unavailable", 2),
         (3, "update_restart_failed", 3), (4, "update_restart_wmi_unavailable", 1)] {
+        if round == 3 {
+            // Rodada intermediária com o índice fora do ar: termina sem tocar na contagem.
+            StateFile::new(&machine.state_dir).write(json!({"fase": "pronto", "ok": false, "codigo": crate::update::INDEX_UNREACHABLE}));
+        }
         let restart = FakeRestart { fail_first: Some(refused.clone()), ..FakeRestart::default() };
         let health = FakeHealth { restarts: restart.count.clone(), reading: Box::new(|_| rust(100, OLD)) };
 
