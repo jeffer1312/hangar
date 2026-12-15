@@ -108,6 +108,8 @@ pub(super) struct Assistant {
     checked: Option<(u64, usize)>,
     /// A falha da última gravação do interruptor do Beta.
     pub(super) beta_error: Option<String>,
+    /// A última releitura do estado da dona falhou: o cabeçalho pode mostrar uma rodada que já acabou.
+    status_stale: bool,
 }
 
 /// O que o desenho da conversa tira da lista, refeito só quando ela muda.
@@ -220,6 +222,11 @@ fn days_label(weekdays: &[u32]) -> String {
 }
 
 /// Os cartões abertos da dona: uma máquina que deixou de ser pode ainda ter cartões abertos, e eles não contam.
+/// A configuração que "Ligar" grava: a lida da máquina, ligada; `None` sem leitura boa dela.
+fn enable_settings(machine: &Machine) -> Option<Settings> {
+    machine.status.ready().map(|s| Settings { enabled: true, ..s.settings.clone() })
+}
+
 fn owner_open_cards(open_cards: &HashMap<String, usize>, owner: Option<&str>) -> usize {
     owner.and_then(|key| open_cards.get(key)).copied().unwrap_or(0)
 }
@@ -333,6 +340,7 @@ impl Hangar {
     /// Pergunta a cada máquina própria; a dona é a ligada primeiro.
     fn discover_assistant(&mut self, cx: &mut Context<Self>) {
         self.assistant.seq += 1;
+        self.assistant.status_stale = false;
         let seq = self.assistant.seq;
         self.assistant.machines = self.worktree_sources().into_iter()
             .map(|(key, label, api)| Machine { key, label, api, status: Probe::Loading }).collect();
@@ -431,7 +439,8 @@ impl Hangar {
         let Some(owner) = self.assistant_owner() else { return };
         let (key, api) = (owner.key.clone(), owner.api.clone());
         run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
-            let Ok(Ok(status)) = result.map(serde_json::from_value::<Status>) else { return };
+            let Ok(Ok(status)) = result.map(serde_json::from_value::<Status>) else { this.assistant.status_stale = true; return };
+            this.assistant.status_stale = false;
             let off = !status.settings.active();
             if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) { m.status = Probe::Ready(status); }
             // Desligada por fora (outra tela, outra máquina): a escolha da dona recomeça.
@@ -662,8 +671,11 @@ impl Hangar {
         let active = self.active_key();
         let a = &self.assistant;
         let Some(target) = a.machines.iter().find(|m| m.key == active).or_else(|| a.machines.first()) else { return };
-        let mut settings = target.status.ready().map(|s| s.settings.clone()).unwrap_or_default();
-        settings.enabled = true;
+        // Sem a configuração lida, ligar gravaria o padrão por cima dos horários e do modelo dela.
+        let Some(settings) = enable_settings(target) else {
+            then(self, Err(tr("assistant_err_settings_unread")), window, cx);
+            return cx.notify();
+        };
         let api = target.api.clone();
         if !self.assistant.busy.insert("enable".into()) { return; }
         self.assistant.notice = None;
@@ -888,9 +900,10 @@ impl Hangar {
             div().min_w_0().flex().items_center().gap(px(4.)).text_color(theme::faint())
                 .child(chrome::small_icon(IconName::Monitor, 12., theme::faint())).child(div().min_w_0().truncate().child(machine))
         });
-        let description = tr("assistant_description");
+        let stale = ready.is_some() && self.assistant.status_stale;
+        let description = if stale { tr("assistant_err_status_stale") } else { tr("assistant_description") };
         let description = div().id("assistant-description").h(px(super::session_description::LINE_HEIGHT)).min_w_0().flex().items_center()
-            .text_xs().text_color(theme::muted()).child(div().min_w_0().truncate().child(description));
+            .text_xs().text_color(if stale { theme::warning() } else { theme::muted() }).child(div().min_w_0().truncate().child(description));
         let chip = ready.map(|_| if beta { chrome::beta_state_chip(state, tr(&format!("beta_chip_{state}")), None) }
             else { chrome::state_chip(state, tr(&format!("chip_{state}")), true) });
         let actions = ready.map(|_| [
@@ -1257,7 +1270,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, append_after, beta_body,
-        beta_machine, card_open, entries, known_provider, owner_open_cards, parse_budget, parse_times, state_text, tr};
+        beta_machine, card_open, enable_settings, entries, known_provider, owner_open_cards, parse_budget, parse_times, state_text, tr};
     use serde_json::json;
 
     fn machine(key: &str, enabled: bool, beta: bool) -> Machine {
@@ -1273,6 +1286,17 @@ mod tests {
         let off = [machine("a", false, false), machine("b", false, true)];
         assert_eq!(beta_machine(&off, None, "b").map(|m| m.key.as_str()), Some("b"));
         assert_eq!(beta_machine(&off, None, "sumiu").map(|m| m.key.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn enable_keeps_the_read_settings_and_refuses_without_them() {
+        let mut read = machine("casa", false, true);
+        if let Probe::Ready(status) = &mut read.status { status.settings.model = "opus".into(); }
+        let settings = enable_settings(&read).expect("configuração lida");
+        assert!(settings.enabled);
+        assert_eq!(settings.model, "opus");
+        read.status = Probe::Failed;
+        assert!(enable_settings(&read).is_none(), "sem leitura não grava o padrão");
     }
 
     #[test]
