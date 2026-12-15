@@ -19,7 +19,10 @@ pub(crate) fn remember_pending(authorize_url: &str, api: &Api) { remember_at(aut
 fn remember_at(authorize_url: &str, api: &Api, now: Duration) {
     let Some(state) = url::Url::parse(authorize_url).ok()
         .and_then(|url| url.query_pairs().find(|(key, _)| key == "state").map(|(_, value)| value.into_owned()))
-        .filter(|state| !state.is_empty()) else { return };
+        .filter(|state| !state.is_empty()) else {
+            crate::log_line("integrations: oauth authorize URL without state; the login return will not find its server");
+            return;
+        };
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     pending.retain(|(_, _, at)| now.saturating_sub(*at) < PENDING_TTL);
     pending.push((state, api.clone(), now));
@@ -59,7 +62,7 @@ impl Hangar {
             let same = this.api.as_ref().is_some_and(|api| api.same_credential(&origin));
             let page = this.integrations_page.as_ref().filter(|(connection, _)| same && *connection == this.connection).map(|(_, page)| page.clone());
             if let Some(page) = page { page.update(cx, |page, cx| page.reload_items(false, window, cx)); }
-            let failed = |reason: &str| Notification::warning(tr_shared("integrations_oauth_callback_failed", &[("reason", reason)]));
+            let failed = |reason: &str| Notification::warning(tr_shared("integrations_oauth_callback_failed", &[("reason", reason.trim_end_matches('.'))]));
             let note = match result {
                 Ok(reply) if reply.get("ok").and_then(Value::as_bool) == Some(true) =>
                     Notification::success(tr_shared("integrations_oauth_callback_done", &[])),

@@ -18,19 +18,28 @@ export default function OAuthCallbackRoute() {
   const params = useLocalSearchParams<{ state?: string; code?: string; error?: string }>();
   const router = useRouter();
   const ready = useServers((s) => s.ready);
-  const started = useRef(false);
+  // O state já tratado: o mesmo retorno de novo não chama o servidor, um login novo sim.
+  const handled = useRef<string | null>(null);
+  const mounted = useRef(true);
 
   useEffect(() => {
-    // Na subida a frio a lista de servidores ainda vem do cofre.
-    if (!ready || started.current) return;
-    started.current = true;
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
     const request = { state: one(params.state), code: one(params.code), error: one(params.error) };
+    // Na subida a frio a lista de servidores ainda vem do cofre.
+    if (!ready || handled.current === (request.state ?? '')) return;
+    handled.current = request.state ?? '';
     void finishPendingOAuth(request, useServers.getState().servers)
       .catch((e: unknown) => ({ kind: 'failed' as const, reason: integrationErrorText(e) }))
       .then((result) => {
         if (result.kind === 'done') toast.ok(m.integrations_oauth_callback_done());
         else toast.erro(result.kind === 'expired' ? m.integrations_oauth_callback_expired()
-          : m.integrations_oauth_callback_failed({ reason: result.reason }));
+          : m.integrations_oauth_callback_failed({ reason: result.reason.replace(/\.$/, '') }));
+        // Fora da tela, voltar fecharia a tela de baixo.
+        if (!mounted.current) return;
         // Quem abriu o login estava em Integrações: volta para lá; aberto a frio, entra pela lista.
         if (router.canGoBack()) router.back();
         else { router.replace('/'); router.push('/config/integrations'); }

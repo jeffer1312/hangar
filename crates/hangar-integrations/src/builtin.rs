@@ -62,10 +62,13 @@ impl BuiltinApi {
 
 impl Default for BuiltinApi {
     fn default() -> Self {
-        let http = http_client()
-            .timeout(HTTP_TIMEOUT)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = http_client().timeout(HTTP_TIMEOUT).build().unwrap_or_else(|error| {
+            tracing::warn!(%error, "builtin integrations: shared HTTP client unavailable, using the default TLS client");
+            reqwest::Client::builder()
+                .timeout(HTTP_TIMEOUT)
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        });
         Self { http, slack_base: None }
     }
 }

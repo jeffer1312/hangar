@@ -14088,7 +14088,7 @@
   "integrations_oauth_desktop_opened": "Janela aberta no computador. Conclua o login por lá e depois teste a conexão.",
   "integrations_oauth_callback_done": "Conta conectada.",
   "integrations_oauth_callback_expired": "O login expirou. Conecte de novo.",
-  "integrations_oauth_callback_failed": "Não deu para conectar: {reason}",
+  "integrations_oauth_callback_failed": "Não deu para conectar: {reason}. Conecte de novo.",
   "integrations_oauth_callback_working": "Concluindo a conexão…",
   "integrations_auth_hangar_app": "Login pelo app do Hangar",
   "integrations_slack_app_warning": "O Slack vai mostrar “App não aprovado pelo Slack”: é o app do Hangar, pode autorizar. Slack gratuito que já tem 10 apps não aceita mais nenhum.",

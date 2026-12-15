@@ -14088,7 +14088,7 @@
   "integrations_oauth_desktop_opened": "Browser opened on your computer. Complete login there and then test the connection.",
   "integrations_oauth_callback_done": "Account connected.",
   "integrations_oauth_callback_expired": "The sign-in expired. Connect again.",
-  "integrations_oauth_callback_failed": "Couldn't connect: {reason}",
+  "integrations_oauth_callback_failed": "Couldn't connect: {reason}. Connect again.",
   "integrations_oauth_callback_working": "Finishing the connection…",
   "integrations_auth_hangar_app": "Sign in with the Hangar app",
   "integrations_slack_app_warning": "Slack will show “App not approved by Slack”: it is the Hangar app, you can allow it. A free Slack workspace that already has 10 apps won’t accept another.",

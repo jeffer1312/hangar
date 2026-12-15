@@ -1,6 +1,7 @@
 // Login OAuth aberto no navegador: qual servidor o começou, pelo `state`. Fica no aparelho porque o sistema
 // costuma matar o app enquanto o navegador está na frente.
-import { finishIntegrationOAuth, type Server } from '@hangar/core';
+import { finishIntegrationOAuth, registrarDiag, type Server } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { integrationErrorText } from '../features/integrations/errors';
 import { prefs } from './prefs';
 
@@ -8,20 +9,43 @@ const KEY = 'integrations.oauthPending';
 // O mesmo prazo do `state` no servidor: depois disso ele recusaria de qualquer jeito.
 const TTL_MS = 600_000;
 
-type Pending = Record<string, { serverId: string; at: number }>;
+type Entry = { serverId: string; at: number };
+type Pending = Record<string, Entry>;
 
+const isEntry = (value: unknown): value is Entry =>
+  typeof (value as Entry | null)?.serverId === 'string' && typeof (value as Entry).at === 'number';
+
+function fail(codigo: 'pending_corrupt' | 'state_missing' | 'save_failed', e?: unknown): void {
+  registrarDiag({ evento: 'integrations.oauth_pending_failed', nivel: 'aviso', tela: 'integrations', codigo,
+    ...(e === undefined ? {} : { detalhe: e instanceof Error ? e.message : String(e) }) });
+}
+
+/** Gravação estragada some inteira; entrada fora do formato some sozinha. */
 function read(now: number): Pending {
-  let all: Pending = {};
-  try { all = JSON.parse(prefs.getString(KEY) ?? '{}') as Pending; } catch { /* gravação estragada: some */ }
-  return Object.fromEntries(Object.entries(all).filter(([, entry]) => now - entry.at < TTL_MS));
+  try {
+    const all: unknown = JSON.parse(prefs.getString(KEY) ?? '{}');
+    if (!all || typeof all !== 'object' || Array.isArray(all)) throw new Error('not an object');
+    const entries = Object.entries(all);
+    const valid = entries.filter((pair): pair is [string, Entry] => isEntry(pair[1]));
+    if (valid.length < entries.length) fail('pending_corrupt', new Error('malformed entry'));
+    return Object.fromEntries(valid.filter(([, entry]) => now - entry.at < TTL_MS));
+  } catch (e) {
+    fail('pending_corrupt', e);
+    return {};
+  }
+}
+
+// Falha ao gravar não impede abrir o navegador: o retorno chega como login expirado.
+function save(all: Pending): void {
+  try { prefs.set(KEY, JSON.stringify(all)); } catch (e) { fail('save_failed', e); }
 }
 
 /** Só o id do servidor: a senha dele continua só no cofre. */
 export function rememberPendingOAuth(authorizeUrl: string, server: Server, now = Date.now()): void {
   let state: string | null = null;
   try { state = new URL(authorizeUrl).searchParams.get('state'); } catch { /* endereço inválido não guarda nada */ }
-  if (!state) return;
-  prefs.set(KEY, JSON.stringify({ ...read(now), [state]: { serverId: server.id, at: now } }));
+  if (!state) { fail('state_missing'); return; }
+  save({ ...read(now), [state]: { serverId: server.id, at: now } });
 }
 
 /** O id do servidor do login, uma vez só; `null` para `state` desconhecido, já usado ou vencido. */
@@ -29,7 +53,7 @@ export function takePendingOAuth(state: string, now = Date.now()): string | null
   const all = read(now);
   const entry = all[state];
   delete all[state];
-  prefs.set(KEY, JSON.stringify(all));
+  save(all);
   return entry?.serverId ?? null;
 }
 
@@ -51,7 +75,7 @@ export async function finishPendingOAuth(params: { state?: string; code?: string
   const server = servers.find((s) => s.id === serverId);
   if (!state || !server) return { kind: 'expired' };
   const reason = await finishIntegrationOAuth(server, { state, ...(code ? { code } : {}), ...(error ? { error } : {}) })
-    .then((ok) => (ok ? null : 'invalid_response'), integrationErrorText);
+    .then((ok) => (ok ? null : m.mobile_machines_invalid_response()), integrationErrorText);
   finished.forEach((listener) => listener(server.id));
   return reason === null ? { kind: 'done' } : { kind: 'failed', reason };
 }
