@@ -516,6 +516,7 @@ struct SceneBuilder {
     share_mode: ShareMode,
     groups: bool,
     secret_keys: Arc<dyn SecretKeyStore>,
+    slack_api_base: Option<String>,
 }
 
 impl SceneBuilder {
@@ -532,6 +533,7 @@ impl SceneBuilder {
             share_mode: ShareMode::Normal,
             groups: false,
             secret_keys: Arc::new(MemoryKeyStore::new()),
+            slack_api_base: None,
         }
     }
 
@@ -561,6 +563,11 @@ impl SceneBuilder {
 
     fn secret_keys(mut self, keys: Arc<dyn SecretKeyStore>) -> Self {
         self.secret_keys = keys;
+        self
+    }
+
+    fn slack_api_base(mut self, base: &str) -> Self {
+        self.slack_api_base = Some(base.to_owned());
         self
     }
 
@@ -617,10 +624,10 @@ impl SceneBuilder {
             root.join("connect"),
             None,
         ));
-        state.integrations = Arc::new(IntegrationsService::with_key_store(
-            &root,
-            self.secret_keys,
-        ));
+        state.integrations = Arc::new(match &self.slack_api_base {
+            Some(base) => IntegrationsService::with_slack_api_base(&root, self.secret_keys, base),
+            None => IntegrationsService::with_key_store(&root, self.secret_keys),
+        });
         state.hub = Arc::new(ListHub::with_feeds(
             state.vault_requests.feed(),
             state.integrations.approvals.feed(),
@@ -760,6 +767,7 @@ impl TestScene {
             pinned,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 100.0,
             updated_at: 100.0,
         })
@@ -975,6 +983,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -992,6 +1001,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1009,6 +1019,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1026,6 +1037,7 @@ async fn mcp_pinned_tools_list_respects_enabled_pinned_sanitization_long_names_a
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1125,6 +1137,7 @@ async fn mcp_pinned_fallback_works_after_restart_without_prior_list_tools() {
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1179,6 +1192,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1196,6 +1210,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1213,6 +1228,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1230,6 +1246,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1274,6 +1291,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1422,6 +1440,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1467,6 +1486,7 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1610,6 +1630,7 @@ async fn mcp_shared_guard_blocks_all_sharing_vectors_and_rechecks_mid_flight() {
                 pinned: false,
                 projects: Vec::new(),
                 allowed_tools: BTreeSet::new(),
+                account_label: None,
                 created_at: 1.0,
                 updated_at: 1.0,
             })
@@ -1792,6 +1813,7 @@ async fn project_filter_body() {
             pinned: true,
             projects: vec![proj_slug],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1809,6 +1831,7 @@ async fn project_filter_body() {
             pinned: true,
             projects: vec![proj_str],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1826,6 +1849,7 @@ async fn project_filter_body() {
             pinned: true,
             projects: vec![feature_str],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1957,6 +1981,7 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1974,6 +1999,7 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -1991,6 +2017,7 @@ async fn mcp_approvals_policies_allow_once_allow_always_deny_and_cancellation() 
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -2223,6 +2250,7 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             pinned: true,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -2240,6 +2268,7 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             pinned: true,
             projects: vec![proj.to_string_lossy().into_owned()],
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -2257,6 +2286,7 @@ async fn mcp_voice_origin_reads_confirms_writes_respects_read_only_and_shared_se
             pinned: false,
             projects: Vec::new(),
             allowed_tools: BTreeSet::new(),
+            account_label: None,
             created_at: 1.0,
             updated_at: 1.0,
         });
@@ -2953,4 +2983,412 @@ async fn mcp_transport_failure_returns_the_wrapped_reason() {
     })
     .await
     .expect("prazo de mcp_transport_failure_returns_the_wrapped_reason excedido");
+}
+
+
+/// Dublê da Web API do Slack: login, `auth.test`, renovação, busca e envio; grava método e token de cada pedido.
+#[derive(Default)]
+struct FakeSlackApi {
+    calls: StdMutex<Vec<(String, String)>>,
+    replies: StdMutex<std::collections::HashMap<&'static str, (StatusCode, Value)>>,
+    refresh_error: StdMutex<Option<&'static str>>,
+}
+
+impl FakeSlackApi {
+    async fn start() -> (String, Arc<Self>) {
+        let state = Arc::new(Self::default());
+        let app = Router::new()
+            .route("/api/{method}", post(fake_slack_api))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}/api"), state)
+    }
+
+    fn calls(&self) -> Vec<(String, String)> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn answer(&self, method: &'static str, status: StatusCode, body: Value) {
+        self.replies.lock().unwrap().insert(method, (status, body));
+    }
+
+    fn fail_refresh(&self, error: &'static str) {
+        *self.refresh_error.lock().unwrap() = Some(error);
+    }
+}
+
+async fn fake_slack_api(
+    State(state): State<Arc<FakeSlackApi>>,
+    axum::extract::Path(method): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let form: std::collections::HashMap<String, String> =
+        form_urlencoded::parse(&body).into_owned().collect();
+    state.calls.lock().unwrap().push((method.clone(), bearer.clone()));
+    if let Some((status, body)) = state.replies.lock().unwrap().get(method.as_str()).cloned() {
+        return (status, [(header::RETRY_AFTER, "30")], body.to_string()).into_response();
+    }
+    if method == "oauth.v2.access"
+        && form.get("grant_type").map(String::as_str) == Some("refresh_token")
+        && let Some(error) = *state.refresh_error.lock().unwrap()
+    {
+        return (StatusCode::OK, json!({"ok": false, "error": error}).to_string()).into_response();
+    }
+    // O Slack responde erro com HTTP 200 e `ok: false`.
+    let reply = match (method.as_str(), form.get("grant_type").map(String::as_str)) {
+        ("oauth.v2.access", Some("authorization_code")) => json!({
+            "ok": true,
+            "authed_user": {
+                "id": "U1",
+                "access_token": "xoxp-1",
+                "token_type": "user",
+                "expires_in": 43200,
+                "refresh_token": "xoxe-1"
+            },
+            "team": {"id": "T1", "name": "Hangar Teste"}
+        }),
+        ("oauth.v2.access", Some("refresh_token")) => json!({
+            "ok": true,
+            "access_token": "xoxp-2",
+            "refresh_token": "xoxe-2",
+            "expires_in": 43200,
+            "token_type": "user"
+        }),
+        ("auth.test", _) => json!({"ok": true, "team": "Hangar Teste", "user": "contato", "team_id": "T1", "user_id": "U1"}),
+        // O primeiro token já expirou na busca: só o renovado lê.
+        ("search.messages", _) if bearer == "Bearer xoxp-2" => json!({
+            "ok": true,
+            "messages": {
+                "total": 1,
+                "paging": {"page": 1, "pages": 1},
+                "matches": [{
+                    "user": "U1",
+                    "text": "teste do Hangar",
+                    "ts": "1765800000.000100",
+                    "channel": {"id": "C1", "name": "geral", "is_private": false}
+                }]
+            }
+        }),
+        ("search.messages", _) => json!({"ok": false, "error": "token_expired"}),
+        ("chat.postMessage", _) => json!({"ok": true, "channel": "C1", "ts": "1765800001.000200"}),
+        _ => json!({"ok": false, "error": "unknown_method"}),
+    };
+    (StatusCode::OK, [(header::CONTENT_TYPE, "application/json")], reply.to_string()).into_response()
+}
+
+async fn owner_json(addr: SocketAddr, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
+    let mut req = client().request(method, format!("http://{addr}{path}")).bearer_auth(OWNER);
+    if let Some(body) = body {
+        req = req.json(&body);
+    }
+    let resp = req.send().await.unwrap();
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slack_app_logs_in_through_the_callback_and_serves_its_tools_over_mcp() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (slack_base, slack) = FakeSlackApi::start().await;
+        let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
+        let addr = scene.addr;
+
+        let (status, created) = owner_json(
+            addr,
+            reqwest::Method::POST,
+            "/api/integrations",
+            Some(json!({
+                "id": "slack-app",
+                "name": "Slack",
+                "preset": "slack-app",
+                "transport": {"kind": "builtin", "service": "slack"},
+                "auth": {"kind": "oauth_hangar_app"}
+            })),
+        )
+        .await;
+        assert!((200..300).contains(&status), "criação: {status} {created}");
+
+        let view = |list: &Value| {
+            list["integrations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["id"] == "slack-app")
+                .cloned()
+                .unwrap()
+        };
+        let (_, before) = owner_json(addr, reqwest::Method::GET, "/api/integrations", None).await;
+        let before = view(&before);
+        assert_eq!(before["status"], "auth_required");
+        assert!(before.get("account_label").is_some_and(Value::is_null), "{before}");
+
+        let (status, started) = owner_json(
+            addr,
+            reqwest::Method::POST,
+            "/api/integrations/slack-app/oauth/start",
+            Some(json!({"origin_client": "mobile"})),
+        )
+        .await;
+        assert_eq!(status, 200, "{started}");
+        assert_eq!(started["redirect_uri"], "hangar://slack/callback");
+        let authorize_url = started["authorize_url"].as_str().unwrap();
+        let oauth_state = form_urlencoded::parse(authorize_url.split_once('?').unwrap().1.as_bytes())
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.into_owned())
+            .unwrap();
+
+        // O app repassa o `hangar://slack/callback?code=…&state=…` ao servidor.
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("code", "slack-code")
+            .append_pair("state", &oauth_state)
+            .finish();
+        let callback = client()
+            .get(format!("http://{addr}/api/integrations/oauth/callback?{query}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(callback.status(), 200, "{}", callback.text().await.unwrap());
+
+        let (_, after) = owner_json(addr, reqwest::Method::GET, "/api/integrations", None).await;
+        let after = view(&after);
+        assert_eq!(after["status"], "ready");
+        assert_eq!(after["account_label"], "Hangar Teste · contato");
+
+        let (status, tested) =
+            owner_json(addr, reqwest::Method::POST, "/api/integrations/slack-app/test", None).await;
+        assert_eq!(status, 200, "{tested}");
+        assert_eq!(tested["account_label"], "Hangar Teste · contato");
+        assert_eq!(tested["tools"].as_array().unwrap().len(), 6);
+
+        let mut mcp = McpClient::open(addr, &[("x-hangar-key", &pane_key("s0"))]).await;
+        let listed = structured(&mcp.call("integration_tools", json!({"integration": "slack-app"})).await);
+        let mut access: Vec<(String, String)> = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["name"].as_str().unwrap().to_owned(), t["effective_access"].as_str().unwrap().to_owned()))
+            .collect();
+        access.sort();
+        let expected: Vec<(String, String)> = [
+            ("channel_history", "read"),
+            ("list_channels", "read"),
+            ("search_messages", "read"),
+            ("send_message", "ask_write"),
+            ("thread_replies", "read"),
+            ("user_info", "read"),
+        ]
+        .iter()
+        .map(|(n, a)| ((*n).to_owned(), (*a).to_owned()))
+        .collect();
+        assert_eq!(access, expected);
+
+        let found = mcp
+            .call(
+                "integration_call",
+                json!({"integration": "slack-app", "tool": "search_messages", "arguments": {"query": "teste"}}),
+            )
+            .await;
+        assert!(!is_error(&found), "{found}");
+        assert!(first_text(&found).contains("teste do Hangar"), "{found}");
+        assert_eq!(scene.state.integrations.approvals.open_count(), 0);
+        let searches: Vec<String> = slack
+            .calls()
+            .into_iter()
+            .filter(|(m, _)| m == "search.messages")
+            .map(|(_, bearer)| bearer)
+            .collect();
+        assert_eq!(searches, ["Bearer xoxp-1", "Bearer xoxp-2"], "renova pelo OAuthManager e repete");
+
+        let mut feed = scene.state.integrations.approvals.feed();
+        let sending = spawn_call(
+            &mcp,
+            901,
+            "integration_call",
+            json!({
+                "integration": "slack-app",
+                "tool": "send_message",
+                "arguments": {"channel": "C1", "text": "oi"},
+                "reason": "Avisar o canal"
+            }),
+        );
+        feed.wait_for(|f| !f.requests.is_empty()).await.unwrap();
+        let card = feed.borrow().requests[0].clone();
+        assert_eq!(card.tool, "send_message");
+        scene.answer_approval(&card.id, &card.interaction_id, "deny").await;
+        let denied = sending.await.unwrap();
+        assert!(is_error(&denied), "{denied}");
+        assert!(slack.calls().iter().all(|(m, _)| m != "chat.postMessage"));
+
+        scene.shutdown().await;
+    })
+    .await
+    .expect("teste do Slack nativo excedeu o tempo");
+}
+
+
+/// Cria a integração `slack-app` e completa o login pelo retorno colado na rota de callback.
+async fn login_slack_app(addr: SocketAddr) {
+    let (status, created) = owner_json(
+        addr,
+        reqwest::Method::POST,
+        "/api/integrations",
+        Some(json!({
+            "id": "slack-app",
+            "name": "Slack",
+            "preset": "slack-app",
+            "transport": {"kind": "builtin", "service": "slack"},
+            "auth": {"kind": "oauth_hangar_app"}
+        })),
+    )
+    .await;
+    assert!((200..300).contains(&status), "criação: {status} {created}");
+    let (status, started) = owner_json(
+        addr,
+        reqwest::Method::POST,
+        "/api/integrations/slack-app/oauth/start",
+        Some(json!({"origin_client": "mobile"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let authorize_url = started["authorize_url"].as_str().unwrap();
+    let oauth_state = form_urlencoded::parse(authorize_url.split_once('?').unwrap().1.as_bytes())
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("code", "slack-code")
+        .append_pair("state", &oauth_state)
+        .finish();
+    // O app pede JSON; o mesmo `state` de novo é recusado no envelope de erro da API.
+    let url = format!("http://{addr}/api/integrations/oauth/callback?{query}");
+    let callback = client().get(&url).header(header::ACCEPT, "application/json").send().await.unwrap();
+    assert_eq!(callback.status(), 200);
+    assert_eq!(callback.json::<Value>().await.unwrap(), json!({"ok": true}));
+    let replay = client().get(&url).header(header::ACCEPT, "application/json").send().await.unwrap();
+    assert_eq!(replay.status(), 400);
+    assert_eq!(replay.json::<Value>().await.unwrap()["detail"]["code"], "integration_oauth_rejected");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slack_app_test_reports_a_revoked_token_as_expired_login_and_a_rate_limit_with_its_wait() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (slack_base, slack) = FakeSlackApi::start().await;
+        let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
+        login_slack_app(scene.addr).await;
+
+        slack.answer("auth.test", StatusCode::TOO_MANY_REQUESTS, json!({"ok": false, "error": "ratelimited"}));
+        let (status, limited) =
+            owner_json(scene.addr, reqwest::Method::POST, "/api/integrations/slack-app/test", None).await;
+        assert_eq!(status, 502, "{limited}");
+        let msg = limited["detail"]["msg"].as_str().unwrap();
+        assert!(msg.contains("429") && msg.contains("30 s"), "{msg}");
+        let view = slack_app_view(scene.addr).await;
+        assert_eq!(view["status"], "ready", "limite do Slack não rebaixa a integração: {view}");
+        assert!(view["last_error"].is_null(), "{view}");
+
+        slack.answer("auth.test", StatusCode::OK, json!({"ok": false, "error": "token_revoked"}));
+        let (status, revoked) =
+            owner_json(scene.addr, reqwest::Method::POST, "/api/integrations/slack-app/test", None).await;
+        assert_eq!(status, 424, "{revoked}");
+        assert_eq!(revoked["detail"]["code"], "auth_expired");
+        let refreshes = slack.calls().iter().filter(|(m, _)| m == "oauth.v2.access").count();
+        assert_eq!(refreshes, 1, "token revogado não gasta renovação: só a troca do login");
+        assert_eq!(slack_app_view(scene.addr).await["status"], "auth_expired");
+        let stored = scene.state.integrations.secrets.get("slack-app").await.unwrap().unwrap();
+        assert!(stored.oauth.unwrap().auth_expired, "a recusa fica no cofre e sobrevive ao reinício");
+
+        scene.shutdown().await;
+    })
+    .await
+    .expect("teste do /test do Slack nativo excedeu o tempo");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slack_app_tool_call_with_failed_renewal_reports_expired_login_and_records_it() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (slack_base, slack) = FakeSlackApi::start().await;
+        let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
+        login_slack_app(scene.addr).await;
+        slack.fail_refresh("invalid_refresh_token");
+
+        let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
+        let failed = mcp
+            .call(
+                "integration_call",
+                json!({"integration": "slack-app", "tool": "search_messages", "arguments": {"query": "teste"}}),
+            )
+            .await;
+        assert!(is_error(&failed), "{failed}");
+        assert!(first_text(&failed).starts_with("integration_auth_expired:"), "{failed}");
+        assert!(scene.state.integrations.last_errors_snapshot().contains_key("slack-app"));
+
+        scene.shutdown().await;
+    })
+    .await
+    .expect("teste da renovação do Slack nativo excedeu o tempo");
+}
+
+async fn slack_app_view(addr: SocketAddr) -> Value {
+    let (_, list) = owner_json(addr, reqwest::Method::GET, "/api/integrations", None).await;
+    list["integrations"].as_array().unwrap().iter().find(|e| e["id"] == "slack-app").cloned().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slack_app_tool_call_with_a_revoked_token_marks_the_login_expired_in_the_vault() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (slack_base, slack) = FakeSlackApi::start().await;
+        let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
+        login_slack_app(scene.addr).await;
+        slack.answer("search.messages", StatusCode::OK, json!({"ok": false, "error": "token_revoked"}));
+
+        let mut mcp = McpClient::open(scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
+        let failed = mcp
+            .call(
+                "integration_call",
+                json!({"integration": "slack-app", "tool": "search_messages", "arguments": {"query": "teste"}}),
+            )
+            .await;
+        assert!(first_text(&failed).starts_with("integration_auth_expired:"), "{failed}");
+        let stored = scene.state.integrations.secrets.get("slack-app").await.unwrap().unwrap();
+        assert!(stored.oauth.unwrap().auth_expired, "a recusa fica no cofre e sobrevive ao reinício");
+        assert_eq!(slack_app_view(scene.addr).await["status"], "auth_expired");
+
+        scene.shutdown().await;
+    })
+    .await
+    .expect("teste do token revogado do Slack nativo excedeu o tempo");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slack_app_edit_keeps_the_account_name_and_removing_the_login_clears_it() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let (slack_base, _slack) = FakeSlackApi::start().await;
+        let scene = SceneBuilder::new().slack_api_base(&slack_base).build().await;
+        login_slack_app(scene.addr).await;
+
+        let path = "/api/integrations/slack-app";
+        let (status, renamed) = owner_json(scene.addr, reqwest::Method::PATCH, path, Some(json!({"name": "Slack do time"}))).await;
+        assert_eq!(status, 200, "{renamed}");
+        assert_eq!(renamed["integration"]["account_label"], "Hangar Teste · contato");
+
+        let (status, cleared) = owner_json(scene.addr, reqwest::Method::PATCH, path, Some(json!({"secrets": null}))).await;
+        assert_eq!(status, 200, "{cleared}");
+        assert!(cleared["integration"]["account_label"].is_null(), "{cleared}");
+        let view = slack_app_view(scene.addr).await;
+        assert_eq!(view["status"], "auth_required");
+        assert!(view["account_label"].is_null(), "{view}");
+
+        scene.shutdown().await;
+    })
+    .await
+    .expect("teste da edição do Slack nativo excedeu o tempo");
 }

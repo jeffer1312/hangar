@@ -1010,7 +1010,7 @@ fn listen(
         }
         if model::allowed_request(&url) {
             let mut go = json!({"requestId": id});
-            if proxied && let Some(local) = crate::socks::localhost_url(&url) { go["url"] = local.into(); }
+            if proxied && let Some(local) = crate::port_forward::localhost_url(&url) { go["url"] = local.into(); }
             return drop(session.call("Fetch.continueRequest", go));
         }
         drop(session.call("Fetch.failRequest", json!({"requestId": id, "errorReason": "BlockedByClient"})));
@@ -1268,7 +1268,7 @@ impl Engine {
 
     pub fn load(&self, url: &str) {
         // `0.0.0.0` vira `localhost` antes de navegar: a página fica com a origem e os cookies de `localhost`.
-        let local = matches!(self.context, Context::Proxied(_)).then(|| crate::socks::localhost_url(url)).flatten();
+        let local = matches!(self.context, Context::Proxied(_)).then(|| crate::port_forward::localhost_url(url)).flatten();
         let target = local.as_deref().unwrap_or(url).to_owned();
         let (publish, turn) = (self.publish.clone(), self.bump_nav());
         if self.is_asleep() {

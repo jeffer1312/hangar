@@ -1369,6 +1369,57 @@ stdout. Use `claude-engine`.)
 `anthropic-proxy`) em `127.0.0.1` e cadastre o motor apontando para o proxy. OmniRoute e Kimi Code
 **não** precisam disso — falam a Messages API nativamente.
 
+### Bancada de agentes (`hangar-bench`)
+
+A bancada compara agentes no mesmo trabalho: roda cada **competidor** (harness, conta ou motor, modelo e
+esforço, salvos com um nome) em cada **caso** de uma **suíte**, dá a nota pelos testes escondidos do caso e
+mostra o placar. Não tem tela nesta versão: é o comando `hangar-bench` (o mesmo que `hangar-server bench`),
+instalado em `~/.local/bin` junto com o `hangar-send`. `hangar-bench --help` lista os subcomandos.
+
+- **Suíte**: uma pasta versionada fora do Hangar, em geral um repositório privado, com um caso por pasta
+  (enunciado, commit de partida, testes escondidos e o comando de nota). O formato está em
+  [`docs/bench/formato.md`](bench/formato.md); `hangar-bench case check <suíte>/cases/<id>` confere um caso.
+- **Competidores**: `~/.hangar/bench/competitors.toml` (outro arquivo com `--competitors-file`).
+- **Rodadas**: `~/.hangar/bench/runs/<run_id>/`, com o `run.json`, os eventos e uma pasta por execução
+  (enunciado, resposta, diff, JUnit e o `record.json` com nota, tempo, tokens e custo). As cópias do
+  repositório ficam fora da pasta do usuário, em `/var/tmp/hangar-bench-<uid>/` (no Windows,
+  `~/.hangar/bench/work/`), e são apagadas depois da nota (salvo `--keep-copies`); `HANGAR_BENCH_WORK=<pasta>`
+  troca essa raiz.
+
+```bash
+hangar-bench estimate --suite ~/suites/app --competitors cc-opus,codex          # custo previsto, sem rodar
+hangar-bench run --suite ~/suites/app --competitors cc-opus,codex \
+  --repo app=$HOME/Projetos/app --cases CASE-1,CASE-2 --max-usd 5
+hangar-bench run --suite ~/suites/app --competitors cc-opus --repo app=$HOME/Projetos/app \
+  --repeat 3                                                                    # 3 vezes cada caso: variação de referência
+hangar-bench run --suite ~/suites/app --competitors cc-opus,codex --repo app=$HOME/Projetos/app \
+  --category front --env user_no_memory                                         # só os casos de front, sem memória
+hangar-bench run --resume <run_id> --repo app=$HOME/Projetos/app             # termina o que faltou
+hangar-bench report <run_id>                                                  # placar (--json para máquina)
+```
+
+Cada execução abre uma sessão sem terminal no servidor desta máquina, numa cópia própria do repositório no
+commit de partida; o clone passado em `--repo` só é lido. A sessão da bancada não continua sozinha nem
+troca de conta no limite: para e o registro diz `account_limit`.
+
+**Ambiente** (`--env`): `clean` (padrão) roda só o harness, o modelo e as instruções do repositório, sem
+plugins, skills, hooks e memórias do usuário; `user` roda com o seu ambiente. O Codex não deixa desligar
+tudo (as instruções globais e o `config.toml` da conta continuam valendo, e os hooks do projeto saem junto
+com os seus): a execução fica marcada `clean_partial`, com o que ficou ligado, e o placar mostra a marca
+junto do competidor. `user_no_memory` é o seu ambiente sem a memória de conversas antigas: a memória
+automática do Claude e do Codex e a memória privada do Hangar ficam desligadas nessas sessões, para comparar
+agentes no seu ambiente sem que notas de conversas anteriores ajudem. O Antigravity só roda em `--env user`:
+o `agy` não desliga skills, MCP, hooks nem memória do `~/.gemini`, e `clean` e `user_no_memory` são recusados.
+
+**Categoria** (`--category back|front`): cada caso pode dizer no `case.toml` se exercita o back ou o front
+(`category`); `run` e `estimate` com `--category` rodam só os dessa categoria (com `--cases`, os que estão
+nos dois). O `--resume` segue a lista de casos gravada na rodada. O placar mostra a categoria de cada caso.
+
+**Cota de 7 dias**: no começo e no fim da rodada a bancada lê a cota das contas (a mesma lista que as telas
+usam para sugerir conta) e grava no `run.json`. O placar mostra, por conta usada, o uso de 7 dias no começo e no
+fim; leitura que falha não para a rodada e aparece no placar com o motivo. Na retomada, a leitura do fim é
+refeita e a do começo fica.
+
 ### Ouvir em voz alta (TTS)
 
 Qualquer resposta do assistente — ou só um trecho selecionado — pode ser ouvida em voz alta, útil

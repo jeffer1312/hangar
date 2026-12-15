@@ -18,7 +18,8 @@ use hangar_integrations::{
     ApprovalDecision, ApprovalError, AuthConfig, CancelOutcome, ClientError, IntegrationConfig,
     IntegrationSecrets, IntegrationStatus, IntegrationUpdate, OAuthError, OAuthOrigin,
     OAuthStartInput, OAuthStartOutcome, PermissionPolicy, RegistryError, SecretKeyError,
-    SecretStoreError, ToolsCache, Transport, config_fingerprint, validate_config_and_secrets,
+    SecretStoreError, ToolsCache, Transport, ValidationError, config_fingerprint,
+    validate_config_and_secrets,
 };
 use http_body_util::BodyExt;
 use serde::de::DeserializeOwned;
@@ -261,7 +262,7 @@ fn build_view(
     }
     let url = match &config.transport {
         hangar_integrations::Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-        hangar_integrations::Transport::LocalStdio { .. } => None,
+        hangar_integrations::Transport::LocalStdio { .. } | hangar_integrations::Transport::Builtin { .. } => None,
     };
     let brand = hangar_integrations::brand_for(config.preset.as_deref(), url);
     let can_reuse_google_credentials = google_credentials(&config, secrets).is_some().then_some(true);
@@ -628,6 +629,7 @@ async fn create_integration(state: &AppState, request: Request) -> Response {
         pinned: body.pinned,
         projects: body.projects,
         allowed_tools: body.allowed_tools,
+        account_label: None,
         created_at: now,
         updated_at: now,
     };
@@ -717,7 +719,7 @@ fn manual_client_id(auth: &AuthConfig) -> Option<&str> {
 fn remote_url(transport: &Transport) -> Option<&str> {
     match transport {
         Transport::RemoteHttp { url, .. } => Some(url.as_str()),
-        Transport::LocalStdio { .. } => None,
+        Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
     }
 }
 
@@ -847,6 +849,10 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
     }
     for tool in &remove_tools {
         candidate_config.allowed_tools.remove(tool);
+    }
+    // O preset é a fonte do Client ID e dos endpoints do login: trocá-lo mudaria a conta por baixo do token.
+    if matches!(existing.auth, AuthConfig::OAuthHangarApp) && candidate_config.preset != existing.preset {
+        return registry_error(RegistryError::Validation(ValidationError::InvalidPreset));
     }
 
     let remote_url_changed = remote_url(&existing.transport) != remote_url(&candidate_config.transport);
@@ -1067,6 +1073,24 @@ async fn patch_integration(state: &AppState, id: &str, request: Request) -> Resp
                 }
                 return secret_store_error(err);
             }
+            // Sem credencial não há conta para nomear; conferido sob a trava do cofre para não apagar o
+            // nome de uma reconexão que terminou logo depois da exclusão.
+            let registry = state.integrations.registry.clone();
+            let label_id = id.to_owned();
+            let cleared = state
+                .integrations
+                .secrets
+                .update_with(id, move |slot| {
+                    let reconnected = slot.as_ref().is_some_and(|secrets| secrets.oauth.is_some());
+                    Ok((!reconnected).then(|| registry.set_account_label(&label_id, None)))
+                })
+                .await;
+            match cleared {
+                Ok(Some(Ok(cfg))) => updated = cfg,
+                Ok(None) => {}
+                Ok(Some(Err(error))) => tracing::warn!(%error, "credenciais apagadas e o nome da conta ficou"),
+                Err(error) => tracing::warn!(%error, "credenciais apagadas e o nome da conta ficou"),
+            }
             None
         }
         Some(Some(patch)) => {
@@ -1270,6 +1294,12 @@ async fn oauth_open_on_desktop(state: &AppState, id: &str, request: Request) -> 
 }
 
 async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
+    // O app que recebe o retorno hangar:// repassa o callback pedindo JSON; o navegador recebe a página.
+    let wants_json = request
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("application/json"));
     let mut oauth_state = None;
     let mut code = None;
     let mut error = None;
@@ -1302,6 +1332,9 @@ async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
         Ok(ok) => {
             state.integrations.clients.invalidate(&ok.integration_id).await;
             state.integrations.clear_error(&ok.integration_id);
+            if wants_json {
+                return json_response(StatusCode::OK, json!({"ok": true}));
+            }
             let safe_id = escape_html(&ok.integration_id);
             let html = render_callback_html(
                 "Integração conectada",
@@ -1316,6 +1349,7 @@ async fn handle_oauth_callback(state: &AppState, request: Request) -> Response {
             )
                 .into_response()
         }
+        Err(err) if wants_json => oauth_error(err),
         Err(err) => {
             let status = match &err {
                 OAuthError::InvalidState
@@ -1350,20 +1384,38 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
         Err(err) => return registry_error(err),
     };
 
-    match state.integrations.clients.list_tools(id).await {
-        Ok(tools) => {
-            state.integrations.clear_error(id);
-            let summaries = ToolsCache::into_tool_summaries(&config, tools);
-            json_response(
-                StatusCode::OK,
-                json!({
-                    "status": "ready",
-                    "tools": summaries,
-                }),
-            )
-        }
-        Err(err) => client_error(state, id, err),
-    }
+    let tools = match state.integrations.clients.list_tools(id).await {
+        Ok(tools) => tools,
+        Err(err) => return client_error(state, id, err),
+    };
+    let account_label = match config.transport {
+        // Integração nativa lista as ferramentas sem falar com o provedor: o `auth.test` confere o token.
+        Transport::Builtin { service } => match state.integrations.clients.builtin_account(&config, service).await {
+            Ok(account) => account.label(),
+            // Texto nosso (código do Slack, espera do 429), sem eco do provedor: vale mostrar. Falha que passa
+            // sozinha fica na resposta e no log, sem rebaixar a integração.
+            Err(ClientError::Transport(reason)) => {
+                tracing::warn!(integration = id, %reason, "teste da integração falhou de passagem");
+                return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
+            }
+            Err(ClientError::Protocol(reason)) => {
+                state.integrations.record_error(id, reason.clone());
+                return detail(StatusCode::BAD_GATEWAY, "integration_upstream_error", &reason, json!({}));
+            }
+            Err(err) => return client_error(state, id, err),
+        },
+        _ => config.account_label.clone(),
+    };
+    state.integrations.clear_error(id);
+    let summaries = ToolsCache::into_tool_summaries(&config, tools);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "status": "ready",
+            "tools": summaries,
+            "account_label": account_label,
+        }),
+    )
 }
 
 fn list_tools(state: &AppState, id: &str) -> Response {

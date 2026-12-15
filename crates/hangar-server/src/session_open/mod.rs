@@ -44,7 +44,7 @@ pub use resolve::{OpenCaller, OpenFacts, Resolved, resolve_open};
 pub use server::create;
 
 pub use hangar_session_open_policy::{
-    Account, AccountSource, AgentProvider, ChangeReason, ClaudeCustomizations, OpenError,
+    Account, AccountSource, AgentProvider, BenchEnv, ChangeReason, ClaudeCustomizations, OpenError,
     PermissionMode, SPEC_VERSION, ServiceTier, SessionChange, SessionOpenRequest, SessionSpec,
     Surface, WorktreeSpec,
 };

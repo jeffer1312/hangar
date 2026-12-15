@@ -5,6 +5,8 @@ import {
   agentMcpEditorDraft,
   createIntegration,
   formatCommandArgs,
+  hangarAppIntegrationInput,
+  isUnknownIntegration,
   isValidIntegrationUrl,
   parseCommandArgs,
   parseEnvVars,
@@ -30,6 +32,7 @@ import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines
 import { MachineSheet, Notice } from '../machines/parts';
 import { Segmented } from '../config/Segmented';
 import { useSettingsColors } from '../config/colors';
+import { InfoNotice } from '../config/InfoNotice';
 import { IntegrationPolicyRows, SetupGuideBlock } from './IntegrationRows';
 import { ImportedValueField } from './FoundAgentPieces';
 import { integrationErrorText } from './errors';
@@ -124,7 +127,7 @@ export function IntegrationEditorSheet({
   const [id, setId] = useState(initialSlug);
   const [name, setName] = useState(editing?.name ?? preset?.name ?? draft?.name ?? '');
   const [transportKind, setTransportKind] = useState<TransportKind>(
-    editing?.transport.kind ?? draft?.transport ?? 'remote_http',
+    editing ? (editing.transport.kind === 'local_stdio' ? 'local_stdio' : 'remote_http') : draft?.transport ?? 'remote_http',
   );
   const [url, setUrl] = useState(
     editing?.transport.kind === 'remote_http' ? editing.transport.url : preset?.url ?? draft?.url ?? '',
@@ -186,6 +189,8 @@ export function IntegrationEditorSheet({
   };
 
   const isPreset = !!preset;
+  const hangarAppNew = !editing && preset?.auth_kind === 'oauth_hangar_app';
+  const fixedConnection = !!editing && (editing.transport.kind === 'builtin' || isUnknownIntegration(editing));
   const urlEditable = isPreset ? preset.url_editable : true;
   const authChoices: AuthKind[] = isPreset
     ? presetAuthChoices(preset)
@@ -217,6 +222,7 @@ export function IntegrationEditorSheet({
       case 'oauth_manual_client': return m.integrations_auth_oauth_manual();
       case 'bearer': return m.integrations_auth_bearer();
       case 'none': return m.integrations_auth_none();
+      case 'oauth_hangar_app': return m.integrations_auth_hangar_app();
     }
   };
 
@@ -238,6 +244,7 @@ export function IntegrationEditorSheet({
   const validate = (): string | null => {
     if (!editing && !SLUG_RE.test(id.trim())) return m.integrations_validation_id();
     if (!name.trim()) return m.integrations_validation_name();
+    if (fixedConnection) return null;
     if (transportKind === 'remote_http') {
       const urlCheck = isValidIntegrationUrl(url, {
         hasAuthOrHeaders: effectiveAuth !== 'none' || keptHeaders.length > 0,
@@ -374,15 +381,18 @@ export function IntegrationEditorSheet({
               || (transport.cwd ?? null) !== (editing.transport.cwd ?? null)
               || !sameList(transport.env_keys ?? [], editing.transport.env_keys)));
 
-        const patch: UpdateIntegrationInput = {
+        const settings: UpdateIntegrationInput = {
           name: name.trim(),
-          // Omitir transporte inalterado evita invalidar sessões ou aprovações no servidor.
-          ...(transportChanged ? { transport } : {}),
-          auth,
           // Enviar política e projetos só quando alterados evita regravar valores mais recentes do servidor.
           ...(policy !== editing.policy ? { policy } : {}),
           pinned,
           ...(sameList(projects, editing.projects) ? {} : { projects }),
+        };
+        const patch: UpdateIntegrationInput = fixedConnection ? settings : {
+          ...settings,
+          // Omitir transporte inalterado evita invalidar sessões ou aprovações no servidor.
+          ...(transportChanged ? { transport } : {}),
+          auth,
           ...(hasSecrets ? { secrets } : {}),
         };
         const updated = await updateIntegration(server, editing.id, patch);
@@ -417,6 +427,117 @@ export function IntegrationEditorSheet({
 
   const title = editing ? editing.name : preset ? preset.name : draft ? m.integrations_found_add() : m.integrations_add_custom();
 
+  // App do Hangar: Client ID e endereços vêm do preset; a pessoa só confirma e vai ao login.
+  const connectHangarApp = async () => {
+    if (busy || !preset) return;
+    const input = hangarAppIntegrationInput(preset, initialSlug);
+    if (!input) {
+      setApiError(m.integrations_unknown_kind());
+      haptic.error();
+      return;
+    }
+    setBusy(true);
+    setApiError('');
+    try {
+      const created = await createIntegration(server, input);
+      toast.ok(m.integrations_created());
+      onSaved(created, { isNew: true });
+      onClose();
+    } catch (e) {
+      setApiError(integrationErrorText(e));
+      haptic.error();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (hangarAppNew) {
+    return (
+      <MachineSheet title={title} onClose={onClose}>
+        {preset?.id === 'slack-app' ? <InfoNotice text={m.integrations_slack_app_warning()} /> : null}
+        <Notice text={apiError} error />
+        <MachineGroup>
+          <MachineRow
+            title={busy ? m.integrations_saving() : m.integrations_connect()}
+            action
+            disabled={busy}
+            onPress={() => void connectHangarApp()}
+          />
+          <MachineRow title={m.integrations_cancel()} disabled={busy} onPress={onClose} />
+        </MachineGroup>
+      </MachineSheet>
+    );
+  }
+
+  const nameField = (
+    <MachineField
+      label={m.integrations_field_name()}
+      value={name}
+      onChangeText={(t) => {
+        clearValidation();
+        setName(t);
+      }}
+      editable={!busy}
+      autoCapitalize="words"
+      placeholder={m.integrations_field_name_placeholder()}
+    />
+  );
+  // Nome, política, fixar e projetos: o que a conexão fixa ainda deixa editar.
+  const settingsRows = (
+    <>
+      <MachineHelp>{m.integrations_field_policy()}</MachineHelp>
+      <MachineGroup>
+        <IntegrationPolicyRows value={policy} onChange={setPolicy} disabled={busy} />
+      </MachineGroup>
+
+      <MachineGroup>
+        <MachineRow
+          title={m.integrations_field_pinned()}
+          description={m.integrations_field_pinned_hint()}
+          value={pinned ? m.integrations_yes() : m.integrations_no()}
+          checked={pinned}
+          disabled={busy}
+          onPress={() => {
+            haptic.selection();
+            setPinned((v) => !v);
+          }}
+        />
+        <MachineField
+          label={m.integrations_field_projects()}
+          value={projectsText}
+          onChangeText={setProjectsText}
+          editable={!busy}
+          stacked
+          multiline
+          placeholder={m.integrations_projects_all()}
+        />
+      </MachineGroup>
+      <MachineHelp>{m.integrations_field_projects_hint()}</MachineHelp>
+
+      <Notice text={googleCredentialSourceMissing ? m.integrations_google_credentials_unavailable() : validationError || apiError} error />
+
+      <MachineGroup>
+        <MachineRow
+          title={busy ? m.integrations_saving() : editing ? m.integrations_save() : isOAuth ? m.integrations_connect() : m.integrations_save()}
+          action
+          disabled={busy || googleCredentialSourceMissing}
+          onPress={() => void submit()}
+        />
+        <MachineRow title={m.integrations_cancel()} disabled={busy} onPress={onClose} />
+      </MachineGroup>
+    </>
+  );
+
+  // Conexão que vem do preset (app do Hangar) ou de tipo que este app não conhece: só o resto muda.
+  if (fixedConnection) {
+    return (
+      <MachineSheet title={title} onClose={onClose}>
+        <MachineGroup>{nameField}</MachineGroup>
+        {settingsRows}
+      </MachineSheet>
+    );
+  }
+
   return (
     <MachineSheet title={title} onClose={onClose}>
       {draft ? <MachineHelp>{draft.from}</MachineHelp> : null}
@@ -441,17 +562,7 @@ export function IntegrationEditorSheet({
             placeholder={preset?.id ?? 'gmail-pessoal'}
           />
         ) : null}
-        <MachineField
-          label={m.integrations_field_name()}
-          value={name}
-          onChangeText={(t) => {
-            clearValidation();
-            setName(t);
-          }}
-          editable={!busy}
-          autoCapitalize="words"
-          placeholder={m.integrations_field_name_placeholder()}
-        />
+        {nameField}
       </MachineGroup>
       {!editing ? <MachineHelp>{m.integrations_field_id_hint()}</MachineHelp> : null}
 
@@ -683,46 +794,7 @@ export function IntegrationEditorSheet({
         <FoundWarning text={m.integrations_found_enter_again()} />
       ) : null}
 
-      <MachineHelp>{m.integrations_field_policy()}</MachineHelp>
-      <MachineGroup>
-        <IntegrationPolicyRows value={policy} onChange={setPolicy} disabled={busy} />
-      </MachineGroup>
-
-      <MachineGroup>
-        <MachineRow
-          title={m.integrations_field_pinned()}
-          description={m.integrations_field_pinned_hint()}
-          value={pinned ? m.integrations_yes() : m.integrations_no()}
-          checked={pinned}
-          disabled={busy}
-          onPress={() => {
-            haptic.selection();
-            setPinned((v) => !v);
-          }}
-        />
-        <MachineField
-          label={m.integrations_field_projects()}
-          value={projectsText}
-          onChangeText={setProjectsText}
-          editable={!busy}
-          stacked
-          multiline
-          placeholder={m.integrations_projects_all()}
-        />
-      </MachineGroup>
-      <MachineHelp>{m.integrations_field_projects_hint()}</MachineHelp>
-
-      <Notice text={googleCredentialSourceMissing ? m.integrations_google_credentials_unavailable() : validationError || apiError} error />
-
-      <MachineGroup>
-        <MachineRow
-          title={busy ? m.integrations_saving() : editing ? m.integrations_save() : isOAuth ? m.integrations_connect() : m.integrations_save()}
-          action
-          disabled={busy || googleCredentialSourceMissing}
-          onPress={() => void submit()}
-        />
-        <MachineRow title={m.integrations_cancel()} disabled={busy} onPress={onClose} />
-      </MachineGroup>
+      {settingsRows}
     </MachineSheet>
   );
 }

@@ -7,7 +7,8 @@ import { providerName } from './format';
 import type { SessionInfo } from './types';
 
 // `oauth_dcr_or_bearer` só chega de servidor anterior ao preset por token.
-export type PresetAuthKind = 'none' | 'bearer' | 'oauth_dcr' | 'oauth_manual_client' | 'oauth_dcr_or_bearer';
+// `oauth_hangar_app`: login pelo app público do Hangar no provedor, sem Client ID nem segredo na tela.
+export type PresetAuthKind = 'none' | 'bearer' | 'oauth_dcr' | 'oauth_manual_client' | 'oauth_dcr_or_bearer' | 'oauth_hangar_app';
 
 export interface IntegrationSetupGuide {
   title: string;
@@ -37,21 +38,28 @@ export interface IntegrationPreset {
   requires_loopback_redirect: boolean;
   setup_guide?: IntegrationSetupGuide | null;
   brand?: IntegrationBrand | null;
+  /** Login pelo app do Hangar: o serviço nativo que a integração criada usa. */
+  hangar_app?: { service: string } | null;
+  /** Fora da lista de adicionar; vem só para editar a integração já criada com ele. */
+  hidden?: boolean;
 }
 
 export type IntegrationTransport =
   | { kind: 'remote_http'; url: string; header_names: string[] }
-  | { kind: 'local_stdio'; command: string[]; cwd?: string | null; env_keys: string[] };
+  | { kind: 'local_stdio'; command: string[]; cwd?: string | null; env_keys: string[] }
+  | { kind: 'builtin'; service: string };
 
 export type IntegrationTransportInput =
   | { kind: 'remote_http'; url: string; header_names?: string[] }
-  | { kind: 'local_stdio'; command: string[]; cwd?: string | null; env_keys?: string[] };
+  | { kind: 'local_stdio'; command: string[]; cwd?: string | null; env_keys?: string[] }
+  | { kind: 'builtin'; service: string };
 
 export type IntegrationAuthConfig =
   | { kind: 'none' }
   | { kind: 'bearer' }
   | { kind: 'oauth_dcr' }
-  | { kind: 'oauth_manual_client'; client_id: string; scopes: string[] };
+  | { kind: 'oauth_manual_client'; client_id: string; scopes: string[] }
+  | { kind: 'oauth_hangar_app' };
 
 export type PermissionPolicy = 'read_free_ask_write' | 'allow_all' | 'read_only';
 export type IntegrationStatus = 'ready' | 'auth_required' | 'auth_expired' | 'disabled' | 'error';
@@ -74,6 +82,8 @@ export interface IntegrationView {
   last_error?: string;
   brand?: IntegrationBrand | null;
   can_reuse_google_credentials?: boolean;
+  /** Time e usuário da conta conectada pelo app do Hangar, sem segredo; `null` antes do login. */
+  account_label?: string | null;
 }
 
 export interface IntegrationToolSummary {
@@ -138,7 +148,7 @@ export interface OAuthStartResult {
 }
 
 export type TestIntegrationResult =
-  | { status: 'ready'; tools: IntegrationToolSummary[] }
+  | { status: 'ready'; tools: IntegrationToolSummary[]; account_label: string | null }
   | { status: 'auth_required' | 'auth_expired'; tools: IntegrationToolSummary[]; reason?: string };
 
 export type IntegrationApprovalDecision = 'allow_once' | 'allow_always' | 'deny';
@@ -722,13 +732,13 @@ export function openIntegrationOAuthOnDesktop(s: Server, id: string, authorizeUr
 
 export async function testIntegration(s: Server, id: string): Promise<TestIntegrationResult> {
   try {
-    const res = await integrationsFetchForServer<{ status: 'ready'; tools: IntegrationToolSummary[] }>(
+    const res = await integrationsFetchForServer<{ tools?: IntegrationToolSummary[]; account_label?: string | null }>(
       s,
       `${integrationPath(id)}/test`,
       { method: 'POST' },
       TEST_MS,
     );
-    return { status: 'ready', tools: Array.isArray(res?.tools) ? res.tools : [] };
+    return { status: 'ready', tools: Array.isArray(res?.tools) ? res.tools : [], account_label: res?.account_label ?? null };
   } catch (err) {
     const { status, code, envelope, message } = (err ?? {}) as {
       status?: unknown;
@@ -774,4 +784,34 @@ export function answerIntegrationApproval(
 
 export function cancelIntegrationApproval(s: Server, requestId: string): Promise<{ ok: boolean }> {
   return integrationsFetchForServer<{ ok: boolean }>(s, approvalPath(requestId), { method: 'DELETE' }, READ_MS);
+}
+
+/** Criação de um preset do app do Hangar: só o "Conectar", com transporte nativo e login sem segredo. */
+export function hangarAppIntegrationInput(
+  preset: Pick<IntegrationPreset, 'id' | 'name' | 'hangar_app'>,
+  id: string,
+): CreateIntegrationInput | null {
+  const service = preset.hangar_app?.service;
+  if (!service) return null;
+  return {
+    id,
+    name: preset.name,
+    preset: preset.id,
+    transport: { kind: 'builtin', service },
+    auth: { kind: 'oauth_hangar_app' },
+  };
+}
+
+const KNOWN_TRANSPORTS: ReadonlySet<string> = new Set(['remote_http', 'local_stdio', 'builtin']);
+const KNOWN_AUTHS: ReadonlySet<string> = new Set(['none', 'bearer', 'oauth_dcr', 'oauth_manual_client', 'oauth_hangar_app']);
+
+/** Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar no serviço nativo. */
+export function supportsIntegrationOAuth(i: Pick<IntegrationView, 'transport' | 'auth'>): boolean {
+  return (i.transport.kind === 'builtin' && i.auth.kind === 'oauth_hangar_app')
+    || (i.transport.kind === 'remote_http' && (i.auth.kind === 'oauth_dcr' || i.auth.kind === 'oauth_manual_client'));
+}
+
+/** Integração de tipo que este app não conhece (servidor mais novo): a tela pede atualização em vez de quebrar. */
+export function isUnknownIntegration(i: Pick<IntegrationView, 'transport' | 'auth'>): boolean {
+  return !KNOWN_TRANSPORTS.has(i.transport?.kind) || !KNOWN_AUTHS.has(i.auth?.kind);
 }

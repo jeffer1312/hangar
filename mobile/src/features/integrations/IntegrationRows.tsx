@@ -1,6 +1,7 @@
 import { Linking, Pressable, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { isUnknownIntegration } from '@hangar/core';
 import type {
   IntegrationPreset,
   IntegrationStatus,
@@ -55,6 +56,8 @@ export function presetAuthLabel(preset: IntegrationPreset): string {
     case 'oauth_dcr': return m.integrations_auth_oauth_dcr();
     case 'oauth_manual_client': return m.integrations_auth_oauth_manual();
     case 'oauth_dcr_or_bearer': return `${m.integrations_auth_oauth_dcr()} · ${m.integrations_auth_bearer()}`;
+    case 'oauth_hangar_app': return m.integrations_auth_hangar_app();
+    default: return m.integrations_unknown_kind();
   }
 }
 
@@ -68,9 +71,12 @@ export function toolAccessLabel(access: ToolAccess): string {
 }
 
 export function integrationTransportSummary(integration: IntegrationView): string {
-  return integration.transport.kind === 'remote_http'
-    ? integration.transport.url
-    : integration.transport.command.join(' ');
+  if (isUnknownIntegration(integration)) return m.integrations_unknown_kind();
+  switch (integration.transport.kind) {
+    case 'remote_http': return integration.transport.url;
+    case 'local_stdio': return integration.transport.command.join(' ');
+    case 'builtin': return integration.account_label || m.integrations_transport_builtin();
+  }
 }
 
 export function IntegrationPolicyRows({ value, onChange, disabled }: {
@@ -105,6 +111,8 @@ export function ConfiguredIntegrationRow({ integration, onPress }: {
 }) {
   const summary = [
     integration.id,
+    integration.account_label,
+    isUnknownIntegration(integration) ? m.integrations_unknown_kind() : null,
     integrationPolicyLabel(integration.policy, true),
     integrationProjectsLabel(integration.projects),
     integration.last_error,

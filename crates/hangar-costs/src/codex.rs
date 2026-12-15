@@ -342,6 +342,15 @@ fn output_chars(output: Option<&Value>) -> i64 {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CodexFold { responses: Responses, usage: Usage }
 
+impl CodexFold {
+    /// Respostas com uso próprio da conversa dona, uma por linha de custo antes do agrupamento (o
+    /// `token_usage_record` de cada resposta, ou o `token_count` que mudou o total nas versões sem ele): o
+    /// número de turnos que a bancada grava.
+    pub fn responses(&self) -> usize {
+        self.responses.by_turn().values().map(Vec::len).sum()
+    }
+}
+
 pub fn new_fold(path: &Path) -> CodexFold {
     CodexFold { responses: Responses::new(path.file_stem().unwrap_or_default().to_string_lossy().into()), usage: Usage::default() }
 }

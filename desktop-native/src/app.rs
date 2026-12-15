@@ -56,6 +56,7 @@ pub(crate) mod ext_float;
 mod plugins;
 mod integrations;
 mod integration_requests;
+mod oauth_callback;
 mod vault;
 mod api_keys;
 mod vault_requests;
@@ -109,7 +110,7 @@ mod webhooks;
 pub(crate) use webhooks::{webhook_bridge_card_view, webhook_inspector_row_view};
 pub(crate) use integrations::{FoundServer, FoundSource, FoundTransport, FoundValue, form_field, format_command_for_input,
     found_add_button, found_agents, found_filter_face, found_head, found_name_cell, found_note_view, found_row_view,
-    found_summary, found_table_view, found_value_row};
+    found_summary, found_table_view, found_value_row, slack_app_card_view};
 mod chime;
 mod pair_access;
 mod new_look;
@@ -1659,15 +1660,19 @@ impl Hangar {
             this.update(cx, |this, cx| this.hide_to_tray(window, cx));
             false
         });
-        // Link `hangar://` desta ou de outra execução: abre o diálogo preenchido e traz a janela para a frente. Cada link entra
-        // por um update novo, nunca de dentro de outro update do Hangar (reentrar dá pânico no GPUI).
+        // Link `hangar://` desta ou de outra execução: o retorno do login vai ao servidor dele, o resto abre o diálogo
+        // preenchido; a janela vem para a frente. Cada link entra por um update novo, nunca de dentro de outro update do
+        // Hangar (reentrar dá pânico no GPUI).
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(link) = links.recv().await {
                 let alive = this.update_in(cx, |this, window, cx| {
-                    // Retorno de login (`hangar://slack/callback?code=…`) não é convite: sem destino ainda, fica no log, sem o
-                    // código, e não tira o app da bandeja (uma página poderia mandá-lo a cada segundo).
+                    // Link sem destino conhecido fica no log, sem o resto da URL, e não tira o app da bandeja (uma página poderia
+                    // mandá-lo a cada segundo).
                     if link.is_empty() {
                         this.show_from_tray(window, cx);
+                    } else if oauth_callback::is_callback(&link) {
+                        this.show_from_tray(window, cx);
+                        this.finish_oauth_link(&link, window, cx);
                     } else if invite::opens_invite_dialog(&link) {
                         this.show_from_tray(window, cx);
                         this.open_invite_dialog(Some(link), window, cx);
@@ -11971,6 +11976,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::API_KEYS { self.open_settings(settings::Page::ApiKeys, window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
+        if note.anchor == crate::tour::anchors::SLACK_APP { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
         // "Nova pasta" mora no diálogo da Nova sessão.
         if note.anchor == crate::tour::anchors::NEW_FOLDER && self.new_session.is_none() { self.open_new_session(None, window, cx); }

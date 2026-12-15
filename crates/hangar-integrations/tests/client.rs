@@ -87,6 +87,7 @@ fn stdio_config(
         pinned: false,
         projects: vec![],
         allowed_tools: BTreeSet::new(),
+        account_label: None,
         created_at: 1.0,
         updated_at: 1.0,
     }
@@ -109,6 +110,7 @@ fn http_config(
         pinned: false,
         projects: vec![],
         allowed_tools: BTreeSet::new(),
+        account_label: None,
         created_at: 1.0,
         updated_at: 1.0,
     }

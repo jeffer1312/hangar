@@ -5,7 +5,7 @@ use crate::app::browser_window::{LoopbackTarget, loopback_open_target};
 /// Porta e loopback do site publicado no endereço local da máquina da sessão, pela regra do navegador da sessão, com
 /// `0.0.0.0` e `[::]` valendo `localhost`: de outra máquina ele só abre aqui pelo repasse dessa porta. `None` abre como veio.
 pub(super) fn loopback_site(url: &str) -> Option<(u16, Option<IpAddr>)> {
-    let url = crate::socks::localhost_url(url).unwrap_or_else(|| url.to_owned());
+    let url = crate::port_forward::localhost_url(url).unwrap_or_else(|| url.to_owned());
     match loopback_open_target(&url)? {
         LoopbackTarget::Forward(_, port, host) => Some((port, host)),
         LoopbackTarget::UnsupportedIp => None,
