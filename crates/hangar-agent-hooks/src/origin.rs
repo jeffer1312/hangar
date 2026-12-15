@@ -77,13 +77,17 @@ pub fn record(home: &Path, session: &str, client: Client, local: bool, machine: 
     let entry = json!({"sessao": session, "cliente": client.as_str(), "local": local, "maquina": machine, "inicio": start(text), "ts": now});
     // O aparelho antes: se a segunda gravação falhar, não sobra registro de mensagem sem o `forget` de quem chama.
     let last = last_file(home);
-    let mut by_session = read_map(&last);
+    let before = read_map(&last);
+    let mut by_session = before.clone();
     // Sessão que o dono não usa há horas sai: o arquivo não cresce com as sessões que já fecharam.
     by_session.retain(|_, seen| now - ts(seen) < LAST_SEEN_SECS);
     by_session.insert(session.to_owned(), entry.clone());
     save(&last, Value::Object(by_session))?;
     entries.push(entry);
-    save(&path, Value::Array(entries.split_off(entries.len().saturating_sub(KEEP))))
+    save(&path, Value::Array(entries.split_off(entries.len().saturating_sub(KEEP)))).inspect_err(|_| {
+        // Quem chama não fica com a hora para o `forget`: o aparelho de uma mensagem que não ficou registrada sai já.
+        let _ = save(&last, Value::Object(before));
+    })
 }
 
 /// Onde o dono está, pela última mensagem dele à sessão.
@@ -110,14 +114,15 @@ pub fn forget(home: &Path, session: &str, now: f64) -> std::io::Result<()> {
     let path = file(home);
     let mut entries = read(&path);
     entries.retain(|entry| !(entry["sessao"].as_str() == Some(session) && ts(entry) == now));
-    save(&path, Value::Array(entries))?;
+    let message = save(&path, Value::Array(entries));
     let last = last_file(home);
     let mut by_session = read_map(&last);
+    // O aparelho sai mesmo se a fila não regravou; só o desta mensagem, nunca o de uma posterior.
     if by_session.get(session).is_some_and(|seen| ts(seen) == now) {
         by_session.remove(session);
         save(&last, Value::Object(by_session))?;
     }
-    Ok(())
+    message
 }
 
 /// Mensagem curta casa inteira ("sim" não casa com "sim, pode"); a longa, pelo começo gravado.

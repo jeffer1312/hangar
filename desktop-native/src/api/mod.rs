@@ -2321,8 +2321,10 @@ mod tests {
             assert_eq!(sources, source.as_slice(), "{path}");
             let client = head.to_ascii_lowercase().contains("x-hangar-client: desktop\r\n");
             assert_eq!(client, source == Some("person"), "{path}: X-Hangar-Client só na mensagem da pessoa");
+            // Computador sem nome legível manda a mensagem sem o cabeçalho.
+            let named = crate::app::computer_name().is_some_and(|name| header::HeaderValue::from_str(&name).is_ok());
             let machine = head.to_ascii_lowercase().contains("x-hangar-machine: ");
-            assert_eq!(machine, source == Some("person"), "{path}: X-Hangar-Machine só na mensagem da pessoa");
+            assert_eq!(machine, named && source == Some("person"), "{path}: X-Hangar-Machine só na mensagem da pessoa");
             assert_eq!(if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() }, body);
         }
 

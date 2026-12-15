@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { questionImages, type AnswerItem, type AskQuestionPayload } from '@hangar/core';
@@ -12,7 +12,9 @@ import { superficie } from '../../theme/superficie';
 import { useAskColor } from '../../ui/AskFill';
 import { QuestionText } from '../../chat/QuestionText';
 import { SelectionPressable } from '../../chat/SelectionPressable';
-import { CitedFiles } from '../../chat/CitedFiles';
+
+// Só carrega com imagem na pergunta: os anexos puxam áudio, visor e imagem nativos que a pergunta comum não usa.
+const CitedFiles = lazy(() => import('../../chat/CitedFiles').then((mod) => ({ default: mod.CitedFiles })));
 
 interface Props {
   /** A conversa da pergunta (servidor e sessão), que separa os rascunhos. */
@@ -214,7 +216,9 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
         </View>
       ) : null}
       <QuestionText style={[styles.question, { color: theme.tokens.text.primary }]}>{q.question}</QuestionText>
-      {sessionName && images.length ? <CitedFiles refs={images} sessionName={sessionName} serverId={serverId} /> : null}
+      {sessionName && images.length ? (
+        <Suspense fallback={null}><CitedFiles refs={images} sessionName={sessionName} serverId={serverId} /></Suspense>
+      ) : null}
 
       <View style={styles.optionsList}>
         {q.options.map((opt, i) => {

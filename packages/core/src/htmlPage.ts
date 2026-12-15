@@ -213,14 +213,19 @@ export function localSiteUrl(url: string): boolean {
   try { return /^https?:/i.test(url) && isLocalMachineUrl(url); } catch { return false; }
 }
 
+// O túnel abre `http://localhost:<porta>`, que disca 127.0.0.1 ou ::1: outro host (127.0.0.3, app.localhost) e login
+// na URL levariam a outro destino.
+const TUNNEL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0', '[::]']);
+
 // Porta e caminho do site local, para o túnel de portas do celular abrir o mesmo endereço na máquina da sessão.
-// O túnel carrega só `http://localhost:<porta>`: site em https fica de fora.
 export function localSiteTarget(url: string): { port: number; path: string } | null {
   if (!localSiteUrl(url)) return null;
   try {
     const u = new URL(url);
-    if (u.protocol !== 'http:') return null;
-    return { port: u.port ? Number(u.port) : 80, path: `${u.pathname || '/'}${u.search}${u.hash}` };
+    if (u.protocol !== 'http:' || !TUNNEL_HOSTS.has(u.hostname) || u.username || u.password) return null;
+    // A barra invertida da busca ficaria crua e a rota do túnel recusaria o caminho inteiro.
+    const rest = `${u.search}${u.hash}`.replaceAll('\\', '%5C');
+    return { port: u.port ? Number(u.port) : 80, path: `${u.pathname || '/'}${rest}` };
   } catch { return null; }
 }
 

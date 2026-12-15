@@ -128,6 +128,13 @@ describe('localSiteTarget', () => {
     expect(localSiteTarget('https://localhost:8443/')).toBeNull();
     expect(localSiteTarget('http://192.168.0.5:3000/')).toBeNull();
   });
+
+  it('só oferece o que o túnel alcança e não perde a busca com barra invertida', () => {
+    expect(localSiteTarget('http://127.0.0.3:3000/')).toBeNull();
+    expect(localSiteTarget('http://app.localhost:5173/app')).toBeNull();
+    expect(localSiteTarget('http://u:p@localhost:3000/')).toBeNull();
+    expect(localSiteTarget('http://localhost:3000/app?q=foo\\bar')).toEqual({ port: 3000, path: '/app?q=foo%5Cbar' });
+  });
 });
 
 describe('tela cheia da página', () => {
