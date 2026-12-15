@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
-import type { SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
+import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import type { AccountSession, EventSourceLike, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
 import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
 import { useServers } from './servers';
@@ -61,6 +61,11 @@ const vaultRaw = new Map<string, string>();
 const integrationApprovalsRaw = new Map<string, string>();
 const whatsappOutboxRaw = new Map<string, string>();
 const workReviewsRaw = new Map<string, string>();
+// Último host do Connect que cada máquina anunciou: só a troca dispara a leitura de novo.
+const connectHosts = new Map<string, string | null>();
+// Última leitura do Connect pedida por máquina: a que voltar depois de outra mais nova não grava, não reabre nem esquece o host.
+let connectReadSeq = 0;
+const connectReads = new Map<string, number>();
 const VAULT_STATES = new Set(['open', 'locked', 'absent', 'offline', 'key_lost']);
 /** Campos guardados por máquina a partir de um evento da lista. */
 type KeyedField = 'vault' | 'integrationApprovals' | 'whatsappOutbox';
@@ -95,6 +100,19 @@ const PARKED_CHECK_FIRST_MS = 10_000;
 const PARKED_CHECK_MS = 300_000;
 const PARKED_CHECK_TIMEOUT_MS = 15_000;
 let parkedCheckTimer: ReturnType<typeof setTimeout> | undefined;
+const MACHINE_EVENTS_RETRY_MS = [5000, 10_000, 30_000, 60_000];
+// O serviço não repete o mesmo host no stream aberto: a leitura do Connect que falhou depois do aviso se repete aqui.
+const CONNECT_ROUTE_RETRY_MS = [2000, 10_000, 30_000];
+let machineEvents: { source: EventSourceLike; key: string } | null = null;
+let machineEventsTimer: ReturnType<typeof setTimeout> | undefined;
+let machineEventsFailures = 0;
+// A falha do serviço (stream ou leitura) já está no diário: só ping ou online do stream encerram a queda.
+let machineEventsLogged = false;
+let machineEventsSeq = 0;
+// Conta (serviço e token) que o stream recusou com 401: só outra conta abre de novo.
+let machineEventsRefused: string | null = null;
+// Máquinas já tentadas pelo aviso de online nesta queda: o diário leva uma volta por queda, não uma por consulta.
+const connectRetried = new Set<string>();
 const refused = new Map<string, number>();
 const warmResumePending = new Set<string>();
 // Janela curta de coalescência no warm resume com >1 servidor habilitado: evita N re-renders em cascata da Home.
@@ -126,6 +144,9 @@ let pairNotice: (text: string) => void = () => {};
 export function setPairNotice(fn: (text: string) => void) { pairNotice = fn; }
 let machineDiscovery: (server: Server) => void = () => {};
 export function setMachineDiscovery(fn: (server: Server) => void) { machineDiscovery = fn; }
+// A conta do Connect guardada no aparelho vem de fora: o store não carrega o cofre da tela do Connect.
+let connectAccount: () => Promise<AccountSession | null> = async () => null;
+export function setConnectAccount(fn: () => Promise<AccountSession | null>) { connectAccount = fn; }
 let storeGet: (() => SessionsState) | null = null;
 let storeSet: ((p: Partial<SessionsState>) => void) | null = null;
 
@@ -293,6 +314,7 @@ function pause() {
   generation++;
   clearTimeout(parkedCheckTimer);
   parkedCheckTimer = undefined;
+  closeMachineEvents();
   for (const id of new Set([...streams.keys(), ...retryTimers.keys(), ...connecting.keys()])) disconnect(id, false);
 }
 
@@ -348,6 +370,132 @@ async function checkParkedServers(get: () => SessionsState, set: (p: Partial<Ses
   scheduleParkedCheck(PARKED_CHECK_MS, get, set);
 }
 
+const connectHostOf = (s: Server) => {
+  try { return s.connect?.url ? new URL(s.connect.url).hostname.toLowerCase() : null; } catch { return null; }
+};
+
+// Queda de rede (sem resposta HTTP) de máquina com rota do Connect: o serviço avisa quando o túnel dela volta.
+// Vale até a resposta, não só com a tentativa agendada: a tentativa em curso não fecha e reabre o stream.
+function waitingOnNetwork(s: Server) {
+  return !s.invite && !!connectHostOf(s) && !lastFailureHttp.get(s.id) && (failures.has(s.id) || isServerParked(s.id));
+}
+
+// A espera e o recuo sobrevivem ao fechamento: máquina que cai e volta não reabre o stream antes da hora.
+function closeMachineEvents() {
+  machineEventsSeq++;
+  const current = machineEvents;
+  machineEvents = null;
+  current?.source.close();
+}
+
+/** A conta do Connect mudou (saiu ou entrou outra): o stream da anterior fecha já, sem esperar a próxima conferência. */
+export function connectAccountChanged() {
+  closeMachineEvents();
+  if (storeGet && storeSet) syncMachineEvents(storeGet, storeSet);
+}
+
+// Um stream na conta do Connect enquanto alguma máquina espera, em primeiro plano. Sem conta no aparelho, nada.
+function syncMachineEvents(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  if (!foreground || refs === 0 || !serversCache.some(waitingOnNetwork)) {
+    closeMachineEvents();
+    return;
+  }
+  const seq = ++machineEventsSeq;
+  void connectAccount().catch(() => null).then((account) => {
+    if (seq !== machineEventsSeq) return;
+    if (!account || !foreground || refs === 0 || !serversCache.some(waitingOnNetwork)) {
+      closeMachineEvents();
+      return;
+    }
+    const key = `${account.serviceUrl}\n${account.token}`;
+    if (machineEvents?.key === key || machineEventsRefused === key) return;
+    machineEventsRefused = null;
+    if (machineEvents) closeMachineEvents();
+    if (machineEventsTimer === undefined) openMachineEventsStream(account, key, get, set);
+  });
+}
+
+// A VPS fora não é a máquina: só a primeira falha seguida vai ao diário.
+function machineEventsFailed(error: unknown) {
+  if (!machineEventsLogged) registrarDiag({ evento: 'servidor.checagem_falhou', nivel: 'aviso', tela: 'lista', codigo: 'connect_events',
+    classe: errorClass(error) });
+  machineEventsLogged = true;
+}
+
+function openMachineEventsStream(account: AccountSession, key: string, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  const failed = (status: number) => {
+    machineEventsFailed({ status });
+    if (status === 401) {
+      machineEventsRefused = key;
+      return;
+    }
+    const delay = MACHINE_EVENTS_RETRY_MS[Math.min(machineEventsFailures, MACHINE_EVENTS_RETRY_MS.length - 1)];
+    machineEventsFailures++;
+    machineEventsTimer = setTimeout(() => {
+      machineEventsTimer = undefined;
+      syncMachineEvents(get, set);
+    }, delay);
+  };
+  let source: EventSourceLike;
+  try {
+    source = openMachineEvents(account);
+  } catch {
+    failed(0);
+    return;
+  }
+  const current = { source, key };
+  machineEvents = current;
+  const live = () => machineEvents === current;
+  const healthy = () => {
+    machineEventsFailures = 0;
+    machineEventsLogged = false;
+  };
+  // Sem ouvir o ping, o vigia do adaptador fecharia o stream calado.
+  source.addEventListener('ping', () => {
+    if (live()) healthy();
+  });
+  source.addEventListener('online', (e) => {
+    if (!live()) return;
+    healthy();
+    const event = parseMachineOnline(e.data);
+    if (event) retryOnlineMachine(event.host.toLowerCase(), get, set);
+  });
+  // O aviso que saiu antes de o stream abrir (ou depois que o serviço o fechou por atraso) não chega por ele.
+  // A leitura espera a abertura: o serviço inscreve o stream antes de responder, então nada cai entre os dois.
+  source.addEventListener('open', () => {
+    if (!live()) return;
+    listMachines(account).then((machines) => {
+      if (!live()) return;
+      for (const machine of machines) if (machine.online) retryOnlineMachine(machine.host.toLowerCase(), get, set);
+    }).catch((error: unknown) => {
+      // A leitura de um stream que já fechou não conta como falha do atual.
+      if (live()) machineEventsFailed(error);
+    });
+  });
+  source.onerror = (event) => {
+    if (!live()) return;
+    machineEvents = null;
+    source.close();
+    const status = (event as { xhrStatus?: number } | null)?.xhrStatus ?? 0;
+    failed(Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0);
+  };
+}
+
+// A espera longa não martela máquina desligada; quem a encurta é o Connect dizendo que o túnel dela entrou.
+function retryOnlineMachine(host: string, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  for (const s of serversCache.filter(waitingOnNetwork)) {
+    if (connectHostOf(s) !== host) continue;
+    if (!connectRetried.has(s.id)) registrarDiag({ evento: 'servidor.voltou', tela: 'lista', operacao: s.id, alvo: targetOf(s.id), codigo: 'connect_online' });
+    connectRetried.add(s.id);
+    clearTimeout(retryTimers.get(s.id));
+    retryTimers.delete(s.id);
+    retryAt.delete(s.id);
+    httpRetryAt.delete(s.id);
+    retentarAgora(s.id);
+    if (!streams.has(s.id) && !connecting.has(s.id)) connect(serversCache, get, set, s.id);
+  }
+}
+
 function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
   if (!foreground || refs === 0 || retryTimers.has(id)) return;
   if (shouldPark(id)) {
@@ -355,6 +503,7 @@ function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<Se
     // Vai ao diário da máquina aberta no app: `alvo` diz se quem parou foi ela ou outra cadastrada.
     registrarDiag({ evento: 'servidor.parado', nivel: 'aviso', tela: 'lista', operacao: id, codigo: 'server_parked', alvo: targetOf(id) });
     scheduleParkedCheck(PARKED_CHECK_MS, get, set);
+    syncMachineEvents(get, set);
     return;
   }
   const delay = retryDelay(id);
@@ -370,6 +519,7 @@ function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<Se
       }
     }, delay),
   );
+  syncMachineEvents(get, set);
 }
 
 // Cada publicação traz o JSON do servidor inteiro: sem reaproveitar o que não mudou, toda linha
@@ -601,6 +751,10 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   let countedHttpFailure = false;
   let discovered = false;
   let connectChecked = false;
+  // Uma leitura desta conexão já achou a rota do Connect: o primeiro aviso do host não precisa de outra.
+  let connectFound = false;
+  let connectRetry: ReturnType<typeof setTimeout> | undefined;
+  let connectRetries = 0;
   const failed = (alreadyCounted = false) => {
     if (countedFailure) return;
     countedFailure = true;
@@ -612,9 +766,11 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   };
   const answered = () => {
     countedFailure = false;
+    connectRetried.delete(s.id);
     failures.delete(s.id);
     retryAt.delete(s.id);
     registrarSucesso(s.id);
+    if (machineEvents || machineEventsTimer !== undefined) syncMachineEvents(get, set);
   };
   const httpFailed = (retryAfter?: string | null) => {
     if (countedHttpFailure) return;
@@ -635,19 +791,38 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       });
     }
   };
-  // Trocar o token reconecta o servidor; a rota do Connect é aprendida na conexão seguinte.
-  const refreshConnect = () => {
+  // Trocar o token reconecta o servidor; a rota do Connect é aprendida na conexão seguinte e reabre a lista por ela.
+  // `returned`: o túnel acabou de voltar, e a rota em uso foi decidida sem ele.
+  const refreshConnect = (returned = false, retry?: () => void) => {
     const current = useServers.getState().servers.find((server) => server.id === s.id);
     if (!current?.lan?.id) return;
+    const read = ++connectReadSeq;
+    connectReads.set(s.id, read);
+    const latest = () => connectReads.get(s.id) === read;
     void upgradeToDevice(current).then(async (server) => {
       if (server.credential !== current.credential) {
         useServers.getState().rememberDevice(current.id, server, current);
         return;
       }
       const route = await discoverConnectRoute(server);
-      if (route && isCurrent(attempt)) useServers.getState().rememberConnect(server.id, route, server);
-    }).catch(() => {
-      registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed' });
+      if (!latest()) return;
+      // Sem rota ainda (o alcance pode chegar depois do evento): o mesmo host, quando vier de novo, tenta outra vez.
+      if (!route) connectHosts.delete(s.id);
+      if (!route && isCurrent(attempt)) retry?.();
+      if (!route || !isCurrent(attempt)) return;
+      const learned = useServers.getState().rememberConnect(server.id, route, server);
+      connectFound = true;
+      // Connect já gravado: só reabre fora da rede local e do próprio Connect, que já vencem a decisão.
+      const stale = returned && server.connect?.url === route.url && routeKind(server) !== 'local' && routeKind(server) !== 'connect';
+      if (learned || stale) {
+        disconnect(s.id);
+        connect(serversCache, get, set, s.id);
+      }
+    }).catch((error: unknown) => {
+      if (!latest()) return;
+      connectHosts.delete(s.id);
+      registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed',
+        classe: errorClass(error) });
     });
   };
   const receivedList = () => {
@@ -701,7 +876,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   try {
     if (!rotaDecidida(s.id)) {
       const route = decidirRota(s);
-      const deadline = routeDeadlines.get(route) ?? Date.now() + 6000;
+      const deadline = routeDeadlines.get(route) ?? Date.now() + routeWaitMs(s);
       routeDeadlines.set(route, deadline);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -897,6 +1072,34 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const keys = parseNoticeIgnores(e.data);
       if (keys) setNoticeIgnores(s.id, keys);
     });
+    // Connect conferido de fora: chega na conexão e a cada troca. Host novo relê o alcance já, sem esperar a guardada.
+    es.addEventListener('connect', (e) => {
+      if (!active()) return;
+      answered();
+      const event = parseConnectEvent(e.data);
+      if (!event) return;
+      const known = connectHosts.has(s.id);
+      const previous = connectHosts.get(s.id);
+      connectHosts.set(s.id, event.host);
+      // Aviso novo: a repetição da leitura do anterior acaba aqui.
+      clearTimeout(connectRetry);
+      connectRetries = 0;
+      if (!event.host || (known && previous === event.host)) return;
+      // Primeiro aviso do host: só a leitura que já achou a rota o cobre; em andamento ela pode voltar sem rota.
+      if (!known && connectFound) return;
+      forgetReach(s.id);
+      connectChecked = true;
+      const retry = () => {
+        if (connectRetries >= CONNECT_ROUTE_RETRY_MS.length) return;
+        connectRetry = setTimeout(() => {
+          // O stream fechou: a conexão seguinte recebe o host de novo e lê por conta própria.
+          if (!active()) return;
+          forgetReach(s.id);
+          refreshConnect(known, retry);
+        }, CONNECT_ROUTE_RETRY_MS[connectRetries++]);
+      };
+      refreshConnect(known, retry);
+    });
     // Revisões do trabalho da máquina: o mapa inteiro a cada troca. Repetido ou torto mantém o último.
     es.addEventListener('work_reviews', (e) => {
       if (!active()) return;
@@ -973,6 +1176,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       disconnect(s.id);
       esquecerServidor(s.id);
       failures.delete(s.id);
+      connectRetried.delete(s.id);
       retryAt.delete(s.id);
       httpFailures.delete(s.id);
       httpRetryAt.delete(s.id);
@@ -985,6 +1189,8 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       vaultRaw.delete(s.id);
       integrationApprovalsRaw.delete(s.id);
       whatsappOutboxRaw.delete(s.id);
+      connectHosts.delete(s.id);
+      connectReads.delete(s.id);
       const { [s.id]: _dropped, ...vault } = get().vault;
       const { [s.id]: _droppedApproval, ...integrationApprovals } = get().integrationApprovals;
       const { [s.id]: _droppedDrafts, ...whatsappOutbox } = get().whatsappOutbox;
@@ -1014,6 +1220,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
   }
   connect(serversCache, get, set);
   scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
+  syncMachineEvents(get, set);
 }
 
 function start(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
@@ -1124,6 +1331,7 @@ export const useSessions = create<SessionsState>((set, get) => {
       const enabledStarted = started.filter((s) => !s.disabled).map((s) => s.id);
       if (enabledStarted.length > 1) startWarmBatch(enabledStarted, set, batchGen);
       scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
+      syncMachineEvents(get, set);
     }
   },
   refreshServers() {
@@ -1174,6 +1382,13 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   snapshotDirty = false;
   pause();
   connecting.clear();
+  machineEventsRefused = null;
+  clearTimeout(machineEventsTimer);
+  machineEventsTimer = undefined;
+  machineEventsFailures = 0;
+  machineEventsLogged = false;
+  connectRetried.clear();
+  connectAccount = async () => null;
   foreground = true;
   retryTimers.clear();
   failures.clear();
@@ -1189,6 +1404,8 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   integrationApprovalsRaw.clear();
   whatsappOutboxRaw.clear();
   workReviewsRaw.clear();
+  connectHosts.clear();
+  connectReads.clear();
   clearWorkReviewSummaries();
   clearKeptRowSummaries();
   hidden = new Map<string, string | null>();

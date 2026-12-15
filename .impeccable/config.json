@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "site/tools/video/templates/film.jsx"
+        ],
+        "createdAt": "2026-12-12T16:32:06.316Z",
+        "reason": "Direção visual da série Hangar documentada em .agents/skills/hangar-video/references/direction.md: a fonte Inter do desktop mantém a continuidade entre os vídeos."
+      }
+    ]
+  }
+}

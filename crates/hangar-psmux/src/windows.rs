@@ -60,10 +60,17 @@ pub fn process_tree(root: u32, root_birth: u64) -> io::Result<Vec<(u32, u64)>> {
         times.insert(pid, started);
         active.push((pid, parent, started));
     }
-    if active.iter().any(|&(_, parent, started)| times.get(&parent).is_none_or(|parent| started < *parent)) {
-        return Err(changed());
+    if active.iter().any(|&(_, parent, _)| !times.contains_key(&parent)) { return Err(changed()); }
+    // Na hora exata: nascido antes do pai é órfão de um pid reaproveitado no mesmo segundo, e fica fora com o que tem abaixo.
+    let mut kept = BTreeSet::from([root]);
+    loop {
+        let before = kept.len();
+        for &(pid, parent, started) in &active {
+            if kept.contains(&parent) && !kept.contains(&pid) && started >= times[&parent] { kept.insert(pid); }
+        }
+        if kept.len() == before { break; }
     }
-    Ok(active.into_iter().map(|(pid, _, started)| (pid, started)).collect())
+    Ok(active.into_iter().filter(|(pid, ..)| kept.contains(pid)).map(|(pid, _, started)| (pid, started)).collect())
 }
 
 fn tree_edges(root: u32) -> io::Result<BTreeMap<u32, u32>> {
@@ -74,7 +81,12 @@ fn tree_edges(root: u32) -> io::Result<BTreeMap<u32, u32>> {
     }
     let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     for (&pid, process) in system.processes() {
-        if let Some(parent) = process.parent() { children.entry(parent.as_u32()).or_default().push(pid.as_u32()); }
+        let Some(parent) = process.parent() else { continue };
+        // O órfão guarda o pid do pai morto: quem nasceu antes do dono atual desse pid não é filho dele.
+        // Sem elevação os do sistema não abrem e saem sem nascimento; sob pai legível, também não são filhos.
+        let (born, parent_born) = (process.start_time(), system.process(parent).map_or(0, |parent| parent.start_time()));
+        if parent_born > 0 && (born == 0 || born < parent_born) { continue; }
+        children.entry(parent.as_u32()).or_default().push(pid.as_u32());
     }
     let mut seen = BTreeSet::from([root]);
     let mut edges = BTreeMap::new();

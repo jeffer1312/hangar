@@ -116,6 +116,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   MicOff: 'mic.slash',
   Minimize2: 'arrow.down.right.and.arrow.up.left',
   Monitor: 'desktopcomputer',
+  MemoryStick: 'memorychip',
   Moon: 'moon',
   Network: 'network',
   OctagonX: 'xmark.octagon',

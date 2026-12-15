@@ -41,7 +41,10 @@ export const InteractionManager = { runAfterInteractions: (task: () => void) => 
 export const Platform = { OS: 'android', select: (x: any) => x.android ?? x.default };
 export const PixelRatio = { get: () => 3 };
 export const BackHandler = { addEventListener: () => ({ remove() {} }), exitApp() {} };
-export const TextInput = (props: any) => React.createElement('textarea', domProps(props));
+export const TextInput = (props: any) => React.createElement('textarea', {
+  ...domProps(props),
+  onInput: (event: React.FormEvent<HTMLTextAreaElement>) => props.onChangeText?.(event.currentTarget.value),
+});
 export const TurboModuleRegistry = { get: () => null };
 export const StyleSheet = { create: (x: any) => x, flatten: (x: any) => x };
 export const Modal = (props: any) => (props.visible === false ? null : React.createElement('div', null, props.children));

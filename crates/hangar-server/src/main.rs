@@ -14,6 +14,9 @@ fn main() -> std::process::ExitCode {
         }
     }
     let hook_args: Vec<_> = std::env::args_os().skip(1).collect();
+    if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_server::runtime::codex_launch::recall::MODE) {
+        return hangar_server::runtime::codex_launch::recall::run(hook_args.get(1).and_then(|arg| arg.to_str()));
+    }
     if let Some(mode) = hook_args.first().and_then(|arg| arg.to_str())
         && matches!(mode, "codex-hook-allow" | "codex-hook-json")
     {
@@ -24,7 +27,7 @@ fn main() -> std::process::ExitCode {
     }
     // Hooks de marcador do Claude e do Codex: um processo por evento, nada antes deles.
     if let Some(mode) = hook_args.first().and_then(|arg| arg.to_str()).filter(|mode| hangar_agent_hooks::is_mode(mode)) {
-        return hangar_agent_hooks::run(mode);
+        return hangar_agent_hooks::run(mode, hangar_server::connectors_cli::local_server);
     }
     // A statusline do Claude roda a cada render: nada antes dela.
     if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_claude_statusline::MODE) {
@@ -46,6 +49,10 @@ fn main() -> std::process::ExitCode {
     // Diagnóstico: o /history e o SSE /events que o servidor em execução devolve para uma conversa.
     if args.first().map(String::as_str) == Some("history") {
         return hangar_history_cli::cli(&args[1..], hangar_server::connectors_cli::local_server);
+    }
+    // A bancada de agentes: casos, rodadas e notas; endereço e senha só para os comandos que abrem sessão.
+    if args.first().map(String::as_str) == Some("bench") {
+        return hangar_bench::cli(&args[1..], hangar_server::connectors_cli::local_server);
     }
     if args.first().map(String::as_str) == Some("peers") {
         return hangar_server::machine_peers::cli::cli(&args[1..]);
@@ -476,7 +483,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     });
     let prewarm = state.prewarm.clone();
     let connect = state.connect_supervisor.clone();
-    // Fora do caminho da subida: baixar `frpc` e Caddy não segura a porta.
+    // Fora do caminho da subida: baixar o Caddy não segura a porta.
     let resuming = connect.clone();
     tokio::spawn(async move { resuming.resume().await });
     // A porta do convidado não entra no bind fatal acima: o filho anterior pode ainda segurá-la.

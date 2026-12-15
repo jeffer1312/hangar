@@ -1,6 +1,7 @@
 //! Animações das novidades da atualização: cada uma é desenhada com as mesmas partes do app que ela mostra.
 
 mod account_tags;
+mod api_keys;
 mod agy_account;
 mod agent_fix;
 mod agent_mcps;
@@ -41,7 +42,9 @@ mod desktop_tool_look;
 mod dictation_pill;
 mod login_browser;
 mod memory_dream;
+mod private_memory;
 mod model_handoff;
+mod my_messages;
 mod claude_providers;
 mod new_chat_mode;
 mod new_conversation;
@@ -86,6 +89,7 @@ mod tour;
 mod tours_by_area;
 mod tree_actions;
 mod updates_manual;
+mod tutorial_gallery;
 mod visual_card_dismiss;
 mod visual_screens;
 mod worktree_fresh;
@@ -127,6 +131,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "my-messages" => Some(my_messages::render),
         "comparacao-em-pagina" => Some(visual_page::render),
         "navegador-da-sessao" => Some(browser_use::render),
         "codex-atividade" => Some(codex_activity::render),
@@ -157,8 +162,14 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
         "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
         "atualizacoes-e-manual" => Some(updates_manual::render),
+        "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
+        "memory-team" => Some(private_memory::team),
+        "memory-first-prompt" => Some(private_memory::first_prompt),
+        "memory-sync" => Some(private_memory::sync),
+        "memory-semantic" => Some(private_memory::semantic),
+        "private-memory" => Some(private_memory::render),
         "avisos-do-claude" => Some(claude_notices::render),
         "acoes-dos-avisos" => Some(notice_actions::render),
         "tela-de-status" => Some(server_status::render),
@@ -219,6 +230,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "central-widgets" => Some(central_widgets::render),
         "janela-de-plugin" => Some(plugin_float::render),
         "acoes-arvore-arquivos" => Some(tree_actions::render),
+        "api-keys" => Some(api_keys::render),
         _ => None,
     }
 }

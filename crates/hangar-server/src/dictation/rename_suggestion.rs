@@ -495,7 +495,7 @@ pub(crate) fn prompt_input(branch: Option<&str>, requests: &Requests, previous: 
 
 /// Limita chamadas automáticas em segundo plano (nome/descrição) a no máximo 2 vagas simultâneas
 /// para nunca esgotar as 4 vagas de `dictation_slots` reservadas à organização interativa.
-static BACKGROUND_LIGHT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+pub(crate) static BACKGROUND_LIGHT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// Executa um prompt leve na conta da sessão (Claude/Codex), na API externa (quando ativa) ou nas contas
 /// padrão locais (Claude, depois Codex) para os demais provedores (Antigravity, Kimi, Pi, omp).
@@ -551,6 +551,15 @@ async fn run_harness_prompt(
     input: &str,
     timeout: Duration,
 ) -> Result<String, &'static str> {
+    let model = harness_model(st, config, context).await?;
+    harness::run_prompt(st, context, &model, system_prompt, input, timeout).await
+}
+
+pub(crate) async fn harness_model(
+    st: &AppState,
+    config: &super::model::OrganizationConfig,
+    context: &context::Context,
+) -> Result<String, &'static str> {
     let configured = if context.provider == "claude" { &config.dictation_claude_model } else { &config.dictation_codex_model };
     let account = if context.provider != "claude" && configured.is_empty() {
         let home = context.home.clone();
@@ -561,8 +570,7 @@ async fn run_harness_prompt(
         None
     };
     let (models, _) = st.dictation_models.get_context(&st.accounts, &st.dictation_slots, context, false).await?;
-    let model = suggestion_model(configured, account.as_deref(), &models)?;
-    harness::run_prompt(st, context, &model, system_prompt, input, timeout).await
+    suggestion_model(configured, account.as_deref(), &models)
 }
 
 /// `Ok(None)` = sem sugestão e sem falha (resposta vazia ou igual ao nome). O modo da organização do

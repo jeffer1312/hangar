@@ -17,6 +17,7 @@ mod manual_order;
 mod machine_order;
 mod row_pieces;
 pub(crate) use row_pieces::{flash_look, scheduled_badge};
+pub(crate) use rail::{RAIL_BUTTON, RAIL_BUTTON_GAP, RAIL_TICK_GAP, RAIL_SLOT, RAIL_TICK, rail_button, rail_tick};
 mod tab_preview;
 mod backdrop;
 mod baton;
@@ -56,6 +57,7 @@ mod plugins;
 mod integrations;
 mod integration_requests;
 mod vault;
+mod api_keys;
 mod vault_requests;
 mod whatsapp_outbox;
 mod rename_suggest;
@@ -89,6 +91,7 @@ mod linked_children;
 pub(crate) mod popup;
 mod rail;
 mod rows;
+pub(crate) use rows::{counted, steps_progress_ring, task_columns, task_glyph, task_grid, task_state_label, task_title_color};
 mod run;
 mod share;
 mod files;
@@ -159,7 +162,7 @@ pub(crate) use viewer::{STRIP_THUMB, play_badge, show_in_chat_button, strip_day,
     viewer_stage, viewer_title};
 pub(crate) use media_panel::{media_cell, media_cell_side, media_day_title, media_filter_chip, media_filter_row, media_grid_row, media_section_tabs};
 pub(crate) use machines::{Consent, ConsentChoice, TELEMETRY_B_SCOPE, consent_row, telemetry_doc_row};
-pub(crate) use settings::{memory_dream, news_group_heading, news_kind_icon, news_kind_pill, news_markdown_block, setting_row, settings_alert_banner, settings_box};
+pub(crate) use settings::{memory_dream, news_group_heading, news_kind_icon, news_kind_pill, news_markdown_block, setting_row, setting_row_plain, settings_alert_banner, settings_box};
 pub(crate) use plugins::{plugin_meta, plugin_name, plugin_switch, plugin_update_button, reopen_notice as plugins_reopen_notice,
     row_box as plugin_row_box, text_block as plugin_text_block};
 pub(crate) use accounts::{AgyTermsAction, AgyTermsStage, agy_terms_buttons, agy_terms_panel, CLIPROXY_INSTALL_ITEMS, CliproxyBrand, CliproxyItem, cliproxy_account_row, cliproxy_default_name, cliproxy_fast_field,
@@ -226,10 +229,11 @@ mod artifacts;
 mod stats;
 mod search;
 mod topbar;
+pub(crate) mod tutorials;
 mod voice_ui;
 mod quotes;
 mod questions;
-pub(crate) use questions::{AskParts, arrive as ask_arrive, card_toggle as ask_card_toggle, card_with_toggle as ask_card_with_toggle,
+pub(crate) use questions::{AskParts, linked_text, arrive as ask_arrive, card_toggle as ask_card_toggle, card_with_toggle as ask_card_with_toggle,
     docked_back_button as question_docked_back, panel as ask_panel, reopen_pill as ask_reopen_pill};
 mod mermaid;
 pub(crate) mod setup;
@@ -484,6 +488,22 @@ pub(crate) fn floating_pill(id: &'static str, border: Hsla, cx: &App) -> Button 
         .bg(fill).h(px(30.)).pr(px(13.)).rounded(px(15.)).border_1().border_color(border).shadow(theme::popover_shadow()).text_size(px(13.))
 }
 
+/// A pílula com vidro desfocado atrás quando a aparência pede vidro; `radius` é o canto dela.
+pub(crate) fn floating_material(pill: Button, radius: f32) -> AnyElement {
+    if appearance::get().surface_material == appearance::SurfaceMaterial::Glass {
+        chrome::Glass::new(pill, px(radius)).into_any_element()
+    } else { pill.into_any_element() }
+}
+
+/// Entrada dos botões de navegação da conversa, na pílula ou no marcador.
+fn jump_fade(el: Div, id: &'static str, cx: &App) -> AnyElement {
+    if cx.reduce_motion() { return el.into_any_element(); }
+    el.with_animation(id, Animation::new(WORKING_FADE).with_easing(motion::ease_out), |el, t| el.opacity(t)).into_any_element()
+}
+
+/// Quais botões de navegação aparecem.
+pub(super) struct JumpButtons { own: bool, own_disabled: bool, latest: bool }
+
 /// `in_column` que cede altura quando falta espaço: o conteúdo precisa encolher ou rolar por conta própria.
 fn in_column_with(el: impl IntoElement, shrink: bool) -> Div {
     div().w_full().when(shrink, |row| row.flex_shrink(1.).min_h_0()).when(!shrink, |row| row.flex_shrink_0())
@@ -633,8 +653,6 @@ enum Payload {
     WorktreeSettings(worktree_settings::WorktreeSettingsReply),
     Sync(sync::SyncReply),
     Connect(connect::ConnectReply),
-    // Instalar o app nos aparelhos pelo cabo do servidor desta máquina.
-    Devices(devices::DevicesReply),
     // Configuração compartilhada: fala com várias máquinas, cada uma pelo token dela.
     SharedConfig(shared_config::SharedConfigReply),
     // Máquinas: identificador, alcance e reinício do servidor conectado.
@@ -1200,6 +1218,7 @@ pub struct Hangar {
     whatsapp_outbox: HashMap<String, Entity<whatsapp_outbox::WhatsAppOutbox>>,
     /// Página Cofre aberta, com a conexão em que nasceu.
     vault_page: Option<(u64, Entity<vault::VaultPage>)>,
+    api_keys: api_keys::ApiKeysState,
     /// Página Integrações aberta, com a conexão em que nasceu.
     integrations_page: Option<(u64, Entity<integrations::IntegrationsPage>)>,
     /// Página Plugins aberta, com a conexão em que nasceu.
@@ -1836,7 +1855,7 @@ impl Hangar {
             history_limit: 400, has_older: false, history_fallback: None, revalidate_after_online: false, etag: None, tail_etag: None, history_req_id: 0, cached_bytes: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
-            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
+            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
@@ -2067,6 +2086,12 @@ impl Hangar {
     pub(super) fn session_api(&self) -> Option<Api> { self.open_api.clone().or_else(|| self.api.clone()) }
 
     pub(super) fn session_server(&self) -> Option<String> { self.open_api.as_ref().map(Api::identity).or_else(|| self.server.clone()) }
+
+    /// Conexão de quem guarda `key`. Os anexos da tela sem sessão e da Central ficam numa chave sem máquina: usam a
+    /// conexão ativa.
+    pub(super) fn attachment_api(&self, key: &SessionKey) -> Option<Api> {
+        if *key == create::new_chat_key() { self.api.clone() } else { self.api_for(&key.server) }
+    }
 
     /// Conexão de `server` se ela ainda está aberta; `None` quando a sessão trocou de máquina no meio.
     pub(super) fn api_for(&self, server: &str) -> Option<Api> {
@@ -3138,6 +3163,7 @@ impl Hangar {
         // ping, lista e estatísticas chegam o tempo todo e não mexem nas linhas.
         let selection = self.selection;
         let (mut rows, mut visible, mut tail, mut keep_end) = (false, true, false, false);
+        let mut resume_message_jump = false;
         let mut notify_areas: Option<panes::AreaSet> = None;
         match payload {
             Payload::Terminal(reply) => {
@@ -3517,6 +3543,8 @@ impl Hangar {
                 let was_installed = self.history_installed;
                 let was_loading = self.loading;
                 let prev_has_older = self.has_older;
+                // Só a resposta aceita da janela atual pode continuar o salto, depois da projeção das linhas.
+                resume_message_jump = std::mem::take(&mut self.follow.waiting_for_message) && result.is_ok();
                 let had_error = self.error.is_some();
                 self.history_task = None;
                 self.set_loading(false);
@@ -3872,7 +3900,6 @@ impl Hangar {
             }
             Payload::Sync(reply) => { self.receive_sync(reply, window, cx); return; }
             Payload::Connect(reply) => { self.receive_connect(reply, window, cx); return; }
-            Payload::Devices(reply) => { self.receive_devices(reply, window, cx); return; }
             Payload::SharedConfig(reply) => { self.receive_shared_config(reply, cx); return; }
             Payload::Machines(reply) => { self.receive_machines(reply, window, cx); return; }
             Payload::Computer(reply) => { self.receive_computer(reply, window, cx); return; }
@@ -3928,6 +3955,7 @@ impl Hangar {
         // Lista que trocou ou tirou a sessão aberta refaz a conversa.
         let selection_changed = self.selection != selection;
         if rows || selection_changed { self.sync_rows(cx); }
+        if resume_message_jump && !selection_changed { self.jump_to_previous_message(cx); }
         if keep_end { self.follow_keep_end(); }
         else if tail {
             self.sync_tail_rows(cx);
@@ -5724,7 +5752,7 @@ impl Hangar {
         cfg!(any(target_os = "linux", target_os = "windows"))
             && matches!(source, Source::Cited(_))
             && matches!(composer::extension(name).as_str(), "html" | "htm")
-            && key.and_then(|key| self.api_for(&key.server)).is_some_and(|api| api::route::reaches_owner_port(&api.identity()))
+            && key.and_then(|key| self.api_for(&key.server)).is_some_and(|api| api::route::may_reach_owner_port(&api.identity()))
     }
 
     /// O servidor guarda o HTML citado como página isolada da conversa (`file/page`, mesma autorização do `/file`) e
@@ -5733,23 +5761,11 @@ impl Hangar {
     fn open_html_page(&mut self, key: SessionKey, source: Source, cx: &mut Context<Self>) {
         let Source::Cited(path) = &source else { return };
         // A rota pode ter mudado depois do desenho do botão.
-        let Some(api) = self.api_for(&key.server).filter(|api| api::route::reaches_owner_port(&api.identity())) else { return };
+        let Some(api) = self.api_for(&key.server).filter(|api| api::route::may_reach_owner_port(&api.identity())) else { return };
         let (connection, tx, path) = (self.connection, self.tx.clone(), path.clone());
         self.file_cards.insert((key.clone(), source.clone()), FileCard::Busy);
         self.runtime.spawn(async move {
-            let result = match api.server_send(reqwest::Method::POST, &["sessions", &key.name, "file", "page"], Some(json!({"path": path})), 30).await {
-                Ok(body) => match body["open_url"].as_str() {
-                    None => {
-                        crate::log_line("página: resposta de file/page sem open_url");
-                        Err(tr("invalid_response"))
-                    }
-                    Some(url) => api.page_url(url).ok_or_else(|| {
-                        crate::log_line(&format!("página: open_url recusado ({})", crate::api::page_url_problem(url)));
-                        tr("invalid_response")
-                    }),
-                },
-                Err(error) => Err(Self::fetch_failure(&error)),
-            };
+            let result = api.request_page(&key.name, &path).await.map_err(|error| Self::fetch_failure(&error));
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::PageOpened(key, source, result) }).await;
         });
         cx.notify();
@@ -5765,7 +5781,7 @@ impl Hangar {
     /// O mesmo para a sessão `key`: o visor guarda a dele, que pode já não ser a aberta.
     pub(super) fn keep_file_for(&mut self, key: SessionKey, source: Source, name: String, open: bool, cx: &mut Context<Self>) {
         let selected = self.selected_key().as_ref() == Some(&key);
-        let api = if selected { self.session_api() } else { self.api_for(&key.server) };
+        let api = if selected { self.session_api() } else { self.attachment_api(&key) };
         let Some(api) = api else { return; };
         let safe = composer::safe_name(&name);
         // Único ponto por onde os botões passam: não abre o que o sistema executaria.
@@ -6196,6 +6212,15 @@ impl Hangar {
                 Action::QueueSteer(_) | Action::QueueReorder(..) => return,
             },
         };
+        // Uma recusa atrasada do plano anterior não pertence à faixa geral da conversa.
+        let plan_choice = matches!(action, Action::SelectText(..))
+            || (current && matches!(action, Action::Select(_)) && self.plan_review_available());
+        if note.1 && plan_choice {
+            if current && snapshot == select_snapshot(&self.chat.state) {
+                self.plan_review.selection_error = Some(note.0);
+            }
+            return;
+        }
         self.action_feedback.insert(key, note);
     }
 
@@ -7040,17 +7065,24 @@ impl Hangar {
             |el, t| el.opacity(t).top(px(6. * (1. - t)))).into_any_element()
     }
 
-    /// "Ir para o fim" flutuando no pé da conversa, centrada na coluna, só enquanto ela está solta e longe do fim.
-    fn render_jump_pill(&self, cx: &mut Context<Self>) -> AnyElement {
-        let glass = appearance::get().surface_material == appearance::SurfaceMaterial::Glass;
-        let pill = floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
-            .icon(Icon::new(IconName::ArrowDown).size(px(13.)).text_color(theme::faint())).label(tr("latest"))
-            .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx)));
-        let pill = if glass { chrome::Glass::new(pill, px(15.)).into_any_element() } else { pill.into_any_element() };
-        let wrap = div().absolute().left_0().right_0().bottom(px(16.)).flex().justify_center().child(pill);
-        if cx.reduce_motion() { return wrap.into_any_element(); }
-        wrap.with_animation("jump-latest-in", Animation::new(WORKING_FADE).with_easing(motion::ease_out),
-            |el, t| el.opacity(t).bottom(px(10. + 6. * t))).into_any_element()
+    pub(super) fn jump_buttons(&self) -> JumpButtons {
+        let active = self.follow.own_message.is_some() || self.follow.waiting_for_message;
+        let target = self.previous_own_message().is_some();
+        JumpButtons {
+            own: active || target || self.has_older,
+            own_disabled: self.follow.waiting_for_message || !target && (!self.has_older || self.loading || self.replace_on_history),
+            latest: active || self.follow_detached(),
+        }
+    }
+
+    fn render_jump_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Com o marcador de mensagens na tela, os dois botões ficam nele; sem ele, Minhas mensagens não aparece.
+        if self.rail_shown() || !self.jump_buttons().latest { return None; }
+        let wrap = div().flex_shrink_0().w_full().py_2().flex().flex_wrap().gap_2().justify_center()
+            .child(floating_material(floating_pill("jump-latest", theme::border_strong(), cx).pl(px(11.))
+                .icon(Icon::new(IconName::ArrowDown).size(px(13.)).text_color(theme::faint())).label(tr("latest"))
+                .on_click(cx.listener(|this, _, _, cx| this.follow_engage(cx))), 15.));
+        Some(jump_fade(wrap, "jump-latest-in", cx))
     }
 
     fn render_tool(&mut self, tool: Tool, row: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -7428,7 +7460,7 @@ impl Hangar {
         }
         // A lista cede espaço para o campo e as ações quando a janela é baixa.
         let options_max = (f32::from(window.viewport_size().height) - 680.).clamp(64., 190.);
-        let parts = self.ask_parts(&ask, &questions::FormRef::Selected, &questions::AnswerTarget::Selected, options_max, cx);
+        let parts = self.ask_parts(&ask, &questions::FormRef::Selected, &questions::AnswerTarget::Selected, options_max, window, cx);
         Some(in_column_with(questions::card(parts.progress, parts.tabs, parts.body, parts.footer,
             // O `py_2` do `in_column` abaixo fica fora do cartão, dentro da área.
             &self.ask_form.body_scroll, self.question_space_height(true, window) - 16.,
@@ -7443,7 +7475,7 @@ impl Hangar {
     }
 
     /// Abas, corpo e ações de uma pergunta, com o estado em `form` e a resposta indo para `target`.
-    fn ask_parts(&mut self, ask: &Ask, form: &questions::FormRef, target: &questions::AnswerTarget, options_max: f32, cx: &mut Context<Self>) -> questions::AskParts {
+    fn ask_parts(&mut self, ask: &Ask, form: &questions::FormRef, target: &questions::AnswerTarget, options_max: f32, window: &mut Window, cx: &mut Context<Self>) -> questions::AskParts {
         use questions::{AnswerTarget, FormRef};
         let busy = match target {
             AnswerTarget::Selected => self.selected_key().is_some_and(|key| self.flight.busy(&key)),
@@ -7458,7 +7490,10 @@ impl Hangar {
             let tabs = ask.payload.questions.iter().enumerate().map(|(qi, item)| {
                 let done = picks.get(qi).is_some_and(|pick| interaction::answer(ask, item, pick).is_some());
                 let label = if item.header.is_empty() { tr("ask_tab").replace("{n}", &(qi + 1).to_string()) } else { item.header.clone() };
-                Tab::new().label(label).when(done, |tab| tab.prefix(chrome::small_icon(IconName::Check, 12., theme::success())))
+                let tab = if label.contains("://") {
+                    Tab::new().aria_label(label.clone()).child(questions::linked_text(&label, &format!("tab-{qi}")))
+                } else { Tab::new().label(label) };
+                tab.when(done, |tab| tab.prefix(chrome::small_icon(IconName::Check, 12., theme::success())))
             }).collect::<Vec<_>>();
             let (fp, form) = (fingerprint.clone(), form.clone());
             TabBar::new("ask-tabs").underline().small().selected_index(tab).children(tabs)
@@ -7488,6 +7523,8 @@ impl Hangar {
                 let (fp, current, entry, form, others) = (fingerprint.clone(), pick.clone(), item.clone(), form.clone(), others.clone());
                 // Opção que pede o complemento escrito ("Canal (digite qual)"): o campo livre recebe o nome dela e o foco.
                 let write = (!item.multi_select && ask.allows_text(item) && interaction::asks_for_text(option)).then(|| interaction::text_prefix(option));
+                let key = match &form { FormRef::Selected => "selected", FormRef::Member(key) => key.as_str() };
+                let press = questions::OptionPress::new(&format!("form-{key}-{qi}-{oi}"), window, cx);
                 let on_pick = cx.listener(move |this, _: &bool, window, cx| {
                     let next = interaction::toggle(&entry, &current, oi);
                     this.set_pick(&form, &fp, qi, Some(next), false, cx);
@@ -7495,9 +7532,9 @@ impl Hangar {
                 });
                 let id = SharedString::from(format!("ask-{qi}-{oi}"));
                 options = options.child(if item.multi_select {
-                    ask_option(Checkbox::new(id).accessibility_label(option.label.clone()).checked(chosen(oi)).disabled(busy).on_click(on_pick), option, chosen(oi), busy).into_any_element()
+                    ask_option(press.track(Checkbox::new(id)).accessibility_label(option.label.clone()).checked(chosen(oi)).disabled(busy).on_click(press.guard(on_pick)), option, chosen(oi), busy).into_any_element()
                 } else {
-                    ask_option(Radio::new(id).accessibility_label(option.label.clone()).checked(chosen(oi)).disabled(busy).on_click(on_pick), option, chosen(oi), busy).into_any_element()
+                    ask_option(press.track(Radio::new(id)).accessibility_label(option.label.clone()).checked(chosen(oi)).disabled(busy).on_click(press.guard(on_pick)), option, chosen(oi), busy).into_any_element()
                 });
             }
             let mut escapes = div().flex().flex_wrap().gap_2();
@@ -7510,7 +7547,7 @@ impl Hangar {
             let dictation = *form == FormRef::Selected;
             body = body.child(div().flex().flex_col().gap_2()
                 .when(total == 1 && !item.header.is_empty(), |el| el.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::muted())
-                    .child(item.header.clone())))
+                    .child(questions::question_text(&item.header, &format!("header-{qi}")))))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(questions::color_text(&item.question, &format!("q-{qi}"))))
                 .when(item.multi_select, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("ask_multi"))))
                 .when(!item.options.is_empty(), |el| el.child(scrolled("ask-scroll", &options_scroll, options_max, options)))
@@ -7610,16 +7647,10 @@ impl Hangar {
             let source = self.plan_view.as_ref().map(|(source, _)| source.clone()).unwrap_or_default();
             if self.plan_scroll.0 != source { self.plan_scroll = (source, ScrollHandle::new()); }
             body = body.child(div().rounded_md().bg(theme::raised())
-                .child(scrolled("plan-scroll", &self.plan_scroll.1, 320., div().p_3().child(TextView::new(&view).selectable(true).scrollable(false).code_block_actions(copy_code)))))
+                .child(scrolled("plan-scroll", &self.plan_scroll.1, 320., div().p_3().child(TextView::new(&view).selectable(true).scrollable(false).code_block_actions(copy_code).on_link_click(open_web_link)))))
                 .when_some(plan.path, |el, path| el.child(div().text_xs().text_color(theme::muted()).child(path)));
         }
-        // URL do texto abre fora do app; o texto da pergunta segue puro.
-        let links = interaction::question_links(&question);
-        body = body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(question));
-        for (i, url) in links.into_iter().enumerate() {
-            body = body.child(Button::new(SharedString::from(format!("question-link-{i}"))).small().ghost().label(url.clone())
-                .on_click(move |_, _, cx| cx.open_url(&url)));
-        }
+        body = body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(questions::question_text(&question, "menu-question")));
         for (i, option) in options.iter().enumerate() {
             let label = match interaction::checkbox(option) { Some((_, rest)) if multi => rest.to_owned(), _ => option.clone() };
             let on = multi && interaction::checkbox(option).is_some_and(|(on, _)| on);
@@ -7627,12 +7658,14 @@ impl Hangar {
             let id = SharedString::from(format!("option-{i}"));
             let label = format!("{}. {label}", i + 1);
             // Marcar no terminal é um /select por toque; o envio das marcadas é outro botão.
+            let press = questions::OptionPress::new(&id, window, cx);
             body = body.child(if multi {
-                Checkbox::new(id).label(label).checked(on).disabled(busy)
-                    .on_click(cx.listener(move |this, _: &bool, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx))).into_any_element()
+                press.track(Checkbox::new(id)).accessibility_label(label.clone()).checked(on).disabled(busy)
+                    .child(questions::question_text(&label, &format!("menu-option-{i}")))
+                    .on_click(press.guard(cx.listener(move |this, _: &bool, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx)))).into_any_element()
             } else {
-                Button::new(id).w_full().disabled(busy).label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx))).into_any_element()
+                press.track(questions::menu_option(id, label, busy))
+                    .on_click(press.guard(cx.listener(move |this, _, _, cx| this.act(Action::Select(i + 1), snap.clone(), cx)))).into_any_element()
             });
         }
         let snap = snapshot.clone();
@@ -8667,7 +8700,7 @@ impl Hangar {
                 // A resposta assentada desenha o Mermaid; a prévia e as outras linhas deixam o bloco como código.
                 let extensions = if runner.is_some() { self.answer_extensions(&id, cx) } else { citation_extensions(&id, cx.weak_entity()) };
                 let view = self.text_view_with_extensions(&id, &id, markdown, extensions.clone(), cx);
-                let text = chat_text_runnable(&view, cx, runner.clone(), &id).motion(stream_motion(id == PREVIEW)).on_link_click(open_web_link)
+                let text = chat_text_runnable(&view, cx, runner.clone(), &id).motion(stream_motion(id == PREVIEW))
                     .markdown_extensions(extensions);
                 vec![collapse(text, long, open).into_any_element()]
             }
@@ -8744,7 +8777,7 @@ fn with_copy_menu(row: Stateful<Div>, id: String, view: WeakEntity<Hangar>) -> A
     }).into_any_element()
 }
 
-fn open_web_link(url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_web_link(url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
     let modifiers = event.modifiers();
     links::open_link(url, modifiers.control || modifiers.platform, window, cx);
 }
@@ -8790,7 +8823,7 @@ fn shell_code_language(lang: Option<&str>) -> bool {
 /// conversa liga (marcador em coluna, faixa de linguagem).
 fn chat_text(view: &Entity<TextViewState>, cx: &App) -> gpui_kit::base::TextView {
     gpui_kit::base::TextView::new(view).selectable(true).scrollable(false).style(theme::conversation_markdown(cx))
-        .code_block_actions(copy_code)
+        .code_block_actions(copy_code).on_link_click(open_web_link)
 }
 
 fn chat_text_runnable(view: &Entity<TextViewState>, cx: &App, runner: Option<WeakEntity<Hangar>>, row: &str) -> gpui_kit::base::TextView {
@@ -8979,7 +9012,7 @@ pub(crate) fn ask_option<E: Styled + InteractiveElement + ParentElement + IntoEl
         .child(div().text_size(rems(0.8125)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(questions::color_text(&option.label, "opt")))
         .when(!option.description.is_empty(), |el| el.child(div().text_xs().text_color(theme::text().opacity(0.78)).child(questions::color_text(&option.description, "desc"))))
         .when_some(option.preview.clone().filter(|p| !p.is_empty()), |el, preview| el.child(div().mt_1().p_2().rounded_md().bg(theme::raised())
-            .font_family(crate::theme::MONO).text_xs().whitespace_nowrap().overflow_x_hidden().child(preview)))
+            .font_family(crate::theme::MONO).text_xs().whitespace_nowrap().overflow_x_hidden().child(questions::question_text(&preview, "preview"))))
 }
 
 /// Quadros seguidos que a fileira de abas dos mods espera pela geometria antes de desistir.
@@ -10580,7 +10613,8 @@ fn select_text_body(snapshot: &str, option: usize, text: &str) -> Option<Value> 
     let text = text.trim();
     if text.is_empty() { return None; }
     let mut body = select_body(snapshot, Some(option))?;
-    body["text"] = json!(text);
+    let line = text.split(['\r', '\n', '\t']).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    body["text"] = Value::String(line);
     Some(body)
 }
 
@@ -11232,7 +11266,8 @@ impl Hangar {
                         .child(page_card::Paint::edge(&self.pages.paint, false))
                         .child(self.wheel_layer(cx))
                         .children(self.render_rail(cx))
-                        .when(self.follow_detached(), |el| el.child(self.render_jump_pill(cx)))
+                        .children(self.render_jump_pill(cx))
+                        .child(self.rail_watch())
                         .children(self.render_find(cx)));
                     self.schedule_scroll(window, cx);
                     self.sync_question_dock(window, cx);
@@ -11344,7 +11379,8 @@ impl Hangar {
                 if open { this.plugin_open_steps.insert(id); } else { this.plugin_open_steps.remove(&id); }
                 // A trilha mora no painel de baixo e na tela grande, que é da raiz.
                 this.redraw(panes::Area::Bottom, cx);
-                if this.plugin_expanded_shown() { this.notify_areas(panes::AreaSet::NONE, cx); }
+                // A prévia da aba também desenha a faixa na raiz, fora da área de baixo.
+                if this.plugin_expanded_shown() || this.tab_preview.is_some() { this.notify_areas(panes::AreaSet::NONE, cx); }
             });
         })
     }
@@ -11657,7 +11693,7 @@ impl Hangar {
         let pending = card.is_none() && !docked && !pane_shown && !answered && !ask_pane && !prethread_open && (self.chat.state.state == "awaiting_input" || self.chat.state.login);
         let interaction = card.or_else(|| pending.then(|| in_column(div().py_2().text_sm().text_color(theme::warning())
             .child(tr("pending_question"))
-            .when_some(self.chat.state.question.clone(), |el, question| el.child(div().text_color(theme::text()).child(question))))
+            .when_some(self.chat.state.question.clone(), |el, question| el.child(div().text_color(theme::text()).child(questions::linked_text(&question, "pending-question")))))
             .into_any_element()));
         let plugin_space = self.render_plugin_space(interaction, readable, docked, window, cx);
         // Faixas e avisos entre a conversa e o compositor ficam na mesma coluna das mensagens. Sem espaço, encolhem e
@@ -11911,12 +11947,21 @@ impl Hangar {
         }
         // Fecha o modal antes de navegar: `open_central` e focos recusam rodar com diálogo ativo.
         window.close_dialog(cx);
+        if [crate::tour::anchors::MEMORY_SEMANTIC, crate::tour::anchors::MEMORY_SYNC, crate::tour::anchors::MEMORY_TEAM].contains(&note.anchor.as_str()) {
+            self.open_settings(settings::Page::Memory, window, cx);
+            // A resposta do projeto decide se há um controle para apontar.
+            self.settings_ui.memory_news = Some(note);
+            return;
+        }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
         if note.anchor == crate::tour::anchors::THEMES_GALLERY { self.open_settings(settings::Page::Appearance, window, cx); }
+        if note.anchor == crate::tour::anchors::TUTORIAL_GALLERY { self.show_tutorial_gallery(window, cx); }
+        if note.anchor == crate::tour::anchors::STATUS_TABS { self.open_settings(settings::Page::Status, window, cx); }
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
+        if note.anchor == crate::tour::anchors::API_KEYS { self.open_settings(settings::Page::ApiKeys, window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
         // "Nova pasta" mora no diálogo da Nova sessão.
@@ -12121,6 +12166,13 @@ impl Hangar {
                     if surface.kind == crate::tour::Kind::Tour { self.tour.stalled(None, gate.now); }
                     surface.anchor = anchor;
                     break (surface, bounds);
+                }
+                None if surface.kind == crate::tour::Kind::News && crate::tour::anchors::dismiss_missing_news(
+                    &surface.anchor, self.settings == Some(settings::Page::Status) && self.api.is_some()
+                        && !self.active_invite() && self.device.status.has_tabs(),
+                ) => {
+                    self.tour.choose(&surface.id, crate::tour::Choice::Close);
+                    return None;
                 }
                 // A peça do passo sumiu (outra sessão aberta, linha rolada para fora): depois de `STALL` o passo é pulado.
                 None if surface.kind == crate::tour::Kind::Tour && !celebrating => {
@@ -12626,8 +12678,11 @@ impl Render for Hangar {
             .when(self.side_dragging(), |el| el.cursor_col_resize()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                     this.drag_side(f32::from(event.position.x), event.pressed_button == Some(MouseButton::Left), cx);
-                }))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx))))
+                })))
+            // Um arrasto curto pode terminar antes do primeiro redesenho após o clique.
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                if event.button == MouseButton::Left { this.finish_side_drag(f32::from(event.position.x), cx); }
+            }))
             .when(self.nav_resizing(), |el| el.cursor_col_resize()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                     this.drag_nav(f32::from(event.position.x), event.pressed_button == Some(MouseButton::Left), cx);
@@ -12970,6 +13025,8 @@ mod tests {
             interaction_id: Some("i1".into()), ..Default::default() };
         let snapshot = select_snapshot(&state);
         assert_eq!(select_text_body(&snapshot, 3, "  Use Postgres  "), Some(serde_json::json!({"option":3, "interaction_id":"i1", "text":"Use Postgres"})));
+        assert_eq!(select_text_body(&snapshot, 3, "Conferir a fila.\tManter o rascunho.").unwrap()["text"], "Conferir a fila. Manter o rascunho.");
+        assert_eq!(select_text_body(&snapshot, 3, "  usar  SQLite\r\n\tmanter migrações\nrevisar  ").unwrap()["text"], "usar  SQLite manter migrações revisar");
         assert!(select_text_body(&snapshot, 3, "   ").is_none());
         assert!(select_text_body("invalid", 3, "x").is_none());
     }

@@ -360,13 +360,13 @@ impl Hangar {
 
     /// Página aberta: pede o que ela mostra do servidor.
     pub(super) fn settings_opened(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page != Page::Manual { self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY); }
         // Outra página: a tentativa de login perde a tela (a navegação e a busca passam por aqui).
         if page != Page::Accounts { self.accounts_page_left(); }
         if page != Page::Sync { self.sync_page_left(); }
         if page != Page::Guests { self.guests_page_left(); }
         if page != Page::Connect { self.connect_page_left(); }
         if page != Page::Webhooks { self.webhooks_page_left(); }
-        if page != Page::Devices { self.devices_page_left(); }
         if page != Page::Status { self.status_left(); }
         if page != Page::WhatsApp { self.whatsapp_page_left(); }
         match page {
@@ -402,7 +402,6 @@ impl Hangar {
             Page::Connect => self.connect_opened(cx),
             Page::Webhooks => self.webhooks_opened(cx),
             Page::Company => self.company_opened(cx),
-            Page::Devices => self.devices_opened(cx),
             Page::SharedConfig => self.shared_config_opened(cx),
             Page::Status => self.status_opened(cx),
             Page::WhatsApp => self.whatsapp_opened(cx),

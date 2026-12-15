@@ -1054,9 +1054,14 @@ export async function sendInputReceiptForServer(s: Server, name: string, text: s
   return { conversation: accepted && body?.conversation !== false, consumed: body?.consumed === true };
 }
 
+export function personMessageHeaders(server?: Server | null) {
+  if (server ? server.invite : apiEnv().isInvite?.()) return undefined;
+  return { 'X-Hangar-Message-Source': 'person' };
+}
+
 async function postInputForServer(s: Server, name: string, text: string, delivery?: 'conversation') {
   const post = (body: Record<string, string>) => apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/input`, {
-    method: 'POST',
+    method: 'POST', headers: personMessageHeaders(s),
     body: JSON.stringify(body),
   }, s);
   let res = await post(delivery ? { text, delivery } : { text });
@@ -1112,6 +1117,7 @@ export function listarCotasResumo(): Promise<CotaContaResumo[]> {
 
 export interface CreateSessionBody {
   name: string;
+  initial_prompt?: string;
   cwd?: string | null;
   config_dir?: string | null;
   // Mantém a conta pedida (`config_dir` ou `codex_account`) mesmo com 95% ou mais de uso; sem ela, o servidor recusa.
@@ -1148,7 +1154,7 @@ export interface CreateSessionBody {
   machine?: string | null;
 }
 
-export type SessionOpeningExtras = Pick<CreateSessionBody, 'engine_account' | 'service_tier' | 'claude_customizations'>;
+export type SessionOpeningExtras = Pick<CreateSessionBody, 'engine_account' | 'service_tier' | 'claude_customizations' | 'initial_prompt'>;
 
 export function buildCreateSessionBody(body: CreateSessionBody): CreateSessionBody {
   const { codex_account, branch, new_branch, base, ...rest } = body;
@@ -1479,8 +1485,15 @@ export function setClaudeDefaultsForServer(s: Server, body: ClaudeDefaultsBody):
   return apiFetchForServer(s, '/api/claude/defaults', { method: 'POST', body: JSON.stringify(body) });
 }
 
+function createSessionRequest(body: CreateSessionBody, server?: Server): RequestInit {
+  return {
+    method: 'POST', headers: body.initial_prompt?.trim() ? personMessageHeaders(server) : undefined,
+    body: JSON.stringify(buildCreateSessionBody(body)),
+  };
+}
+
 export function createSessionForServer(server: Server, body: CreateSessionBody): Promise<SessionInfo> {
-  return apiFetchForServer<SessionInfo>(server, '/api/sessions', { method: 'POST', body: JSON.stringify(buildCreateSessionBody(body)) },
+  return apiFetchForServer<SessionInfo>(server, '/api/sessions', createSessionRequest(body, server),
     body.machine ? PLACED_BIRTH_MS : SESSION_BIRTH_MS)
     .then(withSessionWarnings);
 }
@@ -1530,10 +1543,7 @@ export function createSession(
   if (jev) body.jev = true;
   if (worktree?.branch) Object.assign(body, worktree);
   if (opening) Object.assign(body, opening);
-  return apiFetch<SessionInfo>('/api/sessions', {
-    method: 'POST',
-    body: JSON.stringify(buildCreateSessionBody(body)),
-  }).then(withSessionWarnings);
+  return apiFetch<SessionInfo>('/api/sessions', createSessionRequest(body)).then(withSessionWarnings);
 }
 
 // ── Passagem de bastão ──────────────────────────────────────────────────────
@@ -2778,7 +2788,7 @@ export async function reorderQueuedMessage(name: string, entryId: string, before
 
 export function sendInput(name: string, text: string, server?: Server | null): Promise<{ ok: boolean; consumed?: boolean }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/input`, {
-    method: 'POST',
+    method: 'POST', headers: personMessageHeaders(server),
     body: JSON.stringify({ text }),
   });
 }
@@ -2791,7 +2801,7 @@ export async function steerSession(
   text?: string, server?: Server | null,
 ): Promise<{ ok: boolean; promoted?: boolean; confirmed?: number; queued_ids?: string[]; consumed?: boolean }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/steer`, {
-    method: 'POST',
+    method: 'POST', headers: text?.trim() ? personMessageHeaders(server) : undefined,
     body: text === undefined ? undefined : JSON.stringify({ text }),
   });
 }
@@ -2840,7 +2850,7 @@ export function getPairContract(name: string, server?: Server): Promise<PairCont
 export interface BroadcastResult { ok: boolean; error: string | EnvelopeErro | null }
 export async function broadcast(names: string[], text: string, server?: Server | null): Promise<Record<string, BroadcastResult>> {
   const res = await sessionFetch<{ results: Record<string, BroadcastResult> }>(server, '/api/broadcast', {
-    method: 'POST',
+    method: 'POST', headers: personMessageHeaders(server),
     body: JSON.stringify({ names, text }),
   });
   return res.results;
@@ -2873,6 +2883,7 @@ export type TranscriptionProviderKind = 'openai' | 'elevenlabs' | 'whisper_cpp';
 export interface TranscriptionProviderConfig {
   id: string; kind: TranscriptionProviderKind; name: string; base_url: string; api_key: string; model: string;
   executable_path?: string; model_path?: string; language?: string; converter_path?: string;
+  api_key_id?: string;
 }
 export interface TranscriptionProviderStatus {
   id: string; name: string; kind: string; waiting_until: number | null; reason: string | null;
@@ -2888,6 +2899,7 @@ export function parseTranscriptionProviders(v: unknown): TranscriptionProviderCo
       id: p.id as string, kind: p.kind as TranscriptionProviderKind,
       name: String(p.name ?? ''), base_url: String(p.base_url ?? ''),
       api_key: String(p.api_key ?? ''), model: String(p.model ?? ''),
+      ...(typeof p.api_key_id === 'string' && p.api_key_id.trim() ? { api_key_id: p.api_key_id.trim() } : {}),
       ...(p.kind === 'whisper_cpp' ? {
         executable_path: String(p.executable_path ?? ''), model_path: String(p.model_path ?? ''),
         language: String(p.language || 'pt'), converter_path: String(p.converter_path ?? ''),
@@ -3715,13 +3727,12 @@ export async function relimparDitado(
   });
 }
 
-// `text` só acompanha a escolha que pede texto (o "o que mudar" do plano); o servidor recusa com 422
-// nas demais, então ele nunca é mandado vazio.
+// O seletor só aceita uma linha. Preserve o rascunho original no cartão se o envio falhar.
 function selectBody(option: number, interactionId: string | null | undefined, text?: string): string {
   return JSON.stringify({
     option,
     ...(interactionId == null ? {} : { interaction_id: interactionId }),
-    ...(text == null ? {} : { text }),
+    ...(text == null ? {} : { text: text.replace(/[\r\n\t]+/g, ' ') }),
   });
 }
 
@@ -3973,6 +3984,7 @@ export function getSessionPlanPreview(name: string, content = true, server?: Ser
 export async function answerQuestions(name: string, answers: AnswerItem[], requestId: string | number | undefined, interactionId: string | null | undefined, server?: Server): Promise<{ ok: boolean; fallback?: boolean }> {
   const path = `/api/sessions/${encodeURIComponent(name)}/answer`;
   const init = {
+    headers: personMessageHeaders(server),
     method: 'POST', body: JSON.stringify({ answers, ...(requestId !== undefined ? { request_id: requestId } : {}), ...(interactionId == null ? {} : { interaction_id: interactionId }) }),
   };
   if (!server) return apiFetch(path, init);
@@ -4940,7 +4952,7 @@ export async function getLoopForServer(s: Server, name: string): Promise<{ loop:
 export async function createLoopForServer(s: Server, name: string, body: { goal: string; check_cmd?: string | null; max_iters?: number; require_branch?: boolean }): Promise<{ loop: LoopState }> {
   const res = await fetch(`${baseOf(s)}/api/sessions/${encodeURIComponent(name)}/loop`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.token}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.token}`, ...personMessageHeaders(s) },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`${res.status}: ${await errorDetail(res)}`);

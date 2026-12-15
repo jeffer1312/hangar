@@ -1,6 +1,16 @@
+<script module lang="ts">
+  import { httpTextParts, questionParts } from '@hangar/core';
+  export { linkedText };
+
+  function openLink(event: MouseEvent) {
+    event.stopPropagation();
+    if (window.getSelection()?.isCollapsed === false) event.preventDefault();
+  }
+</script>
+
 <script lang="ts">
   import * as m from '../paraglide/messages';
-  import { kindOf, isPermission as isPermissionFn, questionParts, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
+  import { kindOf, optionCheckbox, isPermission as isPermissionFn, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
   interface Props {
     question: string;
     options: string[];
@@ -15,6 +25,7 @@
   let { question, options, interactionId, onSelect, onCancel, onSubmit, planReview = false }: Props = $props();
 
   const PLAN_LABEL: Record<PlanChoiceKey, () => string> = {
+    approve: m.native_plan_review_approve,
     bypass: m.native_plan_review_bypass, auto_mode: m.native_plan_review_auto_mode,
     manual: m.native_plan_review_manual, auto: m.native_plan_review_auto,
     changes: m.native_plan_review_changes, keep: m.native_plan_review_keep,
@@ -46,16 +57,22 @@
   // DIFERENTES: cada toque alterna uma opção e o picker continua aberto; quem envia é o botão.
   // Sem isso dava pra marcar e não dava pra enviar, e a única saída era Cancelar (relatado com
   // print, 28/08/2026).
-  const CAIXA = /^\[(.?)\]\s*/;
-  const multipla = $derived(options.some((o) => CAIXA.test(o)));
-  const marcadas = $derived(options.filter((o) => /^\[[^\s\]]\]/.test(o)).length);
-  /** Rótulo sem a caixinha — ela vira o estado visual do botão, não texto. */
-  function semCaixa(o: string): string { return o.replace(CAIXA, ''); }
-  function marcada(o: string): boolean { return /^\[[^\s\]]\]/.test(o); }
+  const boxes = $derived(options.map(optionCheckbox));
+  const multipla = $derived(boxes.some(Boolean));
+  const marcadas = $derived(boxes.filter(box => box?.checked).length);
 
   const kinds = $derived(options.map(kindOf));
   const isPermission = $derived(!planReview && isPermissionFn(options));
 </script>
+
+{#snippet linkedText(text: string, plain = false)}
+  {#each plain ? httpTextParts(text) : questionParts(text) as part}
+    {#if part.kind === 'link'}
+      <a class="q-link" href={part.href ?? part.text} target="_blank" rel="noopener noreferrer"
+         onclick={openLink} onkeydown={(event) => event.stopPropagation()}>{part.text}</a>
+    {:else if part.kind === 'code'}<code class="q-code">{part.text}</code>{:else}{part.text}{/if}
+  {/each}
+{/snippet}
 
 {#each [{ interactionId, onSelect, onSubmit }] as displayed (displayed.interactionId)}
 <div class="options-wrap">
@@ -63,8 +80,7 @@
     <span class="perm-chip">{m.permissao_pedido()}</span>
   {/if}
   <p class="question">
-    <!-- Crases viram <code>; URL http(s) vira link que abre fora do app. -->
-    {#each questionParts(question) as part}{#if part.kind === 'code'}<code class="q-code">{part.text}</code>{:else if part.kind === 'link'}<a class="q-link" href={part.text} target="_blank" rel="noopener noreferrer">{part.text}</a>{:else}{part.text}{/if}{/each}
+    {@render linkedText(question)}
   </p>
   <div class="options-list">
     {#each options as opt, i}
@@ -75,7 +91,7 @@
         class:option-btn--deny={isPermission && kinds[i] === 'deny'}
         style="animation-delay: {i * 40}ms"
         onclick={() => planKey(opt) === 'changes' ? (feedbackOpen = !feedbackOpen) : displayed.onSelect(i + 1, displayed.interactionId)}
-        aria-pressed={multipla ? marcada(opt) : undefined}
+        aria-pressed={multipla ? !!boxes[i]?.checked : undefined}
         aria-expanded={planKey(opt) === 'changes' ? feedbackOpen : undefined}
         title={planKey(opt) ? opt : undefined}
         aria-label={planKey(opt) ? `${i + 1}. ${opt}` : undefined}
@@ -83,11 +99,11 @@
         <span class="opt-num">{i + 1}.</span>
         {#if multipla}
           <!-- Decorativo: quem anuncia marcado/desmarcado e o aria-pressed do botao. -->
-          <span class="opt-caixa" class:opt-caixa--on={marcada(opt)} aria-hidden="true">
-            {marcada(opt) ? '✔' : ''}
+          <span class="opt-caixa" class:opt-caixa--on={!!boxes[i]?.checked} aria-hidden="true">
+            {!!boxes[i]?.checked ? '✔' : ''}
           </span>
         {/if}
-        <span class="opt-text">{multipla ? semCaixa(opt) : label(opt)}</span>
+        <span class="opt-text">{@render linkedText(multipla ? boxes[i]?.label ?? opt : label(opt))}</span>
       </button>
       {#if feedbackOpen && planKey(opt) === 'changes'}
         <form class="plan-feedback" onsubmit={(e) => { e.preventDefault(); void sendFeedback(i + 1, displayed.interactionId, displayed.onSelect); }}>
@@ -158,22 +174,14 @@
     padding: 2px 10px;
     margin-bottom: var(--space-2);
   }
-  .q-code {
-    font-family: var(--font-mono);
-    font-size: 0.85em;
-    /* `--surface-inset`, não `--surface-raised`: este é o mesmo token do cartão que agora envolve a
-       pergunta, e o trecho em code sumia dentro dele. */
-    background: var(--surface-inset);
-    padding: 2px 6px;
-    border-radius: 4px;
-    word-break: break-all;
-  }
-  .q-link { color: var(--accent); text-decoration: underline; word-break: break-all; }
+  .q-link { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
+  .q-code { font-family: var(--font-mono); font-size: 0.85em; background: var(--surface-inset); padding: 2px 6px; border-radius: 4px; word-break: break-all; }
   .option-btn--allow {
     background: var(--accent);
     border-color: var(--accent);
   }
   .option-btn--allow .opt-text, .option-btn--allow .opt-num { color: #fff; }
+  .option-btn--allow .opt-text :global(a) { color: inherit; }
   .option-btn--allow:active { background: var(--accent-press); }
   .option-btn--always {
     background: var(--accent-dim);

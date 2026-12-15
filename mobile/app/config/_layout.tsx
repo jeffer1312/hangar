@@ -20,6 +20,7 @@ export default function ConfigLayout() {
       <Stack.Screen name="company" options={{ title: m.native_settings_page_company() }} />
       <Stack.Screen name="webhooks" options={{ title: m.native_settings_page_webhooks() }} />
       <Stack.Screen name="voice" options={{ title: m.native_settings_page_voice() }} />
+      <Stack.Screen name="api-keys" options={{ title: m.api_keys_title() }} />
       <Stack.Screen name="cofre" options={{ title: m.vault_app_title() }} />
     </Stack>
   );

@@ -28,6 +28,7 @@ use crate::groups::model::Sidecar;
 use crate::groups::peers::PeerClient;
 use crate::interactions::InteractionKind;
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 use crate::transcript::pyjson::dumps_unicode;
 use crate::vault::{VaultError, exec, files, remote::WaitStatus, wire::{AskReq, UseKind, UseReq}};
 use hangar_api::chat::ChatEvent;
@@ -198,7 +199,7 @@ struct Group { texto: String, #[serde(default)] tmux: bool, #[serde(default)] se
 
 #[derive(Deserialize)]
 struct Pair { #[serde(default)] alvo: String, #[serde(default)] tarefa: String, #[serde(default)] substituir_tarefa: bool,
-    #[serde(default)] orq: bool, #[serde(default)] sessao: String }
+    #[serde(default)] orq: bool, #[serde(default)] link: bool, #[serde(default)] initial_prompt: String, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
 struct OnlySession { #[serde(default)] sessao: String }
@@ -214,6 +215,10 @@ struct Close { alvo: String }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SessionDescription { texto: String, #[serde(default)] alvo: Option<String> }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionRename { new_name: String, #[serde(default)] alvo: Option<String> }
 
 /// Só a sessão que chama muda de máquina; `machine` é o id do `peers.json`.
 #[derive(Deserialize)]
@@ -397,6 +402,7 @@ struct NewSession {
     codex_account: Option<String>, subagent_model: Option<String>, initial_prompt: Option<String>, engine_account: Option<String>,
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
     resume: Option<String>, #[serde(default)] link: bool, #[serde(default)] forcar_conta: bool, machine: Option<String>,
+    bench_env: Option<String>,
 }
 
 impl NewSession {
@@ -407,7 +413,7 @@ impl NewSession {
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
             ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link), ("forcar_conta", self.forcar_conta),
-            ("machine", self.machine.is_some())];
+            ("machine", self.machine.is_some()), ("bench_env", self.bench_env.is_some())];
         if let Some((key, _)) = unsupported.iter().find(|(_, set)| *set) { return Err(format!("{key} não combina com resume")); }
         let mut body = json!({"name": self.nome});
         for (key, value) in [("provider", &self.provider), ("engine", &self.engine), ("model", &self.model), ("config_dir", &self.conta),
@@ -431,7 +437,7 @@ impl NewSession {
             ("omp_profile", self.omp_profile.map(Value::from)), ("claude_customizations", self.claude_customizations),
             ("read_only", self.read_only.then_some(Value::Bool(true))), ("new_branch", self.new_branch.then_some(Value::Bool(true))),
             ("remember_provider", self.remember_provider.then_some(Value::Bool(true))), ("force_account", self.forcar_conta.then_some(Value::Bool(true))),
-            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from))];
+            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from)), ("bench_env", self.bench_env.map(Value::from))];
         for (key, value) in optional {
             if let Some(value) = value { body[key] = value; }
         }
@@ -503,7 +509,8 @@ async fn remote_session(peers: &PeerClient, server: &str, mut a: NewSession) -> 
         let info = call(reqwest::Method::POST, format!("/api/archive/-/{}/resume", segment(&sid)), Some(a.clone_for_resume()?)).await?;
         return Ok(resumed(&info, Some(server)));
     }
-    let info = crate::placement::forward::open(peers, server, &a.create_body(cwd), false).await
+    let peers = peers.with_message_source(MessageContext::current().wire_source());
+    let info = crate::placement::forward::open(&peers, server, &a.create_body(cwd), false).await
         .map_err(|e| {
             let text = crate::placement::forward::failure_text(server, &e);
             fail(if crate::placement::forward::certain(&e) { e.code() } else { "placement_uncertain" });
@@ -850,6 +857,8 @@ impl Tools {
             "who_am_i" => self.who_am_i(headers).await,
             "sessions" => match args(name, raw) { Ok(a) => self.sessions(headers, a).await, Err(e) => Err(e) },
             "machines" => match args(name, raw) { Ok(a) => self.machines(headers, a).await, Err(e) => Err(e) },
+            "memory_search" | "memory_read" | "memory_save" | "memory_forget" =>
+                crate::memory::tool(self.st.clone(), headers, name, raw).await.map(dict),
             "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
             "session_read" => match args(name, raw) { Ok(a) => super::fleet::session_read(self, headers, a).await, Err(e) => Err(e) },
             "remote_read" => match args(name, raw) { Ok(a) => super::remote_fs::remote_read(self, headers, a).await, Err(e) => Err(e) },
@@ -877,6 +886,7 @@ impl Tools {
             "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
             "theme" => match args(name, raw) { Ok(a) => self.theme(headers, a).await, Err(e) => Err(e) },
             "session_description" => match args(name, raw) { Ok(a) => self.session_description(headers, a).await, Err(e) => Err(e) },
+            "session_rename" => match args(name, raw) { Ok(a) => self.session_rename(headers, a).await, Err(e) => Err(e) },
             "continue_on_machine" => match args(name, raw) { Ok(a) => self.continue_on_machine(headers, a).await, Err(e) => Err(e) },
             "vault_list" => self.vault_list(headers).await,
             "vault_exec" => match args(name, raw) { Ok(a) => self.vault_exec(headers, a).await, Err(e) => Err(e) },
@@ -975,21 +985,32 @@ impl Tools {
     /// O bearer também serve a agentes de convidados; só a chave da vida, a propriedade e o
     /// compartilhamento conferidos em conjunto permitem atribuir a ação ao dono.
     pub(super) async fn owner_session(&self, headers: &HeaderMap) -> Option<(String, String)> {
-        let (name, Origin::Key) = self.resolve(headers).await.ok()? else { return None };
+        Self::verified_owner(&self.st, Some(&self.api), headers, self.resolve(headers).await.ok()?).await
+    }
+
+    pub(super) async fn verified_owner(st: &AppState, api: Option<&Router>, headers: &HeaderMap,
+                                       resolved: (String, Origin)) -> Option<(String, String)> {
+        let (name, Origin::Key) = resolved else { return None };
+        if st.login_guests.opening_owner(&name).is_some() { return None; }
         let key = header(headers, "x-hangar-key").filter(|key| !key.is_empty())?;
-        let life = crate::login_guests::gate::fresh_session_life(&self.st, &name).await?;
+        let life = crate::login_guests::gate::fresh_session_life(st, &name).await?;
         let binding = if let Some(life_key) = life.strip_prefix("k:") { life_key == key }
-            else if life.starts_with("t:") { self.st.list.env().mux.session_env(&name, "CP_SESSION_KEY").await.as_deref() == Some(key.as_str()) }
+            else if life.starts_with("t:") { st.list.env().mux.session_env(&name, "CP_SESSION_KEY").await.as_deref() == Some(key.as_str()) }
             else { false };
         if !binding { return None; }
-        let base = self.st.accounts.env.claude_base.clone();
+        let base = st.accounts.env.claude_base.clone();
         let (checked_name, checked_life) = (name.clone(), life.clone());
         let owner = tokio::task::spawn_blocking(move || counts_as_owner(
             crate::session_open::server::read_guests(&base), &checked_name, Some(&checked_life)))
             .await.ok()?;
         if !owner { return None; }
-        super::shared_guard::ensure_unshared(&self.st, &self.api, &name, super::shared_guard::INTEGRATIONS).await.ok()?;
-        if crate::login_guests::gate::fresh_session_life(&self.st, &name).await.as_deref() != Some(life.as_str()) { return None; }
+        if let Some(api) = api {
+            super::shared_guard::ensure_unshared(st, api, &name, super::shared_guard::INTEGRATIONS).await.ok()?;
+        } else {
+            super::shared_guard::ensure_unshared_http(st, &name, super::shared_guard::INTEGRATIONS).await.ok()?;
+        }
+        if st.login_guests.opening_owner(&name).is_some()
+            || crate::login_guests::gate::fresh_session_life(st, &name).await.as_deref() != Some(life.as_str()) { return None; }
         Some((name, life))
     }
 
@@ -1378,7 +1399,8 @@ impl Tools {
         };
         if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra envio cross-server".into()); }
         let body = json!({"text": format!("[de: {sid}::{me}] {texto}"), "steer": true});
-        match self.st.peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
+        let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
+        match peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
             Err(e) => Err(peer_failed(&e, &resolved_server)),
         }
@@ -1392,7 +1414,8 @@ impl Tools {
 
     async fn pair(&self, headers: &HeaderMap, a: Pair) -> Outcome {
         let me = self.me(headers, &a.sessao).await?;
-        let body = json!({"peer": a.alvo, "task": a.tarefa, "replace_task": a.substituir_tarefa, "orq": a.orq});
+        let body = json!({"peer": a.alvo, "task": a.tarefa, "replace_task": a.substituir_tarefa, "orq": a.orq, "link": a.link,
+            "adopt": a.link, "initial_prompt": a.initial_prompt});
         self.ok(Method::POST, &format!("/api/sessions/{}/pair", segment(&me)), Some(body)).await.map(dict)
     }
 
@@ -1500,8 +1523,9 @@ impl Tools {
         if let Some(sid) = a.resume.as_deref().filter(|s| !s.is_empty()) { return self.resume_session(sid, a.clone_for_resume()).await; }
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
         let mut body = a.create_body(cwd);
-        // Sem máquina pedida o servidor escolhe; o modo do agente gravado lá diz se balanceia.
-        if body.get("machine").is_none() { body["machine"] = json!(crate::placement::suggest::AUTO); }
+        // Sem máquina pedida o servidor escolhe; o modo do agente gravado lá diz se balanceia. A bancada roda na
+        // cópia desta máquina e fica aqui.
+        if body.get("machine").is_none() && body.get("bench_env").is_none() { body["machine"] = json!(crate::placement::suggest::AUTO); }
         // A voz não tem conta nem modo para herdar: o omitido fica com o padrão do servidor.
         if !voice { body["creator"] = Value::from(me); }
         // Com o código na frente: `placement_ask` é o sinal de perguntar à pessoa.
@@ -1580,17 +1604,31 @@ impl Tools {
     /// A descrição do cabeçalho pela rota do dono (`PUT /description`), que normaliza e recusa o texto longo.
     async fn session_description(&self, headers: &HeaderMap, a: SessionDescription) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
-        let alvo = match a.alvo.as_deref().map(str::trim).filter(|alvo| !alvo.is_empty()) {
-            Some(alvo) => match remote_target(alvo)? {
-                Some((server, name)) if server == self.server_id => name,
-                Some(_) => return Err("session_description só alcança sessão desta máquina".into()),
-                None => alvo.to_owned(),
-            },
-            None if voice => { fail("voice_needs_session"); return Err(VOICE_NEEDS_TARGET.into()); }
-            None => me.clone(),
-        };
+        let alvo = self.local_target(&me, voice, a.alvo.as_deref(), "session_description")?;
         let path = format!("/api/sessions/{}/description", segment(&alvo));
         self.ok_from(Some(&me), Method::PUT, &path, Some(json!({"text": a.texto}))).await.map(dict)
+    }
+
+    /// O nome pela rota do app (`POST /rename`), que confere o nome novo e leva grupo, filhas e conversa junto.
+    async fn session_rename(&self, headers: &HeaderMap, a: SessionRename) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        let alvo = self.local_target(&me, voice, a.alvo.as_deref(), "session_rename")?;
+        let path = format!("/api/sessions/{}/rename", segment(&alvo));
+        self.ok_from(Some(&me), Method::POST, &path, Some(json!({"new": a.new_name}))).await.map(dict)
+    }
+
+    /// `alvo` desta máquina (`servidor::nome` daqui vira `nome`); sem ele, quem chama.
+    fn local_target(&self, me: &str, voice: bool, alvo: Option<&str>, tool: &str) -> Result<String, String> {
+        match alvo.map(str::trim).filter(|alvo| !alvo.is_empty()) {
+            Some(alvo) => match remote_target(alvo)? {
+                // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
+                Some((server, name)) if server == self.st.current_server_id() => Ok(name),
+                Some(_) => Err(format!("{tool} só alcança sessão desta máquina")),
+                None => Ok(alvo.to_owned()),
+            },
+            None if voice => { fail("voice_needs_session"); Err(VOICE_NEEDS_TARGET.into()) }
+            None => Ok(me.to_owned()),
+        }
     }
 
     /// A rota `POST /move` da própria sessão. Sessão compartilhada recusa: quem a vê não muda o trabalho do dono de máquina.
@@ -1707,7 +1745,8 @@ impl Tools {
                             "answers": a.answers,
                         });
                         let path = format!("/api/sessions/{}/linked-child-answer", segment(&name));
-                        return match self.st.peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
+                        let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
+                        return match peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
                             Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
                             Err((crate::groups::peers::PeerError::Refused { status, detail }, _)) => {
                                 let wrapped = json!({"detail": detail});
@@ -1762,11 +1801,11 @@ impl Tools {
         let (api, token, st, me, guest) = (self.api.clone(), self.st.cfg.auth_token.clone(), self.st.clone(), me.to_owned(), acting_guest());
         let (path, target) = (format!("/api/sessions/{}/answer", segment(alvo)), alvo.to_owned());
         // Rota e conclusão numa tarefa própria: quem corta a chamada (cliente MCP, `hangar-send`) não deixa a marca à espera.
-        let answered = tokio::spawn(async move {
+        let answered = tokio::spawn(MessageContext::current().scope(async move {
             let (status, value) = call_route(api, &token, guest.map(|guest| (&st, guest)), Some(&me), Method::POST, &path, Some(body)).await;
             link_return::parent_answer_settled(&st, &target, &attempt, link_return::answer_maybe_sent(status, &value)).await;
             (status, value)
-        });
+        }));
         let (status, value) = answered.await.map_err(|e| format!("child_answer_failed: a resposta não terminou ({e})"))?;
         // A rota rodou noutra tarefa, fora do marcador desta chamada: a causa entra aqui.
         let _ = FAILURE.try_with(|marked| marked.set(route_failure(status, None, &value)));
@@ -2690,8 +2729,8 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 33] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
-            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
+        const OWNER_ONLY: [&str; 38] = ["memory_search", "memory_read", "memory_save", "memory_forget", "theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "session_rename", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
             "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "fleet_search", "session_read",
             "remote_read", "remote_list", "remote_status"];
@@ -2739,6 +2778,29 @@ mod tests {
         let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
         let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "session_description").unwrap();
         assert_eq!(tool["inputSchema"]["required"], json!(["texto"]));
+    }
+
+    #[test]
+    fn session_rename_takes_the_new_name_and_an_optional_target() {
+        let parse = |raw: Value| args::<SessionRename>("session_rename", raw.as_object().unwrap().clone());
+        let own = parse(json!({"new_name": "login"})).unwrap();
+        assert_eq!((own.new_name.as_str(), own.alvo), ("login", None));
+        assert_eq!(parse(json!({"new_name": "x", "alvo": "s1"})).unwrap().alvo.as_deref(), Some("s1"));
+        assert!(parse(json!({"alvo": "s1"})).is_err(), "sem nome novo");
+        assert!(parse(json!({"new_name": "x", "novo": "y"})).is_err(), "campo desconhecido");
+        let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
+        let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "session_rename").unwrap();
+        assert_eq!(tool["inputSchema"]["required"], json!(["new_name"]));
+    }
+
+    #[test]
+    fn pair_takes_the_link_and_the_first_task_of_the_child() {
+        let a = args::<Pair>("pair", json!({"alvo": "s1", "link": true, "initial_prompt": "revisa"}).as_object().unwrap().clone()).unwrap();
+        assert!(a.link && a.initial_prompt == "revisa");
+        let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
+        let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "pair").unwrap();
+        let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+        assert!(properties.contains_key("link") && properties.contains_key("initial_prompt"), "{properties:?}");
     }
 
     #[test]

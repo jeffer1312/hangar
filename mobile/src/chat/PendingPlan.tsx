@@ -25,28 +25,26 @@ interface Props extends Plan {
 export function PendingPlan({ plan, path, options, interactionId, question, onSelect, onCancel }: Props) {
   const { theme } = useUnistyles();
   const { height } = useWindowDimensions();
-  const border = useAskColor();
+  const highlight = useAskColor();
   const [expanded, setExpanded] = useState(false);
   const markdownStyle = useMemo(() => mkMarkdownStyle(theme), [theme]);
   const display = useMemo(() => planDisplayText(plan).trim(), [plan]);
   const choices = !!(options?.length && onSelect && onCancel);
 
   return (
-    <View style={[styles.wrap, { borderColor: border }]}>
-      <View style={[styles.head, { borderColor: theme.tokens.border.default }]}>
-        <View style={styles.headText}>
-          <Text style={styles.title} accessibilityRole="header">{m.native_plan_review_title()}</Text>
-          <Text style={styles.muted}>{m.native_plan_review_hint()}</Text>
-        </View>
+    <View style={styles.wrap}>
+      <View style={styles.head}>
+        <Icon name="ClipboardCheck" size={17} color={highlight} />
+        <Text style={styles.title} accessibilityRole="header">{m.native_plan_review_title()}</Text>
         {display ? (
           <Pressable
             onPress={() => setExpanded((v) => !v)}
             accessibilityRole="button"
+            accessibilityLabel={expanded ? m.native_plan_review_back() : m.native_plan_review_expand()}
             accessibilityState={{ expanded }}
-            style={[styles.expand, { borderColor: theme.tokens.border.default }]}
+            style={styles.expand}
           >
-            <Icon name={expanded ? 'Minimize2' : 'Maximize2'} size={14} color={theme.tokens.text.secondary} />
-            <Text style={styles.expandTxt}>{expanded ? m.native_plan_review_back() : m.native_plan_review_expand()}</Text>
+            <Icon name={expanded ? 'Minimize2' : 'Maximize2'} size={18} color={theme.tokens.text.secondary} />
           </Pressable>
         ) : null}
       </View>
@@ -59,8 +57,7 @@ export function PendingPlan({ plan, path, options, interactionId, question, onSe
         <Text style={[styles.muted, styles.body]}>{m.pending_plan_empty()}</Text>
       )}
       {choices || path ? (
-        <View style={[styles.footer, { borderColor: theme.tokens.border.default }]}>
-          {choices ? <Text style={styles.muted}>{m.native_plan_review_decision()}</Text> : null}
+        <View style={styles.footer}>
           {path ? <Text style={styles.path} selectable numberOfLines={1}>{path}</Text> : null}
           {choices ? (
             <OptionButtons embedded planReview question={question ?? ''} options={options!} interactionId={interactionId}
@@ -75,54 +72,21 @@ export function PendingPlan({ plan, path, options, interactionId, question, onSe
 const styles = StyleSheet.create((theme) => ({
   wrap: {
     backgroundColor: superficie(theme, 0.8),
-    borderRadius: theme.base.radius.md,
-    borderWidth: 1,
-    overflow: 'hidden',
+    borderRadius: theme.base.radius.lg,
+    paddingHorizontal: theme.base.space[4],
+    paddingTop: theme.base.space[1],
+    paddingBottom: theme.base.space[1],
   },
   head: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.base.space[3],
-    padding: theme.base.space[3],
-    borderBottomWidth: 1,
-  },
-  headText: {
-    flex: 1,
-    gap: theme.base.space[1],
-  },
-  title: {
-    color: theme.tokens.text.primary,
-    fontSize: theme.base.text.base,
-    fontWeight: theme.base.weight.semibold,
-  },
-  muted: {
-    color: theme.tokens.text.secondary,
-    fontSize: theme.base.text.sm,
-  },
-  expand: {
     minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: theme.base.space[1],
-    paddingHorizontal: theme.base.space[3],
-    borderWidth: 1,
-    borderRadius: theme.base.radius.lg,
-  },
-  expandTxt: {
-    color: theme.tokens.text.secondary,
-    fontSize: theme.base.text.sm,
-  },
-  body: {
-    padding: theme.base.space[3],
-  },
-  footer: {
-    padding: theme.base.space[3],
     gap: theme.base.space[2],
-    borderTopWidth: 1,
   },
-  path: {
-    color: theme.tokens.text.secondary,
-    fontFamily: theme.base.fontMono,
-    fontSize: theme.base.text.xs,
-  },
+  title: { ...theme.type.label, color: theme.tokens.text.secondary, flex: 1 },
+  muted: { ...theme.type.label, color: theme.tokens.text.secondary },
+  expand: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: -theme.base.space[3] },
+  body: { paddingBottom: theme.base.space[4] },
+  footer: { gap: theme.base.space[2], paddingTop: theme.base.space[1] },
+  path: { ...theme.type.mono, color: theme.tokens.text.secondary, paddingBottom: theme.base.space[2] },
 }));

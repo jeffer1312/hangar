@@ -8,6 +8,7 @@ import * as fs from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
 
 export type Config = {
 	enabled?: boolean;
@@ -181,7 +182,68 @@ function latestVersionDir(pluginDir: string): string | null {
 	return versions.at(-1) ?? null;
 }
 
-export async function createBridge(pi: ExtensionAPI, context: AgentContext = getAgentContext()) {
+type PromptContext = {
+	cwd: string;
+	signal?: AbortSignal;
+	sessionManager?: { getSessionFile(): string | undefined; getSessionId?(): string };
+};
+type Recall = {
+	identity: string;
+	turn: string;
+	started: Promise<MemoryReply | undefined>;
+	userSeen: boolean;
+	tool?: string;
+};
+type MemoryReply = { context?: string; pending?: boolean; accepted?: boolean };
+
+// O omp permite blocos de sistema. O tipo público do Pi aceita apenas texto.
+function appendIndex(prompt: string, addition: string): string | undefined;
+function appendIndex(prompt: string[], addition: string): string[] | undefined;
+function appendIndex(prompt: string | string[], addition: string) {
+	if (Array.isArray(prompt)) {
+		if (!prompt.some(block => block.includes(addition))) return [...prompt, addition];
+	} else if (!prompt.includes(addition)) return prompt + addition;
+}
+
+// O filho do Pi herda a chave. No omp o id interno difere do escolhido pelo Hangar em --session.
+function mainConversation(ctx: PromptContext, harness: AgentContext["harness"]): string | undefined {
+	const { CP_PI_SESSION: session, CP_SESSION_KEY: key, CP_SESSION_NAME: name } = process.env;
+	if (process.env.HANGAR_MEMORY_BETA !== "1" || process.env.CP_PROVIDER !== harness || ctx.signal?.aborted) return;
+	if (!key || !/^[a-f0-9]{32}$/i.test(key) || !name?.trim() || !session || (process.env.PI_SUBAGENT_DEPTH || "0") !== "0") return;
+	try {
+		const file = ctx.sessionManager?.getSessionFile();
+		if (!file?.endsWith(`_${session}.jsonl`) || path.basename(path.dirname(file)).endsWith(`_${session}`)) return;
+		const id = ctx.sessionManager?.getSessionId?.();
+		if (harness === "pi" && id !== session) return;
+		return JSON.stringify([key, name, file, id, ctx.cwd]);
+	} catch {
+		return;
+	}
+}
+
+async function memoryCall(body?: Record<string, string>): Promise<MemoryReply | undefined> {
+	const op = body ? "recall-stdin" : "brief";
+	const windows = process.platform === "win32";
+	const program = windows ? "cmd.exe" : path.join(homedir(), ".local/bin/hangar-send");
+	const args = windows
+		? ["/d", "/s", "/c", `""%USERPROFILE%\\.local\\bin\\hangar-send.cmd" --memory ${op}"`]
+		: ["--memory", op];
+	try {
+		const stdout = await new Promise<string>((resolve, reject) => {
+			const child = execFile(program, args, {
+				encoding: "utf8", timeout: body ? 250 : 3000, maxBuffer: 32 * 1024, windowsHide: true, windowsVerbatimArguments: windows,
+			}, (error, output) => error ? reject(error) : resolve(output));
+			child.stdin?.on("error", reject);
+			child.stdin?.end(body && JSON.stringify(body));
+		});
+		return JSON.parse(stdout);
+	} catch {
+		// Uma recusa de acesso não autoriza devolver a memória de outra integração.
+		return;
+	}
+}
+
+export async function createBridge(pi: ExtensionAPI, context: AgentContext = getAgentContext(), requestMemory = memoryCall) {
 	const parse = await loadFrontmatterParser(context);
 	const { harness, agentDir, claudeDir } = context;
 	const agentsOut = path.join(agentDir, harness === "omp" ? "agents" : "agents/claude-bridge");
@@ -440,8 +502,87 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 	try { sync(); }
 	catch (error) { console.error(`[claude-bridge] Falha na sincronização: ${String(error)}`); }
 
+	let active: Recall | undefined;
+	let acceptedTurn: string | undefined;
+	let stopping: Promise<void> | undefined;
+	// No omp, o filho usa a mesma ponte e grava em <nome do transcript principal>/<agente>.jsonl.
+	function isOmpChild(ctx: PromptContext) {
+		if (harness !== "omp") return false;
+		try {
+			const file = ctx.sessionManager?.getSessionFile();
+			return !!file && /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[0-9a-fA-F-]{36}$/.test(path.basename(path.dirname(file)));
+		} catch {
+			// Sem prova de que é o filho, preserve o cancelamento da sessão principal.
+			return false;
+		}
+	}
+
+	function stopRecall() {
+		const previous = active;
+		if (!previous) return stopping;
+		active = undefined;
+		// O omp dispara session_shutdown antes de agent_end terminar.
+		stopping = previous.started.then(async reply => {
+			if (reply?.accepted !== false) await requestMemory({ action: "recall_stop", turn_id: previous.turn });
+		});
+		return stopping;
+	}
+
+	function startRecall(identity: string, query: string) {
+		if (acceptedTurn || !query || Buffer.byteLength(query) > 1024 || query.includes("\0")) return;
+		const turn = randomUUID();
+		// A primeira chamada ao provedor segue sem esperar sequer a confirmação local da busca.
+		const started = requestMemory({ action: "recall_start", turn_id: turn, query });
+		active = { identity, turn, started, userSeen: false };
+		void started.then(reply => {
+			if (reply?.accepted === true) acceptedTurn = turn;
+			else if (reply?.accepted === false && active?.turn === turn) active = undefined;
+		});
+	}
+
+	function finishRecall(_event: unknown, ctx: PromptContext) {
+		if (!isOmpChild(ctx)) return stopRecall();
+	}
+
+	pi.on("agent_end", finishRecall);
+	pi.on("session_shutdown", finishRecall);
+	pi.on("message_start", (event, ctx) => {
+		if (!active || event.message.role !== "user" || isOmpChild(ctx)) return;
+		// Orientação em voo pode chegar sem um segundo before_agent_start.
+		if (active.userSeen || mainConversation(ctx, harness) !== active.identity) return stopRecall();
+		active.userSeen = true;
+	});
+	pi.on("tool_result", (event, ctx) => {
+		if (!active || isOmpChild(ctx)) return;
+		if (mainConversation(ctx, harness) !== active.identity) return stopRecall();
+		active.tool = event.toolCallId;
+	});
+	pi.on("before_provider_request", async (event, ctx) => {
+		const recall = active;
+		if (!recall?.userSeen || !recall.tool || recall.turn !== acceptedTurn || isOmpChild(ctx)) return;
+		if (mainConversation(ctx, harness) !== recall.identity) return stopRecall();
+		// Só o formato de chat já montado, depois da ferramenta desta geração. Nunca o transcript.
+		const payload = event.payload as { messages?: { role: string; content: unknown; tool_call_id?: string }[] };
+		const messages = payload?.messages;
+		if (!Array.isArray(messages)) return;
+		const system = messages[0], last = messages.at(-1);
+		if (last?.role !== "tool" || last.tool_call_id !== recall.tool || !system
+			|| !["system", "developer"].includes(system.role) || typeof system.content !== "string") return;
+		recall.tool = undefined;
+		const reply = await requestMemory({ action: "recall_take", turn_id: recall.turn });
+		if (active !== recall) return;
+		if (mainConversation(ctx, harness) !== recall.identity) return stopRecall();
+		if (reply?.pending !== false) return;
+		active = undefined;
+		if (typeof reply.context !== "string" || !reply.context.trim()) return;
+		const updated = { ...system, content: system.content + "\n\n" + reply.context };
+		return { ...payload, messages: [updated, ...messages.slice(1)] };
+	});
+
 	let avisouConfig = false;
-	pi.on("before_agent_start", async (event: { systemPrompt: string | string[] }, ctx: { cwd: string }) => {
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (active && isOmpChild(ctx)) return;
+		void stopRecall();
 		let config: Config;
 		try { config = loadConfig(); avisouConfig = false; }
 		catch (error) {
@@ -451,13 +592,24 @@ export async function createBridge(pi: ExtensionAPI, context: AgentContext = get
 			return;
 		}
 		if (config.enabled === false) return;
-		const addition = memoryIndex(ctx.cwd);
+		const beta = process.env.CP_PROVIDER === harness && process.env.HANGAR_MEMORY_BETA === "1";
+		let addition: string | null;
+		if (beta) {
+			const identity = mainConversation(ctx, harness);
+			if (!identity) return;
+			const user = event.messageType === "user" || (harness === "omp" && !event.messageType);
+			if (user && "prompt" in event && typeof event.prompt === "string") {
+				startRecall(identity, event.prompt.trim());
+			}
+			const text = (await requestMemory())?.context;
+			if (mainConversation(ctx, harness) !== identity) return;
+			addition = typeof text === "string" && text.trim() ? `\n\n${text}` : null;
+		} else {
+			addition = memoryIndex(ctx.cwd);
+		}
 		if (!addition) return;
-		const present = Array.isArray(event.systemPrompt)
-			? event.systemPrompt.some(block => block.includes(addition))
-			: event.systemPrompt.includes(addition);
-		if (present) return;
-		return { systemPrompt: Array.isArray(event.systemPrompt) ? [...event.systemPrompt, addition] : `${event.systemPrompt}${addition}` };
+		const systemPrompt = appendIndex(event.systemPrompt, addition);
+		if (systemPrompt) return { systemPrompt };
 	});
 
 	pi.registerCommand("claude-bridge-config", {

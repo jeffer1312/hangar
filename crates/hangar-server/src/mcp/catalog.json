@@ -132,7 +132,7 @@
  },
  {
   "name": "pair",
-  "description": "Pareia esta sessão com `alvo` (local ou `servidor::sessao`) sob o título curto `tarefa` (`chave + assunto`), registrando no app quando o usuário pedir pareamento. `orq: true` cria grupo de orquestração.",
+  "description": "Pareia esta sessão com `alvo` (local ou `servidor::sessao`) sob o título curto `tarefa` (`chave + assunto`), registrando no app quando o usuário pedir pareamento. `orq: true` cria grupo de orquestração. `link: true` liga `alvo`, sessão já aberta desta máquina, como filha desta (`interrupt`, `child_status`; em Claude, Codex e Antigravity a resposta final volta sozinha); passe a tarefa em `initial_prompt`, que chega a ela com a linha de filha.",
   "inputSchema": {
    "properties": {
     "alvo": {
@@ -154,6 +154,16 @@
      "default": false,
      "title": "Orq",
      "type": "boolean"
+    },
+    "link": {
+     "default": false,
+     "title": "Link",
+     "type": "boolean"
+    },
+    "initial_prompt": {
+     "default": "",
+     "title": "Initial Prompt",
+     "type": "string"
     },
     "sessao": {
      "default": "",
@@ -472,6 +482,24 @@
      "default": false,
      "title": "Forcar Conta",
      "type": "boolean"
+    },
+    "bench_env": {
+     "anyOf": [
+      {
+       "enum": [
+        "clean",
+        "user",
+        "user_no_memory"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Sessão da bancada (só sem terminal, nesta máquina): para no limite sem trocar de conta e não continua sozinha. clean (claude ou codex): sem MCP, plugins, skills, hooks e memória do usuário. user_no_memory (claude ou codex): o ambiente do usuário sem a memória de conversas antigas.",
+     "title": "Bench Env"
     },
     "resume": {
      "anyOf": [
@@ -1395,6 +1423,40 @@
   }
  },
  {
+  "name": "session_rename",
+  "description": "Renomeia uma sessão desta máquina (`alvo`; vazio = esta) para `new_name`, como o Renomear do app: grupo, filhas e conversa seguem a sessão.",
+  "inputSchema": {
+   "properties": {
+    "alvo": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Alvo"
+    },
+    "new_name": {
+     "title": "New Name",
+     "type": "string"
+    }
+   },
+   "required": [
+    "new_name"
+   ],
+   "title": "session_renameArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "session_renameDictOutput",
+   "type": "object"
+  }
+ },
+ {
   "name": "theme",
   "description": "Gerencia temas do app nativo (`schema`, `list`, `install`, `apply`, `export`, `remove`; aceita `server` remoto). Comece por `action: \"schema\"` para obter o JSON Schema completo e o exemplo Tokyo Night. Referência de paleta e contraste: `hangar_help(topic=\"theme\")`.",
   "inputSchema": {
@@ -2185,6 +2247,131 @@
    "additionalProperties": true,
    "title": "machinesDictOutput",
    "type": "object"
+  }
+ },
+ {
+  "name": "memory_search",
+  "description": "Pesquisa a memória desta sessão nas três camadas: o projeto, a Pessoal (preferências e regras do dono que valem em todo projeto e agente) e o Conhecimento (referência por tema, como rust ou kubectl). Cada acerto traz `layer` e o ID (qualificado nas camadas: pessoal:<id>, conhecimento:<tema>/<slug>). Não inclua segredos. Para localizar um identificador, envie só o identificador. Busca vazia lista as notas atuais, fixadas e mais recentes primeiro. Use memory_read para conferir a fonte.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "maxLength": 1024,
+     "default": ""
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 30,
+     "default": 10
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "memory_read",
+  "description": "Lê uma nota pelo ID (no projeto, ou qualificado: pessoal:<id>, conhecimento:<tema>/<slug>), a evidência e as referências (links e backlinks). No projeto também lê o catálogo OKF com id=\"index\" ou \"<categoria>/index\" e o histórico cronológico com id=\"log\". Use history para conferir versões anteriores no Git.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "maxLength": 160
+    },
+    "history": {
+     "type": "boolean",
+     "default": false
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "memory_save",
+  "description": "Cria ou edita uma nota Markdown da memória. Escolha a camada: `projeto` (padrão) para o que vale só neste repositório; `pessoal` para preferência ou regra do dono que vale em qualquer projeto e agente; `conhecimento` com `topic` (um segmento, como rust, delphi, kubectl) para referência reutilizável entre projetos. Use quando o dono pedir ou ao aprender ou corrigir algo durável. Para editar, informe id (qualificado nas camadas) e expected_revision lidos via memory_read; as versões anteriores ficam no Git. A resposta traz `related`: notas parecidas das três camadas, com o caminho `link` pronto. Ligue a nota às relacionadas com links Markdown OKF ([título](link)), editando-a com a revisão devolvida, para formar o grafo da memória; uma nota de camada que já diz o mesmo se liga em vez de se repetir. Não inclua credenciais.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "maxLength": 160
+    },
+    "expected_revision": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "title": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    },
+    "evidence": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "note",
+      "decision",
+      "solution",
+      "inbox"
+     ]
+    },
+    "validity": {
+     "type": "string",
+     "enum": [
+      "current",
+      "superseded"
+     ]
+    },
+    "layer": {
+     "type": "string",
+     "enum": [
+      "projeto",
+      "pessoal",
+      "conhecimento"
+     ],
+     "default": "projeto"
+    },
+    "topic": {
+     "type": "string",
+     "maxLength": 48,
+     "pattern": "^[a-z0-9-]+$"
+    }
+   },
+   "required": [
+    "title",
+    "body"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "memory_forget",
+  "description": "Exclui uma nota usando id (no projeto, ou qualificado: pessoal:<id>, conhecimento:<tema>/<slug>) e expected_revision lidos via memory_read. O histórico anterior permanece no Git local.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "maxLength": 160
+    },
+    "expected_revision": {
+     "type": "integer",
+     "minimum": 1
+    }
+   },
+   "required": [
+    "id",
+    "expected_revision"
+   ],
+   "additionalProperties": false
   }
  },
  {

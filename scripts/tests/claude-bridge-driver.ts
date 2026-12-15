@@ -4,7 +4,7 @@ import type * as ContextModule from "../pi/lib/agent-context";
 import type { FrontmatterParser } from "../pi/lib/frontmatter";
 import type { SyncResult } from "../pi/claude-bridge";
 
-type BeforeHandler = (event: { systemPrompt: string | string[] }, ctx: { cwd: string }) => Promise<{ systemPrompt: string | string[] } | undefined>;
+type BeforeHandler = (event: { systemPrompt: string | string[] }, ctx: { cwd: string; sessionManager?: { getSessionFile(): string } }) => Promise<{ systemPrompt: string | string[] } | undefined>;
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
@@ -23,6 +23,82 @@ const write = (file: string, content: string) => {
   fs.writeFileSync(file, content);
 };
 const agent = (name: string, extra = "") => `---\nname: ${JSON.stringify(name)}\ndescription: 'Revisão: fixture sintética'\ntools: [Read, Glob, Task, mcp__fixture__lookup]\nmodel: opus\n${extra}---\nRevise somente o fixture.\n`;
+
+async function exerciseRecall(pi: ExtensionAPI, module: typeof BridgeModule, id: string) {
+  const stem = path.join(home, "sessions", "2026-12-13T10-00-00-000Z_" + id);
+  const main = { cwd: home, sessionManager: { getSessionFile: () => stem + ".jsonl" } };
+  const child = { cwd: home, sessionManager: { getSessionFile: () => path.join(stem, "Revisor.jsonl") } };
+  const payload = { messages: [{ role: "system", content: "base" }, { role: "user", content: "pedido" },
+    { role: "assistant", content: "" }, { role: "tool", tool_call_id: "leitura" }] };
+  for (const scenario of ["ready", "abort", "end", "shutdown", "steer", "switch"]) {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+    const api = new Proxy(pi, {
+      get(target, key) {
+        if (key === "on") return handlers.set.bind(handlers);
+        if (key === "registerCommand") return () => {};
+        return Reflect.get(target, key);
+      },
+    });
+    const requests: Record<string, string>[] = [];
+    const controller = new AbortController();
+    const ctx = { ...main, signal: controller.signal };
+    let pending = true;
+    await module.createBridge(api, undefined, async body => {
+      if (!body) return { context: "índice" };
+      requests.push(body);
+      if (body.action === "recall_take") {
+        if (scenario === "abort") controller.abort();
+        return { pending, context: "Referência histórica" };
+      }
+      return { accepted: body.query !== "oi" };
+    });
+    const emit = (name: string, event = {}) => handlers.get(name)!(event, ctx);
+    const before = (prompt: string) => emit("before_agent_start", { systemPrompt: "base", prompt });
+    const take = () => emit("before_provider_request", { payload });
+    const user = () => emit("message_start", { message: { role: "user" } });
+    const tool = () => emit("tool_result", { toolCallId: "leitura" });
+    await before("oi");
+    await emit("agent_end");
+    await before("pedido");
+    await user();
+    assert.equal(await take(), undefined, "uma ferramenta de outra rodada não conta");
+    const turn_id = requests[1].turn_id;
+    assert.deepEqual(requests[1], { action: "recall_start", turn_id, query: "pedido" });
+    await tool();
+    if (scenario === "end") await emit("agent_end");
+    if (scenario === "shutdown") await emit("session_shutdown", { reason: "resume" });
+    if (scenario === "steer") await user();
+    if (scenario === "switch") await before("outro pedido");
+    if (scenario === "ready") {
+      // O omp compartilha a ponte entre o agente principal e os filhos da ferramenta.
+      const fromChild = (name: string, event = {}) => handlers.get(name)!(event, child);
+      assert.equal(await fromChild("before_agent_start", { systemPrompt: "base", prompt: "subtarefa" }), undefined);
+      await fromChild("message_start", { message: { role: "user" } });
+      await fromChild("tool_result", { toolCallId: "do-filho" });
+      assert.equal(await fromChild("before_provider_request", { payload }), undefined);
+      await fromChild("agent_end");
+      await fromChild("session_shutdown");
+      assert.equal(requests.length, 2, "o filho não pode retirar nem cancelar a referência do principal");
+      assert.equal(await take(), undefined);
+      pending = false;
+      await tool();
+      const result = await take() as typeof payload;
+      assert.equal(result.messages[0].content, "base\n\nReferência histórica");
+      assert.equal(payload.messages[0].content, "base");
+      assert.deepEqual(result.messages.slice(1), payload.messages.slice(1));
+      assert.deepEqual(requests.slice(2), Array(2).fill({ action: "recall_take", turn_id }));
+    } else {
+      pending = false;
+      assert.equal(await take(), undefined);
+      assert.deepEqual(requests.at(-1), { action: "recall_stop", turn_id });
+    }
+    const count = requests.length;
+    await tool();
+    assert.equal(await take(), undefined);
+    await before("mais um pedido");
+    assert.equal(requests.length, count);
+  }
+}
 
 export default async function (pi: ExtensionAPI) {
   const hooks = new Map<string, BeforeHandler>();
@@ -176,6 +252,30 @@ export default async function (pi: ExtensionAPI) {
           const text = await before({ systemPrompt: "prompt-original" }, { cwd: home });
           assert.ok(text);
           assert.equal(text.systemPrompt, "prompt-original" + memoryBlock);
+          // O subprocesso de prova só aceita a operação privada e não lê a conta real.
+          const windows = process.platform === "win32";
+          const binary = path.join(home, ".local/bin", windows ? "hangar-send.cmd" : "hangar-send");
+          write(binary, windows
+            ? '@echo off\r\nif not "%~1 %~2"=="--memory brief" exit /b 1\r\necho {"context":"nota-42"}\r\n'
+            : '#!/bin/sh\n[ "$1 $2" = "--memory brief" ] || exit 1\nprintf \'%s\\n\' \'{"context":"nota-42"}\'\n');
+          fs.chmodSync(binary, 0o700);
+          const id = "00000000-0000-4000-8000-000000000080";
+          const main = { cwd: home, sessionManager: { getSessionFile: () => path.join(home, "sessions", "data_" + id + ".jsonl") } };
+          Object.assign(process.env, { CP_PROVIDER: "omp", CP_SESSION_NAME: "tema", CP_SESSION_KEY: "c".repeat(32), CP_PI_SESSION: id, HANGAR_MEMORY_BETA: "1" });
+          const hangar = await before({ systemPrompt: original }, main);
+          assert.deepEqual(hangar?.systemPrompt, ["bloco-a", "bloco-b", "\n\nnota-42"]);
+          assert.equal(await before({ systemPrompt: hangar!.systemPrompt }, main), undefined);
+          const piPrompt = await before({ systemPrompt: "original" }, main);
+          assert.equal(piPrompt?.systemPrompt, "original\n\nnota-42");
+          assert.equal(await before({ systemPrompt: original }, { cwd: home }), undefined);
+          process.env.PI_SUBAGENT_DEPTH = "1";
+          assert.equal(await before({ systemPrompt: original }, main), undefined);
+          delete process.env.PI_SUBAGENT_DEPTH;
+          await exerciseRecall(pi, module, id);
+          fs.unlinkSync(binary);
+          assert.equal(await before({ systemPrompt: original }, main), undefined);
+          delete process.env.HANGAR_MEMORY_BETA;
+          assert.deepEqual((await before({ systemPrompt: original }, main))?.systemPrompt, first.systemPrompt);
           // Configuração ilegível não derruba o turno: o hook desiste da memória e segue.
           write(path.join(agentDir, "claude-bridge.json"), "{quebrado");
           assert.equal(await before({ systemPrompt: "prompt-original" }, { cwd: home }), undefined);

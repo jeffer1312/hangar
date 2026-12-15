@@ -34,6 +34,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (pedido pelo desktop) ou a sugestão de nome com veredito `boa`; só grava com veredito explícito. Todo `PUT`,
   apagar inclusive, marca `description_auto_done` e o preenchimento não volta.
   [Decisão](#descrição-da-sessão-no-cabeçalho-01122026).
+- **Sessão da bancada (`bench_env`) só sem terminal, para no limite e não continua sozinha.** `bench_env: "clean" | "user" | "user_no_memory"`
+  no `POST /api/sessions` (`--bench-env` no `hangar-send`, `bench_env` no `new_session`) fica no `SessionSpec` e no
+  sidecar e vale em toda subida; omitido = sessão normal, e nenhum padrão salvo a liga. Nos três valores:
+  `auto_continue_off`, o `Switcher` não troca conta nem agente no limite nem no login recusado
+  (`limit_switch_bench`), o provedor lembrado não muda, `hangar-send` e MCP não pedem a escolha de máquina e a
+  subida de novo do Codex limpo ou sem memória nunca cai no app-server compartilhado. Com terminal (na abertura ou na troca para o
+  terminal), ou `clean` com `read_only`, `claude_customizations`, `code_mode: true`, `jev: true` ou `link`: 400
+  `bench_env_conflict`; `clean` fora do Claude e do Codex: 400 `bench_clean_unsupported`; `user_no_memory` fora deles:
+  400 `bench_no_memory_unsupported`. A resposta do `clean` traz `env_left_on` e `env_removed`. A memória privada do
+  Hangar (`/api/memory`, `memory_*` do MCP, `hangar-send --memory`) recusa a sessão `clean` ou `user_no_memory`
+  (`memory_disabled`). O que o limpo e o sem memória desligam em cada harness:
+  [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
@@ -80,7 +92,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   As outras rotas sem entrada no Rust levam o 404 do Rust. Entrada doente é 503
   `runtime_unhealthy`, corpo fora de forma é 422 `erro_corpo_invalido`, nunca repasse. Sessão sem
   terminal religando ao mesmo cano vivo não é entrada doente: a escrita vai ao ator e espera na
-  fila até religar. Cada sessão
+  fila até religar. Na sessão sem terminal doente, o painel da fila (tirar, editar, mover) vai ao
+  ator mesmo assim: a fila é dele e não depende do agente de pé. Cada sessão
   tem uma porta de entrada no Rust: o Python a fecha antes de congelar ou transferir a sessão
   (renomear, trocar de conta) e a reabre depois; fechada pela troca de conversa, recusa na hora
   (409), fechada por congelamento curto, a escrita espera. A saúde diz o que o Rust atende em
@@ -104,10 +117,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   o nome e grava o `SessionSpec` em `~/.hangar/session-specs/<chave>.json`. Modelo, esforço e
   permissão omitidos vêm do padrão
   salvo no servidor (`~/.hangar/session-defaults.json`), que vence a criadora; `inherit: true` traz
-  a permissão dela; convidado não recebe. Sessão de convidado nunca age sem pedir aprovação: sem modo
-  nasce no que pergunta, e bypass, Full Access, `auto` ou `yolo` pedidos por ele, na abertura ou nas
-  rotas de modo e na tarefa agendada, são 403 `erro_convidado_modo_permissao`
-  ([motivo](#sessão-de-convidado-nunca-age-sem-pedir-aprovação-09122026)). Reabrir é `reopen_session(spec ⊕ SessionChange)`;
+  a permissão dela; convidado não recebe. Convidado abre no modo da conta, como o dono, e escolhe qualquer
+  modo. Só o marcado pelo dono (`asks_approval: true` no `guests.json`) nasce no que pergunta, e bypass,
+  Full Access, `auto` ou `yolo` pedidos por ele, na abertura ou nas rotas de modo e na tarefa agendada,
+  são 403 `erro_convidado_modo_permissao`
+  ([motivo](#convidado-marcado-pede-aprovação-antes-de-agir-13122026)). Reabrir é `reopen_session(spec ⊕ SessionChange)`;
   retomar do Arquivo e `/resume` passam pelas mesmas guardas da criação. Com o servidor fora, o
   comando de terminal `hangar-server open` abre igual e o servidor adota depois; `-p`, pipe,
   `--resume` explícito, subcomando e flag desconhecida seguem com o CLI cru. Depois de reboot ou
@@ -162,7 +176,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   fecha sem matar e reabre no nome novo na mesma geração; falha no meio desfaz e diz o que não voltou.
   O Python só repassa (convidado com conta). Evidência em
   [plataforma.md](#trocar-o-nome-da-sessão-é-do-rust-23102026).
-- **Nova conversa do Claude sem terminal usa uma reserva pré-aquecida** (`crates/hangar-server/src/prewarm/`):
+- **Nova conversa do Claude sem terminal usa uma reserva pré-aquecida fora da beta de memória** (`crates/hangar-server/src/prewarm/`):
   com a tela aberta o cliente pede `PUT /api/sessions/prewarm` e o create leva `prewarm`. A reserva
   nasce pelo mesmo lançador, sem sidecar até a adoção, com chave, id e nome definitivos; adota só
   com impressão, nome, conta, `config_marca` e pasta iguais, senão descarta e abre frio. Falha não
@@ -319,18 +333,20 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   409 `busy`, 429, 401 e 408 tentam de novo; outro 4xx com código é recusa. Membro de fora só
   alcança a máquina do par; par 1:1 antigo vira grupo sozinho. Sem rede sob o lock de grupo.
   Evidência em [plataforma.md](#grupo-entre-máquinas-do-dono-uma-dona-um-gid-e-fila-em-disco-20102026).
-- **Sessão filha ligada: `link` na abertura, vínculo no arquivo de grupo da filha.** Só o dono liga
+- **Sessão filha ligada: `link` na abertura (ou no `pair` de uma sessão já aberta), vínculo no arquivo de grupo da filha.** Só o dono liga
   (`erro_link_convidado`), a criadora é desta máquina (`erro_link_remoto`), nunca em grupo `orq`. A
   filha pode abrir noutra máquina (`servidor::nome`, `machine`): a ligação é feita daqui, e o vínculo
   vai pela federação (`GroupRecord.links`, `linked_by = "<id A>::pai"` no sidecar da filha lá). O
   vínculo vale só com o pai entre os `peers`; o pai sair o apaga, pela fila do grupo quando é de outra
   máquina. Ligar não injeta protocolo de grupo, nem no `SessionStart`: a filha desta máquina recebe uma
-  linha curta no começo do `initial_prompt` (sem ele, nada). `interrupt` (MCP) só alcança filha ligada
+  linha curta no começo do `initial_prompt` (sem ele, nada); a já aberta, no `initial_prompt` do `pair`, que a rota entrega depois de ligar, com a mesma regra por provedor. Ligar sessão já aberta (`pair` com `link` e `adopt`) vale só nesta máquina e recusa, sob o lock do grupo, filha de outro pai (`erro_link_ja_tem_pai`) e ancestral de quem chama (`erro_link_ciclo`); dela só volta turno marcado pelo pai (`adopted` em `link-returns.json`; sem a marca gravada, a ligação é desfeita), nunca o primeiro turno nem resposta de antes da ligação. `link` sem `adopt` segue sendo a ligação da abertura (`session_open::link_child`): a rota é só do dono, e as travas protegem quem liga pelo `pair` e pelo `hangar-send`, não são fronteira de segurança. `interrupt` (MCP) só alcança filha ligada
   a quem chama; a de outra máquina, por `POST /api/sessions/{name}/linked-interrupt`, que confere
   `linked_parent` lá. `child_status` e `child_answer` (MCP) só alcançam filha ligada desta máquina. A
   resposta final de turno pedido pelo pai volta sozinha como `[de: <filha>]` (de outra máquina,
   `[de: <id B>::filha]`, pela rede, com a mesma fila de 2 h; só Claude e Codex), por uma assinatura
-  interna da lista que não conta como app aberto; sem esperar bloqueante. A pergunta
+  interna da lista que não conta como app aberto. A resposta final usa "Na conversa" tanto no
+  pai local quanto no remoto, para entrar no turno sem interrompê-lo. Se o pai não puder
+  recebê-la no turno, a entrada fica na fila. Avisos de resposta descartada seguem na fila. A pergunta
   (`AskUserQuestion`) da filha desta máquina chega ao pai uma vez por `interaction_id` e é respondida
   por `child_answer` (sem a tool no catálogo, por `hangar-send --responder`, que chama a mesma função pela rota
   `POST /api/sessions/{name}/child-answer` do roteador do MCP); a mesma chamada avisada de novo com outro ID
@@ -366,6 +382,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rede. O diário também recua por destino sem rede, até 30 min. Com outro servidor respondendo, esse
   inativo fica parado (`parkServer`): nada automático sai do aparelho para ele. Só uma resposta, abrir
   o servidor, Reconectar ou uma máquina ligada dizer por `/api/peers/check` que ele voltou o liberam.
+  No Expo, enquanto alguma máquina com rota do Connect caiu sem resposta HTTP e está esperando (ou
+  parada), o app em primeiro plano com a conta do Connect guardada mantém UM stream em
+  `GET /v1/machines/events` do serviço, com o token da conta: o aviso `online` com o host dela
+  tenta de novo na hora; sem aviso, segue a espera. Nada de consulta periódica: sem conta no
+  aparelho não há aviso, e o stream fecha quando ninguém mais espera ou o app sai da frente. Erro
+  reabre em 5 s, 10 s, 30 s e depois 60 s (é a VPS, não a máquina); 401 só reabre com outra conta.
+  Uma queda curta do Connect não leva a 1 min de "parado", e o PC desligado não é tentado mais por isso.
   Todos falhando é o túnel do aparelho, e ninguém para.
   Falha com o app em segundo plano não conta (nem marca nem grava prazo): tenta a cada 30 s
   fixos e reconecta todos na volta.
@@ -375,10 +398,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Rede local, depois Connect, depois o endereço salvo: `baseUrl` é identidade, a rota é `baseOf(s)`.**
   Toda URL de chamada a um servidor sai por `baseOf` (ou `getBaseUrl` do `ApiEnv`); `s.baseUrl` cru
   ignora a rota calado. O token só vai ao endereço local e ao Connect depois da prova HMAC
-  (`/api/peers/prova`). Sem Connect, o local só vence se provar antes de o principal responder (IP
+  (`/api/peers/prova`). Com Connect e endereço salvo fora da rede local (IP privado ou de enlace), o
+  salvo e o Tailscale aprendido são reserva: só começam quando a primeira prova do Connect falha ou
+  depois de 2 s sem resposta dela (`CONNECT_HEAD_START_MS`, `CONNECT_HEAD_START` no nativo); Connect
+  provado antes disso deixa o salvo sem pedido nenhum, e a rede local nova é lida no identificador do
+  próprio Connect. Sem Connect, o local só vence se provar antes de o principal responder (IP
   local via VPN é mais lento). No nativo, o que o Connect recusa ou atende só como aparelho (bilhete de
-  página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`). Entre servidores a
+  página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
+  Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
+  desistir: o celular voltando do fundo perde a primeira com a rede ainda acordando (`routeWaitMs`).
+  Connect que liga vira rota sem reiniciar: com o `stage` em `ready` (conferido de fora), a lista manda o
+  evento `connect` (`{"host"}` em `/api/sessions/events`, ao abrir e a cada mudança, `null` quando cai) e
+  cada máquina do `peers.json` recebe `POST /api/peers/connect-linked`, que refaz a rota do Connect só
+  de quem avisou, sem o intervalo de 10 min. Nativo e Expo trocam a senha do dono pela credencial de
+  aparelho, esquecem a rota e reconectam; a rede local provada segue vencendo. O host do evento nunca
+  sai de `status().host`, gravado antes do túnel.
   [Motivo](#rede-local-antes-do-tailscale-baseurl-é-identidade-a-rota-é-baseof).
 - **Configuração compartilhada leva o conteúdo, e o destino resolve caminho e programa.**
   A API, a aplicação e o pós-aplicar são do Rust (`config_sync/`), incluindo espelhos de skills,
@@ -391,10 +427,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   token do dono.** Convites, chaves, porteiro e Funnel moram em `crates/hangar-server/src/share/`;
   Rust fora = 8766 fechada, sem reserva Python. `ShareState::public_guest_url` escolhe o endereço e
   não liga nada (a página e o resgate não têm token); `open_guest_url` abre a entrada e é só de rota
-  do dono. Connect vale ligado e sem Tailscale confirmado (`tailscale` não instalado ou sem login), nunca por falha de um instante; com os dois fica o Funnel. O proxy do `frpc` e o site
+  do dono. Connect vale ligado e sem Tailscale confirmado (`tailscale` não instalado ou sem login), nunca por falha de um instante; com os dois fica o Funnel. O proxy do túnel e o site
   do Caddy nascem no primeiro convite (`guest_published` em `connect.json`) e ficam: cada host gasta
-  um certificado do limite semanal de todo o `hangar.dev.br`. O `frpc` e o Caddy voltam uma vez, em
-  tarefa própria, porque quem pediu pelo Connect perde a conexão ali. O site só entra no Caddyfile
+  um certificado do limite semanal de todo o `hangar.dev.br`. O proxy entra na sessão viva do túnel
+  (`set_sites`, sem login novo) e só o Caddy volta, uma vez, em tarefa própria, porque quem pediu
+  pelo Connect perde a conexão ali. O site só entra no Caddyfile
   com a 8766 aberta por este servidor, senão o Caddy entregaria a internet a quem segura a porta;
   a porta abrindo depois volta só o Caddy. O que o Python
   ainda atende recebe o convidado já decidido em `x-hangar-guest` assinado. Confiança = usuário
@@ -424,11 +461,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Hangar Connect entra por `127.0.0.1:8768`, que é do Rust, e nada que chega por ela é local.**
   O porteiro (`crates/hangar-server/src/connect/`) nega por padrão, recusa a senha do dono ali e só
   deixa passar o aparelho com credencial própria, aprovada na máquina; nunca decidir "local" por
-  cabeçalho. A supervisão do `frpc` e do Caddy, a configuração e os aparelhos moram em
-  `crates/hangar-connect`. O Python não tem porta nem rota do Connect. Cookie de login só autoriza
+  cabeçalho. O túnel em Rust (`hangar-connect/src/tunnel/`, o protocolo do `frpc` 0.71.0 falando com o
+  mesmo `frps` da VPS, sem programa à parte), a supervisão do Caddy, a configuração e os aparelhos
+  moram em `crates/hangar-connect`; mudar a versão do `frps` pede refazer a prova
+  `tests/frps_interop.rs`. A ligação mostra o passo em `stage` (`GET /api/connect` e `/api/status`), e
+  `POST /api/connect/retry` refaz a subida sem apagar ligação nem certificado. O Python não tem porta
+  nem rota do Connect. Cookie de login só autoriza
   `GET`/`HEAD` e, em https, só o `__Host-cp_token`: máquinas do Connect dividem o mesmo site.
   Evidência em
-  [plataforma.md](#hangar-connect-a-entrada-é-do-rust-e-cada-aparelho-tem-credencial-própria-07112026).
+  [plataforma.md](#hangar-connect-a-entrada-é-do-rust-e-cada-aparelho-tem-credencial-própria-07112026)
+  e [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-10122026).
 - **Primeiro acesso é pelo Connect, para o dono e para o convidado, sem endereço.** O cliente manda só
   o nome ao serviço (`/v1/lookup`); a senha do convidado vai só à máquina dele. Contas de convidado moram
   em `~/.hangar/guest-accounts.json` (crate `hangar-guest-accounts`, rotas `/api/guest-accounts` do
@@ -489,7 +531,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   fonte que levou 429 espera 10 min antes de insistir.
 - **Conta Claude que ninguém escolheu vai para a de mais folga por hora até o reset semanal.** Uma ordem só, o crate
   `hangar-quota-priority` (servidor e nativo; o core TS repete em `cotaResumo.ts`), para a sugestão da nova conversa, a abertura sem conta (omitida ou
-  herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora.
+  herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora, e a
+  sessão da bancada (`bench_env`) para no limite sem troca.
   [Decisão](#conta-claude-não-escolhida-vai-para-a-de-mais-folga-por-hora-até-o-reset-05122026).
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
@@ -600,7 +643,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (PWA `srcdoc` com fetch autenticado, casca `blob:`, nativo em contexto de navegador próprio).
   Limpeza só pela varredura contra a lista; conjunto incerto não apaga nada. A fonte exibida,
   copiada ou salva vem do servidor, sem o que ele injetou; link da página e do chat passam pela
-  mesma `links::open_link`. Evidência em
+  mesma `links::open_link`. Ao conectar, o aparelho recebe de novo só as páginas que ainda não têm
+  cartão no transcript (o id procurado a partir do tamanho do arquivo na publicação). Evidência em
   [plataforma.md](#página-da-conversa-mora-no-rust-e-some-com-a-sessão).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
   O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
@@ -654,7 +698,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`telemetry-v3`); o booleano legado permanece desligado no aceite de B. Só sai ação comprovada do
   dono e situação de saúde da máquina, com campos de listas fechadas e descrições fixas, e as linhas de
   aviso e erro do log do servidor limpas na máquina (`telemetry_scrub.rs`, até 100 por dia); nunca log
-  bruto nem diário bruto. A época de coleta é conferida a cada POST; `HANGAR_TELEMETRY=0`,
+  bruto nem diário bruto. Em `message_sent`, o aceite de cada destino conta uma vez. Só operações
+  comprovadamente do dono podem informar `sent_by`, inclusive as automações dele e os recados
+  entre agentes. O cabeçalho de origem não concede permissão. O terminal descarta ecos e entradas
+  sem prova de novidade. A época de coleta é conferida a cada POST. `HANGAR_TELEMETRY=0`,
   `DO_NOT_TRACK=1` e CI vencem. O "Não enviar" do dono manda uma única vez por máquina o aviso
   anônimo `POST /v1/declined` (só tipo, versão, sistema e canal; marca `refusal_reported`), nunca com
   desligamento do ambiente nem por convidado. Retratos de hora em hora e final do dia UTC usam o mesmo
@@ -769,6 +816,28 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A `conta` da linha e o `id` de `/api/credenciais` saem de `accounts::catalog::resolved`; não crie
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
+- **A busca automática pelo primeiro pedido é local por padrão.** O envio de termos
+  depende de autorização específica dentro da busca por significado do projeto.
+  [Critérios e proteção](#consulta-automática-da-memória-13122026).
+- **Sincronização da memória privada exige vínculo por projeto.** O dono confere os cartões
+  das duas máquinas antes da troca. Só o destinatário confirma a gravação. Um terceiro
+  servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  [Contrato e provas](#sincronização-da-memória-privada-13122026).
+- **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
+  prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
+  distinta. O registro fica fora da memória privada, da captura e do Sonho.
+  [Contrato e provas](#decisões-da-equipe-por-projeto-13122026).
+- **Busca por significado na memória privada é opcional por projeto.** O dono autoriza
+  o perfil de vetores no servidor e vê a estimativa antes do primeiro envio. A consulta e a
+  indexação exigem a beta ligada e captura sem pausa. Listagem e índice de abertura ficam
+  locais. A falta de um índice completo e compatível mantém a busca por texto.
+  [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
+- **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
+  configuração e confirma exclusões. Toda operação resolve a vida e o projeto atuais. Uma
+  conversa exposta a convidado fica fora da memória. A que recebeu memória privada fica fora
+  do compartilhamento, inclusive se reaberta. A revisão do Sonho na beta usa somente o acervo
+  local de projetos habilitados, em vez do destino Claude descrito a seguir.
+  [Contrato e provas](#memória-privada-do-hangar-13122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no servidor); uma máquina sonha por
   todas.** Ela é a `machine` de `~/.hangar/dream/config.json`, que guarda a chave e nunca entra na
   configuração compartilhada. O `claude -p` do sonho não herda `ANTHROPIC_*`/`CLAUDE_*` e só tem
@@ -888,6 +957,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
+- **O worker de narração da ferramenta de vídeo é o único Python fora das ferramentas de git e CI.**
+  `site/tools/video/colab/omnivoice_job.py` roda só numa VM do Google Colab, mandado pela
+  `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
+  Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Worker Python da narração no Colab (14/12/2026)
+
+PR #988. A segunda voz da ferramenta de vídeo é o OmniVoice (k2-fsa), que só existe como pacote Python sobre
+torch e precisa de GPU. Ele roda numa VM do Google Colab, ligada pela CLI `colab` só durante a síntese, e o worker
+que gera as falas é Python porque roda dentro desse interpretador. No Colab, o `pip install omnivoice` no Python
+do sistema funcionou como no notebook oficial; num venv próprio, a instalação quebrou com conflito de
+`transformers` e com erro 429 do Hugging Face. O orquestrador local (contas, GPU, cache, mistura) é Node, como o
+resto da ferramenta. Nada disso chega ao servidor, ao pacote nem aos instaladores, que seguem sem Python.
 
 ## Lote de despacho da fila sem fsync (11/12/2026)
 
@@ -911,6 +993,53 @@ ou relato com itens em letras seguido de texto.
 Por que não `awaiting_input`: esse estado segura a entrega da fila, o retorno da filha ligada, o loop e o
 adormecer. A resposta com letras é um fim de turno comum, e quem fala com a sessão (fila, pai, condutor) tem de
 vê-la livre; por isso a marca é um campo à parte, lido só pela lista, pelos clientes e pelo push.
+
+## Túnel do Connect em Rust no lugar do `frpc` (10/12/2026)
+
+(Pedido do dono.) O Windows Defender marca o `frpc.exe` como "Software Potencialmente Indesejado" e
+apaga o arquivo: numa máquina Windows de usuário o Connect parou por isso. Um botão para liberar no
+Defender foi descartado. O `hangar-server` passou a falar o protocolo do `frpc` 0.71.0
+(`crates/hangar-connect/src/tunnel/`) com o mesmo `frps` da VPS. O `frps`, o plugin dele e o Caddy
+não mudaram.
+
+- **Protocolo (v1 do frp, lido do código Go da 0.71.0).** TCP até a 443, TLS com o nome do servidor
+  e sem ALPN, WebSocket em `/~!frp` com `Origin` (sem ele o `frps` recusa) e yamux por cima.
+  Mensagem = `[tipo:u8][tamanho:i64 big-endian][JSON]`, corpo até 10240 bytes. Login e LoginResp vão
+  em claro; depois, AES-128-CFB com chave PBKDF2-HMAC-SHA1 do token (sal `frp`, 64 iterações) e IV
+  próprio em cada direção. Um proxy https por site. Cada visitante chega num stream novo (NewWorkConn,
+  StartWorkConn) e vai ao Caddy com cabeçalho PROXY v2 levando o IP de quem chamou.
+- **Prazos.** Ping a cada 30 s; sem Pong em 90 s a sessão cai e o login se refaz (espera de 1 s
+  dobrando até 20 s). NewProxy sem resposta é reenviado em 20 s; recusado, de novo em 30 s. Pong com
+  erro (plugin recusando) refaz o login, como no `frpc`. Site novo entra na sessão viva
+  (`set_sites`), sem login novo.
+- **yamux da libp2p, não `tokio-yamux`.** O `tokio-yamux` para de ler o socket quando a fila de 8
+  quadros de um stream enche; o `frps` então derruba a sessão por falta de resposta ao ping do yamux
+  em 10 s. Teto de 448 streams abertos, abaixo dos 512 da libp2p: passar do limite dela derruba a
+  conexão inteira, não só o stream novo.
+- **Certificado conferido.** O de `connect.hangar.dev.br` é público (Let's Encrypt) e o cliente o
+  confere pelas raízes do sistema; o `frpc` não conferia (`InsecureSkipVerify`).
+- **Proxy do ambiente.** `HTTPS_PROXY`/`HTTP_PROXY` em http, https (TLS até o proxy, conferido pelas
+  raízes do sistema, como o `frpc`) e socks5, com `NO_PROXY`; esquema sem suporte vai direto, nunca vira erro. Com o túnel subindo por proxy a conferência de fora é pulada
+  (ela sai sem proxy e não chegaria): valem o certificado no disco, o proxy do endereço do dono aceito
+  pelo `frps` na sessão de agora do túnel e o Caddy de pé. Só logado não basta: o `frps` pode ainda não ter
+  respondido ao proxy, ou recusá-lo depois.
+- **Atualização.** Na subida, também com o Connect desligado, o `frpc` da versão anterior para pelo
+  pid salvo e os arquivos dele saem do disco, para o antivírus parar de avisar. Os nomes de proxy
+  presos no `frps` pelo `frpc` vivo seriam recusados ao túnel novo.
+- **Retorno da ligação.** `stage` com passos fechados (`signing_in` até `ready` ou `failed`, com
+  `code` e `at`, o último passo atingido); o download do Caddy leva `done_bytes`/`total_bytes`.
+  Certificado e conferência de fora têm 3 min juntos, e estourar não pede certificado de novo (limite
+  semanal). `POST /api/connect/retry` refaz a subida sem apagar a ligação.
+- **Troca de rota.** Em `ready` saem o evento `connect` e o aviso `POST /api/peers/connect-linked` às
+  outras máquinas, também quando a publicação de um site (convite, prévia, webhooks) religa o Connect
+  parado (`publish_starts`); publicar com ele de pé não avisa de novo. O caso que motivou: o app que entrou pelo Tailscale com a senha do dono conferia o
+  Connect uma vez por abertura e seguia pelo Tailscale depois de o Connect ligar.
+- **Prova.** `crates/hangar-connect/tests/frps_interop.rs` roda no portão (`gate.yml`) contra o
+  `frps` 0.71.0 de verdade, com o mesmo SHA-256 de release: login, recusa do plugin, `frps`
+  reiniciado e uma requisição HTTPS até um servidor local conferindo o PROXY v2.
+
+Risco: o frp v2 (mensagens AEAD) virar o padrão. O `frps` da VPS fica fixo em 0.71.0 e trocar a versão
+pede refazer a prova antes.
 
 ## Instruções do repositório no AGENTS.md (08/12/2026)
 
@@ -1495,7 +1624,7 @@ Decisões do usuário (22/11):
   launchd, tarefa do Windows) vêm do crate `hangar-managed-binary`, extraído do
   `hangar-cliproxy-setup` neste trabalho; o CLIProxy passou a usá-lo sem mudar texto, código de
   erro, caminho nem unit. O Hangar instala a release mais nova da mesma versão maior e recusa
-  binário com `api` menor que `MIN_API`. O `binaries.rs` do Connect (frpc/Caddy) é uma terceira
+  binário com `api` menor que `MIN_API`. O `binaries.rs` do Connect (hoje só o Caddy) é uma terceira
   cópia e ficou para depois.
 - **Só leitura** (substituído pelo [envio por rascunho aprovado](#whatsapp-envio-por-rascunho-aprovado-24112026):
   a lista fechada passou a permitir o envio só no arquivo de saída). O binário só chama `SendMediaRetryReceipt` (pedido de mídia antiga ao celular) e
@@ -3199,6 +3328,13 @@ a página por sessão em `~/.hangar/paginas` e a conversa mostra o cartão: PWA 
   cartão, para Ctrl+W e F2 ficarem com a página. Na PWA e no app não há atalho: a web desktop está
   congelada e o celular não tem teclado de atalho.
 
+**Reenvio só das páginas sem cartão (14/12/2026).** O servidor guarda as 8 últimas páginas da conversa e
+as repetia a cada conexão do aparelho. O app decidia o que esconder pelo horário do começo do turno, que
+o Codex não grava: uma página com o cartão 1.000 itens acima, fora dos 400 carregados no celular,
+voltava ao fim da conversa enquanto a sessão trabalhava. Agora cada página guarda o tamanho do transcript
+na publicação, e o reenvio procura o id dela dali em diante; achou, o cartão já está gravado e a página
+sai da lista.
+
 ## Rascunho da página devolve o print, e o tema da página tem a paleta completa (15/10/2026)
 
 - **O rascunho (`html_render` com `draft=true`) devolve o print como bloco de imagem do MCP**, além do
@@ -3414,29 +3550,31 @@ parado. Ficam na máquina o que depende da tela e as escolhas de segurança dela
 o arquivo quando ele muda por fora: sem isso, o próximo ajuste feito nele gravaria a memória antiga
 por cima do que chegou.
 
-## Sessão de convidado nunca age sem pedir aprovação (09/12/2026)
+## Convidado marcado pede aprovação antes de agir (13/12/2026)
 
-Antes, a sessão aberta por convidado (convite da 8766, login, Connect) nascia no modo padrão da conta
-do dono, que na prática é o bypass, e o Codex sem modo abria em Full Access. O agente do convidado roda
-como o usuário do sistema do dono: sem aprovação, um comando dele alcança a máquina inteira, não só a
-pasta `root`.
+A sessão de convidado (convite da 8766, login, Connect) nasce no modo padrão da conta do dono, que na
+prática é o bypass, e o Codex sem modo abre em Full Access: o dono dá a pasta para a pessoa usar sem
+limitação. A regra abaixo vale só para o convidado com login marcado à mão no `guests.json` com
+`"asks_approval": true`, como a conta de demonstração da revisão da App Store, cujo agente rodaria como o
+usuário do sistema do dono numa máquina dele. Entre 09/12 e 13/12 ela valia para todo convidado, e o
+dono pediu de volta o modo da conta para os outros. Convidado de convite (8766) não tem marca.
 
-- Abertura (`resolve_open` com `OpenCaller::Guest`): sem modo pedido, o Claude nasce em `manual`, o
+- Abertura (`resolve_open` com `OpenCaller::Guest { asks_approval: true }`): sem modo pedido, o Claude nasce em `manual`, o
   Codex em `Ask for approval`, o Antigravity sem terminal em `manual` e com terminal em `plan` (a TUI
   do `agy` não tem flag para o modo que pergunta e sem flag abre em `auto`). O padrão da conta, o salvo
-  e o da criadora nunca chegam ao convidado. O plano sem terminal volta ao `manual` ao implementar
+  e o da criadora nunca chegam ao convidado marcado. O plano sem terminal volta ao `manual` ao implementar
   (`previous_non_plan`), nunca ao modo da conta.
 - Modo que age sozinho (`PermissionMode::acts_alone`): `bypassPermissions`, `Full Access`, `auto`
   (classificador do Claude, `auto` do `agy`, `Never Ask` do Kimi) e o `yolo` do Kimi (`Ask When
-  Needed`). Pedido do convidado é 403 `erro_convidado_modo_permissao` na abertura e nas rotas
+  Needed`). Pedido do convidado marcado é 403 `erro_convidado_modo_permissao` na abertura e nas rotas
   `POST /api/sessions/{name}/permission-mode` e `POST /api/sessions/{name}/codex-permissions`. Seguem
   livres `manual`, `acceptEdits`, `plan`, `dontAsk` e o `Approve for me` do Codex (sandbox
   `workspace-write`).
-- Tarefa agendada: o convidado com login não grava tarefa com modo que age sozinho (403
+- Tarefa agendada: o convidado marcado não grava tarefa com modo que age sozinho (403
   `erro_convidado_modo_permissao`); a abertura de cada rodada recusaria do mesmo jeito.
-- Seletor do Codex com terminal: o convidado só escolhe os três nomes que o servidor conhece; rótulo
+- Seletor do Codex com terminal: o convidado marcado só escolhe os três nomes que o servidor conhece; rótulo
   desconhecido é 422, porque o seletor moveria até qualquer linha que lesse.
-- Spec reaproveitado: `open_resolved` com `OpenCaller::Guest` (restauração depois do reboot, reabertura
+- Spec reaproveitado: `open_resolved` com `OpenCaller::Guest { asks_approval: true }` (restauração depois do reboot, reabertura
   da caída) passa o spec por `SessionSpec::keep_guest_mode`, que troca pelo modo que pergunta o que age
   sozinho, o ausente (cada lançador o troca pelo padrão dele) e o `manual` do `agy` com terminal.
 - Limites conhecidos: Pi e omp não têm aprovação, e o Kimi sem flag abre no padrão do config dele; a
@@ -3449,8 +3587,9 @@ pasta `root`.
   no modo gravado; e a base do plano sem lembrança cai no modo da conta. Essas rotas não sabem quem é o
   dono da sessão; levar a regra até elas é o próximo passo.
 
-Provas: os testes `guest_*` de `crates/hangar-session-open-policy/src/tests.rs`,
-`a_guest_cannot_switch_to_a_mode_that_acts_alone` e `the_codex_picker_refuses_full_access_to_a_guest`
+Provas: os testes `guest_*` e `an_unmarked_guest_opens_in_the_account_mode_and_may_pick_bypass` de
+`crates/hangar-session-open-policy/src/tests.rs`, `a_marked_guest_cannot_switch_to_a_mode_that_acts_alone`,
+`an_unmarked_guest_may_switch_to_bypass` e `the_codex_picker_refuses_full_access_only_to_a_marked_guest`
 em `crates/hangar-server/src/session_write/permissions.rs`.
 
 ## Compartilhar sessão: a porta do convidado é a única na internet
@@ -3689,12 +3828,13 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   valendo para máquina sem Connect; com Connect, um IP local alcançado por VPN ganha dele.
 - Connect mudo não segura a decisão: depois de o salvo responder, espera 1,5 s por ele. No nativo, se o salvo
   responde durante a prova da rede local, o prazo só começa quando ela termina: até 2,3 s depois da resposta.
-- Sem rede local conhecida, o nativo espera o salvo por até 1,5 s para descobri-la antes de aceitar o Connect. No
-  core, a rede local descoberta e provada antes de o Connect responder vence.
+- Com o salvo na rede local e sem rede local conhecida, o nativo espera o salvo por até 1,5 s para descobri-la antes
+  de aceitar o Connect. No core, a rede local que o salvo descobre e prova antes de o Connect responder vence (com o
+  salvo fora da rede local, só depois da vez dele, abaixo).
 - O Connect recusa o bilhete de página e parte das rotas do dono (`/api/alcance/pareamento`, `/api/peers/*/token`,
-  `/api/connect/link`, `/api/device-install/*`) e atende outras como aparelho, com menos do que o dono pode. O nativo
-  guarda se o salvo respondeu desde a última decisão e manda por ele `connect`, `device-install` e `peers` (menos
-  `identificador`); sem ele, a recusa aparece como antes. No core, a importação de máquinas manda a senha ao salvo
+  `/api/connect/link`) e atende outras como aparelho, com menos do que o dono pode. O nativo
+  guarda se o salvo respondeu desde a última decisão e manda por ele `connect` e `peers` (menos
+  `identificador`); salvo ainda não perguntado é perguntado na hora, e sem resposta a recusa aparece como antes. No core, a importação de máquinas manda a senha ao salvo
   que provar a identidade.
 - Sem Connect e sem rede local conhecida, o nativo dá à prova da rede local o tempo que o salvo levou para responder.
 - Entre servidores (`groups/peers.rs`), endereço salvo da rede local vem primeiro e o de fora vem depois
@@ -3702,6 +3842,19 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   Connect cai ou estoura o prazo já conectado (o pedido não se repete). O pedido que pode levar senha (`send_secret`: valores
   do cofre, imagem e texto do login no navegador, missão) começa pelo salvo: a VPS invadida é limite aceito do Connect, e
   senha não vai por ele sem necessidade. Salvo que não conectou espera 5 min, para não pagar o prazo dele a cada pedido.
+
+**O endereço salvo vira reserva do Connect (10/12/2026, decisão do dono).** Com Connect conhecido e o endereço salvo
+fora da rede local (IP privado ou de enlace), o salvo e o Tailscale aprendido (`remote`) só começam quando a primeira
+prova do Connect falha (recusa ou sem resposta) ou depois de 2 s sem resposta dela. Connect provado antes disso deixa o
+salvo sem pedido. A prova da rede local continua em paralelo e vencendo; a segunda prova do Connect segue, e o salvo
+que responde antes dela vence como antes. Motivo: o dono não usa mais o Tailscale, e cada abertura do app mandava ao
+endereço salvo uma tentativa inútil, que falhava em milissegundos e enchia o diário de `machines.request_failed`.
+Custo: quem usa o Tailscale com o Connect mudo espera 2 s a mais. O que antes vinha da resposta do salvo vem de outro
+jeito: com o Connect provado, o `/api/peers/identificador` é lido pelo próprio Connect (credencial de aparelho) e a
+rede local nova (IP trocado por DHCP, primeira vez) é aprendida e provada ali, vencendo na mesma decisão quando
+responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`)
+pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
+navegador" aparece enquanto essa pergunta não foi feita, e sem resposta a recusa aparece como antes.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
 ao par). Chamada nova sai por `baseOf(s)` ou pelo `getBaseUrl` do `ApiEnv`; `s.baseUrl` cru numa
@@ -4806,6 +4959,12 @@ Ver [fronteira](#perguntas-permissões-e-ciclo-de-vida-no-rust-fronteira-com-o-p
 Roteiro de medição (sem números ainda, vêm do uso real):
 [medicao-5-0.md](../migracao-rust/parte5-claude/medicao-5-0.md).
 
+**Painel da fila na sessão sem terminal doente (14/12/2026).** Um Codex sem terminal preso no laço de
+reabertura (corrigido no PR #985) ficou 8 h com "como estamos aqui?" na fila: o X do painel e o
+Descartar respondiam 503 `runtime_unhealthy`, e cada tentativa pedia outra reabertura. A fila é do
+ator (`runtime/actor.rs`, `Message::Queue`), que a atende com o cano caído; tirar, editar e mover
+passam a ir ao ator. Entrega (`/input`, `/steer`) e o resto continuam 503.
+
 ## Grupos: o Rust grava
 
 (08/10/2026, parte 6 entrega 1a, branch `hangar-server-parte6-grupos`; contrato interno 40.) No
@@ -5389,7 +5548,12 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   sessão (rota `/events`, canal privado, vigia da ligação, troca de conversa do ciclo de vida).
   Perguntando por conta própria, o `/events` sem o token do dono fazia uma consulta a mais.
 - `actions` mantém o último valor quando o retrato do ator não responde em 1 s (ele está entregando):
-  sem isso os botões piscavam a cada entrega. Entrada ausente ou doente desliga na hora.
+  sem isso os botões piscavam a cada entrega. Entrada ausente ou doente desliga na hora, menos a
+  sessão sem terminal cujo ator responde (item seguinte).
+- (14/12/2026) Sessão sem terminal com o agente fora do ar: o ator responde ao retrato e a fila é dele,
+  então `actions` fica ligado (tirar, editar e mover vão ao ator) e o evento leva `steer: false`, que
+  esconde Orientar, a única ação que pede o agente de pé. Ator encerrado (retrato com erro) desliga os
+  dois. Cliente sem o campo trata `steer` como `actions`.
 - A regra de "esperando" é uma só (`row_waits` em `runtime/queue.rs`): o painel lê a projeção, que
   não tem as operações; por um instante ele pode mostrar a linha que a drenagem acabou de pegar, e a
   ação nela volta 409.
@@ -5707,6 +5871,12 @@ provedor, grupos e recados. Faltavam quatro coisas, que entraram assim.
   tarefa leva de minutos a horas, a chamada MCP estoura o tempo, e o pai preso em "trabalhando" não
   atende ninguém. O recado já acorda o pai parado; faltava só ele chegar sem depender da filha
   lembrar de mandar.
+- **Resposta final durante o turno do pai (12/12/2026).** Nove respostas automáticas esperaram
+  de 5 min 7 s a 23 min 44 s na fila de um pai Codex sem terminal. Dois recados explícitos
+  entraram no mesmo turno enquanto as respostas ainda esperavam. O diário registrava o aceite
+  pela fila e o histórico só mostrava as respostas depois de orientar cada uma à mão.
+  A entrega usa o modo "Na conversa" do próprio pai, que escolhe como receber sem cortar o
+  trabalho. A fila continua responsável pela entrada se a orientação não puder sair.
 - **Retorno automático, com freios medidos na revisão.** A resposta volta quando a filha está
   parada há 20 s e a última mensagem do usuário é `[de: <pai>]` ou o pedido inicial (turno que você
   deu na filha não volta). A identidade da resposta é gravada em `~/.hangar/link-returns.json`: o
@@ -6200,6 +6370,13 @@ a credencial mora no Keychain: lá a marca espera a hora. A escolha também lê 
 a conta que acabou de perdê-lo. Sem destino, a linha mostra `limit_switch_login_lost`. Vale a escolha
 de conta da pessoa: como no limite, ela é trocada e o diário registra `explicit_account`. Sessão em
 motor não muda de conta.
+
+Sem terminal, o Claude que cai sem login também chega ao vigia, pelo stderr da queda (o do ator, ou o que
+o cano guardou quando ele morre antes de o Hangar achar o processo): com o Code Mode ele cai já na
+partida, sem turno, com a linha da política da organização. Essa linha também aparece com a
+rede fora, então só vale como recusa com o login acabado no disco (`needs_login`), como na reabertura
+com terminal. Sem essa prova (login válido, arquivo ausente ou ilegível) o diário registra
+`rust.claude_policy_unread`, a conta não muda e a sessão fica parada até a próxima mensagem.
 
 ## Relatório automático quando a atualização falha (30/10/2026)
 
@@ -6869,7 +7046,8 @@ loopback (o Caddy é local): o porteiro nega por padrão, recusa a senha do dono
 passar o aparelho com credencial própria, aprovada na máquina. Cabeçalho nunca decide "local".
 
 Por que o `frpc` e o Caddy ficaram do jeito que estão, medido em 2026-11-06 com `frps`/`frpc` 0.71.0
-e Caddy 2.11.6 pelo caminho real (wss até `connect.hangar.dev.br`, traefik 3.6.15, `frps`):
+e Caddy 2.11.6 pelo caminho real (wss até `connect.hangar.dev.br`, traefik 3.6.15, `frps`). O `frpc`
+saiu depois: [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-10122026); o que vale do `frps` abaixo segue igual.
 
 - **O `frps` falha fechado.** Com o receptor do plugin fora, o `Login` novo, o `NewProxy` e o
   `NewUserConn` são recusados e o `Ping` derruba a sessão existente. Plugin recusando só o `Ping`
@@ -7196,6 +7374,283 @@ regressão cobrem a decisão de abertura, a rotação, o reinício e o formato a
 arquivos temporários e relógio controlado. O reparo local removeu somente a marca antiga;
 uma sessão criada pelo Hangar abriu na conta pedida antes e depois de reiniciar o serviço.
 
+## Consulta automática da memória (13/12/2026)
+
+Na primeira solicitação elegível, o servidor consulta o índice local por até oito termos
+e só usa o provedor se as palavras não trouxerem evidência suficiente. A autorização
+anterior para consultas explícitas não cobre esse uso. Clientes antigos e projetos sem
+o aceite específico mantêm somente o texto local. A busca não envia o texto de arquivos,
+comandos, URLs, anexos ou mensagens detectadas como internas. A retirada de termos e os
+filtros de segredos são precauções e não tornam o pedido anônimo.
+
+A busca local exige dois termos, uma consulta de termo único ou a presença do
+identificador pesquisado. Se a busca não trouxer evidência e houver autorização, o
+Qwen pode sugerir a primeira nota com cosseno de ao menos 0,65 e distância de ao
+menos 0,04 para a segunda, quando houver. Os limites são experimentais.
+
+O objetivo é recuperar uma decisão sem inserir outra fala na conversa. Há no máximo uma
+tentativa por conversa e nenhuma fila para um turno posterior. Uma marca opaca local
+impede repetir a busca após reinício. O conteúdo da resposta é relido na entrega.
+[Provas dos canais por agente](harnesses.md#memória-no-primeiro-pedido-útil-13122026).
+
+## Sincronização da memória privada (13/12/2026)
+
+A sessão privada fornece ao dono o projeto atual. A ação `sync` em `POST /api/memory` exige
+essa sessão, sua vida e seu escopo. Só a conexão local direta ou um aplicativo aprovado
+por bilhete do Connect pode administrar a troca. A cadeia de aprovação exclui credenciais
+emitidas com a senha para servidores. O agente, o convidado e o Sonho não aprovam vínculos.
+
+Cada lado assina um cartão Ed25519 com os dois identificadores de máquina, escopo local,
+geração aleatória e chave pública X25519. O dono compara os códigos fora do transporte.
+O segredo da instalação fica separado da chave do cofre, no Secret Service ou Credential
+Manager. Sem chaveiro compatível não há troca. O par de cartões define o canal. HKDF
+separa as chaves por contexto. Cada envelope usa AES-256-GCM, nonce aleatório e assinatura
+sobre o contexto e o conteúdo cifrado. Sentido e finalidade fazem parte da autenticação.
+O recibo identifica o envelope que o destino aplicou. Os arquivos de autorização ficam
+fora da pasta de memória para que restaurar o acervo não restaure permissões revogadas.
+Uma restauração de toda a instalação, inclusive autorizações e chaveiro, exige revisar
+novamente os vínculos nas máquinas confiáveis.
+
+A rota de dono `POST /api/memory/exchange` aceita lotes da geração autorizada. O diário
+local encadeia cabeçalhos por hash. A mudança identifica a nota, as versões anteriores
+e a operação. Cada máquina encaminha o que incorporou, inclusive de outros pares
+autorizados. Quem assina é a máquina que remete o lote. Uma máquina autorizada a escrever
+pode alterar qualquer nota desse projeto. A relação de confiança é entre máquinas do
+dono. O protocolo não restringe outros poderes administrativos já concedidos no servidor.
+
+A transferência carrega os textos vigentes, metadados de origem, referências e marcadores
+de exclusão. O SQLite, os vetores, as transcrições e a fila de execução ficam locais.
+O teto é 180 KiB por lote antes de cifrar e 512 KiB por corpo HTTP. O destinatário grava
+as revisões Markdown, invalida o índice e persiste o cursor antes de confirmar. Uma
+interrupção deixa um registro de recuperação que a próxima abertura conclui. Uma lacuna
+devolve o último cursor contínuo. Se o hash divergir, o remetente volta ao início.
+Edições concorrentes continuam no histórico, com escolha explícita das alternativas.
+O marcador de exclusão continua no diário mesmo durante uma cópia completa.
+
+O Sonho identifica até 128 fontes por hashes do conteúdo portátil, além da evidência
+visível. Uma revisão recebida impede consolidar as mesmas versões de novo, inclusive se
+chegar durante a geração. Editar uma fonte ou desfazer a revisão volta a permitir análise.
+Duas rodadas inteiramente offline podem terminar de forma independente. Uma rodada sem
+achados não produz revisão para enviar. A sincronização não reserva nem executa tarefas.
+
+O intermediário recebe `POST /api/memory/deposit` somente após o dono habilitar o depósito.
+Cada sentido tem uma caixa derivada do segredo do par. O depósito guarda os envelopes
+e substitui o lote pelo recibo cifrado do destinatário. A origem mantém o cursor pendente
+até verificar esse recibo. A cota é 64 MiB ou 1.024 arquivos no total, com até 32 lotes
+pendentes por vínculo. A coleta descarta arquivos vencidos após sete dias na próxima
+rodada ou operação. Revogar tenta limpar as caixas. Se o depósito estiver indisponível,
+a expiração limita a retenção. Um intermediário que omite ou apaga lotes pode atrasar a
+entrega. A cópia local continua disponível para reenvio.
+
+## Decisões da equipe por projeto (13/12/2026)
+
+A beta é opcional. A ação `team` de `POST /api/memory` usa sessão, vida e escopo conferidos
+pelo servidor. Só o desktop local ou um app aprovado pelo Connect administra a associação.
+O dono escolhe o projeto e a organização. Criar o registro ou entrar com o cartão ativa
+explicitamente a entrada do Connect. O servidor que cria o registro é a autoridade e a
+associação do criador é a única com poderes administrativos. A lista de membros do Connect
+é necessária, mas a leitura ou a escrita depende ainda da permissão daquele projeto.
+A consulta `GET /v1/orgs/{slug}/members?membership=1` identifica cada associação.
+Uma resposta antiga, incompleta ou ambígua impede o acesso. Sair da empresa e voltar
+não restaura permissões anteriores. As contas comuns podem ler ou publicar, e a autoria
+também depende da associação vigente.
+
+O transporte usa apenas dois POSTs na entrada de convidados. `/api/team-memory/exchange`
+recebe a operação e `/api/team-memory/proof` confirma por HTTPS uma intenção em memória
+de até 30 segundos. O desafio é de uso único e vincula a operação, o projeto, as duas
+associações e os dois endereços. A prova pressupõe que o Connect encaminha cada host
+`--guest` exclusivamente à conta correspondente. Redirecionamentos ficam desligados.
+O transporte não usa a senha do servidor nem credenciais de convidado. O serviço confere
+a permissão antes de solicitar a prova e verifica novamente o diretório antes de concluir.
+
+O rascunho novo e o vínculo ficam em `memory/team-local/<escopo>.json`. A prévia envia
+só a impressão digital do texto validado. A confirmação verifica novamente o conteúdo,
+a conta, a empresa, o projeto, a revisão anterior e o público. Mudanças de acesso cancelam
+prévias pendentes. Uma prévia expira em dez minutos e a tela limpa o conteúdo em um minuto,
+sem consulta coletiva offline. O agente pode preparar uma nota privada, assim como o
+Sonho. A pessoa seleciona, revisa e confirma o texto na tela. Não há consulta coletiva
+automática pelo agente, para impedir que material restrito entre na captura privada.
+
+O registro usa `memory/projects/<projeto>/decisions.sqlite3` com índice FTS5 próprio e
+paginação de vinte decisões. A revisão substituída ou retirada sai do índice. A auditoria
+guarda autoria, revisão, sequência, horário e identificadores de integridade. Divergências
+de revisão ficam em até 1.024 registros de conflito, sem o texto recusado. Para recuperar
+um servidor preservando o registro, faça cópia consistente das pastas `projects` e
+`team-local` com o processo parado. Restaure-as com o servidor parado, confira as
+permissões e mantenha a associação original do administrador. Se o endereço mudou,
+reconecte e distribua o cartão novo. Restauração de backup pode desfazer revogações
+locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor.
+
+## Busca por significado na memória privada (13/12/2026)
+
+A API do dono em `/api/memory` usa `semantic_status` para a prévia e `semantic` para
+autorizar ou revogar. O aceite depende da vida e do projeto resolvidos no servidor, do
+acervo mostrado, da ativação da beta e do perfil exato. O MCP e a CLI podem consultar,
+mas não mudar a permissão. A pesquisa do aplicativo exige a confirmação ativa do projeto
+em `query_consent`. Assim, um cliente antigo não envia sem querer um rascunho ao voltar
+da leitura. O servidor resolve primeiro a chave OpenRouter vinculada a `memory_semantic` no
+cadastro central de Chaves de API (`api-keys.json`, `0600`) e, sem vínculo, mantém leitura
+somente-leitura da entrada legada `OpenRouter Memória` do Cofre local (política **Liberada**),
+sem copiar o segredo do Cofre para texto puro. A credencial não entra no ambiente dos agentes,
+nas preferências da memória, nos retornos HTTP nem no diário.
+
+A indexação usa lotes de até oito textos. A pendência vem da diferença entre as revisões
+vigentes e o índice, sem uma segunda cópia do texto em uma fila. Antes de aceitar a resposta,
+o servidor confere novamente a autorização, o lote e as revisões. Uma troca de geração
+descarta a resposta em trânsito. O banco `vectors.sqlite3` de cada projeto é descartável.
+As referências em construção coexistem com as publicadas até a troca transacional.
+Se uma nota mudar durante uma chamada paga, só os vetores cujos textos continuam vigentes
+são aproveitados. Se o envio ficar sem recibo, novas tentativas automáticas ficam suspensas
+até nova autorização. As autorizações em `memory/semantic.json` usam a geração do arquivo
+principal, cujo formato anterior continua válido. Uma divergência bloqueia o envio.
+Só há reaproveitamento quando o perfil e o hash do texto coincidem. Um perfil diferente
+exige novo aceite. Trocar o modelo que resume não altera o modelo dos vetores.
+
+O [Qwen3 Embedding 8B](https://huggingface.co/Qwen/Qwen3-Embedding-8B) recebe a instrução
+de recuperação só na consulta. A [API de embeddings](https://openrouter.ai/docs/api/api-reference/embeddings/create-embeddings)
+deve retornar o mesmo modelo, as posições dos textos e 4.096 valores finitos por item.
+A normalização L2 permite comparar os vetores por produto escalar. O pedido fixa
+`provider.zdr=true`, `data_collection=deny` e teto de US$ 0,02 por milhão de tokens de entrada
+no [roteamento do OpenRouter](https://openrouter.ai/docs/guides/routing/provider-selection).
+O cliente espera no máximo cinco segundos pelo vetor de uma busca explícita. O prazo de
+indexação é separado. A aplicação não muda de modelo para contornar falha ou falta de cota.
+
+### Comparação de recuperação
+
+O ensaio fixou antes das chamadas 32 notas fictícias de uma biblioteca e 32 perguntas
+em português, com uma nota correta por pergunta. Eram oito consultas literais, oito
+paráfrases, oito identificadores parecidos e oito perguntas sobre notas maiores com
+quatro seções cada. Essas oito notas tinham de 210 a 218 palavras. O teste avalia
+distratores, sem medir a qualidade no limite da janela do modelo.
+
+| Representação | Primeiro lugar | Entre as cinco primeiras | Vetores | Custo para indexar |
+| --- | ---: | ---: | ---: | ---: |
+| Texto (FTS5) | 16/32 | 16/32 | 0 | US$ 0 |
+| Nota inteira | 31/32 | 32/32 | 32 | US$ 0,00003825 |
+| Seções com título | 32/32 | 32/32 | 56 | US$ 0,00004050 |
+| Inteira e seções | 32/32 | 32/32 | 64 | US$ 0,00006828 |
+
+O FTS5 exige todos os termos e acertou as consultas literais e os identificadores.
+Na pergunta sobre retirada por outra pessoa, a nota inteira ficou em terceiro e o
+trecho relevante em primeiro. Foi a única diferença. O índice usa o título da nota e cada
+seção de nível 2, preserva o preâmbulo e mantém inteiro o texto sem divisões. Ignora
+subtítulos em blocos de código cercados. Agrupa títulos em excesso em até 64 grupos.
+Para não exceder o limite do lote, só então recorta uma unidade maior que 22.000 bytes
+com aproximadamente 512 bytes de sobreposição. A nota recebe a melhor pontuação de seus
+trechos. A fusão por posição recíproca, com constante 60, manteve os acertos. Os oito
+identificadores dispensaram consulta externa. Este conjunto pequeno não prevê a taxa
+de acerto de outros projetos.
+
+Com os vetores reais já coletados, a prova do servidor Rust em debug pela rota HTTP em
+memória acertou as 32 perguntas na primeira posição. O SQLite vetorial ocupou 987.136 bytes.
+Os sete lotes locais levaram 71 ms. A mediana das consultas sem rede foi 12,1 ms e o
+percentil 95 foi 12,9 ms. A prova completa usou 0,61 s de CPU. O RSS do processo de teste
+passou de 148,6 para 191,9 MiB, incluindo código e bibliotecas carregados. A parcela anônima
+cresceu 128 KiB. Essas leituras de processo não isolam o consumo de um servidor em produção.
+
+Na comparação externa, 19 respostas com 96 vetores únicos registraram 7.829 tokens e
+US$ 0,00007829. Uma tentativa excedeu o prazo sem recibo. Os custos da tabela reaproveitam
+os mesmos textos e não devem ser somados. Nas oito consultas avulsas a mediana de rede foi
+2,23 s e o máximo foi 11,32 s. Duas ultrapassaram cinco segundos. A classificação acima
+usou vetores disponíveis e o aplicativo volta ao texto quando o prazo vence.
+
+## Memória privada do Hangar (13/12/2026)
+
+A beta usa a pasta do dono no servidor. A chave do projeto distingue origens Git, forks e
+pastas locais. Worktrees e origens equivalentes usam a mesma chave. Vincular uma pasta sem
+Git exige ação do dono e não move arquivos. A pasta de trabalho vem da sessão descoberta
+pelo servidor. Um cliente do dono começa com uma busca por sessão e vida e devolve o
+`scope_id` recebido nas operações seguintes. Mudança de projeto invalida a tela antiga.
+O agente apresenta a identidade local e nunca indica outro projeto. A rota `/api/memory`
+e a configuração em `/api/memory/config` ficam fora da porta dos convidados.
+
+A fonte de verdade fica em `~/.hangar/memory/private/<projeto>/` como um bundle **OKF v0.2** com
+repositório Git local: um único `<id>.md` por nota ativa (frontmatter YAML OKF v0.2 com `type`,
+`title`, `description`, `status`, `generated`, `sources` e bloco de extensão `hangar:` + corpo
+Markdown), `index.md` (`okf_version: "0.2"`) e `log.md`. A gravação compara `expected_revision`
+sob trava e cria um commit no Git local, registrando refs internas (`refs/hangar/notes/<id>/rev/<n>`,
+`deleted`, `undone/<n>`) sem duplicar arquivos de revisão no diretório. Em conflito, o cliente
+recarrega a nota antes de editar. A marca de exclusão impede leitura e reindexação mesmo após
+reconstrução do índice ou `git pack-refs`. O desfazer de uma importação remove o arquivo do
+working tree mantendo a revisão no Git para permitir uma reimportação explícita. O arquivo
+`index.sqlite3` (ignorado no `.gitignore`) contém a busca FTS5 e os vínculos. Com o servidor
+parado, remover apenas esse índice faz a próxima busca reconstruí-lo. Uma interrupção entre a
+invalidação e a publicação do Markdown deixa a releitura pendente. As relações entre notas usam
+links Markdown padrão do OKF (`[Título](/<id>.md)`), preservando o destino ao trocar o título.
+Evidência declarada ainda requer conferência. A busca corrente exclui revisões inválidas,
+superadas e conflitantes.
+
+Resumos são opcionais. O modo manual dispensa modelo. A captura automática considera sessões
+gerenciadas abertas após a escolha do destino. O lote leva o resumo atual e até 96 eventos
+novos em até 16.000 bytes de texto. A verificação a cada 30 segundos tenta concluir após dois
+minutos de inatividade, na compactação ou ao encher o lote. O encerramento dispõe de até dois
+segundos para registrar a pendência com a identidade e os metadados da conversa.
+O servidor confere a geração, a pausa, o projeto inicial, o tamanho e a data do arquivo
+antes de retomar o lote sem a sessão aberta. Esses limites são experimentais. O cursor observado e o
+resumido são distintos para permitir repetição após falha. A troca de configuração invalida o
+trabalho anterior. Se a API mudar durante a pausa da beta, religar volta ao modo manual.
+O Sonho compara as fontes lidas antes de publicar uma síntese separada. Desfazer só alcança a
+revisão que a rodada criou. A troca de destino e a gravação antiga usam a mesma trava.
+
+Na prova com diretórios temporários, excluir o índice preservou as notas e exclusões.
+A revisão encontrou exposição pelo Arquivo e pela Busca após mudança de vida. A proteção
+passou a acompanhar a chave e o identificador da conversa, inclusive o UUID nos nomes
+datados de Pi e omp. A entrega de conteúdo e a concessão de acesso usam a mesma trava.
+Enquanto a mudança de máquina não propaga essa restrição, a saída de uma conversa
+que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo.
+A proteção vale nas rotas do Hangar. Quem executa comandos com a conta do dono ainda tem
+as permissões dessa conta no sistema de arquivos.
+
+## Camadas da memória privada (15/12/2026)
+
+Além do projeto, a memória da beta tem duas camadas que valem fora dele: **Pessoal**
+(preferências e regras do dono, em qualquer projeto e agente) e **Conhecimento** (referência
+reutilizável por tema). Cada uma é um acervo OKF próprio, em `private/_pessoal` e
+`private/_conhecimento`, registrado com um ID fixo (`fingerprint("layer:pessoal")` e
+`fingerprint("layer:conhecimento")`). O `_` inicial nunca sai do nome de pasta de um projeto, então
+não há colisão, e o link entre camadas tem o mesmo caminho em toda máquina. Ler uma camada vazia
+não cria a pasta. As ferramentas dos agentes citam as notas das camadas pelo ID qualificado
+(`pessoal:decisions/x`, `conhecimento:<tema>/x`); a nota do projeto segue sem prefixo. O tema do
+Conhecimento é um segmento só e não pode repetir o nome de uma categoria.
+
+Quem mantém as camadas são os agentes e o Sonho, sem manutenção humana arquivo a arquivo.
+
+- **Abertura:** três blocos, Pessoal, Projeto e Conhecimento, num teto de 9.500 caracteres. O
+  Claude Code aceita até 10.000 no `additionalContext`; acima disso o modelo só vê uma prévia de
+  2.000. A Pessoal entra como índice (título e primeira frase), até 6.000 caracteres; o Projeto vai
+  até 8.500 somados; o Conhecimento traz as notas dos temas da pasta, lidos na raiz do Git e nas
+  subpastas do primeiro nível, e uma linha com os outros temas. Bloco cortado termina avisando que
+  há mais notas na busca.
+- **Ferramentas:** `memory_search` do agente procura nas três camadas e marca a camada de cada
+  acerto; `read`, `history`, `save` e `forget` aceitam o ID qualificado; `memory_save` recebe
+  `layer` e, no Conhecimento, `topic` obrigatório. A resposta do save traz até cinco notas parecidas
+  das três camadas, com o caminho relativo pronto para o link.
+- **Primeiro pedido:** a busca automática põe os acertos do projeto na frente, completa com os das
+  camadas até dois e traz até duas notas ligadas a eles, um nível só.
+- **Importação do Claude:** o tipo `user` vai para a Pessoal; nas pastas da home do usuário, as
+  regras (`feedback`) também, e o resto vai para o Conhecimento no tema `geral`. O
+  `rules/memoria-do-usuario.md` de cada conta escolhida entra na Pessoal, uma nota por seção `## `;
+  o `rules/` de uma conta que é link para o de outra só é seguido dentro da home, e cada arquivo
+  real é lido uma vez. A cópia que uma importação anterior deixou no projeto fica superada, com link
+  para a nota da camada. Reimportar não duplica.
+- **Rota do dono:** `POST /api/memory/layer` com `preview`, `import` e `undo`, para trazer um
+  pacote OKF ou Markdown (como a exportação do ai-memory) direto numa camada. O agente recebe 403.
+  O desfazer apaga o lote da camada e devolve ao projeto as cópias que ele tinha superado, salvo a
+  cópia editada depois da troca.
+- **Sonho:** as camadas são revisadas como projetos e ficam ligadas enquanto o Sonho de algum
+  projeto estiver, salvo se o dono desligar a camada. A revisão de um projeto recebe o catálogo das
+  camadas (até 64 notas e 16 KB, as que mais dividem palavras com o lote primeiro) e pode elevar uma
+  nota: a cópia nasce na camada, com a origem no `evidence`, e a original fica superada com link
+  para ela. Nota com o mesmo título já na camada vira link, sem cópia; Conhecimento sem tema é
+  descartado. Link e substituição aceitam o ID do catálogo como destino. O Desfazer confere o
+  projeto e cada camada da rodada antes de gravar em qualquer um. A revisão de uma camada não tem
+  catálogo nem elevação.
+
+Limites deste passo: as camadas ficam só na máquina em que foram gravadas, porque a sincronização
+nasce da sessão de um projeto; o Kimi não recebe a memória; o Antigravity fica só com a abertura e
+a consulta explícita; as telas do dono buscam só no projeto; e, enquanto o `memoria-do-usuario.md`
+estiver na pasta `rules/` da conta, o Claude Code o carrega e o conteúdo fica nos dois lugares.
+
 ## Sonho da memória (13/11/2026)
 
 Fontes: o vídeo "A Anthropic revelou como faz os agentes do Claude corrigirem a própria memória
@@ -7438,6 +7893,17 @@ consumo sessão por sessão, no nativo e no Expo.
     reservas). Servidor e app já têm parte própria e só emprestam os filhos; o que entra nos auxiliares
     sai dos programas de fora.
   - **Agentes** = soma de `by_provider` − canos.
+    O `codex app-server` compartilhado pela conta (sessões Codex sem terminal no pool) não é de sessão
+    nenhuma (13/12/2026): cada comando que o Codex roda leva no ambiente o `CP_SESSION_KEY` da conversa
+    (`shell_environment_policy.set`), e o primeiro processo abaixo do cano com a chave de uma sessão do pool
+    vai, com os descendentes, para a linha dela. O app-server e os MCPs dele (sem chave) somam no provedor
+    `codex` e no grupo `codex_app_server`, portanto na faixa Agentes, fora de qualquer linha de sessão; o
+    cano do pool fica na faixa Hangar, como os outros. Antes, todos os sidecars do pool traziam o mesmo cano
+    como raiz e a primeira sessão levava a árvore inteira (uma sessão parada mostrou 840 % de CPU de um
+    emulador e de um build de outras duas). O ambiente se lê pelo `sysinfo` (Linux `/proc/<pid>/environ`,
+    macOS `KERN_PROCARGS2`, Windows pelo bloco do processo), só dos processos abaixo dos canos dos pools que
+    ainda não mostraram a chave, relido a cada rodada só no primeiro minuto do processo (lido entre o `fork`
+    e o `exec` ele ainda é o do app-server); sem leitura, o comando fica com o pool, nunca com a sessão errada.
   - **Resto do PC** = memória usada da máquina − Hangar − Agentes, com piso zero: o RSS somado conta
     memória compartilhada e passaria do total.
 - **Unidades de CPU fixas no contrato.** Faixas (`Share.cpu_pct`, `BandPoint`) e `HostBlock.cpu_pct` em
@@ -7598,6 +8064,14 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   fluxo para os papéis dele.
 
 ## Telemetria anônima: só o dono, lista fechada, envio diário (26/11/2026)
+
+- **Origem da mensagem (12/12/2026).** O retorno automático da filha e o recado explícito usam
+  o mesmo prefixo `[de: …]`. A sessão de convidado também pode usar o token do dono pelo CLI.
+  Por isso a classificação vem do produtor e a prova de propriedade é independente. A entrada
+  aceita na fila pode ter `delivered=false`, ser promovida, integrar um lote ou reaparecer no
+  histórico. O teste `message_source_terminal_one_echo_two_identical_inputs_both_orders` verifica
+  que o eco do app e duas digitações iguais somam três envios, inclusive com o recibo fora de ordem.
+  O painel mantém os pacotes anteriores em “Sem classificação”.
 
 - **Para que.** Saber quantos donos e máquinas usam o Hangar, como as máquinas se ligam, quais
   recursos são usados, quais erros a pessoa vê e se uma versão ficou mais lenta. Só fatos do próprio

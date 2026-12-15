@@ -55,7 +55,7 @@ impl Hangar {
             .on_click(cx.listener(move |this, _, window, cx| this.show_news_page(button_id.clone(), true, window, cx)));
         // O botão é o caminho do teclado; a linha inteira atende o clique do mouse.
         setting_row(false, guide::kind_icon(&item.kind), title, description, true, view.into_any_element())
-            .id(SharedString::from(format!("updates-row-{}", item.id))).cursor_pointer().hover(|el| el.bg(theme::hover()))
+            .id(SharedString::from(format!("updates-row-{}", item.id))).cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.show_news_page(row_id.clone(), true, window, cx)))
             .into_any_element()
     }

@@ -4,9 +4,10 @@ import { useState } from "react";
 import { BarList, Block, Empty, Group, Num, Section, useQ, matches } from "@/components/kit";
 import { DailyArea, StackedDays } from "@/components/charts";
 import { AGENT_COLOR, AgentLogo, agentKey, agentName, type AgentKey } from "@/lib/agents";
+import type { MessageSource } from "@/lib/messageSources";
 import { TOKEN_BAND_LABEL, TOKEN_BANDS, TOKEN_KIND_LABEL, TOKEN_KINDS } from "@/lib/responses";
 import { effortColor, effortLabel, effortRank, type Derived } from "@/lib/derive";
-import { fmt, pct, pct0, quantity, upper } from "@/lib/format";
+import { fmt, fullDay, pct, pct0, quantity, upper } from "@/lib/format";
 import { AGENTS, EVENTS, FEATURE_ICON, MODEL_LABEL, TOOLS, VALUES, type IconName } from "@/lib/labels";
 import { section } from "@/lib/sections";
 import { cn } from "@/lib/utils";
@@ -16,6 +17,63 @@ const ICONS: Record<IconName, LucideIcon> = { search: Search, send: Send, reply:
   key: Key, x: X, globe: Globe, users: Users, refresh: RefreshCw, terminal: SquareTerminal, plus: Plus, external: SquareArrowOutUpRight, filePen: FilePen,
   file: FileText, check: Check, chat: MessageCircle, wrench: Wrench, zap: Zap };
 const Ico = ({ name }: { name: IconName }) => { const I = ICONS[name] ?? Zap; return <I className="size-4" strokeWidth={1.75} />; };
+
+const SOURCE_COLOR: Record<MessageSource, string> = { person: "#45c2a8", hangar: "#8b93f0", agent: "#e8b45a", unknown: "#958d92" };
+
+function MessageSources({ d }: { d: Derived }) {
+  const keys = d.messageSources.map(item => item.key);
+  return (
+    <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+      <Block title="Quem enviou as mensagens" explain={EVENTS.message_sent[2]} className="xl:order-last"
+        items={d.messageSources} text={item => VALUES.sent_by[item.key]}>
+        {shown => (
+          <>
+            <ul className="divide-y">
+              {shown.map(({ key, count, share }) => (
+                <li key={key} className="grid min-h-10 grid-cols-[auto_minmax(0,1fr)_auto_52px] items-center gap-2 text-[13px]">
+                  <span className="size-2.5 rounded-full" aria-hidden="true" style={{ background: SOURCE_COLOR[key] }} />
+                  <span>{VALUES.sent_by[key]}</span>
+                  <Num value={count} className="font-medium" />
+                  <span className="text-right text-muted-foreground tabular">{pct.format(share)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-[13px] font-medium sm:hidden">Total do período · <Num value={d.messages} /></p>
+            {d.legacyMessages > 0 && (
+              <p className="text-[12.5px] text-muted-foreground">
+                Em “Sem classificação”, {quantity(d.legacyMessages, "envio veio", "envios vieram")} de versões que não informavam a origem.
+                {" "}As versões novas contam mais tipos de envio. Evite comparar períodos com versões diferentes.
+              </p>
+            )}
+          </>
+        )}
+      </Block>
+      <Block title="Mensagens por origem e dia" explain="Cada cor identifica quem enviou a mensagem. A altura mostra o total do dia.">
+        <table className="sr-only">
+          <caption>Mensagens por origem e dia</caption>
+          <thead>
+            <tr>
+              <th scope="col">Data (UTC)</th>
+              <th scope="col">Total</th>
+              {keys.map(key => <th key={key} scope="col">{VALUES.sent_by[key]}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {d.sourceDays.map(row => (
+              <tr key={row.day}>
+                <th scope="row">{fullDay(row.day)}</th>
+                <td>{fmt.format(row.total)}</td>
+                {keys.map(key => <td key={key}>{fmt.format(row[key] ?? 0)}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <StackedDays rows={d.sourceDays} keys={keys}
+          color={k => SOURCE_COLOR[k]} name={k => VALUES.sent_by[k]} height={230} />
+      </Block>
+    </div>
+  );
+}
 
 export function Agents({ d }: { d: Derived }) {
   const s = section("agents");
@@ -29,7 +87,8 @@ export function Agents({ d }: { d: Derived }) {
   const visible = ranked.filter(k => matches(q, agentName(k) + " " + k));
   return (
     <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon} aside={<Big value={d.messages} note="mensagens enviadas" />}>
-      {!sum ? <Block title="Mensagens por dia"><Empty>Nenhuma mensagem enviada no período.</Empty></Block> : (
+      {d.messages ? <MessageSources d={d} /> : <Block title="Mensagens enviadas"><Empty>Nenhuma mensagem enviada no período.</Empty></Block>}
+      {sum > 0 && (
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
           <Block title="Mensagens por dia" explain="Cada cor é um agente; a altura é o total do dia. Toque num agente ao lado para destacá-lo.">
             <StackedDays rows={d.agentDays} keys={d.agents} color={k => AGENT_COLOR[k]} name={agentName} focus={focus} height={280} />

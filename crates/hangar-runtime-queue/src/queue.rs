@@ -408,6 +408,8 @@ pub enum Action {
     Claim { min_ts:f64, limit:Option<usize>, entry_id:Option<String> },
     ClaimBatch { min_ts:f64 },
     SetDelivered { entry_id:String, value:bool, steered:bool },
+    /// A entrada entregue que o agente não chegou a ler volta a esperar a vez, para a drenagem levá-la de novo.
+    Requeue { entry_id:String },
     Abandon { entry_id:String },
     GiveUp { entry_id:String },
     /// Entregue há mais de `grace` s e sem prova vira desistida; o prazo conta do despacho (`dispatched_ts`) ou da
@@ -484,7 +486,49 @@ impl Drop for Store {
 #[derive(Clone, Copy)]
 pub struct DeliveryObserver {
     pub tracks: fn(&str) -> bool,
+    pub appended: fn(&str),
     pub delivered: fn(&str, &str, bool, Option<f64>),
+    pub dispatch: fn(&State, &str, Option<u64>),
+}
+
+fn appended_id(action: &Action) -> Option<String> {
+    match action {
+        Action::Append { entry_id, .. } | Action::AppendConversation { entry_id, .. } => entry_id.clone(),
+        _ => None,
+    }
+}
+
+enum DispatchUpdate {
+    Operation(String),
+    Confirmed(String, u64),
+    GiveUpUnproved,
+}
+
+impl DispatchUpdate {
+    fn of(action: &Action) -> Option<Self> {
+        match action {
+            Action::GiveUp { entry_id: id } | Action::Abandon { entry_id: id }
+                | Action::BeginDispatch { id, staged: false, .. } | Action::MarkWriting { id, .. }
+                | Action::Finish { id, status: Status::Deferred | Status::Rejected, .. } => Some(Self::Operation(id.clone())),
+            Action::ConfirmOccurrence { id, proof } => Some(Self::Confirmed(id.clone(), proof.occurrence.offset)),
+            Action::ConfirmLegacy { entry_id, occurrence, .. } => Some(Self::Confirmed(entry_id.clone(), occurrence.offset)),
+            Action::GiveUpUnproved { .. } => Some(Self::GiveUpUnproved),
+            _ => None,
+        }
+    }
+
+    // Só o resultado da ação sabe quais entradas venceram nesta gravação.
+    fn entries(self, result: &Value, mut emit: impl FnMut(String, Option<u64>)) {
+        match self {
+            Self::Operation(id) => emit(id, None),
+            Self::Confirmed(id, offset) => if result == true { emit(id, Some(offset)); },
+            Self::GiveUpUnproved => {
+                for id in result["given_up"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    emit(id.into(), None);
+                }
+            }
+        }
+    }
 }
 
 use hangar_core::fs::{QueueRefusal, invalid};
@@ -752,6 +796,8 @@ impl Store {
         let mut next_held = was_held;
         let mut need_projection_readonly = false;
         let mut hints = Vec::with_capacity(actions.len());
+        let mut dispatches = Vec::new();
+        let mut appended = Vec::new();
 
         for (call_id, action) in actions {
             if call_id.is_empty() {
@@ -803,7 +849,12 @@ impl Store {
                 apply(&mut state, Action::Recover, clock, &call_id)?;
                 recovered = true;
             }
+            let update = self.observer.and_then(|_| DispatchUpdate::of(&action));
+            if let Some(id) = self.observer.and_then(|_| appended_id(&action)) { appended.push(id); }
             let result = apply(&mut state, action, clock, &call_id)?;
+            if let Some(update) = update {
+                update.entries(&result, |id, offset| dispatches.push((id, offset)));
+            }
             if !readonly {
                 let seq = state.next_seq;
                 state.next_seq += 1;
@@ -841,6 +892,10 @@ impl Store {
             self.fenced = true;
             // `exec_batch` grava no SQLite (sem fsync, `NORMAL`) antes de publicar projeção ou retornar.
             self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, crate::wal::Urgency::Immediate)?;
+            if let Some(observer) = self.observer {
+                for id in appended { (observer.appended)(&id); }
+                for (id, offset) in dispatches { (observer.dispatch)(&next_state, &id, offset); }
+            }
             if let Some(observer) = self.observer && (observer.tracks)(&next_state.name) {
                 for row in newly_confirmed(&self.state, &next_state) {
                     (observer.delivered)(&next_state.name, row["text"].as_str().unwrap_or(""), row["steered"] == true, row_clock(row));
@@ -898,6 +953,8 @@ impl Store {
             apply(&mut state,Action::Recover,clock,call_id)?;
             recovered = true;
         }
+        let update = self.observer.and_then(|_| DispatchUpdate::of(&action));
+        let appended = self.observer.and_then(|_| appended_id(&action));
         let mut result = apply(&mut state, action, clock, call_id)?;
         // A recusa acontece antes do diário e da projeção: os membros continuam editáveis.
         if let Some(validate)=validate {
@@ -935,6 +992,10 @@ impl Store {
             let next_state = Arc::new(state);
             self.fenced = true;
             self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, urgency)?;
+            if let (Some(observer), Some(id)) = (self.observer, appended) { (observer.appended)(&id); }
+            if let (Some(observer), Some(update)) = (self.observer, update) {
+                update.entries(&result, |id, offset| (observer.dispatch)(&next_state, &id, offset));
+            }
             if let Some(observer) = self.observer && (observer.tracks)(&next_state.name) {
                 for row in newly_confirmed(&self.state, &next_state) {
                     (observer.delivered)(&next_state.name, row["text"].as_str().unwrap_or(""), row["steered"] == true, row_clock(row));
@@ -1449,6 +1510,21 @@ fn apply(state: &mut State, action: Action, clock: ClockSample, call_id: &str) -
                 else if !value { row.as_object_mut().unwrap().remove("steered"); }
             }
             Value::Null
+        }
+        Action::Requeue { entry_id } => {
+            if protected.contains(&entry_id) { return Err(invalid("entrega incerta não pode voltar para a fila")); }
+            let Some(row) = state.rows.iter_mut().find(|r| row_id(r) == entry_id && r["delivered"] == true && r["confirmed"] != true) else { return Ok(json!(false)) };
+            row["delivered"] = json!(false);
+            if let Some(fields) = row.as_object_mut() {
+                // O prazo de prova recomeça no despacho novo; a orientação perdida não é mais orientação.
+                for key in ["steered","consumed","desistiu","desistiu_ts","claimed_ts","dispatched_ts","attempt_ts"] { fields.remove(key); }
+            }
+            for op in state.operations.iter_mut().filter(|(key, op)| !key.starts_with(CALL_PREFIX) && op.entry_id.as_deref() == Some(entry_id.as_str())
+                && op.status == Status::Accepted).map(|(_, op)| op) {
+                op.status = Status::Deferred;
+                op.result = json!({"operation_id":op.id,"disposition":"deferred","payload":{"code":"requeued"}});
+            }
+            json!(true)
         }
         Action::Abandon { entry_id } => {
             if let Some(row) = state.rows.iter_mut().find(|r| row_id(r) == entry_id) {
@@ -2215,6 +2291,28 @@ mod headless_delivery_tests {
         assert_eq!(row(&store,"a")["delivered"],false,"reivindicada e nunca despachada ficou como entregue");
     }
 
+
+    #[test]
+    fn lost_steer_requeue_puts_a_delivered_entry_back_in_line() {
+        let dir=tempfile::tempdir().unwrap(); let mut store=store(&dir);
+        append(&mut store,"steer",10.0);
+        store.exec(1,"claim",clock(11.0),Action::Claim { min_ts:0.0,limit:None,entry_id:Some("steer".into()) }).unwrap();
+        store.exec(1,"prepare",clock(11.0),Action::Prepare { id:"steer".into(),payload:json!({"kind":"steer"}),entry_id:Some("steer".into()) }).unwrap();
+        store.exec(1,"begin",clock(11.0),Action::BeginDispatch { id:"steer".into(),wire_id:"w-steer".into(),staged:false }).unwrap();
+        store.exec(1,"finish",clock(11.5),Action::Finish { id:"steer".into(),status:Status::Accepted,result:json!({}) }).unwrap();
+        store.exec(1,"steered",clock(11.5),Action::SetDelivered { entry_id:"steer".into(),value:true,steered:true }).unwrap();
+        store.exec(1,"consumed",clock(11.5),Action::MarkConsumed { entry_ids:vec!["steer".into()] }).unwrap();
+
+        store.exec(1,"requeue",clock(200.0),Action::Requeue { entry_id:"steer".into() }).unwrap();
+        let waiting=row(&store,"steer");
+        assert_eq!(waiting["delivered"],false,"a entrada volta a esperar a vez");
+        assert!(waiting["steered"].is_null() && waiting["consumed"].is_null());
+        let claimed=store.exec(1,"claim-again",clock(201.0),Action::Claim { min_ts:0.0,limit:None,entry_id:None }).unwrap();
+        assert_eq!(claimed[0]["id"],"steer","a drenagem leva a mesma entrada de novo");
+        let op=store.exec(1,"prepare-again",clock(201.0),Action::Prepare { id:"steer".into(),payload:json!({"kind":"steer"}),entry_id:Some("steer".into()) }).unwrap();
+        assert_eq!(op["status"],"prepared","a operação aceita antes sai de novo como tentativa nova");
+    }
+
     #[test]
     fn steered_entry_never_gives_up() {
         // Decisão do usuário (paridade com o Python): orientação sem prova não vira "não chegou".
@@ -2248,6 +2346,45 @@ mod headless_delivery_tests {
         // O `result` local chegou antes do `Finish` da escrita.
         assert_eq!(store.exec(1,"local-confirm",clock(12.0),Action::Confirm { entry_ids:vec!["/cost".into()] }).unwrap(),json!(1));
         assert_eq!(row(&store,"/cost")["confirmed"],true);
+    }
+
+    #[test]
+    fn message_source_timeout_releases_only_expired_dispatches_after_commit() {
+        thread_local! { static NOTIFIED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) }; }
+        for batch in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = store(&dir);
+            for (id, ts) in [("first", 10.), ("second", 20.), ("recent", 90.)] {
+                store.exec(1, id, clock(ts), Action::Append {
+                    text: id.into(), delivered: true, ts: Some(ts), pre_transcript: false, entry_id: Some(id.into()),
+                }).unwrap();
+            }
+            let mut store = store.with_delivery_observer(DeliveryObserver {
+                tracks: |_| true,
+                appended: |_| panic!("desistência não é entrada"),
+                delivered: |_, _, _, _| panic!("desistência não é entrega"),
+                dispatch: |state, id, offset| {
+                    assert_eq!(offset, None);
+                    assert!(state.rows.iter().any(|r| r["id"] == id && r["desistiu"] == true && r["confirmed"] != true));
+                    NOTIFIED.with_borrow_mut(|ids| ids.push(id.to_owned()));
+                },
+            });
+            let timeout = || Action::GiveUpUnproved { now: 100., grace: 60. };
+            if batch {
+                let aborted = vec![("expire".into(), timeout()), (String::new(), Action::Load)];
+                assert!(store.exec_batch(1, clock(100.), aborted).is_err());
+                NOTIFIED.with_borrow(|ids| assert!(ids.is_empty()));
+            }
+            for _ in 0..2 {
+                let result = if batch {
+                    store.exec_batch(1, clock(100.), vec![("expire".into(), timeout())]).unwrap().remove(0)
+                } else {
+                    store.exec(1, "expire", clock(100.), timeout()).unwrap()
+                };
+                assert_eq!(result["given_up"], json!(["first", "second"]));
+            }
+            assert_eq!(NOTIFIED.take(), ["first", "second"], "batch={batch}");
+        }
     }
 
     #[test]

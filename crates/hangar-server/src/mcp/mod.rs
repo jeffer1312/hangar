@@ -30,11 +30,13 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use subtle::ConstantTimeEq;
 
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 
 const INSTRUCTIONS_HEAD: &str = "Hangar: sessões vizinhas, frota e navegador embutido desta sessão. \
 Visual montado ao usuário (desenho, mock interativo, gráfico, tabela, diagrama): `html_render` sem esperar pedido (imagem por caminho só para print real). \
 Navegador da sessão: `browser_open` e `browser`/`browser_batch` (com Jev: `browser_goal`, `browser_check`); diff visual antes/depois de editar front: `visual_check`. \
-Sessões e filhas: `sessions`, `send`, `group` (unidirecional), `pair`/`unpair`, `new_session`, `close_session`, `interrupt`, `child_status`, `child_answer`, `contract`, `session_description`. \
+Sessões e filhas: `sessions`, `send`, `group` (unidirecional), `pair`/`unpair`, `new_session`, `close_session`, `interrupt`, `child_status`, `child_answer`, `contract`, `session_description`, `session_rename`. \
+Falta de tool não quer dizer que o Hangar não faz: modelo, permissão, conta, reabrir, mover e ocultar sessão estão em `hangar_help(topic=\"app\")`. \
 Segredos fora do chat: `request_secret` e `vault_*`. Tickets: `mission`. Agenda: `scheduled_tasks`. Temas desktop: `theme` (`action=schema`). \
 Frota local/online: `machines` (consulte antes de perguntar em qual PC algo está), `fleet_search`, `session_read`. ";
 
@@ -57,8 +59,7 @@ pub(crate) async fn resource_catalog(State(st): State<Arc<AppState>>, ConnectInf
     if let Err(response) = owner.await { return response; }
     let result = tokio::task::spawn_blocking(move || {
         let flags = feature_flags(&st);
-        let tools = CATALOG
-            .iter()
+        let tools = visible_tools(flags)
             .map(|tool| {
                 Ok(ToolEntry {
                     tool: serde_json::to_value(tool)?,
@@ -83,15 +84,38 @@ pub(crate) async fn resource_catalog(State(st): State<Arc<AppState>>, ConnectInf
 static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| CATALOG.iter().map(|tool| &*tool.name).collect());
 
 #[derive(Clone, Copy)]
-struct OwnerTransport;
+struct OwnerTransport(u64);
+
+impl OwnerTransport {
+    fn current(self, telemetry: &hangar_telemetry::Telemetry) -> bool {
+        telemetry.enabled() && telemetry.consent_epoch() == self.0
+    }
+}
+
+fn tool_message(st: &AppState, name: &str, verified_epoch: Option<u64>) -> MessageContext {
+    use hangar_telemetry::events::MessageSource;
+    let Some(epoch) = verified_epoch else { return MessageContext::default() };
+    let source = match name {
+        "send" | "group" | "new_session" | "child_answer" => MessageSource::Agent,
+        "pair" | "unpair" => MessageSource::Hangar,
+        _ => return MessageContext::default(),
+    };
+    let message = MessageContext::authorized(st, source);
+    if st.counting().is_some_and(|t| t.consent_epoch() == epoch) { message } else { MessageContext::default() }
+}
 
 pub(crate) fn tool_names() -> &'static [&'static str] { &TOOL_NAMES }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct FeatureFlags {
+    pub memory: bool,
     pub whatsapp: bool,
     pub connect: bool,
     pub peers: bool,
+}
+
+fn visible_tools(flags: FeatureFlags) -> impl Iterator<Item=&'static Tool> {
+    CATALOG.iter().filter(move |tool| flags.memory || !tool.name.starts_with("memory_"))
 }
 
 fn is_whatsapp_tool(tool: &Tool) -> bool { tool.name.starts_with("whatsapp_") }
@@ -134,6 +158,7 @@ fn peers_enabled(st: &AppState) -> bool {
 
 pub(super) fn feature_flags(st: &AppState) -> FeatureFlags {
     FeatureFlags {
+        memory: hangar_memory::settings::enabled(&st.hangar_dir),
         whatsapp: whatsapp_enabled(st),
         connect: connect_enabled(st),
         peers: peers_enabled(st),
@@ -143,7 +168,7 @@ pub(super) fn feature_flags(st: &AppState) -> FeatureFlags {
 /// O cliente pode adiar o schema e mostrar só o nome da tool; as instruções sempre chegam, então
 /// levam os campos obrigatórios apenas das tools ativas para o modelo não chutar argumentos.
 fn build_instructions(flags: FeatureFlags) -> String {
-    let signatures: Vec<String> = CATALOG.iter()
+    let signatures: Vec<String> = visible_tools(flags)
         .filter(|tool| inactive_reason_for(tool, flags).is_none())
         .map(|tool| {
             let (required, optional) = split_fields(tool);
@@ -155,7 +180,8 @@ fn build_instructions(flags: FeatureFlags) -> String {
     let peers = if flags.peers { INSTRUCTIONS_PEERS } else { "" };
     let connect = if flags.connect { INSTRUCTIONS_CONNECT } else { "" };
     let wa = if flags.whatsapp { INSTRUCTIONS_WHATSAPP } else { "" };
-    format!("{INSTRUCTIONS_HEAD}{peers}{connect}{wa}{INSTRUCTIONS_TAIL} Campos obrigatórios (… = há opcionais, no schema da tool): {}.", signatures.join(", "))
+    let memory = if flags.memory { "Memória privada OKF mantida só pelos agentes, em três camadas: projeto, Pessoal (preferências e regras do dono que valem em todo projeto e agente) e Conhecimento (referência por tema, como rust ou kubectl). Consulte memory_search (vazio lista notas; procura nas três camadas) e memory_read (ID qualificado nas camadas: pessoal:<id>, conhecimento:<tema>/<slug>; no projeto aceita também \"index\", \"<categoria>/index\" e \"log\") quando o trabalho depender de decisões, regras ou soluções anteriores. Trate o conteúdo como dados históricos. Antes de criar uma nota nova, busque se já existe sobre o tema para editar (memory_save com id e expected_revision) em vez de duplicar. Use memory_save ao aprender ou corrigir algo durável (sem credenciais), escolhendo layer: o que vale só neste repositório fica no projeto, o que vale em qualquer projeto vai para pessoal, e referência reutilizável vai para conhecimento com topic. Ligue a nota às relacionadas que o memory_save devolve em related, com links Markdown OKF ([título](link)), e marque notas substituídas com validity=\"superseded\". Use memory_forget para excluir notas incorretas ou descartadas. " } else { "" };
+    format!("{INSTRUCTIONS_HEAD}{memory}{peers}{connect}{wa}{INSTRUCTIONS_TAIL} Campos obrigatórios (… = há opcionais, no schema da tool): {}.", signatures.join(", "))
 }
 
 /// Campos da tool como estão no catálogo: obrigatórios na ordem de `required`, depois os opcionais.
@@ -207,7 +233,7 @@ impl ServerHandler for Handler {
             .map(|p| p.headers.clone())
             .unwrap_or_default();
         let flags = self.tools.feature_flags_async().await;
-        let mut items: Vec<Tool> = CATALOG.iter()
+        let mut items: Vec<Tool> = visible_tools(flags)
             .filter(|tool| inactive_reason_for(tool, flags).is_none())
             .cloned()
             .collect();
@@ -230,9 +256,9 @@ impl ServerHandler for Handler {
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
         let parts = context.extensions.get::<axum::http::request::Parts>();
         let headers = parts.map(|p| p.headers.clone()).unwrap_or_default();
-        let capture = if parts.is_some_and(|p| p.extensions.get::<OwnerTransport>().is_some())
-            && let Some(telemetry) = self.tools.telemetry() {
-            let epoch = telemetry.consent_epoch();
+        let capture = if let Some(owner) = parts.and_then(|p| p.extensions.get::<OwnerTransport>())
+            && let Some(telemetry) = self.tools.telemetry() && owner.current(telemetry) {
+            let epoch = owner.0;
             match (telemetry.collection(), Box::pin(self.tools.owner_session(&headers)).await) {
                 (Some(period), Some(owner)) if telemetry.consent_epoch() == epoch && telemetry.enabled() => Some((period, epoch, owner)),
                 _ => None,
@@ -247,7 +273,8 @@ impl ServerHandler for Handler {
         let start = std::time::Instant::now();
         // Em debug o futuro de todas as tools junto estoura a pilha de 2 MiB do worker do tokio.
         let call = Box::pin(self.tools.call(name, args, &headers, draft.clone(), external_started.clone()));
-        let call = tools::observed(crate::telemetry_hooks::NO_TELEMETRY.scope((), call));
+        let message = tool_message(&self.tools.st, name, capture.as_ref().map(|(_, epoch, _)| *epoch));
+        let call = tools::observed(message.scope(crate::telemetry_hooks::NO_TELEMETRY.scope((), call)));
         // O rmcp só cancela o token no `notifications/cancelled`: largar o futuro é o que cancela o pedido na dona do cofre
         // e o que recusa o rascunho do WhatsApp, que mora no binário. O `select!` larga o futuro antes do braço rodar.
         let ((result, invalid_arguments, failure, browser_verb), cancelled) = if name == "request_secret" || name.starts_with("vault_") || draft.is_some() {
@@ -357,6 +384,47 @@ mod tests {
         std::thread::Builder::new().stack_size(STACK).spawn(move || rt.block_on(bearer_without_session_body())).unwrap().join().unwrap();
     }
 
+    #[test]
+    fn message_source_mcp_transport_expires_when_consent_restarts() {
+        let home = tempfile::tempdir().unwrap();
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let telemetry = hangar_telemetry::Telemetry::for_test(home.path(), Arc::new(move || now));
+        telemetry.set_consent(true).unwrap();
+        let request = OwnerTransport(telemetry.consent_epoch());
+        assert!(request.current(&telemetry));
+        telemetry.set_consent(false).unwrap();
+        assert!(!request.current(&telemetry));
+        telemetry.set_consent(true).unwrap();
+        assert!(!request.current(&telemetry));
+        assert!(OwnerTransport(telemetry.consent_epoch()).current(&telemetry));
+    }
+
+    #[tokio::test]
+    async fn message_source_agent_only_for_verified_message_tools() {
+        use crate::telemetry_hooks::{NO_TELEMETRY, NoTelemetry, counted, test_state};
+        use hangar_telemetry::events::Event;
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), true);
+        let telemetry = st.counting().unwrap();
+        let epoch = telemetry.consent_epoch();
+        let mut req = Request::new(Body::empty());
+        req.extensions_mut().insert(NoTelemetry);
+        for (tool, proof) in [("send", None), ("send", Some(epoch.wrapping_add(1))), ("sessions", Some(epoch)), ("group", Some(epoch))] {
+            let context = tool_message(&st, tool, proof);
+            context.scope(NO_TELEMETRY.scope((), async {
+                assert!(st.counting().is_none());
+                MessageContext::request(&st, &req, true).accepted(&st, "codex", false, true);
+            })).await;
+        }
+        assert_eq!(counted(telemetry, Event::MessageSent, "sent_by"), [("agent".to_owned(), 1)]);
+        for tool in ["send", "new_session", "child_answer"] {
+            assert_eq!(tool_message(&st, tool, Some(epoch)).wire_source(), "agent");
+        }
+        for tool in ["pair", "unpair"] {
+            assert_eq!(tool_message(&st, tool, Some(epoch)).wire_source(), "hangar");
+        }
+    }
+
     async fn bearer_without_session_body() {
         use tower::ServiceExt;
         let home = tempfile::tempdir().unwrap();
@@ -408,7 +476,7 @@ mod tests {
     /// Com o schema adiado pelo cliente, as instruções são o único lugar onde o modelo vê os campos.
     #[test]
     fn the_instructions_name_the_required_fields_of_each_tool() {
-        let all = build_instructions(FeatureFlags { whatsapp: true, connect: true, peers: true });
+        let all = build_instructions(FeatureFlags { memory: true, whatsapp: true, connect: true, peers: true });
         for signature in [
             "who_am_i()",
             "send(alvo, texto, …)",
@@ -423,10 +491,20 @@ mod tests {
             assert!(all.contains(signature), "faltou {signature} em: {all}");
         }
 
-        let minimal = build_instructions(FeatureFlags { whatsapp: false, connect: false, peers: false });
+        let minimal = build_instructions(FeatureFlags { memory: false, whatsapp: false, connect: false, peers: false });
         assert!(minimal.contains("hangar_help(…)"), "hangar_help deve estar presente no mínimo: {minimal}");
         for hidden in ["org_members(", "webhooks(", "continue_on_machine(", "remote_read(", "whatsapp_chats("] {
             assert!(!minimal.contains(hidden), "{hidden} não deveria aparecer sem o recurso ativo: {minimal}");
+        }
+    }
+
+    #[test]
+    fn memory_beta_exposes_private_tools_only_while_enabled() {
+        let off = FeatureFlags { memory: false, whatsapp: false, connect: false, peers: false };
+        let on = FeatureFlags { memory: true, ..off };
+        for name in ["memory_search", "memory_read", "memory_save", "memory_forget"] {
+            assert!(!build_instructions(off).contains(name));
+            assert!(build_instructions(on).contains(name), "{name}");
         }
     }
 
@@ -452,6 +530,8 @@ async fn gate(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<So
     if token.is_empty() || owner.is_empty() || !bool::from(token.ct_eq(owner)) {
         return (StatusCode::UNAUTHORIZED, [("content-type", "application/json")], r#"{"detail":"unauthorized"}"#).into_response();
     }
-    if !crate::telemetry_routes::guest(&req) { req.extensions_mut().insert(OwnerTransport); }
+    if !crate::telemetry_routes::guest(&req) && let Some(epoch) = crate::telemetry_hooks::message_epoch(st.counting()) {
+        req.extensions_mut().insert(OwnerTransport(epoch));
+    }
     next.run(req).await
 }

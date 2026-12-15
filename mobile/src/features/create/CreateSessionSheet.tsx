@@ -26,6 +26,7 @@ import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { antigravityAccountLabel } from '../accounts/antigravity';
 import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
 import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
+import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
 import { semEsforco } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
 import { useServers } from '../../stores/servers';
@@ -41,7 +42,7 @@ import { ProviderLogoTabs, ProviderTrack } from './ProviderChoice';
 import { DefaultChecks, useDefaultChecks } from './DefaultChecks';
 import { BranchPicker } from './BranchPicker';
 import { CodexContextControl, useCodexContextControl } from './CodexContextControl';
-import { NewConversation, type HomePresentation } from './NewConversation';
+import { AttachmentSlotContext, createAttachmentSlot, NewConversation, type AttachmentSlot, type HomePresentation } from './NewConversation';
 import { SPEED_TIERS, speedHint, speedLabel, type Tier } from '../pills/serviceTierControl';
 import { QuietPill } from './QuietPill';
 import { RowGroup, SettingRow } from './SettingRow';
@@ -109,6 +110,8 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
   const chosen = useRef(!!initial?.server);
   // Máquina pedida por quem abriu ou trocada à mão: a carga da pasta só oferece outra, sem marcá-la.
   const machinePicked = useRef(!!initial?.server);
+  const attachmentSlot = useRef<AttachmentSlot | null>(null);
+  attachmentSlot.current ??= createAttachmentSlot();
   const [suggestion, setSuggestion] = useState<PlacementSuggestion | null>(null);
   // A máquina escolhida na pílula vale só para onde a conversa nasce; o servidor ativo é das Configurações.
   const [machine, setMachine] = useState(() => {
@@ -148,9 +151,11 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
   // Sem a máquina da caixa na lista não há de onde ler as escolhas: o motivo aparece no lugar delas.
   if (layout === 'pair' && !target) return <Text style={styles.error} accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
   // No aceite a máquina é fixa: trocar só a rota (rede local, Connect) não pode apagar as escolhas.
-  return target ? <CreateSessionForm key={layout === 'pair' ? target.id : `${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
+  return target ? <AttachmentSlotContext.Provider value={attachmentSlot.current}>
+    <CreateSessionForm key={layout === 'pair' ? target.id : `${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
     machinePicked={machinePicked} suggestion={suggestion} onTouched={keepChoice} onClose={onClose} keyboardOffset={keyboardOffset} home={home} layout={layout} initialEngine={initialEngine}
     onPairBody={onPairBody} pairName={pairName} />
+  </AttachmentSlotContext.Provider>
     : home?.mode === 'sessions' ? <View style={{ flex: 1 }}>{home.sessions}</View>
       : <Text accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
 }
@@ -1457,7 +1462,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         ))}
       </View>
     </View>
-  ) : null;
+  ) : layout === 'conversation' ? <FirstChatTutorial serverId={active.id} /> : null;
 
   const blocked = contextBusy || retomando || !!retomavel || (!!picked && !codexReady);
   const branchBlocked = !!(worktree?.new_branch && branchTaken);

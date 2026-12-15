@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine as _;
-use gpui_windows::SurfaceTexture;
+use gpui_renderer_d3d11::SurfaceTexture;
 use serde_json::Value;
 
 use super::Event;

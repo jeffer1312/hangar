@@ -35,6 +35,7 @@ mod archive_list;
 mod ask_route;
 mod auth_unavailable;
 mod auto_report;
+mod bench_env;
 mod claude_models;
 mod cli_probe;
 mod client_api;
@@ -83,7 +84,6 @@ mod costs_report_unit;
 mod costs_routes;
 mod costs_session_unit;
 mod costs_uso_unit;
-mod device_install;
 #[cfg(unix)]
 mod devices;
 mod diag_client;

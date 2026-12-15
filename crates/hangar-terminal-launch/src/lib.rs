@@ -25,6 +25,11 @@ pub const CODE_MODE_ENV: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
 /// Variável que desliga a tela "This session belongs to another account" do Claude Code: valor `1` desliga.
 pub const ACCOUNT_DIALOG_ENV: &str = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG";
 
+/// A receita de relançamento distingue a escolha anterior da que a beta aplicou.
+pub const AUTO_MEMORY_ENV: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+pub const MEMORY_BETA_ENV: &str = "HANGAR_MEMORY_BETA";
+pub const PREVIOUS_AUTO_MEMORY_ENV: &str = "HANGAR_PREVIOUS_AUTO_MEMORY";
+
 /// Saída de um comando do multiplexador ou de um programa da abertura; `code: None` = não terminou no prazo ou não rodou.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MuxOutput { pub code: Option<i32>, pub stdout: String, pub stderr: String }
@@ -150,8 +155,9 @@ pub fn sandboxed(prefix: &[String], command: &[String], windows: bool) -> Vec<St
 /// O que só a sessão põe (ou a configuração do servidor, relida na abertura) e o que é
 /// segredo do servidor. Servidor tmux subido de dentro de outra sessão teria os dela; o pane sai sem
 /// os que esta não pôs por `-e`. As do motor são as que o `hangar-engine` exporta (`engines.env_de`).
-pub const NOT_INHERITED: [&str; 51] = [
+pub const NOT_INHERITED: [&str; 54] = [
     "CLAUDE_CODE_SUBAGENT_MODEL", CODE_MODE_ENV, ACCOUNT_DIALOG_ENV, "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS",
+    AUTO_MEMORY_ENV, MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV,
     "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "HANGAR_PLUGIN_URL", "HANGAR_PLUGIN_TOKEN",
     "HANGAR_CLAUDE_SETTINGS", "HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL",
     "JEV_TEXTO_BASE_URL", "JEV_TEXTO_API_KEY", "JEV_TEXTO_MODELO", "JEV_TEXTO_CMD",

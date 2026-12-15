@@ -1,0 +1,166 @@
+use super::*;
+use crate::store::{Draft, Kind};
+
+#[test]
+fn memory_first_prompt_only_uses_meaningful_owner_terms() {
+    for trivial in [
+        "",
+        "Oi!",
+        "dbPassword: exemploabc123",
+        "dbPasswd exemploabc123",
+        "minhaSenha exemploabc123",
+        "pode prosseguir",
+        "combinado",
+        "tudo certo",
+        "perfeito",
+        "access_token: exemploabc123",
+        "client_secret: exemploabc123",
+        "api-key testeprivado",
+        "sim, por favor",
+        "continua",
+        "pode seguir",
+        "ok, faça isso",
+        "thanks",
+        "tá bom",
+        "/clear",
+        "[de: teste] faça a transferência mensal",
+        "<system-reminder>algo sensível",
+        "consulte a senha token=segredo da conta",
+        "meu e-mail é teste@example.org",
+        "abra https://host/api/private",
+    ] {
+        assert!(useful(trivial).is_none(), "{trivial}");
+    }
+    assert!(useful(&"á".repeat(513)).is_none());
+    assert!(useful("LIV-417").is_some());
+    assert!(useful("corrigir LIV-498").unwrap().remote_query().is_none());
+    let prompt = useful("Por que o serviço de pagamentos usa retenção de comprovantes?").unwrap();
+    assert!(prompt.query.contains("pagamentos") && !prompt.query.contains('?'));
+}
+
+#[test]
+fn memory_first_prompt_local_chooses_evidence_and_revalidates_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let note = store
+        .save(Draft {
+            title: "Retenção de comprovantes".into(),
+            body: "Arquivar lotes dos pagamentos por ano.".into(),
+            kind: Kind::Decision,
+            ..Default::default()
+        })
+        .unwrap();
+    let query = useful("Como funciona a retenção dos comprovantes de pagamento?").unwrap();
+    let hits = select(&store, &query, None).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, note.id);
+    let body = render(&store, &hits, "claude", &[]).unwrap();
+    assert!(body.contains("Arquivar lotes") && body.contains(&note.id));
+    let repeated = render(&store, &hits, "claude", &[(note.id.clone(), note.revision)]).unwrap();
+    assert!(repeated.contains("memory_read") && !repeated.contains("Arquivar"));
+    assert!(
+        select(&store, &useful("comprovantes LIV-498").unwrap(), None)
+            .unwrap()
+            .is_empty()
+    );
+    let refs = render(&store, &hits, "codex", &[]).unwrap();
+    assert!(refs.contains("memory_read") && refs.contains(&note.id) && !refs.contains("Arquivar"));
+    // O Codex também recebe a abertura: a referência que ela já mostrou não se repete.
+    assert!(render(&store, &hits, "codex", &[(note.id.clone(), note.revision)]).unwrap().is_empty());
+    assert!(
+        render(&store, &hits, "pi", &[])
+            .unwrap()
+            .contains("hangar-send --memory read")
+    );
+    assert!(
+        select(
+            &store,
+            &useful("Onde comprar material para a reforma?").unwrap(),
+            None
+        )
+        .unwrap()
+        .is_empty()
+    );
+    store
+        .save(Draft {
+            id: Some(note.id.clone()),
+            expected_revision: 1,
+            title: "Outra".into(),
+            body: "Já mudou".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(render(&store, &hits, "claude", &[]).unwrap().is_empty());
+    store.delete(&note.id, 2).unwrap();
+    assert!(render(&store, &hits, "claude", &[]).unwrap().is_empty());
+}
+
+#[test]
+fn memory_first_prompt_preserves_late_identifiers_and_requires_whole_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            title: "Decisão LIV-4980".into(),
+            body: "Manter 498 registros de auditoria. Retenção dos comprovantes.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let late=useful("investigar retenção pagamentos comprovantes arquivos históricos decisões auditoria LIV-498").unwrap();
+    assert!(late.remote_query().is_none());
+    assert!(late.terms.len() <= 8);
+    assert!(select(&store, &late, None).unwrap().is_empty());
+    assert!(
+        select(&store, &useful("corrigir LIV-498").unwrap(), None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        select(&store, &useful("corrigir LIV-4980").unwrap(), None)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn memory_first_prompt_reaches_layers_and_one_level_of_links() {
+    use crate::layer::{Layer, open};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = crate::project::open_store_with_label(root, &"c".repeat(64), Some("App")).unwrap();
+    let personal = open(root, Layer::Personal).unwrap();
+    let knowledge = open(root, Layer::Knowledge).unwrap();
+    let decision = |id: Option<&str>, title: &str, body: &str| Draft {
+        id: id.map(str::to_owned),
+        title: title.into(),
+        body: body.into(),
+        kind: Kind::Decision,
+        ..Default::default()
+    };
+    knowledge.save(decision(Some("rust/xwin"), "Compilação cruzada", "Usar cargo xwin para gerar o exe.")).unwrap();
+    personal
+        .save(decision(
+            None,
+            "Retenção de comprovantes",
+            "Guardar comprovantes de pagamento por ano. Ver [xwin](../../_conhecimento/rust/xwin.md).",
+        ))
+        .unwrap();
+    let query = useful("Como funciona a retenção dos comprovantes de pagamento?").unwrap();
+    let hits = select_layers(&project, root, &query, None).unwrap();
+    let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(ids, ["pessoal:decisions/retencao-de-comprovantes", "conhecimento:rust/xwin"]);
+
+    let body = render_layers(&project, root, &hits, "claude", &[]).unwrap();
+    assert!(body.contains("[pessoal:decisions/retencao-de-comprovantes, v1]") && body.contains("cargo xwin"), "{body}");
+    let opened = [("pessoal:decisions/retencao-de-comprovantes".to_owned(), 1)];
+    let repeated = render_layers(&project, root, &hits, "claude", &opened).unwrap();
+    assert!(!repeated.contains("Guardar comprovantes") && repeated.contains("cargo xwin"), "{repeated}");
+    let codex = render_layers(&project, root, &hits, "codex", &[]).unwrap();
+    assert!(codex.contains("memory_read com id pessoal:decisions/retencao-de-comprovantes"));
+
+    project.save(decision(None, "Retenção de comprovantes no app", "Comprovantes de pagamento ficam no app.")).unwrap();
+    let first = select_layers(&project, root, &query, None).unwrap();
+    assert_eq!(first[0].id, "decisions/retencao-de-comprovantes-no-app");
+    assert!(first.len() <= 4);
+}

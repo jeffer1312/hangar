@@ -1,0 +1,659 @@
+//! A autorização e a trava de acesso abrangem da resolução ao uso da chave.
+//! O servidor chama estas funções dentro de [`crate::settings::with_enabled`].
+
+mod origin;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use hangar_core::fs::{atomic_write, read_replaced};
+use serde::{Deserialize, Serialize};
+
+use crate::store::{Store, private_directory, reject_symlink, slugify};
+use crate::{Error, fingerprint};
+
+type Bindings = BTreeMap<String, String>;
+
+const PROJECTS_REGISTRY: &str = ".hangar-projects.json";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct ProjectRecord {
+    dir: String,
+    label: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ProjectInfo {
+    pub id: String,
+    pub label: String,
+    pub dir: PathBuf,
+}
+
+/// Identifica a pasta ou o projeto Git com uma chave opaca e estável.
+///
+/// # Errors
+///
+/// Recusa diretório inválido, Git ilegível, vínculo corrompido ou incompatível.
+pub fn resolve(memory_root: &Path, cwd: &Path) -> Result<String, Error> {
+    let cwd = directory(cwd)?;
+    let local = local_key(&cwd)?;
+    let bindings = read_bindings(memory_root)?;
+    match (git_root(&cwd)?, bindings.get(&local)) {
+        (None, Some(target)) => Ok(target.clone()),
+        (None, None) => Ok(local),
+        (Some(_), Some(_)) => Err(Error::Conflict),
+        (Some(root), None) => git_key(&root, &bindings),
+    }
+}
+
+/// Vincula uma pasta sem Git à chave atual do alvo. Mudar a origem do alvo
+/// depois não dá acesso ao novo projeto.
+///
+/// # Errors
+///
+/// Recusa pasta inválida, acervo próprio, troca de destino e vínculos em cadeia.
+/// Falha de leitura ou gravação preserva a separação dos projetos.
+pub fn bind(memory_root: &Path, cwd: &Path, target: &Path) -> Result<(), Error> {
+    let cwd = directory(cwd)?;
+    if git_root(&cwd)?.is_some() {
+        return Err(Error::Invalid);
+    }
+    let source = local_key(&cwd)?;
+    let target = directory(target)?;
+    let mut bindings = read_bindings(memory_root)?;
+    if bindings.contains_key(&local_key(&target)?) {
+        return Err(Error::Conflict);
+    }
+    let destination = match git_root(&target)? {
+        Some(root) => git_key(&root, &bindings)?,
+        None => local_key(&target)?,
+    };
+    if source == destination
+        || bindings.values().any(|key| key == &source)
+        || bindings.get(&source).is_some_and(|old| old != &destination)
+        || has_archive(memory_root, &source)?
+    {
+        return Err(Error::Conflict);
+    }
+    bindings.insert(source, destination);
+    write_bindings(memory_root, &bindings)
+}
+
+/// Identifica o vínculo explícito mesmo depois que a pasta ganha um repositório Git.
+///
+/// # Errors
+/// Recusa a ausência do vínculo ou uma configuração ilegível.
+pub fn bound_target(memory_root: &Path, cwd: &Path) -> Result<String, Error> {
+    let source = local_key(&directory(cwd)?)?;
+    read_bindings(memory_root)?
+        .remove(&source)
+        .ok_or(Error::ScopeChanged)
+}
+
+/// Remove apenas o vínculo da pasta, sem mover ou excluir o acervo do alvo.
+///
+/// # Errors
+///
+/// Recusa pasta inválida, vínculo corrompido ou falha de leitura ou gravação.
+pub fn unbind(memory_root: &Path, cwd: &Path) -> Result<(), Error> {
+    let source = local_key(&directory(cwd)?)?;
+    let mut bindings = read_bindings(memory_root)?;
+    if bindings.remove(&source).is_some() {
+        write_bindings(memory_root, &bindings)?;
+    }
+    Ok(())
+}
+
+fn directory(path: &Path) -> Result<PathBuf, Error> {
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(Error::UnknownProject);
+    }
+    path.canonicalize().map_err(|_| Error::UnknownProject)
+}
+
+fn local_key(path: &Path) -> Result<String, Error> {
+    let name = path.to_str().ok_or(Error::UnknownProject)?;
+    Ok(fingerprint(format!("local:{name}").as_bytes()))
+}
+
+// A configuração de outra conta ou do Git que abriu o servidor não define o projeto.
+fn git(cwd: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(cwd)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    for key in [
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
+
+fn git_root(cwd: &Path) -> Result<Option<PathBuf>, Error> {
+    for ancestor in cwd.ancestors() {
+        let marker = ancestor.join(".git");
+        match fs::symlink_metadata(marker) {
+            Ok(metadata) if metadata.is_dir() || metadata.is_file() => {}
+            Ok(_) => return Err(Error::UnknownProject),
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let output = git(ancestor)
+            .args([
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-common-dir",
+            ])
+            .output()?;
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| Error::UnknownProject)?;
+        let mut lines = text.lines();
+        let top = Path::new(lines.next().ok_or(Error::UnknownProject)?);
+        let common = Path::new(lines.next().ok_or(Error::UnknownProject)?);
+        // Um marcador inválido não pode fazer o Git subir silenciosamente ao repositório externo.
+        if !output.status.success() || lines.next().is_some() || directory(top)? != ancestor {
+            return Err(Error::UnknownProject);
+        }
+        // O diretório comum une worktrees. Submódulos preservam a própria raiz.
+        return if common.file_name().is_some_and(|name| name == ".git") {
+            directory(common.parent().ok_or(Error::UnknownProject)?).map(Some)
+        } else {
+            Ok(Some(ancestor.to_owned()))
+        };
+    }
+    Ok(None)
+}
+
+fn git_key(root: &Path, bindings: &Bindings) -> Result<String, Error> {
+    let local = local_key(root)?;
+    if bindings.contains_key(&local) {
+        return Err(Error::Conflict);
+    }
+    match origin::key(root)? {
+        Some(key) => Ok(key),
+        None => Ok(local),
+    }
+}
+
+fn read_bindings(memory_root: &Path) -> Result<Bindings, Error> {
+    let path = memory_root.join("bindings.json");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => return Err(Error::Invalid),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Bindings::new()),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    let bindings: Bindings =
+        serde_json::from_slice(&read_replaced(&path)?).map_err(|_| Error::Invalid)?;
+    let valid = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    if bindings
+        .iter()
+        .any(|(source, target)| !valid(source) || !valid(target) || bindings.contains_key(target))
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(bindings)
+}
+
+fn write_bindings(memory_root: &Path, bindings: &Bindings) -> Result<(), Error> {
+    let data = serde_json::to_vec(bindings).map_err(|_| Error::Invalid)?;
+    Ok(atomic_write(&memory_root.join("bindings.json"), &data)?)
+}
+
+/// Deriva um rótulo legível do projeto (nome da raiz comum do repo Git ou da pasta).
+pub fn label_from_cwd(cwd: &Path) -> String {
+    let base = directory(cwd)
+        .ok()
+        .and_then(|canon| git_root(&canon).ok().flatten().or(Some(canon)))
+        .unwrap_or_else(|| cwd.to_path_buf());
+    base.file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("projeto")
+        .to_owned()
+}
+
+/// Abre o `Store` de um projeto resolvendo sua pasta legível em `<private_root>/<projeto>/`.
+///
+/// # Errors
+/// Retorna erro se a raiz de memória for inválida ou inacessível.
+pub fn open_store(
+    memory_root: &Path,
+    project_id: &str,
+    hint_cwd: Option<&Path>,
+) -> Result<Store, Error> {
+    let hint_label = hint_cwd.map(label_from_cwd);
+    open_store_with_label(memory_root, project_id, hint_label.as_deref())
+}
+
+/// Abre o `Store` de um projeto informando diretamente um rótulo legível (ex.: importação de
+/// projeto cujo diretório original não existe mais em disco).
+///
+/// # Errors
+/// Retorna erro se a raiz de memória for inválida ou inacessível.
+pub fn open_store_with_label(
+    memory_root: &Path,
+    project_id: &str,
+    hint_label: Option<&str>,
+) -> Result<Store, Error> {
+    let private = crate::settings::private_root(memory_root)?;
+    let (dir, label) = resolve_project_location(&private, project_id, hint_label)?;
+    Ok(Store::with_project(&dir, project_id.to_owned(), label))
+}
+
+/// Resolve o caminho no disco da pasta de um projeto (legível quando conhecido, com fallback
+/// para `<private_root>/<project_id>` para pastas legadas ou sem rótulo).
+///
+/// # Errors
+/// Retorna erro se a raiz de memória for inválida ou inacessível.
+pub fn project_dir(
+    memory_root: &Path,
+    project_id: &str,
+    hint_cwd: Option<&Path>,
+) -> Result<PathBuf, Error> {
+    let private = crate::settings::private_root(memory_root)?;
+    let hint_label = hint_cwd.map(label_from_cwd);
+    let (dir, _) = resolve_project_location(&private, project_id, hint_label.as_deref())?;
+    Ok(dir)
+}
+
+/// Retorna o nome legível registrado para um `project_id`, ou `Projeto <8-hex>` como fallback.
+pub fn label(memory_root: &Path, project_id: &str) -> String {
+    if let Ok(private) = crate::settings::private_root(memory_root) {
+        if let Ok(registry) = read_registry(&private)
+            && let Some(rec) = registry.get(project_id)
+            && !rec.label.trim().is_empty()
+        {
+            return rec.label.clone();
+        }
+        if let Ok(projects) = list_projects(memory_root)
+            && let Some(info) = projects.into_iter().find(|p| p.id == project_id)
+        {
+            return info.label;
+        }
+    }
+    let short: String = project_id.chars().take(8).collect();
+    format!("Projeto {short}")
+}
+
+/// Lista todos os projetos presentes em `<private_root>` com seu `id` estável, rótulo legível e caminho.
+///
+/// # Errors
+/// Retorna erro em falha de leitura da raiz privada.
+pub fn list_projects(memory_root: &Path) -> Result<Vec<ProjectInfo>, Error> {
+    let private = crate::settings::private_root(memory_root)?;
+    let registry = read_registry(&private)?;
+    let mut by_dir: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    for (id, rec) in &registry {
+        by_dir.insert(rec.dir.as_str(), (id.as_str(), rec.label.as_str()));
+    }
+    let entries = match fs::read_dir(&private) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let Some(dir_name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if dir_name.starts_with('.') {
+            continue;
+        }
+        let dir = entry.path();
+        let (id, label) = if let Some((id, label)) = by_dir.get(dir_name.as_str()) {
+            ((*id).to_owned(), (*label).to_owned())
+        } else if let Some((id, label)) = read_dir_project_meta(&dir).ok().flatten() {
+            let clean = label
+                .filter(|l| !is_hex64(l))
+                .unwrap_or_else(|| {
+                    if is_hex64(&dir_name) {
+                        let short: String = id.chars().take(8).collect();
+                        format!("Projeto {short}")
+                    } else {
+                        dir_name.clone()
+                    }
+                });
+            (id, clean)
+        } else if is_hex64(&dir_name) {
+            let short = &dir_name[..8];
+            (dir_name.clone(), format!("Projeto {short}"))
+        } else {
+            continue;
+        };
+        if seen.insert(id.clone()) {
+            out.push(ProjectInfo { id, label, dir });
+        }
+    }
+    out.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+    Ok(out)
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+// `None` só quando a pasta comprovadamente não se identifica; falha de leitura não vira ausência.
+fn read_dir_project_meta(dir: &Path) -> Result<Option<(String, Option<String>)>, Error> {
+    #[derive(Deserialize)]
+    struct Meta {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
+    }
+    let path = dir.join(crate::store::RUNTIME_DIR).join("project.json");
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_symlink() => return Ok(None),
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    }
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let Ok(meta) = serde_json::from_slice::<Meta>(&bytes) else {
+        return Ok(None);
+    };
+    if meta.id.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some((meta.id, meta.label.filter(|s| !s.is_empty()))))
+    }
+}
+
+fn read_registry(private: &Path) -> Result<BTreeMap<String, ProjectRecord>, Error> {
+    let path = private.join(PROJECTS_REGISTRY);
+    reject_symlink(&path)?;
+    match fs::read(&path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn write_registry(
+    private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
+) -> Result<(), Error> {
+    private_directory(private)?;
+    let path = private.join(PROJECTS_REGISTRY);
+    reject_symlink(&path)?;
+    let data = serde_json::to_vec_pretty(registry).map_err(|_| Error::Unavailable)?;
+    atomic_write(&path, &data)?;
+    Ok(())
+}
+
+/// Registra uma camada na pasta reservada dela, sem criar a pasta; o índice global passa a
+/// listá-la quando ela existir.
+pub(crate) fn register_fixed(private: &Path, id: &str, dir: &str, label: &str) -> Result<(), Error> {
+    let mut registry = read_registry(private)?;
+    let record = ProjectRecord { dir: dir.to_owned(), label: label.to_owned() };
+    if registry.get(id) != Some(&record) {
+        registry.insert(id.to_owned(), record);
+        write_registry(private, &registry)?;
+        let _ = write_root_index(private, &registry);
+    } else if private.join(dir).is_dir() && !root_index_lists(private, dir) {
+        let _ = write_root_index(private, &registry);
+    }
+    Ok(())
+}
+
+fn write_root_index(
+    private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
+) -> Result<(), Error> {
+    // Mantém `index.md` global da raiz de memórias conforme OKF v0.2 (§2 e §8).
+    let mut rows: Vec<(&String, &ProjectRecord)> = registry
+        .iter()
+        .filter(|(_, rec)| private.join(&rec.dir).is_dir())
+        .collect();
+    rows.sort_by(|a, b| {
+        a.1.label
+            .to_lowercase()
+            .cmp(&b.1.label.to_lowercase())
+            .then_with(|| a.1.dir.cmp(&b.1.dir))
+    });
+    let mut md = format!(
+        "---\nokf_version: \"{}\"\n---\n# Memórias\n",
+        crate::store::okf::OKF_VERSION
+    );
+    if !rows.is_empty() {
+        md.push('\n');
+        for (_, rec) in rows {
+            md.push_str(&format!("* [{}]({}/index.md)\n", rec.label, rec.dir));
+        }
+    }
+    let idx_path = private.join("index.md");
+    reject_symlink(&idx_path)?;
+    atomic_write(&idx_path, md.as_bytes())?;
+    Ok(())
+}
+
+fn root_index_lists(private: &Path, dir: &str) -> bool {
+    let path = private.join("index.md");
+    reject_symlink(&path).is_ok()
+        && fs::read_to_string(&path).is_ok_and(|md| md.contains(&format!("]({dir}/index.md)")))
+}
+
+// Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
+fn bundle_by_meta(
+    private: &Path,
+    project_id: &str,
+) -> Result<Option<(String, Option<String>)>, Error> {
+    let entries = match fs::read_dir(private) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let mut found = None;
+    for entry in entries {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') || name == project_id {
+            continue;
+        }
+        if let Some((id, label)) = read_dir_project_meta(&entry.path())?
+            && id == project_id
+        {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some((name, label.filter(|l| !is_hex64(l))));
+        }
+    }
+    Ok(found)
+}
+
+fn resolve_project_location(
+    private: &Path,
+    project_id: &str,
+    hint_label: Option<&str>,
+) -> Result<(PathBuf, Option<String>), Error> {
+    let mut registry = read_registry(private)?;
+    if let Some(existing) = registry.get(project_id).cloned() {
+        let dir = private.join(&existing.dir);
+        // Se havia uma pasta legada 64-hex e a nova ainda não existe, migra uma única vez.
+        let legacy = private.join(project_id);
+        if existing.dir != project_id
+            && !dir.try_exists()?
+            && legacy.is_dir()
+            && reject_symlink(&legacy).is_ok()
+            && fs::rename(&legacy, &dir).is_err()
+        {
+            // Abrir o destino criaria um acervo vazio que impediria a migração depois.
+            return Ok((legacy, Some(existing.label)));
+        }
+        // O registro nasce antes da pasta; o índice global a inclui quando ela passa a existir.
+        if dir.is_dir() && !root_index_lists(private, &existing.dir) {
+            let _ = write_root_index(private, &registry);
+        }
+        return Ok((dir, Some(existing.label)));
+    }
+
+    if let Some((dir_name, meta_label)) = bundle_by_meta(private, project_id)? {
+        let label = meta_label
+            .or_else(|| hint_label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+            .unwrap_or_else(|| dir_name.clone());
+        registry.insert(
+            project_id.to_owned(),
+            ProjectRecord {
+                dir: dir_name.clone(),
+                label: label.clone(),
+            },
+        );
+        if write_registry(private, &registry).is_ok() {
+            let _ = write_root_index(private, &registry);
+        }
+        return Ok((private.join(dir_name), Some(label)));
+    }
+
+    let legacy = private.join(project_id);
+    let Some(raw_label) = hint_label.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok((legacy, None));
+    };
+
+    let base_slug = slugify(raw_label);
+    let short: String = project_id.chars().take(4).collect();
+    let dir_name = allocate_project_dir_name(private, &registry, &base_slug, &short, project_id);
+    let target = private.join(&dir_name);
+
+    // Se já existia pasta legada `<private>/<64-hex>/`, renomeia para o nome legível.
+    let mut renamed = false;
+    if dir_name != project_id
+        && legacy.is_dir()
+        && !target.try_exists()?
+        && reject_symlink(&legacy).is_ok()
+    {
+        if fs::rename(&legacy, &target).is_err() {
+            // Se rename falhou (ex.: trava externa), registra o caminho legado sem perder dados.
+            registry.insert(
+                project_id.to_owned(),
+                ProjectRecord {
+                    dir: project_id.to_owned(),
+                    label: raw_label.to_owned(),
+                },
+            );
+            if write_registry(private, &registry).is_ok() {
+                let _ = write_root_index(private, &registry);
+            }
+            return Ok((legacy, Some(raw_label.to_owned())));
+        }
+        renamed = true;
+    }
+
+    registry.insert(
+        project_id.to_owned(),
+        ProjectRecord {
+            dir: dir_name,
+            label: raw_label.to_owned(),
+        },
+    );
+    // Sem o vínculo gravado, a próxima abertura alocaria outra pasta para o mesmo projeto.
+    if let Err(err) = write_registry(private, &registry) {
+        if renamed {
+            let _ = fs::rename(&target, &legacy);
+        }
+        return Err(err);
+    }
+    let _ = write_root_index(private, &registry);
+    Ok((target, Some(raw_label.to_owned())))
+}
+
+fn allocate_project_dir_name(
+    private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
+    base_slug: &str,
+    short: &str,
+    project_id: &str,
+) -> String {
+    let taken = |name: &str| {
+        registry
+            .iter()
+            .any(|(id, rec)| id != project_id && rec.dir == name)
+            || private.join(name).exists()
+    };
+    if !taken(base_slug) {
+        return base_slug.to_owned();
+    }
+    let with_short = format!("{base_slug}-{short}");
+    if !taken(&with_short) {
+        return with_short;
+    }
+    for n in 2..=99 {
+        let cand = format!("{base_slug}-{short}-{n}");
+        if !taken(&cand) {
+            return cand;
+        }
+    }
+    project_id.to_owned()
+}
+
+fn has_archive(memory_root: &Path, key: &str) -> Result<bool, Error> {
+    let path = project_dir(memory_root, key, None)?;
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    // Só consultar uma pasta vazia já pode criar `.hangar/` (trava e índice descartável).
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str();
+        if name == Some(crate::store::RUNTIME_DIR) {
+            continue;
+        }
+        if !entry.file_type()?.is_file()
+            || !matches!(
+                name,
+                Some(
+                    "store.lock"
+                        | "index.sqlite3"
+                        | "index.sqlite3-journal"
+                        | "index.sqlite3-wal"
+                        | "index.sqlite3-shm"
+                )
+            )
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests;

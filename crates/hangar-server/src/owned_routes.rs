@@ -5,6 +5,11 @@ use axum::http::Method;
 /// O Rust atende este pedido do dono sem repassar? Mesma decisão do `routes::router`: as rotas
 /// GET registradas lá, mais os `matches` de Git/arquivos e de worktrees que o `pass_any` consulta.
 pub fn rust_route(method: &Method, path: &str) -> bool {
+    if path == "/api/memory/config" { return matches!(*method, Method::GET | Method::PUT); }
+    if path == "/api/memory/claude/sources" { return *method == Method::GET; }
+    if path == "/api/memory/claude/import" { return *method == Method::POST; }
+    if path == "/api/memory/layer" { return *method == Method::POST; }
+    if path == "/api/memory" { return *method == Method::POST; }
     if crate::auxiliary::owns_path(path) { return true; }
     let workflow = path.strip_prefix("/api/sessions/").and_then(|rest| rest.split_once('/'))
         .is_some_and(|(name, tail)| !name.is_empty() && (tail == "workflows" || tail.starts_with("workflows/")));
@@ -55,9 +60,6 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if crate::integrations::http::matches(method, path) { return true; }
     // Relatório de diagnóstico (`diag_report::report_route`): só o dono, nunca repassado.
     if *method == Method::POST && path == "/api/diag/report" { return true; }
-    // SideStore no aparelho do cabo (`device_install::routes`): nunca repassado.
-    if *method == Method::GET && matches!(path, "/api/device-install/devices" | "/api/device-install/progress") { return true; }
-    if *method == Method::POST && matches!(path, "/api/device-install/trust" | "/api/device-install/start" | "/api/device-install/code" | "/api/device-install/certs" | "/api/device-install/cancel") { return true; }
     if *method == Method::POST && matches!(path, "/api/update/accept" | "/api/update/arrived/seen") { return true; }
     if *method == Method::POST && path == "/api/ask-history" { return true; }
     // Code Mode já ligado no settings.json principal (`claude_defaults::code_mode`).
@@ -195,6 +197,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::dream::routes::matches(method, path)
         || crate::computer_control::matches(method, path)
         || crate::webhooks::matches(method, path)
+        || crate::api_keys::routes::matches(method, path)
         || crate::machine_move::matches(method, path)
 }
 
@@ -288,7 +291,7 @@ mod tests {
         // Montadas por `connect::routes` e `share::pair_routes`, fora do texto lido acima.
         for (method, path) in [(Method::POST, "/api/connect/redeem"), (Method::POST, "/api/connect/redeem/status"), (Method::GET, "/api/connect/devices"),
             (Method::POST, "/api/connect/devices/self"), (Method::POST, "/api/connect/devices/x/approve"), (Method::DELETE, "/api/connect/devices/x"),
-            (Method::GET, "/api/connect"), (Method::DELETE, "/api/connect"), (Method::POST, "/api/connect/link"),
+            (Method::GET, "/api/connect"), (Method::DELETE, "/api/connect"), (Method::POST, "/api/connect/link"), (Method::POST, "/api/connect/retry"),
             (Method::GET, "/api/connect/peers"), (Method::GET, "/api/connect/machines"), (Method::POST, "/api/connect/peers/x/link"),
             (Method::GET, "/api/connect/preview"), (Method::POST, "/api/connect/preview"), (Method::DELETE, "/api/connect/preview"),
             (Method::GET, "/api/connect/email")] {
@@ -298,6 +301,17 @@ mod tests {
         assert!(rust_route(&Method::POST, "/api/sessions/a/pair-access"));
         assert!(rust_route(&Method::DELETE, "/api/external-pairs/ana"));
         assert!(!rust_route(&Method::DELETE, "/api/external-pairs/a/b"));
+        for (method, path) in [
+            (Method::GET, "/api/api-keys"),
+            (Method::POST, "/api/api-keys"),
+            (Method::PATCH, "/api/api-keys/ak_1"),
+            (Method::DELETE, "/api/api-keys/ak_1"),
+            (Method::PUT, "/api/api-keys/bindings/memory_semantic"),
+        ] {
+            assert!(rust_route(&method, path), "{method} {path}");
+        }
+        assert!(!rust_route(&Method::GET, "/api/api-keys/ak_1"));
+        assert!(!rust_route(&Method::POST, "/api/api-keys/bindings/memory_semantic"));
     }
 
     #[test]

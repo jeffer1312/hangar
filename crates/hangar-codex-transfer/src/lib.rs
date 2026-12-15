@@ -8,7 +8,9 @@ use std::{
     time::Duration,
 };
 
-use hangar_conversation_transfer::{ImportBoundary, ImportedContext, MAX_REQUEST_BYTES, TransferError};
+use hangar_conversation_transfer::{
+    ImportBoundary, ImportedContext, MAX_REQUEST_BYTES, TransferError,
+};
 use hangar_core::pycompat::pyjson;
 use serde_json::{Value, json};
 
@@ -225,8 +227,7 @@ pub async fn prepare_import(
         Err(err) => return Err(err),
     };
     let limits = resolve_limits(&raw, &config, options.extended_context)?;
-    let instructions =
-        instruction_bytes(client, &started, &config, &raw, &options.cwd, &thread_id).await?;
+    let instructions = instruction_tokens(&started, &config, &raw).await?;
     check_budget(&items, &limits, instructions)?;
     inject(client, &thread_id, &items).await?;
     let resolved = client
@@ -286,12 +287,15 @@ fn digest(value: &[u8]) -> String {
         .collect()
 }
 
-fn resolve_limits(raw: &Value, config: &Value, extended: bool) -> Result<ModelLimits, TransferError> {
+fn resolve_limits(
+    raw: &Value,
+    config: &Value,
+    extended: bool,
+) -> Result<ModelLimits, TransferError> {
     fn positive(value: &Value) -> Result<u64, TransferError> {
         value.as_u64().filter(|n| *n > 0).ok_or_else(unknown)
     }
-    let raw_window_missing =
-        raw["context_window"].is_null() && raw["max_context_window"].is_null();
+    let raw_window_missing = raw["context_window"].is_null() && raw["max_context_window"].is_null();
     let mut window = if raw_window_missing {
         FALLBACK_CONTEXT_WINDOW
     } else if raw["context_window"].is_null() {
@@ -354,13 +358,33 @@ fn resolve_limits(raw: &Value, config: &Value, extended: bool) -> Result<ModelLi
     })
 }
 
-fn image_count(value: &Value) -> usize {
+fn text_tokens(text: &str) -> usize {
+    static ENCODING: std::sync::LazyLock<tiktoken::CoreBpe> =
+        std::sync::LazyLock::new(tiktoken::encoding::o200k_base);
+    ENCODING.count(text)
+}
+
+fn strip_images(value: &mut Value) -> usize {
     match value {
-        Value::Object(map) => {
-            usize::from(value["type"] == "input_image")
-                + map.values().map(image_count).sum::<usize>()
+        Value::Object(map) if map.get("type").is_some_and(|kind| kind == "input_image") => {
+            // O custo de visão substitui o texto em base64 do transporte.
+            map.remove("image_url");
+            1
         }
-        Value::Array(values) => values.iter().map(image_count).sum(),
+        Value::Object(map) => {
+            let mut images = 0;
+            for child in map.values_mut() {
+                images += strip_images(child);
+            }
+            images
+        }
+        Value::Array(values) => {
+            let mut images = 0;
+            for child in values {
+                images += strip_images(child);
+            }
+            images
+        }
         _ => 0,
     }
 }
@@ -370,15 +394,14 @@ fn check_budget(
     limits: &ModelLimits,
     instructions: usize,
 ) -> Result<(), TransferError> {
-    let items = Value::Array(items.to_vec());
-    let images = image_count(&items);
+    let mut items = Value::Array(items.to_vec());
+    let images = strip_images(&mut items);
     if !limits.modalities.iter().any(|m| m == "text")
         || (images > 0 && !limits.modalities.iter().any(|m| m == "image"))
     {
         return Err(error("session_transfer_model_media_unsupported"));
     }
-    // Um token por byte e o piso de visão deixam espaço para continuar sem compactar.
-    let estimate = bytes(&items) as u128
+    let estimate = text_tokens(&items.to_string()) as u128
         + images as u128 * 10000
         + instructions as u128
         + (limits.context - limits.usable) as u128;
@@ -395,13 +418,10 @@ fn check_budget(
     Ok(())
 }
 
-async fn instruction_bytes(
-    client: &mut impl NativeImport,
+async fn instruction_tokens(
     started: &Value,
     config: &Value,
     raw: &Value,
-    cwd: &str,
-    thread: &str,
 ) -> Result<usize, TransferError> {
     let mut paths = if started["instructionSources"].is_null() {
         Vec::new()
@@ -423,13 +443,8 @@ async fn instruction_bytes(
         .as_str()
         .filter(|s| !s.is_empty())
         .or_else(|| raw["base_instructions"].as_str().filter(|s| !s.is_empty()));
-    let mut size = if messages.as_object().is_some_and(|m| !m.is_empty()) {
-        bytes(messages)
-    } else if let Some(template) = template {
-        bytes(&json!({"base_instructions": template}))
-    } else {
-        0
-    };
+    // O Codex monta o catálogo nativo. A troca não envia as definições de ferramentas e skills.
+    let mut tokens = template.map_or(0, text_tokens);
     if config
         .get("model_instructions_file")
         .is_some_and(|v| !v.is_null() && v != "")
@@ -443,80 +458,14 @@ async fn instruction_bytes(
             .filter(|p| Path::new(p).is_absolute())
             .ok_or_else(unknown)?;
         if seen_paths.insert(path.to_owned()) {
-            size += tokio::fs::read(path).await.map_err(|_| unknown())?.len();
+            let file = tokio::fs::read(path).await.map_err(|_| unknown())?;
+            tokens += text_tokens(&String::from_utf8_lossy(&file));
         }
     }
-    size += bytes(
-        &json!({"instructions":config["instructions"],"developer_instructions":config["developer_instructions"]}),
-    ) + IMPORT_NOTICE.len();
-    let skills = client
-        .request("skills/list", json!({"cwds":[cwd],"forceReload":true}))
-        .await?;
-    let entries = skills["data"].as_array().ok_or_else(unknown)?;
-    if !entries.iter().any(|e| e["cwd"] == cwd) {
-        return Err(unknown());
+    for field in ["instructions", "developer_instructions"] {
+        tokens += config[field].as_str().map_or(0, text_tokens);
     }
-    for entry in entries {
-        if !entry.is_object() || truthy(&entry["errors"]) {
-            return Err(unknown());
-        }
-        let skills = entry["skills"].as_array().ok_or_else(unknown)?;
-        if skills.iter().any(|v| !v.is_object()) {
-            return Err(unknown());
-        }
-        size += bytes(&Value::Array(
-            skills
-                .iter()
-                .filter(|s| truthy(&s["enabled"]))
-                .cloned()
-                .collect(),
-        ));
-    }
-    let mut cursor = None;
-    let mut seen = HashSet::new();
-    loop {
-        let mut params = json!({"threadId":thread});
-        if let Some(value) = cursor {
-            params["cursor"] = Value::String(value);
-        }
-        let inventory = client.request("mcpServerStatus/list", params).await?;
-        for server in inventory["data"].as_array().ok_or_else(unknown)? {
-            if !server.is_object()
-                || truthy(&server["toolsError"])
-                || !server["tools"].is_object()
-                || !matches!(
-                    server["runtimeStatus"].as_str(),
-                    Some("connected" | "disabled")
-                )
-            {
-                return Err(unknown());
-            }
-            size += bytes(&server["tools"]);
-        }
-        if !truthy(&inventory["nextCursor"]) {
-            break;
-        }
-        let next = inventory["nextCursor"]
-            .as_str()
-            .ok_or_else(unknown)?
-            .to_owned();
-        if !seen.insert(next.clone()) {
-            return Err(unknown());
-        }
-        cursor = Some(next);
-    }
-    Ok(size)
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-        Value::Number(n) => n.as_f64() != Some(0.0),
-    }
+    Ok(tokens + text_tokens(IMPORT_NOTICE))
 }
 
 async fn inject(
@@ -706,8 +655,13 @@ mod tests {
                     }
                     Ok(json!({}))
                 }
-                "skills/list" => Ok(json!({"data":[{"cwd":self.cwd,"skills":[],"errors":[]}]})),
-                "mcpServerStatus/list" => Ok(json!({"data":[],"nextCursor":null})),
+                // Os catálogos locais podem superar a janela mesmo com um histórico curto.
+                "skills/list" => Ok(json!({"data":[{"cwd":self.cwd,"skills":[{
+                    "enabled":true,"name":"local","description":"Descrição da skill. ".repeat(40_000)
+                }],"errors":[]}]})),
+                "mcpServerStatus/list" => Ok(json!({"data":[{
+                    "runtimeStatus":"connected","tools":{"local":{"description":"Descrição de ferramenta. ".repeat(40_000)}}
+                }],"nextCursor":null})),
                 "thread/inject_items" => {
                     use std::io::Write;
                     assert_eq!(
@@ -745,61 +699,72 @@ mod tests {
             Ok(())
         }
 
-        async fn mode_applied(&mut self, _: &str, wanted: &str) -> bool { self.mode.as_deref() == Some(wanted) }
+        async fn mode_applied(&mut self, _: &str, wanted: &str) -> bool {
+            self.mode.as_deref() == Some(wanted)
+        }
+    }
+
+    fn import_fixture(dir: &Path) -> (ImportProbe, ImportOptions, ImportedContext) {
+        let cwd = dir.to_string_lossy().into_owned();
+        let probe = ImportProbe {
+            cwd: cwd.clone(),
+            rollout: dir.join("rollout.jsonl").to_string_lossy().into_owned(),
+            calls: vec![],
+            saved: vec![],
+            corrupt: false,
+            ignores_mode: false,
+            mode: None,
+            model_name: "test-model".into(),
+            raw_model_response: Ok(json!({
+                "context_window": 200000,
+                "effective_context_window_percent": 95,
+                "input_modalities": ["text", "image"],
+                "base_instructions": "Instruções do modelo."
+            })),
+            omit_instruction_sources: false,
+        };
+        let context = ImportedContext {
+            items: vec![
+                json!({"type":"message","role":"user","content":[{"type":"input_text","text":"Continue a ação."}]}),
+            ],
+            selected_uuids: Default::default(),
+            source_digest: String::new(),
+            max_output_bytes: 0,
+            source_limitations: vec![],
+            omitted_images: 0,
+        };
+        let options = ImportOptions {
+            cwd,
+            account_home: dir.join("account").to_string_lossy().into_owned(),
+            account_id: "account".into(),
+            transfer_id: "transfer".into(),
+            model: Some("test-model".into()),
+            effort: Some("medium".into()),
+            permission_mode: "Ask for approval".into(),
+            collaboration_mode: "plan".into(),
+            extended_context: false,
+        };
+        (probe, options, context)
     }
 
     #[tokio::test]
     async fn import_commits_only_verified_history_without_starting_inference() {
         for (corrupt, ignores_mode) in [(false, false), (true, false), (false, true)] {
             let dir = tempfile::tempdir().unwrap();
-            let cwd = dir.path().to_string_lossy().into_owned();
-            let mut probe = ImportProbe {
-                cwd: cwd.clone(),
-                rollout: dir
-                    .path()
-                    .join("rollout.jsonl")
-                    .to_string_lossy()
-                    .into_owned(),
-                calls: vec![],
-                saved: vec![],
-                corrupt,
-                ignores_mode,
-                mode: None,
-                model_name: "test-model".into(),
-                raw_model_response: Ok(json!({
-                    "context_window": 200000,
-                    "effective_context_window_percent": 95,
-                    "input_modalities": ["text", "image"],
-                    "base_instructions": "Instruções do modelo."
-                })),
-                omit_instruction_sources: false,
-            };
-            let context = ImportedContext {
-                items: vec![
-                    json!({"type":"message","role":"user","content":[{"type":"input_text","text":"Continue a ação."}]}),
-                ],
-                selected_uuids: Default::default(),
-                source_digest: String::new(),
-                max_output_bytes: 0,
-                source_limitations: vec![],
-                omitted_images: 0,
-            };
-            let options = ImportOptions {
-                cwd,
-                account_home: dir.path().join("account").to_string_lossy().into_owned(),
-                account_id: "account".into(),
-                transfer_id: "transfer".into(),
-                model: Some("test-model".into()),
-                effort: Some("medium".into()),
-                permission_mode: "Ask for approval".into(),
-                collaboration_mode: "plan".into(),
-                extended_context: false,
-            };
+            let (mut probe, options, context) = import_fixture(dir.path());
+            probe.corrupt = corrupt;
+            probe.ignores_mode = ignores_mode;
             let result = prepare_import(&mut probe, &options, &context).await;
             if ignores_mode {
-                assert_eq!(result.err().unwrap().code, "session_transfer_native_settings_mismatch",
-                    "Plano não confirmado pelo Codex não vira troca concluída");
-                assert!(!probe.calls.iter().any(|call| call == "thread/inject_items"), "nada é injetado sem o modo");
+                assert_eq!(
+                    result.err().unwrap().code,
+                    "session_transfer_native_settings_mismatch",
+                    "Plano não confirmado pelo Codex não vira troca concluída"
+                );
+                assert!(
+                    !probe.calls.iter().any(|call| call == "thread/inject_items"),
+                    "nada é injetado sem o modo"
+                );
             } else if corrupt {
                 assert_eq!(
                     result.err().unwrap().code,
@@ -816,6 +781,29 @@ mod tests {
             }
             assert!(!probe.calls.iter().any(|call| call.starts_with("turn/")));
         }
+    }
+
+    #[tokio::test]
+    async fn import_counts_text_tokens_and_still_rejects_an_oversized_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut probe, options, mut context) = import_fixture(dir.path());
+        probe.raw_model_response = Ok(json!({
+            "context_window": 8_000,
+            "base_instructions": "Use a documentação do projeto. ".repeat(240)
+        }));
+        context.items[0]["content"][0]["text"] = json!("Continue a ação. ".repeat(450));
+        let prepared = prepare_import(&mut probe, &options, &context)
+            .await
+            .unwrap();
+        assert_eq!(prepared.model, "test-model");
+
+        context.items[0]["content"][0]["text"] = json!(" a".repeat(7_300));
+        let err = prepare_import(&mut probe, &options, &context)
+            .await
+            .err()
+            .expect("o texto excede o limite de compactação");
+        assert_eq!(err.code, "session_transfer_context_budget_exceeded");
+        assert_eq!(err.params["limit"], 7_200);
     }
 
     #[test]
@@ -835,10 +823,9 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(check_budget(&[], &limits, 85000).is_err());
         let exceeded = check_budget(&[], &limits, 85000).unwrap_err();
         assert_eq!(exceeded.code, "session_transfer_context_budget_exceeded");
-        assert_eq!(exceeded.params["estimated"], json!(90002));
+        assert_eq!(exceeded.params["estimated"], json!(90001));
         assert_eq!(exceeded.params["limit"], json!(90000));
         // 1M configurado no Hangar usa max_context_window do modelo e, sem teto extra, limita à janela dele.
         let extended = resolve_limits(
@@ -847,7 +834,10 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!((extended.context, extended.usable, extended.compact), (872_000, 828_400, 784_800));
+        assert_eq!(
+            (extended.context, extended.usable, extended.compact),
+            (872_000, 828_400, 784_800)
+        );
         let capped = resolve_limits(
             &json!({"context_window": 272_000, "effective_context_window_percent": 95}),
             &json!({"model_context_window": 1_000_000, "model_auto_compact_token_limit": 900_000}),
@@ -888,8 +878,9 @@ mod tests {
             (100_000, 95_000, 90_000)
         );
 
-        let configured = resolve_limits(&json!({}), &json!({"model_context_window": 200_000}), false)
-            .expect("configuração explícita de janela continua válida no fallback");
+        let configured =
+            resolve_limits(&json!({}), &json!({"model_context_window": 200_000}), false)
+                .expect("configuração explícita de janela continua válida no fallback");
         assert_eq!(
             (configured.context, configured.usable, configured.compact),
             (200_000, 190_000, 180_000)
@@ -942,44 +933,14 @@ mod tests {
     #[tokio::test]
     async fn prepare_import_succeeds_with_conservative_fallback_when_raw_model_is_unknown() {
         let dir = tempfile::tempdir().expect("diretório temporário");
-        let cwd = dir.path().to_string_lossy().into_owned();
-        let mut probe = ImportProbe {
-            cwd: cwd.clone(),
-            rollout: dir
-                .path()
-                .join("rollout.jsonl")
-                .to_string_lossy()
-                .into_owned(),
-            calls: vec![],
-            saved: vec![],
-            corrupt: false,
-            ignores_mode: false,
-            mode: None,
-            model_name: "gpt-6.2-sol".into(),
-            raw_model_response: Err(TransferError::new("session_transfer_model_capacity_unknown")),
-            omit_instruction_sources: true,
-        };
-        let context = ImportedContext {
-            items: vec![
-                json!({"type":"message","role":"user","content":[{"type":"input_text","text":"Continue a tarefa."}]}),
-            ],
-            selected_uuids: Default::default(),
-            source_digest: String::new(),
-            max_output_bytes: 0,
-            source_limitations: vec![],
-            omitted_images: 0,
-        };
-        let options = ImportOptions {
-            cwd: cwd.clone(),
-            account_home: dir.path().join("account").to_string_lossy().into_owned(),
-            account_id: "account".into(),
-            transfer_id: "transfer-fallback".into(),
-            model: Some("gpt-6.2-sol".into()),
-            effort: Some("medium".into()),
-            permission_mode: "Ask for approval".into(),
-            collaboration_mode: "default".into(),
-            extended_context: false,
-        };
+        let (mut probe, mut options, context) = import_fixture(dir.path());
+        probe.model_name = "gpt-6.2-sol".into();
+        options.model = Some(probe.model_name.clone());
+        options.collaboration_mode = "default".into();
+        probe.raw_model_response = Err(TransferError::new(
+            "session_transfer_model_capacity_unknown",
+        ));
+        probe.omit_instruction_sources = true;
         let prepared = prepare_import(&mut probe, &options, &context)
             .await
             .expect("modelo ausente do cache deve seguir em modo fallback");
@@ -988,22 +949,9 @@ mod tests {
         assert!(probe.calls.iter().any(|call| call == "thread/inject_items"));
 
         // Erro diferente de capacidade desconhecida continua sendo propagado.
-        let mut failed_probe = ImportProbe {
-            cwd,
-            rollout: dir
-                .path()
-                .join("rollout-err.jsonl")
-                .to_string_lossy()
-                .into_owned(),
-            calls: vec![],
-            saved: vec![],
-            corrupt: false,
-            ignores_mode: false,
-            mode: None,
-            model_name: "gpt-6.2-sol".into(),
-            raw_model_response: Err(TransferError::new("session_transfer_native_unavailable")),
-            omit_instruction_sources: false,
-        };
+        let (mut failed_probe, options, context) = import_fixture(dir.path());
+        failed_probe.raw_model_response =
+            Err(TransferError::new("session_transfer_native_unavailable"));
         let err = prepare_import(&mut failed_probe, &options, &context)
             .await
             .err()

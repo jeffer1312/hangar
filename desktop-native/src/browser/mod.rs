@@ -42,6 +42,33 @@ pub use wry_engine::Engine;
 #[cfg(target_os = "windows")]
 pub use wry_engine::TabRequest;
 
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy)]
+pub(crate) struct PageStyle {
+    pub background: Option<(u8, u8, u8)>,
+    pub dark: Option<bool>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl PageStyle {
+    pub fn media(self) -> Option<serde_json::Value> {
+        let mode = if self.dark? { "dark" } else { "light" };
+        Some(serde_json::json!({"features": [{"name": "prefers-color-scheme", "value": mode}]}))
+    }
+
+    // O tema automático pode mudar enquanto o motor abre a página.
+    fn refresh_media(&mut self, dark: bool) -> Option<serde_json::Value> {
+        if self.dark? == dark { return None; }
+        self.dark = Some(dark);
+        self.media()
+    }
+
+    pub fn backdrop(self) -> serde_json::Value {
+        let (r, g, b, a) = self.background.map_or((0, 0, 0, 0), |(r, g, b)| (r, g, b, 1));
+        serde_json::json!({"color": {"r": r, "g": g, "b": b, "a": a}})
+    }
+}
+
 pub enum Event {
     State(model::PageState),
     /// Quadro novo para desenhar; só o motor que pinta pela GPUI manda.
@@ -171,6 +198,28 @@ pub fn frame_rect(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, (w, h): (f32, f32)
 mod tests {
     use super::{DownloadSink, TabRoom, frame_rect, model, tabs::MAX_TABS, unzoom, valid_zoom};
     use std::{cell::Cell, rc::Rc};
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn conversation_page_media_tracks_the_app_except_for_own_theme() {
+        for (dark, expected) in [(true, "dark"), (false, "light")] {
+            let style = super::PageStyle { background: None, dark: Some(dark) };
+            let media = style.media().expect("missing app color scheme");
+            assert_eq!(media["features"][0]["name"], "prefers-color-scheme");
+            assert_eq!(media["features"][0]["value"], expected);
+        }
+        assert!(super::PageStyle { background: Some((255, 255, 255)), dark: None }.media().is_none());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn initial_media_rechecks_the_scheme_before_document_scripts() {
+        let mut style = super::PageStyle { background: None, dark: Some(false) };
+        assert_eq!(style.refresh_media(true).unwrap()["features"][0]["value"], "dark");
+        assert!(style.refresh_media(true).is_none());
+        style.dark = None;
+        assert!(style.refresh_media(true).is_none());
+    }
 
     fn download(guid: &str, state: model::DownloadState) -> model::Download {
         model::Download { guid: guid.into(), file: "a.zip".into(), url: "https://site.test/a.zip".into(), received: 0, total: None, state }

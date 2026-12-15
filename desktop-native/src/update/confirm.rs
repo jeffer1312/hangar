@@ -1,7 +1,7 @@
 //! Confirmação da atualização com os avisos e as novidades da versão nova, e "O que chegou para você" depois dela.
 
 use std::{cell::{Cell, RefCell}, path::Path, rc::Rc, time::{Duration, Instant}};
-use gpui_kit::{assets::IconName, component::{DialogId, Sizable, WindowExt, button::*, dialog::DialogFooter, radio::Radio, text::TextView}, prelude::FluentBuilder, *};
+use gpui_kit::{assets::IconName, component::{Sizable, WindowExt, button::*, dialog::{DialogFooter, DialogId}, radio::Radio, text::TextView}, prelude::FluentBuilder, *};
 use serde::Deserialize;
 use serde_json::Value;
 use crate::{api::{Api, Failure}, app::chrome, i18n::{tr, tr_shared}, theme};
@@ -427,7 +427,7 @@ fn open_whats_new(items: Vec<News>, show: Option<ShowInApp>, window: &mut Window
     let started = Rc::new(Cell::new(Instant::now()));
     let scroll = ScrollHandle::new();
     let fixes_open = Rc::new(Cell::new(false));
-    let dialog = window.open_dialog_with_id(cx, {
+    let dialog = window.open_dialog(cx, {
         let (items, touched, started, scroll) = (items.clone(), touched.clone(), started.clone(), scroll.clone());
         move |dialog, window, cx| {
             let presence = touched.clone();
@@ -465,7 +465,7 @@ fn open_whats_new(items: Vec<News>, show: Option<ShowInApp>, window: &mut Window
 fn watch_presence(touched: &Rc<Cell<Instant>>, window: &mut Window) {
     let (moved, scrolled, pressed) = (touched.clone(), touched.clone(), touched.clone());
     window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, _| if phase == DispatchPhase::Bubble { moved.set(Instant::now()) });
-    window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, _| if phase == DispatchPhase::Bubble { scrolled.set(Instant::now()) });
+    window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| if phase == DispatchPhase::Bubble { scrolled.set(Instant::now()) });
     window.on_mouse_event(move |_: &MouseDownEvent, phase, _, _| if phase == DispatchPhase::Bubble { pressed.set(Instant::now()) });
 }
 

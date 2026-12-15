@@ -71,7 +71,7 @@ fn delivery(id:&str,result:DeliveryResult)->RuntimeReply {
 }
 
 enum Message {
-    Command {id:String,kind:String,payload:Value,response:oneshot::Sender<Result<RuntimeReply,RuntimeError>>},
+    Command {id:String,kind:String,payload:Value,receipt:Option<Arc<super::queue::InputReceipt>>,response:oneshot::Sender<Result<RuntimeReply,RuntimeError>>},
     Queue {id:String,action:Action,response:oneshot::Sender<Result<Value,RuntimeError>>},
     Lifecycle {id:String,action:Action,response:oneshot::Sender<Result<Value,RuntimeError>>},
     /// Operação de mod; `start_by`: depois disso ela não age (C1).
@@ -92,7 +92,8 @@ impl TerminalHandle {
     }
     pub async fn control(&self,id:String,kind:String,payload:Value)->Result<RuntimeReply,RuntimeError> {
         if self.closed.load(Ordering::Acquire) {return Err(error("runtime_stopping"));}
-        let (response,receive)=oneshot::channel(); self.sender.send(Message::Command {id,kind,payload,response}).await.map_err(|_|error("runtime_closed"))?;
+        let receipt=super::queue::InputReceipt::get(&id);
+        let (response,receive)=oneshot::channel(); self.sender.send(Message::Command {id,kind,payload,receipt,response}).await.map_err(|_|error("runtime_closed"))?;
         receive.await.map_err(|_|error(super::protocol::REPLY_LOST))?
     }
     pub async fn queue(&self,id:String,action:Action)->Result<Value,RuntimeError> {
@@ -574,6 +575,7 @@ impl Executor {
     async fn run(mut self,mut receiver:mpsc::Receiver<Message>,closed:Arc<AtomicBool>)->Result<(),RuntimeError> {
         self.action(Action::Recover).await?; self.action(Action::EnsureProjection).await?;
         let recovered=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
+        let mut inputs=crate::telemetry_hooks::terminal::Watch::attach(&recovered,&self.target.binding.conversation,hangar_transcript::Provider::Claude,&self.target.transcript);
         let binding=json!({"key":self.target.key,"conversation":self.target.binding.conversation,"generation":self.target.generation});
         for operation in recovered.operations.values() {
             if operation.result["payload"]["interaction_binding"]==binding {
@@ -610,6 +612,7 @@ impl Executor {
                     _=timer.tick(),if !closed.load(Ordering::Acquire) && (!self.starting.is_empty() || self.last_error.is_none() || self.last_error.as_deref()==Some("terminal_facts") || self.reconciling() || self.clear_watch.is_some() || self.clear_notice.is_some() || self.options.lifecycle.is_some())=>{
                         if self.clear_notice.is_some_and(|until|tokio::time::Instant::now()>=until) {self.clear_notice=None; self.publish().await?;}
                         self.watch_plugin();
+                        inputs.tick();
                         // Clique de mod em curso, ou o que ele guardou ainda por sair: a fila não entrega nem
                         // reconcilia no pane antes disso (C6).
                         if self.held() || !self.parked.is_empty() {continue;}
@@ -617,7 +620,7 @@ impl Executor {
                         // passado o prazo o `execute` as recusa como antes.
                         if !self.starting.is_empty() {
                             if self.conversation_pending().await {continue;}
-                            while let Some(Message::Command {id,kind,payload,response})=self.starting.pop_front() {
+                            while let Some(Message::Command {id,kind,payload,receipt:_receipt,response})=self.starting.pop_front() {
                                 let result=self.execute(&id,&kind,payload,None,false,false).await;
                                 let _=response.send(result);
                             }
@@ -673,7 +676,7 @@ impl Executor {
             };
             if starting {if let Some(message)=message {self.starting.push_back(message);} continue;}
             match message {
-                Some(Message::Command {id,kind,payload,response})=>{
+                Some(Message::Command {id,kind,payload,receipt:_receipt,response})=>{
                     let result=if matches!(kind.as_str(),"keyboard_loan"|"keyboard_return") {self.loan_control(&id,&kind,&payload)}
                         // Fora do `execute`: o Orientar entrega pela drenagem, que já chama o `execute`.
                         else if kind=="steer_entry" {self.steer_entry(&id,&payload).await}
@@ -686,7 +689,7 @@ impl Executor {
                     let field=if matches!(&action,Action::GiveUp {..}) {self.read_composer().await} else {Some(true)};
                     let result=match action {
                         Action::Finish {id,status,result}=>self.native_receipt(&id,status,result).await,
-                        Action::ClaimBatch {..}|Action::Claim {..}|Action::SetDelivered {value:false,..}|Action::BumpAttempts {..}|Action::Reconcile {..}|Action::ReplaceRows {..}|Action::Prepare {..}|Action::BeginDispatch {..}|Action::MarkWriting {..}|Action::BindDispatch {..}|Action::BindDispatchIfPrepared {..}|Action::Recover|Action::Confirm {..}|Action::ConfirmOccurrence {..}|Action::ConfirmLegacy {..}|Action::SetRuntimeState {..}|Action::LateRpcResolution {..}=>Err(error("terminal_queue_action")),
+                        Action::ClaimBatch {..}|Action::Claim {..}|Action::SetDelivered {value:false,..}|Action::Requeue {..}|Action::BumpAttempts {..}|Action::Reconcile {..}|Action::ReplaceRows {..}|Action::Prepare {..}|Action::BeginDispatch {..}|Action::MarkWriting {..}|Action::BindDispatch {..}|Action::BindDispatchIfPrepared {..}|Action::Recover|Action::Confirm {..}|Action::ConfirmOccurrence {..}|Action::ConfirmLegacy {..}|Action::SetRuntimeState {..}|Action::LateRpcResolution {..}=>Err(error("terminal_queue_action")),
                         // Desistir com o nosso texto no campo deixaria a pessoa com ele preso: vale para
                         // qualquer cliente, inclusive o que não esconde o Descartar.
                         Action::GiveUp {..} if field==Some(false)=>Err(RuntimeError::new(GIVE_UP_COMPOSER_BUSY,"há texto no campo do terminal")),
@@ -719,7 +722,13 @@ impl Executor {
                 Some(Message::Confirm(response))=>{let result=self.confirm_rows().await;
                     if let Err(failure)=&result {self.enter_error(failure.clone()).await?;}else{self.clear_maintenance_error("receipt_scan").await?;}
                     let _=response.send(result);},
-                Some(Message::Transcript(path,response))=>{self.target.transcript=path; let _=response.send(());},
+                Some(Message::Transcript(path,response))=>{
+                    if self.target.transcript!=path {
+                        inputs.follow_transcript(&path);
+                        self.target.transcript=path;
+                    }
+                    let _=response.send(());
+                },
                 Some(Message::Stop(response))=>{
                     closed.store(true,Ordering::Release);
                     self.refuse_parked();

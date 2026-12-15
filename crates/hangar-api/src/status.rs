@@ -372,6 +372,73 @@ pub struct ConnectState {
     /// Último erro do supervisor (porta ocupada, subida que falhou, filho que cai); só com a máquina ligada ao Connect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Passo da ligação, o mesmo de `GET /api/connect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<ConnectStage>,
+}
+
+/// Passo da ligação ao Connect. Lista fechada: o cliente traduz o nome por tabela própria.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectStep {
+    SigningIn,
+    Registering,
+    DownloadingCaddy,
+    TunnelLogin,
+    StartingSite,
+    Certificate,
+    CheckingOutside,
+    Ready,
+    Failed,
+    /// Só na leitura: passo de um servidor mais novo não derruba o resto do estado.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ConnectStep {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SigningIn => "signing_in",
+            Self::Registering => "registering",
+            Self::DownloadingCaddy => "downloading_caddy",
+            Self::TunnelLogin => "tunnel_login",
+            Self::StartingSite => "starting_site",
+            Self::Certificate => "certificate",
+            Self::CheckingOutside => "checking_outside",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// `done_bytes`/`total_bytes` só no download do Caddy; `code` e `at` (o último passo atingido) só em `failed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectStage {
+    pub step: ConnectStep,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<ConnectStep>,
+}
+
+impl ConnectStage {
+    /// Passo sem número nem código. `Failed` vai por `failed`, e o download com bytes por `downloading`.
+    pub fn at(step: ConnectStep) -> Self {
+        Self { step, done_bytes: None, total_bytes: None, code: None, at: None }
+    }
+
+    pub fn downloading(done: u64, total: Option<u64>) -> Self {
+        Self { done_bytes: Some(done), total_bytes: total, ..Self::at(ConnectStep::DownloadingCaddy) }
+    }
+
+    pub fn failed(code: impl Into<String>) -> Self {
+        Self { code: Some(code.into()), ..Self::at(ConnectStep::Failed) }
+    }
 }
 
 /// Processos que sobraram sem dono.

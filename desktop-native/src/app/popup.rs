@@ -145,11 +145,6 @@ pub(super) fn area_scope(area: Area, child: AnyElement) -> AnyElement { AreaScop
 
 struct AreaScope { area: Area, child: AnyElement }
 
-impl IntoElement for AreaScope {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
-
 impl Element for AreaScope {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -342,7 +337,7 @@ impl Hangar {
         // O de contas é mais largo que os outros: o email inteiro e o reset semanal cabem na linha.
         let surface = if card { div().w(px(480.)).child(surface).into_any_element() }
             else if picker { div().w(px(720.)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }
-            else if health_wide { div().w(px(super::status::HEALTH_WIDE_WIDTH)).child(surface).into_any_element() }
+            else if health_wide { div().w(px(super::status::HEALTH_WIDE_WIDTH)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }
             else if narrow { surface } else { div().w(trigger.size.width).child(surface).into_any_element() };
         let dismiss = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             this.close_popups();

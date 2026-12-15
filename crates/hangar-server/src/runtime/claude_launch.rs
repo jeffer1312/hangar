@@ -241,14 +241,20 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
         _ => None,
     };
     let resume = transcript(ctx.env, spec, sid).exists();
+    // Bancada limpa: sem o `settings.json` do usuário (hooks dele e do Hangar), sem plugins, sem MCP e sem memória
+    // automática; o `settings.json`, os hooks e as skills do projeto ficam. Sem memória: tudo do usuário menos a memória.
+    let clean = spec.bench_env == Some(crate::session_open::BenchEnv::Clean);
+    let memory_off = spec.bench_env.is_some_and(crate::session_open::BenchEnv::memory_off);
     let mut claude: Vec<String> = ["claude", "-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose",
-        "--include-partial-messages", "--permission-prompt-tool", "stdio", "--setting-sources", "user,project,local",
+        "--include-partial-messages", "--permission-prompt-tool", "stdio", "--setting-sources", if clean { "project,local" } else { "user,project,local" },
         // O eco com o mesmo `uuid` é a prova de entrega (o prompt barrado por hook não ecoa).
         "--replay-user-messages",
         // Sem a flag só SessionStart e Setup chegam: hook lento ou com falha ficaria calado.
         "--include-hook-events"].map(str::to_owned).into();
     claude.extend([(if resume { "--resume" } else { "--session-id" }).to_owned(), sid.to_owned()]);
-    for root in ctx.plugin_roots { claude.extend(["--plugin-dir".into(), root.clone()]); }
+    let plugin_roots: &[String] = if clean { &[] } else { ctx.plugin_roots };
+    for root in plugin_roots { claude.extend(["--plugin-dir".into(), root.clone()]); }
+    if clean { claude.extend(["--strict-mcp-config".into(), "--mcp-config".into(), r#"{"mcpServers":{}}"#.into()]); }
     // Com `-p` a CLI ignora `showThinkingSummaries`; só a flag traz o texto do pensamento.
     if thinking_summaries(&ctx.env.home) { claude.extend(["--thinking-display".into(), "summarized".into()]); }
     // Base bypass rodando noutro modo (o plano): sem a flag a CLI recusa voltar ao bypass.
@@ -260,7 +266,7 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
     if let Some(effort) = spec.effort.as_deref().filter(|e| EFFORTS.contains(e)) { claude.extend(["--effort".into(), effort.into()]); }
     // O modo também no `--resume`: sem a flag a CLI volta ao `defaultMode` da conta.
     claude.extend(["--permission-mode".into(), mode.name().into()]);
-    let settings = meta.get("claude_settings").filter(|s| s.as_object().is_some_and(|o| !o.is_empty()));
+    let settings = meta.get("claude_settings").filter(|s| !clean && s.as_object().is_some_and(|o| !o.is_empty()));
     // Com `-p` o Code Mode só vale vindo do `env` do `--settings`: no ambiente do processo a CLI o recusa.
     let mut flag = settings.map(crate::session_open::claude::settings_value);
     if spec.code_mode {
@@ -286,13 +292,22 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
     use crate::session_open::terminal::{NOT_INHERITED, SERVER_SECRETS};
     for name in DROPPED.iter().chain(&SERVER_SECRETS).chain(&NOT_INHERITED) { env.remove(*name); }
     env.extend(ctx.display.iter().cloned());
+    // A memória do Hangar injeta notas de conversas antigas pelos hooks (resumo na partida e lembrança a cada turno).
+    let memory_beta = !memory_off && hangar_memory::settings::enabled(&ctx.env.home.join(".hangar"));
+    env.extend(crate::session_open::claude::memory_pairs(memory_beta, |name| ctx.env.base.get(name).map(String::as_str)));
+    if memory_off {
+        use hangar_terminal_launch::{AUTO_MEMORY_ENV, MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV};
+        env.remove(MEMORY_BETA_ENV);
+        env.remove(PREVIOUS_AUTO_MEMORY_ENV);
+        env.insert(AUTO_MEMORY_ENV.into(), "1".into());
+    }
     let key = &spec.key;
     env.insert("CP_SESSION_NAME".into(), spec.name.clone());
     env.insert("CP_PROVIDER".into(), "claude".into());
     env.insert("HANGAR_CLAUDE_SETTINGS".into(), settings.map(Value::to_string).unwrap_or_default());
     let hooks = crate::session_open::claude::function_hooks(ctx.runtime_config, &ctx.env.base);
     // A chave da sessão vai no token: é por ela que a ponte acha a sessão, também depois de renomear.
-    if let Some(bridge) = ctx.bridge.filter(|_| hooks && !ctx.plugin_roots.is_empty()) {
+    if let Some(bridge) = ctx.bridge.filter(|_| hooks && !plugin_roots.is_empty()) {
         env.insert("HANGAR_PLUGIN_URL".into(), format!("http://127.0.0.1:{}/api/plugin", bridge.port));
         env.insert("HANGAR_PLUGIN_TOKEN".into(), crate::mods::bridge::mint_keyed(&bridge.secret, &spec.name, key));
     }
@@ -493,6 +508,35 @@ mod tests {
         env.insert("CP_PROVIDER".into(), "claude".into());
         env.insert("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".into(), "1".into());
         env
+    }
+
+    #[test]
+    fn memory_beta_headless_preserves_the_user_setting_on_resume() {
+        let case = case("create_claude_headless_then_launch");
+        let mut server = case.server_env();
+        let name = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+        server.insert(name.into(), "0".into());
+        let env = AccountEnvironment::from_map(server);
+        let ctx = Context { env: &env, runtime_config: &Value::Null, plugin_roots: &[], bridge: None, engine_route: None, fast: false, display: &[] };
+        let spec = case.spec();
+        let launch = || plan(&spec, &case.meta(), &ctx).unwrap();
+        let hangar = env.home.join(".hangar");
+        assert_eq!(launch().env.get(name).map(String::as_str), Some("0"));
+        hangar_memory::settings::set(&hangar, true).unwrap();
+        let first = launch();
+        assert!(first.program.iter().any(|arg| arg == "--session-id"));
+        assert_eq!(first.env[name], "1");
+        assert_eq!(first.env["HANGAR_MEMORY_BETA"], "1");
+        let path = transcript(&env, &spec, &case.sid);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        let resumed = launch();
+        assert!(resumed.program.iter().any(|arg| arg == "--resume"));
+        assert_eq!(resumed.env[name], "1");
+        hangar_memory::settings::set(&hangar, false).unwrap();
+        let off = launch();
+        assert_eq!(off.env[name], "0");
+        assert!(!off.env.contains_key("HANGAR_MEMORY_BETA"));
     }
 
     #[test]

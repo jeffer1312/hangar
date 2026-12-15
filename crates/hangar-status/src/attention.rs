@@ -18,10 +18,11 @@
 //! - `queue_stuck` (warn a partir de 10 min, sessions): minutos da mensagem mais antiga na fila (`minutes`).
 //! - `server_errors` (warn, slow): respostas 5xx nas 24 h (`count`).
 //! - `watchdog` (warn, slow): avisos do watchdog nas 24 h (`count`).
-//! - `connect_failed` (bad, outside): o Connect não está de pé e o supervisor tem erro (`error`). Erro com os dois
-//!   filhos de pé (login que volta sozinho, quedas já superadas) e subida sem erro são passageiros: não avisam.
+//! - `connect_failed` (bad, outside): o Connect não está de pé e o supervisor tem erro (`error`), ou a ligação parou
+//!   num passo (`error` é o código do passo, que o cliente traduz). Erro com os dois filhos de pé (login que volta
+//!   sozinho, quedas já superadas) e subida sem erro são passageiros: não avisam.
 //! - `keyring_locked` (warn, outside): sem argumentos.
-use hangar_api::status::{Attention, AttentionTarget, DiskUse, ExitKind, HostBlock, MachineState, Severity, StatusSnapshot};
+use hangar_api::status::{Attention, AttentionTarget, ConnectStep, DiskUse, ExitKind, HostBlock, MachineState, Severity, StatusSnapshot};
 
 pub const DISK_WARN_PCT: f64 = 75.0;
 pub const DISK_BAD_PCT: f64 = 90.0;
@@ -92,9 +93,15 @@ pub fn attention(snapshot: &StatusSnapshot, package_version: Option<&str>) -> Ve
             push(Severity::Warn, "watchdog", AttentionTarget::Slow, vec![slow.watchdog.len().to_string()]);
         }
     }
-    if let Some(connect) = snapshot.outside.as_ref().and_then(|o| o.connect.as_ref())
-        && let Some(error) = connect.error.as_ref().filter(|_| !(connect.enabled && connect.running)) {
-        push(Severity::Bad, "connect_failed", AttentionTarget::Outside, vec![error.clone()]);
+    if let Some(connect) = snapshot.outside.as_ref().and_then(|o| o.connect.as_ref()) {
+        let stopped = connect.stage.as_ref().filter(|stage| stage.step == ConnectStep::Failed).and_then(|stage| stage.code.clone());
+        let up = connect.enabled && connect.running;
+        // Com os dois de pé, a conferência de fora é a própria máquina batendo no endereço público: a rede dela pode
+        // barrar isso com o site abrindo para os outros aparelhos.
+        let stopped = stopped.filter(|code| !(up && code == "connect_outside_unreachable"));
+        if let Some(cause) = connect.error.clone().filter(|_| !up).or(stopped) {
+            push(Severity::Bad, "connect_failed", AttentionTarget::Outside, vec![cause]);
+        }
     }
     if snapshot.outside.as_ref().and_then(|o| o.keyring_locked) == Some(true) {
         push(Severity::Warn, "keyring_locked", AttentionTarget::Outside, Vec::new());
@@ -130,7 +137,7 @@ fn whole(pct: f64) -> String { (pct.floor() as u64).to_string() }
 mod tests {
     use super::*;
     use hangar_api::status::{
-        AppReport, ConnectState, DeadSession, DirSize, Exit, ExitsBlock, HostBlock, HourBucket, Machine, NamedUse, OutsideBlock, PcBlock,
+        AppReport, ConnectStage, ConnectState, DeadSession, DirSize, Exit, ExitsBlock, HostBlock, HourBucket, Machine, NamedUse, OutsideBlock, PcBlock,
         SessionsBlock, Share, SlowBlock, WatchdogEvent, WatchdogKind,
     };
 
@@ -225,7 +232,7 @@ mod tests {
     fn connect_error_shows_only_while_connect_is_not_up() {
         let at = |enabled: bool, running: bool, error: Option<&str>| {
             let mut snap = empty();
-            snap.outside = Some(OutsideBlock { connect: Some(ConnectState { enabled, running, error: error.map(str::to_owned) }),
+            snap.outside = Some(OutsideBlock { connect: Some(ConnectState { enabled, running, error: error.map(str::to_owned), stage: None }),
                 funnel: None, keyring_locked: None });
             attention(&snap, None).into_iter().map(|a| (a.code, a.severity, a.target, a.args)).collect::<Vec<_>>()
         };
@@ -236,6 +243,27 @@ mod tests {
         assert_eq!(at(true, true, Some(port)), vec![], "de pé, o erro é passageiro");
         assert_eq!(at(true, false, None), vec![], "subindo, sem erro, é passageiro");
         assert_eq!(at(false, false, None), vec![]);
+    }
+
+    // Esses códigos só existem no passo, sem `error`: o bloco do Connect fica vermelho e o aviso tem que vir junto.
+    #[test]
+    fn a_link_that_stopped_at_a_step_warns_even_with_both_children_up() {
+        let mut snap = empty();
+        snap.outside = Some(OutsideBlock {
+            connect: Some(ConnectState { enabled: true, running: true, error: None, stage: Some(ConnectStage::failed("connect_certificate_timeout")) }),
+            funnel: None, keyring_locked: None,
+        });
+        let list: Vec<_> = attention(&snap, None).into_iter().map(|a| (a.code, a.severity, a.target, a.args)).collect();
+        assert_eq!(list, vec![("connect_failed".to_owned(), Severity::Bad, AttentionTarget::Outside, vec!["connect_certificate_timeout".to_owned()])]);
+        if let Some(ConnectState { stage: Some(stage), .. }) = snap.outside.as_mut().and_then(|o| o.connect.as_mut()) {
+            stage.code = Some("connect_outside_unreachable".to_owned());
+        }
+        assert_eq!(attention(&snap, None), vec![], "a conferência de fora feita da própria máquina falha com o site no ar");
+        // Sem código o aviso sairia como "Connect com erro: " e mais nada.
+        if let Some(ConnectState { stage: Some(stage), .. }) = snap.outside.as_mut().and_then(|o| o.connect.as_mut()) {
+            stage.code = None;
+        }
+        assert_eq!(attention(&snap, None), vec![]);
     }
 
     #[test]

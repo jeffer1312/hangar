@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::http::Endpoint;
 use crate::{Ctx, identity, msys_drive_path, parse, text, truthy};
 
-const USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link] [--forcar-conta] [--machine <id|auto>] [--resume <id da conversa>]";
+const USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]";
 /// Preparar conta e worktree passa dos 30 s; desistir antes dizia "inacessível" com a sessão nascendo.
 const CREATE_TIMEOUT: f64 = 120.0;
 /// Acima do pior caminho do servidor ao abrir noutra máquina: fatos, clone lá e abertura.
@@ -52,6 +52,8 @@ struct Options {
     force_account: bool,
     /// Id da máquina onde abrir, ou `auto`; vazio = `auto` quando a criadora foi identificada, senão abre aqui.
     machine: String,
+    /// `clean`, `user` ou `user_no_memory`: sessão da bancada; vazio = sessão normal.
+    bench_env: String,
 }
 
 fn fail(err: &mut dyn Write, text: &str, code: u8) -> u8 {
@@ -143,8 +145,10 @@ fn parse_options(args: &[String], err: &mut dyn Write) -> Result<Options, u8> {
                 options.headless = if arg == "--headless" { "true".into() } else { "false".into() };
                 step = 1;
             }
-            "--service-tier" | "--subagente" | "--engine" | "--profile" | "--conta" | "--provider" | "--model" | "--effort" | "--permissao" | "--machine" => {
+            "--service-tier" | "--subagente" | "--engine" | "--profile" | "--conta" | "--provider" | "--model" | "--effort" | "--permissao" | "--machine"
+            | "--bench-env" => {
                 let (slot, usage) = match arg {
+                    "--bench-env" => (&mut options.bench_env, "uso: --bench-env <clean|user|user_no_memory>"),
                     "--service-tier" => (&mut options.service_tier, "uso: --service-tier <default|priority>"),
                     "--subagente" => (&mut options.subagent, "uso: --subagente <modelo>"),
                     "--engine" => (&mut options.engine, "uso: --engine <motor>"),
@@ -299,27 +303,32 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         }
         options.config_dir = String::from_utf8_lossy(&prepared.stdout).trim_end_matches('\n').to_owned();
     }
-    // A sessão que roda o comando é a criadora; noutra máquina ela não existe, e "cli" é não saber.
-    let mut creator = String::new();
-    if remote.is_empty() {
-        creator = identity::me(cx, false, err);
-        if creator == "cli" {
-            creator.clear();
-        }
-        if creator.is_empty() && (cx.var("TMUX").is_some() || cx.var("CP_SESSION_KEY").is_some() || cx.var("HANGAR_CANO_KEY").is_some()) {
-            let _ = writeln!(err, "aviso: não identifiquei esta sessão; conta, modo de permissão e sem terminal não serão herdados");
-        }
+    // A origem do texto atravessa a rede; o nome da criadora só vale nesta máquina.
+    let (caller, attached) = if remote.is_empty() || !options.prompt.is_empty() {
+        identity::sender(cx, !remote.is_empty(), err)
+    } else {
+        (String::new(), false)
+    };
+    let creator = if remote.is_empty() && caller != "cli" { caller.as_str() } else { "" };
+    if remote.is_empty() && creator.is_empty() && (cx.var("TMUX").is_some() || cx.var("CP_SESSION_KEY").is_some() || cx.var("HANGAR_CANO_KEY").is_some()) {
+        let _ = writeln!(err, "aviso: não identifiquei esta sessão; conta, modo de permissão e sem terminal não serão herdados");
     }
     if !options.resume.is_empty() {
         return resume(cx, &endpoint, &remote, &name, &options, out, err);
     }
     // Sem servidor:: nem --machine, o servidor daqui escolhe a máquina; o modo do agente gravado nele diz se balanceia.
     // Sem sessão de origem (terminal fora de sessão, vigia da orquestração) abre aqui: não há agente a balancear.
-    if remote.is_empty() && options.machine.is_empty() && !creator.is_empty() {
+    // A bancada roda na cópia desta máquina: a escolha a mandaria para uma pasta que lá não existe.
+    if remote.is_empty() && options.machine.is_empty() && !creator.is_empty() && options.bench_env.is_empty() {
         options.machine = "auto".into();
     }
-    let body = creation_body(&name, &options, &creator, customizations);
-    let created = match cx.api(&endpoint.with_total(create_timeout(&options.machine)), "POST", "/api/sessions", Some(body.as_str()), err) {
+    let body = creation_body(&name, &options, creator, customizations);
+    let endpoint = endpoint.with_total(create_timeout(&options.machine));
+    // Mesmo sem prompt, a escolha de máquina pode acrescentar a instrução de um clone.
+    let header = (!options.prompt.is_empty() || !options.machine.is_empty())
+        .then(|| (identity::MESSAGE_SOURCE, identity::message_source(cx, &caller, attached).into()));
+    let fetched = cx.fetch_with(&endpoint, "POST", "/api/sessions", Some(&body), header.as_slice());
+    let created = match crate::http::report(&endpoint, fetched, err) {
         Ok(created) => created,
         Err(_) => return 1,
     };
@@ -445,6 +454,7 @@ fn resume(cx: &Ctx, endpoint: &Endpoint, remote: &str, name: &str, options: &Opt
         ("--link", options.link),
         ("--forcar-conta", options.force_account),
         ("--machine", !options.machine.is_empty()),
+        ("--bench-env", !options.bench_env.is_empty()),
     ];
     if let Some((flag, _)) = refused.iter().find(|(_, given)| *given) {
         return fail(err, &format!("erro: {flag} não combina com --resume"), 2);
@@ -556,6 +566,9 @@ fn creation_body(name: &str, options: &Options, creator: &str, customizations: O
     if !options.machine.is_empty() {
         put("machine", options.machine.as_str().into());
     }
+    if !options.bench_env.is_empty() {
+        put("bench_env", options.bench_env.as_str().into());
+    }
     Value::Object(body).to_string()
 }
 
@@ -572,6 +585,16 @@ fn suffixes(result: &Map<String, Value>, headless_flag: &str, err: &mut dyn Writ
     }
     let field = |key: &str| if truthy(result.get(key)) { Some(text(&result[key])) } else { None };
     let source = |key: &str| result.get(key).and_then(Value::as_str);
+    // O que o harness não deixou desligar no ambiente limpo: quem roda a bancada precisa saber.
+    let listed = |key: &str| result.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
+    if let Some(env) = source("bench_env") {
+        let left_on = listed("env_left_on").filter(|items| !items.is_empty());
+        let removed = listed("env_removed").filter(|items| !items.is_empty());
+        if left_on.is_some() || removed.is_some() {
+            let _ = writeln!(err, "aviso: ambiente da bancada {env} parcial — ficou ligado: {}; saiu além do pedido: {}",
+                left_on.as_deref().unwrap_or("nada"), removed.as_deref().unwrap_or("nada"));
+        }
+    }
     let mut parts = Vec::new();
     match source("provider_source") {
         Some("inherited") => parts.push(format!("agente herdado: {}", field("provider").unwrap_or_else(|| "?".into()))),
@@ -607,7 +630,8 @@ fn created_line(name: &str, options: &Options, inherited: &str) -> String {
     for (label, value) in [("", &options.provider), ("motor: ", &options.engine), ("conta: ", &options.account),
                            ("conta codex: ", &options.codex_account), ("modelo: ", &options.model), ("esforço: ", &options.effort),
                            ("permissão: ", &options.permission), ("subagentes: ", &options.subagent),
-                           ("service tier: ", &options.service_tier), ("perfil: ", &options.profile), ("jev: ", &options.jev)] {
+                           ("service tier: ", &options.service_tier), ("perfil: ", &options.profile), ("jev: ", &options.jev),
+                           ("bancada: ", &options.bench_env)] {
         if !value.is_empty() {
             line.push_str(&format!(" [{label}{value}]"));
         }

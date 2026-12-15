@@ -501,11 +501,6 @@ struct TerminalGrid {
     background: Hsla,
 }
 
-impl IntoElement for TerminalGrid {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
-
 impl Element for TerminalGrid {
     type RequestLayoutState = ();
     type PrepaintState = (Pixels, Pixels, Vec<ShapedRow>);

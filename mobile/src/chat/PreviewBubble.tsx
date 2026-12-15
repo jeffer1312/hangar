@@ -3,6 +3,8 @@ import { Animated, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { splitTodoBlock } from '@hangar/core';
+import { InlineText } from './InlineText';
+import { onMarkdownLinkPress } from './openTextLink';
 import { mkMutedMarkdownStyle } from './AssistantBubble';
 
 interface Props {
@@ -48,21 +50,21 @@ export function PreviewBubble({ text, md, full, streaming = true }: Props) {
     <View style={styles.wrap}>
       {todo ? (
         <View style={styles.todo}>
-          <EnrichedMarkdownText markdown={todo.head} markdownStyle={mdStyle} flavor="github" />
-          <Text style={[styles.todoBody, { color: theme.tokens.text.secondary }]}>
+          <EnrichedMarkdownText markdown={todo.head} markdownStyle={mdStyle} flavor="github" onLinkPress={onMarkdownLinkPress} />
+          <InlineText plain style={[styles.todoBody, { color: theme.tokens.text.secondary }]}>
             {todo.body}
-          </Text>
+          </InlineText>
           {!prose && streaming ? <Caret /> : null}
         </View>
       ) : null}
       {!prose ? null : md ? (
         <>
-          <EnrichedMarkdownText markdown={prose} markdownStyle={mdStyle} flavor="github" />
+          <EnrichedMarkdownText markdown={prose} markdownStyle={mdStyle} flavor="github" onLinkPress={onMarkdownLinkPress} />
           {streaming ? <Caret /> : null}
         </>
       ) : (
-        <Text style={[styles.plain, { color: theme.tokens.text.secondary }]}>
-          {prose}
+        <Text selectable style={[styles.plain, { color: theme.tokens.text.secondary }]}>
+          <InlineText plain>{prose}</InlineText>
           {streaming ? <Caret /> : null}
         </Text>
       )}

@@ -149,9 +149,17 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 55] = [
+pub const TIPS: [Tip; 65] = [
+    sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
+    sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
+    sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
     sighted(step("resource-catalog", anchors::RESOURCE_CATALOG, "tour_tip_catalog_title", "tour_tip_catalog_body")),
     sighted(step("limit-switch", anchors::LIMIT_SWITCH, "tour_tip_limit_switch_title", "tour_tip_limit_switch_body")),
+    sighted(step("memory-team", anchors::MEMORY_TEAM, "tour_tip_memory_team_title", "tour_tip_memory_team_body")),
+    sighted(step("memory-first-prompt", anchors::MEMORY_FIRST_PROMPT, "tour_tip_first_prompt_title", "tour_tip_first_prompt_body")),
+    sighted(step("memory-sync", anchors::MEMORY_SYNC, "tour_tip_memory_sync_title", "tour_tip_memory_sync_body")),
+    sighted(step("memory-semantic", anchors::MEMORY_SEMANTIC, "tour_tip_memory_semantic_title", "tour_tip_memory_semantic_body")),
+    sighted(step("private-memory", anchors::PRIVATE_MEMORY, "tour_tip_private_memory_title", "tour_tip_private_memory_body")),
     sighted(step("queue-direct", anchors::QUEUE_PANEL, "tour_tip_queue_title", "tour_tip_queue_body")),
     sighted(step("cite", anchors::CITE, "tour_tip_cite_title", "tour_tip_cite_body")),
     called(step("history", anchors::COMPOSER, "tour_tip_history_title", "tour_tip_history_body")),
@@ -189,6 +197,7 @@ pub const TIPS: [Tip; 55] = [
     sighted(step("costs-week", anchors::COSTS_WEEK, "tour_tip_costs_week_title", "tour_tip_costs_week_body")),
     sighted(step("health-icon", anchors::HEALTH_ICON, "tour_tip_health_icon_title", "tour_tip_health_icon_body")),
     sighted(step("health-machines", anchors::HEALTH_MACHINES, "tour_tip_health_machines_title", "tour_tip_health_machines_body")),
+    sighted(step("status-tabs", anchors::STATUS_TABS, "tour_tip_status_tabs_title", "tour_tip_status_tabs_body")),
     sighted(step("company", anchors::COMPANY, "tour_tip_company_title", "tour_tip_company_body")),
     sighted(step("company-photo", anchors::COMPANY_PHOTO, "tour_tip_company_photo_title", "tour_tip_company_photo_body")),
     sighted(step("webhooks", anchors::WEBHOOKS, "tour_tip_webhooks_title", "tour_tip_webhooks_body")),
@@ -205,6 +214,7 @@ pub const TIPS: [Tip; 55] = [
     sighted(step("tree-actions", anchors::TREE_ACTIONS, "tour_tip_tree_actions_title", "tour_tip_tree_actions_body")),
     sighted(step("new-folder", anchors::NEW_FOLDER, "tour_tip_new_folder_title", "tour_tip_new_folder_body")),
     sighted(step("add-root", anchors::ADD_ROOT, "tour_tip_add_root_title", "tour_tip_add_root_body")),
+    sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
 ];
 
 pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }

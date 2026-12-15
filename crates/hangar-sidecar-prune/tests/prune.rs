@@ -71,7 +71,7 @@ fn r6_02_a_base_listed_twice_is_swept_once_and_a_missing_base_is_not_a_failure()
 fn r6_03_session_key_families_go_by_the_stem_of_the_json_on_the_first_level() {
     let dir = tempfile::tempdir().unwrap();
     let base = base(&dir);
-    for sub in [".hangar-status", ".hangar-state", ".hangar-preview", ".hangar-askq", ".hangar-pi/models"] {
+    for sub in [".hangar-status", ".hangar-state", ".hangar-preview", ".hangar-askq", ".hangar-recall", ".hangar-pi/models"] {
         write(&base, sub, "morto-stem.json", days(8.0));
         write(&base, sub, "vivo-kimi.json", days(60.0));
     }
@@ -80,7 +80,7 @@ fn r6_03_session_key_families_go_by_the_stem_of_the_json_on_the_first_level() {
     let nested = write(&base, ".hangar-status/sub", "morto-stem.json", days(30.0));
     // A chave do Kimi é a pasta da sessão (o servidor passa `session_key`), não `wire`.
     let report = prune(&bases(&base), &live(&["vivo-kimi"], &["outra-sessao"], &["1"]), now());
-    assert_eq!(report.removed, removed(&[(".hangar-askq", 1), (".hangar-pi/models", 1), (".hangar-preview", 1), (".hangar-state", 1), (".hangar-status", 1)]));
+    assert_eq!(report.removed, removed(&[(".hangar-askq", 1), (".hangar-pi/models", 1), (".hangar-preview", 1), (".hangar-recall", 1), (".hangar-state", 1), (".hangar-status", 1)]));
     assert!(base.join(".hangar-state").join("vivo-kimi.json").exists());
     assert!(!base.join(".hangar-state").join("morto-stem.json").exists());
     assert!(other.exists() && nested.exists());

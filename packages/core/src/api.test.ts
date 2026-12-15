@@ -12,7 +12,7 @@ function overwriteGetLocale(fn: () => 'en' | 'pt') {
 import { configureApi } from './apiEnv';
 // `getHistoryDesde` veio da main junto com o histórico condicional (304 + ETag).
 import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, createSession, getHistory, getHistoryDesde, isAbortError, transcribeFile, transcribeFileForServer, transcribeUploaded, transcribeUploadedForServer, uploadFile, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
-import { createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
+import { createLoopForServer, createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { mensagemDeErro, formataErro } from './errosApi';
 import { passarBastao, getSyncSetupForServer, setupSyncForServer, disableSyncForServer, getNewChatCommandsForServer } from './api';
@@ -25,12 +25,46 @@ import type { Server } from './servers';
 import { createShare, exportShortcuts, sendSubagentMessage } from './api';
 import { deleteSession, deleteSessionForServer } from './api';
 import { cancelQueuedMessage, editQueuedMessage, reorderQueuedMessage, steerQueuedMessage, terminateCodexCommand } from './api';
+import { broadcast, sendInput, steerSession } from './api';
 import { fileUrl, uploadUrl, uploadUrlNative } from './api';
 import { relimparDitado, transcribePiece } from './api';
 import { editTranscriptionProviderKey, editTranscriptionProviderTarget, moveTranscriptionProvider, parseTranscriptionProviders, transcriptionProviderKeepsKey, transcriptionProviderLabel, transcriptionProvidersMissingKey, testTranscriptionProvider } from './api';
 const server = { id: 'a', label: 'Servidor A', baseUrl: 'https://a.test', token: 'token-a' };
 /** O campo `V18-campo` da vitrine, como o `inputControl` o tira da árvore. */
 const CAMPO = { plugin: 'vitrine', key: 'V18-campo' };
+
+describe('message_source', () => {
+  const text = '[de: outra] oi';
+  it.each([
+    { path: 'sessions/a/input', body: { text }, run: () => sendInput('a', text) },
+    { path: 'sessions/a/input', body: { text, delivery: 'conversation' }, run: () => sendInputForServer(server, 'a', text, 'conversation') },
+    { path: 'sessions/a/steer', body: { text }, run: () => steerSession('a', text, server) },
+    { path: 'sessions/a/loop', body: { goal: text }, run: () => createLoopForServer(server, 'a', { goal: text }) },
+    { path: 'sessions/a/answer', body: { answers: [], request_id: 0 }, run: () => answerQuestions('a', [], 0, null, server) },
+    { path: 'broadcast', body: { names: ['a', 'b'], text }, run: () => broadcast(['a', 'b'], text, server) },
+    { path: 'sessions', body: { name: 'a', initial_prompt: text, machine: 'auto' },
+      run: () => createSessionForServer(server, { name: 'a', initial_prompt: text, machine: 'auto' }) },
+  ])('marca o envio do dono em $path sem mudar o corpo', async ({ path, body, run }) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"ok":true,"results":{}}'));
+    await run();
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`https://a.test/api/${path}`, expect.objectContaining({
+      method: 'POST', headers: expect.objectContaining({ 'X-Hangar-Message-Source': 'person', Authorization: 'Bearer token-a' }),
+    }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual(body);
+  });
+
+  it.each([
+    { action: 'promover fila', run: () => steerSession('a', undefined, server) },
+    { action: 'promover item', run: () => steerQueuedMessage('a', 'e', server) },
+    { action: 'responder como convidado', run: () => sendInput('a', text, { ...server, invite: true }) },
+    { action: 'abrir sem mensagem', run: () => createSessionForServer(server, { name: 'a' }) },
+  ])('omite o cabeçalho ao $action', async ({ run }) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"ok":true}'));
+    await run();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).has('X-Hangar-Message-Source')).toBe(false);
+  });
+});
 
 describe('opções da leitura de sessões', () => {
   const selected = { id: 'sessions-selected', label: 'fixture-selected', baseUrl: 'https://b.test', token: 'token-b' };
@@ -541,6 +575,17 @@ describe('contratos de conversa com servidor explícito', () => {
       { answers: [], request_id: 0, interaction_id: 'form-a' },
     ]);
     expect(fetchMock.mock.calls.every(([url]) => String(url).startsWith('https://b.test/'))).toBe(true);
+  });
+
+  it('feedback do plano mantém o ID e envia uma linha mesmo ao colar etapas no celular ou na Web', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"ok":true}'));
+    const draft = 'Conferir a fila.\r\n\tManter o rascunho.';
+    await selectOptionForServer(target, 'sessao', 3, 'plan-a', draft);
+    await selectOption('sessao', 3, 'plan-b', target, draft);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init?.body as string))).toEqual([
+      { option: 3, interaction_id: 'plan-a', text: 'Conferir a fila. Manter o rascunho.' },
+      { option: 3, interaction_id: 'plan-b', text: 'Conferir a fila. Manter o rascunho.' },
+    ]);
   });
 
   it('seletor por servidor leva o texto do pedido de alteração do plano', async () => {

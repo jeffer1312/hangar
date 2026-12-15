@@ -647,7 +647,7 @@ async fn reopen(host: &super::server::ServerHost, st: &crate::routes::AppState, 
     let cwd = resolved.spec.cwd.clone();
     let program = st.list.env().capture_program.clone();
     crate::login_guests::gate::reborn(st, &entry.name, entry.guest.as_deref(), Some(&cwd), |guest| async move {
-        let caller = guest.map_or(OpenCaller::Owner, |guest| OpenCaller::Guest { root: guest.root });
+        let caller = guest.map_or(OpenCaller::Owner, |guest| OpenCaller::Guest { root: guest.root, asks_approval: guest.asks_approval });
         match orphan {
             Some(fallen) => super::open::reopen_orphan(host, resolved, &caller, fallen).await,
             None => super::open::open_session(host, resolved, &caller).await,
@@ -1383,7 +1383,7 @@ mod tests {
             service_tier: None, permission_mode: Some(mode), subagent_model: None, customizations: None, jev: false, code_mode: false, read_only: false,
             worktree: None, creator: None, created_at: 1.0, conversation: Some("c1".into()),
             name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
-            auto_continue_off: false, scheduled_task: None };
+            auto_continue_off: false, scheduled_task: None, bench_env: None };
         super::super::record::write(home, &spec).unwrap();
     }
 

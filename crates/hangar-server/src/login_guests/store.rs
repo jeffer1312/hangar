@@ -72,6 +72,8 @@ pub struct Guest {
     pub root: PathBuf,
     pub sees_owner: bool,
     pub owner_sees: bool,
+    /// Marcado à mão pelo dono: as sessões dele só abrem nos modos que pedem aprovação.
+    pub asks_approval: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileStamp {
@@ -97,6 +99,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 
 #[derive(Debug)]
 pub struct Store {
+    memory_home: std::sync::OnceLock<PathBuf>,
     pub path: PathBuf,
     lock: Mutex<()>,
     last: Mutex<Option<Value>>,
@@ -111,6 +114,7 @@ impl Store {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
+            memory_home: Default::default(),
             lock: Mutex::new(()),
             last: Mutex::new(None),
             loaded: Mutex::new(None),
@@ -151,6 +155,7 @@ impl Store {
                         "token_hash",
                         "sees_owner",
                         "owner_sees",
+                        "asks_approval",
                     ]
                     .contains(&k.as_str())
                 }) && ["id", "name", "root", "token_hash"]
@@ -261,7 +266,20 @@ impl Store {
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
         Ok(result)
     }
+    fn protect_memory(&self, name: &str, life: Option<&str>) -> Result<()> {
+        if let (Some(dir), Some(life)) = (self.memory_home.get(), life) {
+            hangar_memory::privacy::share(dir, hangar_memory::privacy::Identity::life(name, life))
+                .map_err(|error| match error {
+                    hangar_memory::Error::Conflict => Failure::code(409, "memory_private_history",
+                        "Esta conversa já recebeu memória privada. Abra uma conversa nova para compartilhar."),
+                    _ => Failure::io(io::Error::other(error)),
+                })?;
+        }
+        Ok(())
+    }
+
     pub fn claim(&self, name: &str, id: &str, life: Option<&str>) -> Result<()> {
+        self.protect_memory(name, life)?;
         self.mutate(|state| {
             state["sessions"][name] = json!({"guest":id, "life":life});
             Ok(())
@@ -271,6 +289,7 @@ impl Store {
         let Some(life) = life else { return Ok(()) };
         self.mutate_optional(|state| {
             let Some(entry) = state["sessions"].get_mut(name).filter(|entry| !entry.is_null()) else { return Ok(None) };
+            self.protect_memory(name, Some(life))?;
             let object = entry.as_object_mut().ok_or_else(|| Failure::io(io::Error::other("propriedade inválida")))?;
             object.insert("life".into(), json!(life));
             Ok(Some(()))
@@ -368,21 +387,31 @@ impl Store {
             let other_life = matches!((entry["life"].as_str(), life), (Some(a), Some(b)) if a != b);
             !other_life && guests.iter().any(|g| entry["guest"] == g.id.as_str())
         });
-        Ok(owned || guests.iter().any(|g| g.sees_owner))
+        let visible = owned || guests.iter().any(|g| g.sees_owner);
+        if visible { self.protect_memory(name, life)?; }
+        Ok(visible)
+    }
+    pub(crate) fn bind_memory(&self, home:PathBuf) {
+        let _ = self.memory_home.set(home);
+    }
+    pub(crate) fn private_conversation(&self, sid:&str) -> bool {
+        self.memory_home.get().is_some_and(|home| hangar_memory::privacy::private_conversation(home, sid))
     }
     pub fn visible(&self, viewer: Option<&Guest>, name: &str, life: Option<&str>) -> bool {
-        match (viewer, self.owner(name, life, true)) {
+        let granted = match (viewer, self.owner(name, life, true)) {
             (None, None) => true,
             (None, Some(owner)) => owner.owner_sees,
             (Some(viewer), None) => viewer.sees_owner,
             (Some(viewer), Some(owner)) => viewer.id == owner.id,
-        }
+        };
+        // A entrega ao convidado e a entrega de uma nota disputam a mesma trava.
+        granted && (viewer.is_none() || self.protect_memory(name, life).is_ok())
     }
 }
 fn missing() -> Failure {
     Failure::code(404, "erro_convidado_inexistente", "convidado não existe")
 }
-fn truth(v: Option<&Value>, default: bool) -> bool {
+pub(crate) fn truth(v: Option<&Value>, default: bool) -> bool {
     match v {
         None => default,
         Some(Value::Null) => false,
@@ -400,6 +429,7 @@ fn guest(v: &Value) -> Option<Guest> {
         root: v["root"].as_str()?.into(),
         sees_owner: truth(v.get("sees_owner"), false),
         owner_sees: truth(v.get("owner_sees"), true),
+        asks_approval: truth(v.get("asks_approval"), false),
     })
 }
 pub fn valid_root(root: &str) -> Result<String> {
@@ -412,4 +442,37 @@ pub fn valid_root(root: &str) -> Result<String> {
         .strip_prefix(r"\\?\")
         .unwrap_or(&p.to_string_lossy())
         .to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn privacy_guest_claim_excludes_the_conversation_after_the_guest_leaves() {
+    use hangar_memory::privacy::{self, Identity};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().join("guests.json"));
+    store.memory_home.set(dir.path().to_owned()).unwrap();
+    hangar_memory::settings::set(dir.path(),true).unwrap();
+    let old = Identity {name:"chat",life:"k:old",key:None,sid:Some("sid")};
+    privacy::bind(dir.path(),old).unwrap();
+    store.claim("chat","guest",Some("k:old")).unwrap();
+    assert!(privacy::excluded(dir.path(),Identity {name:"renamed",life:"k:new",key:None,sid:Some("sid")}));
+}
+
+#[cfg(test)]
+#[test]
+fn privacy_guest_visibility_marks_only_the_life_actually_exposed() {
+    use hangar_memory::privacy::{self, Identity};
+    let dir = tempfile::tempdir().unwrap();
+    let service = Store::new(dir.path().join("guests.json"));
+    service.bind_memory(dir.path().to_owned());
+    hangar_memory::settings::set(dir.path(),true).unwrap();
+    let root = dir.path().to_string_lossy();
+    service.create("ana", &root, true, false, "ana".into(), "test".into()).unwrap();
+    let viewer = service.by_id("ana").unwrap().unwrap();
+    assert!(service.visible(Some(&viewer), "chat", Some("k:old")));
+    service.update("ana", &root, false, false).unwrap();
+    assert!(privacy::excluded(dir.path(),Identity::life("chat","k:old")));
+    assert!(!privacy::excluded(dir.path(),Identity::life("chat","k:new")));
+    privacy::disclose(dir.path(), Identity::life("chat","k:new")).unwrap();
+    assert!(!service.visible(Some(&viewer), "chat", Some("k:new")));
 }

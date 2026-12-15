@@ -66,6 +66,7 @@ import { WorktreeSheet } from '../worktrees/WorktreeSheet';
 import { moveMachines } from '../machineMove/machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
+import { FirstChatTutorial } from '../tutorials/FirstChatTutorial';
 import { anchorsScrolled, reportTourAction, setHomeRows } from '../tour/anchors';
 import { superficie } from '../../theme/superficie';
 
@@ -826,7 +827,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         ListEmptyComponent={home && (machineErrors.length || byServer.some((b) => !b.server.inviteEnded && !b.error && !b.loaded)) ? null
           : activeChip ? vazio(m.chips_empty(), null, true)
           : busca ? vazio(m.lista_vazia_filtro(), null, true)
-          : machinesAllDown(byServer) ? vazio(null, m.home_machines_offline()) : vazio(m.lista_nenhuma_ativa(), null)}
+          : machinesAllDown(byServer) ? vazio(null, m.home_machines_offline())
+          : <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>{m.lista_nenhuma_ativa()}</Text>
+            <FirstChatTutorial />
+          </View>}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}

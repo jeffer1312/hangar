@@ -1,5 +1,5 @@
 import {
-  comTeto, splitContextRefs, failureWithCode, parseImageMessage, parsePeerMessage,
+  comTeto, splitContextRefs, failureWithCode, parseImageMessage, parsePeerMessage, personMessageHeaders,
   isSlashCommand, probeServerResponse, sendInputForServer, sendInputReceiptForServer, type AnswerItem, type AskQuestionPayload, type ChatEvent, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -111,7 +111,7 @@ export async function sendWithDelivery(server: Server, name: string, text: strin
     : steer ? { text } : { text, steer: true };
   // Sem timeout: cancelar a espera não desfaz um envio que o servidor já recebeu.
   const result = await request(server, `/api/sessions/${encodeURIComponent(name)}/${steer ? 'steer' : 'input'}`,
-    { method: 'POST', signal: undefined, body: JSON.stringify(body) });
+    { method: 'POST', signal: undefined, headers: personMessageHeaders(server), body: JSON.stringify(body) });
   if (!result || typeof result !== 'object' || (result as { ok?: unknown }).ok !== true) throw new Error(m.native_action_uncertain());
   if ((result as { consumed?: unknown }).consumed === true) return CONTROL_CONSUMED;
   if (mode.kind === 'direct') {
@@ -126,7 +126,7 @@ export async function sendWithDelivery(server: Server, name: string, text: strin
 
 export async function answerWithDelivery(server: Server, name: string, answers: AnswerItem[], displayed: AskQuestionPayload): Promise<{ ok: boolean; fallback?: boolean; feedback: DeliveryFeedback | null }> {
   const result = await request(server, `/api/sessions/${encodeURIComponent(name)}/answer`, {
-    method: 'POST', signal: undefined,
+    method: 'POST', signal: undefined, headers: personMessageHeaders(server),
     body: JSON.stringify({ answers, request_id: displayed.request_id, interaction_id: displayed.interaction_id, steer: true }),
   });
   if (!result || typeof result !== 'object' || typeof (result as { ok?: unknown }).ok !== 'boolean') throw new Error(m.native_action_uncertain());

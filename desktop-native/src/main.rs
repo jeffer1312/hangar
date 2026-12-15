@@ -16,6 +16,7 @@ mod conversation;
 mod delivery;
 mod editdiff;
 mod fileicons;
+mod http_links;
 mod i18n;
 mod interaction;
 mod media;
@@ -47,7 +48,7 @@ mod voice;
 #[cfg(test)]
 mod a11y_snapshot_tests {
     use gpui_kit::accesskit;
-    include!("../vendor/gpui-pre-0.3.12/src/window/a11y/snapshot.rs");
+    include!("../vendor/gpui-0.3.0/src/window/a11y/snapshot.rs");
 }
 #[cfg(test)]
 mod markdown_streaming_tests;
@@ -79,7 +80,7 @@ pub const NO_TERMINAL: &str = "signals/no-terminal.svg";
 /// Logo de quem patrocina o Hangar (`assets/brand/sponsor.svg` da raiz), numa cor só, tingido pelo tema.
 pub const SPONSOR_LOGO: &str = "brand/sponsor.svg";
 
-/// Prints do guia de instalação nos aparelhos (`app::devices`), pelo caminho `install-guide/<arquivo>`.
+/// Prints do guia de instalação no Android (`app::devices`), pelo caminho `install-guide/<arquivo>`.
 macro_rules! install_guide {
     ($($name:literal),* $(,)?) => {
         fn install_guide(path: &str) -> Option<&'static [u8]> {
@@ -92,20 +93,7 @@ install_guide!("android-01-abrir-navegador.png", "android-02-baixando.png", "and
     "android-05-permitir-fonte.png", "android-06-instalar.png", "android-07-instalando.png", "android-08-abrir-app.png", "android-09-app-aberto.png",
     "android-10-deslizar-para-cima.png", "android-11-abrir-configuracoes.png", "android-12-apps.png", "android-13-hangar.png",
     "android-14-notificacoes.png", "android-15-ligar-notificacoes.png", "android-16-voltar.png", "android-17-uso-da-bateria.png",
-    "android-18-segundo-plano.png", "android-19-sem-restricoes.png", "android-20-pronto.png",
-    "ios-01-abrir-ajustes.png", "ios-02-geral.png", "ios-03-gestao-vpn-dispositivo.png", "ios-04-app-do-desenvolvedor.png", "ios-05-perfil-confiavel.png",
-    "ios-06-privacidade-seguranca.png", "ios-07-modo-desenvolvimento.png", "ios-08-chave-modo-desenvolvimento.png", "ios-09-abrir-app-store.png",
-    "ios-10-buscar-na-app-store.png", "ios-11-digitar-localdevvpn.png", "ios-12-obter-localdevvpn.png", "ios-13-confirmar-instalacao.png",
-    "ios-14-abrir-localdevvpn.png", "ios-15-assistente-next.png", "ios-16-assistente-next-2.png", "ios-17-assistente-next-3.png",
-    "ios-18-assistente-comecar.png", "ios-19-conectar.png", "ios-20-permitir-vpn.png", "ios-21-codigo-do-ipad.png", "ios-22-vpn-conectada.png",
-    "ios-23-abrir-sidestore.png", "ios-24-sidestore-rede-local.png", "ios-25-sidestore-notificacoes.png", "ios-sidestore-01-boas-vindas.png",
-    "ios-sidestore-02-arquivo-pareamento.png", "ios-sidestore-03-arquivos.png", "ios-sidestore-04-pasta-sidestore.png",
-    "ios-sidestore-07-pasta-sidestore.png", "ios-sidestore-08-localdevvpn.png", "ios-sidestore-09-apple-id.png",
-    "ios-sidestore-10-formulario-apple-id.png", "ios-sidestore-11-metodo-verificacao.png", "ios-sidestore-12-permitir-inicio-sessao.png",
-    "ios-sidestore-13-codigo-apple.png", "ios-sidestore-14-digitar-codigo.png", "ios-sidestore-17-tudo-pronto.png",
-    "ios-sidestore-20-sidestore-pronto.png", "ios-sidestore-23-hangar-instalado.png", "ios-sidestore-24-hangar-aberto.png",
-    "ios-sidestore-30-adicionar-fonte.png", "ios-sidestore-31-confirmar-fonte.png", "ios-sidestore-32-obter-hangar.png",
-    "ios-sidestore-33-confirmar-instalar.png", "ios-sidestore-34-hangar-instalado-pela-fonte.png", "ios-sidestore-39-sair-sem-certificado.png");
+    "android-18-segundo-plano.png", "android-19-sem-restricoes.png", "android-20-pronto.png");
 
 /// Logos dos serviços do catálogo de integrações (Simple Icons, CC0), pelo `brand.icon` que o servidor manda.
 fn integration_logo(path: &str) -> Option<&'static [u8]> {
@@ -367,7 +355,7 @@ fn main() {
         system_accent::start();
         theme::sync_kit(None, cx);
         update::start(runtime.clone(), cx);
-        cx.open_window(WindowOptions {
+        let opening = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size(), cx))),
             app_id: Some("com.hangar.native".into()),
             // No Windows a barra do app faz as vezes da do sistema, com os botões dela (`topbar::window_buttons`).
@@ -377,14 +365,18 @@ fn main() {
             // Fora de foco limita a 30 fps: mantém streaming suave no outro monitor sem queimar 60–144 fps ocioso.
             inactive_frame_interval: Some(std::time::Duration::from_millis(33)),
             ..Default::default()
-        }, |window, cx| {
+        }, move |window, cx| {
             ui_map::install(window);
             let view = cx.new(|cx| app::Hangar::new(runtime.clone(), appearance_error.clone(), crash.clone(), links.clone(), window, cx));
             cx.new(|cx| Root::new(view, window, cx).bg(rgba(0x00000000)))
-        }).expect("open native window");
-        update::report_alive();
+        });
+        // O atualizador só dá o app por vivo depois que a janela abriu.
+        cx.spawn(async move |cx| {
+            opening.await.expect("open native window");
+            update::report_alive();
+            cx.update(|cx| cx.activate(true));
+        }).detach();
         cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { cx.quit(); } }).detach();
-        cx.activate(true);
     });
 }
 

@@ -87,7 +87,7 @@ fn link_is_decided_before_opening() {
     // A filha que abre noutra máquina continua ligada à criadora daqui.
     let elsewhere = parse(r#"{"name":"f","cwd":"/x","creator":"pai","link":true,"machine":"lab"}"#);
     assert_eq!(link_plan(&elsewhere, &owner).unwrap(), LinkPlan::Join("pai".into()));
-    let guest = resolve::OpenCaller::Guest { root: "/x".into() };
+    let guest = resolve::OpenCaller::Guest { root: "/x".into(), asks_approval: false };
     let refused = link_plan(&linked, &guest).unwrap_err();
     assert_eq!((refused.status, refused.code), (403, Some("erro_link_convidado")));
     for body in [r#"{"name":"srv::f","cwd":"/x","creator":"pai","link":true}"#, r#"{"name":"f","cwd":"/x","creator":"srv::pai","link":true}"#] {
@@ -156,6 +156,7 @@ fn reopen_keeps_what_the_change_does_not_name() {
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
         auto_continue_off: false,
         scheduled_task: None,
+        bench_env: None,
     };
     let change = SessionChange { reason: ChangeReason::Bypass, surface: None, account: None,
         permission_mode: Some(PermissionMode::BypassPermissions), model: None, effort: None, service_tier: None };
@@ -947,14 +948,14 @@ fn a_codex_terminal_session_takes_the_saved_mode() {
     }
 }
 
-/// O padrão é do dono: o convidado abre no modo que pergunta.
+/// O padrão salvo é do dono: o convidado abre no modo da conta.
 #[test]
 fn a_guest_never_takes_the_owner_saved_default() {
     let fixture = with_saved_default("claude", json!({"model": "opus", "effort": "high", "permission": "bypassPermissions"}));
     let mut facts = FixtureFacts::of(&fixture);
     facts.files.insert("<ROOT>/home/.claude/settings.json".into(), json!({"permissions": {"defaultMode": "default"}}));
     let request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
-    let spec = resolve::resolve_open(&request, &resolve::OpenCaller::Guest { root: "<ROOT>/work".into() }, &facts).unwrap().spec;
+    let spec = resolve::resolve_open(&request, &resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval: false }, &facts).unwrap().spec;
     assert_eq!(choice(&spec), (None, None, Some(PermissionMode::Manual)));
 }
 
@@ -980,16 +981,19 @@ fn resolve_as(name: &str, caller: &resolve::OpenCaller, patch: impl FnOnce(&mut 
 /// plugins do dono, fica na conta Codex padrão e não muda o provedor lembrado.
 #[test]
 fn a_guest_opens_only_inside_its_folder_and_without_the_owner_choices() {
-    let guest = resolve::OpenCaller::Guest { root: "<ROOT>/work".into() };
+    let guest = resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval: false };
     let code = |r: Result<resolve::Resolved, OpenError>| r.err().map(|e| (e.status, e.code, e.msg));
-    let outside = resolve::OpenCaller::Guest { root: "<ROOT>/outra".into() };
+    let outside = resolve::OpenCaller::Guest { root: "<ROOT>/outra".into(), asks_approval: false };
     assert_eq!(code(resolve_as("create_claude_terminal_default", &outside, |_| {}, |f| f)),
         Some((403, Some("erro_fora_da_pasta"), "o convidado só abre sessão dentro da pasta dele".into())));
     assert_eq!(code(resolve_as("create_claude_customizations", &guest, |_| {}, |f| f)),
         Some((403, Some("claude_customizations_owner_only"), "a seleção de plugins pertence ao dono".into())));
     let alone = resolve_as("create_inherit_from_headless_creator", &guest, |_| {}, |f| f).unwrap();
     assert_eq!((alone.spec.account, alone.spec.account_source, alone.warnings.len()), (Account::Default, AccountSource::Default, 0));
-    assert_eq!(alone.spec.permission_mode, Some(PermissionMode::Manual), "o modo que pergunta, nem o da conta nem o da criadora");
+    assert_eq!(alone.spec.permission_mode, Some(PermissionMode::BypassPermissions), "modo da conta, não o da criadora");
+    let marked = resolve::OpenCaller::Guest { root: "<ROOT>/work".into(), asks_approval: true };
+    let asks = resolve_as("create_inherit_from_headless_creator", &marked, |_| {}, |f| f).unwrap();
+    assert_eq!(asks.spec.permission_mode, Some(PermissionMode::Manual), "o marcado fica no modo que pergunta");
     let connected = |mut f: FixtureFacts| { f.connected = vec![resolve::CodexLogin { id: "trabalho".into(), is_default: false }]; f };
     let codex = resolve_as("create_codex_terminal_default", &guest, |_| {}, connected).unwrap();
     assert_eq!((codex.spec.account, codex.warnings.len()), (Account::Codex { account_id: "default".into() }, 0));
@@ -1029,7 +1033,7 @@ fn local_facts_read_transfers_and_real_paths() {
     // O link dentro da pasta do convidado aponta para fora dela: o caminho real decide.
     std::fs::create_dir_all(home.join("guest")).unwrap();
     std::os::unix::fs::symlink(home.join("work"), home.join("guest/fora")).unwrap();
-    let guest = resolve::OpenCaller::Guest { root: home.join("guest") };
+    let guest = resolve::OpenCaller::Guest { root: home.join("guest"), asks_approval: false };
     assert_eq!(open(&home.join("guest/fora/proj"), &guest), Some((403, Some("erro_fora_da_pasta"))));
 }
 
@@ -1481,7 +1485,7 @@ fn the_claude_pane_is_the_expected_one() {
             .chain(p["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).filter(|a| a != "/bin/true")).collect());
         let roots = ["<REPO>/plugins/hangar".to_owned(), "<REPO>/plugins/github-actions".to_owned()];
         let bridge = claude::PluginBridge { port: 8765, secret: "segredo".into() };
-        let ctx = claude::ClaudeContext { plugin_roots: &roots, bridge: Some(&bridge), bridge_key: &"a".repeat(32),
+        let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &roots, bridge: Some(&bridge), bridge_key: &"a".repeat(32),
             runtime_config: &runtime, server_env: &Default::default(), settings: Some(&settings).filter(|s| !s.is_null()),
             settings_file: None, read_only: read_only.as_deref(), windows: false, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false };
         let ours = terminal::new_session_argv(&terminal::tests::machine_at("<ROOT>/home/.claude"), &claude::pane(&spec, "<uuid:1>", &ctx));
@@ -1717,9 +1721,16 @@ fn what_the_creation_changed_by_itself_is_in_the_log() {
     let capture = Capture(output.clone());
     let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false).with_writer(move || capture.clone()).finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // O tracing guarda num cache global se cada callsite interessa. Com um só dispatcher vivo no processo,
+    // ele pergunta só ao da thread que passa primeiro pelo callsite: outro teste, sem subscriber, passando
+    // pelo warn do `resolve_open` grava "nunca" e o aviso desta thread some. Com um segundo dispatcher vivo,
+    // o tracing pergunta a todos os registrados, este incluído.
+    let _ask_every_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
     let (_, fixture) = create_fixtures().into_iter().find(|(n, _)| n == "create_quota_switch").unwrap();
     let request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
+    // Outra thread, sem subscriber, passa antes pelo mesmo warn, como fazem os testes vizinhos.
+    std::thread::scope(|s| { s.spawn(|| { resolve::resolve_open(&request, &OWNER, &FixtureFacts::of(&fixture)).unwrap(); }); });
     let warning = resolve::resolve_open(&request, &OWNER, &FixtureFacts::of(&fixture)).unwrap().warnings.remove(0);
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join(".claude")).unwrap();
@@ -1784,7 +1795,7 @@ fn the_initial_prompt_is_the_first_message_of_the_claude_terminal() {
     let roots = ["<REPO>/plugins/hangar".to_owned()];
     for (prompt, tail) in [("olá", vec!["--permission-mode", "bypassPermissions", "olá"]),
                            ("-v e depois", vec!["--permission-mode", "bypassPermissions", "--", "-v e depois"])] {
-        let ctx = claude::ClaudeContext { plugin_roots: &roots, bridge: None, bridge_key: "k", runtime_config: &Value::Null,
+        let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &roots, bridge: None, bridge_key: "k", runtime_config: &Value::Null,
             server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: Some(prompt), engine_route: None, resume: false, allow_bypass: false };
         let command = claude::pane(&resolved.spec, "sid", &ctx).command;
         assert_eq!(command[command.len() - tail.len()..], tail.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]);
@@ -1798,7 +1809,7 @@ fn on_windows_the_claude_initial_prompt_stays_out_of_the_pane_command() {
     let (_, fixture) = create_fixtures().into_iter().find(|(n, _)| n == "create_claude_terminal_initial_prompt_ignored").unwrap();
     let spec = resolve_fixture(&fixture).unwrap().spec;
     let prompt = r#"a folha "Mais ações" em C:\x\\y, do 'Expo' (`mobile/`)"#;
-    let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
+    let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
         server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: true, initial_prompt: Some(prompt), engine_route: None, resume: false, allow_bypass: false };
     let command = claude::pane(&spec, "sid", &ctx).command;
     assert!(!command.iter().any(|arg| arg.contains("Mais")), "o prompt foi para o comando do pane: {command:?}");
@@ -1817,7 +1828,7 @@ fn on_windows_the_claude_settings_reach_the_pane_command_as_a_file() {
     assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(), settings);
     assert_eq!(claude::settings_file(home.path(), &settings).unwrap(), file, "as mesmas escolhas, o mesmo arquivo");
     let server_env = std::collections::BTreeMap::new();
-    let command_of = |windows: bool, settings_file: Option<&str>| claude::pane(&spec, "sid", &claude::ClaudeContext { plugin_roots: &[],
+    let command_of = |windows: bool, settings_file: Option<&str>| claude::pane(&spec, "sid", &claude::ClaudeContext { memory_beta: false, plugin_roots: &[],
         bridge: None, bridge_key: "k", runtime_config: &Value::Null, server_env: &server_env, settings: Some(&settings), settings_file,
         read_only: None, windows, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false }).command;
     let command = command_of(true, Some(&file));
@@ -1843,7 +1854,7 @@ fn a_tilde_folder_is_absolute_everywhere_in_the_launch() {
     let spec = resolve::resolve_open(&request, &OWNER, &local_facts(&home, &runtime)).unwrap().spec;
     let absolute = home.join("work/proj").to_string_lossy().into_owned();
     assert_eq!(spec.cwd, absolute);
-    let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
+    let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
         server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false };
     let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
     assert_eq!(argv[argv.iter().position(|a| a == "-c").unwrap() + 1], absolute);
@@ -1865,7 +1876,7 @@ fn claude_terminal_argv(extra: Value, resume: bool) -> (SessionSpec, Vec<String>
     body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     let request = SessionOpenRequest::parse(body.to_string().as_bytes()).unwrap();
     let spec = resolve::resolve_open(&request, &OWNER, &local_facts(&home, &runtime)).unwrap().spec;
-    let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
+    let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
         server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume, allow_bypass: false };
     let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
     (spec, argv)
@@ -2009,7 +2020,7 @@ fn a_fixed_chatgpt_account_resolves_and_routes_the_engine() {
     assert_eq!((refused.status, refused.code), (400, Some("erro_cliproxy_conta")), "{}", refused.msg);
     let route = facts::fixed_account(&crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
         [("HOME".to_owned(), home.to_string_lossy().into_owned())].into())), "gpt", "work").unwrap();
-    let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
+    let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
         server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false };
     let command = claude::pane(&spec, "sid", &claude::ClaudeContext { engine_route: Some(&route), ..ctx }).command;
     let home_text = home.join(".codex-work").to_string_lossy().into_owned();
@@ -2064,7 +2075,7 @@ fn a_proxy_only_chatgpt_account_resolves_without_a_codex_home() {
     assert_eq!(open().unwrap().spec.model.as_deref(), Some("gpt-5.5"));
     let route = facts::fixed_account(&accounts(), "gpt", id).unwrap();
     assert_eq!((route.home.as_deref(), route.credential_id.as_str(), route.prefix.as_str()), (None, format!("cliproxy:{id}").as_str(), "solo"));
-    let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
+    let ctx = claude::ClaudeContext { memory_beta: false, plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
         server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: Some(&route), resume: false, allow_bypass: false };
     let command = claude::pane(&open().unwrap().spec, "sid", &ctx).command;
     assert_eq!(command[..8], ["hangar-engine", "--exec", "gpt", "--account", id, "--account-base-url", &format!("http://127.0.0.1:{port}"), "--model"]);
@@ -2292,7 +2303,7 @@ fn a_login_guest_is_found_by_the_token_hash() {
     let guests = json!({"guests": [{"id": "g1", "name": "Ana", "token_hash": hash("tok"), "root": "/casa/ana", "sees_owner": false,
         "owner_sees": true}], "sessions": {}});
     std::fs::write(base.path().join("guests.json"), guests.to_string()).unwrap();
-    assert_eq!(server::login_guest(base.path(), b"tok"), Some(server::LoginGuest { id: "g1".into(), name: "Ana".into(), root: "/casa/ana".into() }));
+    assert_eq!(server::login_guest(base.path(), b"tok"), Some(server::LoginGuest { id: "g1".into(), name: "Ana".into(), root: "/casa/ana".into(), asks_approval: false }));
     assert_eq!(server::login_guest(base.path(), b"outro"), None);
     let mut broken = guests.clone();
     broken["guests"].as_array_mut().unwrap().push(json!({"id": "g2"}));
@@ -3934,4 +3945,22 @@ fn the_saved_choice_retry_reads_the_quota_once() {
     assert!(resolved.warnings.iter().any(|w| w.contains("padrão salvo")), "{:?}", resolved.warnings);
     assert_eq!(*facts.network_reads.lock().unwrap(), 1);
     assert_eq!(facts.unknown_quota.lock().unwrap().len(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_beta_terminal_uses_the_server_home_and_preserves_the_user_setting() {
+    let runtime = test_runtime();
+    for (enabled, previous, expected) in [(true, None, "1"), (true, Some("0"), "1"), (false, Some("1"), "1")] {
+        let (scenario, _dir, root, mut env) = contract_setup("create_claude_terminal_default", |_| {});
+        let name = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+        if let Some(value) = previous { env.insert(name.into(), value.into()); }
+        hangar_memory::settings::set(&root.join("home/.hangar"), enabled).unwrap();
+        let raw = runtime.block_on(contract::run(&scenario, &root, env));
+        assert_eq!(raw["steps"][0]["status"], 200);
+        let tmux = raw["subprocesses"].as_array().unwrap().iter().find(|p| p["argv"][0] == "new-session").unwrap();
+        let argv: Vec<String> = serde_json::from_value(tmux["argv"].clone()).unwrap();
+        assert!(argv.contains(&format!("{name}={expected}")), "beta={enabled}, anterior={previous:?}");
+        assert_eq!(argv.iter().any(|entry| entry == "HANGAR_MEMORY_BETA=1"), enabled);
+    }
 }

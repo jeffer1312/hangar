@@ -58,6 +58,8 @@ pub async fn run(paths:&Paths<'_>,registry:&mut Value,state:&State,memory:bool,a
  temp.close().map_err(io)?;result
 }
 async fn import_stage(paths:&Paths<'_>,registry:&mut Value,state:&State,memory:bool,actions:&mut impl Actions,history:&Value,beginning:&str,settings:&Value,stage:&Path)->Result<(),Error>{
+ let memory_beta = hangar_memory::settings::enabled(&paths.home.join(".hangar"));
+ let memory = memory && !memory_beta;
  let empty=json!({});let cc=stage.join(".claude");let cx=stage.join(".codex");std::fs::create_dir(&cc).map_err(io)?;std::fs::create_dir(&cx).map_err(io)?;
  let env=get(settings,"env",&empty)?;if !env_valid(env){return Err(error("ValueError","settings.env inválido; variáveis existentes preservadas"));}
  let personal=ValueGuard(stage_sources::without_app_hooks(get(settings,"hooks",&empty)?));
@@ -95,7 +97,9 @@ async fn import_stage(paths:&Paths<'_>,registry:&mut Value,state:&State,memory:b
  if normalized_hooks.get("hooks").is_none(){codec::discard(std::mem::replace(&mut normalized_hooks.0,json!({"hooks":{}})));}
  if actions.fingerprint()?!=beginning{return Err(error("AlteradoExternamente","Fontes do Claude mudaram durante a importação"));}
  let mut roots=vec![(cx.join("agents"),paths.account.join("agents")),(stage.join(".agents/skills"),paths.home.join(".agents/skills"))];
- if memory{let extension="memories/extensions/external_agent_import";roots.push((cx.join(extension),paths.account.join(extension)));}
+ let extension = "memories/extensions/external_agent_import";
+ let imported_memory = paths.account.join(extension);
+ if memory { roots.push((cx.join(extension), imported_memory.clone())); }
  let mut desired=BTreeMap::new();let mut trusted=BTreeSet::new();
  for(index,(source,target))in roots.iter().enumerate(){
   if !source.is_dir(){continue;}
@@ -106,7 +110,14 @@ async fn import_stage(paths:&Paths<'_>,registry:&mut Value,state:&State,memory:b
   }
  }
  let previous=get(registry,"artefatos",&empty)?.as_object().ok_or_else(||error("AttributeError","Manifesto de artefatos precisa ser um objeto"))?;
- let (mut saved,mut selected)=(Map::new(),Map::new());for(name,value)in previous{let keep=frozen_artifact(Path::new(name),paths.account,paths.home,&frozen);if keep{saved.insert(name.clone(),codec::clone_value(value));}else{selected.insert(name.clone(),codec::clone_value(value));}}
+ let (mut saved, mut selected) = (Map::new(), Map::new());
+ for (name, value) in previous {
+  // A pausa da importação não significa que a fonte apagou as notas.
+  let path = Path::new(name);
+  let keep = (memory_beta && path.starts_with(&imported_memory)) || frozen_artifact(path, paths.account, paths.home, &frozen);
+  let target = if keep { &mut saved } else { &mut selected };
+  target.insert(name.clone(), codec::clone_value(value));
+ }
  let selected=ValueGuard(Value::Object(selected));let mut reconciled=ValueGuard(artifacts::reconcile(&desired,&selected,paths.backups,&trusted,&mut artifacts::Disk)?);
  let mut manifest=reconciled["manifest"].take();manifest.as_object_mut().unwrap().extend(saved);replace(registry,"artefatos",manifest)?;
  let warnings=reconciled["warnings"].take();if let Value::Array(warnings)=warnings{state.update(|v|v["avisos"].as_array_mut().unwrap().extend(warnings));}
@@ -168,4 +179,44 @@ fn ignored_artifacts_preserve_only_their_section_and_relative_path() {
  assert!(frozen_artifact(&account.join("agents/sub/duplicate.toml"),account,home,&frozen));
  assert!(!frozen_artifact(&account.join("agents/duplicate.toml"),account,home,&frozen));
  assert!(!frozen_artifact(&home.join(".agents/skills/sub/duplicate/SKILL.md"),account,home,&frozen));
+}
+
+#[tokio::test]
+async fn memory_beta_preserves_previous_codex_imports_during_reconciliation() {
+    struct NoImports;
+    impl Actions for NoImports {
+        async fn history(&mut self) -> Result<Value, Error> { Ok(json!({})) }
+        fn fingerprint(&mut self) -> Result<String, Error> { Ok("initial".into()) }
+        async fn open(&mut self, home: &Path, _: &Path, memory: bool) -> Result<(), Error> {
+            assert!(!memory);
+            assert!(!home.join(".claude/projects").exists());
+            Ok(())
+        }
+        async fn detect(&mut self) -> Result<Vec<Value>, Error> { Ok(vec![json!({"itemType":"MEMORY"})]) }
+        async fn import(&mut self, _: Vec<Value>) -> Result<Value, Error> { panic!("tentou importar memória") }
+        async fn close(&mut self) -> Result<(), Error> { Ok(()) }
+        async fn configure(&mut self, config: Configuration<'_>, _: &mut Value) -> Result<(), Error> {
+            assert!(!config.memory);
+            Ok(())
+        }
+        fn hooks(&mut self, _: &Value, _: &mut Value) -> Result<(), Error> { Ok(()) }
+        fn checkpoint(&mut self, _: &mut Value) -> Result<(), Error> { Ok(()) }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let env = AccountEnvironment::from_pairs([("HOME", home.display().to_string())]);
+    let account = home.join(".codex");
+    let path = account.join("memories/extensions/external_agent_import/proj/MEMORY.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "antiga").unwrap();
+    std::fs::create_dir(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/settings.json"), "{}").unwrap();
+    let mut registry = json!({"artefatos": {path.to_string_lossy(): {"hash":files::hash(b"antiga")}}});
+    hangar_memory::settings::set(&home.join(".hangar"), true).unwrap();
+    let paths = Paths { env: &env, home, account: &account, work: home, backups: &home.join("backups") };
+    run(&paths, &mut registry, &State::new(json!({"avisos":[]})), false, &mut NoImports).await.unwrap();
+    assert!(path.exists(), "suspender a importação apagou a cópia anterior");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "antiga");
+    assert!(registry["artefatos"].get(path.to_string_lossy().as_ref()).is_some());
 }

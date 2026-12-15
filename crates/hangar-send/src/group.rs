@@ -25,6 +25,12 @@ fn object(body: &[u8]) -> Option<Map<String, Value>> {
     }
 }
 
+fn send_with_source(cx: &Ctx, method: &str, path: &str, body: Option<&str>, source: &str, err: &mut dyn Write) -> Result<Vec<u8>, u8> {
+    let endpoint = cx.local();
+    let headers = [(identity::MESSAGE_SOURCE, source.into())];
+    crate::http::report(&endpoint, cx.fetch_with(&endpoint, method, path, body, &headers), err)
+}
+
 pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     // `--pair --orq [tarefa...]` sem sessão: grupo de orquestração só com esta.
     let (peer, rest) = match args.first().map(String::as_str) {
@@ -32,22 +38,42 @@ pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
         Some(peer) if !peer.is_empty() => (peer, &args[1..]),
         _ => return usage(err, PAIR_USAGE),
     };
-    let (mut replace, mut orq, mut task) = (false, false, Vec::new());
-    for arg in rest {
+    let (mut replace, mut orq, mut link, mut prompt, mut task) = (false, false, false, None, Vec::new());
+    let mut words = rest.iter();
+    while let Some(arg) = words.next() {
         match arg.as_str() {
             "--substituir-tarefa" => replace = true,
             "--orq" => orq = true,
+            "--link" => link = true,
+            "--prompt" => match words.next().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+                Some(p) => prompt = Some(p),
+                None => return usage(err, PAIR_USAGE),
+            },
             _ => task.push(arg.as_str()),
         }
+    }
+    if (peer.is_empty() && link) || (prompt.is_some() && !link) {
+        return usage(err, PAIR_USAGE);
     }
     let mut body = Map::new();
     body.insert("peer".into(), peer.into());
     body.insert("task".into(), task.join(" ").into());
     body.insert("replace_task".into(), replace.into());
     body.insert("orq".into(), orq.into());
-    let me = identity::me(cx, false, err);
+    if link {
+        body.insert("link".into(), true.into());
+        body.insert("adopt".into(), true.into());
+    }
+    if let Some(prompt) = prompt { body.insert("initial_prompt".into(), prompt.into()); }
+    let (me, attached) = identity::sender(cx, false, err);
+    // O cliente anexado é palpite: a filha não ganha pai por palpite.
+    if link && attached {
+        let _ = writeln!(err, "erro: --link não usa a identidade do cliente tmux anexado ('{me}'); rode de dentro da sessão pai");
+        return 2;
+    }
+    let source = identity::message_source(cx, &me, attached);
     let path = format!("/api/sessions/{}/pair", path_segment(&me));
-    let response = match cx.api(&cx.local(), "POST", &path, Some(&Value::Object(body).to_string()), err) {
+    let response = match send_with_source(cx, "POST", &path, Some(&Value::Object(body).to_string()), source, err) {
         Ok(response) => response,
         Err(code) => return code,
     };
@@ -57,6 +83,12 @@ pub(crate) fn pair(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
         let _ = writeln!(out, "grupo de orquestração criado: {me}, sozinha, gid {gid} (ninguém recebe aviso; o time entra depois)");
     } else if orq {
         let _ = writeln!(out, "pareado: {me} <-> {peer} (grupo de orquestração: ninguém recebe aviso; o kick-off traz o protocolo)");
+    } else if link {
+        let _ = writeln!(out, "ligada: {peer} é filha de {me} (em Claude, Codex e Antigravity, a resposta final de turno pedido por você volta sozinha)");
+        if let Some(warning) = object(&response).and_then(|r| r.get("warning").and_then(|w| w.get("msg")).map(text)) {
+            let _ = writeln!(err, "aviso: {warning}");
+            return 1;
+        }
     } else {
         let _ = writeln!(out, "pareado: {me} <-> {peer} (registrado no app; quem estava sem grupo recebe o protocolo)");
     }
@@ -80,9 +112,10 @@ pub(crate) fn accept(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut d
 }
 
 pub(crate) fn unpair(cx: &Ctx, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let me = identity::me(cx, false, err);
+    let (me, attached) = identity::sender(cx, false, err);
+    let source = identity::message_source(cx, &me, attached);
     let path = format!("/api/sessions/{}/pair", path_segment(&me));
-    if let Err(code) = cx.api(&cx.local(), "DELETE", &path, None, err) {
+    if let Err(code) = send_with_source(cx, "DELETE", &path, None, source, err) {
         return code;
     }
     let _ = writeln!(out, "despareado");
@@ -235,13 +268,14 @@ pub(crate) fn group(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dy
     if words.is_empty() {
         return usage(err, GROUP_USAGE);
     }
-    let me = identity::me(cx, false, err);
+    let (me, attached) = identity::sender(cx, false, err);
+    let source = identity::message_source(cx, &me, attached);
     let mut body = Map::new();
     body.insert("text".into(), words.join(" ").into());
     body.insert("remetente_nativo".into(), cx.var("CLAUDE_CODE_MESSAGING_SOCKET").is_some().into());
     body.insert("forcar_tmux".into(), force_tmux.into());
     let path = format!("/api/sessions/{}/group-message", path_segment(&me));
-    let response = match cx.api(&cx.local(), "POST", &path, Some(&Value::Object(body).to_string()), err) {
+    let response = match send_with_source(cx, "POST", &path, Some(&Value::Object(body).to_string()), source, err) {
         Ok(response) => response,
         Err(code) => return code,
     };

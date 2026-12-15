@@ -56,6 +56,8 @@ pub const FIELDS: &[OpenField] = &[
     field("link", "link", &["--link"], false),
     // `auto` pede a escolha da máquina; omitido, abre nesta.
     field("machine", "machine", &["--machine", "nb"], false),
+    // Omitido = sessão normal: nenhum padrão salvo transforma uma sessão em sessão de bancada.
+    field("bench_env", "bench_env", &["--bench-env", "clean"], false),
 ];
 
 /// Os campos que uma tarefa agendada guarda para abrir a conversa a cada rodada: sem nome, branch,

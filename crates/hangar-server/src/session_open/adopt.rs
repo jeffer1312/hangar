@@ -91,6 +91,8 @@ impl Adopting {
         // A worktree troca a pasta depois da impressão: o processo da reserva roda na pasta de origem.
         let motivo = if reserve.name != spec.name { Some("nome_diferente") } else if spec.cwd != reserve.cwd || spec.worktree.is_some() {
             Some("pasta_diferente")
+        } else if self.store.memory_beta() {
+            Some("memoria")
         } else {
             let read = tokio::task::spawn_blocking(move || {
                 let alive = crate::runtime::process::liveness(pid, &key) == crate::runtime::process::Liveness::Ours;

@@ -55,6 +55,8 @@ vi.mock('./ScheduledTasksAnimation', () => ({ ScheduledTasksAnimation: () => nul
 vi.mock('./PluginsAnimation', () => ({ PluginsAnimation: () => null }));
 vi.mock('./UpdatesManualAnimation', () => ({ UpdatesManualAnimation: () => null }));
 vi.mock('./DreamAnimation', () => ({ DreamAnimation: () => null }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
+vi.mock('@react-native-menu/menu', () => ({ MenuView: React.Fragment }));
 vi.mock('./WorkReviewAnimation', () => ({ WorkReviewAnimation: () => null }));
 vi.mock('./AntigravityAnimation', () => ({ AntigravityAnimation: () => null }));
 vi.mock('./WhatsAppDraftAnimation', () => ({ WhatsAppDraftAnimation: () => null }));
@@ -76,8 +78,7 @@ vi.mock('./NewFolderRootAnimation', () => ({ NewFolderRootAnimation: () => null 
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
 import { UpdateConfirmSheet } from './UpdateConfirmSheet';
-import { WhatsNewSheet } from './WhatsNewSheet';
-import { createMachineChecks, loadArrivedNews, type ConfirmRequest } from './pending';
+import { createMachineChecks, type ConfirmRequest } from './pending';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 'srv', label: 'fixture-machine', baseUrl: 'https://notes.test', token: 'fixture-token' };
@@ -103,15 +104,39 @@ async function open(notesResponse: () => Response) {
   await act(async () => { await Promise.resolve(); });
   return { request, onClose };
 }
+const apiOptions = () => ({ getBaseUrl: () => 'https://wrong.test', getToken: () => 'wrong', origin: null, onUnauthorized: vi.fn(), createEventSource: vi.fn() });
+
+// A instalação nova precisa esvaziar também o id em memória e as novidades já oferecidas.
+async function freshNews() {
+  vi.resetModules();
+  const core = await import('@hangar/core');
+  core.configureApi(apiOptions());
+  const { loadArrivedNews } = await import('./pending');
+  const { WhatsNewSheet } = await import('./WhatsNewSheet');
+  return { loadArrivedNews, WhatsNewSheet };
+}
+
 beforeEach(() => {
   mocks.fetch.mockReset(); mocks.store.clear();
-  configureApi({ getBaseUrl: () => 'https://wrong.test', getToken: () => 'wrong', origin: null, onUnauthorized: vi.fn(), createEventSource: vi.fn() });
+  configureApi(apiOptions());
   vi.stubGlobal('fetch', mocks.fetch);
   el = document.createElement('div'); document.body.appendChild(el); root = createRoot(el);
 });
 afterEach(async () => { await act(async () => root.unmount()); el.remove(); vi.unstubAllGlobals(); });
 
 describe('folha "Atualizar?"', () => {
+  it('a novidade da memória mostra as confirmações do destino com movimento reduzido', async () => {
+    await open(() => json({ ...notes, news: [{ ...notes.news[0], animation: 'memory-sync' }] }));
+    expect(el.textContent).toContain(m.memory_sync_progress({confirmed: 10, pending: 0}));
+    expect(el.textContent).toContain(m.memory_sync_retry());
+  });
+
+  it('a novidade das decisões da equipe mostra a confirmação antes de publicar', async () => {
+    await open(() => json({ ...notes, news: [{ ...notes.news[0], animation: 'memory-team' }] }));
+    expect(el.textContent).toContain(m.memory_team_review());
+    expect(el.textContent).toContain(m.memory_team_publish());
+  });
+
   it('aviso trava o Atualizar até "Entendi"; confirma e guarda cartões e correções do celular', async () => {
     const { request, onClose } = await open(() => json(notes));
     expect(el.textContent).toContain('v1.0 → v1.1');
@@ -283,6 +308,7 @@ describe('folha "Atualizar?"', () => {
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { device: string; through: number });
 
   it('"O que chegou para você" mostra a lista do servidor filtrada e marca visto ao abrir', async () => {
+    const { loadArrivedNews, WhatsNewSheet } = await freshNews();
     mocks.fetch.mockImplementation(async (url: string) => String(url).endsWith('/seen') ? json({ through: 9 }) : json({ news: notes.news, through: 9 }));
     expect(await loadArrivedNews(server)).toBe(true);
     const [[url]] = mocks.fetch.mock.calls;
@@ -301,6 +327,7 @@ describe('folha "Atualizar?"', () => {
   });
 
   it('lista vazia para o celular não abre e marca visto; servidor sem a rota não abre nada', async () => {
+    const { loadArrivedNews } = await freshNews();
     mocks.fetch.mockImplementation(async (url: string) => String(url).endsWith('/seen') ? json({ through: 10 })
       : json({ news: [notes.news[1]], through: 10 }));
     expect(await loadArrivedNews(server)).toBe(false);

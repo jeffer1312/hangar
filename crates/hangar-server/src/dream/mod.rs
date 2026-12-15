@@ -49,12 +49,32 @@ pub(crate) fn this_machine(st: &AppState) -> String {
     if id.is_empty() { "local".into() } else { id }
 }
 
+/// Serializa leitura, alteração e gravação de `dream/config.json` entre `/api/dream/config` e `api_keys`.
+static CONFIG_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Default::default);
+
+pub(crate) fn with_config_lock<R>(f: impl FnOnce() -> R) -> R {
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    f()
+}
+
 pub(crate) fn load_config(st: &AppState) -> Result<Config, String> {
     Config::load(&Paths::of(st).config()).map_err(|e| format!("dream_config_unreadable: {e}"))
 }
 
 pub(crate) fn load_state(st: &AppState) -> Result<State, String> {
     State::load(&Paths::of(st).state()).map_err(|e| format!("dream_state_unreadable: {e}"))
+}
+
+/// A troca da beta e cada escrita antiga disputam a mesma trava.
+async fn native_guard(dir: &std::path::Path, generation: Option<u64>) -> Result<std::fs::File, String> {
+    let path = dir.to_owned();
+    let guard = tokio::task::spawn_blocking(move || hangar_memory::settings::dream_guard(&path))
+        .await.map_err(|_| "dream_io")?.map_err(|_| "dream_io")?;
+    let settings = hangar_memory::settings::read(dir).map_err(|_| "dream_io")?;
+    if settings.enabled || generation.is_some_and(|old| old != settings.generation) {
+        return Err("dream_memory_changed".into());
+    }
+    Ok(guard)
 }
 
 /// Rodada em andamento (uma por servidor): o `run_id`.

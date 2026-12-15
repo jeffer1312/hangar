@@ -511,11 +511,13 @@ fn stop_headless_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
 }
 
 pub async fn keys(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let guest = crate::telemetry_routes::guest(&req);
     let (ctx, bytes) = match admit(&st, peer, req, WriteRoute::Keys).await {
         Ok(admitted) => admitted,
         Err(response) => return response,
     };
     let Some(key) = parse_key(&bytes).filter(|_| json_content_type(ctx.headers())) else { return invalid_body(ctx.headers()) };
+    if guest { crate::telemetry_hooks::terminal::guest_input(&ctx.name); }
     let result = match &ctx.target.handle {
         EntryHandle::Terminal { handle, .. } => control_step_answer(&handle.control(random_hex(16), "navigation_key".into(), json!({"key": key})).await),
         // Codex com terminal: o pane é do Rust também, pelo mesmo escritor de teclas.
@@ -527,6 +529,7 @@ pub async fn keys(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
 }
 
 pub async fn term_input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let guest = crate::telemetry_routes::guest(&req);
     let (ctx, bytes) = match admit(&st, peer, req, WriteRoute::TermInput).await {
         Ok(admitted) => admitted,
         Err(response) => return response,
@@ -537,6 +540,7 @@ pub async fn term_input(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
         Err(refused) => refused,
         Ok(steps) => {
             let mut done = ok();
+            if guest && !steps.is_empty() { crate::telemetry_hooks::terminal::guest_input(&ctx.name); }
             for (control, payload) in steps {
                 let step = match &ctx.target.handle {
                     EntryHandle::Terminal { handle, .. } => control_step_answer(&handle.control(random_hex(16), control.into(), payload).await),
@@ -561,7 +565,7 @@ pub async fn term_input(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
 /// dormindo, com as respostas de sempre. `None`: outra rota, ou sessão acordada, que seguem o caminho comum.
 /// Orientar fica de fora: pedir a entrega agora é pedir para ela acordar.
 pub(super) async fn asleep_queue(runtime: &RuntimeRegistry, name: &str, route: WriteRoute, wait: std::time::Duration, parts: &Parts, bytes: &Bytes) -> Option<Response> {
-    if !matches!(route, WriteRoute::QueueRemove | WriteRoute::QueueEdit | WriteRoute::QueueReorder) { return None; }
+    if !route.queue_only() { return None; }
     let busy = || {
         let mut response = json_response(StatusCode::CONFLICT, busy_body());
         cors(&parts.headers, response.headers_mut());

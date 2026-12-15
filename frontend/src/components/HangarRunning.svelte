@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { linkedText } from './OptionButtons.svelte';
   // Chip "N no Hangar" + lista. Expandido: chip ao lado da marca; trilho: ponto na marca.
   // Some com zero terminais No Hangar (e enquanto o stream da lista não trouxe nada).
   import { closeHangarTerminal, focusHangarTerminal, restartHangarTerminal } from '@hangar/core';
@@ -123,7 +124,7 @@
                 {:else}{elapsed(t.created)}{#if origin}{' · '}{m.hangar_aberto_em({ sessao: origin })}{/if}{/if}
               </span>
             </div>
-            {#if t.alive && t.question}<p class="hr-question">{t.question.text}</p>{/if}
+            {#if t.alive && t.question}<p class="hr-question">{@render linkedText(t.question.text, true)}</p>{/if}
             <div class="hr-actions">
               {#if !t.alive}
                 <button type="button" onclick={() => showTerminal(serverId, t.id)}>{m.hangar_ver_saida()}</button>

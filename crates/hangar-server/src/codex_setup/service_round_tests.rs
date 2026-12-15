@@ -50,3 +50,19 @@ async fn codex_service_review_force_racing_automatic_start_keeps_forced_followup
  assert!(followed,"A chamada forçada perdeu a rodada após compartilhar a automática: {:?}",events.lock().unwrap());
  assert_eq!(outcome.unwrap()["estado"],"ok");assert_eq!(events.lock().unwrap().iter().filter(|v|v[0]=="run").cloned().collect::<Vec<_>>(),vec![json!(["run","auto",false]),json!(["run","manual",true])]);
 }
+
+#[test]
+fn memory_beta_suspends_codex_import_without_changing_the_preference() {
+    let root = tempfile::tempdir().unwrap();
+    let service = isolated_service(root.path());
+    std::fs::create_dir_all(service.config.path.parent().unwrap()).unwrap();
+    std::fs::write(&service.config.path, br#"{"codex_memory_import":true}"#).unwrap();
+    let hangar = root.path().join(".hangar");
+    let import = || crate::codex_setup::pipeline_fingerprint::memory(&service.config);
+    assert!(import());
+    hangar_memory::settings::set(&hangar, true).unwrap();
+    assert!(!import());
+    assert_eq!(service.config.get("codex_memory_import"), true);
+    hangar_memory::settings::set(&hangar, false).unwrap();
+    assert!(import());
+}

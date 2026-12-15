@@ -2573,6 +2573,16 @@ if (-not $bash) {
     if (Escrever-Lancador $lancadorFolha $conteudoFolha 'cmd') { Ok "lancador folha.cmd criado em $binUsuario" }
     else { Ok 'lancador folha.cmd ja atualizado' }
 
+    # `hangar-bench` (bancada de agentes) tambem e atalho sh sem extensao: mesmo motivo do hangar-preview.
+    $lancadorBench = Join-Path $binUsuario 'hangar-bench.cmd'
+    $conteudoBench = "@echo off`r`n" +
+                     "setlocal`r`n" +
+                     (Achar-Servidor 'hangar-bench' '126') +
+                     "`"%HANGAR_SERVER_BIN%`" bench %*`r`n" +
+                     "exit /b %ERRORLEVEL%`r`n"
+    if (Escrever-Lancador $lancadorBench $conteudoBench 'cmd') { Ok "lancador hangar-bench.cmd criado em $binUsuario" }
+    else { Ok 'lancador hangar-bench.cmd ja atualizado' }
+
     # headersHelper do MCP `hangar`: o Claude Code executa o caminho gravado no .claude.json, e o
     # shim sem extensao nao roda no Windows - sem cabecalho o backend da 401 e o MCP cai no OAuth.
     # Direto no `hangar-server mcp-headers`, sem o bash.
@@ -2701,6 +2711,15 @@ if (-not $bash) {
                         "exec '$shimRootMsys/scripts/hangar-preview' `"`$@`"`n"
         if (Escrever-Lancador $cpPreviewSh $corpoPreview 'sh') {
             Ok 'hangar-preview do ~/.local/bin aponta pro script do repo'
+        }
+        # E pro hangar-bench, pelo mesmo motivo (a raiz sai do lugar do arquivo).
+        $cpBenchSh = Join-Path $binUsuario 'hangar-bench'
+        $corpoBench = "#!/bin/sh`n" +
+                      "# Gerado pelo instalador do hangar (install.ps1 / install-hangar-send.sh).`n" +
+                      "PATH='$binMsys':`$PATH; export PATH`n" +
+                      "exec '$shimRootMsys/scripts/hangar-bench' `"`$@`"`n"
+        if (Escrever-Lancador $cpBenchSh $corpoBench 'sh') {
+            Ok 'hangar-bench do ~/.local/bin aponta pro script do repo'
         }
         if ($sendRc -eq 0) { Ok 'hangar-send + skills instalados' }
         Nota 'teste (em terminal NOVO):  hangar-send --list'

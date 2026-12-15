@@ -30,6 +30,7 @@ use super::text::{ContractLine, Kind, TextArgs, protocol_text};
 use crate::routes::{AppState, cors, gate};
 use crate::runtime::ingress::IngressPass;
 use crate::session_write::input::{deliver_text, json_content_type};
+use crate::session_write::message_source::MessageContext;
 use crate::session_write::{BODY_LIMIT, detail_body, json_response};
 
 pub use super::outbox::Outbox;
@@ -215,7 +216,7 @@ impl Sender {
     /// Envia o registro atual. `ignored` com versão maior que a enviada = a máquina lembra uma vida
     /// anterior deste gid (grupo desfeito e refeito daqui): a dona pula para depois dela e reenvia,
     /// senão a entrada some calada do outro lado.
-    async fn push(&self, server: &str, gid: &str, joining: &[String]) -> Result<(), PeerError> {
+    async fn push(&self, server: &str, gid: &str, joining: &[String], version: u64, eligible: bool) -> Result<(), PeerError> {
         let path = format!("/api/groups/{}", segment(gid));
         let behind = || PeerError::Refused { status: 409, detail: json!({"code": VERSION_BEHIND}) };
         for attempt in 0..2 {
@@ -225,7 +226,9 @@ impl Sender {
                 .map_err(|e| PeerError::Transport(format!("registro ilegível: {e}")))?;
             // Sem registro o grupo acabou aqui: o `Dissolved` que segue é quem avisa.
             let Some(record) = record else { return Ok(()) };
-            let answer = put_tagged(&self.peers, server, &path, push_body(&record, tag.as_ref(), server, joining)).await?;
+            // A fila lê o registro atual, que pode já incluir outra operação sem prova.
+            let peers = self.peers.with_message_source(if eligible && record.version == version { "hangar" } else { "excluded" });
+            let answer = put_tagged(&peers, server, &path, push_body(&record, tag.as_ref(), server, joining)).await?;
             if answer.get("ignored") != Some(&Value::Bool(true)) { return Ok(()); }
             // Ignorado sem dizer a versão que guarda: não há para onde pular.
             let Some(seen) = answer.get("version").and_then(Value::as_u64) else { return Err(behind()) };
@@ -296,9 +299,13 @@ fn children_of(links: &BTreeMap<String, String>, parent: &str, me: &str) -> Vec<
 
 impl OutboxSend for Sender {
     fn send<'a>(&'a self, item: &'a OutboxItem) -> BoxFuture<'a, Result<(), PeerError>> {
+        self.send_with_notice(item, false)
+    }
+
+    fn send_with_notice<'a>(&'a self, item: &'a OutboxItem, eligible: bool) -> BoxFuture<'a, Result<(), PeerError>> {
         Box::pin(async move {
             let (server, method, path, body) = match item {
-                OutboxItem::Push { server, gid, joining, .. } => return self.push(server, gid, joining).await,
+                OutboxItem::Push { server, gid, joining, version, .. } => return self.push(server, gid, joining, *version, eligible).await,
                 OutboxItem::Dissolved { server, gid, version, origin } => (server, reqwest::Method::PUT, format!("/api/groups/{}", segment(gid)),
                     json!({"protocol": PROTOCOL, "owner": origin, "version": version, "dissolved": true})),
                 OutboxItem::Leave { owner, gid, member, origin } => (owner, reqwest::Method::POST, format!("/api/groups/{}/ops", segment(gid)),
@@ -313,7 +320,8 @@ impl OutboxSend for Sender {
                 OutboxItem::Move { owner, gid, member, from, to, .. } => (owner, reqwest::Method::POST, format!("/api/groups/{}/ops", segment(gid)),
                     json!({"op": "move", "protocol": PROTOCOL, "origin": from, "member": member, "to": to})),
             };
-            self.peers.call_group(server, method, &path, Some(&body)).await.map(drop)
+            let peers = self.peers.with_message_source(if eligible { "hangar" } else { "excluded" });
+            peers.call_group(server, method, &path, Some(&body)).await.map(drop)
         })
     }
 
@@ -332,7 +340,14 @@ impl OutboxSend for Sender {
 
 /// Pedido de outra máquina do dono a `/api/groups/{gid}[/…]`: só o token de dono (ou a ponte
 /// privada). Nunca 404 sem código, que a outra máquina leria como versão antiga.
-pub(super) struct Machine { pub(super) st: Arc<AppState>, pub(super) groups: Arc<GroupService>, pub(super) gid: String, parts: Parts, bytes: Bytes }
+pub(super) struct Machine {
+    pub(super) st: Arc<AppState>,
+    pub(super) groups: Arc<GroupService>,
+    pub(super) gid: String,
+    pub(super) message: MessageContext,
+    parts: Parts,
+    bytes: Bytes,
+}
 
 impl Machine {
     pub(super) async fn take(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Result<Machine, Response> {
@@ -345,9 +360,14 @@ impl Machine {
         let Some(groups) = st.groups.clone() else { return Err(reply(unavailable("groups_unavailable"))) };
         let gid = req.uri().path().strip_prefix("/api/groups/").and_then(|rest| rest.split('/').next())
             .map(|g| percent_encoding::percent_decode_str(g).decode_utf8_lossy().into_owned()).unwrap_or_default();
+        let message = MessageContext::request(&st, &req, owner);
         let (parts, body) = req.into_parts();
         let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else { return Err(reply(no(StatusCode::PAYLOAD_TOO_LARGE, "erro_corpo_grande", "corpo grande demais", json!({})))) };
-        Ok(Machine { st, groups, gid, parts, bytes })
+        Ok(Machine { st, groups, gid, message, parts, bytes })
+    }
+
+    fn automatic(&self) -> MessageContext {
+        self.message.remote_notice()
     }
 
     pub(super) fn body<T: DeserializeOwned>(&self) -> Result<T, Response> {
@@ -460,7 +480,7 @@ pub struct PushBody {
 pub(super) async fn put_record(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let m = match Machine::take(st, peer, req).await { Ok(m) => m, Err(r) => return r };
     let body = match m.body::<PushBody>() { Ok(b) if b.protocol == PROTOCOL => b, Ok(_) => return m.invalid(), Err(r) => return r };
-    let result = local_apply(&m.st, &m.groups, &m.gid, body).await;
+    let result = m.automatic().scope(local_apply(&m.st, &m.groups, &m.gid, body)).await;
     m.answer(result)
 }
 
@@ -484,7 +504,7 @@ pub(super) async fn ops(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
     let result = match body {
         OpsBody::Join { protocol, _origin: _, members, task, replace_task, expected, links } if protocol == PROTOCOL => {
             let ask = JoinAsk { gid: m.gid.clone(), members, task, replace_task, expected, links };
-            owner_join(&m.st, &m.groups, ask, None).await.map(|done| {
+            m.automatic().scope(owner_join(&m.st, &m.groups, ask, None)).await.map(|done| {
                 let mut body = serde_json::to_value(done).unwrap_or_default();
                 body["protocol"] = json!(PROTOCOL);
                 body
@@ -494,11 +514,13 @@ pub(super) async fn ops(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
             let op = if link { OutsideOp::Link(outside) } else { OutsideOp::Unlink(outside) };
             owner_outside(&m.st, &m.groups, &m.gid, op).await.map(|version| json!({"protocol": PROTOCOL, "version": version}))
         }
-        OpsBody::Leave { protocol, origin, member } if protocol == PROTOCOL => super::fed_exit::leave_op(&m.st, &m.groups, &m.gid, &origin, &member).await,
+        OpsBody::Leave { protocol, origin, member } if protocol == PROTOCOL =>
+            m.automatic().scope(super::fed_exit::leave_op(&m.st, &m.groups, &m.gid, &origin, &member)).await,
         OpsBody::Rename { protocol, origin, from, to } if protocol == PROTOCOL => super::fed_exit::rename_op(&m.st, &m.groups, &m.gid, &origin, &from, &to).await,
-        OpsBody::Move { protocol, origin, member, to } if protocol == PROTOCOL => super::fed_exit::move_op(&m.st, &m.groups, &m.gid, &origin, &member, &to).await,
+        OpsBody::Move { protocol, origin, member, to } if protocol == PROTOCOL =>
+            m.automatic().scope(super::fed_exit::move_op(&m.st, &m.groups, &m.gid, &origin, &member, &to)).await,
         OpsBody::Message { protocol, origin, sender, text, notice, from_outside } if protocol == PROTOCOL && notice.len() <= 64 =>
-            super::fed_notice::owner_message(&m.st, &m.groups, &m.gid, super::fed_notice::Notice::new(origin, sender, text, notice, from_outside)).await,
+            super::fed_notice::owner_message(&m, super::fed_notice::Notice::new(origin, sender, text, notice, from_outside)).await,
         _ => return m.invalid(),
     };
     m.answer(result)
@@ -786,7 +808,7 @@ pub async fn owner_join(st: &Arc<AppState>, groups: &Arc<GroupService>, mut ask:
     let outside = outside_addresses(st);
     let dir = groups.dir();
     let plan = {
-        let (dir, outbox, me) = (dir.clone(), fed.outbox.clone(), me.clone());
+        let (dir, outbox, me) = (dir.clone(), fed.outbox.for_notices(), me.clone());
         groups.locked(blocking(move || -> Result<OwnerPlan, Refusal> {
             identity_ok(&dir, &me)?;
             let plan = plan_owner(&dir, &me, &ask, &outside, &harness)?;
@@ -841,11 +863,11 @@ pub async fn owner_join(st: &Arc<AppState>, groups: &Arc<GroupService>, mut ask:
         if let Some((r, dropped)) = super::fed_exit::remove_and_dissolve(st, groups, &gid, &unconfirmed, "join_unconfirmed").await? {
             record = r;
             let st = st.clone();
-            tokio::spawn(async move { super::fed_exit::tell_dropped(&st, &dropped).await });
+            tokio::spawn(MessageContext::current().scope(async move { super::fed_exit::tell_dropped(&st, &dropped).await }));
         }
     }
     let linked: Vec<String> = plan.linked.iter().filter(|n| record.members.iter().any(|m| m.server == me && &&m.name == n)).cloned().collect();
-    if !linked.is_empty() { super::routes::record_linked(st, linked).await; }
+    if !linked.is_empty() { let _ = super::routes::record_linked(st, linked, false).await; }
     // Acesso de fora depois de tudo gravado, só a quem ficou; é disco, e a falha volta a quem pediu.
     let access_failed = grant_locals(st, groups, &me, &record).await;
     // O protocolo sai depois da resposta: uma sessão lenta faria quem pediu desistir do grupo já
@@ -853,7 +875,7 @@ pub async fn owner_join(st: &Arc<AppState>, groups: &Arc<GroupService>, mut ask:
     let alive: Vec<String> = plan.newcomers.iter().filter(|n| record.members.iter().any(|m| m.server == me && &&m.name == n)).cloned().collect();
     if !alive.is_empty() {
         let (st, groups, me, told) = (st.clone(), groups.clone(), me.clone(), record.clone());
-        tokio::spawn(async move { tell_newcomers(&st, &groups, &me, &told, &alive).await });
+        tokio::spawn(MessageContext::current().scope(async move { tell_newcomers(&st, &groups, &me, &told, &alive).await }));
     }
     Ok(JoinDone { gid, version: record.version, task: record.task.clone(), members: record.members.clone(), unconfirmed, access_failed, contract_failed })
 }
@@ -918,7 +940,7 @@ pub(super) fn restore_tags(dir: &PairDir, before: &[(String, Option<GroupTag>)])
 pub async fn remove_members(st: &AppState, groups: &GroupService, gid: &str, whos: &[Member], why: &'static str) -> Result<Option<(GroupRecord, Vec<String>, bool)>, Refusal> {
     let me = groups.server_id().to_owned();
     let fed = of(st, groups).await?;
-    let (dir, outbox, gid) = (groups.dir(), fed.outbox.clone(), gid.to_owned());
+    let (dir, outbox, gid) = (groups.dir(), fed.outbox.for_notices(), gid.to_owned());
     let whos: Vec<Member> = whos.to_vec();
     let done = groups.locked(blocking(move || -> Result<Option<(GroupRecord, Vec<String>, bool)>, Refusal> {
         let Some(mut record) = dir.record(&gid).map_err(store_refusal)?.filter(|r| r.owner == me) else { return Ok(None) };
@@ -1150,11 +1172,11 @@ pub async fn local_apply(st: &Arc<AppState>, groups: &Arc<GroupService>, gid: &s
         Applied::Ignored(version) => return Ok(json!({"protocol": PROTOCOL, "version": version, "members": [], "ignored": true})),
     };
     groups.changed();
-    if !linked.is_empty() { super::routes::record_linked(st, linked).await; }
+    if !linked.is_empty() { let _ = super::routes::record_linked(st, linked, false).await; }
     // Avisos depois da resposta: a dona espera a confirmação por pouco tempo, e uma sessão ocupada
     // a faria tirar do grupo quem já entrou. Falha vai ao diário daqui.
     let (st, groups, gid, reply) = (st.clone(), groups.clone(), gid.to_owned(), json!({"protocol": PROTOCOL, "version": version, "members": names}));
-    tokio::spawn(async move {
+    tokio::spawn(MessageContext::current().scope(async move {
         if !newcomers.is_empty() && let Some(record) = record_view(&dir, &me, &gid, &names, &outside) {
             tell_newcomers(&st, &groups, &me, &record, &newcomers).await;
             for failed in grant_locals(&st, &groups, &me, &record).await {
@@ -1162,7 +1184,7 @@ pub async fn local_apply(st: &Arc<AppState>, groups: &Arc<GroupService>, gid: &s
             }
         }
         super::fed_exit::tell_dropped(&st, &dropped).await;
-    });
+    }));
     Ok(reply)
 }
 
@@ -1427,13 +1449,15 @@ pub(super) async fn pair(asked: Asked, held: Option<IngressPass>, others: Vec<St
     let parent = Member::new(&me, &asked.name, "").key();
     let links: BTreeMap<String, String> = if link { others.iter().map(|o| (Member::parse(&me, o).key(), parent.clone())).collect() } else { BTreeMap::new() };
     let result = if owner == me {
-        owner_join(&asked.st, &asked.groups, JoinAsk { gid, members: candidates, task, replace_task, expected, links }, Some(harness)).await
+        let ask = JoinAsk { gid, members: candidates, task, replace_task, expected, links };
+        asked.automatic().scope(owner_join(&asked.st, &asked.groups, ask, Some(harness))).await
     } else {
         if !registered.contains(&owner) { return respond(unregistered(&owner)); }
         let mut body = json!({"op": "join", "protocol": PROTOCOL, "origin": me, "members": candidates, "task": task, "replace_task": replace_task, "expected": expected});
         // A dona antiga recusaria o campo: ele só vai com ligação.
         if !links.is_empty() { body["links"] = json!(links); }
-        match asked.st.peers.call_group_waiting(&owner, &format!("/api/groups/{}/ops", segment(&gid)), &body).await {
+        let peers = asked.st.peers.with_message_source(asked.automatic().wire_source());
+        match peers.call_group_waiting(&owner, &format!("/api/groups/{}/ops", segment(&gid)), &body).await {
             Ok(done) => serde_json::from_value::<JoinDone>(done)
                 .map_err(|_| no(StatusCode::BAD_GATEWAY, "erro_grupo_dono_indisponivel", "a dona respondeu fora do formato", json!({"servidor": owner}))),
             Err(error) => Err(peer_refusal(&owner, error)),

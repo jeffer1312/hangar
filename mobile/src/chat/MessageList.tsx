@@ -772,8 +772,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.base.space[2],
   },
   toBottom: {
-    width: 40,
-    height: 40,
+    width: 44,
+    height: 44,
     borderRadius: theme.base.radius.full,
     borderWidth: 1,
     borderColor: theme.tokens.border.default,

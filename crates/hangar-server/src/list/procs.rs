@@ -9,6 +9,22 @@ use std::time::Duration;
 /// ppid → filhos, na ordem da varredura.
 pub type ChildrenMap = HashMap<i64, Vec<i64>>;
 
+/// ppid → filhos a partir de `(pid, ppid, nascimento)`, em ordem de pid, como o `psutil.process_iter`;
+/// sem pai fica sob 0, como lá. No Windows o órfão guarda o pid do pai morto: quem nasceu antes do
+/// dono atual desse pid é de um pai antigo (pid reaproveitado) e também fica sob 0, senão a árvore de
+/// um processo engole a do sistema. Nascimento 0 é ilegível: o do pai não decide nada; o do filho, sob
+/// pai legível, também o põe sob 0, porque é assim que o servidor sem elevação vê os do sistema.
+pub(crate) fn children_map(mut procs: Vec<(i64, i64, u64)>) -> ChildrenMap {
+    procs.sort_unstable();
+    let mut map = ChildrenMap::new();
+    for &(pid, ppid, start) in &procs {
+        let parent_born = procs.binary_search_by_key(&ppid, |p| p.0).map_or(0, |i| procs[i].2);
+        let stale = parent_born > 0 && (start == 0 || start < parent_born);
+        map.entry(if stale { 0 } else { ppid }).or_default().push(pid);
+    }
+    map
+}
+
 /// Acima da cadência do poll da lista (1,5 s): abaixo dela cada tique varreria de novo.
 pub const CHILDREN_TTL: Duration = Duration::from_secs(3);
 
@@ -400,15 +416,9 @@ mod other {
                 state.cache = None;
                 return Err(io::Error::other("nenhum processo listado"));
             }
-            // Em ordem de pid, como o `psutil.process_iter`; sem pai fica sob 0, como lá.
-            let mut pids: Vec<(i64, i64)> = state.system.processes().iter()
-                .map(|(pid, p)| (as_i64(*pid), p.parent().map_or(0, as_i64))).collect();
-            pids.sort_unstable();
-            let mut map = ChildrenMap::new();
-            for (pid, ppid) in pids {
-                map.entry(ppid).or_default().push(pid);
-            }
-            let map = Arc::new(map);
+            let procs = state.system.processes().iter()
+                .map(|(pid, p)| (as_i64(*pid), p.parent().map_or(0, as_i64), p.start_time())).collect();
+            let map = Arc::new(children_map(procs));
             state.cache = Some((Instant::now(), map.clone()));
             Ok(map)
         }
@@ -537,6 +547,30 @@ mod other {
             while !probe.argv(pid).last().is_some_and(|a| a == "30" || a == "127.0.0.1") && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
+        }
+
+        #[test]
+        fn process_born_before_its_parent_pid_is_not_its_child() {
+            // 592 voltou como filho do agente; csrss e wininit ainda apontam para o 592 antigo.
+            let map = children_map(vec![(66348, 101164, 2000), (592, 66348, 3000), (604, 592, 1000), (704, 592, 1000), (848, 704, 1001)]);
+            assert_eq!(crate::list::discover::descendants(66348, &map), vec![66348, 592]);
+            assert_eq!(map[&0], vec![604, 704]);
+            assert_eq!(map[&704], vec![848]);
+        }
+
+        #[test]
+        fn unreadable_birth_under_a_readable_parent_is_not_its_child() {
+            // Servidor sem elevação: csrss e wininit não abrem e saem sem nascimento.
+            let map = children_map(vec![(66348, 101164, 2000), (592, 66348, 3000), (604, 592, 0), (704, 592, 0)]);
+            assert_eq!(crate::list::discover::descendants(66348, &map), vec![66348, 592]);
+            assert_eq!(map[&0], vec![604, 704]);
+        }
+
+        #[test]
+        fn child_born_with_or_after_the_parent_or_under_an_unreadable_parent_stays() {
+            let map = children_map(vec![(10, 1, 500), (13, 10, 600), (11, 10, 500), (20, 21, 100), (21, 1, 0)]);
+            assert_eq!(map[&10], vec![11, 13]);
+            assert_eq!(map[&21], vec![20]);
         }
 
         #[test]

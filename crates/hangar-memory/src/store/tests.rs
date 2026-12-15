@@ -1,0 +1,858 @@
+use std::sync::Barrier;
+
+use super::{Draft, Store};
+use crate::Error;
+
+fn draft(id: &str, revision: u64, body: &str) -> Draft {
+    Draft {
+        id: Some(id.into()),
+        expected_revision: revision,
+        title: "Decisão".into(),
+        body: body.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn concurrent_edits_preserve_the_original_and_accept_one_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let original = "Primeira escolha.\n---\n\n# Referências\n";
+    assert!(store.save(draft("rota", 0, original)).is_ok());
+
+    let start = Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let workers = ["Segunda", "Terceira"].map(|body| {
+            let start = &start;
+            let store = &store;
+            scope.spawn(move || {
+                start.wait();
+                store.save(draft("rota", 1, body))
+            })
+        });
+        workers.map(|worker| worker.join().unwrap())
+    });
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| matches!(r, Err(Error::Conflict)))
+            .count(),
+        1
+    );
+
+    let history = Store::new(dir.path()).history("rota").unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].revision, 2);
+    assert_eq!(
+        history[0].body,
+        results.into_iter().find_map(Result::ok).unwrap().body
+    );
+    assert_eq!(history[1].revision, 1);
+    assert_eq!(history[1].body, original);
+}
+
+#[test]
+fn private_markdown_rejects_invalid_paths_and_scrubs_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let secret = "segredo-sintético";
+    let draft_with_evidence = Draft {
+        id: None,
+        title: format!("Rota com password={secret}"),
+        body: format!("Passo com token={secret}"),
+        evidence: Some(format!("Fonte com api_key={secret}")),
+        ..Default::default()
+    };
+    let note = store.save(draft_with_evidence).unwrap();
+    assert!(!note.id.contains("segredo"));
+    let stored = &store.history(&note.id).unwrap()[0];
+    assert_eq!(stored.title, "Rota com password=***");
+    assert_eq!(stored.body, "Passo com token=***");
+    assert_eq!(stored.evidence.as_deref(), Some("Fonte com api_key=***"));
+    let path = dir.path().join(format!("{}.md", note.id));
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains(secret));
+    assert!(raw.starts_with("---\ntype: Note\n"));
+    assert!(dir.path().join(".git").is_dir());
+    let index_md = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
+    assert!(index_md.contains("okf_version: \"0.2\""));
+    let log_md = std::fs::read_to_string(dir.path().join("log.md")).unwrap();
+    assert!(log_md.starts_with("# Directory Update Log\n"));
+
+    for id in [
+        "",
+        "../fora",
+        "fora\\arquivo",
+        "C:arquivo",
+        "a.b",
+        "a/b/c",
+        "/a",
+        "a/",
+        "decisions/index",
+        "decisions/log",
+        "decisions/rev",
+        "index",
+        "log",
+        "con",
+    ] {
+        assert!(matches!(
+            store.save(draft(id, 0, "Texto")),
+            Err(Error::Invalid)
+        ));
+    }
+    // IDs planos aceitos antes das pastas continuam válidos.
+    for id in ["rev", "undone", "deleted"] {
+        store.save(draft(id, 0, "Texto")).unwrap();
+        assert_eq!(store.get(id).unwrap().body, "Texto");
+    }
+    assert!(matches!(
+        store.save(draft("grande", 0, &"á".repeat(32769))),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        store.save(draft("vazia", 0, " \n")),
+        Err(Error::Invalid)
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn private_store_rejects_redirected_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let target = other.path().join("externo.md");
+    std::fs::write(&target, "").unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join("rota.md")).unwrap();
+    let store = Store::new(dir.path());
+    assert!(store.save(draft("rota", 0, "Texto")).is_err());
+    assert_eq!(std::fs::metadata(target).unwrap().len(), 0);
+}
+
+#[test]
+fn memory_scope_and_recovery_preserves_deletion_even_without_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let original = store.save(draft("rota", 0, "Primeiro ajuste")).unwrap();
+    store.save(draft("cache", 0, "Outro ajuste")).unwrap();
+    assert_eq!(store.search("ajuste", 10).unwrap().len(), 2);
+    assert!(matches!(store.delete("rota", 2), Err(Error::Conflict)));
+    assert_eq!(store.get("rota").unwrap().body, original.body);
+    store.delete("rota", original.revision).unwrap();
+
+    let db = dir.path().join(".hangar/index.sqlite3");
+    std::fs::write(&db, b"interrompido").unwrap();
+    let recovered = Store::new(dir.path());
+    let hits = recovered.search("ajuste", 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "cache");
+    std::fs::remove_file(&db).unwrap();
+    recovered.rebuild().unwrap();
+    assert_eq!(recovered.get("cache").unwrap().body, "Outro ajuste");
+    assert!(matches!(recovered.get("rota"), Err(Error::NotFound)));
+    assert!(matches!(recovered.history("rota"), Err(Error::NotFound)));
+    assert!(matches!(
+        recovered.save(draft("rota", 0, "Duplicada")),
+        Err(Error::Conflict)
+    ));
+    assert!(recovered.search("primeiro", 10).unwrap().is_empty());
+}
+
+#[test]
+fn memory_rank_current_evidence_tracks_renames_and_live_links() {
+    use super::Validity;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(draft("api_42", 0, "Solução descartada"))
+        .unwrap();
+    let mut source = draft(
+        "fonte",
+        0,
+        "Solução [API](/api_42.md) [API](./api_42.md) [Fora](../fora.md)",
+    );
+    source.evidence = Some("handler::listar_itens".into());
+    source.pinned = true;
+    let saved = store.save(source).unwrap();
+    assert_eq!(saved.links, ["api_42"]);
+    let mut renamed = draft("api_42", 1, "Solução atual");
+    renamed.title = "Outra rota".into();
+    store.save(renamed).unwrap();
+    for validity in [
+        Validity::Superseded,
+        Validity::Invalid,
+        Validity::Conflicted,
+    ] {
+        store
+            .save(Draft {
+                validity,
+                ..draft(&format!("{validity:?}").to_lowercase(), 0, "Solução antiga")
+            })
+            .unwrap();
+    }
+    store.rebuild().unwrap();
+
+    let hits = store.search("solucao", 10).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].id, "fonte");
+    assert_eq!(hits[1].id, "api_42");
+    assert_eq!(hits[1].title, "Outra rota");
+    assert_eq!(hits[1].backlinks, ["fonte"]);
+    assert_eq!(store.get("api_42").unwrap().backlinks, ["fonte"]);
+    assert_eq!(
+        store.search("handler::listar_itens", 1).unwrap()[0].id,
+        "fonte"
+    );
+    assert!(store.search("descartada", 4).unwrap().is_empty());
+    assert_eq!(
+        store.history("api_42").unwrap()[1].body,
+        "Solução descartada"
+    );
+    assert_eq!(store.search("", 1).unwrap()[0].id, "fonte");
+    assert!(store.search("() * -", 10).unwrap().is_empty());
+    store.delete("fonte", 1).unwrap();
+    assert!(store.get("api_42").unwrap().backlinks.is_empty());
+    assert_eq!(store.search("api_42", 1).unwrap()[0].id, "api_42");
+}
+
+#[test]
+fn index_recovers_from_a_missing_search_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("escolha", 0, "Decisão")).unwrap();
+    store.rebuild().unwrap();
+
+    let db = rusqlite::Connection::open(dir.path().join(".hangar/index.sqlite3")).unwrap();
+    db.execute_batch("DROP TABLE notes").unwrap();
+    drop(db);
+
+    let results = store.search("decisão", 1);
+    assert!(results.is_ok());
+    assert_eq!(results.unwrap()[0].id, "escolha");
+}
+
+#[test]
+fn index_ranks_exact_id_above_pinned_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("api_42", 0, "O contrato")).unwrap();
+    store
+        .save(Draft {
+            pinned: true,
+            ..draft("fonte", 0, "Referência [API](/api_42.md)")
+        })
+        .unwrap();
+    assert_eq!(store.search("api_42", 1).unwrap()[0].id, "api_42");
+}
+
+#[test]
+fn index_never_copies_a_credential_from_an_external_markdown_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("nota", 0, "Arquivo")).unwrap();
+    let path = dir.path().join("nota.md");
+    let markdown = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, format!("{markdown}\npassword=credencialexterna")).unwrap();
+    store.rebuild().unwrap();
+    assert!(store.search("credencialexterna", 1).unwrap().is_empty());
+    let hits = store.search_hits("arquivo", 1).unwrap();
+    assert_eq!(hits[0].note.id, "nota");
+    assert!(!hits[0].snippet.contains("credencialexterna"));
+    let index = std::fs::read(dir.path().join(".hangar/index.sqlite3")).unwrap();
+    let secret = b"credencialexterna";
+    assert!(!index.windows(secret.len()).any(|bytes| bytes == secret));
+    assert_eq!(store.get("nota").unwrap().body, "Arquivo\npassword=***");
+}
+
+#[test]
+fn read_meta_doc_scrubs_a_credential_added_outside_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("nota", 0, "Arquivo")).unwrap();
+    let path = dir.path().join("log.md");
+    let log = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{log}\npassword=credencialexterna\n")).unwrap();
+    let doc = store.read_meta_doc("log").unwrap().unwrap();
+    assert!(!doc.body.contains("credencialexterna"));
+    assert!(doc.body.contains("password=***"));
+}
+
+#[test]
+fn search_finds_a_term_whose_accent_only_the_index_folds() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            title: "Větve".into(),
+            ..draft("vetve", 0, "Ramos do repositório")
+        })
+        .unwrap();
+    assert_eq!(store.search("větve", 5).unwrap()[0].id, "vetve");
+}
+
+#[test]
+fn inbox_directory_named_like_a_note_does_not_block_ingestion() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(inbox.join("arquivo.md")).unwrap();
+    std::fs::write(inbox.join("rascunho.md"), "# Rascunho\n\nTexto solto.\n").unwrap();
+    let store = Store::new(dir.path());
+    assert_eq!(store.ingest_inbox().unwrap().len(), 1);
+    store.rebuild().unwrap();
+    assert_eq!(store.search("solto", 5).unwrap()[0].id, "inbox/rascunho");
+}
+
+#[test]
+fn batch_deletion_validates_every_note_and_survives_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "Uma decisão")).unwrap();
+    store.save(draft("b", 0, "Outra decisão")).unwrap();
+    let mut versions = [("a".to_owned(), 1), ("b".to_owned(), 2)];
+    assert!(matches!(
+        store.delete_batch(&versions),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(store.current_notes().unwrap().len(), 2);
+    versions[1].1 = 1;
+    store.delete_batch(&versions).unwrap();
+    store.delete_batch(&versions).unwrap();
+    assert!(store.is_deleted("a").unwrap());
+    assert!(store.is_deleted("b").unwrap());
+    assert!(store.current_notes().unwrap().is_empty());
+}
+
+#[test]
+fn search_hit_preserves_navigable_ids_and_typed_incoming_relations() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("base", 0, "Decisão inicial")).unwrap();
+    let body = "Ver [Base](/base.md) [Base](./base.md#sec \"Fonte\") [Base](/base.md 'Ref') [Outro](https://example.com/base.md) [Fora](../fora.md) [Eu](/nova.md)";
+    store.save(draft("nova", 0, body)).unwrap();
+    store.rebuild().unwrap();
+
+    let source = json!(store.search_hits("ver", 1).unwrap()[0]);
+    assert_eq!(source["links"], json!(["base"]));
+    let target = json!(store.read_hit("base").unwrap());
+    assert_eq!(target["backlinks"], json!(["nova"]));
+    for (value, id) in [
+        (&source["relations"], "base"),
+        (&target["incoming_relations"], "nova"),
+    ] {
+        let relations = value.as_array().expect("relações");
+        assert_eq!(relations.len(), 1);
+        assert!(relations.contains(&json!({"kind":"link","id":id})));
+    }
+    store.save(draft("nova", 1, "Referência removida")).unwrap();
+    assert_eq!(
+        json!(store.read_hit("base").unwrap())["incoming_relations"],
+        json!([])
+    );
+}
+
+#[test]
+fn search_hit_exposes_a_relevant_snippet_and_unverified_source() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let text = format!(
+        "Início. {}Relação entre créditos e débitos.",
+        "preâmbulo ".repeat(100)
+    );
+    store.save(draft("registro", 0, &text)).unwrap();
+    let hit = json!(store.search_hits("creditos", 1).unwrap()[0]);
+    let snippet = hit["snippet"].as_str().expect("trecho da consulta");
+    assert!(snippet.contains("créditos e débitos"));
+    assert!(!snippet.contains("Início"));
+    assert_eq!(hit["origin"], "declared");
+    assert_eq!(hit["evidence_status"], "not_provided");
+    let mut with_evidence = draft("registro", 1, "Nova versão");
+    with_evidence.evidence = Some("Referência escrita pelo dono".into());
+    store.save(with_evidence).unwrap();
+    let hit = json!(store.read_hit("registro").unwrap());
+    assert_eq!(hit["origin"], "declared");
+    assert_eq!(hit["evidence_status"], "unverified");
+
+    let mut summary = draft("resumo", 0, "Versão do resumo");
+    summary.kind = super::Kind::Summary;
+    summary.evidence = Some(
+        json!({"provider":"codex","conversation":"a","first":"1","last":"2","sources":["1"]})
+            .to_string(),
+    );
+    store.save(summary).unwrap();
+    let hit = json!(store.read_hit("resumo").unwrap());
+    assert_eq!(hit["origin"], "transcript");
+    assert_eq!(hit["evidence_status"], "unverified");
+}
+
+#[test]
+fn okf_bundle_keeps_one_file_per_note_clean_git_tree_and_survives_git_gc() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("decisao".into()),
+            title: "Decisão inicial".into(),
+            body: "Usar OKF v0.2 nativamente.".into(),
+            kind: super::Kind::Decision,
+            evidence: Some("RFC-01".into()),
+            pinned: true,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("decisao".into()),
+            expected_revision: 1,
+            title: "Decisão atualizada".into(),
+            body: "Usar OKF v0.2 com Git local.".into(),
+            kind: super::Kind::Decision,
+            evidence: Some("RFC-02".into()),
+            pinned: true,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("descartar".into()),
+            title: "Temporária".into(),
+            body: "Será removida.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store.delete("descartar", 1).unwrap();
+
+    // Apenas um .md por conceito ativo + index.md + log.md (sem duplicação nem note-*).
+    let mut md_files: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            name.ends_with(".md").then_some(name)
+        })
+        .collect();
+    md_files.sort();
+    assert_eq!(md_files, ["decisao.md", "index.md", "log.md"]);
+
+    let raw = std::fs::read_to_string(dir.path().join("decisao.md")).unwrap();
+    assert!(raw.contains("type: Decision"));
+    assert!(raw.contains("status: stable"));
+    assert!(raw.contains("resource: RFC-02"));
+    assert!(raw.contains("revision: 2"));
+
+    let index_md = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
+    assert!(index_md.contains("okf_version: \"0.2\""));
+    assert!(index_md.contains("[Decisão atualizada](decisao.md)"));
+    assert!(!index_md.contains("descartar.md"));
+
+    let log_md = std::fs::read_to_string(dir.path().join("log.md")).unwrap();
+    assert!(log_md.contains("**Deletion**"));
+    assert!(log_md.contains("**Update**: Updated [Decisão atualizada](/decisao.md) (rev 2)."));
+    assert!(log_md.contains("**Creation**: Created [Decisão inicial](/decisao.md)."));
+
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let status = git(&["status", "--porcelain"]);
+    assert!(status.status.success());
+    assert!(
+        status.stdout.is_empty(),
+        "working tree deve ficar limpo: {}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+
+    // Compacta refs em packed-refs para confirmar que leitura/histórico/delete continuam íntegros.
+    assert!(git(&["pack-refs", "--all", "--prune"]).status.success());
+    assert!(dir.path().join(".git/packed-refs").is_file());
+    assert!(store.is_deleted("descartar").unwrap());
+    let history = store.history("decisao").unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].body, "Usar OKF v0.2 com Git local.");
+    assert_eq!(history[1].body, "Usar OKF v0.2 nativamente.");
+}
+
+#[test]
+fn git_recovery_completes_interrupted_writes_deletes_and_ignores_ref_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let first = store.save(draft("nota", 0, "Versão 1")).unwrap();
+
+    // Simula arquivo .lock deixado por SIGKILL durante update-ref.
+    std::fs::write(
+        dir.path().join(".git/refs/hangar/notes/nota/rev/2.lock"),
+        b"lock",
+    )
+    .unwrap();
+    assert_eq!(super::revisions(&store, "nota").unwrap(), [1]);
+    assert_eq!(store.get("nota").unwrap().body, "Versão 1");
+
+    // Simula queda depois de sobrescrever nota.md para r2, mas antes de publicar a ref r2.
+    let mut second = first.clone();
+    second.revision = 2;
+    second.body = "Versão 2".into();
+    let rendered = super::okf::render_note(&second).unwrap();
+    std::fs::write(dir.path().join("nota.md"), rendered).unwrap();
+    let pending = serde_json::json!({ "Write": { "note": second, "is_create": false } });
+    std::fs::write(dir.path().join(".hangar/git.pending"), pending.to_string()).unwrap();
+
+    let recovered = Store::new(dir.path());
+    assert_eq!(recovered.get("nota").unwrap().revision, 2);
+    assert_eq!(recovered.get("nota").unwrap().body, "Versão 2");
+    assert!(!dir.path().join(".hangar/git.pending").exists());
+    assert_eq!(recovered.history("nota").unwrap().len(), 2);
+
+    // Simula queda após remover nota.md durante delete, antes de gravar a ref deleted.
+    std::fs::remove_file(dir.path().join("nota.md")).unwrap();
+    let pending_del = serde_json::json!({ "Delete": { "id": "nota", "expected_revision": 2 } });
+    std::fs::write(
+        dir.path().join(".hangar/git.pending"),
+        pending_del.to_string(),
+    )
+    .unwrap();
+    assert!(recovered.is_deleted("nota").unwrap());
+    assert!(!dir.path().join(".hangar/git.pending").exists());
+}
+
+#[test]
+fn local_search_handles_natural_phrases_plurals_typos_and_confidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("pbuilder".into()),
+            title: "PBuilder: publicação de build no Backblaze".into(),
+            body: "O pBuilder.exe em .NET envia os artefatos da build para o bucket B2.".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("authentik".into()),
+            title: "Authentik: formato de redirect_uris no OAuth2Provider".into(),
+            body: "Usar lista com url e matching_mode ao configurar redirect_uris no Authentik."
+                .into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            id: Some("cert".into()),
+            title: "Decisões do certificado do servidor PSS".into(),
+            body: "Regra do certificado TLS instalado no servidor do cliente.".into(),
+            ..Draft::default()
+        })
+        .unwrap();
+    // Nota fixada genérica com a palavra "build" não deve vencer relevância real de "pbuilder".
+    store
+        .save(Draft {
+            id: Some("pinned-ruido".into()),
+            title: "Resumo geral".into(),
+            body: "Anotação fixa citando build de passagem.".into(),
+            pinned: true,
+            ..Draft::default()
+        })
+        .unwrap();
+
+    // Frase natural com stopwords e sem acento -> deve achar em #1 com alta confiança.
+    let phrase = store
+        .search_local("como funciona a publicacao de build no pbuilder", 5)
+        .unwrap();
+    assert_eq!(phrase.hits[0].note.id, "pbuilder");
+    assert!(phrase.confident);
+
+    // Plurais PT-BR ("certificados servidores pss") -> stemming resolve em #1 com alta confiança.
+    let plural = store.search_local("certificados servidores pss", 5).unwrap();
+    assert_eq!(plural.hits[0].note.id, "cert");
+    assert!(plural.confident);
+
+    // Typo ("authetik redirect") -> correção Damerau-Levenshtein via fts5vocab resolve em #1.
+    let typo = store.search_local("authetik redirect", 5).unwrap();
+    assert_eq!(typo.hits[0].note.id, "authentik");
+    assert!(typo.confident);
+
+    // Consulta puramente conceitual/sem termos literais -> baixa confiança para escalar ao Qwen.
+    let semantic_only = store
+        .search_local("onde armazenar copias de seguranca da nuvem", 5)
+        .unwrap();
+    assert!(!semantic_only.confident);
+}
+
+#[test]
+fn import_batch_commits_once_and_undo_batch_reverts_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let drafts = (1..=10)
+        .map(|i| Draft {
+            id: Some(format!("lote-{i:02}")),
+            title: format!("Nota importada {i}"),
+            body: format!("Conteúdo técnico número {i} do lote."),
+            evidence: Some("Importação batch001".into()),
+            ..Draft::default()
+        })
+        .collect();
+    let saved = store.import_batch("batch001", drafts).unwrap();
+    assert_eq!(saved.len(), 10);
+
+    // Confere que o lote gerou um único commit Git e todas as 10 notas estão pesquisáveis.
+    let log = std::process::Command::new("git")
+        .current_dir(dir.path())
+        .args(["rev-list", "--count", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "1");
+    assert_eq!(store.search("número 7", 5).unwrap()[0].id, "lote-07");
+
+    let versions: Vec<(String, u64)> = saved.into_iter().map(|n| (n.id, n.revision)).collect();
+    store.undo_import("batch001", &versions).unwrap();
+    assert!(store.current_notes().unwrap().is_empty());
+    let log_after = std::process::Command::new("git")
+        .current_dir(dir.path())
+        .args(["rev-list", "--count", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&log_after.stdout).trim(), "2");
+
+    // Queda depois do commit do Undo: a recuperação repete a remoção sem travar o projeto.
+    let pending = serde_json::json!({ "UndoBatch": { "batch": "batch001", "items": versions } });
+    std::fs::write(dir.path().join(".hangar/git.pending"), pending.to_string()).unwrap();
+    assert!(store.current_notes().unwrap().is_empty());
+    assert!(!dir.path().join(".hangar/git.pending").exists());
+}
+
+#[test]
+fn okf_subfolders_relative_links_hidden_runtime_and_inbox_ingest() {
+    use super::Kind;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+
+    // Salvar sem ID explícito gera `<categoria>/<slug>.md`
+    let dec = store
+        .save(Draft {
+            title: "Não abrir PR automático".into(),
+            body: "Só abrir PR quando o dono autorizar.".into(),
+            kind: Kind::Decision,
+            pinned: true,
+            ..Draft::default()
+        })
+        .unwrap();
+    assert_eq!(dec.id, "decisions/nao-abrir-pr-automatico");
+    assert!(
+        dir.path()
+            .join("decisions/nao-abrir-pr-automatico.md")
+            .is_file()
+    );
+    assert!(dir.path().join("decisions/index.md").is_file());
+    assert!(dir.path().join(".hangar/store.lock").is_file());
+    assert!(!dir.path().join("store.lock").exists());
+    assert!(!dir.path().join("index.sqlite3").exists());
+
+    // Link relativo entre subpastas (`sessions/` -> `../decisions/...md`)
+    let link = super::relative_link("sessions/resumo-1", &dec.id);
+    assert_eq!(link, "../decisions/nao-abrir-pr-automatico.md");
+    let sess = store
+        .save(Draft {
+            id: Some("sessions/resumo-1".into()),
+            title: "Resumo da sessão".into(),
+            body: format!("Decisão registrada: [PR]({link})."),
+            kind: Kind::Summary,
+            ..Draft::default()
+        })
+        .unwrap();
+    assert_eq!(sess.links, vec![dec.id.clone()]);
+    assert_eq!(
+        store.get(&dec.id).unwrap().backlinks,
+        vec!["sessions/resumo-1".to_owned()]
+    );
+
+    // Arquivo solto colocado manualmente em inbox/ é ingerido com scrub e commit Git
+    std::fs::create_dir_all(dir.path().join("inbox")).unwrap();
+    std::fs::write(
+        dir.path().join("inbox/Rascunho Livre!.md"),
+        "# Ideia de cache\n\nUsar cache local sem token=segredo123.\n",
+    )
+    .unwrap();
+    let ingested = store.ingest_inbox().unwrap();
+    assert_eq!(ingested.len(), 1);
+    assert_eq!(ingested[0].kind, Kind::Inbox);
+    assert!(ingested[0].id.starts_with("inbox/"));
+    assert!(!ingested[0].body.contains("segredo123"));
+    assert!(!dir.path().join("inbox/Rascunho Livre!.md").exists());
+    // Segunda chamada é idempotente
+    assert!(store.ingest_inbox().unwrap().is_empty());
+    // Origem que ficou na inbox porque a remoção falhou não vira uma segunda nota.
+    std::fs::write(
+        dir.path().join("inbox/Rascunho Livre!.md"),
+        "# Ideia de cache\n\nUsar cache local sem token=segredo123.\n",
+    )
+    .unwrap();
+    assert!(store.ingest_inbox().unwrap().is_empty());
+    assert!(!dir.path().join("inbox/Rascunho Livre!.md").exists());
+
+    // Índice da raiz lista categorias e notas fixadas
+    let root_index = std::fs::read_to_string(dir.path().join("index.md")).unwrap();
+    assert!(root_index.contains("okf_version: \"0.2\""));
+    assert!(root_index.contains("decisions/index.md"));
+    assert!(root_index.contains("inbox/index.md"));
+    assert!(root_index.contains("sessions/index.md"));
+
+    // Recibo de importação da versão anterior, na raiz, vai para `.hangar/` com a trava.
+    let receipt = format!("import-{}.json", "a".repeat(32));
+    std::fs::write(dir.path().join(&receipt), b"[]").unwrap();
+    store.search("", 5).unwrap();
+    assert!(dir.path().join(".hangar").join(&receipt).is_file());
+    assert!(!dir.path().join(&receipt).exists());
+}
+
+#[test]
+fn inbox_source_with_a_secret_in_its_name_is_recognized_after_a_failed_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    let source = inbox.join("token=segredo123.md");
+    let text = "# Rascunho secreto\n\nTexto solto.\n";
+    std::fs::write(&source, text).unwrap();
+    let store = Store::new(dir.path());
+    let ingested = store.ingest_inbox().unwrap();
+    assert_eq!(ingested.len(), 1);
+    assert!(!ingested[0].evidence.as_deref().unwrap().contains("segredo123"));
+    // A origem volta como se a remoção tivesse falhado.
+    std::fs::write(&source, text).unwrap();
+    assert!(store.ingest_inbox().unwrap().is_empty());
+    assert_eq!(store.current_notes().unwrap().len(), 1);
+}
+
+#[test]
+fn inbox_sources_with_the_same_hidden_name_and_body_but_other_titles_are_both_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    // Os dois nomes viram a mesma evidência e os dois títulos, o mesmo ID legível.
+    for (name, title) in [("token=segredo123.md", "Avó"), ("token=segredo456.md", "Avô")] {
+        std::fs::write(inbox.join(name), format!("# {title}\n\nMesma referência.\n")).unwrap();
+    }
+    let store = Store::new(dir.path());
+    assert_eq!(store.ingest_inbox().unwrap().len(), 2);
+    let mut titles: Vec<String> = store
+        .current_notes()
+        .unwrap()
+        .into_iter()
+        .map(|note| note.title)
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["Avó", "Avô"]);
+}
+
+#[test]
+fn inbox_draft_with_a_valid_name_is_ingested_without_a_previous_index() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("inbox")).unwrap();
+    std::fs::write(
+        dir.path().join("inbox/rascunho.md"),
+        "# Rascunho\n\nParágrafo solto sem frontmatter.\n",
+    )
+    .unwrap();
+    let store = Store::new(dir.path());
+    let ingested = store.ingest_inbox().unwrap();
+    assert_eq!(ingested.len(), 1);
+    assert_eq!(ingested[0].id, "inbox/rascunho");
+    assert_eq!(store.search("parágrafo solto", 5).unwrap()[0].id, "inbox/rascunho");
+    assert!(store.ingest_inbox().unwrap().is_empty());
+}
+
+#[test]
+fn okf_note_without_git_history_is_searched_and_exported_like_a_direct_read() {
+    let source = tempfile::tempdir().unwrap();
+    Store::new(source.path())
+        .save(draft("solta", 0, "Nota copiada sem histórico"))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(source.path().join("solta.md"), dir.path().join("solta.md")).unwrap();
+    let store = Store::new(dir.path());
+    assert_eq!(store.get("solta").unwrap().body, "Nota copiada sem histórico");
+    assert_eq!(store.search("copiada", 5).unwrap()[0].id, "solta");
+    assert_eq!(store.current_notes().unwrap().len(), 1);
+}
+
+#[test]
+fn search_keeps_exact_id_and_reaches_limits_above_candidate_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut drafts: Vec<Draft> = (0..61)
+        .map(|i| Draft {
+            id: Some(format!("notes/cache-{i}")),
+            title: "cache".into(),
+            body: "cache".into(),
+            ..Draft::default()
+        })
+        .collect();
+    drafts.push(Draft {
+        id: Some("cache".into()),
+        title: "Anotação extensa".into(),
+        body: format!("cache {}", "palavra ".repeat(200)),
+        ..Draft::default()
+    });
+    store.import_batch("lote-cache", drafts).unwrap();
+
+    let local = store.search_local("cache", 5).unwrap();
+    assert_eq!(local.hits[0].note.id, "cache");
+    assert_eq!(store.search("cache", 100).unwrap().len(), 62);
+}
+
+#[test]
+fn read_meta_doc_and_tier_graph_ranking_follow_okf_wiki_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let decision = store
+        .save(Draft {
+            title: "Política de retry".into(),
+            body: "Usar backoff exponencial no gateway de pagamento.".into(),
+            kind: super::Kind::Decision,
+            ..Draft::default()
+        })
+        .unwrap();
+    let session = store
+        .save(Draft {
+            title: "Política de retry".into(),
+            body: "Usar backoff exponencial no gateway de pagamento.".into(),
+            kind: super::Kind::Summary,
+            ..Draft::default()
+        })
+        .unwrap();
+    store
+        .save(Draft {
+            title: "Guia do gateway".into(),
+            body: format!("Segue a regra em [Política](../{}.md).", decision.id),
+            kind: super::Kind::Note,
+            ..Draft::default()
+        })
+        .unwrap();
+
+    // Índice raiz, índice de categoria e log são legíveis diretamente via read_meta_doc.
+    let root_idx = store.read_meta_doc("index").unwrap().unwrap();
+    assert!(root_idx.body.contains("decisions/index.md"));
+    let dec_idx = store.read_meta_doc("decisions/index.md").unwrap().unwrap();
+    assert!(dec_idx.body.contains("Política de retry"));
+    let log = store.read_meta_doc("log").unwrap().unwrap();
+    assert!(log.body.contains("Directory Update Log"));
+    assert!(store.read_meta_doc("../index").unwrap().is_none());
+
+    // Em empate textual, decisão consolidada e referenciada (backlink) vence resumo de sessão.
+    let hits = store.search_hits("backoff exponencial gateway", 5).unwrap();
+    assert_eq!(hits[0].note.id, decision.id);
+    assert!(hits[0].note.backlinks.iter().any(|b| b.contains("guia-do-gateway")));
+    assert!(hits.iter().any(|h| h.note.id == session.id));
+}

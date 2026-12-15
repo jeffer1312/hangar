@@ -35,6 +35,7 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         crate::routes::cors(headers, response.headers_mut());
         return response;
     }
+    if owner { crate::memory::summary::before_close(&st, &name).await; }
     let mut response = match close_session(&st, &name, owner, Some(close_line_by(&name, owner, headers, peer))).await {
         Ok(closed) => super::json_response(StatusCode::OK, closed.body),
         Err(error) => close_refusal(&error),

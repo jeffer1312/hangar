@@ -1,6 +1,8 @@
 //! Uma rodada completa: inventário de todas as máquinas, um sonho por projeto (do mais recente ao
 //! teto), gravação conferida em cada pasta de memória e a passada do usuário no fim.
 
+pub(super) mod private;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -139,6 +141,12 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
         st.diag.record_line(json!({"evento": "dream.prune_failed", "nivel": "aviso", "codigo": "dream_io", "pastas": pruned_failed}));
     }
     let scrub = |t: &str| hangar_dream::secrets::scrub(t).into_owned();
+    let memory = hangar_memory::settings::read(&st.hangar_dir).map_err(|_| "dream_io")?;
+    let generation = memory.generation;
+    if memory.enabled {
+        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &[], account_dirs: &[], scrub: &scrub, paths: &paths, generation };
+        return private::execute(&ctx, &mut state, opts, generation).await;
+    }
 
     // Janela fixa: um projeto que nunca sonhou não aparece no estado, e a data de outro projeto
     // esconderia as sessões dele. O que já foi lido sai por projeto, em `dream_one`.
@@ -173,7 +181,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
         }
         let ps = state.projects.entry(pid.clone()).or_default().clone();
         let accounts = night(st, &week_start).await;
-        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths };
+        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
         progress::project(idx, |p| p.status = Status::Reading);
         match dream_one(&ctx, &mut state, &pid, &ps, list, opts.forced, idx).await {
             Ok(Some(notes)) => {
@@ -201,7 +209,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     let user_idx = user_listed.then(|| progress::PROGRESS.borrow().as_ref().map_or(0, |p| p.projects.len() - 1));
     if let Some(idx) = user_idx {
         let accounts = night(st, &week_start).await;
-        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths };
+        let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths, generation };
         if progress::stopping() {
             progress::project(idx, |p| p.status = Status::Stopped);
         } else if dreamt || (opts.forced && opts.project.is_none()) {
@@ -237,6 +245,18 @@ struct Ctx<'a> {
     account_dirs: &'a [PathBuf],
     scrub: &'a (dyn Fn(&str) -> String + Sync),
     paths: &'a Paths,
+    generation: u64,
+}
+
+impl Ctx<'_> {
+    fn model(&self) -> super::cli::ClaudeModel {
+        super::cli::ClaudeModel {
+            hangar_dir: self.st.hangar_dir.clone(),
+            generation: self.generation,
+            accounts: self.st.accounts.clone(),
+            api_key: self.config.api_key.clone(),
+        }
+    }
 }
 
 async fn collect_sessions(st: &AppState, me: &str, since: DateTime<Utc>) -> Result<Vec<(String, SessionRef)>, String> {
@@ -467,7 +487,7 @@ async fn dream_one(
 
     std::fs::create_dir_all(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let workdir = tempfile::Builder::new().prefix("run-").tempdir_in(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
-    let model = super::cli::ClaudeModel { accounts: st.accounts.clone(), api_key: ctx.config.api_key.clone() };
+    let model = ctx.model();
     let accounts = ctx.accounts.to_vec();
     let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused);
     progress::project(idx, |p| p.calls_total = inputs.len() + 1);
@@ -488,6 +508,7 @@ async fn dream_one(
         p.calls_total = p.calls_done;
     });
 
+    let _guard = super::native_guard(&ctx.st.hangar_dir, Some(ctx.generation)).await?;
     let mut changes = Vec::new();
     for (mut change, digest) in snapshots {
         // Só o código fica no registro: o erro do peer e o de IO podem trazer caminho ou texto de lá.
@@ -718,7 +739,7 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     let limits = Limits { project_cap_usd: ctx.config.project_cap_usd, month_cap_usd: ctx.config.month_cap_usd };
     let month = state.month_at(ctx.now).clone();
     // Quem pôs todos os projetos na conta não quer a chave gasta na passada do usuário.
-    let enabled: Vec<&ProjectState> = state.projects.values().filter(|p| p.enabled).collect();
+    let enabled: Vec<&ProjectState> = state.projects.iter().filter(|(id,p)| p.enabled && private::project_id(id).is_none()).map(|(_, p)| p).collect();
     let mode = if !enabled.is_empty() && enabled.iter().all(|p| p.mode == Mode::Account) { Mode::Account } else { Mode::Key };
     let (auth, cap) = match budget::decide(mode, key_usable(ctx, state), &month, &limits, ctx.accounts) {
         Plan::Key { cap_usd } => (Auth::Key, cap_usd),
@@ -727,7 +748,7 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     };
     std::fs::create_dir_all(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let workdir = tempfile::Builder::new().prefix("user-").tempdir_in(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
-    let model = super::cli::ClaudeModel { accounts: st.accounts.clone(), api_key: ctx.config.api_key.clone() };
+    let model = ctx.model();
     let accounts = ctx.accounts.to_vec();
     let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused);
     progress::project(idx, |p| p.calls_total = 1);
@@ -746,6 +767,7 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     std::fs::create_dir_all(&record).map_err(|e| format!("dream_io: {e}"))?;
     hangar_core::fs::atomic_write(&record.join(USER_BEFORE), current.as_bytes()).map_err(|e| format!("dream_io: {e}"))?;
     hangar_core::fs::atomic_write(&record.join(USER_AFTER), outcome.content.as_bytes()).map_err(|e| format!("dream_io: {e}"))?;
+    let _guard = super::native_guard(&ctx.st.hangar_dir, Some(ctx.generation)).await?;
     write_user_memory(&target, &outcome.content, None)?;
     // Sem conferência: esta máquina é a única que escreve o arquivo global.
     for peer in st.peers.enabled_ids() {

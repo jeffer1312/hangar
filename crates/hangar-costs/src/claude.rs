@@ -36,6 +36,12 @@ impl ClaudeFold {
             after_compaction: IndexSet::new(), compacted: false, fork_head: false, accumulator: Accumulator::default() }
     }
 
+    /// Respostas com uso desta conversa, uma por `(requestId, message.id)` e sem a cópia do pai no começo do fork:
+    /// o número de turnos que a bancada grava.
+    pub fn responses(&self) -> usize {
+        self.responses.len()
+    }
+
     fn costs(&self) -> Vec<UsageRow> {
         let mut groups: IndexMap<(String, String, String, bool), UsageRow> = IndexMap::new();
         let mut previous: Option<i64> = None;

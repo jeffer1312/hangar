@@ -208,11 +208,11 @@ impl PageFullscreen {
             let (events, received) = async_channel::unbounded();
             let (url, html, seq, width) = (self.source.start.clone(), self.source.html.clone(), self.seq, self.size.stage_w);
             // Tema próprio nasce no branco; seguindo o app, usa o fundo sólido do palco em tela cheia.
-            let background = fullscreen_background(self.source.page.own_theme);
+            let style = self.source.page.style(fullscreen_background(self.source.page.own_theme));
             self._load = cx.spawn(async move |this, cx| {
                 let engine = match url {
                     Some(url) => starter.start_url(url, events).await,
-                    None => starter.start_page(html.unwrap_or_else(|| "".into()), width, background, events).await,
+                    None => starter.start_page(html.unwrap_or_else(|| "".into()), width, style, events).await,
                 }.map(Rc::new);
                 let _ = this.update(cx, |this, cx| this.engine_ready(seq, engine, received, cx));
             });

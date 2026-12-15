@@ -1,5 +1,5 @@
 //! Vídeo tocado dentro do app (`hangar_video`, sobre a libmpv): o quadro e os controles. Quem abre escolhe onde o
-//! player mora (hoje o diálogo do visor) e passa o endereço já resolvido: caminho local ou a rota do servidor, que a
+//! player mora (o visor ou um tutorial) e passa o endereço já resolvido: caminho local, MP4 público do Hangar ou a rota do servidor, que a
 //! libmpv só alcança pela ponte local (`proxy`), a única que leva o token.
 mod proxy;
 mod surface;
@@ -67,8 +67,6 @@ pub struct VideoPlayer {
 impl VideoPlayer {
     /// `runtime`: onde a ponte do vídeo remoto atende.
     pub fn new(source: VideoSource, runtime: &tokio::runtime::Handle, cx: &mut Context<Self>) -> Self {
-        // Um aviso guardado basta: a tela relê o estado inteiro quando acorda.
-        let (tx, rx) = async_channel::bounded::<()>(1);
         let mut proxy = None;
         let address = match source {
             VideoSource::Local(path) => Ok(path.into_os_string()),
@@ -76,6 +74,17 @@ impl VideoPlayer {
                 .map(|started| { let address = std::ffi::OsString::from(started.address()); proxy = Some(started); address })
                 .map_err(|error| VideoError::Init(format!("local proxy: {error}"))),
         };
+        Self::open(address, proxy, cx)
+    }
+
+    /// Apenas endereços fixos do catálogo público, sem a ponte autenticada da conversa.
+    pub(crate) fn tutorial(url: &'static str, cx: &mut Context<Self>) -> Self {
+        Self::open(Ok(url.into()), None, cx)
+    }
+
+    fn open(address: Result<std::ffi::OsString, VideoError>, proxy: Option<proxy::Proxy>, cx: &mut Context<Self>) -> Self {
+        // Um aviso guardado basta: a tela relê o estado inteiro quando acorda.
+        let (tx, rx) = async_channel::bounded::<()>(1);
         let (phase, _open) = match address {
             Err(error) => {
                 crate::log_line(&format!("video: {error}"));

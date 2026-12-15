@@ -84,10 +84,9 @@ question, some on another machine, one of them on your phone while you're out fo
 
 **Left your desk? The session comes along.** Answer the question that blocked the agent, approve a
 permission, interrupt, queue the next prompt or dictate it, on your home Wi-Fi or anywhere over
-Tailscale. The PWA opens in the phone's browser with nothing to install. Android and iPhone also
-have a native app, outside the stores for now: in the desktop app, open Settings, Install on phone.
-iPhone goes over USB, plugged into the computer running the server, with SideStore, self-signed
-with your Apple ID, and shows alerts only while the app is open.
+Tailscale. The PWA opens in the phone's browser with nothing to install. iPhone has a native app on the
+[App Store](https://apps.apple.com/app/id6843352272); it shows alerts only while the app is open. Android has one outside the stores
+for now: in the desktop app, open Settings, Install on phone.
 
 ### And also
 

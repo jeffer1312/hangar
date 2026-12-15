@@ -2,6 +2,8 @@
 //! port de `sem_terminal.argv`/`_ambiente` e do ramo Codex de `runtime_policy.launch_env`.
 //! O ambiente é segredo: sai daqui só para o `process::spawn`, nunca para log nem disco.
 //! Bloqueante (lê o arquivo da sessão e a configuração): chamar fora do runtime (`spawn_blocking`).
+pub mod recall;
+
 use super::{codex_sidecar,protocol::RuntimeError};
 use crate::accounts::{AccountService,Provider,environment::AccountEnvironment};
 use serde_json::{Value,json};
@@ -158,8 +160,94 @@ pub fn launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -> Res
     let env = environment(base,&meta,&config)?;
     let mut program = argv(&meta)?;
     program.extend(identity(&env));
-    program.extend(context_overrides(Path::new(&env["CODEX_HOME"]),&config).into_iter().flat_map(|value|["-c".to_owned(),value]));
+    let codex_home = Path::new(&env["CODEX_HOME"]);
+    // O 1M de contexto é padrão do Hangar, não do Codex: a bancada limpa fica com o do harness.
+    let mut overrides = if bench_clean(&meta) { clean_overrides(codex_home,&base.home) } else { context_overrides(codex_home,&config) };
+    if bench_memory_off(&meta) { overrides.extend(MEMORY_OFF.map(str::to_owned)); }
+    program.extend(overrides.into_iter().flat_map(|value|["-c".to_owned(),value]));
     Ok(Launch { program,env })
+}
+
+/// Sessão da bancada no ambiente limpo (`bench_env: "clean"` no sidecar).
+pub fn bench_clean(meta:&Value) -> bool { crate::session_open::BenchEnv::of_meta(meta) == Some(crate::session_open::BenchEnv::Clean) }
+
+/// Sessão da bancada sem memória de conversas antigas (`clean` ou `user_no_memory`).
+fn bench_memory_off(meta:&Value) -> bool { crate::session_open::BenchEnv::of_meta(meta).is_some_and(crate::session_open::BenchEnv::memory_off) }
+
+/// As `-c` que desligam a memória do Codex.
+const MEMORY_OFF:[&str;2] = ["features.memories=false","features.external_agent_memory_import=false"];
+
+/// A sessão Codex sem terminal sobe (ou volta a subir) no app-server compartilhado da conta. A bancada limpa e a sem
+/// memória nunca: as `-c` delas valem para o processo inteiro, e o pool a recusaria e deixaria sem processo.
+pub fn shared_pool(provider:&str,meta:&Value,pool_enabled:bool) -> bool { provider == "codex" && pool_enabled && !bench_memory_off(meta) }
+
+/// O `-c` do Codex separa o caminho por ponto: MCP com nome fora disso não tem como ser desligado.
+fn switchable_mcp(id:&str) -> bool { id.bytes().all(|b|b.is_ascii_alphanumeric() || b == b'_' || b == b'-') }
+
+/// Os nomes dos `[mcp_servers.*]` do `config.toml` da conta; arquivo ausente ou ilegível = nenhum.
+fn user_mcp_ids(codex_home:&Path) -> Vec<String> {
+    std::fs::read_to_string(codex_home.join("config.toml")).ok()
+        .and_then(|raw|toml::from_str::<toml::Table>(&raw).ok())
+        .and_then(|config|config.get("mcp_servers").and_then(toml::Value::as_table).map(|servers|servers.keys().cloned().collect()))
+        .unwrap_or_default()
+}
+
+/// O que fica ligado na bancada limpa do Codex e o que sai além do pedido: o `app-server` não pula as instruções
+/// globais do `CODEX_HOME` nem o resto do `config.toml`, e `features.hooks=false` derruba também os hooks do projeto.
+pub fn clean_gaps(codex_home:&Path) -> (Vec<String>,Vec<&'static str>) {
+    let present = |name:&str|std::fs::metadata(codex_home.join(name)).is_ok_and(|m|m.is_file() && m.len() > 0);
+    let mut left_on = Vec::new();
+    if present("AGENTS.override.md") || present("AGENTS.md") { left_on.push("codex_global_instructions".to_owned()); }
+    if present("config.toml") { left_on.push("codex_user_config".to_owned()); }
+    left_on.extend(user_mcp_ids(codex_home).into_iter().filter(|id|!switchable_mcp(id)).map(|id|format!("codex_mcp:{id}")));
+    (left_on,vec!["codex_project_hooks"])
+}
+
+/// As `-c` da bancada limpa além das da memória (`MEMORY_OFF`), medidas no Codex do `app-server`: hooks, apps e
+/// plugins desligados, sem instruções de desenvolvedor nem arquivo de projeto além do `AGENTS.md`, cada MCP do
+/// `config.toml` desligado (o `-c mcp_servers={}` mescla e não apaga nada) e cada skill do usuário desligada pelo
+/// caminho. As do `.system` vêm com o Codex e ficam.
+pub(crate) fn clean_overrides(codex_home:&Path,home:&Path) -> Vec<String> {
+    let mut overrides:Vec<String> = ["features.hooks=false",
+        "features.apps=false","features.plugins=false","developer_instructions=\"\"","project_doc_fallback_filenames=[]"]
+        .map(str::to_owned).into();
+    for id in user_mcp_ids(codex_home) {
+        if switchable_mcp(&id) {
+            overrides.push(format!("mcp_servers.{id}.enabled=false"));
+        } else {
+            // Fica ligado e a abertura o lista em `env_left_on` (`clean_gaps`).
+            tracing::warn!(server=%id,"bancada limpa: MCP do usuário com nome fora do formato ficou ligado");
+        }
+    }
+    let mut skills = std::collections::BTreeSet::new();
+    user_skills(&codex_home.join("skills"),&mut skills,0);
+    user_skills(&home.join(".agents").join("skills"),&mut skills,0);
+    if !skills.is_empty() {
+        let items:Vec<String> = skills.iter().map(|path|format!("{{path={},enabled=false}}",toml_string(path))).collect();
+        overrides.push(format!("skills.config=[{}]",items.join(",")));
+    }
+    overrides
+}
+
+/// Os `SKILL.md` de uma raiz de skills, com o caminho escrito e o real (o Codex compara pelo real, e a raiz do
+/// usuário costuma ser feita de atalhos). Pasta escondida fica de fora, e com ela o `.system` do Codex.
+fn user_skills(dir:&Path,found:&mut std::collections::BTreeSet<String>,depth:usize) {
+    const MAX_DEPTH:usize = 6;
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') { continue; }
+        let path = entry.path();
+        if !std::fs::metadata(&path).is_ok_and(|m|m.is_dir()) { continue; }
+        let skill = path.join("SKILL.md");
+        if skill.is_file() {
+            found.insert(skill.to_string_lossy().into_owned());
+            if let Ok(real) = std::fs::canonicalize(&skill) {
+                found.insert(hangar_core::fs::without_verbatim(real).to_string_lossy().into_owned());
+            }
+        } else if depth + 1 < MAX_DEPTH {
+            user_skills(&path,found,depth + 1);
+        }
+    }
 }
 
 fn merged_meta(sidecar_dir:&Path,meta:&Value) -> Value {
@@ -172,7 +260,7 @@ fn merged_meta(sidecar_dir:&Path,meta:&Value) -> Value {
 }
 
 /// Overrides por thread passados em `thread/start` e `thread/resume` sem terminal: mantém a identidade
-/// da sessão no shell de comandos e o limite de saída mesmo sobre um processo compartilhado.
+/// da sessão no shell de comandos, no MCP `hangar` e o limite de saída mesmo sobre um processo compartilhado.
 pub fn thread_config(meta:&Value) -> Option<serde_json::Map<String,Value>> {
     let mut map = serde_json::Map::new();
     if let Some(name) = meta["name"].as_str().filter(|s|!s.is_empty()) {
@@ -181,11 +269,24 @@ pub fn thread_config(meta:&Value) -> Option<serde_json::Map<String,Value>> {
     if let Some(key) = meta["key"].as_str().filter(|s|!s.is_empty()) {
         map.insert("shell_environment_policy.set.CP_SESSION_KEY".into(),json!(key));
         map.insert("shell_environment_policy.set.HANGAR_CANO_KEY".into(),json!(key));
+        // A bancada limpa e a sem memória não levam os hooks da memória; a limpa nem o MCP `hangar`, desligado nela.
+        let clean = bench_clean(meta);
+        if !bench_memory_off(meta) { map.extend(recall::flags(key).into_iter().map(|(name,value)|(name,json!(value)))); }
+        // O `env_http_headers` lê o ambiente do app-server, e o do pool não tem a chave de nenhuma sessão.
+        if !clean && meta["codex_home"].as_str().is_some_and(|home|hangar_mcp_registered(Path::new(home))) {
+            map.insert("mcp_servers.hangar.http_headers.X-Hangar-Key".into(),json!(key));
+        }
     }
     if let Some(limit) = meta["tool_output_token_limit"].as_u64().filter(|limit|*limit > 0) {
         map.insert("tool_output_token_limit".into(),json!(limit));
     }
     (!map.is_empty()).then_some(map)
+}
+
+/// O Codex recusa o `thread/start` com `http_headers` num MCP ausente (`invalid transport`) ou stdio.
+fn hangar_mcp_registered(codex_home:&Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .is_ok_and(|raw|hangar_registration::mcp_register::codex_hangar_server(&raw).is_some_and(|server|server.contains_key("url")))
 }
 
 /// Comando, ambiente e chave de agrupamento do `codex app-server` compartilhado por conta: exclui
@@ -195,6 +296,8 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
     let meta = merged_meta(sidecar_dir,meta);
     // Valida modo e limite antes de adquirir o pool para nunca aceitar sidecar estragado.
     let _ = argv(&meta)?;
+    // As `-c` da bancada limpa e da sem memória não passam pelo pool: subir nele abriria a sessão com o ambiente do usuário.
+    if bench_memory_off(&meta) { return Err(refused("launch_bench_clean_pool","a sessão limpa ou sem memória da bancada não usa o app-server compartilhado")); }
     let config = runtime_config(base);
     let id = match &meta["codex_account"] {
         Value::Null=>"default",
@@ -205,8 +308,8 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
     let account = AccountService::new(base.clone()).resolve(Provider::Codex,id)
         .map_err(|error|refused(error.code,&format!("conta Codex indisponível: {}",error.code)))?;
     let mut env = base.codex(&account);
-    env.remove("TMUX");
-    env.remove("TMUX_PANE");
+    // Servidor subido de dentro de uma sessão daria a identidade dela a todas as do pool pelo `env_http_headers`.
+    for var in ["TMUX","TMUX_PANE","CP_SESSION_NAME","CP_SESSION_KEY"] { env.remove(var); }
     env.insert("HANGAR_CANO_OWNER".into(),base.home.to_string_lossy().into_owned());
     for var in STALE_AUX_VARS.iter().chain(&PER_BOOT_VARS) { env.remove(*var); }
     let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key|base.base.get(key).cloned());
@@ -469,7 +572,9 @@ mod tests {
         let other = home.path().join(".codex-work");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join(crate::accounts::storage::CODEX_MARKER),json!({"version":1,"id":"work"}).to_string()).unwrap();
-        let base = base(home.path());
+        let mut map = base(home.path()).base;
+        map.extend([("CP_SESSION_NAME".to_owned(),"servidor".to_owned()),("CP_SESSION_KEY".to_owned(),"k-servidor".to_owned())]);
+        let base = AccountEnvironment::from_map(map);
 
         let (key_a, launch_a) = pool_launch_env(&base,&dir,&json!({"name":"s1","key":"k1","permission_mode":"Full Access","tool_output_token_limit":4096})).unwrap();
         let (key_b, launch_b) = pool_launch_env(&base,&dir,&json!({"name":"s2","key":"k2","permission_mode":"Ask for approval"})).unwrap();
@@ -510,6 +615,30 @@ mod tests {
         assert!(!launch.env.contains_key("HANGAR_LAUNCHER_PID") && !launch.env.contains_key("NOTIFY_SOCKET"));
     }
 
+    /// A subida de novo de uma sessão Codex limpa (queda do app-server dela, troca de modo ou modelo) volta ao
+    /// lançamento próprio, nunca ao pool da conta.
+    #[test]
+    fn the_clean_bench_relaunch_never_goes_to_the_shared_pool() {
+        assert!(!shared_pool("codex",&json!({"bench_env":"clean"}),true));
+        assert!(shared_pool("codex",&json!({"bench_env":"user"}),true),"o ambiente do usuário segue no pool");
+        assert!(!shared_pool("codex",&json!({"bench_env":"user_no_memory"}),true),"as -c da memória são do processo");
+        assert!(shared_pool("codex",&json!({}),true));
+        assert!(!shared_pool("codex",&json!({}),false),"pool desligado");
+        assert!(!shared_pool("claude",&json!({}),true));
+    }
+
+    #[test]
+    fn a_user_mcp_that_cannot_be_switched_off_is_said_left_on() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.toml"),"[mcp_servers.alpha]\ncommand = \"x\"\n\n[mcp_servers.\"com.ponto\"]\ncommand = \"y\"\n").unwrap();
+        let overrides = clean_overrides(home.path(),home.path());
+        assert!(overrides.contains(&"mcp_servers.alpha.enabled=false".to_owned()));
+        assert!(!overrides.iter().any(|o|o.contains("com.ponto")),"{overrides:?}");
+        let (left_on,removed) = clean_gaps(home.path());
+        assert_eq!(left_on,["codex_user_config","codex_mcp:com.ponto"]);
+        assert_eq!(removed,["codex_project_hooks"]);
+    }
+
     #[test]
     fn thread_config_carries_session_identity_and_tool_output_limit() {
         let cfg = thread_config(&json!({"name":"cx","key":"k1","tool_output_token_limit":9000})).unwrap();
@@ -518,5 +647,17 @@ mod tests {
         assert_eq!(cfg["shell_environment_policy.set.HANGAR_CANO_KEY"], "k1");
         assert_eq!(cfg["tool_output_token_limit"], 9000);
         assert!(thread_config(&json!({})).is_none());
+    }
+
+    #[test]
+    fn thread_config_sends_the_session_key_to_the_hangar_mcp_only_when_registered() {
+        let home = tempfile::tempdir().unwrap();
+        let meta = json!({"name":"cx","key":"k1","codex_home":home.path()});
+        let header = "mcp_servers.hangar.http_headers.X-Hangar-Key";
+        assert!(!thread_config(&meta).unwrap().contains_key(header), "sem o MCP registrado o override derrubaria o thread/start");
+        std::fs::write(home.path().join("config.toml"),"[mcp_servers.hangar]\ncommand = \"hangar-mcp-stdio\"\n").unwrap();
+        assert!(!thread_config(&meta).unwrap().contains_key(header), "MCP stdio não aceita http_headers");
+        std::fs::write(home.path().join("config.toml"),hangar_registration::mcp_register::codex_block("http://127.0.0.1:8765/mcp/","tok")).unwrap();
+        assert_eq!(thread_config(&meta).unwrap()[header], "k1");
     }
 }

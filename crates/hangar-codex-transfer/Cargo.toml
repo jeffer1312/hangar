@@ -8,6 +8,7 @@ hangar-core.workspace = true
 hangar-conversation-transfer.workspace = true
 serde_json.workspace = true
 ring.workspace = true
+tiktoken.workspace = true
 tokio = { workspace = true, features = ["fs", "time"] }
 
 [dev-dependencies]

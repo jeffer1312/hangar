@@ -266,6 +266,15 @@ válido (Let's Encrypt) → escaneie o QR / preencha o token → **Adicionar à 
 
 ## 4. Operar o chat
 
+### Tutoriais no computador
+
+Na barra superior, clique em **? → Tutoriais em vídeo** e escolha uma capa. O vídeo abre
+sobre a conversa. Pressione **Esc** para voltar. Se o computador não conseguir tocar o
+vídeo, clique em **Abrir no site**.
+
+Em **Configurações → Tutoriais → Começar**, os vídeos de instalação, primeira conversa e
+conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias de todas as categorias.
+
 ### Idioma
 - O app fala **português e inglês** e segue o idioma do sistema por padrão. Para trocar
   manualmente: **Configurações → Geral → Idioma · Language** (o app recarrega ao trocar).
@@ -589,6 +598,9 @@ processador acima de 80% sai da escolha, e vai a que tem menos sessões trabalha
 Manda UMA sessão para outra pessoa que também usa o Hangar. Ela vê a sessão na lista dela, dentro de
 um servidor "Convite · <você>", e pode tudo ali: conversar, trocar modelo e permissão, terminal.
 
+- **Memória privada.** Se a conversa já recebeu notas do projeto, o Hangar bloqueia o
+  compartilhamento, mesmo depois de desligar a beta. Para convidar alguém, use uma conversa
+  que não tenha recebido conteúdo da [memória do projeto](#memória-do-hangar-beta).
 - **Quem entra pode tudo nesta máquina, como você.** A sessão roda comandos sem pedir permissão e o
   terminal alcança suas outras sessões. Compartilhe só com quem você confia.
 - **Pré-requisitos, uma vez só:** `sudo tailscale set --operator=$USER` (só no Linux; o `install.sh`
@@ -811,6 +823,215 @@ O Electron antigo saiu do instalador. Os ajustes de **Aparência** dessa vista:
 - **Custos e uso:** a tela **Custos** (no nativo também **Ctrl+Alt+C**) mostra tokens e custo
   estimado por dia, por conta/provedor, por CLI e por projeto. É estimativa com tarifa de API,
   não a fatura do Claude ou do ChatGPT. A cota de cada conta fica em **Contas e provedores**.
+
+### Memória do Hangar (Beta)
+
+Guarde uma decisão em uma sessão e consulte a justificativa em outra, mesmo ao trocar de
+agente ou de conta. A memória começa desligada e vale para **o servidor escolhido**. Confira
+o nome da máquina antes de ligar.
+
+- **No desktop**, abra **Configurações → Beta → Memória do Hangar**, marque **Ligada** e
+  clique em **Abrir configurações de memória**.
+- **No app do celular**, abra **Configurações → Memória** e ligue **Memória do Hangar · Beta**.
+- Se o servidor for antigo, atualize-o e use **Tentar novamente**. A tela espera a confirmação
+  do servidor antes de mostrar a memória como ligada.
+
+Reabra as sessões em andamento depois de ligar ou desligar. Com a beta ligada, o Hangar
+assume a memória automática nas sessões do Claude Code que ele inicia. Os arquivos anteriores
+e as instruções do projeto continuam no lugar. **Desligar preserva as notas.**
+
+#### Encontrar uma decisão no primeiro pedido
+
+Com a beta ligada, abra uma conversa privada e envie seu pedido normalmente. O Hangar
+busca até duas notas locais em segundo plano no primeiro pedido útil. Saudações,
+confirmações curtas, comandos e rascunhos ficam de fora. A consulta explícita continua
+disponível durante a conversa.
+
+Depois de usar uma ferramenta, o Claude pode receber trechos do histórico. O Codex,
+o Pi e o omp recebem referências para consultar a fonte. Se a resposta terminar antes
+da busca ou o agente não usar uma ferramenta compatível, o resultado é descartado.
+Kimi e Antigravity mantêm a consulta sob demanda. Reabra as sessões ao mudar a beta.
+
+Para permitir uma busca externa quando o texto local não bastar, escolha **Incluir o
+primeiro pedido** ao autorizar a busca por significado no projeto. A opção começa
+desligada. O Hangar pode enviar até oito termos ao OpenRouter, com cobrança de uma
+consulta. A escolha anterior de usar o Qwen em consultas explícitas não autoriza esse
+envio. Para mudar a escolha, desative a busca por significado e autorize novamente.
+
+#### Escolher como resumir
+
+Em **Configurações → Memória → Resumos**, o padrão é **Manual**. Você e o agente podem
+registrar notas sem gastar cota com resumos automáticos. Para gerá-los, escolha **Conta da
+sessão** em sessões Claude ou Codex, uma conta Claude ou Codex da lista ou **API configurada**.
+A opção de API mostra o servidor e o modelo configurados. Se o destino mudar, selecione
+a API novamente para autorizar novos envios.
+
+Nos modos automáticos, o servidor envia trechos da conversa ao provedor escolhido. Isso
+consome cota da conta ou créditos da API. A captura considera as sessões gerenciadas abertas
+depois da escolha. O histórico anterior fica de fora.
+
+A sessão só pode gerar resumos no projeto em que foi aberta. Depois de trocar a origem
+Git ou o vínculo de uma pasta, abra uma sessão nova para resumir no outro projeto.
+
+**Pausar captura**, em **Notas do projeto**, interrompe os resumos automáticos só desse
+projeto. As notas continuam disponíveis. Ao retomar, o período pausado fica de fora.
+
+#### Consultar, corrigir e esquecer
+
+1. No desktop, abra uma sessão privada do projeto e vá a **Configurações → Memória →
+   Notas do projeto → Consultar, corrigir e esquecer**. No celular, toque em **Notas do projeto**
+   e escolha a **Sessão privada**.
+2. Use **Nova nota** para registrar um título e um texto. Para reencontrar uma nota, busque
+   por palavras ou cole o ID na busca. A lista mostra até 30 notas vigentes. Sem termos, as
+   fixadas vêm primeiro. Abra a nota e escolha **Fixar** para priorizá-la no índice de abertura
+   ou **Desafixar** para tirar essa prioridade. A busca por texto roda no próprio servidor e
+   dispensa chave de API.
+3. Abra o resultado e confira o título, a revisão e a fonte, quando disponível. **Histórico**
+   mostra as versões anteriores. **Corrigir → Salvar** cria outra revisão. Se a nota ou o
+   projeto mudar enquanto a tela estiver aberta, recarregue e confira antes de repetir a edição.
+4. Para excluir, abra a nota e escolha **Esquecer → Esquecer a nota**. A exclusão retira a
+   nota da busca, das consultas e da exportação. O servidor conserva os arquivos de revisão
+   e a marca de exclusão para que reconstruir o índice não faça a nota reaparecer.
+
+Dentro de uma sessão identificada, o agente pode consultar a memória e criar notas. Para
+pedir que uma nota seja esquecida, `hangar-send --memory forget <id> <revisão>` confere a
+revisão e orienta o dono a buscar o ID na página de Memória. Só o dono confirma a exclusão
+no app. Confira o título e a revisão do resultado antes de confirmar.
+
+**Importar Markdown** permite colar o texto, escolher **Revisar antes de importar**, marcar
+as notas e usar **Importar seleção**. Para voltar atrás, use **Desfazer importação** enquanto
+o lote estiver na tela. Uma edição posterior impede desfazer o lote. **Copiar notas em
+Markdown** envia os títulos e textos vigentes para a área de transferência do aparelho.
+A cópia fica fora da proteção do Hangar e não inclui o histórico de revisões.
+
+#### Buscar por significado com o Qwen
+
+A busca começa por texto em cada projeto e funciona sem credencial. Para encontrar notas com
+outras palavras, o dono pode autorizar o **Qwen3 Embedding 8B** pelo OpenRouter. A conta
+escolhida para escrever resumos continua independente.
+
+1. Em **Configurações → Chaves de API** (ou direto no seletor em **Configurações → Memória →
+   Notas do projeto**), cadastre uma chave do **OpenRouter** (recomendado com limite de gasto) e
+   vincule-a à **Busca por significado**. Quem já usava a entrada `OpenRouter Memória` com política
+   **Liberada** no **Cofre** local continua funcionando sem copiar o segredo para fora do Cofre,
+   enquanto não houver chave vinculada no cadastro central.
+2. No desktop ou no celular, abra **Configurações → Memória → Notas do projeto**. Na sessão
+   privada do projeto, escolha **Revisar envio**. Confira o identificador, os dados e a estimativa
+   para preparar o índice. O valor usa um teto por milhão de tokens e uma estimativa conservadora
+   do tamanho do acervo. Consultas e alterações posteriores também podem consumir créditos.
+3. Se concordar, escolha **Autorizar e ativar**. O servidor envia os títulos e corpos das notas
+   e resumos vigentes desse projeto e, nas buscas por significado, a consulta digitada por você
+   ou pelo agente. O pedido exige [retenção zero (ZDR)](https://openrouter.ai/docs/guides/features/zdr)
+   e rejeita coleta para treino. A política do provedor descreve as exceções. Os vetores ficam
+   na máquina que executa o servidor.
+4. Use **Atualizar estado** para conferir o andamento. Enquanto o índice estiver incompleto ou
+   o serviço indisponível, a busca usa texto. Identificadores isolados como `LIV-417` usam a
+   busca local. Abrir a sessão ou listar as notas não consome créditos de consulta.
+   Em um aplicativo antigo, as pesquisas do dono continuam locais até atualizar o aplicativo.
+5. **Pausar captura** também suspende os envios de busca nesse projeto. **Desativar** revoga a
+   autorização. Desligar a beta inteira revoga as autorizações de todos os projetos do servidor.
+   Um pedido já iniciado pode terminar o envio e gerar cobrança depois da desativação. Se a indexação ficar sem confirmação
+   de um lote, o servidor suspende novas tentativas para evitar repetir a cobrança. Depois
+   de verificar a conta, desative e autorize novamente para retomar.
+   As notas permanecem disponíveis quando
+   a memória for reativada.
+
+#### Sincronizar o projeto entre suas máquinas
+
+Sem vínculo, as notas ficam no servidor em que você as criou. Para levar um projeto do
+desktop ao notebook, cadastre as duas máquinas uma na outra, com identificadores distintos.
+Ative a beta em ambas. O vínculo usa o chaveiro do Linux ou do Windows. No macOS, a
+memória local continua disponível, mas o vínculo ainda não pode ser criado.
+
+1. Em cada máquina, abra uma sessão privada do projeto e entre em **Configurações → Memória
+   → Notas do projeto → Sincronização entre máquinas → Gerenciar**. Use o desktop local
+   ou um aplicativo aprovado pelo Connect. O acesso remoto só com senha não autoriza vínculos.
+2. Gere um cartão para a outra máquina. Copie os cartões entre as duas por um canal
+   confiável. Antes de aprovar em cada lado, confira o projeto aberto e compare o código
+   do cartão recebido com o mostrado na tela de origem. As pastas e contas de agente podem
+   ser diferentes.
+3. A aprovação vale para as notas privadas de todo o projeto, inclusive resumos, edições
+   e exclusões. Uma máquina vinculada a outras pode repassar essas alterações. Cada uma
+   mantém seu próprio índice e sua autorização do Qwen. As conversas originais, os anexos
+   e as tarefas não acompanham as notas.
+4. Confira **Confirmadas pelo destino** antes de contar com a cópia offline. Se os dois
+   lados alterarem a mesma nota sem conexão, compare as versões e escolha a vigente. A
+   busca deixa de sugerir a nota até essa escolha. A exclusão prevalece sobre edição atrasada.
+
+**Se os horários não coincidem**, ative **Usar esta máquina como depósito** em um terceiro
+servidor seu e selecione esse mesmo depósito nos dois vínculos. O depósito guarda lotes
+cifrados por até sete dias, até 64 MiB no total. Desligar o depósito apaga os lotes de
+todos os projetos. Um depósito registrado ainda precisa de confirmação pelo destino.
+Se faltar espaço ou expirar um lote, mantenha a origem disponível para reenviar.
+
+**Para recuperar um backup antigo**, use **Sincronizar agora** na máquina com as notas
+atuais. Ela confere o acervo desde o início. Se perder a chave, revogue os vínculos da
+máquina nos dois lados e gere cartões novos a partir de uma cópia confiável. O depósito
+sozinho não recupera as notas.
+
+**Revogar vínculo** interrompe as próximas trocas daquele par. Revogue em todos os pares
+ligados à máquina perdida. A revogação não recolhe notas já lidas ou em trânsito. Desligar
+a beta desfaz os vínculos locais e apaga o depósito local, preservando as notas.
+
+#### Revisar com o Sonho
+
+Abra **Sonho** na página de Memória. Na beta, a máquina escolhida revisa as notas e os
+resumos do próprio acervo. Ative **Sonhar este projeto** nos projetos desejados e confira a
+conta ou chave e os limites de gasto. **Sonhar agora** inicia uma rodada. A síntese aponta
+para as notas de origem. Consulte **O que mudou** e use **Desfazer** para voltar atrás se a
+síntese ainda estiver na revisão criada pela rodada. Desligar a beta devolve ao Sonho o
+comportamento anterior, de revisar a memória do Claude.
+
+#### Publicar e consultar decisões da equipe
+
+Em uma sessão privada, abra **Configurações → Memória → Notas do projeto → Decisões da
+equipe** no desktop local ou em um aparelho aprovado por bilhete do Connect. O servidor
+precisa de uma versão do Connect que identifique cada entrada na empresa. A configuração
+da equipe é independente da sincronização das notas pessoais.
+
+1. **Quem administra o projeto** escolhe a organização e cria o registro no servidor que
+   vai guardar as decisões. Ative a entrada de convidados do Connect na confirmação. Ela
+   permite que os servidores confiram suas identidades. Uma pessoa com convite para uma
+   conversa não ganha acesso ao registro.
+2. Em **Gerenciar acesso**, autorize individualmente cada conta para consultar ou publicar.
+   Envie o cartão público do registro pelo canal habitual da equipe. Só quem criou o
+   registro administra o acesso. O cartão sozinho não concede permissão.
+3. **Quem participa** abre o projeto na própria máquina, escolhe **Entrar com cartão** e
+   confirma a abertura da entrada do Connect. Confira o projeto, a organização e as
+   pessoas autorizadas antes de publicar. Os dois servidores precisam estar online.
+4. Escolha **Escrever decisão** ou abra uma nota e escolha **Preparar decisão da equipe**.
+   Confira título, decisão, justificativa e aplicação. Remova informações privadas. O
+   filtro reconhece alguns formatos de segredos, caminhos e conversas, mas não identifica
+   toda informação confidencial. Use **Conferir publicação** e leia a prévia, inclusive o
+   público, antes de **Confirmar publicação**.
+5. Para atualizar ou retirar uma decisão, abra a versão vigente. O autor e a administração
+   têm essas ações. Se outra revisão chegar primeiro, atualize a consulta e revise as
+   mudanças antes de tentar de novo. Alterar a nota pessoal não altera a publicação.
+   Retirar a decisão da consulta não apaga cópias que outras pessoas já tenham lido.
+
+**Sem conexão**, salve um rascunho privado de uma decisão nova. O rascunho fica no
+servidor escolhido e não entra no Sonho. Uma publicação exige nova conferência de acesso.
+A tela descarta o registro ao perder acesso ou ao vencer o prazo de exibição de um minuto.
+As decisões coletivas ficam fora do histórico do agente, dos resumos e da pesquisa privada.
+
+**Para revogar**, retire o acesso da conta em **Gerenciar acesso**. Se a pessoa sair da
+empresa e voltar, será preciso autorizá-la novamente. Para recuperar o registro no mesmo
+servidor após mudar o endereço do Connect, a conta administradora original usa
+**Reconectar registro** e distribui o novo cartão. Os demais participantes desvinculam o
+cartão antigo e entram com o novo. Guarde o rascunho antes de desvincular, pois essa ação o apaga.
+
+#### Privacidade e limites da beta
+
+O projeto acompanha as worktrees e os clones com origem Git equivalente no mesmo servidor.
+Forks e pastas de mesmo nome ficam separados. Sem Git ou com origem ambígua, vale o caminho
+local. Sessões de convidados e conversas compartilhadas ficam fora da memória. Uma conversa
+que já recebeu conteúdo privado não pode ser compartilhada nem movida para outra máquina
+enquanto a proteção ainda não acompanha a transferência. Confira as fontes antes de
+agir sobre uma nota histórica.
+
+A sincronização privada é para máquinas do mesmo dono.
+O registro da equipe compartilha apenas decisões publicadas de forma explícita.
+O app nativo de desktop e o app do celular oferecem os controles de memória. A PWA não tem essa página.
 
 ### Tarefas agendadas
 
@@ -1147,6 +1368,57 @@ stdout. Use `claude-engine`.)
 **Gateway só-OpenAI** (OpenAI ou Gemini direto): rode um proxy tradutor (LiteLLM ou
 `anthropic-proxy`) em `127.0.0.1` e cadastre o motor apontando para o proxy. OmniRoute e Kimi Code
 **não** precisam disso — falam a Messages API nativamente.
+
+### Bancada de agentes (`hangar-bench`)
+
+A bancada compara agentes no mesmo trabalho: roda cada **competidor** (harness, conta ou motor, modelo e
+esforço, salvos com um nome) em cada **caso** de uma **suíte**, dá a nota pelos testes escondidos do caso e
+mostra o placar. Não tem tela nesta versão: é o comando `hangar-bench` (o mesmo que `hangar-server bench`),
+instalado em `~/.local/bin` junto com o `hangar-send`. `hangar-bench --help` lista os subcomandos.
+
+- **Suíte**: uma pasta versionada fora do Hangar, em geral um repositório privado, com um caso por pasta
+  (enunciado, commit de partida, testes escondidos e o comando de nota). O formato está em
+  [`docs/bench/formato.md`](bench/formato.md); `hangar-bench case check <suíte>/cases/<id>` confere um caso.
+- **Competidores**: `~/.hangar/bench/competitors.toml` (outro arquivo com `--competitors-file`).
+- **Rodadas**: `~/.hangar/bench/runs/<run_id>/`, com o `run.json`, os eventos e uma pasta por execução
+  (enunciado, resposta, diff, JUnit e o `record.json` com nota, tempo, tokens e custo). As cópias do
+  repositório ficam fora da pasta do usuário, em `/var/tmp/hangar-bench-<uid>/` (no Windows,
+  `~/.hangar/bench/work/`), e são apagadas depois da nota (salvo `--keep-copies`); `HANGAR_BENCH_WORK=<pasta>`
+  troca essa raiz.
+
+```bash
+hangar-bench estimate --suite ~/suites/app --competitors cc-opus,codex          # custo previsto, sem rodar
+hangar-bench run --suite ~/suites/app --competitors cc-opus,codex \
+  --repo app=$HOME/Projetos/app --cases CASE-1,CASE-2 --max-usd 5
+hangar-bench run --suite ~/suites/app --competitors cc-opus --repo app=$HOME/Projetos/app \
+  --repeat 3                                                                    # 3 vezes cada caso: variação de referência
+hangar-bench run --suite ~/suites/app --competitors cc-opus,codex --repo app=$HOME/Projetos/app \
+  --category front --env user_no_memory                                         # só os casos de front, sem memória
+hangar-bench run --resume <run_id> --repo app=$HOME/Projetos/app             # termina o que faltou
+hangar-bench report <run_id>                                                  # placar (--json para máquina)
+```
+
+Cada execução abre uma sessão sem terminal no servidor desta máquina, numa cópia própria do repositório no
+commit de partida; o clone passado em `--repo` só é lido. A sessão da bancada não continua sozinha nem
+troca de conta no limite: para e o registro diz `account_limit`.
+
+**Ambiente** (`--env`): `clean` (padrão) roda só o harness, o modelo e as instruções do repositório, sem
+plugins, skills, hooks e memórias do usuário; `user` roda com o seu ambiente. O Codex não deixa desligar
+tudo (as instruções globais e o `config.toml` da conta continuam valendo, e os hooks do projeto saem junto
+com os seus): a execução fica marcada `clean_partial`, com o que ficou ligado, e o placar mostra a marca
+junto do competidor. `user_no_memory` é o seu ambiente sem a memória de conversas antigas: a memória
+automática do Claude e do Codex e a memória privada do Hangar ficam desligadas nessas sessões, para comparar
+agentes no seu ambiente sem que notas de conversas anteriores ajudem. O Antigravity só roda em `--env user`:
+o `agy` não desliga skills, MCP, hooks nem memória do `~/.gemini`, e `clean` e `user_no_memory` são recusados.
+
+**Categoria** (`--category back|front`): cada caso pode dizer no `case.toml` se exercita o back ou o front
+(`category`); `run` e `estimate` com `--category` rodam só os dessa categoria (com `--cases`, os que estão
+nos dois). O `--resume` segue a lista de casos gravada na rodada. O placar mostra a categoria de cada caso.
+
+**Cota de 7 dias**: no começo e no fim da rodada a bancada lê a cota das contas (a mesma lista que as telas
+usam para sugerir conta) e grava no `run.json`. O placar mostra, por conta usada, o uso de 7 dias no começo e no
+fim; leitura que falha não para a rodada e aparece no placar com o motivo. Na retomada, a leitura do fim é
+refeita e a do começo fica.
 
 ### Ouvir em voz alta (TTS)
 

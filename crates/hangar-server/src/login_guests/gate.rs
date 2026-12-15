@@ -346,6 +346,7 @@ async fn check(st: &AppState, guest: &Guest, method: &str, path: &str) -> bool {
         return false;
     };
     let life = session_life(st, &name).await;
+    if life.is_none() && st.hangar_dir.join("memory/disclosed").exists() { return false; }
     let service = st.login_guests.clone();
     let guest = guest.clone();
     // Ver a sessão do dono não dá o poder de fechá-la: fechar só a dele.

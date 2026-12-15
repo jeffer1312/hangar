@@ -1,17 +1,18 @@
-import { memo } from 'react';
+import { memo, useCallback, useEffect, useRef } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { haptic } from '../../ui/haptics';
-import { useTourAnchor } from '../tour/TourAnchor';
+import { Icon } from '../../ui/Icon';
+import { num, pct } from './format';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { HealthGlyph, type GlyphDims } from './StatusParts';
 import type { RailItem } from './machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-const RING = 26;
+const RING = 31;
 const RAIL_WIDTH = 64;
-const DIMS: GlyphDims = { size: RING, glow: 0, blur: 0, outer: 10.7, inner: 7.2, stroke: 2.1, mark: 0,
+const DIMS: GlyphDims = { size: RING, glow: 0, blur: 0, outer: 12.8, inner: 8.4, stroke: 3, mark: 0,
   badge: { top: -SPACE[1], right: -SPACE[2], side: 16, text: 'xxxs' } };
 
 /** O nome falado da máquina: fora do ar ou com os problemas sérios dela. */
@@ -24,43 +25,79 @@ export function machineLabel(it: RailItem): string {
 
 /** Os dois anéis do ícone em miniatura (fora memória, dentro CPU) e o número vermelho; fora do ar, apagados e vazios. */
 function MiniRings({ item }: { item: RailItem }) {
+  const c = useSettingsColors();
   return <View style={{ width: RING, height: RING, opacity: item.unreachable ? 0.45 : 1 }}>
     <HealthGlyph dims={DIMS} glow={null} bands={item.bands} badge={item.bad > 0 ? String(item.bad) : null} mark={false} />
+    {item.unreachable ? <View style={{ position: 'absolute', bottom: 0, right: -3 }}>
+      <Icon name="X" size={12} color={c.text} />
+    </View> : null}
   </View>;
 }
 
-/** Uma máquina: no trilho, anel em cima e nome embaixo; na tela, pílula com anel e nome lado a lado. */
-const MachineButton = memo(function MachineButton({ item, on, chip, onSelect }: { item: RailItem; on: boolean; chip?: boolean; onSelect: (id: string) => void }) {
+type MachineProps = { items: RailItem[]; selected: string; onSelect: (id: string) => void };
+
+const MachineButton = memo(function MachineButton({ item, on, onSelect, full }: {
+  item: RailItem; on: boolean; onSelect: MachineProps['onSelect']; full?: boolean;
+}) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  return <Pressable accessibilityRole="button" accessibilityLabel={machineLabel(item)} accessibilityState={{ selected: on }}
-    onPress={() => { haptic.selection(); onSelect(item.id); }}
-    style={({ pressed }) => ({ minHeight: 44, alignItems: 'center', justifyContent: 'center',
-      ...(chip ? { flexDirection: 'row' as const, gap: SPACE[2], paddingHorizontal: SPACE[3], borderRadius: RADIUS.full }
-        : { width: RAIL_WIDTH - SPACE[2], gap: SPACE[0.5], paddingVertical: SPACE[1.5], borderRadius: RADIUS.sm }),
-      backgroundColor: on ? withAlpha(c.accent, 0.2) : pressed ? c.hover : chip ? withAlpha(c.text, 0.05) : 'transparent' })}>
+  const { host, sessions } = item.snap ?? {};
+  const detail = item.snap ? [
+    sessions && m.status_pop_sessions({ count: String(sessions.open) }),
+    host && host.mem_total > 0 && `${num(100 - host.mem_available / host.mem_total * 100)}% ${m.status_pc_memory()}`,
+    host && `${pct(host.cpu_pct)} ${m.status_server_cpu()}`,
+  ].filter(Boolean).join(' · ') : item.failed || item.unreachable ? machineLabel(item) : m.status_loading();
+  return <Pressable accessibilityRole="button" accessibilityLabel={machineLabel(item)} accessibilityValue={{ text: detail }}
+    accessibilityState={{ selected: on }} onPress={() => { haptic.selection(); onSelect(item.id); }}
+    style={({ pressed }) => ({ minHeight: 64, alignItems: 'center', justifyContent: 'center',
+      ...(full ? { flexDirection: 'row' as const, gap: SPACE[3], paddingHorizontal: SPACE[3] }
+        : { width: RAIL_WIDTH - SPACE[2], gap: SPACE[1], paddingVertical: SPACE[1] }),
+      borderRadius: RADIUS.md, backgroundColor: on ? c.accentDim : pressed ? c.hover : 'transparent' })}>
     <MiniRings item={item} />
-    <Text numberOfLines={1} style={{ maxWidth: chip ? 160 : RAIL_WIDTH - SPACE[3], color: on ? c.text : c.muted,
-      fontSize: chip ? theme.base.text.xs : theme.base.text.xxxs, fontWeight: on ? theme.base.weight.semibold : theme.base.weight.normal }}>{item.label}</Text>
+    {full ? <View style={{ flex: 1 }}>
+      <Text style={{ color: c.text, ...theme.type.control }}>{item.label === item.id ? item.id : `${item.label} · ${item.id}`}</Text>
+      <Text style={{ color: c.muted, ...theme.type.caption }}>{detail}</Text>
+    </View> : <Text numberOfLines={1} style={{ maxWidth: RAIL_WIDTH - SPACE[2], color: on ? c.text : c.muted, fontSize: theme.base.text.xxxs,
+      fontWeight: on ? theme.base.weight.semibold : theme.base.weight.normal }}>{item.label}</Text>}
+    {full ? <Icon name={on ? 'Check' : 'ChevronRight'} size={16} color={on ? c.accentText : c.muted} /> : null}
   </Pressable>;
 });
 
-/** Trilho do painel do ícone, na borda esquerda: uma máquina por linha, na ordem do bloco de máquinas. */
-export const MachineRail = memo(function MachineRail({ items, selected, onSelect }: { items: RailItem[]; selected: string; onSelect: (id: string) => void }) {
+/** Só reposiciona ao escolher ou medir a máquina, nunca na releitura dos anéis. */
+export const MachineRail = memo(function MachineRail({ items, selected, onSelect }: MachineProps) {
   const c = useSettingsColors();
-  return <ScrollView style={{ flexGrow: 0, width: RAIL_WIDTH, borderRightWidth: 1, borderRightColor: c.border, backgroundColor: withAlpha(c.text, 0.03) }}
-    contentContainerStyle={{ alignItems: 'center', gap: SPACE[1], paddingVertical: SPACE[3] }}>
-    {items.map((it) => <MachineButton key={it.id} item={it} on={it.id === selected} onSelect={onSelect} />)}
+  const scroll = useRef<ScrollView>(null);
+  const viewport = useRef({ height: 0, top: 0 });
+  const rows = useRef(new Map<string, { y: number; height: number }>());
+  const reveal = useCallback(() => {
+    const row = rows.current.get(selected);
+    const { height, top } = viewport.current;
+    if (!row || !height) return;
+    const y = Math.max(row.y + row.height - height, Math.min(top, row.y));
+    if (top !== y) scroll.current?.scrollTo({ y, animated: false });
+  }, [selected]);
+  useEffect(reveal, [reveal]);
+  return <ScrollView ref={scroll} style={{ flexGrow: 0, flexShrink: 0, width: RAIL_WIDTH, borderRightWidth: 1, borderRightColor: c.border, backgroundColor: withAlpha(c.text, 0.03) }}
+    onScroll={(e) => { viewport.current.top = e.nativeEvent.contentOffset.y; }} scrollEventThrottle={50}
+    onLayout={(e) => { viewport.current.height = e.nativeEvent.layout.height; reveal(); }}
+    contentContainerStyle={{ alignItems: 'center', gap: SPACE[1], paddingVertical: SPACE[2] }}>
+    {items.map((it) => <View key={it.id} onLayout={(e) => { rows.current.set(it.id, e.nativeEvent.layout); if (it.id === selected) reveal(); }}>
+      <MachineButton item={it} on={it.id === selected} onSelect={onSelect} />
+    </View>)}
   </ScrollView>;
 });
 
-/** A mesma escolha no topo da tela de Status, em pílulas que rolam de lado. */
-export const MachineChips = memo(function MachineChips({ items, selected, onSelect }: { items: RailItem[]; selected: string; onSelect: (id: string) => void }) {
-  // A dica fica nas pílulas da tela de Status: o trilho mora no painel do ícone, por cima do balão do tour.
-  const anchor = useTourAnchor('status-machines');
-  return <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: SPACE[2], paddingTop: SPACE[1] }}>
-      {items.map((it) => <MachineButton key={it.id} chip item={it} on={it.id === selected} onSelect={onSelect} />)}
-    </ScrollView>
-  </View>;
-});
+export function MachinePicker({ items, selected, onSelect, onBack }: MachineProps & { onBack: () => void }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <ScrollView contentContainerStyle={{ padding: SPACE[3] }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={m.native_settings_back()} onPress={onBack}
+      style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
+      <Icon name="ChevronLeft" size={18} color={c.accentText} />
+      <Text style={{ color: c.accentText, ...theme.type.control }}>{m.native_settings_back()}</Text>
+      <Text style={{ color: c.text, ...theme.type.control }}>{m.status_machines_title()}</Text>
+    </Pressable>
+    {items.map((it) => <MachineButton full key={it.id} item={it} on={it.id === selected} onSelect={onSelect} />)}
+    <Text style={{ color: c.muted, ...theme.type.caption }}>{m.status_pc_rings()}</Text>
+  </ScrollView>;
+}

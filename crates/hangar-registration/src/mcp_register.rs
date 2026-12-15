@@ -392,17 +392,19 @@ fn hangar_header(line: &str) -> bool {
     rest.starts_with(']') || rest.strip_prefix('.').is_some_and(|tail| tail.contains(']'))
 }
 
+/// A tabela `[mcp_servers.hangar]` de um `config.toml` do Codex, em qualquer formato TOML.
+pub fn codex_hangar_server(text: &str) -> Option<toml::Table> {
+    let mut doc: toml::Table = toml::from_str(text).ok()?;
+    let toml::Value::Table(mut servers) = doc.remove("mcp_servers")? else { return None };
+    match servers.remove("hangar")? {
+        toml::Value::Table(server) => Some(server),
+        _ => None,
+    }
+}
+
 /// O config já registra o MCP `hangar` com tudo o que o bloco declara, em qualquer formato TOML.
 /// Conferir só URL e token deixaria passar um servidor sem os cabeçalhos de identidade.
 fn codex_has_hangar(text: &str, block: &str) -> bool {
-    fn hangar(text: &str) -> Option<toml::Table> {
-        let mut doc: toml::Table = toml::from_str(text).ok()?;
-        let toml::Value::Table(mut servers) = doc.remove("mcp_servers")? else { return None };
-        match servers.remove("hangar")? {
-            toml::Value::Table(server) => Some(server),
-            _ => None,
-        }
-    }
-    let (Some(server), Some(expected)) = (hangar(text), hangar(block)) else { return false };
+    let (Some(server), Some(expected)) = (codex_hangar_server(text), codex_hangar_server(block)) else { return false };
     expected.iter().all(|(key, value)| server.get(key) == Some(value))
 }

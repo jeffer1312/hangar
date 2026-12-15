@@ -1,3 +1,4 @@
+import { FirstPromptAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
@@ -73,9 +74,11 @@ import { MachineMoveAnimation } from './MachineMoveAnimation';
 import { AgentMcpsAnimation } from './AgentMcpsAnimation';
 import { NewFolderRootAnimation } from './NewFolderRootAnimation';
 import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
+import { ApiKeysAnimation } from './ApiKeysAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
+  'api-keys': ApiKeysAnimation,
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
@@ -117,6 +120,11 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'pedido-na-sessao': SessionVaultAnimation,
   'sem-projeto': NoProjectAnimation,
   'sonho-da-memoria': DreamAnimation,
+  'private-memory': PrivateMemoryAnimation,
+  'memory-team': TeamDecisionAnimation,
+  'memory-first-prompt': FirstPromptAnimation,
+  'memory-sync': MemorySyncAnimation,
+  'memory-semantic': SemanticSearchAnimation,
   'sugestao-de-nome': RenameSuggestionAnimation,
   'tela-de-status': StatusAnimation,
   'saude-do-hangar': HealthIconAnimation,

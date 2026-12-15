@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::local::is_remote;
 use super::service::{GroupError, GroupService, OrqFacts};
 use crate::routes::AppState;
+use crate::session_write::message_source::MessageContext;
 use crate::share::pair_routes::{Direct, end_pair};
 
 pub(crate) const NO_SERVER_ID: &str = "CP_SERVER_ID ausente no backend/.env — obrigatório pra pareamento cross-server (é o endereço de resposta srv::sessao)";
@@ -101,7 +102,8 @@ pub async fn notify_exit(st: &AppState, groups: &GroupService, name: &str, ex: &
         }
         let (srv, sess) = p.split_once("::").unwrap_or((p, ""));
         let body = json!({"peer": format!("{}::{name}", groups.server_id())});
-        if let Err(e) = st.peers.call(srv, reqwest::Method::POST, &format!("/api/sessions/{}/unpair-remote", segment(sess)), Some(&body)).await {
+        let peers = st.peers.with_message_source(MessageContext::current().wire_source());
+        if let Err(e) = peers.call(srv, reqwest::Method::POST, &format!("/api/sessions/{}/unpair-remote", segment(sess)), Some(&body)).await {
             // O sidecar de lá fica órfão até alguém desparear lá.
             tracing::warn!(code = "groups_peer_not_notified", session = name, server = srv, "groups: máquina do ex-companheiro não avisada da saída");
             errs.push(failed(p, "erro_peer_nao_avisado", e.text(srv), json!({"peer": p})));

@@ -1,0 +1,20 @@
+[
+  {
+    "clip": "agents",
+    "start": 10,
+    "duration": 5,
+    "title": ["Do código", "aos testes."],
+    "captions": ["No Hangar, acompanhe as alterações", "e confira os testes na conversa."],
+    "horizontal": [308, 260, 958, 548],
+    "vertical": [332, 382, 930, 426]
+  },
+  {
+    "clip": "orq",
+    "start": 3,
+    "duration": 5,
+    "title": ["Várias tarefas.", "Um só plano."],
+    "captions": ["Veja o que está em execução", "e o que falta concluir."],
+    "horizontal": [1298, 336, 294, 400],
+    "vertical": [1298, 336, 294, 400]
+  }
+]

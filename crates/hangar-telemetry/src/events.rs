@@ -79,6 +79,7 @@ named_enum!(Event {
     ServerStartupStep => "server_startup_step",
     LinkReturn => "link_return",
     MachineMove => "machine_move",
+    ConnectLink => "connect_link",
 });
 
 named_enum!(
@@ -177,8 +178,13 @@ dim_enum!(
 );
 
 dim_enum!(
-    /// Quem escreveu a mensagem: a pessoa, ou outra sessão (texto que casa o `FROM` do `input`).
+    /// Dimensão antiga inferida pelo prefixo do texto, mantida para leitores antigos.
     SenderOrigin { Person => "person", Session => "session" }
+);
+
+dim_enum!(
+    /// Autoria do envio aceito. `Unknown` só vale para operações autorizadas a contar.
+    MessageSource { Person => "person", Hangar => "hangar", Agent => "agent", Unknown => "unknown" }
 );
 
 dim_enum!(
@@ -218,7 +224,7 @@ pub const PLACEMENT_REASONS: &[&str] = &[
 /// As telas do app do celular pelo arquivo de rota do Expo Router (`mobile/app`), sem os segmentos dinâmicos (`[name]`)
 /// e de grupo; `index` é a pasta, a raiz é `home` e antes do primeiro quadro é `startup`.
 pub const MOBILE_SCREENS: &[&str] = &[
-    "archive", "config", "config.advanced", "config.aparencia", "config.attachments", "config.atualizacoes",
+    "archive", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.attachments", "config.atualizacoes",
     "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call",
     "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",
@@ -312,6 +318,11 @@ dim_enum!(
         Restore => "restore",
     }
 );
+
+/// Até onde a ligação ao Connect chegou (`connect_link`): `ready` é o site conferido de fora; os outros, o passo em que parou.
+pub const CONNECT_LINK_STEPS: &[&str] = &[
+    "signing_in", "registering", "downloading_caddy", "tunnel_login", "starting_site", "certificate", "checking_outside", "ready",
+];
 
 /// Caminho que o app usou para chegar ao servidor (`client_route`, `chat_open`, `app_ready`).
 pub const CLIENT_ROUTES: &[&str] = &["principal", "rede_local", "tailscale", "connect"];
@@ -754,7 +765,6 @@ pub const FEATURE_ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/api/vault/use", "vault.use"),
     ("POST", "/api/keyring/unlock", "keyring_unlock"),
     ("POST", "/api/diag/report", "diag_report"),
-    ("POST", "/api/device-install/start", "device_install"),
     ("POST", "/api/config-sync/apply", "config_sync"),
     ("PUT", "/api/tags", "tags"),
     ("POST", "/api/push/mute", "push.mute"),
@@ -818,6 +828,8 @@ pub enum Kind {
     Number,
     /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`, `desktop-native.src.x:12`) ou `dependency` (no app de desktop, `dependency.<crate>`).
     Site,
+    /// Quadro da queda nativa do iPhone, `<binário>+0x<deslocamento>`, que sai como `<binário>:<deslocamento>`.
+    Frame,
 }
 
 /// O ambiente da máquina que vai em `Batch::machine`.
@@ -862,10 +874,12 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("accounts", Kind::List(COUNT_BANDS)), ("no_login", Kind::List(COUNT_BANDS)), ("spent", Kind::List(COUNT_BANDS)),
     ("quota_unread", Kind::List(COUNT_BANDS)), ("full", Kind::List(COUNT_BANDS)),
     ("io", Kind::List(IO_KINDS)), ("panic_at", Kind::Site),
-    ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "signal_other", "none"])),
+    ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "sigbus", "sigtrap", "signal_other", "none"])),
     ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
     ("psmux_mismatch", Kind::List(PSMUX_MISMATCHES)),
     ("browser_verb", Kind::List(BROWSER_VERBS)),
+    ("frame_0", Kind::Frame), ("frame_1", Kind::Frame), ("frame_2", Kind::Frame), ("frame_3", Kind::Frame),
+    ("frame_4", Kind::Frame), ("frame_5", Kind::Frame), ("frame_6", Kind::Frame), ("frame_7", Kind::Frame),
 ];
 
 /// O valor que sai para `key` numa das tabelas: `None` para chave desconhecida (fica fora), `other` para
@@ -877,7 +891,16 @@ pub fn closed(table: &[(&str, Kind)], key: &str, value: &str) -> Option<String> 
         Kind::List(values) => Code::known(value, values).as_str().to_owned(),
         Kind::Number => if value == "absent" || is_number(value) { value.to_owned() } else { "other".to_owned() },
         Kind::Site => if value == "dependency" || (["crates.", "desktop-native.", "dependency."].iter().any(|p| value.starts_with(p)) && is_name(value)) { value.to_owned() } else { "other".to_owned() },
+        Kind::Frame => native_frame(value).unwrap_or_else(|| "other".to_owned()),
     })
+}
+
+/// Só nome de biblioteca e endereço: qualquer outro texto (caminho, mensagem) vira `other`.
+fn native_frame(value: &str) -> Option<String> {
+    let (binary, offset) = value.rsplit_once("+0x")?;
+    let hex = !offset.is_empty() && offset.len() <= 12 && offset.bytes().all(|b| b.is_ascii_hexdigit());
+    let frame = format!("{}:{}", binary.to_ascii_lowercase(), offset.to_ascii_lowercase());
+    (hex && !binary.is_empty() && is_name(&frame)).then_some(frame)
 }
 
 fn sessions_key(key: &str) -> Option<Kind> {
@@ -1033,7 +1056,7 @@ pub const MCP_CAUSES: &[&str] = &[
 
 /// Códigos que os apps mandam nas falhas; status HTTP sai exato (`http_409`) e, fora da lista, na família (`http_4xx`).
 pub const CLIENT_CODES: &[&str] = &[
-    "route_timeout", "aborted", "type_error", "panic", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
+    "route_timeout", "aborted", "type_error", "panic", "native_crash", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
     "http_4xx", "http_5xx", "primeiro_quadro_timeout", "stream_fechado", "stream_interrompido", "json_invalido",
     "produtor_falhou", "conexao", "sincronia", "par_attach", "page",
     "http_2xx", "http_3xx", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
@@ -1043,9 +1066,10 @@ pub const CLIENT_CODES: &[&str] = &[
     "update_arrived_failed", "update_arrived_invalid", "update_arrived_seen_failed", "update_arrived_absent",
     "video_thumb_failed", "subagents_read_failed", "ceiling_refresh_failed", "ceiling_refresh_timeout",
     "connect_install_id_invalid", "connect_install_id_no_random", "connect_install_id_unreadable", "connect_install_id_unsaved",
-    "connect_account_unreadable", "connect_account_delete_failed", "connect_route_store_failed", "connect_screen_failed",
+    "connect_account_unreadable", "connect_account_delete_failed", "connect_events", "connect_online", "connect_route_store_failed", "connect_screen_failed",
     "connect_vouch_network", "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
-    "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
+    "ack_mismatch", "record_invalid", "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
+    "session_hold_failed", "session_hold_not_playing",
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
@@ -1188,6 +1212,10 @@ mod tests {
         assert_eq!(closed(CONTEXT, "panic_at", "desktop-native.src.interaction:171").as_deref(), Some("desktop-native.src.interaction:171"));
         assert_eq!(closed(CONTEXT, "panic_at", "dependency.accesskit_consumer").as_deref(), Some("dependency.accesskit_consumer"));
         assert_eq!(closed(CONTEXT, "panic_at", "home.jefferson.cargo:1").as_deref(), Some("other"));
+        // A queda nativa do iPhone: o trap do Swift e o erro de barramento também têm nome.
+        assert_eq!(closed(CONTEXT, "exit", "sigtrap").as_deref(), Some("sigtrap"));
+        assert_eq!(closed(CONTEXT, "exit", "sigbus").as_deref(), Some("sigbus"));
+        assert_eq!(closed(CONTEXT, "exit", "Abort trap: 6").as_deref(), Some("other"));
         for (table, _) in [(MACHINE, 0), (CONTEXT, 1)] {
             for (key, kind) in table {
                 assert!(is_name(key), "{key}");
@@ -1265,6 +1293,13 @@ mod tests {
         assert_eq!(mobile_screen("/").as_str(), "home");
         assert_eq!(mobile_screen("/startup").as_str(), "startup");
         assert_eq!(mobile_screen("/minha-sessao/segredo"), Code::OTHER);
+    }
+
+    #[test]
+    fn connect_link_counts_where_the_link_stopped_and_never_a_free_step() {
+        assert_eq!(Event::parse("connect_link"), Some(Event::ConnectLink));
+        assert_eq!(Code::known("checking_outside", CONNECT_LINK_STEPS).as_str(), "checking_outside");
+        assert_eq!(Code::known("failed", CONNECT_LINK_STEPS), Code::OTHER, "a falha conta pelo passo em que parou");
     }
 
     #[test]
@@ -1397,13 +1432,14 @@ mod tests {
         names.extend(Surface::ALL.iter().map(|v| v.as_str()));
         names.extend(ClientKind::ALL.iter().map(|v| v.as_str()));
         names.extend(SenderOrigin::ALL.iter().map(|v| v.as_str()));
+        names.extend(MessageSource::ALL.iter().map(|v| v.as_str()));
         names.extend(OpenedBy::ALL.iter().map(|v| v.as_str()));
         names.extend(UpdateStepName::ALL.iter().map(|v| v.as_str()));
         names.extend(UpdateOrigin::ALL.iter().map(|v| v.as_str()));
         names.extend(PeerKind::ALL.iter().map(|v| v.as_str()));
         names.extend(OpenStep::ALL.iter().map(|v| v.as_str()));
         names.extend(StartupStep::ALL.iter().map(|v| v.as_str()));
-        names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS, CLIENT_CODES, FAMILIES, ERROR_CLASSES, TARGETS,
+        names.extend([CLIENT_ROUTES, CONNECT_LINK_STEPS, EFFORTS, CACHE, DICTATION_PROVIDERS, CLIENT_CODES, FAMILIES, ERROR_CLASSES, TARGETS,
             UPDATE_CHECK_RESULTS, SERVER_CODES, WARN_CODES, WARN_MODULES, WARN_CAUSES].concat());
         names.extend(API_ROUTES.iter().map(|(_, code)| *code));
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));

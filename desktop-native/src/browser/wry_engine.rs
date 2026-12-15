@@ -724,10 +724,10 @@ impl Engine {
     }
     /// Atualiza a cor de fundo padrão da página da conversa (opaca atrás do cartão, ou transparente).
     #[cfg(target_os = "windows")]
-    pub fn set_background(&self, background: Option<(u8, u8, u8)>) {
+    pub fn set_page_style(&self, style: crate::browser::PageStyle) {
         if let Some(page) = &self.page {
-            let (r, g, b, a) = background.map_or((0, 0, 0, 0), |(r, g, b)| (r, g, b, 1));
-            page.cdp.fire("Emulation.setDefaultBackgroundColorOverride", serde_json::json!({"color": {"r": r, "g": g, "b": b, "a": a}}));
+            page.cdp.fire("Emulation.setDefaultBackgroundColorOverride", style.backdrop());
+            if let Some(media) = style.media() { page.cdp.fire("Emulation.setEmulatedMedia", media); }
         }
     }
     #[cfg(target_os = "windows")]

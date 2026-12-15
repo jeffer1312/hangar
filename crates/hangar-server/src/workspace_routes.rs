@@ -937,7 +937,7 @@ mod tests {
         std::fs::write(&path, "{quebrado").unwrap();
         let store = crate::login_guests::store::Store::new(path);
         let guest = crate::login_guests::store::Guest { id: "ana".into(), name: "Ana".into(), root: dir.path().into(),
-            sees_owner: true, owner_sees: true };
+            sees_owner: true, owner_sees: true, asks_approval: false };
         let row: hangar_api::session::SessionRow = serde_json::from_value(json!({"name": "s0", "provider": "claude",
             "state": "idle", "cwd": "/x", "last_activity": 0.0})).unwrap();
         assert!(visible_sessions(&store, &guest, &[row]).is_none());

@@ -227,6 +227,8 @@ pub async fn history(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
             }
             None => read_history(&worker, &path, a.provider, tail),
         };
+        // O agente pode ter recebido uma nota entre a autorização da cópia e o fim da leitura.
+        if root.is_some() && hangar_memory::privacy::private_conversation(&worker.hangar_dir, &sid) { return Err(missing()); }
         let at = path.to_string_lossy();
         Ok(match read {
             Ok(mut evs) => {
@@ -400,6 +402,7 @@ pub async fn image(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
                 },
             }
         };
+        if root.is_some() && hangar_memory::privacy::private_conversation(&worker.hangar_dir, &sid) { return Err(not_found()); }
         let Some((raw, media)) = found else { return Ok(Outcome::Done(no_image())) };
         let mut response = Response::new(Body::from(raw));
         let headers = response.headers_mut();

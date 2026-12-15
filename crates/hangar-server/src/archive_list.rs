@@ -95,7 +95,11 @@ impl<'a> Ctx<'a> {
 
     /// As do convidado: o cwd de cada uma só é lido depois de quem chama filtrar o resto.
     fn mine(&self, mut files: Vec<Claude>) -> Vec<Claude> {
-        if self.root.is_some() { files.retain(|f| self.inside(self.cwd(f).as_deref())); }
+        if self.root.is_some() {
+            files.retain(|f| f.path.file_stem().and_then(|stem| stem.to_str()).is_some_and(|sid|
+                !hangar_memory::privacy::private_conversation(&self.st.hangar_dir, sid))
+                && self.inside(self.cwd(f).as_deref()));
+        }
         files
     }
 
@@ -292,6 +296,9 @@ impl<'a> Ctx<'a> {
         match codex_conversations(env, &known) {
             Ok((codex, bad)) => { out.extend(codex); unread.extend(bad); }
             Err(e) => unread.push(Unread::new("codex", None, e)),
+        }
+        if self.root.is_some() {
+            out.retain(|c| !hangar_memory::privacy::private_conversation(&self.st.hangar_dir, &c.sid));
         }
         self.st.search.failing("arquivo.conversa_ilegivel", unread.into_iter().map(|u| (u.key(), u.error)).collect());
         out
@@ -950,6 +957,38 @@ mod tests {
         let mut unread = Vec::new();
         assert_eq!(codex_rollouts(dir.path(),&mut unread),vec![target]);
         assert!(unread.is_empty());
+    }
+
+    #[test]
+    fn privacy_guest_cannot_reopen_the_owners_archive_in_a_shared_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = hangar_workspace::real(dir.path());
+        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "owner".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), home.to_string_lossy().into_owned())].into()));
+        let root = home.join("ana");
+        std::fs::create_dir_all(&root).unwrap();
+        let conversation = |cwd: &str, sid: &str| {
+            let folder = home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(cwd));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("{sid}.jsonl")), format!("{}\n", json!({"type": "user", "uuid": "u0", "cwd": cwd,
+                "sessionId": sid, "message": {"role": "user", "content": "oi"}}))).unwrap();
+        };
+        let (hers, owners) = ("22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111");
+        conversation(&root.to_string_lossy(), hers);
+        st.hangar_dir = home.join(".hangar");
+        conversation(&root.to_string_lossy(),owners);
+        hangar_memory::settings::set(&st.hangar_dir,true).unwrap();
+        hangar_memory::privacy::disclose(&st.hangar_dir, hangar_memory::privacy::Identity {
+            name:"owner",life:"k:owner",key:None,sid:Some(owners)
+        }).unwrap();
+        assert!(guest_copy(&st,&root,"-",hers,AgentProvider::Claude).unwrap().is_some());
+        assert!(guest_copy(&st,&root,"-",owners,AgentProvider::Claude).unwrap().is_none());
+        let ctx = Ctx::new(&st, HashSet::new(), Some(root.clone()), None).unwrap();
+        let recent = ctx.recent(10);
+        assert!(json!(recent).to_string().contains(hers));
+        assert!(!json!(recent).to_string().contains(owners));
     }
 
     #[test]

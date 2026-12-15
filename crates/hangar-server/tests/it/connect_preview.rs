@@ -1,7 +1,7 @@
 //! Prévia de porta: o listener de verdade entre um visitante e um projeto falso em socket cru, para
 //! conferir o byte que passou. Programas e "internet" são falsos.
 use crate::connect_port::{device, free_port};
-use crate::connect_supervisor::{alone, gate, linked, pid_of, read_pid, until};
+use crate::connect_supervisor::{alone, alone_with, frps, linked, pid_of, proxy_for, read_pid, until, until_seen};
 use crate::fake::{Fake, OWNER, client, config, spawn_fake, spawn_state_for};
 
 use std::net::SocketAddr;
@@ -13,7 +13,8 @@ use std::time::Duration;
 use axum::Router;
 use axum::http::header;
 use axum::routing::get;
-use hangar_server::connect::config::{render_frpc, render_preview_site};
+use hangar_connect::tunnel::fake_frps::FakeFrps;
+use hangar_server::connect::config::{render_preview_site, tunnel_sites};
 use hangar_server::connect::preview::{COOKIE, LINK_LIFE, LINK_PARAM, Previews, SESSION_LIFE, router};
 use hangar_server::connect::state::{self, Linked};
 use hangar_server::connect::supervisor::Supervisor;
@@ -409,6 +410,7 @@ struct Server {
     connect: SocketAddr,
     preview: SocketAddr,
     device: String,
+    frps: FakeFrps,
 }
 
 async fn wait_open(addr: SocketAddr) {
@@ -437,13 +439,13 @@ async fn server() -> Server {
     server_with(true).await
 }
 
-/// Servidor de verdade ligado ao Connect, com o `frpc` falso entrando na hora.
+/// Servidor de verdade ligado ao Connect, com o túnel entrando na hora no `frps` falso.
 async fn server_with(found: bool) -> Server {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().to_path_buf();
-    let supervisor = Arc::new(alone(&dir));
+    let frps = frps();
+    let supervisor = Arc::new(alone_with(&dir, &frps));
     state::write(&dir, &linked()).unwrap();
-    std::fs::write(gate(&dir), "").unwrap();
     let (python, _) = spawn_fake().await;
     let mut app = AppState::new(config("127.0.0.1"));
     let (connect, preview) = (free_port(), free_port());
@@ -455,7 +457,7 @@ async fn server_with(found: bool) -> Server {
     let main = spawn_state_for(&python, app).await;
     wait_open(connect).await;
     wait_open(preview).await;
-    Server { _tmp: tmp, _python: python, dir, supervisor, main, connect, preview, device }
+    Server { _tmp: tmp, _python: python, dir, supervisor, main, connect, preview, device, frps }
 }
 
 fn open_request(addr: SocketAddr, token: &str, port: u16) -> reqwest::RequestBuilder {
@@ -498,7 +500,7 @@ async fn preview_never_reaches_hangar_ports() {
 
 #[tokio::test]
 async fn preview_site_is_born_on_first_use_and_stays() {
-    let s = server().await;
+    let mut s = server().await;
     // Portas que ninguém escuta: a máquina pode ter outra coisa na 3000, e a prévia recusa o que não é página.
     let (page, other) = (free_port().port(), free_port().port());
     let (status, _) = replied(client().post(format!("http://{}/api/connect/preview", s.main)).body(format!(r#"{{"port":{page}}}"#))).await;
@@ -510,8 +512,7 @@ async fn preview_site_is_born_on_first_use_and_stays() {
     let url = body["url"].as_str().unwrap();
     assert!(url.starts_with(&format!("https://{HOST}/?{LINK_PARAM}=")), "{url}");
     assert!(state::read(&s.dir).unwrap().unwrap().preview_published);
-    let frpc =std::fs::read_to_string(s.dir.join("frpc.toml")).unwrap();
-    assert!(frpc.contains(&format!(r#"customDomains = ["{HOST}"]"#)), "{frpc}");
+    until_seen(&mut s.frps, "o túnel não publicou a prévia", proxy_for(HOST)).await;
     until("Caddy de pé", || read_pid(&s.dir, "caddy").is_some()).await;
     assert!(std::fs::read_to_string(s.dir.join("Caddyfile")).unwrap().contains(SITE));
     until("Connect de pé", || s.supervisor.status().enabled).await;
@@ -522,11 +523,11 @@ async fn preview_site_is_born_on_first_use_and_stays() {
     assert_eq!(body["preview"]["port"], page);
     assert_eq!(body["preview"]["entered"], false);
 
-    // Trocar a porta do projeto não toca nos filhos: o site aponta sempre para a 8769.
-    let (frpc_pid, caddy_pid) = (pid_of(&s.dir, "frpc"), pid_of(&s.dir, "caddy"));
+    // Trocar a porta do projeto não toca no Caddy: o site aponta sempre para a 8769.
+    let caddy_pid = pid_of(&s.dir, "caddy");
     let (status, body) = replied(open_request(s.connect, &s.device, other)).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!((pid_of(&s.dir, "frpc"), pid_of(&s.dir, "caddy")), (frpc_pid, caddy_pid));
+    assert_eq!(pid_of(&s.dir, "caddy"), caddy_pid);
 
     let close = |addr: SocketAddr, token: &str| client().delete(format!("http://{addr}/api/connect/preview")).bearer_auth(token.to_owned());
     assert_eq!(replied(close(s.connect, &s.device)).await.0, 200);
@@ -584,7 +585,6 @@ async fn preview_site_waits_for_this_server_to_open_the_port() {
     let dir = tmp.path().to_path_buf();
     let supervisor = alone(&dir);
     state::write(&dir, &linked()).unwrap();
-    std::fs::write(gate(&dir), "").unwrap();
 
     let refused = supervisor.publish_preview().await.unwrap_err();
     assert_eq!((refused.status.as_u16(), refused.code), (409, "connect_preview_port_closed"));
@@ -596,11 +596,10 @@ async fn preview_site_waits_for_this_server_to_open_the_port() {
     until("Caddy de pé", || read_pid(&dir, "caddy").is_some()).await;
     assert!(!std::fs::read_to_string(dir.join("Caddyfile")).unwrap().contains(SITE));
 
-    let (frpc_pid, caddy_pid) = (pid_of(&dir, "frpc"), pid_of(&dir, "caddy"));
+    let caddy_pid = pid_of(&dir, "caddy");
     supervisor.preview_port_opened();
     until("Caddy novo", || read_pid(&dir, "caddy").is_some_and(|pid| pid != caddy_pid)).await;
     assert!(std::fs::read_to_string(dir.join("Caddyfile")).unwrap().contains(SITE));
-    assert_eq!(pid_of(&dir, "frpc"), frpc_pid, "o `frpc` já tinha o proxy");
 
     // A porta caiu depois de servir: outro processo poderia pegá-la, então o site sai até ela voltar.
     let caddy_pid = pid_of(&dir, "caddy");
@@ -612,11 +611,12 @@ async fn preview_site_waits_for_this_server_to_open_the_port() {
 
 #[test]
 fn preview_proxy_exists_only_once_published() {
+    let hosts = |value: &Linked| tunnel_sites(value).unwrap().into_iter().map(|site| site.host).collect::<Vec<_>>();
     let mut value = linked();
-    assert!(!render_frpc(&value).unwrap().contains("--preview"));
+    assert!(!hosts(&value).contains(&HOST.to_owned()));
     value.preview_published = true;
-    let text = render_frpc(&value).unwrap();
-    assert_eq!(text.matches("[[proxies]]").count(), 2, "{text}");
+    assert_eq!(hosts(&value).len(), 2);
+    assert!(hosts(&value).contains(&HOST.to_owned()));
     assert!(render_preview_site(&value).contains(SITE));
 
     // `connect.json` de antes do campo vale como nunca publicado.

@@ -19,7 +19,7 @@ import { TabletShell } from '../src/features/tablet/TabletShell';
 import { aplicarMaterial } from '../src/theme/aplicarMaterial';
 import { Toaster, toast } from '../src/ui/Toast';
 import { applyOrientationLock } from '../src/features/tablet/orientationLock';
-import { setFatalErrorRoute, takeFatalErrorNotice } from '../src/net/fatalErrors';
+import { onFatalErrorStored, setFatalErrorRoute, takeFatalErrorNotice } from '../src/net/fatalErrors';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied, useNotificationNavigation } from '../src/features/push/expoPush';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
@@ -131,8 +131,13 @@ export default function Layout() {
   }, []);
 
   useEffect(() => {
-    try { if (takeFatalErrorNotice()) toast.aviso(m.native_last_error_available()); }
-    catch { toast.erro(m.native_last_error_read_failed()); }
+    const notice = () => {
+      try { if (takeFatalErrorNotice()) toast.aviso(m.native_last_error_available()); }
+      catch { toast.erro(m.native_last_error_read_failed()); }
+    };
+    notice();
+    // A queda nativa da vida anterior pode chegar do iOS depois desta abertura.
+    return onFatalErrorStored(notice);
   }, []);
 
   useEffect(() => {

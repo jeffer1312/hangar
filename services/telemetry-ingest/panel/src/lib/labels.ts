@@ -6,7 +6,7 @@ export type IconName = "search" | "send" | "reply" | "square" | "link" | "list" 
 // [título, grupo, o que mede, em uma frase].
 export const EVENTS: Record<string, [title: string, group: string, explain: string]> = {
   app_visible_minutes: ["Minutos com o app aberto", "uso", "Tempo com o app do Hangar na tela, no celular ou no PC."],
-  message_sent: ["Mensagens enviadas", "uso", "Mensagens que as pessoas mandaram aos agentes pelo app ou pela API."],
+  message_sent: ["Mensagens enviadas", "uso", "Cada destino que aceita uma mensagem conta uma vez, inclusive quando ela entra na fila."],
   turn_finished: ["Respostas do agente", "uso", "Cada vez que o agente trabalhou numa mensagem, do começo até parar."],
   session_opened: ["Sessões abertas", "uso", "Sessões novas, com o tempo do pedido até a sessão abrir."],
   feature_used: ["Recursos usados", "uso", "Ações que deram certo: responder pergunta, renomear, buscar, parear…"],
@@ -97,7 +97,8 @@ export const AGENTS: Record<string, string> = { claude: "Claude", codex: "Codex"
 export const VALUES: Record<string, Record<string, string>> = {
   provider: { claude: "Claude", codex: "Codex", pi: "Pi", omp: "omp", kimi: "Kimi", antigravity: "Antigravity", other: "outro agente" },
   surface: { terminal: "com terminal", headless: "sem terminal" },
-  origin: { person: "pela pessoa", session: "por outra sessão", manual: "pelo botão", auto: "automática" },
+  sent_by: { person: "Dono", hangar: "Hangar", agent: "Outros agentes", unknown: "Sem classificação" },
+  origin: { person: "rótulo antigo “pessoa”", session: "rótulo antigo “sessão”", manual: "pelo botão", auto: "automática" },
   client: { ios: "iPhone/iPad", android: "Android", pwa: "navegador", native: "app do PC", server: "servidor", other: "outro app" },
   kind: { lan: "rede local", tailscale: "Tailscale", connect: "Hangar Connect", public: "endereço público", disabled: "desligada",
     crash: "queda", update: "atualização", requested: "parada pedida",
@@ -542,6 +543,7 @@ export const CLIENT_CODE_LABEL: Record<string, string> = {
   aborted: "o pedido foi cancelado",
   type_error: "o navegador não conseguiu fazer o pedido (erro de rede)",
   panic: "o app quebrou por um erro no código",
+  native_crash: "o app do iPhone caiu no código nativo",
   rede: "o aparelho estava sem rede",
   timeout: "o servidor demorou demais para responder",
   silencio: "o servidor ficou calado além do prazo",
@@ -741,7 +743,8 @@ export const CONTEXT_LABEL: Record<string, [label: string, values: Record<string
   panic_at: ["Onde quebrou", { dependency: "dentro de uma biblioteca" }],
   exit: ["Como o processo saiu", { code_0: "saiu normalmente (código 0)", code_1: "saiu com código 1", code_other: "saiu com outro código de erro",
     sigkill: "morto pelo sistema (SIGKILL)", sigterm: "parado por pedido (SIGTERM)", sigsegv: "quebrou por acesso inválido à memória (SIGSEGV)",
-    sigabrt: "abortou (SIGABRT)", signal_other: "encerrado por outro sinal", none: "sem informação" }],
+    sigabrt: "abortou (SIGABRT)", sigbus: "quebrou por acesso inválido à memória (SIGBUS)",
+    sigtrap: "parou numa trava do código (SIGTRAP, como erro fatal do Swift)", signal_other: "encerrado por outro sinal", none: "sem informação" }],
   psmux_version: ["Versão do psmux", { below_min: "anterior à 3.3.8", min_or_newer: "3.3.8 ou mais nova",
     unreadable: "não lida (o tmux.exe -V não respondeu ou não trouxe a versão)" }],
 };

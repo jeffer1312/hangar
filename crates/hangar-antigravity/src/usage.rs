@@ -170,7 +170,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn refresh_runs_agy_once_per_minute_unless_forced() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let account = Account::default();
         std::fs::create_dir_all(account.data_dir(home.path())).unwrap();
@@ -180,9 +179,9 @@ mod tests {
         let program = home.path().join("agy");
         let version = home.path().join("version");
         std::fs::write(&version, "1.5.19").unwrap();
-        std::fs::write(&program, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then cat '{}'; exit 0; fi\necho x >> '{}'\ncat '{}'\n",
-            version.display(), calls.display(), output.display())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Gravado por `install`: escrito aqui, um filho de outro teste herdaria o descritor e o exec daria ETXTBSY.
+        hangar_core::terminal_process::write_test_executable(&program, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then cat '{}'; exit 0; fi\necho x >> '{}'\ncat '{}'\n",
+            version.display(), calls.display(), output.display()));
         let env = ProcessEnv::default();
         let count = || std::fs::read_to_string(&calls).map_or(0, |text| text.lines().count());
         let at = |t: f64| move || NOW + t;
@@ -205,7 +204,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failure_in_one_account_does_not_hold_the_reading_of_another() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let first = Account::default();
         let second = Account::extra(home.path().join(".antigravity-outra"));
@@ -213,8 +211,8 @@ mod tests {
         let output = home.path().join("usage.json");
         std::fs::write(&output, "Error: Please sign in to continue").unwrap();
         let program = home.path().join("agy");
-        std::fs::write(&program, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.19; exit 0; fi\ncat '{}'\n", output.display())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Gravado por `install`: escrito aqui, um filho de outro teste herdaria o descritor e o exec daria ETXTBSY.
+        hangar_core::terminal_process::write_test_executable(&program, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.19; exit 0; fi\ncat '{}'\n", output.display()));
         let env = ProcessEnv::default();
         assert_eq!(refresh(&program, &first, home.path(), &env, false, || NOW), Outcome::SignedOut);
         std::fs::write(&output, FIXTURE).unwrap();
@@ -227,13 +225,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn signed_out_forgets_only_the_quota_saved_before_the_question() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let account = Account::default();
         std::fs::create_dir_all(account.data_dir(home.path())).unwrap();
         let program = home.path().join("agy");
-        std::fs::write(&program, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.19; exit 0; fi\necho 'Error: Please sign in to continue'\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Gravado por `install`: escrito aqui, um filho de outro teste herdaria o descritor e o exec daria ETXTBSY.
+        hangar_core::terminal_process::write_test_executable(&program, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.19; exit 0; fi\necho 'Error: Please sign in to continue'\n");
         let env = ProcessEnv::default();
         let path = account.quota_path(home.path());
         let quota = json!({"quota": parse(FIXTURE).unwrap()});

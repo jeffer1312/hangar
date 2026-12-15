@@ -170,8 +170,8 @@ export function duracao(d: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
 }
 
-/** `3/7 jobs · 4m 12s`: jobs terminados, e o tempo do run mais longo (até agora, se ainda roda). */
-export function progresso(ws: readonly Workflow[], agora: number): string {
+/** `3/7 jobs · 4m 12s`: jobs terminados, e o tempo do run mais longo (até agora, se ainda roda); `curto` tira o "jobs". */
+export function progresso(ws: readonly Workflow[], agora: number, curto = false): string {
   const js = ws.flatMap(w => w.jobs)
   const feitos = js.filter(j => j.situacao !== 'rodando' && j.situacao !== 'esperando').length
   // Só o que ainda roda conta até agora; terminado sem data de fim fica sem tempo.
@@ -180,7 +180,7 @@ export function progresso(ws: readonly Workflow[], agora: number): string {
     return w.inicio && fim !== null ? [fim - w.inicio] : []
   })
   const tempo = tempos.length ? ` · ${duracao(Math.max(...tempos))}` : ''
-  return js.length ? `${feitos}/${js.length} jobs${tempo}` : tempo.slice(3)
+  return js.length ? `${feitos}/${js.length}${curto ? '' : ' jobs'}${tempo}` : tempo.slice(3)
 }
 
 /** Rótulo de cada run de commit anterior, único na faixa: o Hangar acha o botão pelo texto. */
@@ -197,37 +197,54 @@ export function chaveDe(tipo: 'wf' | 'job', nome: string): string {
   return `${tipo}-${h.toString(36)}-${nome.length}`
 }
 
-/** Marcador oculto do contrato de listas de passos: o app troca o bloco que o contém pelos cartões nativos. */
-export const PREFIXO_CONTRATO_TAREFAS = 'hangar:tasks:v1:'
+/** Marcador oculto do cartão da faixa: o app troca o bloco que o contém por um cartão nativo, em qualquer estado. */
+export const PREFIXO_CARTAO = 'hangar:card:v1:'
 
-const LISTA_CONTRATO: Record<Situacao, string> = {
-  ok: 'completed', pulado: 'completed', falhou: 'error', cancelado: 'error', rodando: 'in_progress', esperando: 'waiting',
-}
 const PASSO_CONTRATO: Record<Situacao, string> = {
   ok: 'completed', pulado: 'skipped', falhou: 'failed', cancelado: 'failed', rodando: 'in_progress', esperando: 'pending',
 }
 
-/** Um cartão por workflow, com os jobs como passos, no contrato `hangar:tasks:v1:`; o terminal não muda. */
-export function contratoTarefas(ws: readonly Workflow[], agora: number): string {
-  const lists = ws.map(w => {
+/** Onde o job parou ou o que faz agora; vazio quando não há o que dizer. */
+export function detalheJob(j: Job): string {
+  if (j.situacao === 'cancelado') return 'cancelado'
+  if (j.situacao === 'falhou') return j.passo ? `falhou em “${passoCurto(j.passo)}”` : 'falhou'
+  return j.situacao === 'rodando' && j.passo ? passoCurto(j.passo) : ''
+}
+
+/** A página de runs da branch, tirada do endereço de um run (`…/actions/runs/N`). */
+function paginaDaBranch(url: string, branch: string): string | null {
+  const m = /^(https:\/\/[^/]+\/[^/]+\/[^/]+)\/actions\/runs\//.exec(url)
+  return m && branch ? `${m[1]}/actions?query=${encodeURIComponent(`branch:${branch}`)}` : null
+}
+
+/** Um cartão só para os workflows do commit: cada workflow é um passo, com os jobs como subitens e o link do run. */
+export function contratoCartao(v: GhView, ws: readonly Workflow[], agora: number): string {
+  const falha = ws.find(w => w.situacao === 'falhou' || w.situacao === 'cancelado')
+  const rodando = ws.filter(w => emAndamento(w.situacao))
+  const jobFalho = falha?.jobs.find(j => j.situacao === 'falhou') ?? falha?.jobs.find(j => j.situacao === 'cancelado')
+  // Workflow de outro commit (que não rodou no mais novo) diz de qual é, no passo e na nota.
+  const titulo = (w: Workflow) => (w.sha === ws[0]?.sha ? w.nome : `${w.nome} ${w.sha.slice(0, 7)}`)
+  const parou = falha?.situacao === 'cancelado' ? 'cancelado' : 'falhou'
+  const note = falha ? `${titulo(falha)} ${jobFalho ? detalheJob(jobFalho) : parou}` : progresso(rodando.length ? rodando : ws, agora)
+  const url = v.pr?.url ?? paginaDaBranch(ws[0]?.url ?? '', v.branch)
+  const steps = ws.map(w => {
     const nomes = nomesJobs(w.jobs)
-    const steps = w.jobs.map((j, i) => {
-      const description = j.situacao === 'cancelado' ? 'cancelado'
-        : j.situacao === 'falhou' ? (j.passo ? `falhou em “${passoCurto(j.passo)}”` : 'falhou')
-          : j.situacao === 'rodando' && j.passo ? passoCurto(j.passo) : ''
-      return { id: String(i), title: nomes[i] ?? j.nome, status: PASSO_CONTRATO[j.situacao], ...(description ? { description } : {}) }
+    const items = w.jobs.map((j, i) => {
+      const nota = detalheJob(j)
+      return { title: nomes[i] ?? j.nome, status: PASSO_CONTRATO[j.situacao], ...(nota ? { note: nota } : {}) }
     })
-    const nota = progresso([w], agora)
-    return {
-      id: chaveDe('wf', w.nome),
-      title: `${w.nome} ${w.sha.slice(0, 7)}`,
-      status: LISTA_CONTRATO[w.situacao],
-      ...(nota ? { note: nota } : {}),
-      // Lista sem passo o app descarta, e o workflow sumiria até o primeiro job aparecer.
-      steps: steps.length ? steps : [{ id: '0', title: 'aguardando os jobs', status: 'pending' }],
-    }
+    const nota = progresso([w], agora, true)
+    return { id: chaveDe('wf', `${w.nome}\n${w.sha}`), title: titulo(w), status: PASSO_CONTRATO[w.situacao], ...(nota ? { note: nota } : {}), url: w.url, items }
   })
-  return JSON.stringify({ lists })
+  return JSON.stringify({
+    // Com o commit no id, o aberto/fechado escolhido no app vale para este build, e o próximo push volta ao padrão.
+    id: chaveDe('wf', `cartao\n${v.branch}\n${ws[0]?.sha ?? ''}`),
+    title: `⎇ ${v.branch || 'GitHub'} ${ws[0]?.sha.slice(0, 7) ?? ''}`.trim(),
+    status: falha ? 'error' : rodando.length ? 'in_progress' : 'completed',
+    ...(note ? { note } : {}),
+    ...(url ? { url } : {}),
+    steps,
+  })
 }
 
 type Acoes = { abrir: (url: string) => void; alternar: () => void; alternarItem: (chave: string) => void }
@@ -302,16 +319,9 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
   // A barra fica sozinha na linha: no app a coluna é mais estreita que `colunas` e ela encolhe para caber,
   // o que empurrava para baixo o que viesse ao lado.
   const colunasBarra = Math.max(8, largura - 2)
-  // O app troca o bloco do marcador pelos cartões, mas só desenha cartão de lista que ainda anda: o workflow
-  // terminado fica fora do bloco, em texto, para a falha e o botão de abrir continuarem à vista.
-  // O critério é o do app: lista que não é erro e tem passo pendente ou rodando (o run segue "rodando" um pouco depois
-  // do último job, e um run já falhado pode trazer job ainda "rodando").
-  const anda = (w: Workflow) => emAndamento(w.situacao) && (w.jobs.length === 0 || w.jobs.some(j => emAndamento(j.situacao)))
-  const rodando = atual.filter(anda)
-  const linhasRodando: JSX.Element[] = []
-  const linhasTerminados: JSX.Element[] = []
+  // O app troca o bloco do marcador por um cartão nativo; o terminal e quem não conhece o marcador ficam com as linhas.
+  const linhas: JSX.Element[] = []
   for (const w of atual) {
-    const linhas = anda(w) ? linhasRodando : linhasTerminados
     const chaveWf = chaveDe('wf', w.nome)
     const wfAberto = o.abertos.includes(chaveWf)
     linhas.push(
@@ -345,9 +355,7 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
         const nome = nomes[i] ?? j.nome
         const jobAberto = o.abertos.includes(chaveJob)
         const passos = j.passos ?? []
-        const falhou = j.situacao === 'falhou' || j.situacao === 'cancelado'
-        const detalhe = falhou && j.passo ? `falhou em “${passoCurto(j.passo)}”`
-          : j.situacao === 'rodando' && j.passo ? passoCurto(j.passo) : ''
+        const detalhe = detalheJob(j)
         linhas.push(
           <Box key={`j-${w.id}-${i}`} flexDirection="row" paddingLeft={2} width={largura} columnGap={1}>
             {pinta(j.situacao, ICONE[j.situacao])}
@@ -375,9 +383,8 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
     w.jobs.forEach((j, i) => {
       const falhou = j.situacao === 'falhou' || j.situacao === 'cancelado'
       if (!falhou && j.situacao !== 'rodando') return
-      const detalhe = j.situacao === 'cancelado' ? ' cancelado'
-        : falhou ? (j.passo ? ` falhou em “${passoCurto(j.passo)}”` : ' falhou')
-          : j.passo ? ` · ${passoCurto(j.passo)}` : ''
+      const texto = detalheJob(j)
+      const detalhe = falhou ? ` ${texto}` : texto ? ` · ${texto}` : ''
       linhas.push(
         <Box key={`j-${w.id}-${i}`} flexDirection="row" paddingLeft={2} width={largura}>
           {pinta(j.situacao, `${ICONE[j.situacao]} ${nomes[i] ?? j.nome}`)}
@@ -386,25 +393,14 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
       )
     })
   }
-  if (rodando.length) {
+  if (atual.length) {
     corpo.push(
       <Box key="wfs" flexDirection="column">
-        <Box key={`${PREFIXO_CONTRATO_TAREFAS}${contratoTarefas(rodando, o.agora)}`} display="none" />
-        {linhasRodando}
+        {o.superficie !== 'terminal' ? <Box key={`${PREFIXO_CARTAO}${contratoCartao(v, atual, o.agora)}`} display="none" /> : null}
+        {linhas}
       </Box>,
     )
-    // O cartão não leva link: fora do terminal, os botões de abrir os runs em andamento ficam fora do bloco trocado.
-    if (o.superficie !== 'terminal') {
-      corpo.push(
-        <Box key="abrir-rodando" flexDirection="row" flexWrap="wrap" columnGap={1} width={largura}>
-          {rodando.map(w => (
-            <Button key={`abrir-cartao-${w.id}`} label={`abrir ${w.nome}`} dimColor onPress={() => acoes.abrir(w.url)} />
-          ))}
-        </Box>,
-      )
-    }
   }
-  corpo.push(...linhasTerminados)
   if (anteriores.length) {
     const r = rotulosAnteriores(anteriores)
     corpo.push(

@@ -55,6 +55,7 @@ hangar-terminal-pty.workspace = true
 hangar-terminal-shadow.workspace = true
 hangar-scheduled-tasks.workspace = true
 hangar-dream.workspace = true
+hangar-memory.workspace = true
 hangar-placement.workspace = true
 hangar-limit-switch.workspace = true
 hangar-ext-channel.workspace = true
@@ -106,6 +107,8 @@ hangar-omp-sync.workspace = true
 hangar-plugins.workspace = true
 hangar-connectors.workspace = true
 hangar-history-cli.workspace = true
+# A bancada de agentes (`hangar-server bench`).
+hangar-bench.workspace = true
 hangar-integrations.workspace = true
 hangar-mission.workspace = true
 # Filhas ligadas: quando delegar, as filhas que o fechamento do pai interrompe e filhas sem pai.
@@ -154,7 +157,6 @@ hangar-notice-actions.workspace = true
 # Leitura das novidades e do manual (`update_notes`, `update_arrived`).
 hangar-docs.workspace = true
 hangar-pages.workspace = true
-hangar-device-install.workspace = true
 hangar-provider-hooks.workspace = true
 regex.workspace = true
 # Largura em células para cortar o pane na coluna da conversa (`plugin_screen.cell_width`).
@@ -231,7 +233,9 @@ hangar-terminal-launch = { workspace = true, features = ["test-support"] }
 hangar-core = { workspace = true, features = ["test-support"] }
 # `Telemetry::for_test`: o motor dos testes, sem o ambiente da máquina.
 hangar-telemetry = { workspace = true, features = ["test-util"] }
-# Pacote .zip do frp que o teste do supervisor monta (`tests/it/connect_supervisor.rs`).
+# `frps` falso em memória para o túnel do Connect nos testes de integração (`tests/it/connect_*.rs`).
+hangar-connect = { workspace = true, features = ["test-frps"] }
+# Pacote .zip do Caddy que o teste do supervisor monta (`tests/it/connect_supervisor.rs`).
 zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
 rqrr = { version = "=0.11.0", default-features = false }
 proptest.workspace = true

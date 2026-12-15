@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use crate::{
-    AgentProvider, CodexCatalogError, CodexLogin, CreatorFacts, Defaults, OpenCaller, OpenError,
+    AgentProvider, BenchEnv, CodexCatalogError, CodexLogin, CreatorFacts, Defaults, OpenCaller, OpenError,
     OpenFacts, PermissionMode, ProviderCatalog, ServerDefaults, ServiceTier, SessionOpenRequest,
     SessionOptions, SpentAccounts, resolve_open,
 };
@@ -222,11 +222,27 @@ fn non_claude_creator_does_not_inherit_config_dir_into_claude_family() {
     assert_eq!(resolved.spec.account_source, crate::AccountSource::Default);
 }
 
-fn guest_open(facts: &StubFacts, body: serde_json::Value) -> Result<crate::Resolved, OpenError> {
+fn guest_open_as(facts: &StubFacts, body: serde_json::Value, asks_approval: bool) -> Result<crate::Resolved, OpenError> {
     let mut body = body;
     body["cwd"] = json!("/convidado/projeto");
     let request = SessionOpenRequest::parse(&serde_json::to_vec(&body).unwrap()).unwrap();
-    resolve_open(&request, &OpenCaller::Guest { root: "/convidado".into() }, facts)
+    resolve_open(&request, &OpenCaller::Guest { root: "/convidado".into(), asks_approval }, facts)
+}
+
+fn guest_open(facts: &StubFacts, body: serde_json::Value) -> Result<crate::Resolved, OpenError> {
+    guest_open_as(facts, body, true)
+}
+
+#[test]
+fn an_unmarked_guest_opens_in_the_account_mode_and_may_pick_bypass() {
+    let facts = no_saved_choice();
+    let mode = |body| guest_open_as(&facts, body, false).unwrap().spec.permission_mode;
+    assert_eq!(mode(json!({"name": "c1", "provider": "claude"})), Some(PermissionMode::BypassPermissions));
+    assert_eq!(mode(json!({"name": "x1", "provider": "codex", "headless": true})), Some(PermissionMode::FullAccess));
+    assert_eq!(mode(json!({"name": "c2", "provider": "claude", "permission_mode": "bypassPermissions", "headless": true})),
+        Some(PermissionMode::BypassPermissions));
+    assert_eq!(mode(json!({"name": "x2", "provider": "codex", "permission_mode": "Full Access", "headless": true})),
+        Some(PermissionMode::FullAccess));
 }
 
 fn no_saved_choice() -> StubFacts {
@@ -305,4 +321,79 @@ fn guest_spec_reused_from_disk_never_keeps_a_mode_that_acts_alone() {
         spec.keep_guest_mode();
         assert_eq!(spec.permission_mode, expected, "{provider} {stored:?}");
     }
+}
+
+fn bench_open(mut body: serde_json::Value) -> Result<crate::Resolved, OpenError> {
+    let facts = StubFacts { saved_permission: None, ..StubFacts::kimi() };
+    body["cwd"] = json!("/w");
+    resolve_open(&SessionOpenRequest::parse(&serde_json::to_vec(&body).unwrap()).unwrap(), &OpenCaller::Owner, &facts)
+}
+
+/// Os dois ambientes da bancada gravam a marca no spec, desligam o continuar sozinho e não mudam o provedor lembrado.
+#[test]
+fn a_bench_session_does_not_continue_alone_nor_keep_a_preference() {
+    for env in ["clean", "user", "user_no_memory"] {
+        for provider in ["claude", "codex"] {
+            let resolved = bench_open(json!({"name": "b", "provider": provider, "headless": true, "bench_env": env,
+                "remember_provider": true})).unwrap();
+            assert_eq!(resolved.spec.bench_env.map(BenchEnv::name), Some(env), "{provider}");
+            assert!(resolved.spec.auto_continue_off, "{provider} {env}: a bancada não continua sozinha");
+            assert!(!resolved.remember_provider, "{provider} {env}: a bancada não grava preferência");
+        }
+    }
+    let clean = bench_open(json!({"name": "b", "provider": "claude", "headless": true, "bench_env": "clean"})).unwrap();
+    assert!(!clean.spec.jev && !clean.spec.code_mode, "o limpo não leva Jev nem Code Mode do padrão salvo");
+    let normal = bench_open(json!({"name": "n", "provider": "claude", "headless": true, "remember_provider": true})).unwrap();
+    assert!(normal.spec.bench_env.is_none() && !normal.spec.auto_continue_off && normal.remember_provider, "omitido = sessão normal");
+}
+
+/// A marca lida do sidecar: só os dois nomes valem; ausente, nula, desconhecida ou de outro tipo = sessão normal.
+#[test]
+fn the_bench_mark_is_read_from_the_sidecar_by_name() {
+    assert_eq!(BenchEnv::of_meta(&json!({"bench_env": "clean"})), Some(BenchEnv::Clean));
+    assert_eq!(BenchEnv::of_meta(&json!({"bench_env": "user"})), Some(BenchEnv::User));
+    assert_eq!(BenchEnv::of_meta(&json!({"bench_env": "user_no_memory"})), Some(BenchEnv::UserNoMemory));
+    assert_eq!(BenchEnv::UserNoMemory.name(), "user_no_memory");
+    assert_eq!(json!(BenchEnv::UserNoMemory), json!("user_no_memory"), "o nome no fio é o mesmo do name()");
+    for meta in [json!({}), json!({"bench_env": null}), json!({"bench_env": "sujo"}), json!({"bench_env": true}), json!(null)] {
+        assert_eq!(BenchEnv::of_meta(&meta), None, "{meta}");
+    }
+}
+
+#[test]
+fn the_clean_bench_refuses_what_brings_back_someones_environment() {
+    let open = |extra: serde_json::Value, env: &str| {
+        let mut body = json!({"name": "b", "provider": "claude", "headless": true, "bench_env": env});
+        for (key, value) in extra.as_object().unwrap() { body[key] = value.clone(); }
+        bench_open(body).err().map(|error| (error.status, error.code.unwrap_or("-")))
+    };
+    for extra in [json!({"read_only": true}), json!({"claude_customizations": {}}), json!({"code_mode": true}), json!({"jev": true}),
+        json!({"link": true}), json!({"headless": false})] {
+        assert_eq!(open(extra.clone(), "clean"), Some((400, "bench_env_conflict")), "{extra}");
+    }
+    assert_eq!(open(json!({"jev": true, "code_mode": true}), "user"), None, "o ambiente do usuário aceita as escolhas dele");
+    assert_eq!(open(json!({"headless": false}), "user"), Some((400, "bench_env_conflict")), "a bancada só abre sem terminal");
+    assert_eq!(open(json!({"provider": "antigravity"}), "clean"), Some((400, "bench_clean_unsupported")));
+    assert_eq!(open(json!({"provider": "antigravity"}), "user"), None);
+    assert_eq!(open(json!({"provider": "pi", "headless": false}), "clean"), Some((400, "bench_clean_unsupported")));
+    let unknown = SessionOpenRequest::parse(br#"{"cwd": "/w", "bench_env": "sujo"}"#).unwrap_err();
+    assert_eq!((unknown.status, unknown.code), (422, Some("erro_corpo_invalido")));
+}
+
+/// O ambiente do usuário sem memória segue as regras do `user` (só sem terminal, aceita as escolhas dele) e só
+/// existe onde o lançador sabe desligar a memória: Claude e Codex.
+#[test]
+fn the_user_bench_without_memory_follows_user_and_needs_a_harness_that_turns_memory_off() {
+    let open = |extra: serde_json::Value| {
+        let mut body = json!({"name": "b", "provider": "claude", "headless": true, "bench_env": "user_no_memory"});
+        for (key, value) in extra.as_object().unwrap() { body[key] = value.clone(); }
+        bench_open(body).err().map(|error| (error.status, error.code.unwrap_or("-"), error.msg))
+    };
+    assert_eq!(open(json!({"jev": true, "code_mode": true})), None, "aceita as escolhas do usuário, como o user");
+    assert_eq!(open(json!({"provider": "codex"})), None);
+    assert_eq!(open(json!({"headless": false})).map(|(s, c, _)| (s, c)), Some((400, "bench_env_conflict")), "só sem terminal");
+    let (status, code, message) = open(json!({"provider": "antigravity"})).expect("antigravity recusado");
+    assert_eq!((status, code), (400, "bench_no_memory_unsupported"));
+    assert!(message.contains("antigravity") && message.contains("memória"), "{message}");
+    assert_eq!(open(json!({"provider": "pi", "headless": false})).map(|(s, c, _)| (s, c)), Some((400, "bench_no_memory_unsupported")));
 }

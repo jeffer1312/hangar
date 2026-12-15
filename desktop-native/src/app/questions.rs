@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::{MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, SelectionFormat, markdown_ast};
 use gpui_kit::component::input::AnyInputState;
 use crate::appearance::SideTab;
 use super::sidebar::Target;
@@ -48,6 +49,8 @@ pub(crate) fn parse_color_spans(text: &str) -> Vec<ColorSpan<'_>> {
     let mut i = 0usize;
     let bytes = text.as_bytes();
     while i < bytes.len() {
+        let url_len = crate::http_links::url_len(&text[i..]);
+        if url_len > 0 { i += url_len; continue; }
         let prev_ok = i == 0 || !text[..i].chars().next_back().is_some_and(is_word_char);
         let matched = if prev_ok && bytes[i] == b'#' {
             parse_hex_at(&text[i..])
@@ -82,73 +85,156 @@ fn swatch_seed(text: &str) -> u64 {
     h
 }
 
-/// Renderiza texto de pergunta ou opção substituindo códigos de cor inline (`#RRGGBB`, `#RRGGBBAA`, `rgb(...)`)
-/// por quadradinhos preenchidos com a cor real e borda sutil, mantendo o código original no tooltip.
+pub(crate) fn linked_text(text: &str, scope: &str) -> AnyElement {
+    if !text.contains("://") { return text.to_owned().into_any_element(); }
+    let html = crate::http_links::text_html(text);
+    if !html.contains("<a href=") { return text.to_owned().into_any_element(); }
+    text_view(text, scope, html).into_any_element()
+}
+
+// Nos cartões, mesmo o texto sem link precisa receber o foco da cópia.
+pub(super) fn question_text(text: &str, scope: &str) -> TextView {
+    let html = if text.contains("://") {
+        crate::http_links::text_html(text)
+    } else {
+        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    };
+    text_view(text, scope, html)
+}
+
+fn text_view(text: &str, scope: &str, html: String) -> TextView {
+    let id = SharedString::from(format!("ask-text-{scope}-{:x}", swatch_seed(text)));
+    TextView::html(id, keep_whitespace(&html))
+        .selection_format(SelectionFormat::Plain).selectable(true).scrollable(false).on_link_click(open_web_link)
+}
+
+// O kit lê `<pre>` como bloco de código, que perde os links: a quebra vira `<br>` e o espaço que o HTML juntaria, a
+// entidade, que o minificador do kit não junta e a cópia devolve como espaço comum.
+fn keep_whitespace(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let (mut in_tag, mut line_start, mut after_space) = (false, true, false);
+    for ch in html.chars() {
+        if in_tag {
+            in_tag = ch != '>';
+            out.push(ch);
+            continue;
+        }
+        match ch {
+            '<' => { in_tag = true; out.push(ch); }
+            '\n' => { out.push_str("<br>"); (line_start, after_space) = (true, false); continue; }
+            '\t' => { out.push_str("&#9;"); (line_start, after_space) = (false, true); continue; }
+            ' ' if line_start || after_space => { out.push_str("&#32;"); (line_start, after_space) = (false, true); continue; }
+            _ => out.push(ch),
+        }
+        (line_start, after_space) = (false, ch == ' ');
+    }
+    out
+}
+
+// Uma única seleção atravessa as amostras e copia o código original de cada cor.
+struct Swatch;
+
+impl MarkdownPlugin for Swatch {
+    fn name(&self) -> &str { "ask-swatch" }
+
+    fn parse(&self, node: &markdown_ast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let markdown_ast::Node::InlineCode(code) = node else { return None; };
+        let (raw, color) = parse_hex_at(&code.value).or_else(|| parse_rgb_at(&code.value))?;
+        Some(MarkdownNode::new(self.name(), color).text(raw.to_owned()))
+    }
+
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let tip = node.as_text().to_owned();
+        div().id(("ask-swatch", node.source_range().map_or(0, |range| range.start)))
+            .size(px(13.)).mx(px(2.)).rounded(px(3.5))
+            .bg(gpui_kit::rgba(*node.data::<u32>().expect("cor da amostra")))
+            .border_1().border_color(theme::input_border()).role(Role::Image).aria_label(tip.clone())
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+    }
+}
+
 pub(crate) fn color_text(text: &str, scope: &str) -> AnyElement {
     let spans = parse_color_spans(text);
     if theme::before_themes() || !spans.iter().any(|s| matches!(s, ColorSpan::Swatch { .. })) {
-        return div().child(text.to_owned()).into_any_element();
+        return question_text(text, scope).into_any_element();
     }
-    let seed = swatch_seed(text);
-    let mut row = div().flex().flex_wrap().items_center().gap_y(px(2.));
-    let mut swatch_idx = 0usize;
+    let mut source = String::new();
     for span in spans {
         match span {
-            ColorSpan::Text(chunk) => for (n, line) in chunk.split('\n').enumerate() {
-                // Quebra explícita: um item de largura toda leva o resto para a linha de baixo do `flex_wrap`.
-                if n > 0 { row = row.child(div().w_full()); }
-                // Separa por espaços para que o `flex_wrap` quebre linha entre palavras sem estourar o cartão.
-                let mut start = 0usize;
-                let bytes = line.as_bytes();
-                while start < bytes.len() {
-                    let mut end = start;
-                    while end < bytes.len() && bytes[end] != b' ' {
-                        end += line[end..].chars().next().map_or(1, char::len_utf8);
-                    }
-                    while end < bytes.len() && bytes[end] == b' ' {
-                        end += 1;
-                    }
-                    let piece = &line[start..end];
-                    let trimmed = piece.trim_end_matches(' ');
-                    let trail = piece.len() - trimmed.len();
-                    if !trimmed.is_empty() {
-                        row = row.child(
-                            div()
-                                .whitespace_nowrap()
-                                .when(trail > 0, |el| el.mr(px(4. * trail as f32)))
-                                .child(trimmed.to_owned()),
-                        );
-                    } else if trail > 0 {
-                        row = row.child(div().w(px(4. * trail as f32)).flex_shrink_0());
-                    }
-                    start = end;
-                }
-            },
-            ColorSpan::Swatch { raw, rgba: color } => {
-                let id = SharedString::from(format!("ask-swatch-{scope}-{seed:x}-{swatch_idx}"));
-                swatch_idx += 1;
-                let tip = raw.to_owned();
-                row = row.child(
-                    div()
-                        .id(id)
-                        .flex_shrink_0()
-                        .w(px(13.))
-                        .h(px(13.))
-                        .mx(px(2.))
-                        .rounded(px(3.5))
-                        .bg(gpui_kit::rgba(color))
-                        .border_1()
-                        .border_color(theme::input_border())
-                        .role(Role::Image)
-                        .aria_label(tip.clone())
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        }),
-                );
+            ColorSpan::Text(chunk) => source.push_str(&crate::http_links::text_markdown(chunk)),
+            ColorSpan::Swatch { raw, .. } => {
+                source.push('`');
+                source.push_str(raw);
+                source.push('`');
             }
         }
     }
-    row.into_any_element()
+    TextView::markdown(SharedString::from(format!("ask-colors-{scope}-{:x}", swatch_seed(text))), source)
+        .markdown_extensions(MarkdownExtensions::default().plugin(Swatch)).on_link_click(open_web_link)
+        .selection_format(SelectionFormat::Plain).selectable(true).scrollable(false).into_any_element()
+}
+
+#[derive(Clone, Copy)]
+struct Press {
+    origin: Point<Pixels>,
+    start: Instant,
+    dragged: bool,
+}
+
+// A seleção redesenha a linha entre pressionar e soltar. O estado acompanha o controle.
+#[derive(Clone)]
+pub(super) struct OptionPress(Entity<std::cell::Cell<Option<Press>>>);
+
+impl OptionPress {
+    pub(super) fn new(key: &str, window: &mut Window, cx: &mut App) -> Self {
+        Self(window.use_keyed_state(SharedString::from(format!("ask-press-{key}")), cx, |_, _| std::cell::Cell::new(None)))
+    }
+
+    pub(super) fn track<E: InteractiveElement + ParentElement>(&self, control: E) -> E {
+        let (down, movement, outside) = (self.clone(), self.clone(), self.clone());
+        control.on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            down.0.read(cx).set(Some(Press { origin: event.position, start: cx.background_executor().now(), dragged: false }));
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| outside.0.read(cx).set(None))
+        // O ponteiro pode sair da linha e voltar ao ponto de partida.
+        .child(canvas(|_, _, _| (), move |_, _, window, _| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture || event.pressed_button != Some(MouseButton::Left) { return; }
+                let state = movement.0.read(cx);
+                if let Some(mut press) = state.get()
+                    && !press.dragged && (event.position - press.origin).magnitude() > 3. {
+                    press.dragged = true;
+                    state.set(Some(press));
+                }
+            });
+        }).absolute().size(px(0.)))
+    }
+
+    pub(super) fn guard<T>(self, pick: impl Fn(&T, &mut Window, &mut App)) -> impl Fn(&T, &mut Window, &mut App) {
+        move |value, window, cx| {
+            if self.accepts(window, cx) { pick(value, window, cx); }
+        }
+    }
+
+    fn accepts(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(press) = self.0.read(cx).take() else { return true; };
+        if window.last_input_was_keyboard() { return true; }
+        let held = cx.background_executor().now().saturating_duration_since(press.start);
+        !press.dragged && held < Duration::from_millis(500)
+            && (window.mouse_position() - press.origin).magnitude() <= 3.
+            && !gpui_kit::base::TextSelection::has_selection(window, cx)
+    }
+}
+
+pub(super) fn menu_option(id: SharedString, label: String, busy: bool) -> gpui_kit::base::Button {
+    // O botão estilizado do kit impede a seleção já no pressionar.
+    gpui_kit::base::Button::new(id).w_full().disabled(busy).accessibility_label(label.clone())
+        .min_h(rems(2.)).px_3().py_1().rounded_md().border_1().border_color(theme::border())
+        .bg(theme::raised()).text_sm().text_color(theme::text())
+        .when(!busy, |el| el.cursor_pointer().hover(|style| style.bg(theme::hover())))
+        .when(busy, |el| el.opacity(0.5))
+        .focus_visible(|style| style.border_color(theme::accent_focus()))
+        .child(question_text(&label, "menu-option"))
 }
 
 pub(super) fn new_input(secret: bool, window: &mut Window, cx: &mut App) -> AnyInputState {
@@ -234,7 +320,7 @@ fn member_context(events: &[ChatEvent]) -> Option<String> {
 }
 
 fn context_block(view: Entity<TextViewState>) -> Div {
-    div().rounded_md().bg(theme::raised()).px_3().py_2().text_sm().child(TextView::new(&view).selectable(true).scrollable(false))
+    div().rounded_md().bg(theme::raised()).px_3().py_2().text_sm().child(TextView::new(&view).selectable(true).scrollable(false).on_link_click(open_web_link))
 }
 
 fn waiting(session: &SessionInfo) -> bool { session.state == "awaiting_input" || session.pending_questions > 0 }
@@ -373,7 +459,7 @@ impl Hangar {
         }
         // Com a coluna inteira, a lista só rola por dentro quando nem ela cabe.
         let options_max = (max_height - 300.).max(64.);
-        let parts = self.ask_parts(ask, &form, &target, options_max, cx);
+        let parts = self.ask_parts(ask, &form, &target, options_max, window, cx);
         let scroll = self.form(&form).body_scroll.clone();
         panel(parts, &scroll, max_height).into_any_element()
     }
@@ -455,15 +541,16 @@ impl Hangar {
                 Some(self.ask_form_view(&ask, FormRef::Member(key.clone()), target, column, window, cx))
             }
             (None, Some(id), Some((question, options))) => Some(div().flex().flex_col().gap_2()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(question))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(question_text(&question, "member-question")))
                 .children(options.iter().enumerate().map(|(i, option)| {
                     let (key, server, name, id) = (key.clone(), target.server.clone(), target.name.clone(), id.clone());
-                    Button::new(SharedString::from(format!("member-question-option-{i}"))).w_full().disabled(busy).label(format!("{}. {option}", i + 1))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            // `/select` conta as opções a partir de 1, como o menu do terminal.
-                            let body = json!({"option": i + 1, "interaction_id": id});
-                            this.send_member(&key, &server, &name, "select", body, Action::Select(i + 1).seconds(), cx);
-                        }))
+                    let press = OptionPress::new(&format!("member-{key}-{i}"), window, cx);
+                    let button = menu_option(SharedString::from(format!("member-question-option-{i}")), format!("{}. {option}", i + 1), busy);
+                    press.track(button).on_click(press.guard(cx.listener(move |this, _, _, cx| {
+                        // `/select` conta as opções a partir de 1, como o menu do terminal.
+                        let body = json!({"option": i + 1, "interaction_id": id});
+                        this.send_member(&key, &server, &name, "select", body, Action::Select(i + 1).seconds(), cx);
+                    })))
                 }))
                 .into_any_element()),
             _ => None,
@@ -720,6 +807,12 @@ mod tests {
     use gpui::{Context, Entity, IntoElement, Modifiers, Render, ScrollHandle, TestAppContext, VisualTestContext, Window, div, point, px, size, prelude::*};
     use gpui_kit::component::input::{AnyInputState, Textarea, TextareaState};
 
+    #[test]
+    fn question_html_keeps_line_breaks_indent_and_links_without_pre() {
+        let html = super::keep_whitespace("1.  um\n  dois\t<a href=\"http://x.test/a b\">x</a>");
+        assert_eq!(html, "1. &#32;um<br>&#32;&#32;dois&#9;<a href=\"http://x.test/a b\">x</a>");
+    }
+
     struct QuestionSurface {
         minimized: bool,
         input: Entity<TextareaState>,
@@ -754,6 +847,126 @@ mod tests {
     fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, cx| { let _ = window.draw(cx); });
+    }
+
+    #[gpui::test]
+    fn http_links_still_open_on_the_first_click_after_selecting_text(cx: &mut TestAppContext) {
+        const URL: &str = "http://127.0.0.1:8765/guia?item=2#menu";
+        struct Menu;
+        impl Render for Menu {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(600.)).child(gpui_kit::base::TextSelectionLayer)
+                    .child(div().debug_selector(|| "menu-text".into())
+                        .child(super::linked_text(&format!("Texto para copiar {URL}"), "menu")))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| Menu);
+        draw(cx);
+        let bounds = cx.debug_bounds("menu-text").unwrap();
+        let at = |x| point(bounds.left() + px(x), bounds.center().y);
+        cx.simulate_mouse_down(at(2.), gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at(80.), gpui::MouseButton::Left, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_up(at(80.), gpui::MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(cx.update(|window, cx| gpui_kit::base::TextSelection::has_selection(window, cx)));
+        assert!(cx.opened_url().is_none());
+        // Os dois eventos podem chegar no mesmo quadro, antes de a seleção sumir da tela.
+        cx.update(|window, cx| {
+            let position = at(175.);
+            let modifiers = Modifiers::default();
+            let button = gpui::MouseButton::Left;
+            window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position, modifiers, button, click_count: 1, first_mouse: false,
+            }), cx);
+            window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position, modifiers, button, click_count: 1,
+            }), cx);
+        });
+        assert_eq!(cx.opened_url().as_deref(), Some(URL));
+    }
+
+    #[gpui::test]
+    fn http_links_in_options_open_without_picking(cx: &mut TestAppContext) {
+        const URL: &str = "http://127.0.0.1:8765/a_(b)?x=1&y=2#abcdef";
+        struct Choice(bool);
+        impl Render for Choice {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                gpui_kit::component::radio::Radio::new("choice").checked(self.0)
+                    .child(div().debug_selector(|| "target".into())
+                        .child(super::color_text(&format!("[Ver guia]({URL}) com a cor #3478E6."), "option")))
+                    .child(div().debug_selector(|| "action".into()).child("Selecionar"))
+                    .on_click(cx.listener(|this, _, _, _| this.0 = true))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| Choice(false));
+        cx.simulate_resize(size(px(640.), px(300.)));
+        draw(cx);
+        let target = cx.debug_bounds("target").unwrap();
+        cx.simulate_click(point(target.left() + px(22.), target.center().y), Modifiers::default());
+        assert_eq!(cx.opened_url().as_deref(), Some(URL));
+        assert!(!view.read_with(cx, |choice, _| choice.0));
+        let action = cx.debug_bounds("action").unwrap();
+        cx.simulate_click(action.center(), Modifiers::default());
+        assert!(view.read_with(cx, |choice, _| choice.0));
+    }
+
+    struct SelectionSurface { selected: bool }
+
+    impl Render for SelectionSurface {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let press = super::OptionPress::new("test", window, cx);
+            let menu = super::OptionPress::new("test-menu", window, cx);
+            let option = crate::api::dto::AskOption {
+                label: "Texto selecionável da opção".into(), description: "Descrição para copiar".into(), preview: None,
+            };
+            div().p_4().w(gpui::px(600.)).child(gpui_kit::base::TextSelectionLayer)
+                .child(div().debug_selector(|| "copy-question".into()).child(super::color_text("Enunciado para copiar", "copy-question")))
+                .child(div().debug_selector(|| "copy-option".into()).child(crate::app::ask_option(
+                    press.track(gpui_kit::component::radio::Radio::new("copy-radio").checked(self.selected))
+                        .on_click(press.guard(cx.listener(|this, _, _, cx| { this.selected = true; cx.notify(); }))),
+                    &option, self.selected, false)))
+                .child(div().w(px(240.)).debug_selector(|| "copy-menu".into()).child(
+                    menu.track(super::menu_option("menu".into(), "Texto da opção de envio direto".into(), false))
+                        .on_click(menu.guard(cx.listener(|this, _, _, cx| { this.selected = true; cx.notify(); })))))
+        }
+    }
+
+    #[gpui::test]
+    fn question_and_option_text_can_be_copied_without_picking(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| SelectionSurface { selected: false });
+        draw(cx);
+        for selector in ["copy-question", "copy-option", "copy-menu"] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            let start = if selector == "copy-menu" { bounds.center() } else { point(bounds.left() + px(38.), bounds.top() + px(12.)) };
+            let end = point(start.x + px(90.), start.y);
+            cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(end, gpui::MouseButton::Left, Modifiers::default());
+            draw(cx);
+            cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+            draw(cx);
+            assert!(!view.read_with(cx, |view, _| view.selected), "copiar não marca a opção");
+            let selected = cx.update(|window, cx| gpui_kit::base::TextSelection::selected_text(window, cx));
+            assert!(!selected.is_empty(), "o arrasto seleciona o texto de {selector}");
+            cx.update(|window, cx| gpui_kit::base::TextSelection::clear_for_window(window.window_handle().window_id(), cx));
+        }
+        let bounds = cx.debug_bounds("copy-option").unwrap();
+        let label = point(bounds.left() + px(40.), bounds.top() + px(12.));
+        cx.simulate_mouse_down(label, gpui::MouseButton::Left, Modifiers::default());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.simulate_mouse_up(label, gpui::MouseButton::Left, Modifiers::default());
+        assert!(!view.read_with(cx, |view, _| view.selected), "manter pressionado não responde");
+        cx.simulate_mouse_down(label, gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(bounds.left(), bounds.bottom() + px(20.)), gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(label, gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(label, gpui::MouseButton::Left, Modifiers::default());
+        assert!(!view.read_with(cx, |view, _| view.selected), "voltar ao início do arrasto não responde");
+        cx.simulate_click(label, Modifiers::default());
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.selected), "o clique curto continua respondendo");
     }
 
     #[gpui::test]

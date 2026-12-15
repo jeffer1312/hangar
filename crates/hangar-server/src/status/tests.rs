@@ -452,7 +452,7 @@ fn status_queue_age_only_counts_for_a_stopped_session() {
         fn read(&self, _pid: u32) -> Option<hangar_status::sessions::ProcStat> { None }
     }
     let facts = hangar_status::sessions::Facts { rows: &rows, created: &HashMap::new(), pids: &HashMap::new(), tmux_server: None,
-        children: &HashMap::new(), queues: &queues[..1], now: 1_000.0 + 3_600.0 };
+        children: &HashMap::new(), pools: &[], queues: &queues[..1], now: 1_000.0 + 3_600.0 };
     let (block, _) = hangar_status::sessions::sessions_block(&facts, &Nothing);
     assert_eq!((block.queued, block.oldest_queued_secs), (1, None), "rodada longa não acende fila parada");
 }
@@ -583,4 +583,26 @@ async fn status_route_owner_gets_c1_guest_is_refused_and_failure_is_reported_onc
 
     let anonymous = snapshot(State(st), ConnectInfo(peer), get("/api/status", None)).await;
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[test]
+fn status_sidecar_roots_give_a_shared_codex_pool_to_no_single_session() {
+    let hangar = tempfile::tempdir().unwrap();
+    let (codex, claude) = (hangar.path().join("codex-sessions"), hangar.path().join("claude-headless"));
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::create_dir_all(&claude).unwrap();
+    let pooled = |name: &str, key: &str| json!({"name": name, "key": key, "headless": true, "app_pid": null,
+        "cano": {"pid": 500, "shared_pool": "pool-a"}}).to_string();
+    std::fs::write(codex.join("a.json"), pooled("a", "ka")).unwrap();
+    std::fs::write(codex.join("b.json"), pooled("b", "kb")).unwrap();
+    std::fs::write(claude.join("c.json"), json!({"name": "c", "key": "kc", "headless": true, "cano": {"pid": 600}, "agent_pid": 601}).to_string()).unwrap();
+    let (mut roots, mut bound, mut pools) = (HashMap::new(), HashSet::new(), HashMap::new());
+    sidecar_roots(hangar.path(), &mut roots, &mut bound, &mut pools);
+
+    assert!(["a", "b"].iter().all(|name| roots.get(*name).is_none_or(Vec::is_empty)), "o cano do pool não é raiz de sessão: {roots:?}");
+    let sessions = HashMap::from([("ka".to_owned(), "a".to_owned()), ("kb".to_owned(), "b".to_owned())]);
+    assert_eq!(pools.into_values().collect::<Vec<_>>(), [SharedPool { cano: 500, sessions }]);
+    assert_eq!(roots["c"], [Root { pid: 600, group: Some(ProcessGroup::Cano) }, Root { pid: 601, group: Some(ProcessGroup::Claude) }],
+        "o cano próprio do Claude segue raiz da sessão");
+    assert_eq!(bound, HashSet::from([500, 600]), "os dois canos têm dono");
 }

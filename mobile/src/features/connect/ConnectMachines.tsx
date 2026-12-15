@@ -20,6 +20,7 @@ import { EmailCodeStep } from './EmailCodeStep';
 import { ConnectMark } from './ConnectHero';
 import { ComputerDetail } from './ComputerDetail';
 import { TourAnchor } from '../tour/TourAnchor';
+import { TutorialLink } from '../tutorials/TutorialLink';
 import { LoginSubmit } from '../login/LoginFields';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
@@ -127,7 +128,10 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
     <SectionCard icon="Laptop" title={m.connect_account_computers_title()} subtitle={m.connect_computers_hint()} count={machines
       ? m.connect_computers_count({ n: machines.length, online: machines.filter((machine) => machine.online).length }) : undefined}>
       {machines === null && !error ? <MachineRow title={loading ? m.mobile_machines_busy() : m.comum_carregando()} /> : null}
-      {machines?.length === 0 ? <MachineRow title={m.connect_machines_empty()} /> : null}
+      {machines?.length === 0 ? <>
+        <MachineRow title={m.connect_machines_empty()} />
+        <TutorialLink topic="tutorial-connect" />
+      </> : null}
       {machines?.map((machine) => {
         const id = machine.machine_id;
         // O toque marca para entrar; as opções, como Remover da conta, ficam no toque longo.

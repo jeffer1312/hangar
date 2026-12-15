@@ -22,6 +22,7 @@ use crate::list::mux::Mux;
 use crate::login_guests::store::Guest;
 use crate::routes::AppState;
 use crate::session_open::{OpenCaller, SessionOpenRequest};
+use crate::session_write::message_source::MessageContext;
 
 /// Chave do spec → tarefa que abriu a sessão: lido dos specs na primeira lista e acrescido a cada abertura.
 #[derive(Default)]
@@ -253,7 +254,7 @@ impl Host for SessionHost {
                                 message: "A conversa nova precisa ficar dentro da sua pasta.".into(),
                             });
                         }
-                        if request.permission_mode.as_deref().is_some_and(crate::session_open::PermissionMode::named_acts_alone) {
+                        if guest.asks_approval && request.permission_mode.as_deref().is_some_and(crate::session_open::PermissionMode::named_acts_alone) {
                             return Err(Error {
                                 status: 403,
                                 code: hangar_session_open_policy::GUEST_MODE_REFUSED,
@@ -330,6 +331,7 @@ impl Host for SessionHost {
                     Err(error) => return failed(&error.message, false, None),
                 }
             }
+            let message = MessageContext::automation(&state, guest.is_none());
             match &attempt.task.input.target {
                 Target::Session {
                     name,
@@ -342,13 +344,13 @@ impl Host for SessionHost {
                     };
                     let name = &name;
                     // A vida achada agora é a conferida: a conversa dela é a que recebe, também depois do `/clear`.
-                    let (status, body) = crate::session_write::input::write_bound_input(
+                    let (status, body) = message.scope(crate::session_write::input::write_bound_input(
                         &state,
                         name,
                         &current_key,
                         None,
                         &attempt.task.input.prompt,
-                    )
+                    ))
                     .await;
                     if status.is_success() {
                         let current = current_conversation(&state, name).await.ok().flatten();
@@ -412,7 +414,7 @@ impl Host for SessionHost {
                     }
                     let host = crate::session_open::server::ServerHost::new(state.clone()).await;
                     // A do convidado abre pelas regras dele e fica registrada nele, como no `POST /api/sessions`.
-                    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
+                    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
                     let decided = async {
                         let decision = crate::session_open::server::decide(&state, &host, request, caller, None, guest.as_ref().map(|g| g.id.as_str())).await;
                         match (decision, &guest) {
@@ -421,6 +423,7 @@ impl Host for SessionHost {
                                     id: guest.id.clone(),
                                     name: guest.name.clone(),
                                     root: guest.root.clone(),
+                                    asks_approval: guest.asks_approval,
                                 };
                                 let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
                                 let claimed = host.claim(opened, &owner).await;
@@ -433,7 +436,7 @@ impl Host for SessionHost {
                             (decision, _) => decision,
                         }
                     };
-                    match crate::session_open::open::SCHEDULED_OPEN.scope((), decided).await {
+                    match message.scope(crate::session_open::open::SCHEDULED_OPEN.scope((), decided)).await {
                         crate::session_open::server::Decision::Opened(opened) => {
                             state.scheduled_tasks.remember_opened(&opened.key, &attempt.task.id);
                             let name = opened.body["name"]

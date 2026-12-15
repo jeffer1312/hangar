@@ -207,6 +207,13 @@ pub struct AuthHit { pub name:String, pub account:Option<String>, pub code:Strin
 /// O acordar achou o login da conta da sessão acabado no disco e não abriu nada.
 pub const WAKE_LOGIN_NEEDED:&str = "wake_login_needed";
 
+/// O código que vai ao vigia da troca de conta; `None` não é recusa de login. A política ilegível também é a rede
+/// fora: só vale como recusa com o login acabado no disco, como na reabertura com terminal.
+fn refusal_code<'a>(code:&'a str,facts:&crate::accounts::claude_refresh::LoginFacts,now:f64) -> Option<&'a str> {
+    if code != hangar_claude_engine::POLICY_UNREAD { return Some(code); }
+    facts.needs_login(now).then_some("authentication_failed")
+}
+
 /// Intervalo mínimo entre duas reaberturas por entrega sem prova da mesma sessão: a que não resolveu
 /// não vira laço de processos mortos.
 pub(super) const HEAL_BACKOFF:Duration=Duration::from_secs(15*60);
@@ -2205,6 +2212,10 @@ impl RuntimeRegistry {
     pub fn auth_failed(&self,name:&str,config_dir:Option<std::path::PathBuf>,code:&str) {
         let dir=config_dir.filter(|dir|!dir.as_os_str().is_empty()).unwrap_or_else(||self.codex_environment().claude_base.clone());
         let facts=crate::accounts::claude_refresh::login_facts(&dir);
+        let Some(code)=refusal_code(code,&facts,crate::state::monitor::wall_now()) else {
+            self.diag.report("rust.claude_policy_unread",name,code,"o Claude caiu sem ler a política da organização, sem prova de login acabado no disco");
+            return;
+        };
         let mut fields=facts.fields();
         fields["conta_id"]=crate::accounts::claude_config::account_id(&dir).into();
         self.diag.report_with("rust.claude_auth_failed",name,code,"a API recusou o login da conta",fields);
@@ -2363,9 +2374,9 @@ impl RuntimeRegistry {
         }
         let queue = QueueActor::start(store,lease);
         let shared_recorded = super::codex_pool::is_shared_cano(&target.metadata["cano"]);
-        let use_codex_pool = target.provider == "codex"
-            && launch.is_some()
-            && super::codex_pool::enabled()
+        // A bancada limpa leva `-c` próprias, que valem para o processo inteiro: app-server só dela.
+        let use_codex_pool = launch.is_some()
+            && super::codex_launch::shared_pool(&target.provider,&target.metadata,super::codex_pool::enabled())
             && !(target.binding.pid != 0
                 && !shared_recorded
                 && {
@@ -2492,10 +2503,26 @@ impl RuntimeRegistry {
             let (mut recipe,argv_sid)=match captured {
                 Ok(found)=>found,
                 Err(error)=>{
+                    let held=match &connection { Some(super::actor::RuntimeConnection::Cano(cano))=>Some((cano.snapshot.saiu.is_some(),cano.snapshot.stderr_tail.clone())), _=>None };
                     if let Err(stop) = queue.shutdown().await {
                         tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois de não achar o claude do cano");
                     }
                     drop(connection);
+                    // O Claude que morre logo na partida sai antes de ser achado: a recusa vem do stderr que o cano guardou,
+                    // num retrato novo se a queda veio depois da conexão. Só com a saída registrada: o cano vivo adotado
+                    // guarda linhas de logins antigos.
+                    if let Some((exited,tail))=held {
+                        let tail=if exited { Some(tail) } else {
+                            match tokio::time::timeout(Duration::from_secs(2),cano::connect(&target.binding)).await {
+                                Ok(Ok(fresh))=>fresh.snapshot.saiu.is_some().then(||fresh.snapshot.stderr_tail.clone()),
+                                Ok(Err(fail))=>{ tracing::debug!(key=%target.key,code=%fail.code,"retrato novo do cano indisponível; a recusa de login não é lida"); None },
+                                Err(_)=>{ tracing::debug!(key=%target.key,"retrato novo do cano sem resposta; a recusa de login não é lida"); None },
+                            }
+                        };
+                        if let Some(refusal)=tail.as_deref().and_then(hangar_claude_engine::crash_refusal) {
+                            self.auth_failed(&target.name,target.metadata["config_dir"].as_str().map(PathBuf::from),refusal);
+                        }
+                    }
                     if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched_cano,launch) { discard(&target,&cano,sidecar_dir).await; }
                     return Err(error);
                 },
@@ -3236,7 +3263,8 @@ impl RuntimeRegistry {
         let directory=target.state_path.parent().ok_or_else(||failure("relaunch_settings_copy"))?;
         if mode=="bypassPermissions" {recipe.policy_preflight(&target.metadata.config_dir)?;}
         recipe.preserve_settings(directory)?;
-        let mut launch=recipe.launch(&target.binding.conversation,&mode)?;
+        let memory_beta=hangar_memory::settings::enabled(&self.codex_environment().home.join(".hangar"));
+        let mut launch=recipe.launch(&target.binding.conversation,&mode,memory_beta)?;
         let chosen=|choices:crate::list::choices::SessionChoices|(choices.model,choices.effort.filter(|e|super::claude_launch::EFFORTS.contains(&e.as_str())),choices.effort_default);
         let choices=chosen(super::lifecycle::terminal_choices(&target,None).await?);
         if choices.2 {recipe.clear_effort(&mut launch)?;}
@@ -3673,12 +3701,14 @@ impl RuntimeRegistry {
         Some(WriteTarget { key,generation,provider,terminal,healthy:probed==Some(true),busy:probed.is_none(),handle })
     }
     /// Ocupado não é doente: a escrita que achou o ator ocupado espera a resposta dele até o teto; sem resposta, travado.
-    pub async fn settle_busy(&self,name:&str,target:&WriteTarget) -> bool {
+    /// A saúde depois de esperar o ator ocupado; `None`: não respondeu no teto da escrita (travado).
+    pub async fn settle_busy(&self,name:&str,target:&WriteTarget) -> Option<bool> {
         self.diag.report("runtime.write_actor_busy",name,"actor_busy","o ator não respondeu em 1 s; a escrita espera a vez dele");
-        probe_within(&target.handle,WRITE_BUSY_LIMIT).await.unwrap_or_else(|| {
+        let settled = probe_within(&target.handle,WRITE_BUSY_LIMIT).await;
+        if settled.is_none() {
             self.diag.report("runtime.write_actor_stuck",name,"actor_stuck","o ator não respondeu no teto da escrita; tratado como travado");
-            false
-        })
+        }
+        settled
     }
     /// A saúde que o painel da fila mostra: `None` quando o ator não respondeu no prazo (ocupado entregando),
     /// para quem pergunta manter o último valor em vez de piscar os botões a cada entrega. A adormecida não tem
@@ -3688,6 +3718,20 @@ impl RuntimeRegistry {
         match handle {
             Some(handle)=>probe(&handle).await,
             None=>Some(self.waking_key(name).is_none() && self.asleep(name).await.is_some()),
+        }
+    }
+    /// Os botões do painel da fila: `(tirar/editar/mover, orientar)`. Sem terminal, os três primeiros vão à fila do
+    /// ator mesmo com o agente fora do ar (`route_write`), e orientar segue a saúde da escrita; ator encerrado não
+    /// tem nenhum. `None`: o ator não respondeu no prazo, e o painel fica como estava.
+    pub async fn queue_panel_caps(&self,name:&str) -> Option<(bool,bool)> {
+        let handle = self.entries.lock().await.values().filter(|e|e.name==name).max_by_key(|e|e.generation).map(|e|e.handle.clone());
+        match handle {
+            Some(handle) if !handle.has_terminal() => match tokio::time::timeout(Duration::from_secs(1),handle.snapshot()).await {
+                Ok(Ok(view)) => Some((true,healthy(false,&view))),
+                Ok(Err(_)) => Some((false,false)),
+                Err(_) => None,
+            },
+            _ => self.write_health(name).await.map(|health|(health,health)),
         }
     }
     /// A entrada mais nova do nome é de terminal? Sem retrato: serve a decisão que vem antes da porta.
@@ -4200,6 +4244,25 @@ pub(crate) mod tests {
     use super::*;
     use crate::runtime::queue::acquire_lease;
     use hangar_api::session::HandoffState;
+
+    /// A política ilegível com o login bom é a rede: não troca de conta. Com o login apagado pela CLI, é recusa.
+    #[test]
+    fn an_unread_policy_is_a_login_refusal_only_with_the_login_over_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let facts = |auth:serde_json::Value| {
+            std::fs::write(home.path().join(".credentials.json"),json!({"claudeAiOauth":auth}).to_string()).unwrap();
+            crate::accounts::claude_refresh::login_facts(home.path())
+        };
+        let now = 1_800_000_000.0;
+        let good = facts(json!({"accessToken":"a","refreshToken":"r","expiresAt":(now + 3600.0) * 1000.0}));
+        let cleared = facts(json!({"accessToken":"","refreshToken":"","expiresAt":0}));
+        let policy = hangar_claude_engine::POLICY_UNREAD;
+        assert_eq!(refusal_code(policy,&good,now),None);
+        // No macOS o login mora no chaveiro: o disco nunca prova que ele acabou.
+        let over = if cfg!(target_os = "macos") { None } else { Some("authentication_failed") };
+        assert_eq!(refusal_code(policy,&cleared,now),over);
+        assert_eq!(refusal_code("api_401",&good,now),Some("api_401"),"recusa da API passa como veio");
+    }
 
     fn handoff_view() -> hangar_api::session::Handoff {
         hangar_api::session::Handoff { state: HandoffState::Waiting, provider: "codex".into(), model: Some("gpt-6.2-sol".into()),
@@ -5971,7 +6034,7 @@ pub(crate) mod tests {
             worktree: None, creator: None, created_at: 1.0, conversation: None, name_auto: None,
             rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
             description: None, description_suggestion: None, description_auto_done: false,
-            hooks_off: false, auto_continue_off: false, scheduled_task: None,
+            hooks_off: false, auto_continue_off: false, scheduled_task: None, bench_env: None,
         };
         crate::session_open::record::write(home, &agy_spec).unwrap();
 

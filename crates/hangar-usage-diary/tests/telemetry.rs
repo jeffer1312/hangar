@@ -53,3 +53,14 @@ fn telemetry_old_screen_failure_carries_the_uptime_of_its_own_time() {
     assert_eq!(rows[0]["ctx"], json!({"up": "lt1m"}), "um segundo depois da subida");
     assert_eq!(rows[1]["ctx"], json!({"up": "lt1h"}));
 }
+
+/// A queda nativa do iPhone leva o sinal; a projeção da telemetria o fecha na lista.
+#[test]
+fn telemetry_native_crash_keeps_the_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = json!([{"evento": "app.crash", "nivel": "erro", "ts": "2026-11-16T12:00:00Z", "codigo": "native_crash", "exit": "sigabrt", "cliente": "ios",
+        "frames": "React+0x2158a8 Hangar+0x584c"}]);
+    record_screen_with_owner(dir.path(), body.to_string().as_bytes(), now(), None).unwrap();
+    let row = &rows(dir.path())[0];
+    assert_eq!((row["exit"].as_str(), row["frames"].as_str()), (Some("sigabrt"), Some("React+0x2158a8 Hangar+0x584c")));
+}
