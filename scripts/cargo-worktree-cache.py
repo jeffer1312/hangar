@@ -130,13 +130,14 @@ if __name__ == "__main__":
             if cache.is_symlink() or not cache.is_dir():
                 sys.exit(0)
             active, current = active_worktrees()
-            mark_used(cache, current)
             failed = False
-            # Uma poda que falha não pode calar a outra.
-            for prune in (lambda: prune_removed_worktrees(cache, active), lambda: prune_over_budget(cache, active, current)):
+            # Um passo que falha não pode calar o outro.
+            for step in (lambda: mark_used(cache, current), lambda: prune_removed_worktrees(cache, active),
+                         lambda: prune_over_budget(cache, active, current)):
                 try:
-                    prune()
-                except OSError:
+                    step()
+                except (OSError, ValueError) as error:
+                    print(f"cargo-worktree-cache: {error}", file=sys.stderr)
                     failed = True
             sys.exit(1 if failed else 0)
         with Path(sys.argv[1]).open(encoding="utf-8") as metadata_file:
@@ -144,5 +145,7 @@ if __name__ == "__main__":
         if mode is None:
             sys.exit(1)
         print(mode)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        if sys.argv[1:2] == ["--prune"]:
+            print(f"cargo-worktree-cache: {error}", file=sys.stderr)
         sys.exit(1)
