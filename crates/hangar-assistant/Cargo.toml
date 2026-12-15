@@ -6,12 +6,16 @@ publish = false
 
 [dependencies]
 chrono.workspace = true
+chrono-tz.workspace = true
 hangar-api.workspace = true
 hangar-core.workspace = true
 hangar-scheduled-tasks.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

@@ -1194,6 +1194,7 @@ name = "hangar-assistant"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "hangar-api",
  "hangar-core",
  "hangar-scheduled-tasks",
@@ -1201,6 +1202,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
