@@ -1252,9 +1252,11 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
 - **Emenda de 15/12/2026: fatos em 10 s, e "não respondeu a tempo" separado de "desligada".** Com 2 s, a
   abertura num notebook ligado e ocupado (processador em 56%, fatos em 2,9 s) falhou quatro vezes seguidas com
   `placement_peer_unavailable` e o texto "confira se ela está ligada". A separação vem do erro, não do tempo: o
-  `call_unsent` do `PeerClient` diz se a conexão abriu. Abriu e a leitura passou do prazo (8 s do cliente), ou os
-  10 s daqui acabaram: `placement_peer_timeout`, "não respondeu a tempo: pode estar ocupada ou com a rede lenta".
-  Não abriu: `placement_peer_unreachable`, "confira se ela está ligada", com a causa. `FACTS_WAIT` fica acima do
+  `call_unsent` do `PeerClient` diz se a conexão abriu. Abriu e a leitura passou do prazo (8 s do cliente) ou caiu:
+  `placement_peer_slow`, "conectou mas não respondeu a tempo: pode estar ocupada". Respondeu com corpo que não serve:
+  `placement_peer_unreadable`. Não abriu: `placement_peer_unreachable`, "confira se ela está ligada", com a causa.
+  Os 10 s daqui acabaram com o cliente ainda tentando (duas rotas em série podem passar disso): `placement_peer_timeout`,
+  que não afirma nada ("pode estar desligada, ocupada ou com a rede lenta"). `FACTS_WAIT` fica acima do
   `READ_TIMEOUT` do cliente (um teste confere) para o erro dele chegar primeiro. Custo: com uma máquina muda, a
   escolha automática espera até 10 s em vez de 2 s, e as telas (core e desktop) esperam a sugestão por 20 s, não
   mais 10.
