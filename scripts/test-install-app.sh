@@ -605,6 +605,21 @@ expect_line "linger-nao: dica no 7/8" "$S/out" 'Pra sobreviver a logout/reboot t
 expect_line "linger-nao: dica é o item 3 do resumo" "$S/out" '^   3\. Para o Hangar subir mesmo sem você logar'
 expect_no "linger-nao: sem item 4" "$S/out" '^   4\. '
 
+# --- Caso: a release ainda não tem o app deste sistema (install-native.sh sai 3) ---
+# Com o app instalado ele continua e não há pendência; sem app a falta segue pendente.
+if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+  for caso in com-app sem-app; do
+    new_sandbox "nativo-sem-build-$caso"
+    printf '#!/bin/sh\necho "$0 $*" >> "%s/log/scripts"\nexit 3\n' "$S" > "$R/scripts/install-native.sh"
+    [ "$caso" = com-app ] && mkdir -p "$S/home/.local/bin" && : > "$S/home/.local/bin/hangar-native"
+    run_install "$S/out" --app --tailscale=nao --no-frontend
+    expect_line "nativo-sem-build-$caso: rodou o install-native" "$S/log/scripts" 'install-native'
+  done
+  expect_line "nativo-sem-build-com-app: app ok" "$ROOT/nativo-sem-build-com-app/out" '^##HANGAR-ITEM## nativo ok '
+  expect_no "nativo-sem-build-com-app: sem pendência do app" "$ROOT/nativo-sem-build-com-app/out" '^##HANGAR-ITEM## nativo pendente'
+  expect_line "nativo-sem-build-sem-app: app pendente" "$ROOT/nativo-sem-build-sem-app/out" '^##HANGAR-ITEM## nativo pendente'
+fi
+
 # --- fim dos casos ---
 if [ "$fail" = 0 ]; then echo "tudo ok"; else echo "houve falha"; fi
 exit "$fail"
