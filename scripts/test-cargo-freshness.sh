@@ -66,6 +66,19 @@ owned_unit 2222222222222222 "$sandbox/removed"
 [[ -d "$shared/debug/build/pkg/0123456789abcdef" && -d "$shared/debug/build/pkg/1111111111111111" ]]
 [[ ! -e "$shared/debug/build/pkg/2222222222222222" ]]
 printf 'Poda preserva outro clone no mesmo target e remove a worktree apagada: OK\n'
+# Acima do teto sai a cópia compilada há mais tempo; a da worktree que compila agora fica.
+for unit in 3333333333333333 4444444444444444; do
+    owned_unit "$unit" "$sandbox/other clone"
+    head -c 1048576 /dev/zero > "$shared/debug/build/pkg/$unit/library.rlib"
+done
+touch -t 200001010000 "$shared/debug/build/pkg/3333333333333333/.hangar-worktree" \
+    "$shared/debug/build/pkg/0123456789abcdef/.hangar-worktree"
+touch -t 200101010000 "$shared/debug/build/pkg/4444444444444444/.hangar-worktree"
+(cd "$repo" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HANGAR_CARGO_CACHE_WORKTREE="$repo" \
+    HANGAR_CARGO_CACHE_GB=0.0015 python3 "$root/scripts/cargo-worktree-cache.py" --prune "$shared")
+[[ ! -e "$shared/debug/build/pkg/3333333333333333" ]]
+[[ -d "$shared/debug/build/pkg/4444444444444444" && -d "$shared/debug/build/pkg/0123456789abcdef" ]]
+printf 'Poda por teto remove a cópia mais antiga e preserva a worktree atual: OK\n'
 [[ ${1:-} == --with-cargo ]] || exit 0
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 CARGO_HOME="$temporary/cargo-home" CARGO_TERM_COLOR=never
 unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER

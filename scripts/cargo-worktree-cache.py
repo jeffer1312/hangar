@@ -47,6 +47,46 @@ def cache_mode(metadata):
     return mode
 
 
+def owned_units(cache):
+    for profile in ("*", "*/*"):
+        for owner in cache.glob(f"{profile}/build/*/*/.hangar-worktree"):
+            unit = owner.parent
+            if not re.fullmatch(r"[0-9a-f]{16}", unit.name):
+                continue
+            if any(part.is_symlink() for part in (owner, *unit.parents, unit) if part.is_relative_to(cache)):
+                continue
+            yield unit, owner
+
+
+def disk_size(path):
+    total = 0
+    for directory, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(directory, name)).st_blocks * 512
+            except FileNotFoundError:
+                pass
+    return total
+
+
+def prune_over_budget(cache):
+    if cache.is_symlink() or not cache.is_dir():
+        return
+    limit = float(os.environ.get("HANGAR_CARGO_CACHE_GB", "20")) * 1024 ** 3
+    current = Path(os.environ["HANGAR_CARGO_CACHE_WORKTREE"]).resolve()
+    units = [(owner.stat().st_mtime, unit, disk_size(unit)) for unit, owner in owned_units(cache)]
+    total = sum(size for _, _, size in units)
+    # Cada worktree guarda uma cópia dos membros por configuração, e a poda por worktree removida não
+    # alcança as que continuam registradas: sai primeiro a cópia compilada há mais tempo.
+    for _, unit, size in sorted(units, key=lambda item: item[0]):
+        if total <= limit:
+            break
+        if Path(os.fsdecode((unit / ".hangar-worktree").read_bytes())).resolve() == current:
+            continue
+        shutil.rmtree(unit)
+        total -= size
+
+
 def prune_removed_worktrees(cache):
     if cache.is_symlink() or not cache.is_dir():
         return
@@ -63,17 +103,11 @@ def prune_removed_worktrees(cache):
     if current not in active:
         raise ValueError("lista de worktrees não contém o checkout atual")
 
-    for profile in ("*", "*/*"):
-        for owner in cache.glob(f"{profile}/build/*/*/.hangar-worktree"):
-            unit = owner.parent
-            if not re.fullmatch(r"[0-9a-f]{16}", unit.name):
-                continue
-            if any(part.is_symlink() for part in (owner, *unit.parents, unit) if part.is_relative_to(cache)):
-                continue
-            checkout = Path(os.fsdecode(owner.read_bytes()))
-            # Outro clone pode dividir o target configurado: só sai a unidade cuja worktree sumiu do disco.
-            if checkout.is_absolute() and checkout.resolve() not in active and not checkout.exists():
-                shutil.rmtree(unit)
+    for unit, owner in owned_units(cache):
+        checkout = Path(os.fsdecode(owner.read_bytes()))
+        # Outro clone pode dividir o target configurado: só sai a unidade cuja worktree sumiu do disco.
+        if checkout.is_absolute() and checkout.resolve() not in active and not checkout.exists():
+            shutil.rmtree(unit)
     stamp.touch()
 
 
@@ -81,6 +115,7 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "--prune":
             prune_removed_worktrees(Path(sys.argv[2]))
+            prune_over_budget(Path(sys.argv[2]))
             sys.exit(0)
         with Path(sys.argv[1]).open(encoding="utf-8") as metadata_file:
             mode = cache_mode(json.load(metadata_file))
