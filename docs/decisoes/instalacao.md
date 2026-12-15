@@ -289,13 +289,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
-  `CARGO_BUILD_JOBS` explícito vence; sem `systemd-run --user` o build roda sem teto. A troca em
+  `CARGO_BUILD_JOBS` explícito vence; sem `systemd-run --user` o build roda sem teto. No `test`, a
+  trava cobre a compilação, os doctests e a publicação; os executáveis de teste rodam depois que ela
+  sai, um por vez, com a mesma prioridade baixa, fora do teto de memória e com prazo de
+  `HANGAR_TEST_TIMEOUT` cada (padrão 20m, `0` sem prazo). Estourou: o executável morre, a saída diz
+  qual e o script sai com 124. Com o target dividido entre worktrees sem o wrapper delas, os testes
+  continuam dentro da trava. O par publicado é o que compilou, mesmo com teste falhando. A troca em
   `~/.hangar/bin` usa o release do target aquecido; o perfil dev não é mais rápido na mudança
   incremental. O `i18n:compile` de front, core e app passa por `scripts/i18n-compile.mjs` e pula
   quando entrada e saída batem com o carimbo da última compilação. Evidência em
   [Cache Rust entre worktrees](#cache-rust-entre-worktrees-28112026),
   [Build e teste locais rápidos](#build-e-teste-locais-rápidos-23102026) e
-  [Todos os núcleos com o servidor em fila](#todos-os-núcleos-com-o-servidor-em-fila-01122026).
+  [Todos os núcleos com o servidor em fila](#todos-os-núcleos-com-o-servidor-em-fila-01122026),
+  [Teste fora da trava da máquina](#teste-fora-da-trava-da-máquina-15122026).
 - **Nada depende de onde o cargo guarda os intermediários do target.** Script e teste só contam com
   o que o cargo publica na raiz do perfil (`target/<perfil>/<binário>`) e com o `executable` das
   mensagens JSON. Quem precisa dos intermediários (`podar-target`, `cargo-freshness.sh`, a poda por
@@ -1235,6 +1241,35 @@ as 70 unidades locais e reaproveitou as dependências externas.
 Com o cache aquecido e o diretório final separado, o script publicou o par na worktree em
 **2,597 s**. Os SHA-256 do servidor e da biblioteca publicados foram conferidos contra o
 `hangar-server.auth.json`.
+
+## Teste fora da trava da máquina (15/12/2026)
+
+- **O caso.** Um `cargo-pinned test -p hangar-server --test it queue_panel` travou com 0% de CPU e todas
+  as threads em `futex_wait`; a trava `/tmp/hangar-build.lock` ficou presa mais de 10 min e quatro
+  sessões pararam na fila. A trava cobria o comando inteiro, execução dos testes incluída.
+- **Como sai.** O cargo compila e roda os testes como sempre, mas pelo runner
+  `target.'cfg(all())'.runner` (`--config`), que só anota pasta, ambiente e argumentos de cada
+  executável. Depois da publicação a trava sai e o script roda as anotações com `env -i`, na pasta e com
+  os argumentos que o cargo daria. Rodar os executáveis à mão perderia o ambiente do cargo
+  (`CARGO_MANIFEST_DIR`, `LD_LIBRARY_PATH`) e o filtro antes do `--`; um segundo `cargo test` fora da
+  trava poderia recompilar sem ela. O executável não é copiado: testes do workspace se acham pelo
+  `current_exe()`. Os flags que o script acrescenta (`-j`, `--message-format`) passaram a ir antes do
+  `--`: depois dele chegavam ao executável de teste e o `-- <filtro>` quebrava.
+- **Prazo.** `timeout --foreground -k 30s`: o Ctrl-C chega ao teste, e o executável preso morre com
+  TERM (KILL 30 s depois); processos que ele abriu podem sobrar. Os doctests ficam na trava e sem
+  prazo: o rustdoc apaga o executável deles logo depois de rodar.
+- **Git Bash.** Sem `flock`, o script roda sob o `run-locked.py --release-on <arquivo>`, que solta a
+  trava quando o script cria o arquivo e segue vivo até o fim: o Job do Windows ainda mata os testes
+  se ele morrer. O `coproc` do `verificar-local` soltaria a trava com o cargo ainda rodando se o bash
+  morresse antes.
+- **Target dividido.** Sem o wrapper das worktrees (Cargo anterior à 1.100, wrapper do usuário), o
+  Cargo dá ao executável de teste o mesmo nome em todas as worktrees: o build de outra trocaria o
+  executável antes de ele rodar. Nesse caso os testes ficam dentro da trava, como antes.
+- **Publicação.** O par `hangar-server`/`hangar-auth` sai depois de compilar, antes dos testes: teste
+  falho não segura mais a cópia, que é a do código atual.
+- **Limites.** A execução lê os executáveis do target da worktree sem cópia (testes do workspace se
+  acham pelo `current_exe()`): outro build na MESMA worktree durante os testes os reescreve (no Windows, esse build falha com o executável em uso). O
+  `verificar-local` tem trava própria em volta do `cargo` e ainda roda testes dentro dela.
 
 ## Todos os núcleos com o servidor em fila (01/12/2026)
 
