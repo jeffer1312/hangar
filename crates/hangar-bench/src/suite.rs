@@ -62,6 +62,12 @@ pub struct Case {
     pub grade: Grade,
     #[serde(default)]
     pub tests: Tests,
+    /// `back` ou `front`, como está no arquivo; `category` é a lida.
+    #[serde(default, rename = "category")]
+    category_text: Option<String>,
+    /// Ausente = sem categoria.
+    #[serde(skip)]
+    pub category: Option<Category>,
     /// Pasta do caso.
     #[serde(skip)]
     pub dir: PathBuf,
@@ -71,6 +77,29 @@ pub struct Case {
     /// Arquivos de `helpers/`, relativos a ela: entram na cópia do agente e na da nota.
     #[serde(skip)]
     pub helpers: Vec<PathBuf>,
+}
+
+/// A parte do produto que o caso exercita: `--category` roda só uma delas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Category {
+    Back,
+    Front,
+}
+
+impl Category {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Back => "back",
+            Self::Front => "front",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Back, Self::Front].into_iter().find(|category| category.as_str() == value)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -217,6 +246,12 @@ impl Case {
         // O caminho já entra escapado: entre aspas de novo, ele quebraria com espaço ou aspas no nome.
         if ["\"{junit}\"", "'{junit}'"].iter().any(|quoted| case.grade.command.contains(quoted)) {
             return Err(Error::QuotedJunit { file });
+        }
+        if let Some(text) = &case.category_text {
+            let Some(category) = Category::parse(text) else {
+                return Err(Error::UnknownCategory { file, value: text.clone() });
+            };
+            case.category = Some(category);
         }
         if require_new_tests && case.tests.new.is_empty() {
             return Err(Error::EmptyNewTests { file });
@@ -566,6 +601,19 @@ mod tests {
         assert!(matches!(error, Error::Format { found: 2, .. }), "{error}");
         let error = load_with(&valid_case().replace("format = 1\n", "")).unwrap_err();
         assert!(matches!(&error, Error::Parse { message, .. } if message.contains("format")), "{error}");
+    }
+
+    #[test]
+    fn category_is_back_front_or_absent() {
+        let (_suite, case) = load_with(&valid_case()).unwrap();
+        assert_eq!(case.category, None, "ausente = sem categoria");
+        for (text, expected) in [("back", Category::Back), ("front", Category::Front)] {
+            let (_suite, case) = load_with(&valid_case().replace("[grade]", &format!("category = \"{text}\"\n[grade]"))).unwrap();
+            assert_eq!((case.category, case.category.map(Category::as_str)), (Some(expected), Some(text)));
+        }
+        let error = load_with(&valid_case().replace("[grade]", "category = \"meio\"\n[grade]")).unwrap_err();
+        assert!(matches!(&error, Error::UnknownCategory { value, .. } if value == "meio"), "{error}");
+        assert!(error.to_string().ends_with("case.toml: category \"meio\" desconhecida; use back ou front"), "{error}");
     }
 
     #[test]

@@ -22,7 +22,8 @@ Todo arquivo TOML recusa campo desconhecido. `format = 1` é obrigatório no `su
 
 ~/.hangar/bench/
   competitors.toml                  competidores do usuário
-  runs/<run_id>/run.json            rodada: suíte (caminho + commit), competidores, ambiente, repeat, versões, estimativa
+  runs/<run_id>/run.json            rodada: suíte (caminho + commit), casos, categoria, competidores, ambiente, repeat,
+                                    versões, estimativa e a cota de 7 dias das contas (começo e fim)
   runs/<run_id>/events.jsonl        um evento por fase, em append
   runs/<run_id>/exec/<exec_id>/     prompt.md, reply.md, diff.patch, junit.xml, grade.log, record.json
 
@@ -60,6 +61,7 @@ format = 1
 id = "CASE-1"
 repo = "app"                                      # chave de [repos]
 commit = "0123456789abcdef0123456789abcdef01234567"   # partida: SHA completo (40 hex), nunca "sha^" nem branch
+category = "back"                                 # opcional: back ou front (--category roda só uma delas)
 solution_commit = "89abcdef0123456789abcdef0123456789abcdef"   # opcional: só para reconhecer leitura da resposta
 setup = ["uv sync --frozen --quiet"]              # opcional; nas duas cópias, fora do tempo medido
 agent_timeout_s = 1800                            # opcional, padrão 1800
@@ -74,6 +76,10 @@ passing = ["tests.test_x::test_b"]                # passam nos dois
 - `grade.command` roda por shell (`sh -c` no Unix, `cmd /C` no Windows) e precisa de `{junit}`, que o
   Hangar troca pelo caminho do JUnit XML, já escapado. O código de saída não decide a nota.
 - `id` é o nome da pasta `cases/<id>`: `--cases` e `--resume` acham o caso pela pasta; outro id é recusado.
+- `category`: `back` ou `front`; outro valor é recusado (`case.toml: category "x" desconhecida; use back ou front`);
+  ausente = sem categoria. `run` e `estimate` com `--category <back|front>` ficam só com os casos dela; com `--cases`,
+  vale a interseção, e nenhum caso sobrando é erro. O `--resume` não aceita `--category`: a lista de casos vem do
+  `run.json` (que grava também `category`, o filtro pedido). O `record.json` e o placar levam a categoria do caso.
 - Id do teste = `classname::name` do JUnit (pytest: `tests.api.test_x.TestY::test_z[p]`).
 - O `prompt.md` é recusado se tiver algum trecho de `forbidden_in_prompt`.
 
@@ -108,7 +114,8 @@ effort = "high"
 ## record.json (uma execução)
 
 ```json
-{"format":1,"run_id":"…","exec_id":"…","case":"CASE-1","competitor":{"…snapshot…":"…"},"repeat":1,"env":"clean|clean_partial|user",
+{"format":1,"run_id":"…","exec_id":"…","case":"CASE-1","category":"back","competitor":{"…snapshot…":"…"},"repeat":1,
+ "env":"clean|clean_partial|user|user_no_memory",
  "env_left_on":[],"env_removed":[],
  "status":"ok|timeout|asked|agent_error|account_limit|setup_error|grade_error|invalid",
  "invalid_reason":null,
@@ -120,19 +127,26 @@ effort = "high"
  "turns":17,"files_changed":[{"path":"app/x.py","status":"M"}],
  "effective":{"model":"claude-opus-5-5","effort":"high","permission":"bypassPermissions","code_mode":false,"cli_version":"…"},
  "tokens_scope":"all|main","grade_note":null,
- "leak_suspects":[{"kind":"suite","tool":"Bash","excerpt":"…"}],"session":"bench-…","transcript":"<caminho>",
+ "leak_suspects":[{"kind":"suite","tool":"Bash","excerpt":"…"}],"session":"bench-…","account":"claude:/home/u/.claude-x",
+ "transcript":"<caminho>",
  "base_sha":"…","reply_file":"reply.md"}
 ```
 
 - `pct` = 100 × `new_ok` / `new_total`, uma casa; id ausente no JUnit conta como falha e soma em `missing_ids`.
 - `regressions` = ids de `passing` que não passaram.
-- `env`: `clean` (só harness, modelo e instruções do repositório), `user` (o ambiente de quem roda) ou
-  `clean_partial` (pedido limpo, mas o harness não deixou desligar tudo). `env_left_on` lista o que ficou ligado
+- `env`: `clean` (só harness, modelo e instruções do repositório), `user` (o ambiente de quem roda),
+  `user_no_memory` (o ambiente de quem roda sem a memória de conversas antigas: a automática do Claude e do Codex e a
+  privada do Hangar; só Claude e Codex) ou `clean_partial` (pedido limpo, mas o harness não deixou desligar tudo). A
+  conferência do que ficou ligado (`env_left_on`, `claude_instructions`) e o `code_mode: false` são só do `clean`:
+  no ambiente do usuário as instruções e os padrões dele valem. `env_left_on` lista o que ficou ligado
   (ex.: `"codex_global_instructions"`, `"codex_user_config"`) e `env_removed` o que saiu além do pedido (ex.:
   `"codex_project_hooks"`). No Claude limpo, cada arquivo de instrução que o transcript mostra carregado fora da
   cópia do agente (anexo `instructions`, como um `CLAUDE.md` de pasta acima) entra como
   `"claude_instructions:<caminho>"` e deixa o `env` em `clean_partial`. O placar mostra a marca junto do
   competidor.
+- `category`: a do `case.toml`; nula quando o caso não tem.
+- `account`: a conta que a sessão usou, pelo id da lista de cotas (`claude:<config_dir>`, `codex:<CODEX_HOME>`); nula
+  quando a abertura não diz (Claude na conta padrão, Antigravity).
 - `turns` = respostas do modelo na conversa principal (Claude: par `(requestId, message.id)` distinto, sem
   subagentes; Codex e Antigravity: respostas com uso próprio). Tokens e custo do Claude somam os subagentes
   (`tokens_scope: "all"`); Codex e Antigravity contam só a conversa principal (`"main"`).
@@ -147,6 +161,30 @@ effort = "high"
   casos com custo.
   `setup_error`, `grade_error`, `account_limit`, `agent_error` e `invalid` ficam sem nota, e o placar diz
   quantas e por quê.
+
+## Cota de 7 dias das contas (`run.json`)
+
+No começo e no fim da rodada a bancada lê `GET /api/cotas?forcar=1` do servidor (a lista que as telas usam para
+sugerir conta) e grava no `run.json`, em `quota.start` e `quota.end`:
+
+```json
+"quota": {
+  "start": {"read_ts": 1765800000.0, "error": null, "accounts": [
+    {"id": "claude:/home/u/.claude-x", "label": "x", "provider": "claude", "default": false, "state": "lida",
+     "pct_7d": 40.0, "reset_ts": 1766000000.0, "ts": 1765799990.0}]},
+  "end": {"read_ts": 1765803600.0, "error": "servidor sem resposta: …", "accounts": []}
+}
+```
+
+- Só as contas de Claude, Codex e Antigravity; `pct_7d` e `reset_ts` são da janela geral de 7 dias (`rotulo: "7d"`),
+  nulos quando a conta não tem leitura. `read_ts` é quando a bancada leu; `ts`, quando o servidor leu a conta.
+  `label` com `@` sai nulo: a conta é identificada pelo `id` (caminho), sem e-mail nem token.
+- `default`: a conta padrão do Claude. A execução de Claude sem `account` no registro (a abertura não disse) conta
+  nela.
+- Leitura que falha não para a rodada: fica `error` com o motivo e `accounts` vazio.
+- `--resume`: `quota.start` fica como estava (a retomada não lê de novo); `quota.end` é regravado no fim dela.
+- O placar mostra, por conta usada (o `account` dos registros), os competidores que a usaram e o uso de 7 dias no
+  começo e no fim (`quota` no `--json`), e a leitura que falhou com o motivo.
 
 ## Repetição (`run --repeat N`)
 
@@ -180,6 +218,12 @@ só as execuções sem `recorded`.
 hangar-server bench case check <suíte>/cases/<id>
 ```
 
-Confere o formato (suíte duas pastas acima do caso) e imprime id, commit curto, escondidos, auxiliares,
+Confere o formato (suíte duas pastas acima do caso) e imprime id, commit curto, categoria, escondidos, auxiliares,
 testes novos e já passando. Saída 0 com o caso válido; 2 com o primeiro erro, por exemplo
 `case.toml: commit precisa ser o SHA completo (40 hex), veio "abc^"`.
+
+## Pendências da entrega 2
+
+- A validação do caso (`case check --validate`) deve conferir que os ids dos testes não dependem do código do
+  agente. Exemplo: ids posicionais do pytest (`test_rota[3]`) para uma lista montada a partir das rotas do app mudam
+  quando o agente acrescenta uma rota, e o teste certo passa a contar como falha ou ausente.

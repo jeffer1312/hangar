@@ -337,6 +337,8 @@ pub(crate) struct Record {
     pub run_id: String,
     pub exec_id: String,
     pub case: String,
+    /// `back`, `front` ou nulo (caso sem categoria).
+    pub category: Option<&'static str>,
     pub competitor: Value,
     /// Qual repetição do par caso × competidor (1 a `--repeat`).
     pub repeat: u32,
@@ -359,6 +361,8 @@ pub(crate) struct Record {
     pub effective: EffectiveRecord,
     pub leak_suspects: Vec<LeakSuspect>,
     pub session: Option<String>,
+    /// A conta que a sessão usou, pelo id da lista de cotas; nula quando a abertura não disse (Claude na padrão).
+    pub account: Option<String>,
     pub transcript: Option<String>,
     pub base_sha: Option<String>,
     pub reply_file: Option<&'static str>,
@@ -372,6 +376,7 @@ impl Record {
             run_id: run_id.to_owned(),
             exec_id: exec_id.to_owned(),
             case: case.to_owned(),
+            category: None,
             competitor: competitor_snapshot(competitor),
             repeat,
             env: env.to_owned(),
@@ -391,6 +396,7 @@ impl Record {
             effective: EffectiveRecord::default(),
             leak_suspects: Vec::new(),
             session: None,
+            account: None,
             transcript: None,
             base_sha: None,
             reply_file: None,
@@ -444,6 +450,8 @@ pub(crate) struct RunFile {
     pub cases: Vec<String>,
     pub competitors: Vec<Value>,
     pub env: &'static str,
+    /// O `--category` da rodada; nulo = todas as categorias.
+    pub category: Option<&'static str>,
     /// `--repo`: nome do repositório e o clone.
     pub repos: BTreeMap<String, String>,
     pub parallel: usize,
@@ -634,9 +642,9 @@ mod tests {
     fn record_has_the_contract_fields() {
         let record = Record::new("r", "A__c", "A", 1, &competitor(), "clean");
         let value = serde_json::to_value(&record).unwrap();
-        for key in ["format", "run_id", "exec_id", "case", "competitor", "repeat", "env", "env_left_on", "env_removed", "status",
+        for key in ["format", "run_id", "exec_id", "case", "category", "competitor", "repeat", "env", "env_left_on", "env_removed", "status",
             "invalid_reason", "score", "failed", "time", "tokens", "cost", "turns", "files_changed", "effective",
-            "leak_suspects", "session", "transcript", "base_sha", "reply_file", "grade_note"] {
+            "leak_suspects", "session", "account", "transcript", "base_sha", "reply_file", "grade_note"] {
             assert!(value.get(key).is_some(), "falta {key}: {value}");
         }
         assert_eq!(value["cost"]["usd"], Value::Null);

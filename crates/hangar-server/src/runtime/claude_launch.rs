@@ -242,8 +242,9 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
     };
     let resume = transcript(ctx.env, spec, sid).exists();
     // Bancada limpa: sem o `settings.json` do usuário (hooks dele e do Hangar), sem plugins, sem MCP e sem memória
-    // automática; o `settings.json`, os hooks e as skills do projeto ficam.
+    // automática; o `settings.json`, os hooks e as skills do projeto ficam. Sem memória: tudo do usuário menos a memória.
     let clean = spec.bench_env == Some(crate::session_open::BenchEnv::Clean);
+    let memory_off = spec.bench_env.is_some_and(crate::session_open::BenchEnv::memory_off);
     let mut claude: Vec<String> = ["claude", "-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose",
         "--include-partial-messages", "--permission-prompt-tool", "stdio", "--setting-sources", if clean { "project,local" } else { "user,project,local" },
         // O eco com o mesmo `uuid` é a prova de entrega (o prompt barrado por hook não ecoa).
@@ -291,9 +292,10 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
     use crate::session_open::terminal::{NOT_INHERITED, SERVER_SECRETS};
     for name in DROPPED.iter().chain(&SERVER_SECRETS).chain(&NOT_INHERITED) { env.remove(*name); }
     env.extend(ctx.display.iter().cloned());
-    let memory_beta = !clean && hangar_memory::settings::enabled(&ctx.env.home.join(".hangar"));
+    // A memória do Hangar injeta notas de conversas antigas pelos hooks (resumo na partida e lembrança a cada turno).
+    let memory_beta = !memory_off && hangar_memory::settings::enabled(&ctx.env.home.join(".hangar"));
     env.extend(crate::session_open::claude::memory_pairs(memory_beta, |name| ctx.env.base.get(name).map(String::as_str)));
-    if clean {
+    if memory_off {
         use hangar_terminal_launch::{AUTO_MEMORY_ENV, MEMORY_BETA_ENV, PREVIOUS_AUTO_MEMORY_ENV};
         env.remove(MEMORY_BETA_ENV);
         env.remove(PREVIOUS_AUTO_MEMORY_ENV);

@@ -162,7 +162,15 @@ pub fn launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -> Res
     program.extend(identity(&env));
     let codex_home = Path::new(&env["CODEX_HOME"]);
     // O 1M de contexto é padrão do Hangar, não do Codex: a bancada limpa fica com o do harness.
-    let overrides = if bench_clean(&meta) { clean_overrides(codex_home,&base.home) } else { context_overrides(codex_home,&config) };
+    let overrides = match crate::session_open::BenchEnv::of_meta(&meta) {
+        Some(crate::session_open::BenchEnv::Clean)=>clean_overrides(codex_home,&base.home),
+        Some(crate::session_open::BenchEnv::UserNoMemory)=>{
+            let mut overrides = context_overrides(codex_home,&config);
+            overrides.extend(MEMORY_OFF.map(str::to_owned));
+            overrides
+        }
+        _=>context_overrides(codex_home,&config),
+    };
     program.extend(overrides.into_iter().flat_map(|value|["-c".to_owned(),value]));
     Ok(Launch { program,env })
 }
@@ -170,9 +178,15 @@ pub fn launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -> Res
 /// Sessão da bancada no ambiente limpo (`bench_env: "clean"` no sidecar).
 pub fn bench_clean(meta:&Value) -> bool { crate::session_open::BenchEnv::of_meta(meta) == Some(crate::session_open::BenchEnv::Clean) }
 
-/// A sessão Codex sem terminal sobe (ou volta a subir) no app-server compartilhado da conta. A bancada limpa nunca:
-/// as `-c` dela valem para o processo inteiro, e o pool a recusaria e deixaria sem processo.
-pub fn shared_pool(provider:&str,meta:&Value,pool_enabled:bool) -> bool { provider == "codex" && pool_enabled && !bench_clean(meta) }
+/// Sessão da bancada sem memória de conversas antigas (`clean` ou `user_no_memory`).
+fn bench_memory_off(meta:&Value) -> bool { crate::session_open::BenchEnv::of_meta(meta).is_some_and(crate::session_open::BenchEnv::memory_off) }
+
+/// As `-c` que desligam a memória do Codex.
+const MEMORY_OFF:[&str;2] = ["features.memories=false","features.external_agent_memory_import=false"];
+
+/// A sessão Codex sem terminal sobe (ou volta a subir) no app-server compartilhado da conta. A bancada limpa e a sem
+/// memória nunca: as `-c` delas valem para o processo inteiro, e o pool a recusaria e deixaria sem processo.
+pub fn shared_pool(provider:&str,meta:&Value,pool_enabled:bool) -> bool { provider == "codex" && pool_enabled && !bench_memory_off(meta) }
 
 /// O `-c` do Codex separa o caminho por ponto: MCP com nome fora disso não tem como ser desligado.
 fn switchable_mcp(id:&str) -> bool { id.bytes().all(|b|b.is_ascii_alphanumeric() || b == b'_' || b == b'-') }
@@ -201,7 +215,7 @@ pub fn clean_gaps(codex_home:&Path) -> (Vec<String>,Vec<&'static str>) {
 /// `-c mcp_servers={}` mescla e não apaga nada) e cada skill do usuário desligada pelo caminho. As do `.system` vêm
 /// com o Codex e ficam.
 pub(crate) fn clean_overrides(codex_home:&Path,home:&Path) -> Vec<String> {
-    let mut overrides:Vec<String> = ["features.memories=false","features.external_agent_memory_import=false","features.hooks=false",
+    let mut overrides:Vec<String> = [MEMORY_OFF[0],MEMORY_OFF[1],"features.hooks=false",
         "features.apps=false","features.plugins=false","developer_instructions=\"\"","project_doc_fallback_filenames=[]"]
         .map(str::to_owned).into();
     for id in user_mcp_ids(codex_home) {
@@ -262,9 +276,9 @@ pub fn thread_config(meta:&Value) -> Option<serde_json::Map<String,Value>> {
     if let Some(key) = meta["key"].as_str().filter(|s|!s.is_empty()) {
         map.insert("shell_environment_policy.set.CP_SESSION_KEY".into(),json!(key));
         map.insert("shell_environment_policy.set.HANGAR_CANO_KEY".into(),json!(key));
-        // A bancada limpa não leva os hooks da memória nem o MCP `hangar`, desligado nela.
+        // A bancada limpa e a sem memória não levam os hooks da memória; a limpa nem o MCP `hangar`, desligado nela.
         let clean = bench_clean(meta);
-        if !clean { map.extend(recall::flags(key).into_iter().map(|(name,value)|(name,json!(value)))); }
+        if !bench_memory_off(meta) { map.extend(recall::flags(key).into_iter().map(|(name,value)|(name,json!(value)))); }
         // O `env_http_headers` lê o ambiente do app-server, e o do pool não tem a chave de nenhuma sessão.
         if !clean && meta["codex_home"].as_str().is_some_and(|home|hangar_mcp_registered(Path::new(home))) {
             map.insert("mcp_servers.hangar.http_headers.X-Hangar-Key".into(),json!(key));
@@ -291,6 +305,7 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
     let _ = argv(&meta)?;
     // As `-c` da bancada limpa não passam pelo pool: subir nele abriria a sessão com o ambiente do usuário.
     if bench_clean(&meta) { return Err(refused("launch_bench_clean_pool","a sessão limpa da bancada não usa o app-server compartilhado")); }
+    if bench_memory_off(&meta) { return Err(refused("launch_bench_no_memory_pool","a sessão sem memória da bancada não usa o app-server compartilhado")); }
     let config = runtime_config(base);
     let id = match &meta["codex_account"] {
         Value::Null=>"default",
@@ -614,6 +629,7 @@ mod tests {
     fn the_clean_bench_relaunch_never_goes_to_the_shared_pool() {
         assert!(!shared_pool("codex",&json!({"bench_env":"clean"}),true));
         assert!(shared_pool("codex",&json!({"bench_env":"user"}),true),"o ambiente do usuário segue no pool");
+        assert!(!shared_pool("codex",&json!({"bench_env":"user_no_memory"}),true),"as -c da memória são do processo");
         assert!(shared_pool("codex",&json!({}),true));
         assert!(!shared_pool("codex",&json!({}),false),"pool desligado");
         assert!(!shared_pool("claude",&json!({}),true));

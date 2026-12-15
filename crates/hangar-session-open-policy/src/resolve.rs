@@ -852,9 +852,9 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
     Ok(model)
 }
 
-/// A sessão da bancada só existe sem terminal (o ambiente limpo é montado no lançador sem terminal). O limpo só no
-/// Claude e no Codex: o `agy acp` não desliga skills, instruções globais nem MCP do usuário, e o limpo não aceita
-/// o que traz de volta o ambiente de alguém (plugins escolhidos, Code Mode, Jev) nem o grupo da criadora.
+/// A sessão da bancada só existe sem terminal (o ambiente limpo é montado no lançador sem terminal). O limpo e o sem
+/// memória só no Claude e no Codex: o `agy acp` não desliga skills, instruções globais, MCP nem memória do usuário, e
+/// o limpo não aceita o que traz de volta o ambiente de alguém (plugins escolhidos, Code Mode, Jev) nem o grupo da criadora.
 fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headless: bool) -> Result<(), OpenError> {
     let Some(env) = request.bench_env else { return Ok(()) };
     if env == BenchEnv::Clean && !matches!(provider, AgentProvider::Claude | AgentProvider::Codex) {
@@ -862,9 +862,14 @@ fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headles
             format!("o ambiente limpo da bancada não existe no {}: ele não desliga as personalizações do usuário", provider.name()))
             .with_params(json!({"provider": provider.name()})));
     }
+    if env == BenchEnv::UserNoMemory && !matches!(provider, AgentProvider::Claude | AgentProvider::Codex) {
+        return Err(OpenError::new(400, "bench_no_memory_unsupported",
+            format!("o ambiente do usuário sem memória da bancada não existe no {}: ele não desliga a memória do usuário", provider.name()))
+            .with_params(json!({"provider": provider.name()})));
+    }
     let conflict = if !headless {
         Some("terminal")
-    } else if env == BenchEnv::User {
+    } else if env != BenchEnv::Clean {
         None
     } else if request.read_only {
         Some("read_only")

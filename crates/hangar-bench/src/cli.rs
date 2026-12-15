@@ -16,21 +16,23 @@ use crate::junit::Results;
 use crate::record::{self, RunFile, RunPaths, SuiteInfo};
 use crate::report;
 use crate::runner::{self, Plan, Summary, Timing};
-use crate::suite::{Case, Competitor, FORMAT, Suite, load_case, load_case_unvalidated};
+use crate::suite::{Case, Category, Competitor, FORMAT, Suite, load_case, load_case_unvalidated};
 
 const USAGE: &str = "hangar-server bench case check <caso> [--validate [--write] --repo <nome>=<clone>]\n\
 hangar-server bench grade <caso> --diff <patch> --repo <nome>=<clone> [--json]\n\
-hangar-server bench run --suite <dir> --competitors a,b --repo <nome>=<clone> [--cases x,y] [--env clean|user]\n\
-    [--parallel N] [--repeat N] [--max-usd N] [--allow-unestimated] [--keep-copies] [--competitors-file <arquivo>]\n\
+hangar-server bench run --suite <dir> --competitors a,b --repo <nome>=<clone> [--cases x,y] [--category back|front]\n\
+    [--env clean|user|user_no_memory] [--parallel N] [--repeat N] [--max-usd N] [--allow-unestimated] [--keep-copies] [--competitors-file <arquivo>]\n\
 hangar-server bench run --resume <run_id> [--repo <nome>=<clone>] [--parallel N]\n\
-hangar-server bench estimate --suite <dir> --competitors a,b [--cases x,y] [--repeat N] [--competitors-file <arquivo>]\n\
+hangar-server bench estimate --suite <dir> --competitors a,b [--cases x,y] [--category back|front] [--repeat N] [--competitors-file <arquivo>]\n\
 hangar-server bench report <run_id> [--json]\n\
   case check: confere o formato do caso (a pasta cases/<id> de uma suíte) e imprime o resumo\n\
     --validate  roda a nota na partida e com o solution.patch e confere as listas de [tests]\n\
     --write     grava as listas descobertas no case.toml\n\
   grade: nota de um diff qualquer (o JUnit decide; o código de saída do comando não)\n\
   run: abre uma sessão por caso × competidor no servidor desta máquina, dá a nota e grava em ~/.hangar/bench/runs\n\
-    --env        clean (padrão: sem plugins, skills, hooks e memórias do usuário) ou user\n\
+    --env        clean (padrão: sem plugins, skills, hooks e memórias do usuário), user ou user_no_memory\n\
+                 (o do usuário sem a memória de conversas antigas)\n\
+    --category   só os casos com essa category no case.toml (com --cases, a interseção)\n\
     --parallel   sessões vivas ao mesmo tempo (padrão 1)\n\
     --repeat     execuções de cada caso × competidor na mesma rodada, para medir a variação (padrão 1)\n\
     --max-usd    não começa se a estimativa passar disso (ou se houver execução sem base, salvo --allow-unestimated)\n\
@@ -53,15 +55,15 @@ pub fn cli(args: &[String], server: impl FnOnce() -> Result<(String, String), St
     };
     let words: Vec<&str> = parsed.positional.iter().map(String::as_str).collect();
     if !matches!(words.as_slice(), ["run"] | ["estimate"]) && parsed.run_flag_used() {
-        return usage_error("--suite, --competitors, --cases, --env, --parallel, --max-usd, --resume e afins são do run e do estimate");
+        return usage_error("--suite, --competitors, --cases, --category, --env, --parallel, --max-usd, --resume e afins são do run e do estimate");
     }
     match words.as_slice() {
         ["run"] => match &parsed.resume {
             Some(run_id) => {
-                if parsed.suite.is_some() || !parsed.competitors.is_empty() || !parsed.cases.is_empty() || parsed.env.is_some()
+                if parsed.suite.is_some() || !parsed.competitors.is_empty() || !parsed.cases.is_empty() || parsed.category.is_some() || parsed.env.is_some()
                     || parsed.repeat.is_some() || parsed.max_usd.is_some() || parsed.allow_unestimated || parsed.keep_copies || parsed.competitors_file.is_some()
                 {
-                    return usage_error("--resume só aceita --repo e --parallel: o resto vem do run.json");
+                    return usage_error("--resume só aceita --repo e --parallel: o resto (casos, categoria, competidores, ambiente) vem do run.json");
                 }
                 resume(run_id, &parsed, server)
             }
@@ -69,7 +71,7 @@ pub fn cli(args: &[String], server: impl FnOnce() -> Result<(String, String), St
         },
         ["estimate"] => {
             if parsed.resume.is_some() || parsed.env.is_some() || parsed.parallel.is_some() || parsed.keep_copies || parsed.max_usd.is_some() || parsed.allow_unestimated {
-                return usage_error("estimate aceita --suite, --competitors, --cases, --repeat e --competitors-file");
+                return usage_error("estimate aceita --suite, --competitors, --cases, --category, --repeat e --competitors-file");
             }
             estimate_only(&parsed)
         }
@@ -114,6 +116,7 @@ struct Args {
     competitors: Vec<String>,
     competitors_file: Option<PathBuf>,
     cases: Vec<String>,
+    category: Option<Category>,
     env: Option<BenchEnv>,
     parallel: Option<usize>,
     repeat: Option<u32>,
@@ -146,9 +149,13 @@ impl Args {
                 "--competitors" => parsed.competitors = list(&value("--competitors")?),
                 "--competitors-file" => parsed.competitors_file = Some(PathBuf::from(value("--competitors-file")?)),
                 "--cases" => parsed.cases = list(&value("--cases")?),
+                "--category" => {
+                    let text = value("--category")?;
+                    parsed.category = Some(Category::parse(&text).ok_or_else(|| format!("--category {text:?}: use back ou front"))?);
+                }
                 "--env" => {
                     let text = value("--env")?;
-                    parsed.env = Some(driver::parse_env(&text).ok_or_else(|| format!("--env {text:?}: use clean ou user"))?);
+                    parsed.env = Some(driver::parse_env(&text).ok_or_else(|| format!("--env {text:?}: use clean, user ou user_no_memory"))?);
                 }
                 "--parallel" => {
                     let text = value("--parallel")?;
@@ -180,7 +187,7 @@ impl Args {
 
     fn run_flag_used(&self) -> bool {
         self.suite.is_some() || !self.competitors.is_empty() || self.competitors_file.is_some() || !self.cases.is_empty()
-            || self.env.is_some() || self.parallel.is_some() || self.repeat.is_some() || self.max_usd.is_some() || self.allow_unestimated
+            || self.category.is_some() || self.env.is_some() || self.parallel.is_some() || self.repeat.is_some() || self.max_usd.is_some() || self.allow_unestimated
             || self.keep_copies || self.resume.is_some()
     }
 }
@@ -381,6 +388,16 @@ fn load_cases(suite: &Suite, wanted: &[String]) -> Result<Vec<Case>, String> {
     chosen.into_iter().map(|id| Case::load(&dir.join(id), suite).map_err(|error| error.to_string())).collect()
 }
 
+/// Os casos da categoria pedida; sem categoria pedida, todos.
+fn by_category(cases: Vec<Case>, category: Option<Category>) -> Result<Vec<Case>, String> {
+    let Some(category) = category else { return Ok(cases) };
+    let chosen: Vec<Case> = cases.into_iter().filter(|case| case.category == Some(category)).collect();
+    if chosen.is_empty() {
+        return Err(format!("nenhum caso selecionado é da categoria {}", category.as_str()));
+    }
+    Ok(chosen)
+}
+
 /// Os competidores pedidos, na ordem pedida.
 fn pick_competitors(file: &Path, wanted: &[String]) -> Result<Vec<Competitor>, String> {
     if wanted.is_empty() {
@@ -398,16 +415,16 @@ fn pick_competitors(file: &Path, wanted: &[String]) -> Result<Vec<Competitor>, S
         .collect()
 }
 
-/// Suíte, casos e competidores do `run` e do `estimate`. `env`: o ambiente do `run`; no limpo, o competidor
-/// cujo harness não o tem é recusado aqui, antes de qualquer cópia ou `setup`.
+/// Suíte, casos e competidores do `run` e do `estimate`. `env`: o ambiente do `run`; o competidor cujo harness
+/// não o tem é recusado aqui, antes de qualquer cópia ou `setup`.
 fn load_selection(parsed: &Args, root: &Path, env: Option<BenchEnv>) -> Result<(Suite, Vec<Case>, Vec<Competitor>), String> {
     let suite_dir = parsed.suite.as_deref().ok_or("falta --suite <dir>")?;
     let suite = Suite::load(&canonical(suite_dir)?).map_err(|error| error.to_string())?;
-    let cases = load_cases(&suite, &parsed.cases)?;
+    let cases = by_category(load_cases(&suite, &parsed.cases)?, parsed.category)?;
     let file = parsed.competitors_file.clone().unwrap_or_else(|| root.join("competitors.toml"));
     let competitors = pick_competitors(&file, &parsed.competitors)?;
-    if env == Some(BenchEnv::Clean)
-        && let Some(refusal) = competitors.iter().find_map(driver::clean_unsupported)
+    if let Some(env) = env
+        && let Some(refusal) = competitors.iter().find_map(|competitor| driver::env_unsupported(env, competitor))
     {
         return Err(refusal);
     }
@@ -535,6 +552,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
             cases: cases.iter().map(|case| case.id.clone()).collect(),
             competitors: competitors.iter().map(record::competitor_snapshot).collect(),
             env: env.name(),
+            category: parsed.category.map(Category::as_str),
             repos: repos.iter().map(|(name, clone)| (name.clone(), clone.to_string_lossy().into_owned())).collect(),
             parallel,
             repeat,
@@ -770,6 +788,7 @@ fn summary(suite: &Suite, case: &Case) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "caso {} válido (suíte {:?})", case.id, suite.name);
     let _ = writeln!(out, "  commit       {} (repo {})", case.short_commit(), case.repo);
+    let _ = writeln!(out, "  categoria    {}", case.category.map_or("nenhuma", Category::as_str));
     let _ = writeln!(out, "  escondidos   {}{}", case.hidden.len(), file_list(&case.hidden));
     let _ = writeln!(out, "  auxiliares   {}{}", case.helpers.len(), file_list(&case.helpers));
     let _ = writeln!(out, "  novos        {}", case.tests.new.len());
@@ -809,7 +828,10 @@ mod tests {
         ))
         .unwrap();
         case.hidden = vec![PathBuf::from("tests").join("test_x.py")];
+        assert!(summary(&suite, &case).contains("  categoria    nenhuma\n"), "{}", summary(&suite, &case));
+        case.category = Some(Category::Back);
         let text = summary(&suite, &case);
+        assert!(text.contains("  categoria    back\n"), "{text}");
         assert!(text.contains("commit       0123456789ab (repo app)"), "{text}");
         assert!(text.contains("escondidos   1: tests"), "{text}");
         assert!(text.contains("auxiliares   0\n"), "{text}");
@@ -870,9 +892,32 @@ mod tests {
         assert_eq!((parsed.competitors.as_slice(), parsed.cases.as_slice()), (ids(&["a", "b"]).as_slice(), ids(&["X"]).as_slice()));
         assert_eq!((parsed.env, parsed.parallel, parsed.max_usd), (Some(BenchEnv::User), Some(2), Some(3.5)));
         assert!(parsed.allow_unestimated && parsed.keep_copies && parsed.run_flag_used());
-        assert!(Args::parse(&ids(&["run", "--env", "sujo"])).unwrap_err().contains("clean ou user"));
+        assert!(Args::parse(&ids(&["run", "--env", "sujo"])).unwrap_err().contains("clean, user ou user_no_memory"));
+        assert_eq!(Args::parse(&ids(&["run", "--env", "user_no_memory"])).unwrap().env, Some(BenchEnv::UserNoMemory));
         assert!(Args::parse(&ids(&["run", "--parallel", "0"])).unwrap_err().contains("maior que 0"));
         assert!(!Args::parse(&ids(&["grade", "x", "--repo", "a=/c"])).unwrap().run_flag_used());
+    }
+
+    #[test]
+    fn category_parses_filters_and_stays_out_of_resume() {
+        let parsed = Args::parse(&ids(&["run", "--category", "front"])).unwrap();
+        assert_eq!(parsed.category, Some(Category::Front));
+        assert!(parsed.run_flag_used());
+        assert!(Args::parse(&ids(&["run", "--category", "meio"])).unwrap_err().contains("use back ou front"));
+        let case = |id: &str, category: Option<Category>| {
+            let mut case: Case = toml::from_str(CASE).unwrap();
+            case.id = id.into();
+            case.category = category;
+            case
+        };
+        let cases = vec![case("A", Some(Category::Back)), case("B", Some(Category::Front)), case("C", None)];
+        let ids_of = |cases: Vec<Case>| cases.into_iter().map(|case| case.id).collect::<Vec<_>>();
+        assert_eq!(ids_of(by_category(cases.clone(), None).unwrap()), ["A", "B", "C"]);
+        assert_eq!(ids_of(by_category(cases, Some(Category::Back)).unwrap()), ["A"]);
+        let error = by_category(vec![case("C", None)], Some(Category::Front)).unwrap_err();
+        assert!(error.contains("nenhum caso") && error.contains("front"), "{error}");
+        assert_eq!(cli(&ids(&["run", "--resume", "r1", "--category", "back"]), || Err("sem servidor".into())), ExitCode::from(2));
+        assert_eq!(cli(&ids(&["report", "r1", "--category", "back"]), || Err("sem servidor".into())), ExitCode::from(2));
     }
 
     #[test]

@@ -17,6 +17,7 @@ use crate::error::ExecError;
 use crate::grade;
 use crate::junit::Results;
 use crate::leak::{self, Patterns};
+use crate::quota;
 use crate::record::{EffectiveRecord, EventLog, EventSummary, FileChange, Record, RunPaths, exec_id, graded, session_name};
 use crate::suite::{Case, Competitor, Harness, Suite};
 use crate::usage::{self, EffortCheck};
@@ -285,6 +286,7 @@ pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTree
         opening: Mutex::new(BTreeSet::new()),
         unconfirmed: Mutex::new(BTreeSet::new()),
     });
+    quota::record(shared.driver.as_ref(), &plan.paths.run_file(), quota::Phase::Start).await;
     let mut queue: VecDeque<Exec> = plan_execs(&plan).into_iter().filter(|exec| !skip.contains(&exec.id)).collect();
     let total = queue.len();
     let mut summary = Summary::default();
@@ -334,7 +336,7 @@ pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTree
             closed = close_late_open(shared.driver.as_ref(), &name, &plan.timing).await;
         }
         shared.events.emit("session_closed", &exec, json!({"session": name, "result": closed_label(&closed), "phase": "interrupt"}));
-        if !matches!(closed, Closed::Closed | Closed::Gone) {
+        if !matches!(closed, Closed::Confirmed | Closed::Gone) {
             summary.left_open.push(name);
             continue;
         }
@@ -352,6 +354,7 @@ pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTree
         }
     }
     remove_if_empty(&plan.paths.run_work_dir());
+    quota::record(shared.driver.as_ref(), &plan.paths.run_file(), quota::Phase::End).await;
     Ok(summary)
 }
 
@@ -375,7 +378,7 @@ fn result_line(result: &ExecResult) -> String {
 
 fn closed_label(closed: &Closed) -> String {
     match closed {
-        Closed::Closed => "closed".to_owned(),
+        Closed::Confirmed => "closed".to_owned(),
         Closed::Gone => "gone".to_owned(),
         Closed::KillUnconfirmed => "kill_unconfirmed".to_owned(),
         Closed::Failed(detail) => format!("failed: {detail}"),
@@ -525,6 +528,7 @@ async fn run_exec<D: Driver>(shared: Arc<Shared<D>>, exec: Exec) -> ExecResult {
     let exec_dir = plan.paths.exec_dir(&exec.id);
     let work = plan.paths.work_dir(&exec.id);
     let mut record = Record::new(&plan.paths.run_id, &exec.id, &case.id, exec.repeat, competitor, plan.env.name());
+    record.category = case.category.map(crate::suite::Category::as_str);
     record.effective = EffectiveRecord {
         code_mode: (plan.env == BenchEnv::Clean).then_some(false),
         cli_version: plan.versions.get(competitor.harness.as_str()).cloned().flatten(),
@@ -643,6 +647,7 @@ impl<D: Driver> ExecRun<'_, D> {
         if plan.env == BenchEnv::Clean && !opened.env_left_on.is_empty() {
             self.record.env = "clean_partial".to_owned();
         }
+        self.record.account.clone_from(&opened.account);
         self.record.env_left_on.clone_from(&opened.env_left_on);
         self.record.env_removed.clone_from(&opened.env_removed);
         self.emit("session_opened", json!({"session": name, "env": self.record.env, "env_left_on": opened.env_left_on,
@@ -700,7 +705,7 @@ impl<D: Driver> ExecRun<'_, D> {
         }
         self.emit("session_closed", json!({"session": name, "result": closed_label(&closed)}));
         match closed {
-            Closed::Closed | Closed::Gone => {
+            Closed::Confirmed | Closed::Gone => {
                 shared.live().remove(name);
             }
             Closed::KillUnconfirmed | Closed::Failed(_) => {
@@ -943,6 +948,8 @@ mod tests {
         peak: AtomicUsize,
         /// Sinal para o "Ctrl+C" do teste: uma sessão `hang` abriu.
         hang_opened: tokio::sync::Notify,
+        /// As respostas de `GET /api/cotas`, em ordem; acabaram, o servidor não responde.
+        quotas: Mutex<VecDeque<Result<Value, DriverError>>>,
     }
 
     impl FakeDriver {
@@ -994,7 +1001,7 @@ mod tests {
             if late {
                 return Err(DriverError::Unknown("sem resposta em 180 s".into()));
             }
-            Ok(Opened { name, jsonl: Some(jsonl), env_left_on: Vec::new(), env_removed: Vec::new() })
+            Ok(Opened { name, jsonl: Some(jsonl), env_left_on: Vec::new(), env_removed: Vec::new(), account: Some("claude:/contas/a".into()) })
         }
 
         async fn list(&self) -> Result<Vec<Row>, DriverError> {
@@ -1048,9 +1055,13 @@ mod tests {
                 return Closed::Gone;
             }
             match sessions.remove(name) {
-                Some(_) => Closed::Closed,
+                Some(_) => Closed::Confirmed,
                 None => Closed::Gone,
             }
+        }
+
+        async fn quotas(&self) -> Result<Value, DriverError> {
+            self.quotas.lock().unwrap().pop_front().unwrap_or_else(|| Err(DriverError::Unknown("sem resposta".into())))
         }
     }
 
@@ -1103,6 +1114,33 @@ mod tests {
         run(driver.clone(), plan.clone(), &BTreeSet::new(), std::future::pending()).await.unwrap()
     }
 
+    /// A cota de 7 dias no começo e no fim da rodada; a leitura que falha fica com o motivo e a rodada segue. A
+    /// retomada regrava só a do fim.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_run_reads_the_7d_quota_at_start_and_end_and_a_failure_does_not_stop_it() {
+        let toy = toy::standard();
+        let plan = make_plan(&toy, vec![competitor("cc", "solve", None)], 1, false);
+        std::fs::create_dir_all(plan.paths.run_dir()).unwrap();
+        std::fs::write(plan.paths.run_file(), json!({"run_id": "abc123-20261214-120000", "env": "clean"}).to_string()).unwrap();
+        let rows = |pct: f64| json!([{"id": "claude:/contas/a", "label": "a", "provedor": "claude", "estado": "lida", "ativa": false,
+            "janelas": [{"rotulo": "7d", "pct": pct, "reset_ts": 900.0}]}]);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        *driver.quotas.lock().unwrap() = VecDeque::from([Ok(rows(40.0)), Err(DriverError::Unknown("caiu".into()))]);
+        let summary = run_all(&driver, &plan).await;
+        assert_eq!(summary.results[0].status, Some("ok"));
+        let run_json = || serde_json::from_str::<Value>(&std::fs::read_to_string(plan.paths.run_file()).unwrap()).unwrap();
+        let run_file = run_json();
+        assert_eq!(run_file["quota"]["start"]["accounts"][0]["pct_7d"], 40.0, "{run_file}");
+        assert!(run_file["quota"]["end"]["error"].as_str().is_some_and(|error| error.contains("caiu")), "{run_file}");
+        assert_eq!(record_of(&plan, "TOY-1__cc")["account"], "claude:/contas/a", "a conta que a abertura disse");
+
+        *driver.quotas.lock().unwrap() = VecDeque::from([Ok(rows(55.0))]);
+        run(driver.clone(), plan.clone(), &BTreeSet::from(["TOY-1__cc".to_owned()]), std::future::pending()).await.unwrap();
+        let run_file = run_json();
+        assert_eq!((&run_file["quota"]["start"]["accounts"][0]["pct_7d"], &run_file["quota"]["end"]["accounts"][0]["pct_7d"]),
+            (&json!(40.0), &json!(55.0)), "{run_file}");
+    }
+
     #[test]
     fn queue_interleaves_competitors_case_by_case() {
         let toy = toy::standard();
@@ -1118,12 +1156,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn solved_execution_leaves_a_complete_record_and_no_copy() {
         let toy = toy::standard();
-        let plan = make_plan(&toy, vec![competitor("cc", "solve", Some("high"))], 1, false);
+        let mut plan = Arc::into_inner(make_plan(&toy, vec![competitor("cc", "solve", Some("high"))], 1, false)).unwrap();
+        plan.cases[0].category = Some(crate::suite::Category::Back);
+        let plan = Arc::new(plan);
         let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
         let summary = run_all(&driver, &plan).await;
         assert_eq!(summary.results, [ExecResult { exec_id: "TOY-1__cc".into(), status: Some("ok"), pct: Some(100.0), error: None }]);
         let record = record_of(&plan, "TOY-1__cc");
         assert_eq!(record["status"], "ok");
+        assert_eq!(record["category"], "back", "a categoria do caso vai no registro");
         assert_eq!(record["score"], json!({"new_ok": 2, "new_total": 2, "pct": 100.0, "regressions": 0, "missing_ids": 0}));
         assert_eq!(record["files_changed"], json!([{"path": "dobro.txt", "status": "A"}, {"path": "soma.txt", "status": "M"}]));
         assert_eq!(record["tokens"], json!({"input": 10, "cache_read": 100, "cache_write": 0, "output": 5}));
@@ -1365,6 +1406,7 @@ mod tests {
             }
             async fn history(&self, _: &str) -> Result<Vec<Value>, DriverError> { unreachable!() }
             async fn close(&self, _: &str) -> Closed { unreachable!() }
+            async fn quotas(&self) -> Result<Value, DriverError> { unreachable!() }
         }
         let row = |state: &str| Ok(vec![Row { name: "s".into(), state: state.into(), jsonl: Some("/t.jsonl".into()), ..Row::default() }]);
         // Idle sem ter trabalhado não termina; 503 no meio não derruba.

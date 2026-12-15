@@ -1531,8 +1531,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `AGENTS.override.md` ou `AGENTS.md` não vazio no `CODEX_HOME`, `codex_user_config` com `config.toml`, `codex_mcp:<nome>` para
   o MCP com nome fora de `[A-Za-z0-9_-]`, que o `-c` não alcança) e `env_removed`
   (`codex_project_hooks`).
+  `bench_env: "user_no_memory"` é o ambiente do usuário (`user`: settings, plugins, MCP, skills, instruções globais)
+  só sem a memória de conversas antigas. Claude: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` e sem `HANGAR_MEMORY_BETA` (a
+  memória privada do Hangar põe na conversa o resumo das notas na partida e as lembranças a cada turno, pelos hooks).
+  Codex: as `-c` do usuário (o 1M de contexto do Hangar) mais `features.memories=false` e
+  `features.external_agent_memory_import=false`, sem os hooks de lembrança da memória do Hangar no `thread/start`, e
+  fora do app-server compartilhado como o limpo (as `-c` são do processo; `pool_launch_env` recusa com
+  `launch_bench_no_memory_pool`). Nos dois, a memória do Hangar recusa a sessão também pelas tools (`memory_*` do
+  MCP e `hangar-send --memory` saem `memory_disabled`). Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
+  desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
 
 ## Ambiente limpo da bancada (14/12/2026)
+
+Existe também o `user_no_memory` (ambiente do usuário sem memória): a rodada comparativa no ambiente do dono sem que a memória de conversas antigas (do harness e do Hangar) entre na nota.
 
 Na primeira rodada ao vivo (15/12/2026) a cópia do agente estava em `~/.hangar/bench/work`, e o `~/.claude/CLAUDE.md` do usuário entrou no Claude limpo como instrução de projeto (anexo `instructions` com `"type":"Project"`), porque o Claude Code lê o `.claude/CLAUDE.md` das pastas acima do diretório de trabalho. Com a cópia em `/var/tmp/hangar-bench-<uid>` o anexo some, e o custo do mesmo caso no haiku caiu de US$ 0,0084 para US$ 0,0026.
 

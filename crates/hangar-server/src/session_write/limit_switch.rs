@@ -2543,7 +2543,7 @@ mod tests {
     /// A sessão da bancada para no limite e no login recusado: nada reabre, nenhuma conta troca e nenhum "continue" sai.
     #[tokio::test]
     async fn a_bench_session_stays_at_the_limit_and_at_a_refused_login() {
-        for env in [crate::session_open::BenchEnv::Clean, crate::session_open::BenchEnv::User] {
+        for env in [crate::session_open::BenchEnv::Clean, crate::session_open::BenchEnv::User, crate::session_open::BenchEnv::UserNoMemory] {
             let fake = Fake::new("/a", vec![quota("/a", 100.0), quota("/c", 10.0)]);
             fake.spec.lock().unwrap().bench_env = Some(env);
             let switcher = Switcher::default();

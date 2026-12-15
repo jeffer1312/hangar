@@ -667,6 +667,13 @@ pub(crate) async fn for_agent(
     {
         return Err(Error::UnknownProject);
     }
+    let (owned_home, owned_name) = (home.clone(), name.clone());
+    if tokio::task::spawn_blocking(move || bench_without_memory(&owned_home, &owned_name))
+        .await
+        .unwrap_or(false)
+    {
+        return Err(Error::Disabled);
+    }
     let life = crate::login_guests::gate::fresh_session_life(&st, &name)
         .await
         .ok_or(Error::UnknownProject)?;
@@ -685,6 +692,15 @@ pub(crate) async fn for_agent(
         return Err(Error::UnknownProject);
     }
     execute(st, &name, &life, action, Caller::Agent { key, sid }).await
+}
+
+/// A bancada que mede sem memória de conversas antigas não lê nem grava a do Hangar, nem pelas tools.
+fn bench_without_memory(home: &Path, name: &str) -> bool {
+    crate::session_open::record::live(home, name)
+        .ok()
+        .flatten()
+        .and_then(|spec| spec.bench_env)
+        .is_some_and(crate::session_open::BenchEnv::memory_off)
 }
 
 async fn execute(

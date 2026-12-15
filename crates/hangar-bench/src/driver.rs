@@ -9,21 +9,26 @@ pub(crate) use hangar_session_open_policy::BenchEnv;
 
 use crate::suite::{Competitor, Harness};
 
-/// `clean` ou `user`, pelo mesmo nome que o servidor lê.
+/// `clean`, `user` ou `user_no_memory`, pelo mesmo nome que o servidor lê.
 pub(crate) fn parse_env(value: &str) -> Option<BenchEnv> {
-    [BenchEnv::Clean, BenchEnv::User].into_iter().find(|env| env.name() == value)
+    [BenchEnv::Clean, BenchEnv::User, BenchEnv::UserNoMemory].into_iter().find(|env| env.name() == value)
 }
 
-/// O ambiente limpo só existe no Claude e no Codex: o `agy acp` não desliga as personalizações do usuário. Mesma
-/// recusa do servidor (`bench_clean_unsupported`), dada antes de montar cópia e rodar `setup`.
-pub(crate) fn clean_unsupported(competitor: &Competitor) -> Option<String> {
-    (competitor.harness == Harness::Antigravity).then(|| {
-        format!(
-            "bench_clean_unsupported: o ambiente limpo da bancada não existe no {}: ele não desliga as personalizações do usuário \
-             (competidor {:?}; use --env user)",
-            competitor.harness, competitor.id
-        )
-    })
+/// O limpo e o sem memória só existem no Claude e no Codex: o `agy acp` não desliga as personalizações nem a memória
+/// do usuário. Mesma recusa do servidor, dada antes de montar cópia e rodar `setup`.
+pub(crate) fn env_unsupported(env: BenchEnv, competitor: &Competitor) -> Option<String> {
+    if competitor.harness != Harness::Antigravity {
+        return None;
+    }
+    let (code, what, why) = match env {
+        BenchEnv::User => return None,
+        BenchEnv::Clean => ("bench_clean_unsupported", "o ambiente limpo", "as personalizações"),
+        BenchEnv::UserNoMemory => ("bench_no_memory_unsupported", "o ambiente do usuário sem memória", "a memória"),
+    };
+    Some(format!(
+        "{code}: {what} da bancada não existe no {}: ele não desliga {why} do usuário (competidor {:?}; use --env user)",
+        competitor.harness, competitor.id
+    ))
 }
 
 /// O que a abertura devolveu e a rodada grava.
@@ -35,6 +40,9 @@ pub(crate) struct Opened {
     /// O que o ambiente limpo não desligou e o que saiu além do pedido.
     pub env_left_on: Vec<String>,
     pub env_removed: Vec<String>,
+    /// A conta que a sessão usou, pelo id da lista de cotas (`claude:<config_dir>`, `codex:<CODEX_HOME>`); nula
+    /// quando a abertura não diz (Claude na conta padrão).
+    pub account: Option<String>,
 }
 
 /// Os campos da linha de `GET /api/sessions` que a espera lê.
@@ -52,7 +60,8 @@ pub(crate) struct Row {
 /// Fim do `DELETE`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Closed {
-    Closed,
+    /// O servidor confirmou o fechamento.
+    Confirmed,
     /// O servidor não conhecia o nome: já estava fechada.
     Gone,
     /// 500 `session_kill_unconfirmed`: o processo pode seguir vivo; a cópia fica.
@@ -84,6 +93,8 @@ pub(crate) trait Driver: Send + Sync + 'static {
     /// Eventos do chat (`ChatEvent`) da conversa inteira, sem reabrir a sessão.
     fn history(&self, name: &str) -> impl Future<Output = Result<Vec<Value>, DriverError>> + Send;
     fn close(&self, name: &str) -> impl Future<Output = Closed> + Send;
+    /// As linhas de `GET /api/cotas`, a lista que as telas usam para sugerir conta.
+    fn quotas(&self) -> impl Future<Output = Result<Value, DriverError>> + Send;
 }
 
 /// Tudo que o pedido de abertura precisa além do competidor.
@@ -154,7 +165,14 @@ pub(crate) fn parse_opened(body: &Value) -> Result<Opened, String> {
         jsonl: body["jsonl"].as_str().filter(|path| !path.is_empty()).map(str::to_owned),
         env_left_on: list("env_left_on"),
         env_removed: list("env_removed"),
+        account: opened_account(body),
     })
+}
+
+/// O id da conta na lista de cotas: `conta` já vem nele (Codex, motor); o Claude, pelo `config_dir`.
+fn opened_account(body: &Value) -> Option<String> {
+    let text = |key: &str| body[key].as_str().filter(|value| !value.is_empty());
+    text("conta").map(str::to_owned).or_else(|| text("config_dir").map(|dir| format!("claude:{dir}")))
 }
 
 /// Lê as linhas da lista; linha sem nome é ignorada.
@@ -194,7 +212,7 @@ fn refusal(status: u16, bytes: &[u8]) -> DriverError {
 /// Fechamento: 404 é sessão que já não existe; 500 `session_kill_unconfirmed` fica à parte.
 fn closed_from(result: Result<Value, DriverError>) -> Closed {
     match result {
-        Ok(_) => Closed::Closed,
+        Ok(_) => Closed::Confirmed,
         Err(DriverError::Refused { status: 404, .. }) => Closed::Gone,
         Err(DriverError::Refused { code: Some(code), .. }) if code == "session_kill_unconfirmed" => Closed::KillUnconfirmed,
         Err(error) => Closed::Failed(error.to_string()),
@@ -294,6 +312,13 @@ impl Driver for HttpDriver {
         };
         closed_from(result)
     }
+
+    async fn quotas(&self) -> Result<Value, DriverError> {
+        let mut url = self.url(&["api", "cotas"])?;
+        // A leitura nova, como o Atualizar das telas: o cache pode ser de antes da rodada.
+        url.query_pairs_mut().append_pair("forcar", "1");
+        self.call(self.client.get(url), READ_TIMEOUT).await
+    }
 }
 
 /// O texto da última resposta do agente na conversa; sem resposta, vazio.
@@ -365,9 +390,25 @@ mod tests {
     #[test]
     fn env_names_are_the_server_ones_and_clean_refuses_antigravity() {
         assert_eq!((parse_env("clean"), parse_env("user"), parse_env("sujo")), (Some(BenchEnv::Clean), Some(BenchEnv::User), None));
-        let refusal = clean_unsupported(&competitor(Harness::Antigravity)).unwrap();
+        assert_eq!(parse_env("user_no_memory"), Some(BenchEnv::UserNoMemory));
+        let refusal = env_unsupported(BenchEnv::Clean, &competitor(Harness::Antigravity)).unwrap();
         assert!(refusal.starts_with("bench_clean_unsupported: o ambiente limpo da bancada não existe no antigravity"), "{refusal}");
-        assert_eq!(clean_unsupported(&competitor(Harness::Codex)), None);
+        assert_eq!(env_unsupported(BenchEnv::Clean, &competitor(Harness::Codex)), None);
+    }
+
+    /// Sem memória: só Claude e Codex sabem desligar a memória; o ambiente do usuário existe em todos.
+    #[test]
+    fn the_user_env_without_memory_refuses_antigravity_and_keeps_the_user_choices() {
+        let refusal = env_unsupported(BenchEnv::UserNoMemory, &competitor(Harness::Antigravity)).unwrap();
+        assert!(refusal.starts_with("bench_no_memory_unsupported: o ambiente do usuário sem memória da bancada não existe no antigravity"), "{refusal}");
+        assert!(refusal.contains("--env user"), "{refusal}");
+        for harness in [Harness::Claude, Harness::Codex] {
+            assert_eq!(env_unsupported(BenchEnv::UserNoMemory, &competitor(harness)), None);
+        }
+        assert_eq!(env_unsupported(BenchEnv::User, &competitor(Harness::Antigravity)), None);
+        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor(Harness::Claude), env: BenchEnv::UserNoMemory, prompt: "p" });
+        assert_eq!(body["bench_env"], "user_no_memory");
+        assert!(body.get("code_mode").is_none() && body.get("jev").is_none(), "Code Mode e Jev ficam com os padrões do usuário");
     }
 
     #[test]
@@ -376,9 +417,19 @@ mod tests {
             "env_left_on": ["codex_global_instructions"], "env_removed": ["codex_project_hooks"]})).unwrap();
         assert_eq!(opened, Opened {
             name: "b".into(), jsonl: None,
-            env_left_on: vec!["codex_global_instructions".into()], env_removed: vec!["codex_project_hooks".into()],
+            env_left_on: vec!["codex_global_instructions".into()], env_removed: vec!["codex_project_hooks".into()], account: None,
         });
         assert!(parse_opened(&json!({"ok": true})).is_err());
+    }
+
+    /// A conta usada sai no formato do id da lista de cotas: a do Codex (e a do motor) vem pronta em `conta`, a do
+    /// Claude pelo `config_dir`.
+    #[test]
+    fn opened_names_the_account_by_its_quota_id() {
+        let account = |body: Value| parse_opened(&body).unwrap().account;
+        assert_eq!(account(json!({"name": "b", "conta": "codex:/h/.codex", "config_dir": null})).as_deref(), Some("codex:/h/.codex"));
+        assert_eq!(account(json!({"name": "b", "conta": null, "config_dir": "/h/.claude-x"})).as_deref(), Some("claude:/h/.claude-x"));
+        assert_eq!(account(json!({"name": "b", "conta": "", "config_dir": null})), None);
     }
 
     #[test]
@@ -397,7 +448,7 @@ mod tests {
         assert_eq!(closed_from(refused(500, Some("session_kill_unconfirmed"))), Closed::KillUnconfirmed);
         assert_eq!(closed_from(refused(404, Some("erro_sessao_inexistente"))), Closed::Gone);
         assert!(matches!(closed_from(refused(500, Some("outro"))), Closed::Failed(_)));
-        assert_eq!(closed_from(Ok(json!({"ok": true}))), Closed::Closed);
+        assert_eq!(closed_from(Ok(json!({"ok": true}))), Closed::Confirmed);
     }
 
     #[test]

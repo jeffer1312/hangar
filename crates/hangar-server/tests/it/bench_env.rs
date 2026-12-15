@@ -53,6 +53,16 @@ fn the_clean_claude_launch_drops_what_belongs_to_the_user() {
     assert!(!clean.env.contains_key("HANGAR_PLUGIN_URL") && clean.env["HANGAR_CLAUDE_SETTINGS"].is_empty());
     assert_eq!(clean.env.get("HANGAR_JEV").map(String::as_str), Some("off"));
 
+    // Sem memória: o ambiente do usuário inteiro, só com a memória automática e a do Hangar desligadas.
+    let no_memory = launch(Some("user_no_memory"));
+    assert!(has_pair(&no_memory.program, "--setting-sources", "user,project,local"), "{:?}", no_memory.program);
+    assert!(no_memory.program.iter().any(|a| a == "--plugin-dir") && no_memory.program.iter().any(|a| a == "--settings"));
+    assert!(!no_memory.program.iter().any(|a| a == "--strict-mcp-config"), "{:?}", no_memory.program);
+    assert_eq!(no_memory.env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY").map(String::as_str), Some("1"));
+    assert!(!no_memory.env.contains_key("HANGAR_MEMORY_BETA"), "a memória do Hangar injeta notas antigas pelos hooks");
+    assert!(!no_memory.env.contains_key("HANGAR_PREVIOUS_AUTO_MEMORY"));
+    assert!(no_memory.env.contains_key("HANGAR_PLUGIN_URL") && !no_memory.env["HANGAR_CLAUDE_SETTINGS"].is_empty());
+
     // O ambiente do usuário e a sessão normal sobem como sempre.
     for bench in [Some("user"), None] {
         let normal = launch(bench);
@@ -128,6 +138,20 @@ fn the_clean_codex_launch_turns_off_the_user_config_and_says_what_stayed() {
     assert_eq!((left_on, removed), (vec!["codex_global_instructions".to_owned(), "codex_user_config".to_owned()], vec!["codex_project_hooks"]));
     let (left_on, removed) = codex_launch::clean_gaps(&home.join("vazio"));
     assert!(left_on.is_empty() && removed == ["codex_project_hooks"]);
+
+    // Sem memória: as `-c` do ambiente do usuário mais as duas da memória, e fora do pool (as `-c` são do processo).
+    let no_memory = codex_launch::launch_env(&base, &sidecars, &meta(Some("user_no_memory"))).unwrap().program;
+    for flag in ["features.memories=false", "features.external_agent_memory_import=false"] {
+        assert!(has_pair(&no_memory, "-c", flag), "{flag}: {no_memory:?}");
+    }
+    assert!(no_memory.iter().any(|a| a.starts_with("model_context_window")), "o resto do ambiente do usuário fica: {no_memory:?}");
+    assert!(!no_memory.iter().any(|a| a == "features.hooks=false" || a.starts_with("skills.config") || a.starts_with("mcp_servers.")),
+        "{no_memory:?}");
+    assert!(codex_launch::thread_config(&meta(Some("user_no_memory"))).unwrap().contains_key("mcp_servers.hangar.http_headers.X-Hangar-Key"),
+        "o MCP hangar do usuário fica");
+    let refused = codex_launch::pool_launch_env(&base, &sidecars, &meta(Some("user_no_memory"))).unwrap_err();
+    assert_eq!(refused.code, "launch_bench_no_memory_pool");
+    assert!(!codex_launch::shared_pool("codex", &meta(Some("user_no_memory")), true));
 
     for bench in [Some("user"), None] {
         let normal = codex_launch::launch_env(&base, &sidecars, &meta(bench)).unwrap().program;

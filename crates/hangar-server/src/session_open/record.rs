@@ -417,7 +417,8 @@ mod tests {
         let codex_dir = crate::runtime::codex_sidecar::dir(home.path());
         std::fs::create_dir_all(&claude_dir).unwrap();
         std::fs::create_dir_all(&codex_dir).unwrap();
-        for (bench, expected) in [(Some("clean"), Some(BenchEnv::Clean)), (Some("user"), Some(BenchEnv::User)), (None, None)] {
+        for (bench, expected) in [(Some("clean"), Some(BenchEnv::Clean)), (Some("user"), Some(BenchEnv::User)),
+            (Some("user_no_memory"), Some(BenchEnv::UserNoMemory)), (None, None)] {
             let mut claude = json!({"name": "bc", "key": "e".repeat(32), "cwd": "/work", "session_id": "00000000-0000-4000-8000-000000000004"});
             let mut codex = json!({"name": "bx", "key": "f".repeat(32), "cwd": "/work", "headless": true, "thread_id": "t1"});
             if let Some(bench) = bench { claude["bench_env"] = json!(bench); codex["bench_env"] = json!(bench); }

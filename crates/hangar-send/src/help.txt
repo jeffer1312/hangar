@@ -116,11 +116,13 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  --code-mode / --sem-code-mode liga ou desliga o Code Mode do
                                  Claude Code naquela sessão (só claude). Sem nenhum dos dois vale
                                  o padrão do servidor (tela Beta).
-                                 --bench-env <clean|user> abre uma sessão da bancada (só sem
-                                 terminal): para no limite sem trocar de conta e não continua
-                                 sozinha. clean (claude ou codex) sobe sem MCP, plugins, skills,
-                                 hooks e memória do usuário; o que o harness não desliga sai como
-                                 aviso. Abre nesta máquina.
+                                 --bench-env <clean|user|user_no_memory> abre uma sessão da
+                                 bancada (só sem terminal): para no limite sem trocar de conta e
+                                 não continua sozinha. clean (claude ou codex) sobe sem MCP,
+                                 plugins, skills, hooks e memória do usuário; o que o harness não
+                                 desliga sai como aviso. user_no_memory (claude ou codex) é o
+                                 ambiente do usuário sem a memória de conversas antigas (a do
+                                 agente e a do Hangar). Abre nesta máquina.
                                  --link liga a sessão nova a esta: entra no grupo desta sem aviso,
                                  aparece na linha de subagentes, pode ser interrompida por esta e
                                  a resposta final da tarefa volta sozinha como [de: <filha>] (só

@@ -18,6 +18,7 @@ use crate::record::graded;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Exec {
     pub case: String,
+    pub category: Option<String>,
     pub competitor: CompetitorInfo,
     /// Qual repetição do par (`--repeat`); registro sem o campo é a única.
     pub repeat: u64,
@@ -38,6 +39,8 @@ pub(crate) struct Exec {
     pub cost_null_reason: Option<String>,
     pub effective_model: Option<String>,
     pub leak_suspects: Vec<LeakOut>,
+    /// O id da lista de cotas da conta que a sessão usou.
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -110,6 +113,7 @@ pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
         .unwrap_or_default();
     Some(Exec {
         case: record["case"].as_str()?.to_owned(),
+        category: text_of(&record["category"]),
         competitor: CompetitorInfo::from_value(&record["competitor"])?,
         repeat: record["repeat"].as_u64().unwrap_or(1),
         env: text_of(&record["env"]).unwrap_or_else(|| "?".to_owned()),
@@ -127,6 +131,7 @@ pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
         cost_null_reason: text_of(&record["cost"]["null_reason"]),
         effective_model: text_of(&record["effective"]["model"]),
         leak_suspects,
+        account: text_of(&record["account"]),
     })
 }
 
@@ -320,6 +325,8 @@ pub(crate) struct Cell {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct CaseRow {
     pub case: String,
+    /// `back`, `front` ou nulo.
+    pub category: Option<String>,
     /// Por id de competidor; competidor sem registro no caso fica de fora.
     pub cells: BTreeMap<String, Cell>,
 }
@@ -346,12 +353,84 @@ pub(crate) struct LeakRow {
 pub(crate) struct Report {
     pub run_id: String,
     pub env: Option<String>,
+    /// O `--category` da rodada; nulo = todas.
+    pub category: Option<String>,
+    /// Cota de 7 dias de cada conta usada, no começo e no fim da rodada.
+    pub quota: QuotaBoard,
     pub competitors: Vec<CompetitorRow>,
     pub cases: Vec<CaseRow>,
     pub suspect_tests: Vec<SuspectCase>,
     pub leak_suspects: Vec<LeakRow>,
     /// Registros que o placar não leu, com o motivo: o placar sai sem eles.
     pub unreadable: Vec<String>,
+}
+
+/// Uma conta usada na rodada: quem a usou e o uso de 7 dias lido no começo e no fim.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct QuotaRow {
+    /// O id da lista de cotas (`claude:<config_dir>`, `codex:<CODEX_HOME>`); `?` quando a conta não foi identificada.
+    pub account: String,
+    pub label: Option<String>,
+    pub competitors: Vec<String>,
+    pub start_pct: Option<f64>,
+    pub start_reset_ts: Option<f64>,
+    pub end_pct: Option<f64>,
+    pub end_reset_ts: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub(crate) struct QuotaBoard {
+    pub accounts: Vec<QuotaRow>,
+    pub start_ts: Option<f64>,
+    pub end_ts: Option<f64>,
+    pub start_error: Option<String>,
+    pub end_error: Option<String>,
+}
+
+/// A conta de cada execução, ligada à leitura de 7 dias do começo e do fim. Claude sem conta na abertura é a padrão
+/// (`default` na leitura); outra sem conta fica como `?`. A ordem é a dos competidores.
+fn quota_board(run: &Value, competitors: &[CompetitorInfo], execs: &[Exec]) -> QuotaBoard {
+    let reading = |phase: &str| &run["quota"][phase];
+    let accounts = |phase: &str| reading(phase)["accounts"].as_array().cloned().unwrap_or_default();
+    let (start, end) = (accounts("start"), accounts("end"));
+    // O mesmo caminho com e sem a barra do fim é a mesma conta.
+    let same = |a: &str, b: &str| a.trim_end_matches(['/', '\\']) == b.trim_end_matches(['/', '\\']);
+    let default_id = start.iter().chain(&end).find(|account| account["default"] == true).and_then(|account| account["id"].as_str());
+    let mut rows: Vec<QuotaRow> = Vec::new();
+    for info in competitors {
+        let used: BTreeSet<Option<&str>> = execs.iter().filter(|exec| exec.competitor.id == info.id).map(|exec| exec.account.as_deref()).collect();
+        for account in used {
+            let id = match (account, info.harness.as_str()) {
+                (Some(id), _) => id,
+                (None, "claude") => default_id.unwrap_or("?"),
+                (None, _) => "?",
+            };
+            if let Some(row) = rows.iter_mut().find(|row| same(&row.account, id)) {
+                if !row.competitors.contains(&info.id) {
+                    row.competitors.push(info.id.clone());
+                }
+                continue;
+            }
+            let find = |list: &[Value]| list.iter().find(|account| account["id"].as_str().is_some_and(|known| same(known, id))).cloned();
+            let (first, last) = (find(&start), find(&end));
+            rows.push(QuotaRow {
+                account: id.to_owned(),
+                label: first.iter().chain(&last).find_map(|account| text_of(&account["label"])),
+                competitors: vec![info.id.clone()],
+                start_pct: first.as_ref().and_then(|account| account["pct_7d"].as_f64()),
+                start_reset_ts: first.as_ref().and_then(|account| account["reset_ts"].as_f64()),
+                end_pct: last.as_ref().and_then(|account| account["pct_7d"].as_f64()),
+                end_reset_ts: last.as_ref().and_then(|account| account["reset_ts"].as_f64()),
+            });
+        }
+    }
+    QuotaBoard {
+        accounts: rows,
+        start_ts: reading("start")["read_ts"].as_f64(),
+        end_ts: reading("end")["read_ts"].as_f64(),
+        start_error: text_of(&reading("start")["error"]),
+        end_error: text_of(&reading("end")["error"]),
+    }
 }
 
 /// O que `load` devolve: o `run.json`, as execuções lidas e os registros que ficaram de fora, com o motivo.
@@ -420,6 +499,8 @@ pub(crate) fn build(run_id: &str, run: &Value, execs: &[Exec], unreadable: Vec<S
     Report {
         run_id: run_id.to_owned(),
         env: run["env"].as_str().map(str::to_owned),
+        category: run["category"].as_str().map(str::to_owned),
+        quota: quota_board(run, &competitors, execs),
         suspect_tests: suspects(&cases, competitors.len(), execs),
         competitors: rows,
         cases: case_rows,
@@ -434,7 +515,9 @@ fn case_row(case: &str, execs: &[Exec], costs: &[ExecCost], repeat: u64) -> Case
         groups.entry(exec.competitor.id.clone()).or_default().push((exec, cost));
     }
     let cells = groups.into_iter().map(|(id, runs)| (id, cell(&runs, repeat))).collect();
-    CaseRow { case: case.to_owned(), cells }
+    // A categoria vem do registro: o `run.json` guarda só a lista de casos.
+    let category = execs.iter().filter(|exec| exec.case == case).find_map(|exec| exec.category.clone());
+    CaseRow { case: case.to_owned(), category, cells }
 }
 
 /// A célula de um competidor num caso; com uma execução, ela como está no registro. Com `repeat` > 1, a célula diz
@@ -629,6 +712,9 @@ pub(crate) fn text(report: &Report) -> String {
     if let Some(env) = &report.env {
         let _ = write!(out, " · ambiente pedido {env}");
     }
+    if let Some(category) = &report.category {
+        let _ = write!(out, " · categoria {category}");
+    }
     out.push('\n');
     for line in &report.unreadable {
         let _ = writeln!(out, "aviso: registro fora do placar: {line}");
@@ -687,12 +773,36 @@ pub(crate) fn text(report: &Report) -> String {
         }
     }
 
+    out.push_str(&quota_text(&report.quota));
+
     out.push_str("\nsuspeitas de vazamento\n");
     if report.leak_suspects.is_empty() {
         out.push_str("  nenhuma\n");
     }
     for row in &report.leak_suspects {
         let _ = writeln!(out, "  {} × {}  {} em {}: {}", row.case, row.competitor, row.leak.kind, row.leak.tool, row.leak.excerpt);
+    }
+    out
+}
+
+fn quota_text(board: &QuotaBoard) -> String {
+    let mut out = "\ncota de 7 dias por conta (começo → fim)\n".to_owned();
+    if board.accounts.is_empty() {
+        out.push_str("  nenhuma conta registrada\n");
+    }
+    let pct = |value: Option<f64>| value.map_or_else(|| "?".to_owned(), |pct| format!("{pct:.1}%"));
+    for row in &board.accounts {
+        let name = match (&row.label, row.account.as_str()) {
+            (_, "?") => "conta não identificada".to_owned(),
+            (Some(label), id) => format!("{label} ({id})"),
+            (None, id) => id.to_owned(),
+        };
+        let _ = writeln!(out, "  {name} · {}: {} → {}", row.competitors.join(", "), pct(row.start_pct), pct(row.end_pct));
+    }
+    for (phase, error) in [("começo", &board.start_error), ("fim", &board.end_error)] {
+        if let Some(error) = error {
+            let _ = writeln!(out, "  leitura do {phase} falhou: {error}");
+        }
     }
     out
 }
@@ -725,7 +835,7 @@ fn matrix(report: &Report) -> String {
     let mut table: Vec<Vec<String>> = vec![std::iter::once("caso".to_owned()).chain(ids.iter().map(|id| (*id).to_owned())).collect()];
     let (mut estimated, mut noted) = (false, false);
     for row in &report.cases {
-        let mut line = vec![row.case.clone()];
+        let mut line = vec![row.category.as_ref().map_or_else(|| row.case.clone(), |category| format!("{} [{category}]", row.case))];
         for id in &ids {
             let Some(cell) = row.cells.get(*id) else {
                 line.push("—".to_owned());
@@ -847,6 +957,64 @@ mod tests {
         let text = text(&report);
         assert!(text.contains("média 86.5% em 4 com nota · regressões 3 · tempo médio 100 s"), "{text}");
         assert!(text.contains("sem nota: 3 (C5 account_limit; C6 invalid (esforço não aplicado); C7 timeout sem score no registro)"), "{text}");
+    }
+
+    /// Por conta usada, a cota de 7 dias no começo e no fim; o Claude sem conta na abertura é a padrão da leitura.
+    #[test]
+    fn the_board_shows_the_7d_quota_of_each_account_used() {
+        let (_dir, pricing) = pricing();
+        let (a, b, c) = (competitor("a", "claude", "m"), competitor("b", "claude", "m"), competitor("c", "codex", "m"));
+        let records = [
+            record("C1", &a, 100.0, 0, &[], json!({"account": "claude:/h/.claude-x"})),
+            record("C2", &a, 100.0, 0, &[], json!({"account": "claude:/h/.claude-x"})),
+            record("C1", &b, 100.0, 0, &[], json!({"account": null})),
+            record("C1", &c, 100.0, 0, &[], json!({"account": "codex:/h/.codex"})),
+        ];
+        let account = |id: &str, label: &str, default: bool, pct: f64| {
+            json!({"id": id, "label": label, "provider": "claude", "default": default, "pct_7d": pct, "reset_ts": 900.0})
+        };
+        let mut run = run(&[&a, &b, &c], &["C1", "C2"]);
+        run["quota"] = json!({
+            "start": {"read_ts": 1.0, "error": null, "accounts": [account("claude:/h/.claude-x", "x", false, 40.0), account("claude:/h/.claude", "padrao", true, 10.0)]},
+            "end": {"read_ts": 2.0, "error": null, "accounts": [account("claude:/h/.claude-x/", "x", false, 55.5)]},
+        });
+        let report = build("r", &run, &execs(&records), Vec::new(), &pricing);
+        let rows: Vec<_> = report.quota.accounts.iter()
+            .map(|row| (row.account.as_str(), row.competitors.iter().map(String::as_str).collect(), row.start_pct, row.end_pct))
+            .collect();
+        assert_eq!(rows, [
+            ("claude:/h/.claude-x", vec!["a"], Some(40.0), Some(55.5)),
+            ("claude:/h/.claude", vec!["b"], Some(10.0), None),
+            ("codex:/h/.codex", vec!["c"], None, None),
+        ]);
+        let board = text(&report);
+        assert!(board.contains("cota de 7 dias por conta (começo → fim)\n"), "{board}");
+        assert!(board.contains("  x (claude:/h/.claude-x) · a: 40.0% → 55.5%\n"), "{board}");
+        assert!(board.contains("  padrao (claude:/h/.claude) · b: 10.0% → ?\n"), "{board}");
+        assert!(board.contains("  codex:/h/.codex · c: ? → ?\n"), "{board}");
+
+        run["quota"]["end"] = json!({"read_ts": 2.0, "error": "HTTP 503: fora", "accounts": []});
+        let report = build("r", &run, &execs(&records), Vec::new(), &pricing);
+        assert_eq!(report.quota.end_error.as_deref(), Some("HTTP 503: fora"));
+        assert!(text(&report).contains("  leitura do fim falhou: HTTP 503: fora\n"), "{}", text(&report));
+    }
+
+    #[test]
+    fn the_case_carries_its_category_and_the_run_its_filter() {
+        let (_dir, pricing) = pricing();
+        let a = competitor("a", "claude", "claude-opus-5-5");
+        let records = [record("C1", &a, 100.0, 0, &[], json!({"category": "back"})), record("C2", &a, 50.0, 0, &[], json!({}))];
+        let mut run = run(&[&a], &["C1", "C2"]);
+        run["category"] = json!("back");
+        let report = build("r", &run, &execs(&records), Vec::new(), &pricing);
+        let categories: Vec<Option<&str>> = report.cases.iter().map(|row| row.category.as_deref()).collect();
+        assert_eq!(categories, [Some("back"), None]);
+        assert_eq!(report.category.as_deref(), Some("back"));
+        let text = text(&report);
+        assert!(text.contains(" · categoria back\n"), "{text}");
+        assert!(text.contains("  C1 [back]"), "{text}");
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!((&json["category"], &json["cases"][0]["category"]), (&json!("back"), &json!("back")));
     }
 
     #[test]

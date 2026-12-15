@@ -157,20 +157,24 @@ impl Account {
 pub enum AccountSource { Explicit, Inherited, Default, Quota }
 
 /// O ambiente de uma sessão da bancada (`hangar-bench`). `Clean`: só harness, modelo e instruções do
-/// repositório; `User`: o ambiente de quem roda. As duas param no limite sem trocar conta nem agente e
-/// não continuam sozinhas: a nota de uma execução não pode depender de outra conta nem de um "continue".
+/// repositório; `User`: o ambiente de quem roda; `UserNoMemory`: o de quem roda sem a memória de conversas
+/// antigas. Todas param no limite sem trocar conta nem agente e não continuam sozinhas: a nota de uma
+/// execução não pode depender de outra conta nem de um "continue".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BenchEnv { Clean, User }
+#[serde(rename_all = "snake_case")]
+pub enum BenchEnv { Clean, User, UserNoMemory }
 
 impl BenchEnv {
     pub fn name(self) -> &'static str {
-        match self { Self::Clean => "clean", Self::User => "user" }
+        match self { Self::Clean => "clean", Self::User => "user", Self::UserNoMemory => "user_no_memory" }
     }
 
     /// A marca gravada no sidecar da sessão (`bench_env`). Ausente ou valor desconhecido = sessão normal: a única
     /// leitura do sidecar, para o lançador e o spec remontado não divergirem sobre o que é bancada.
     pub fn of_meta(meta: &Value) -> Option<Self> { Self::deserialize(&meta["bench_env"]).ok() }
+
+    /// Sem memória de conversas antigas: a automática do harness e a privada do Hangar ficam desligadas.
+    pub fn memory_off(self) -> bool { self != Self::User }
 }
 
 impl AccountSource {

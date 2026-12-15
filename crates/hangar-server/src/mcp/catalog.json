@@ -488,7 +488,8 @@
       {
        "enum": [
         "clean",
-        "user"
+        "user",
+        "user_no_memory"
        ],
        "type": "string"
       },
@@ -497,7 +498,7 @@
       }
      ],
      "default": null,
-     "description": "Sessão da bancada (só sem terminal, nesta máquina): para no limite sem trocar de conta e não continua sozinha. clean (claude ou codex): sem MCP, plugins, skills, hooks e memória do usuário.",
+     "description": "Sessão da bancada (só sem terminal, nesta máquina): para no limite sem trocar de conta e não continua sozinha. clean (claude ou codex): sem MCP, plugins, skills, hooks e memória do usuário. user_no_memory (claude ou codex): o ambiente do usuário sem a memória de conversas antigas.",
      "title": "Bench Env"
     },
     "resume": {

@@ -40,6 +40,8 @@ pub enum Error {
     /// O mesmo teste duas vezes (ou em `new` e `passing`) seria contado em dobro.
     #[error("{}: teste {id:?} repetido em [tests]", .file.display())]
     DuplicateTest { file: PathBuf, id: String },
+    #[error("{}: category {value:?} desconhecida; use back ou front", .file.display())]
+    UnknownCategory { file: PathBuf, value: String },
     #[error("{}: competidor {id:?} repetido", .file.display())]
     DuplicateCompetitor { file: PathBuf, id: String },
     #[error("{}: competidor {id:?}: harness {value:?} desconhecido (claude, codex ou antigravity)", .file.display())]

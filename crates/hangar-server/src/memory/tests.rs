@@ -849,3 +849,19 @@ async fn memory_http_claude_global_sources_and_import_routes_by_project() {
     assert!(private.join("repo-b/solutions/solucao-b.md").is_file());
     assert!(private.join("index.md").is_file());
 }
+
+/// A bancada sem memória (e a limpa) não alcança a memória do Hangar nem pelas tools; as outras sessões alcançam.
+#[test]
+fn a_bench_session_without_memory_is_kept_out_of_the_memory() {
+    let home = tempfile::tempdir().unwrap();
+    let sidecars = home.path().join(".hangar/claude-headless");
+    fs::create_dir_all(&sidecars).unwrap();
+    let cases = [("semmem", Some("user_no_memory"), true), ("limpa", Some("clean"), true), ("dono", Some("user"), false), ("normal", None, false)];
+    for (i, (name, bench, without)) in cases.into_iter().enumerate() {
+        let mut meta = json!({"name": name, "key": format!("{i:032x}"), "cwd": "/w", "session_id": "44444444-4444-4444-8444-444444444444"});
+        if let Some(bench) = bench { meta["bench_env"] = json!(bench); }
+        fs::write(sidecars.join(format!("{name}.json")), meta.to_string()).unwrap();
+        assert_eq!(super::bench_without_memory(home.path(), name), without, "{name}");
+    }
+    assert!(!super::bench_without_memory(home.path(), "ausente"));
+}

@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::http::Endpoint;
 use crate::{Ctx, identity, msys_drive_path, parse, text, truthy};
 
-const USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user>] [--resume <id da conversa>]";
+const USAGE: &str = "uso: hangar-send --new <nome> [cwd] [--engine <motor>] [--provider <claude|codex|pi|omp|kimi>] [--conta <nome>] [--model <id>] [--effort <nivel>] [--permissao <modo>] [--subagente <modelo>] [--service-tier <default|priority>] [--profile <nome>] [--headless|--terminal] [--jev|--sem-jev] [--code-mode|--sem-code-mode] [--read-only] [--inherit|--no-inherit] [--engine-account <id>] [--branch <nome> [--new-branch [--base <ref>]]] [--customizations <json>] [--prompt <texto>] [--remember-provider] [--link] [--forcar-conta] [--machine <id|auto>] [--bench-env <clean|user|user_no_memory>] [--resume <id da conversa>]";
 /// Preparar conta e worktree passa dos 30 s; desistir antes dizia "inacessível" com a sessão nascendo.
 const CREATE_TIMEOUT: f64 = 120.0;
 /// Acima do pior caminho do servidor ao abrir noutra máquina: fatos, clone lá e abertura.
@@ -148,7 +148,7 @@ fn parse_options(args: &[String], err: &mut dyn Write) -> Result<Options, u8> {
             "--service-tier" | "--subagente" | "--engine" | "--profile" | "--conta" | "--provider" | "--model" | "--effort" | "--permissao" | "--machine"
             | "--bench-env" => {
                 let (slot, usage) = match arg {
-                    "--bench-env" => (&mut options.bench_env, "uso: --bench-env <clean|user>"),
+                    "--bench-env" => (&mut options.bench_env, "uso: --bench-env <clean|user|user_no_memory>"),
                     "--service-tier" => (&mut options.service_tier, "uso: --service-tier <default|priority>"),
                     "--subagente" => (&mut options.subagent, "uso: --subagente <modelo>"),
                     "--engine" => (&mut options.engine, "uso: --engine <motor>"),

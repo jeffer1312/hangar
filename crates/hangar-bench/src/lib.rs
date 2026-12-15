@@ -12,6 +12,7 @@ mod estimate;
 mod grade;
 mod junit;
 mod leak;
+mod quota;
 mod record;
 mod report;
 mod runner;
