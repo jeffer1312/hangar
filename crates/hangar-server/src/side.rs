@@ -1220,6 +1220,10 @@ pub(crate) fn owner_only(frame: &[u8]) -> bool {
 
 /// Procura cada id no transcript a partir da posição dele, em blocos, numa leitura só. Devolve quais apareceram e
 /// até onde leu.
+/// Quanto antes do id o rótulo `hangar_page` do resultado da ferramenta tem de estar: o id solto (citado num texto,
+/// no relatório de um subagente) não é o cartão.
+const CARD_REACH: usize = 48;
+
 fn find_cards(jsonl: &Path, pages: &[(&str, u64)]) -> std::io::Result<(Vec<bool>, u64)> {
     use std::io::{Read, Seek, SeekFrom};
     const BLOCK: usize = 1 << 20;
@@ -1229,7 +1233,7 @@ fn find_cards(jsonl: &Path, pages: &[(&str, u64)]) -> std::io::Result<(Vec<bool>
     let pages: Vec<(&str, u64)> = pages.iter().map(|(id, from)| (*id, (*from).min(len))).collect();
     let start = pages.iter().map(|(_, from)| *from).min().unwrap_or(0);
     // O que fica do bloco anterior: um id cortado na borda aparece inteiro no seguinte.
-    let keep = pages.iter().map(|(id, _)| id.len()).max().unwrap_or(0).saturating_sub(1);
+    let keep = (pages.iter().map(|(id, _)| id.len()).max().unwrap_or(0) + CARD_REACH).saturating_sub(1);
     let finders: Vec<_> = pages.iter().map(|(id, _)| memchr::memmem::Finder::new(id.as_bytes())).collect();
     let mut found = vec![false; pages.len()];
     file.seek(SeekFrom::Start(start))?;
@@ -1241,7 +1245,10 @@ fn find_cards(jsonl: &Path, pages: &[(&str, u64)]) -> std::io::Result<(Vec<bool>
         buf.truncate(old + read);
         for (i, (_, from)) in pages.iter().enumerate() {
             let skip = from.saturating_sub(at).min(buf.len() as u64) as usize;
-            found[i] = found[i] || finders[i].find(&buf[skip..]).is_some();
+            found[i] = found[i] || finders[i].find_iter(&buf[skip..]).any(|m| {
+                let at_id = skip + m;
+                memchr::memmem::find(&buf[at_id.saturating_sub(CARD_REACH)..at_id], b"hangar_page").is_some()
+            });
         }
         if read == 0 { return Ok((found, at + buf.len() as u64)); }
         let cut = buf.len() - keep.min(buf.len());
@@ -1465,7 +1472,7 @@ impl Hubs {
         };
         let (gone, out): (Vec<_>, Vec<_>) = kept.into_iter().zip(found).partition(|(_, card)| *card);
         // A próxima procura recomeça um id antes do fim, para pegar o que a borda cortou.
-        let next = out.iter().map(|((id, _, _), _)| end.saturating_sub(id.len() as u64)).min().unwrap_or(end);
+        let next = out.iter().map(|((id, _, _), _)| end.saturating_sub((id.len() + CARD_REACH) as u64)).min().unwrap_or(end);
         let mut pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = pages.get_mut(name) {
             let ours = |p: &RecentPage, list: &[((String, u64, Bytes), bool)]| p.key == key && p.jsonl == jsonl
@@ -1834,8 +1841,10 @@ mod tests {
         let replay = ids(ctx.hubs.recent_pages("pages", "conv", &jsonl));
         assert_eq!(replay.len(), 2, "{replay:?}");
         assert!(replay[0].contains("pagina-sem-cartao") && replay[1].contains("pagina-citada-antes"), "{replay:?}");
-        // O cartão que chega depois de uma leitura sem achar ainda tira a página.
-        writeln!(file, r#"{{"type":"tool_result","result":"pagina-sem-cartao"}}"#).unwrap();
+        // O id solto (citado num texto) não é cartão; o cartão que chega depois de uma leitura sem achar tira a página.
+        writeln!(file, r#"{{"type":"assistant","text":"veja a pagina-sem-cartao"}}"#).unwrap();
+        assert_eq!(ids(ctx.hubs.recent_pages("pages", "conv", &jsonl)).len(), 2, "id solto não tira a página");
+        writeln!(file, r#"{{"type":"tool_result","result":"{{\"hangar_page\":{{\"id\":\"pagina-sem-cartao\"}}}}"}}"#).unwrap();
         let replay = ids(ctx.hubs.recent_pages("pages", "conv", &jsonl));
         assert_eq!(replay.len(), 1, "{replay:?}");
         assert!(replay[0].contains("pagina-citada-antes"));
