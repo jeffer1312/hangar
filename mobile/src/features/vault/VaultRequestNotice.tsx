@@ -1,3 +1,4 @@
+import { useContext } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Animated, {
   FadeInDown,
@@ -11,6 +12,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatCountdown } from '@hangar/core';
 import type { IconName } from '../../ui/Icon';
 import { useNow } from '../../ui/useNow';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { vaultSecondsLeft } from './requestFormat';
@@ -45,8 +47,9 @@ export function VaultRequestNotice({
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const reduced = useReducedMotion();
+  const paused = useContext(WorkingMarkPaused);
   const scale = useSharedValue(1);
-  const now = useNow(!!expiresAt);
+  const now = useNow(!!expiresAt && !paused);
   const left = vaultSecondsLeft(expiresAt, now);
   const warn = theme.tokens.status.warning;
 

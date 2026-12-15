@@ -185,17 +185,15 @@ export function SessionVaultRequests({ serverId, name }: { serverId: string; nam
 export function VaultRequestSheet() {
   const events = useVaultEvents();
   const byServer = useSessions((s) => s.byServer) ?? EMPTY_BUCKETS;
-  const servers = useSessions((s) => s.servers) ?? EMPTY_SERVERS;
-  const identities = useIdentities(servers).identities;
   const target = useVaultTarget((s) => s.target);
   activeTarget = target;
   if (!target) return null;
   const bucket = byServer.find((b) => b.server.id === target.serverId);
   return (
     <VaultSheetBody
+      serverId={target.serverId}
       server={bucket?.server ?? null}
       ownerLabel={bucket?.label ?? bucket?.server.label}
-      ownerMachineId={identities.get(target.serverId) ?? bucket?.server.id}
       ready={!!bucket?.loaded && !bucket.error && !!events[target.serverId]}
       items={pendingRequests(events[target.serverId])}
       requestId={target.requestId}
@@ -204,16 +202,16 @@ export function VaultRequestSheet() {
 }
 
 function VaultSheetBody({
+  serverId,
   server,
   ownerLabel,
-  ownerMachineId,
   ready,
   items,
   requestId,
 }: {
+  serverId: string;
   server: Server | null;
   ownerLabel?: string;
-  ownerMachineId?: string;
   ready: boolean;
   items: VaultRequest[];
   requestId: string | null;
@@ -221,9 +219,17 @@ function VaultSheetBody({
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const insets = useSafeAreaInsets();
+  // Só lê identidades enquanto a folha está aberta (evita polling de servidores offline no boot).
+  const servers = useSessions((s) => s.servers) ?? EMPTY_SERVERS;
+  const ownerMachineId = useIdentities(servers).identities.get(serverId) ?? server?.id;
+  // Mantém o pedido atual montado durante o envio/morph verde caso o SSE chegue antes do 204 ou dos 280 ms.
+  const [pinned, setPinned] = useState<VaultRequest | null>(null);
   const close = () => openVaultRequest(null);
   const index = requestId ? items.findIndex((r) => r.id === requestId) : items.length > 0 ? 0 : -1;
-  const item = index >= 0 ? items[index] : undefined;
+  const liveItem = index >= 0 ? items[index] : undefined;
+  const pinnedHere = pinned && (!requestId || pinned.id === requestId) ? pinned : undefined;
+  const item = liveItem ?? pinnedHere;
+  const displayIndex = index >= 0 ? index : 0;
 
   // Respondido o último pedido aberto pela lista, a folha fecha sozinha.
   useEffect(() => {
@@ -231,13 +237,14 @@ function VaultSheetBody({
   }, [ready, requestId, item]);
 
   const next = () => {
+    setPinned(null);
     if (server && sameTarget(activeTarget, { serverId: server.id, requestId })) {
       openVaultRequest({ serverId: server.id, requestId: null });
     }
   };
 
   return (
-    <Sheet open sizes={['auto', 'large']} scrollable onDismiss={close}>
+    <Sheet open sizes={['medium', 'large']} scrollable onDismiss={close}>
       <KeyboardAvoidingView automaticOffset behavior="padding" style={styles.flex}>
         <ScrollView
           accessibilityLabel={m.vault_app_request_title()}
@@ -250,7 +257,7 @@ function VaultSheetBody({
               {item && items.length > 1 ? (
                 <View style={[styles.queueChip, { backgroundColor: theme.tokens.fillSubtle }]}>
                   <Text style={[styles.queueText, { color: c.muted }]}>
-                    {m.vault_app_queue_position({ current: index + 1, total: items.length })}
+                    {m.vault_app_queue_position({ current: displayIndex + 1, total: items.length })}
                   </Text>
                 </View>
               ) : null}
@@ -282,7 +289,16 @@ function VaultSheetBody({
               ) : null}
             </View>
           ) : (
-            <RequestCard key={item.id} server={server} ownerLabel={ownerLabel} ownerMachineId={ownerMachineId} item={item} onDone={next} />
+            <RequestCard
+              key={item.id}
+              server={server}
+              ownerLabel={ownerLabel}
+              ownerMachineId={ownerMachineId}
+              item={item}
+              onPin={setPinned}
+              onUnpin={() => setPinned(null)}
+              onDone={next}
+            />
           )}
         </ScrollView>
       </KeyboardAvoidingView>
@@ -295,25 +311,32 @@ function RequestCard({
   ownerLabel,
   ownerMachineId,
   item: request,
+  onPin,
+  onUnpin,
   onDone,
 }: {
   server: Server;
   ownerLabel?: string;
   ownerMachineId?: string;
   item: VaultRequest;
+  onPin: (item: VaultRequest) => void;
+  onUnpin: () => void;
   onDone: () => void;
 }) {
   const reduced = useReducedMotion();
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState('');
+  const mounted = useRef(true);
   const inFlight = useRef(false);
   const confirmedRef = useRef(false);
   const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
+    mounted.current = false;
     if (confirmTimer.current) {
       clearTimeout(confirmTimer.current);
+      confirmTimer.current = null;
       if (confirmedRef.current) markAnswered(request.id);
     }
   }, [request.id]);
@@ -321,6 +344,7 @@ function RequestCard({
   const send = async (answer: VaultAnswer, doneText: string, positive: boolean) => {
     if (inFlight.current) return;
     inFlight.current = true;
+    onPin(request);
     setBusy(true);
     setError('');
     let holding = false;
@@ -332,7 +356,7 @@ function RequestCard({
         markAnswered(request.id);
         onDone();
       };
-      if (positive && !reduced) {
+      if (positive && !reduced && mounted.current) {
         holding = true;
         confirmedRef.current = true;
         setBusy(false);
@@ -342,6 +366,7 @@ function RequestCard({
       }
       finish();
     } catch (e) {
+      onUnpin();
       const code = (e as { code?: unknown } | null)?.code;
       // Pedido que outra tela respondeu ou que expirou não volta: o cartão sai e o motivo vai no aviso.
       if (code === 'erro_interacao_desatualizada' || code === 'erro_cofre_pedido_respondido' || code === 'erro_cofre_pedido_perdido') {
@@ -350,12 +375,12 @@ function RequestCard({
         onDone();
         return;
       }
-      setError(vaultErrorText(e));
+      if (mounted.current) setError(vaultErrorText(e));
       haptic.error();
     } finally {
       if (!holding) {
         inFlight.current = false;
-        setBusy(false);
+        if (mounted.current) setBusy(false);
       }
     }
   };

@@ -14,9 +14,15 @@ const mocks = vi.hoisted(() => ({
   clipboardSet: vi.fn(),
   toastOk: vi.fn(),
   toastErro: vi.fn(),
+  useIdentities: vi.fn(),
   known: true,
+  reducedMotion: true,
 }));
 
+vi.mock('react-native-reanimated', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-native-reanimated')>();
+  return { ...actual, useReducedMotion: () => mocks.reducedMotion };
+});
 vi.mock('@hangar/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@hangar/core')>();
   return { ...actual, answerVaultRequest: mocks.answerVaultRequest };
@@ -37,7 +43,10 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => unde
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: mocks.toastOk, erro: mocks.toastErro } }));
 vi.mock('../pair/identities', () => ({
-  useIdentities: () => ({ identities: new Map<string, string>(mocks.known ? [['a', 'a']] : []), loading: new Set() }),
+  useIdentities: (servers: unknown) => {
+    mocks.useIdentities(servers);
+    return { identities: new Map<string, string>(mocks.known ? [['a', 'a']] : []), loading: new Set() };
+  },
 }));
 
 const approveReq = (id = 'r1', extra: Partial<VaultEvent['requests'][number]> = {}) => ({
@@ -93,11 +102,14 @@ beforeEach(() => {
   mocks.clipboardSet.mockReset().mockResolvedValue(undefined);
   mocks.toastOk.mockReset();
   mocks.toastErro.mockReset();
+  mocks.useIdentities.mockReset();
   mocks.known = true;
+  mocks.reducedMotion = true;
   useSessions.setState({ vault: { a: { state: 'open', requests: [approveReq()] } } });
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await act(async () => { root.unmount(); });
   useSessions.setState({ vault: {}, byServer: [] });
   openVaultRequest(null);
@@ -113,7 +125,7 @@ it('tocar no aviso do pedido pendente abre a folha compacta Passkey daquela máq
   await act(async () => { notices[0].click(); });
 
   expect(useVaultTarget.getState().target).toEqual({ serverId: 'a', requestId: null });
-  expect(container.querySelector('section')?.getAttribute('data-sheet-sizes')).toBe('auto,large');
+  expect(container.querySelector('section')?.getAttribute('data-sheet-sizes')).toBe('medium,large');
   expect(container.querySelector(`[aria-label="${m.vault_app_request_title()}"]`)).not.toBeNull();
   expect(container.textContent).toContain('gh auth status');
   expect(container.textContent).toContain(m.vault_app_allow_action());
@@ -209,4 +221,34 @@ it('no pedido de senha nova (entry), colar preenche a senha e alternar para Só 
     policy: undefined,
   });
   expect(mocks.toastOk).toHaveBeenCalledWith(m.vault_app_sent_once());
+});
+
+it('folha fechada não dispara useIdentities no boot', async () => {
+  useSessions.setState({ byServer: [bucket('a')], servers: [bucket('a').server] });
+  await act(async () => { root.render(<VaultRequestSheet />); });
+  expect(mocks.useIdentities).not.toHaveBeenCalled();
+});
+
+it('SSE removendo o pedido antes do fim do morph verde (280 ms) não mostra pedido perdido e fecha limpo', async () => {
+  vi.useFakeTimers();
+  mocks.reducedMotion = false;
+  useSessions.setState({
+    vault: { a: { state: 'open', requests: [approveReq('race-1')] } },
+    byServer: [bucket('a')],
+  });
+  mocks.answerVaultRequest.mockImplementation(async () => {
+    // Simula o Rust publicando o evento SSE já sem o pedido antes de responder HTTP 204.
+    useSessions.setState({ vault: { a: { state: 'open', requests: [] } } });
+    return {};
+  });
+  openVaultRequest({ serverId: 'a', requestId: 'race-1' });
+  await act(async () => { root.render(<VaultRequestSheet />); });
+
+  await act(async () => { container.querySelector<HTMLElement>(`button[aria-label="${m.vault_app_allow_action()}"]`)!.click(); });
+
+  expect(container.textContent).not.toContain(m.vault_err_pedido_perdido());
+  expect(container.textContent).toContain(m.vault_app_allowed());
+
+  await act(async () => { vi.advanceTimersByTime(300); });
+  expect(useVaultTarget.getState().target).toBeNull();
 });

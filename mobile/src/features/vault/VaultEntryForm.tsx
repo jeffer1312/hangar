@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { AppState, Pressable, Text, TextInput, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import * as Clipboard from 'expo-clipboard';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -20,7 +20,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 type EntryMode = 'keep' | 'once';
 
 const EYE_HIT_SLOP = { top: 6, bottom: 6, left: 6, right: 6 };
-const PASTE_HIT_SLOP = { top: 8, bottom: 8, left: 6, right: 6 };
+const PASTE_HIT_SLOP = { top: 10, bottom: 10, left: 8, right: 8 };
 
 /** Pedido de senha nova no estilo iOS Passkey (A1): motivo no subtítulo, senha full-width com Colar + olho e grupo único Nome/Política. */
 export function VaultEntryForm({
@@ -46,6 +46,20 @@ export function VaultEntryForm({
   const [mode, setMode] = useState<EntryMode>('keep');
   const [name, setName] = useState(request.label ?? '');
   const [policy, setPolicy] = useState<VaultPolicy>('ask');
+
+  // Oculta a senha revelada antes de o sistema tirar o snapshot do App Switcher.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') setShowPassword(false);
+    });
+    return () => { sub.remove(); };
+  }, []);
+
+  useEffect(() => {
+    if (!confirmed) return;
+    setShowPassword(false);
+    setPassword('');
+  }, [confirmed]);
 
   const { machine, session } = parseVaultOrigin(request.origin);
   const keep = mode === 'keep';

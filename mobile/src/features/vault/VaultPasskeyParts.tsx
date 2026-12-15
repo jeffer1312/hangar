@@ -22,6 +22,7 @@ import { vaultSecondsLeft } from './requestFormat';
 export const VAULT_EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const URGENT_SECONDS = 25;
 const PRESS_RETENTION = { top: 12, bottom: 12, left: 12, right: 12 };
+const SEG_HIT_SLOP = { top: 4, bottom: 4, left: 0, right: 0 };
 
 /** Emblema Passkey em duas camadas: squircle âmbar + mini-selo contextual (ou contagem na lista). */
 export function VaultEmblem({
@@ -55,11 +56,11 @@ export function VaultEmblem({
           <View
             style={[
               styles.subBadge,
-              styles.subBadgeSm,
+              styles.countBadge,
               { backgroundColor: warn, borderColor: theme.tokens.bg.base },
             ]}
           >
-            <Text style={[styles.countText, { color: theme.tokens.text.inverse }]}>{count}</Text>
+            <Text maxFontSizeMultiplier={1.3} style={[styles.countText, { color: theme.tokens.text.inverse }]}>{count}</Text>
           </View>
         ) : subIcon ? (
           <View
@@ -324,6 +325,7 @@ export function VaultSegmented<T extends string>({
             accessibilityRole="button"
             accessibilityLabel={label}
             accessibilityState={{ selected, disabled }}
+            hitSlop={SEG_HIT_SLOP}
             disabled={disabled}
             onPress={() => {
               if (selected) return;
@@ -379,6 +381,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   subBadgeLg: { width: 24, height: 24, borderRadius: theme.base.radius.sm },
   subBadgeSm: { width: 18, height: 18, borderRadius: theme.base.radius.xs },
+  countBadge: {
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: theme.base.space[1],
+    borderRadius: theme.base.radius.xs,
+  },
   countText: {
     fontSize: theme.base.text.xxxs,
     fontWeight: theme.base.weight.bold,

@@ -9,7 +9,7 @@ import { parseVaultOrigin, vaultSubIcon, vaultUseLabel } from './requestFormat';
 import { VaultEmblem, VaultOriginPill, VaultPillButton } from './VaultPasskeyParts';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-const COPY_HIT_SLOP = { top: 12, bottom: 12, left: 10, right: 10 };
+const COPY_HIT_SLOP = { top: 14, bottom: 14, left: 10, right: 10 };
 
 /** Cartão de aprovação de uso no estilo iOS Passkey (A1). `allowPressed` e `compact`: usados na animação da novidade. */
 export function VaultApprovalRows({
