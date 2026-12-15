@@ -8,6 +8,7 @@ import { checkPeer } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
+import { applyAssistantEvent } from '../features/assistant/model';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { appStartedAt } from '../net/appStart';
 import { holdDiagUploads } from '../net/diagHold';
@@ -1110,6 +1111,12 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (!event) return;
       workReviewsRaw.set(s.id, data);
       setWorkReviewSummaries(s.id, event.reviews);
+    });
+    // Assistente da máquina: cartões abertos e aviso de conversa nova.
+    es.addEventListener('assistant', (e) => {
+      if (!active()) return;
+      answered();
+      applyAssistantEvent(s.id, e.data);
     });
     es.onerror = (event) => {
       if (!active()) return;
