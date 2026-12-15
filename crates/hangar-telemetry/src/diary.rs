@@ -556,10 +556,12 @@ mod tests {
 
     #[test]
     fn telemetry_crash_report_failure_keeps_its_reason() {
-        let detail = detail_of(&[line("2026-11-27T10:00:00Z", "owner_screen", "app.crash_report_failed", "aviso",
-            json!({"cliente": "ios", "codigo": "ack_mismatch"}))]);
-        let record = &detail.records[0];
-        assert_eq!((record.event.as_str(), record.fields.get("codigo").map(String::as_str)), ("app.crash_report_failed", Some("ack_mismatch")));
+        for code in ["ack_mismatch", "record_invalid"] {
+            let detail = detail_of(&[line("2026-11-27T10:00:00Z", "owner_screen", "app.crash_report_failed", "aviso",
+                json!({"cliente": "ios", "codigo": code}))]);
+            let record = &detail.records[0];
+            assert_eq!((record.event.as_str(), record.fields.get("codigo").map(String::as_str)), ("app.crash_report_failed", Some(code)));
+        }
     }
 
     #[test]

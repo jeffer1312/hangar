@@ -52,7 +52,9 @@ let launch = 0;
 let nativeInstalled = false;
 let capturing = false;
 let route = '/startup';
-let previousRoute: string | undefined;
+// A tela da vida anterior e quando aquela vida começou: só a queda de depois desse início aconteceu nela.
+let previousLife: { route: string; since: number } | undefined;
+const lifeStart = Date.now();
 let replaying = false;
 let replayAgain = false;
 const storedListeners = new Set<() => void>();
@@ -72,7 +74,11 @@ export function setFatalErrorRoute(segments: readonly string[]): void {
   const next = `/${segments.join('/')}`;
   if (next === route) return;
   route = next;
-  try { prefs.set(ROUTE_KEY, route); } catch { /* sem a tela gravada, a queda nativa sai sem rota */ }
+  saveRoute();
+}
+
+function saveRoute(): void {
+  try { prefs.set(ROUTE_KEY, JSON.stringify({ route, since: lifeStart })); } catch { /* sem a tela gravada, a queda nativa sai sem rota */ }
 }
 
 function safeMessage(value: unknown): string {
@@ -253,7 +259,7 @@ export function nativeCrashReport(summary: unknown, metadata: FatalErrorMetadata
     timestamp: new Date(at).toISOString(), name: signal ?? exception ?? 'NativeCrash',
     message: [exception, signal].filter(Boolean).join(' · ') || '[redacted]',
     // De outro binário, a queda pode ser de uma vida anterior à última tela gravada.
-    route: s.sameBinary === true ? previousRoute ?? '' : '', stack: native.frames.join('\n'), componentStack: '',
+    route: s.sameBinary === true && previousLife && at >= previousLife.since ? previousLife.route : '', stack: native.frames.join('\n'), componentStack: '',
     // A atualização pelo ar da vida que caiu não chega no resumo; o runtime atual só vale se o binário é o mesmo.
     metadata: { platform: metadata.platform, version: build(s.appVersion) ?? metadata.version, runtime: s.sameBinary === true ? metadata.runtime : undefined },
     kind: 'native', native,
@@ -267,7 +273,8 @@ export function storeNativeCrash(summary: unknown, metadata: FatalErrorMetadata)
   try { current = readStored(); } catch { /* registro ilegível: a queda nova toma o lugar */ }
   const backlog = current?.backlog ?? [];
   // A mesma queda lida de novo (a confirmação ao iOS falhou) não entra outra vez.
-  const seen = (r: FatalErrorReport) => JSON.stringify(r) === JSON.stringify(report);
+  // A tela muda conforme a abertura em que o iOS entrega: a queda é a mesma pelo horário e pelo lado nativo.
+  const seen = (r: FatalErrorReport) => r.timestamp === report.timestamp && JSON.stringify(r.native) === JSON.stringify(report.native);
   if (current && (seen(current.report) || JSON.stringify(current.report.native) === JSON.stringify(report.native) || backlog.some(seen))) return;
   if (current) {
     const delta = Date.parse(report.timestamp) - Date.parse(current.report.timestamp);
@@ -301,8 +308,13 @@ type NativeCrashModule = { pending(): string | null; consume(json: string): void
 export function installNativeCrashCapture(native: NativeCrashModule | null | undefined, metadata: FatalErrorMetadata): void {
   if (!native || nativeInstalled) return;
   nativeInstalled = true;
-  // Antes da primeira tela desta abertura: o que está gravado ainda é a tela da vida anterior.
-  try { previousRoute = prefs.getString(ROUTE_KEY) ?? ''; } catch { previousRoute = ''; }
+  // Antes da primeira tela desta abertura: o que está gravado ainda é a tela da vida anterior. Esta vida passa a
+  // valer já como `/startup`, para a queda antes do primeiro quadro não herdar a tela de outra.
+  try {
+    const saved = JSON.parse(prefs.getString(ROUTE_KEY) ?? 'null') as { route?: unknown; since?: unknown } | null;
+    if (typeof saved?.route === 'string' && typeof saved.since === 'number') previousLife = { route: saved.route, since: saved.since };
+  } catch { /* tela ilegível: a queda sai sem rota */ }
+  saveRoute();
   const take = () => {
     try {
       const raw = native.pending();
@@ -342,13 +354,22 @@ export function fatalTelemetryEvent(report: FatalErrorReport):
 // ponytail: bibliotecas da Apple que só lançam e despacham, escritas à mão; outra do sistema ocupa uma das vagas.
 const SYSTEM_BINARIES = new Set(['dyld', 'CoreFoundation', 'Foundation', 'UIKitCore', 'GraphicsServices', 'QuartzCore']);
 const APP_FRAMES_MAX = 8;
+// O campo do diário corta em 300: corte aqui, num quadro inteiro, para nenhum endereço sair pela metade.
+const APP_FRAMES_TEXT_MAX = 300;
 
 /** Só endereços: com o mesmo binário, o dSYM diz a função; os quadros do sistema não se simbolizam fora do aparelho. */
 function appFrames(frames: readonly string[]): string {
-  return frames.filter((frame) => {
+  const app = frames.filter((frame) => {
     const binary = frame.slice(0, frame.lastIndexOf('+'));
     return binary !== '?' && !binary.endsWith('.dylib') && !SYSTEM_BINARIES.has(binary);
-  }).slice(0, APP_FRAMES_MAX).join(' ');
+  }).slice(0, APP_FRAMES_MAX);
+  let text = '';
+  for (const frame of app) {
+    const next = text ? `${text} ${frame}` : frame;
+    if (next.length > APP_FRAMES_TEXT_MAX) break;
+    text = next;
+  }
+  return text;
 }
 
 export async function replayFatalError(send: (report: FatalErrorReport) => Promise<boolean>): Promise<void> {

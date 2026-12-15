@@ -119,7 +119,12 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
   const replay = () => {
     clearTimeout(replayTimer);
     retryWanted = false;
-    void replayFatalError(sendFatal).catch(() => { retryWanted = true; }).finally(() => {
+    void replayFatalError(sendFatal).catch(() => {
+      // Só a leitura do registro guardado lança: ilegível não melhora sozinho, então não há nova tentativa.
+      console.warn('fatal_error_diary_replay_failed');
+      replayFailed('record_invalid');
+      retryWanted = false;
+    }).finally(() => {
       if (!retryWanted) return;
       // Sem isto, a queda que falhou ao sair só tentava de novo quando o servidor, a rota ou o primeiro plano mudassem.
       replayTimer = setTimeout(maybeReplay, UNREACHABLE_DELAYS_MS[Math.min(replayAttempt++, UNREACHABLE_DELAYS_MS.length - 1)]);

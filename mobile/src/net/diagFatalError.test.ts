@@ -129,6 +129,21 @@ it('o envio da queda que falha deixa o motivo no diário, uma vez por motivo', a
   expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(true);
 }, 20000);
 
+it('registro de queda ilegível deixa o motivo no diário e não fica tentando de novo', async () => {
+  state.own = true;
+  disk.set('diagnostics.lastFatalError', '{"report":{}}');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) =>
+    new Response(JSON.stringify({ gravadas: JSON.parse((init as RequestInit).body as string).eventos.length })));
+  (await import('./diag')).iniciarDiag();
+  await vi.advanceTimersByTimeAsync(30_000);
+  const failures = fetch.mock.calls.flatMap(([, init]) => JSON.parse((init as RequestInit).body as string).eventos)
+    .filter((e: { evento: string }) => e.evento === 'app.crash_report_failed');
+  expect(failures).toEqual([expect.objectContaining({ codigo: 'record_invalid' })]);
+  expect(warn).toHaveBeenCalledWith('fatal_error_diary_replay_failed');
+  expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+}, 20000);
+
 it('a queda guardada enquanto a rota não está provada vai quando a rota é confirmada', async () => {
   state.own = true; state.unconfirmed = true;
   const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"gravadas":2}'));
