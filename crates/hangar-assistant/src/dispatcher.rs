@@ -113,7 +113,7 @@ impl Dispatcher {
                     if let Some(trigger) = requested {
                         keep_request(&self.shared, trigger);
                     }
-                    tracing::warn!(code = error.code, "configuração do Assistente ilegível; o despachante tenta de novo");
+                    tracing::warn!(code = error.code, detail = ?error.detail, "configuração do Assistente ilegível; o despachante tenta de novo");
                     Step::Sleep(MAX_SLEEP)
                 }
             };
@@ -129,7 +129,8 @@ impl Dispatcher {
                         }
                     };
                     if let Err(error) = result {
-                        tracing::warn!(code = error.code, "rodada do Assistente não gravada");
+                        tracing::warn!(code = error.code, detail = ?error.detail, "rodada do Assistente não gravada");
+                        self.fail_running().await;
                         self.sleep(RETRY_AFTER_FAILURE).await;
                     }
                 }
@@ -167,6 +168,16 @@ impl Dispatcher {
         })
             .await
             .map_err(|_| Error::unavailable())?
+    }
+
+    /// A rodada que caiu (pânico, fim não gravado) não fica `running` para sempre.
+    async fn fail_running(&self) {
+        let (store, now) = (self.store.clone(), self.host.now());
+        match tokio::task::spawn_blocking(move || store.fail_running(now)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(code = error.code, detail = ?error.detail, "rodada do Assistente ficou running"),
+            Err(_) => tracing::warn!(code = "assistant_unavailable", "rodada do Assistente ficou running"),
+        }
     }
 
     async fn sleep(&self, wait: Duration) {

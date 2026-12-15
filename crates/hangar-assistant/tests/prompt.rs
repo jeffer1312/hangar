@@ -16,8 +16,8 @@ fn render(since: Option<chrono::DateTime<Utc>>, owner: Option<&str>, morning: bo
         notes: &[],
         messages: &[],
         cards: &[],
-        folders: &["/home/dono/proj".to_owned()],
-        agents: &["claude".to_owned()],
+        folders: Some(&["/home/dono/proj".to_owned()]),
+        agents: Some(&["claude".to_owned()]),
         owner,
         morning,
     })
@@ -95,4 +95,22 @@ fn the_first_scheduled_round_of_the_day_is_the_morning_one() {
     assert!(is_morning(RoundTrigger::Schedule, &[not_summary], now()), "mensagem comum de hoje não é resumo");
     assert!(!is_morning(RoundTrigger::Owner, &[], now()));
     assert!(!is_morning(RoundTrigger::Manual, &[], now()));
+}
+
+#[test]
+fn prompt_says_when_folders_and_agents_could_not_be_read() {
+    let text = prompt(&Context {
+        trigger: RoundTrigger::Schedule,
+        since: None,
+        now: now(),
+        notes: &[],
+        messages: &[],
+        cards: &[],
+        folders: None,
+        agents: None,
+        owner: None,
+        morning: false,
+    });
+    assert!(text.contains("Pastas recentes: indisponível nesta rodada"), "{text}");
+    assert!(text.contains("Agentes instalados: indisponível nesta rodada"), "{text}");
 }

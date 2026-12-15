@@ -857,7 +857,14 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     let Some(feed) = feed else { return };
     if last.assistant_retry.is_some_and(|at| now < at) { return }
     let (assistant, dir) = (feed.assistant.clone(), feed.dir.clone());
-    let read = tokio::task::spawn_blocking(move || assistant.store(&dir).and_then(|store| assistant_counts(&store))).await;
+    let read = tokio::task::spawn_blocking(move || {
+        // Sem banco o Assistente nunca rodou aqui: a lista não o cria só para contar zero.
+        if !hangar_assistant::store_path(&dir).exists() {
+            return Ok((0, false));
+        }
+        assistant.store(&dir).and_then(|store| assistant_counts(&store))
+    })
+    .await;
     let (open_cards, running) = match read {
         Ok(Ok(read)) => read,
         failed => {

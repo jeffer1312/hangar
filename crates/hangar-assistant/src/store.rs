@@ -438,18 +438,19 @@ impl Store {
                 }
                 write_message(tx, &message)?;
             }
-            let running: Vec<Round> = read_bodies(
-                tx,
-                "SELECT body FROM rounds WHERE json_extract(body, '$.status') = 'running'",
-                [],
-            )?;
-            for mut round in running {
-                round.status = RoundStatus::Failed;
-                round.finished_at = Some(stamp(now));
-                write_round(tx, &round)?;
-            }
+            fail_running_in(tx, now)?;
             purge_rounds(tx, now)
         })
+    }
+
+    /// A rodada que ficou `running` sem fim gravado (pânico, `finish_round` que falhou) vira `failed`. Devolve
+    /// quantas mudaram.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn fail_running(&self, now: DateTime<Utc>) -> Result<usize, Error> {
+        self.transaction(|tx| fail_running_in(tx, now))
     }
 
     /// A configuração gravada, ou a padrão.
@@ -704,6 +705,21 @@ fn read_round(connection: &Connection, id: &str) -> Result<Round, Error> {
         .optional()?
         .ok_or_else(|| Error::missing("A rodada"))?;
     parse(&body)
+}
+
+fn fail_running_in(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Error> {
+    let running: Vec<Round> = read_bodies(
+        tx,
+        "SELECT body FROM rounds WHERE json_extract(body, '$.status') = 'running'",
+        [],
+    )?;
+    let failed = running.len();
+    for mut round in running {
+        round.status = RoundStatus::Failed;
+        round.finished_at = Some(stamp(now));
+        write_round(tx, &round)?;
+    }
+    Ok(failed)
 }
 
 fn write_round(tx: &Transaction<'_>, round: &Round) -> Result<(), Error> {

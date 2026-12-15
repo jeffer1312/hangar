@@ -187,15 +187,23 @@ impl Handler {
             }
             "integration_call" => {
                 let a: ToolArgs = parse(raw)?;
-                let arguments = object(a.arguments)?;
-                let (config, tools) = self.usable(&a.integration).await?;
-                let tool = find(&config, tools, &a.tool)?;
-                if access(&config, &tool) != Some(Access::Read) {
-                    return Err(checked::assistant_read_only(&tool.name, &config.id));
+                let integration = a.integration.clone();
+                let result = async {
+                    let arguments = object(a.arguments)?;
+                    let (config, tools) = self.usable(&a.integration).await?;
+                    let tool = find(&config, tools, &a.tool)?;
+                    if access(&config, &tool) != Some(Access::Read) {
+                        return Err(checked::assistant_read_only(&tool.name, &config.id));
+                    }
+                    checked::execute_checked_call(st, &self.api, &st.current_server_id(), &HeaderMap::new(), Origin::Assistant.as_str(),
+                        Origin::Assistant, None, config, &tool.name, Value::Object(arguments), None, None, false,
+                        Arc::new(AtomicBool::new(false))).await
                 }
-                checked::execute_checked_call(st, &self.api, &st.current_server_id(), &HeaderMap::new(), Origin::Assistant.as_str(),
-                    Origin::Assistant, None, config, &tool.name, Value::Object(arguments), None, None, false,
-                    Arc::new(AtomicBool::new(false))).await
+                .await;
+                if let Some(reason) = read_failure(&result) {
+                    st.assistant.read_failed(&round.id, &integration, &reason);
+                }
+                result
             }
             "assistant_post" => {
                 let a: PostArgs = parse(raw)?;
@@ -377,6 +385,19 @@ fn object(arguments: Option<Value>) -> Result<Map<String, Value>, String> {
 
 fn card_reply(message: Message) -> Value {
     json!({"message_id": message.id, "card_id": message.card.map(|card| card.id)})
+}
+
+/// O motivo curto de uma leitura que falhou: a primeira linha do erro, até 200 caracteres.
+fn read_failure(result: &Result<CallToolResult, String>) -> Option<String> {
+    let text = match result {
+        Err(reason) => reason.clone(),
+        Ok(result) if result.is_error == Some(true) => serde_json::to_value(result).ok()
+            .and_then(|value| value["content"][0]["text"].as_str().map(str::to_owned))
+            .unwrap_or_default(),
+        Ok(_) => return None,
+    };
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("erro sem descrição");
+    Some(line.chars().take(200).collect())
 }
 
 fn store_error(error: hangar_assistant::Error) -> String {

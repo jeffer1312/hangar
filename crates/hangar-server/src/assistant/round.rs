@@ -41,8 +41,9 @@ pub struct Attempt<'a> {
 /// O que a rodada sabe da máquina para o cartão sugerir `cwd` e `provider`.
 #[derive(Clone, Debug, Default)]
 pub struct Machine {
-    pub folders: Vec<String>,
-    pub agents: Vec<String>,
+    /// `None` = a leitura falhou: o pedido diz ao modelo que não há a lista.
+    pub folders: Option<Vec<String>>,
+    pub agents: Option<Vec<String>>,
     /// O nome do dono, para a saudação do resumo da manhã.
     pub owner: Option<String>,
 }
@@ -100,20 +101,30 @@ impl Executor for Cli {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-                let bases = crate::worktree_context::project_bases(&st).unwrap_or_default();
-                let mut recent = crate::archive_list::worktree_activities(&st, &bases, now);
-                recent.retain(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS);
-                recent.sort_by(|a, b| b.1.total_cmp(&a.1));
-                let folders = recent.into_iter().take(FOLDERS_IN_PROMPT).map(|(cwd, _)| cwd).collect();
+                let folders = match crate::worktree_context::project_bases(&st) {
+                    Ok(bases) => {
+                        let mut recent = crate::archive_list::worktree_activities(&st, &bases, now);
+                        recent.retain(|(_, mtime)| *mtime >= now - crate::worktree_context::RECENT_SECS);
+                        recent.sort_by(|a, b| b.1.total_cmp(&a.1));
+                        Some(recent.into_iter().take(FOLDERS_IN_PROMPT).map(|(cwd, _)| cwd).collect())
+                    }
+                    Err(code) => {
+                        tracing::warn!(code, "pastas recentes ilegíveis; a rodada do Assistente segue sem elas");
+                        None
+                    }
+                };
                 let agents = crate::placement::facts::AGENTS
                     .into_iter()
                     .filter(|(_, cli)| crate::cli_probe::resolve_program(cli, &st.accounts.env).is_some())
                     .map(|(name, _)| name.to_owned())
                     .collect();
-                Machine { folders, agents, owner: owner_name() }
+                Machine { folders, agents: Some(agents), owner: owner_name() }
             })
             .await
-            .unwrap_or_default()
+            .unwrap_or_else(|_| {
+                tracing::warn!(code = "assistant_machine_failed", "leitura da máquina caiu; a rodada do Assistente segue sem pastas e agentes");
+                Machine::default()
+            })
         })
     }
 }
@@ -168,13 +179,14 @@ pub async fn run_round(
     let writes = st.assistant.end_round(&round.id).unwrap_or_default();
     let end = now + chrono::Duration::from_std(clock.elapsed()).unwrap_or_default();
     let (status, note) = match outcome {
-        Outcome::Done => (RoundStatus::Done, (writes.messages == 0).then(|| (MessageKind::Quiet, "Nada novo.".to_owned()))),
+        Outcome::Done => (RoundStatus::Done, (writes.messages == 0).then(|| unwritten(&writes))),
         Outcome::Limited => (RoundStatus::Limited, Some((MessageKind::System,
             "Todas as contas Claude estão no limite de uso. O Assistente tenta de novo no próximo horário.".to_owned()))),
         Outcome::Stopped => (RoundStatus::Failed, Some((MessageKind::System, "Rodada interrompida.".to_owned()))),
         Outcome::Failed(reason) => {
-            tracing::warn!(code = "assistant_round_failed", "rodada do Assistente falhou");
-            (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {}", reason.replace(&token, "[token]")))))
+            let reason = reason.replace(&token, "[token]");
+            tracing::warn!(code = "assistant_round_failed", round = %round.id, %reason, "rodada do Assistente falhou");
+            (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}"))))
         }
     };
     let calls = calls.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -184,20 +196,37 @@ pub async fn run_round(
         if let Some((kind, text)) = note
             && let Err(error) = store.add_message(kind, &text, Some(&round_id), None, end)
         {
-            tracing::warn!(code = error.code, "mensagem do fim da rodada do Assistente não gravada");
+            tracing::warn!(code = error.code, detail = ?error.detail, "mensagem do fim da rodada do Assistente não gravada");
         }
-        store.finish_round(&round_id, status, account.as_deref(), calls, end)
+        let finished = store.finish_round(&round_id, status, account.as_deref(), calls, end);
+        if let Err(error) = &finished {
+            tracing::warn!(code = error.code, detail = ?error.detail, round = %round_id, "fim da rodada do Assistente não gravado");
+            // Sem isso ela ficaria `running` até a próxima subida.
+            if let Err(error) = store.fail_running(end) {
+                tracing::warn!(code = error.code, detail = ?error.detail, round = %round_id, "rodada do Assistente ficou running");
+            }
+        }
+        finished
     })
     .await;
     st.assistant.mark_changed();
-    let finished = finished?;
+    // O push sai mesmo com o fim não gravado: a mensagem dele já está no banco.
     if !stopped && let Some((id, text)) = &writes.notify {
         match crate::push::send::Sender::from_state(st.clone()) {
             Ok(sender) => sender.assistant(&st.current_server_id(), id, text),
             Err(code) => tracing::warn!(code, "push do Assistente sem configuração"),
         }
     }
-    Ok(finished)
+    finished
+}
+
+/// A rodada que terminou sem gravar: "Nada novo.", ou o que ela não conseguiu ler.
+fn unwritten(writes: &super::RoundWrites) -> (MessageKind, String) {
+    let Some((_, reason)) = writes.read_failures.last() else {
+        return (MessageKind::Quiet, "Nada novo.".to_owned());
+    };
+    let names: Vec<&str> = writes.read_failures.iter().map(|(id, _)| id.as_str()).collect();
+    (MessageKind::System, format!("Não consegui ler {}: {reason}", names.join(", ")))
 }
 
 /// O que as tentativas de uma rodada dividem.
@@ -221,7 +250,10 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
     let (settings, messages, cards, last_summary) = match read {
         Ok(read) => read,
-        Err(error) => return Outcome::Failed(error.message),
+        Err(error) => {
+            tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
+            return Outcome::Failed(error.message);
+        }
     };
     let rows = rows.unwrap_or_else(|e| {
         tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
@@ -236,8 +268,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         notes: &settings.notes,
         messages: &messages,
         cards: &cards,
-        folders: &machine.folders,
-        agents: &machine.agents,
+        folders: machine.folders.as_deref(),
+        agents: machine.agents.as_deref(),
         owner: machine.owner.as_deref(),
         morning: is_morning(round.trigger, last_summary.as_slice(), local_now),
     });
@@ -283,8 +315,14 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             return Outcome::Limited;
         }
         // A leitura em cache pode ser velha: relê antes de escolher a outra.
-        let next = executor.quotas(true).await.ok().and_then(|rows| crate::claude_p::order(&rows).into_iter().find(|a| *a != current));
-        let Some(next) = next else { return Outcome::Limited };
+        let rows = match executor.quotas(true).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(code = "assistant_quotas_failed", round = %round.id, "cotas ilegíveis ({e}) ao trocar de conta");
+                return Outcome::Failed(format!("cotas ilegíveis: {e}"));
+            }
+        };
+        let Some(next) = crate::claude_p::order(&rows).into_iter().find(|a| *a != current) else { return Outcome::Limited };
         current = next;
     }
 }
@@ -300,7 +338,7 @@ fn classify(result: Result<Output, Failure>, budget_usd: f64) -> Outcome {
             Err(ModelError::Budget { .. }) => Outcome::Failed(format!("chegou ao teto de US$ {budget_usd:.2} por rodada.")),
             Err(ModelError::NoCredit) => Outcome::Failed("a conta está sem crédito.".into()),
             Err(ModelError::Other(reason)) if reason == "dream_unparsed_output" => {
-                Outcome::Failed(format!("o claude -p saiu sem resultado (código {}).", out.code))
+                Outcome::Failed(format!("o claude -p saiu sem resultado (código {}): {}", out.code, cli::last_line(&out.stderr)))
             }
             Err(ModelError::Other(reason)) => Outcome::Failed(reason),
             Err(ModelError::Timeout { .. } | ModelError::Stopped { .. }) => Outcome::Failed("foi interrompida.".into()),
@@ -419,7 +457,7 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             match with_store(&st, |store| Ok(store.clone())).await {
                 Ok(store) => break store,
                 Err(error) => {
-                    tracing::warn!(code = error.code, retry_secs = wait.as_secs(), "banco do Assistente não abriu; o despachante tenta de novo");
+                    tracing::warn!(code = error.code, detail = ?error.detail, retry_secs = wait.as_secs(), "banco do Assistente não abriu; o despachante tenta de novo");
                     tokio::time::sleep(wait).await;
                     wait = (wait * 2).min(OPEN_RETRY_MAX);
                 }

@@ -23,6 +23,8 @@ struct FakeHost {
     gate: Arc<Semaphore>,
     /// A próxima rodada entra em pânico antes de abrir o registro.
     panic_next: AtomicBool,
+    /// A próxima rodada entra em pânico com o registro dela já aberto.
+    panic_after_start: AtomicBool,
 }
 
 impl Host for FakeHost {
@@ -40,6 +42,9 @@ impl Host for FakeHost {
             }
             let round = self.store.start_round(trigger, since, self.now)?;
             self.calls.send((trigger, since)).unwrap();
+            if self.panic_after_start.swap(false, Ordering::SeqCst) {
+                panic!("host quebrado no meio da rodada");
+            }
             self.gate.acquire().await.unwrap().forget();
             self.store.finish_round(&round.id, RoundStatus::Done, None, Vec::new(), self.now)
         })
@@ -60,7 +65,8 @@ fn setup(now: DateTime<Utc>) -> Setup {
     store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
     let (sender, calls) = mpsc::unbounded_channel();
     let gate = Arc::new(Semaphore::new(0));
-    let host = Arc::new(FakeHost { store: store.clone(), now, calls: sender, gate: gate.clone(), panic_next: AtomicBool::new(false) });
+    let host = Arc::new(FakeHost { store: store.clone(), now, calls: sender, gate: gate.clone(), panic_next: AtomicBool::new(false),
+        panic_after_start: AtomicBool::new(false) });
     Setup { _dir: dir, store, calls, gate, host }
 }
 
@@ -113,6 +119,21 @@ async fn dispatcher_survives_a_host_panic() {
     handle.request(RoundTrigger::Owner);
     assert_eq!(s.calls.recv().await, Some((RoundTrigger::Owner, None)));
     no_more_calls(&mut s.calls).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn dispatcher_host_panic_mid_round_leaves_the_round_failed() {
+    let mut s = setup(at("2026-12-15T09:00:00-03:00"));
+    s.host.panic_after_start.store(true, Ordering::SeqCst);
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    tokio::spawn(dispatcher.run());
+
+    handle.request(RoundTrigger::Manual);
+    assert_eq!(s.calls.recv().await, Some((RoundTrigger::Manual, None)));
+    no_more_calls(&mut s.calls).await;
+    let round = s.store.last_round().unwrap().expect("a rodada foi aberta");
+    assert_eq!(round.status, RoundStatus::Failed, "a rodada que caiu não fica running");
+    assert!(round.finished_at.is_some());
 }
 
 #[tokio::test(start_paused = true)]

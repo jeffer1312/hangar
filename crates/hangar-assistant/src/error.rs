@@ -3,6 +3,8 @@ pub struct Error {
     pub status: u16,
     pub code: &'static str,
     pub message: String,
+    /// A causa técnica (SQLite, JSON) só para o log: a resposta HTTP leva `code` e `message`.
+    pub detail: Option<String>,
 }
 
 impl Error {
@@ -31,20 +33,25 @@ impl Error {
             status,
             code,
             message: message.into(),
+            detail: None,
         }
+    }
+
+    fn unavailable_by(detail: impl std::fmt::Display) -> Self {
+        Self { detail: Some(detail.to_string()), ..Self::unavailable() }
     }
 }
 
-/// Banco ou corpo gravado ilegível: o armazenamento está indisponível, sem detalhe para a tela.
+/// Banco ou corpo gravado ilegível: o armazenamento está indisponível, com a causa só no `detail`.
 impl From<rusqlite::Error> for Error {
-    fn from(_: rusqlite::Error) -> Self {
-        Self::unavailable()
+    fn from(error: rusqlite::Error) -> Self {
+        Self::unavailable_by(error)
     }
 }
 
 impl From<serde_json::Error> for Error {
-    fn from(_: serde_json::Error) -> Self {
-        Self::unavailable()
+    fn from(error: serde_json::Error) -> Self {
+        Self::unavailable_by(error)
     }
 }
 

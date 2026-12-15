@@ -80,7 +80,7 @@ fn state(dir: &Path) -> Arc<AppState> {
     Arc::new(state)
 }
 
-async fn round(state: &Arc<AppState>, fake: &Fake) -> (Round, Message) {
+async fn round(state: &Arc<AppState>, fake: &dyn Executor) -> (Round, Message) {
     let since = Some(now() - chrono::Duration::hours(3));
     let round = run_round(state, fake, RoundTrigger::Schedule, since, now()).await.unwrap();
     let store = state.assistant.store(&state.hangar_dir).unwrap();
@@ -243,4 +243,76 @@ async fn assistant_dispatcher_retries_until_the_store_opens() {
     .await
     .expect("o despachante sobe quando o banco abre");
     task.abort();
+}
+
+#[tokio::test]
+async fn assistant_round_without_a_result_line_shows_the_last_stderr_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let fake = Fake::new(Vec::new(), vec![(Vec::new(), 1, "aviso qualquer\nError: o MCP não respondeu\n")]);
+
+    let (round, last) = round(&state, &fake).await;
+    assert_eq!(round.status, RoundStatus::Failed);
+    assert!(last.text.contains("Error: o MCP não respondeu"), "{}", last.text);
+}
+
+/// As leituras falharam e nada foi gravado: a rodada diz o que não leu, não "Nada novo.".
+struct ReadsFail(Arc<AppState>);
+
+impl Executor for ReadsFail {
+    fn run<'a>(&'a self, _attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            let store = self.0.assistant.store(&self.0.hangar_dir).unwrap();
+            let round = store.last_round().unwrap().expect("a rodada já foi aberta");
+            self.0.assistant.read_failed(&round.id, "slack", "integration_auth_required: entre de novo");
+            Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+#[tokio::test]
+async fn assistant_round_whose_reads_all_failed_says_what_it_could_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let reads = ReadsFail(state.clone());
+
+    let (round, last) = round(&state, &reads).await;
+    assert_eq!(round.status, RoundStatus::Done);
+    assert_eq!(last.kind, MessageKind::System);
+    assert_eq!(last.text, "Não consegui ler slack: integration_auth_required: entre de novo");
+}
+
+/// Limite na primeira conta e cotas que não se releem: a rodada falha dizendo isso, não "limite".
+struct QuotasBreak;
+
+impl Executor for QuotasBreak {
+    fn run<'a>(&'a self, _attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async { Ok(Output { code: 1, stdout: String::new(), stderr: LIMIT_STDERR.to_owned() }) })
+    }
+
+    fn quotas(&self, fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async move { if fresh { Err("accounts_unavailable".to_owned()) } else { Ok(two_accounts()) } })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+#[tokio::test]
+async fn assistant_round_unreadable_quotas_on_retry_fail_instead_of_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+
+    let (round, last) = round(&state, &QuotasBreak).await;
+    assert_eq!(round.status, RoundStatus::Failed);
+    assert!(last.text.contains("cotas ilegíveis: accounts_unavailable"), "{}", last.text);
 }

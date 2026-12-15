@@ -14,10 +14,10 @@ pub struct Context<'a> {
     pub notes: &'a [Note],
     pub messages: &'a [Message],
     pub cards: &'a [Card],
-    /// Pastas recentes, para o `cwd` do cartão.
-    pub folders: &'a [String],
-    /// Agentes instalados, para o `provider` do cartão.
-    pub agents: &'a [String],
+    /// Pastas recentes, para o `cwd` do cartão; `None` = a leitura falhou nesta rodada.
+    pub folders: Option<&'a [String]>,
+    /// Agentes instalados, para o `provider` do cartão; `None` = a leitura falhou nesta rodada.
+    pub agents: Option<&'a [String]>,
     /// O nome do dono na máquina (GECOS ou `user.name` do git); a saudação usa só o primeiro.
     pub owner: Option<&'a str>,
     /// A rodada é o resumo da manhã (`is_morning`).
@@ -70,12 +70,15 @@ pub fn prompt(c: &Context<'_>) -> String {
     if c.morning {
         out.push_str(&morning(c.owner));
     }
-    let mut section = |title: &str, value: Value| out.push_str(&format!("\n\n{title}:\n{value}"));
-    section("Notas do dono", json!(c.notes.iter().map(|n| &n.text).collect::<Vec<_>>()));
-    section("Últimas mensagens do Assistente, da mais velha para a mais nova", json!(c.messages));
-    section("Cartões abertos", json!(c.cards));
-    section("Pastas recentes", json!(c.folders));
-    section("Agentes instalados", json!(c.agents));
+    let mut section = |title: &str, value: Option<Value>| match value {
+        Some(value) => out.push_str(&format!("\n\n{title}:\n{value}")),
+        None => out.push_str(&format!("\n\n{title}: indisponível nesta rodada (a leitura da máquina falhou); deixe o campo vazio no cartão.")),
+    };
+    section("Notas do dono", Some(json!(c.notes.iter().map(|n| &n.text).collect::<Vec<_>>())));
+    section("Últimas mensagens do Assistente, da mais velha para a mais nova", Some(json!(c.messages)));
+    section("Cartões abertos", Some(json!(c.cards)));
+    section("Pastas recentes", c.folders.map(|folders| json!(folders)));
+    section("Agentes instalados", c.agents.map(|agents| json!(agents)));
     out
 }
 

@@ -257,7 +257,7 @@ pub fn classify(out: &crate::claude_p::Output) -> Result<Reply, ModelError> {
     }
 }
 
-fn last_line(text: &str) -> String {
+pub(crate) fn last_line(text: &str) -> String {
     let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("sem saída");
     line.chars().take(300).collect()
 }

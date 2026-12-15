@@ -50,19 +50,36 @@ impl Probe for Machine {
                 return false;
             }
             let bridge = crate::accounts::http::bridge(&self.st).ok();
-            let rows = self.st.accounts.quotas(bridge, false, false).await.ok().and_then(|rows| rows.as_array().cloned());
-            rows.into_iter().flatten().any(|row| row["provedor"] == "claude" && row["estado"] == "lida")
+            let rows = match self.st.accounts.quotas(bridge, false, false).await {
+                Ok(rows) => rows.as_array().cloned().unwrap_or_default(),
+                Err(error) => {
+                    tracing::warn!(code = error.code, "cotas ilegíveis; o Assistente não liga sozinho agora");
+                    return false;
+                }
+            };
+            rows.iter().any(|row| row["provedor"] == "claude" && row["estado"] == "lida")
         })
     }
 
     fn read_integration(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
-            let configs = self.st.integrations.registry.list().unwrap_or_default();
+            let configs = match self.st.integrations.registry.list() {
+                Ok(configs) => configs,
+                Err(error) => {
+                    tracing::warn!(code = "assistant_registry_unreadable", ?error, "registro de integrações ilegível; o Assistente não liga sozinho agora");
+                    return false;
+                }
+            };
             for config in configs.into_iter().filter(|c| c.enabled && c.projects.is_empty()) {
                 let readable = match checked::has_read_tool(&self.st, &config) {
                     Some(readable) => readable,
-                    None => self.st.integrations.clients.list_tools(&config.id).await.unwrap_or_default().iter()
-                        .any(|tool| checked::is_read_tool(&config, tool)),
+                    None => match self.st.integrations.clients.list_tools(&config.id).await {
+                        Ok(tools) => tools.iter().any(|tool| checked::is_read_tool(&config, tool)),
+                        Err(error) => {
+                            tracing::warn!(code = "assistant_tools_unreadable", integration = %config.id, ?error, "ferramentas da integração ilegíveis");
+                            false
+                        }
+                    },
                 };
                 if readable {
                     return true;
@@ -79,7 +96,10 @@ impl Probe for Machine {
             let ids = self.st.peers.enabled_ids().into_iter().filter(|id| me.is_empty() || *id != me);
             let asks = ids.map(|peer| async move {
                 let answer = match self.st.peers.call(&peer, Method::GET, "/api/assistant", None).await {
-                    Ok(Some(value)) => serde_json::from_value(value).map_err(|_| "resposta ilegível".to_owned()),
+                    Ok(Some(value)) => serde_json::from_value(value).map_err(|e| {
+                        tracing::warn!(code = "assistant_peer_unreadable", %peer, error = %e, "peer respondeu o Assistente ilegível");
+                        format!("resposta ilegível: {e}")
+                    }),
                     Ok(None) => Err("resposta vazia".to_owned()),
                     // Versão sem o Assistente: lá ele nunca está ligado.
                     Err(error) if error.missing_route() => Ok(Status::default()),
@@ -215,7 +235,12 @@ pub async fn settle_conflict(st: &Arc<AppState>, probe: &dyn Probe) -> Result<Op
         .await
         .into_iter()
         .filter_map(|(peer, answer)| {
-            let status = answer.ok().filter(|status| status.settings.active())?;
+            let status = answer
+                .inspect_err(|reason| {
+                    tracing::warn!(code = "assistant_peer_silent", %peer, %reason, "peer sem resposta na conferência das máquinas");
+                })
+                .ok()
+                .filter(|status| status.settings.active())?;
             let machine = if status.machine.is_empty() { peer } else { status.machine };
             Some((status.settings, machine))
         })
@@ -251,7 +276,7 @@ pub async fn settle_conflict(st: &Arc<AppState>, probe: &dyn Probe) -> Result<Op
 /// A boas-vindas e a primeira rodada na hora; o despachante limita o `since` dela a 24 h antes do ligar.
 fn turned_on(st: &AppState, store: &Store, now: DateTime<Utc>) {
     if let Err(error) = store.add_message(MessageKind::System, WELCOME, None, None, now) {
-        tracing::warn!(code = error.code, "boas-vindas do Assistente não gravada");
+        tracing::warn!(code = error.code, detail = ?error.detail, "boas-vindas do Assistente não gravada");
     }
     st.assistant.mark_changed();
     match st.assistant.dispatch() {
@@ -277,7 +302,7 @@ pub fn integration_ready(st: Arc<AppState>) {
         let probe = Machine { st: st.clone() };
         loop {
             if let Err(error) = auto_enable(&st, &probe).await {
-                tracing::warn!(code = error.code, "liga-sozinho do Assistente falhou");
+                tracing::warn!(code = error.code, detail = ?error.detail, "liga-sozinho do Assistente falhou");
             }
             let mut ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
             if !std::mem::take(&mut ready.1) {
@@ -293,7 +318,7 @@ pub fn integration_ready(st: Arc<AppState>) {
 pub async fn run(st: Arc<AppState>, probe: impl Probe) {
     let mut changed = st.assistant.changed();
     if let Err(error) = auto_enable(&st, &probe).await {
-        tracing::warn!(code = error.code, "liga-sozinho do Assistente falhou");
+        tracing::warn!(code = error.code, detail = ?error.detail, "liga-sozinho do Assistente falhou");
     }
     let mut every = tokio::time::interval(CONFLICT_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -304,11 +329,17 @@ pub async fn run(st: Arc<AppState>, probe: impl Probe) {
             _ = every.tick() => true,
             _ = changed.changed() => false,
         };
-        let on = with_store(&st, |store| store.settings()).await.is_ok_and(|s| s.active());
+        let on = match with_store(&st, |store| store.settings()).await {
+            Ok(settings) => settings.active(),
+            Err(error) => {
+                tracing::warn!(code = error.code, detail = ?error.detail, "configuração do Assistente ilegível; a conferência das máquinas espera");
+                false
+            }
+        };
         if on && (due || !was_on)
             && let Err(error) = settle_conflict(&st, &probe).await
         {
-            tracing::warn!(code = error.code, "conferência das máquinas do Assistente falhou");
+            tracing::warn!(code = error.code, detail = ?error.detail, "conferência das máquinas do Assistente falhou");
         }
         was_on = on;
     }

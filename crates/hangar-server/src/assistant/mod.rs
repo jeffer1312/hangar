@@ -55,6 +55,8 @@ pub struct RoundWrites {
     pub messages: usize,
     /// Id e texto da última mensagem gravada com `notify`: o push da rodada.
     pub notify: Option<(String, String)>,
+    /// As `integration_call` que falharam: (integração, motivo curto), uma por integração, a última vale.
+    pub read_failures: Vec<(String, String)>,
 }
 
 struct Grant {
@@ -177,6 +179,15 @@ impl Assistant {
         drop(guard);
         self.mark_changed();
         Ok(out)
+    }
+
+    /// Uma `integration_call` da rodada falhou: o fim dela diz o que não leu no lugar do "Nada novo.".
+    pub fn read_failed(&self, round_id: &str, integration: &str, reason: &str) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
+            writes.read_failures.retain(|(id, _)| id != integration);
+            writes.read_failures.push((integration.to_owned(), reason.to_owned()));
+        }
     }
 
     fn slot(&self, round_id: &str) -> Option<Arc<Mutex<Option<RoundWrites>>>> {

@@ -12,7 +12,7 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MessageKind, RoundStatus, RoundTrigger, Settings,
+    Card, CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MessageKind, RoundStatus, RoundTrigger, Settings,
     Status,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
@@ -282,9 +282,9 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
     routes.st.assistant.mark_changed();
     let (st, api) = (routes.st.clone(), routes.api.clone());
+    let approved = card.clone();
     // Tarefa própria: o cliente que desiste no meio não deixa o cartão preso em `approved`.
     let sent = tokio::spawn(async move {
-        let card_id = card.id;
         let started = Arc::new(AtomicBool::new(false));
         let sent = checked::admit_and_send(&st, &api, None, config, &tool, arguments, fingerprint, true, false, started.clone()).await;
         let (state, answer) = match sent {
@@ -300,9 +300,11 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
             Err(SendError::Other(reason)) => (CardState::Failed, Answer::Card(Some(reason))),
         };
         let reason = answer.reason().map(str::to_owned);
-        let card = with_store(&st, move |store| store.set_card_state(&card_id, state, reason.as_deref())).await;
-        st.assistant.mark_changed();
-        let card = card?;
+        let card = match finish_card(&st, &card, state, reason).await {
+            Ok(card) => card,
+            // O envio terminou mas o fim não se gravou: nunca "não saiu", que convidaria a repetir.
+            Err(uncertain) => return Ok(json!(uncertain)),
+        };
         let message = || card.error.clone().unwrap_or_default();
         match answer {
             Answer::Card(_) => Ok(json!(card)),
@@ -311,7 +313,40 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
         }
     })
     .await;
-    sent.unwrap_or_else(|_| Err(Error::new(500, "assistant_send_failed", "o envio do cartão caiu")))
+    match sent {
+        Ok(answer) => answer,
+        Err(_) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, "o envio do cartão caiu no meio");
+            let reason = "O envio caiu no meio. Confira na integração antes de repetir.".to_owned();
+            let card = finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card);
+            Ok(json!(card))
+        }
+    }
+}
+
+/// Grava o fim do envio, com uma segunda tentativa. Falhando as duas, `Err` traz o cartão como `uncertain`: no banco
+/// ele fica `approved`, e a próxima subida o marca `uncertain` (`Store::recover`).
+async fn finish_card(st: &Arc<AppState>, approved: &Card, state: CardState, reason: Option<String>) -> Result<Card, Card> {
+    let mut last = None;
+    for _ in 0..2 {
+        let (id, reason) = (approved.id.clone(), reason.clone());
+        match with_store(st, move |store| store.set_card_state(&id, state, reason.as_deref())).await {
+            Ok(card) => {
+                st.assistant.mark_changed();
+                return Ok(card);
+            }
+            Err(error) => last = Some(error),
+        }
+    }
+    let error = last.unwrap_or_else(Error::unavailable);
+    tracing::warn!(code = error.code, detail = ?error.detail, card = %approved.id, ?state,
+        "fim do envio do cartão do Assistente não gravado; respondido como incerto");
+    st.assistant.mark_changed();
+    Err(Card {
+        state: CardState::Uncertain,
+        error: Some("O envio terminou, mas o resultado não foi gravado. Confira antes de repetir.".to_owned()),
+        ..approved.clone()
+    })
 }
 
 /// Como a rota responde ao fim do Aprovar.
