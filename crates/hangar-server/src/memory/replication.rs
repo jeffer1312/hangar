@@ -36,6 +36,9 @@ const LIMIT: usize = 512 * 1024;
 #[derive(Default)]
 pub(crate) struct Service {
     pub(crate) wake: Notify,
+    /// Une a gravação das escolhas da memória ao carimbo delas: a escolha feita aqui e a que
+    /// chega de outra máquina não se cruzam.
+    pub(super) choices: tokio::sync::Mutex<()>,
     #[cfg(test)]
     key: Option<Arc<Identity>>,
 }
@@ -100,6 +103,9 @@ struct Link {
     local: Card,
     remote: Option<Card>,
     relay: Option<String>,
+    /// Sempre falso: a pausa saiu do vínculo, mas a versão anterior exige o campo.
+    #[serde(default)]
+    paused: bool,
     epoch: u64,
     confirmed: Cursor,
     pending: Vec<Pending>,
@@ -108,11 +114,12 @@ struct Link {
 }
 
 impl Link {
-    fn new(local: Card) -> Self {
+    fn new(local: Card, relay: Option<String>) -> Self {
         Self {
             local,
             remote: None,
-            relay: None,
+            relay,
+            paused: false,
             epoch: 0,
             confirmed: Cursor::default(),
             pending: vec![],
@@ -204,16 +211,18 @@ impl Book {
     }
 
     /// O cartão local fica gravado antes de ir para a outra máquina: quando as duas oferecem
-    /// o mesmo escopo ao mesmo tempo, cada uma responde com o cartão que já mandou.
+    /// o mesmo escopo ao mesmo tempo, cada uma responde com o cartão que já mandou. Diz também
+    /// se o vínculo é novo e precisa ser gravado.
     fn offer(
         &mut self,
         key: &Identity,
         machine: &str,
         peer: &str,
         scope: &str,
-    ) -> Result<Card, Error> {
+    ) -> Result<(Card, bool), Error> {
+        let before = self.links.len();
         let index = self.slot(key, machine, peer, scope)?;
-        Ok(self.links[index].local.clone())
+        Ok((self.links[index].local.clone(), self.links.len() != before))
     }
 
     fn slot(
@@ -231,7 +240,14 @@ impl Book {
             key.verify_local(&self.links[index].local)?;
             return Ok(index);
         }
-        self.links.push(Link::new(key.card(machine, peer, scope)?));
+        // O depósito é escolhido por máquina: o projeto novo usa o mesmo dos outros com ela.
+        let relay = self
+            .links
+            .iter()
+            .find(|v| v.local.peer() == peer)
+            .and_then(|v| v.relay.clone());
+        self.links
+            .push(Link::new(key.card(machine, peer, scope)?, relay));
         Ok(self.links.len() - 1)
     }
 
@@ -333,7 +349,7 @@ pub(super) fn manage(
             None
         }
     };
-    let mut purge = None;
+    let mut purge = Vec::new();
     let changed = !matches!(command, Command::Status);
     let stop_hosting = matches!(command, Command::Host { enabled: false });
     match command {
@@ -362,11 +378,16 @@ pub(super) fn manage(
             relay,
         } => {
             validate_relay(&peers, &peer, &relay)?;
-            let link = book.find(scope, &peer, &local_card)?;
-            if link.relay != relay {
-                purge = Some(link.clone());
+            book.find(scope, &peer, &local_card)?;
+            // Vale para todos os projetos e camadas ligados a essa máquina.
+            for link in book
+                .links
+                .iter_mut()
+                .filter(|v| v.local.peer() == peer && v.relay != relay)
+            {
+                purge.push(link.clone());
                 link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
-                link.relay = relay;
+                link.relay.clone_from(&relay);
                 link.pending.clear();
                 link.cleanup.clear();
             }
@@ -377,11 +398,10 @@ pub(super) fn manage(
         if stop_hosting {
             depot::clear(root)?;
         }
-        if let Some(old) = purge
-            && old.remote.is_some()
-            && old.relay.is_some()
-        {
-            worker::purge(st.clone(), old);
+        for old in purge {
+            if old.remote.is_some() && old.relay.is_some() {
+                worker::purge(st.clone(), old);
+            }
         }
         st.memory_sync.wake.notify_one();
     }

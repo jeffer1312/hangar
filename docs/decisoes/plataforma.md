@@ -7439,10 +7439,13 @@ As máquinas pessoais são do mesmo dono e já se controlam pelo token da frota 
 então o cartão conferido à mão por projeto não protegia nada que esse token não alcance. A cada
 volta do sincronizador, a máquina lista os projetos e as camadas da memória (os de captura pausada
 ficam de fora), guarda o próprio cartão e o oferece a cada máquina ligada da frota pela rota de dono
-`POST /api/memory/link`. Quem recebe confere que a memória está ligada, que a origem é uma máquina
-ligada da frota e diferente dela, e que o cartão é para ela; abre o mesmo projeto pelo identificador
+`POST /api/memory/link`, com a credencial de dono da máquina de destino que as outras guardam no
+`peers.json`. Quem recebe confere que a memória está ligada, que o cartão se diz de uma máquina
+ligada da frota diferente dela e que é para ela. O cartão não prova sozinho de qual máquina veio:
+quem tem a credencial de dono já grava e apaga notas por outras rotas; abre o mesmo projeto pelo identificador
 (o projeto nasce do remoto do Git, igual nas duas máquinas) e responde com o próprio cartão. As duas
-ofertas ao mesmo tempo terminam no mesmo canal. A cifra dos envelopes, os recibos e o depósito não
+ofertas ao mesmo tempo terminam no mesmo canal. O depósito é escolhido por máquina: vale para
+todos os projetos e camadas ligados a ela, e o projeto novo já nasce com ele. A cifra dos envelopes, os recibos e o depósito não
 mudam. Tirar a máquina do `peers.json` faz a outra recusar os lotes e novas ofertas dela.
 
 Duas versões concorrentes da mesma nota não esperam mais escolha: as duas máquinas escolhem a de
@@ -7455,7 +7458,8 @@ do primeiro pedido) vão às outras máquinas por `POST /api/memory/settings/pee
 milissegundos e a máquina de origem para desempatar; vale a escolha mais nova. Um modo de resumo
 que depende do que a outra máquina não tem (API, conta) fica como estava lá. A busca por significado
 escolhida chega também à máquina sem a chave do OpenRouter, que continua só com texto até ter a
-chave. A pasta das memórias é de cada máquina.
+chave. A pasta das memórias é de cada máquina. Logo depois da atualização, sem carimbo em nenhuma
+máquina, a que tem a memória ligada manda as escolhas dela na primeira volta.
 
 ## Decisões da equipe por projeto (13/12/2026)
 

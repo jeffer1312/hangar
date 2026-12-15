@@ -49,6 +49,15 @@ impl AvailableApis {
             _ => true,
         }
     }
+
+    /// Diz se a CLI do provedor está nesta máquina.
+    pub(super) fn harness(&self, provider: &str) -> bool {
+        match provider {
+            "claude" => self.claude_harness,
+            "codex" => self.codex_harness,
+            _ => false,
+        }
+    }
 }
 
 fn destination(config: &dictation::model::OrganizationConfig) -> Option<(String, String)> {

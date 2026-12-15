@@ -85,7 +85,16 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str) -> Result<(), Error> {
 pub(super) async fn push(st: &AppState) -> Result<(), Error> {
     let mut stamp = read(&st.hangar_dir)?;
     if stamp.stamp == 0 {
-        return Ok(());
+        // Logo depois da atualização nenhuma máquina tem carimbo: a que tem a memória ligada
+        // manda as escolhas dela sem esperar que o dono mude alguma.
+        if !settings::read(&st.hangar_dir)?.enabled {
+            return Ok(());
+        }
+        let _choices = st.memory_sync.choices.lock().await;
+        if read(&st.hangar_dir)?.stamp == 0 {
+            changed(&st.hangar_dir, &st.current_server_id())?;
+        }
+        stamp = read(&st.hangar_dir)?;
     }
     let (_, peers) = replication::fleet(st);
     let missing: Vec<_> = peers
@@ -123,6 +132,7 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
         }
     }
     // Uma escolha mais nova pode ter chegado enquanto a entrega estava em andamento.
+    let _choices = st.memory_sync.choices.lock().await;
     let now = read(&st.hangar_dir)?;
     if delivered && now.version() == stamp.version() {
         write(&st.hangar_dir, &stamp)?;
@@ -141,29 +151,34 @@ pub(super) async fn receive_route(State(st): State<Arc<AppState>>, req: Request)
     }
 }
 
-/// Aplica a escolha de outra máquina quando ela é mais nova que a desta. Modo de resumo que
-/// depende de algo que esta máquina não tem (API, conta) fica como está aqui.
+/// Aplica a escolha de outra máquina quando ela é mais nova que a desta. Modo de resumo ou
+/// reserva que depende de algo que esta máquina não tem (API, conta, CLI) fica como está aqui.
 pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, Error> {
+    let _choices = st.memory_sync.choices.lock().await;
     let local = read(&st.hangar_dir)?;
     if (shared.stamp, shared.origin.as_str()) <= local.version() {
         return Ok(false);
     }
     let apis = summary::available_apis(st).await;
     let api_id = apis.dictation.as_ref().map(|(id, _)| id.clone());
-    // A conta escolhida é desta máquina e não vale nas outras.
-    let summary = (!matches!(shared.summary, settings::SummaryMode::Account { .. })
-        && apis.serves(&shared.summary, api_id.as_deref()))
+    // A conta escolhida é desta máquina e não vale nas outras; a CLI precisa existir aqui.
+    let summary = match &shared.summary {
+        settings::SummaryMode::Account { .. } => false,
+        settings::SummaryMode::Harness { provider } => apis.harness(provider),
+        mode => apis.serves(mode, api_id.as_deref()),
+    }
     .then(|| shared.summary.clone());
-    let fallback = shared.summary_fallback.map_or(
-        FallbackChange {
+    let fallback = match shared.summary_fallback {
+        None => Some(FallbackChange {
             provider: String::new(),
             model: None,
-        },
-        |fb| FallbackChange {
+        }),
+        Some(fb) if apis.harness(&fb.provider) => Some(FallbackChange {
             provider: fb.provider,
             model: fb.model,
-        },
-    );
+        }),
+        Some(_) => None,
+    };
     // Ligar ou desligar vai sozinho: a gravação recusa trocar o estado e editar no mesmo pedido.
     if settings::read(&st.hangar_dir)?.enabled != shared.enabled {
         let toggle = Change {
@@ -183,7 +198,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
             enabled: true,
             summary,
             summary_model: Some(shared.summary_model.unwrap_or_default()),
-            summary_fallback: Some(fallback),
+            summary_fallback: fallback,
             api_id,
             storage_dir: None,
             // A escolha fica guardada mesmo sem a chave aqui: a busca por significado começa

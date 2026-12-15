@@ -175,6 +175,7 @@ async fn config(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let semantic_available = embedding::available(&st).await;
     let outcome = match change {
         Some(change) => {
+            let _choices = st.memory_sync.choices.lock().await;
             let shared = change.storage_dir.is_none() || change.summary.is_some();
             // Sem a chave do OpenRouter nesta máquina, a escolha feita aqui não tem como valer.
             let result = if change.semantic == Some(true) && !semantic_available {

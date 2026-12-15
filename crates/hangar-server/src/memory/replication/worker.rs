@@ -151,8 +151,10 @@ pub(super) async fn link_fleet(st: &AppState, generation: u64) -> Result<(), Err
         }
         let (offer_key, me, to, id) = (key.clone(), machine.clone(), peer.clone(), scope.clone());
         let local = locked(st, generation, move |root, book| {
-            let card = book.offer(&offer_key, &me, &to, &id)?;
-            book.save(root)?;
+            let (card, created) = book.offer(&offer_key, &me, &to, &id)?;
+            if created {
+                book.save(root)?;
+            }
             Ok(card)
         })
         .await?;

@@ -12600,7 +12600,7 @@
   "memory_sync_queued": "Sincronização solicitada. Atualize em instantes para conferir a entrega.",
   "memory_sync_relay": "Depósito opcional",
   "memory_sync_direct": "Só envio direto",
-  "memory_sync_route": "Se o destino estiver offline, guarde uma cópia cifrada nesta terceira máquina. Selecione o mesmo depósito nos dois lados.",
+  "memory_sync_route": "Se o destino estiver offline, guarde uma cópia cifrada nesta terceira máquina. Vale para todos os projetos com esta máquina; selecione o mesmo depósito nos dois lados.",
   "memory_sync_host": "Usar esta máquina como depósito",
   "memory_sync_host_details": "Vale para todo o servidor. Guarda lotes cifrados por até 7 dias, com limite total de 64 MiB.",
   "memory_sync_enable": "Ativar depósito",

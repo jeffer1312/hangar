@@ -639,6 +639,76 @@ async fn machines_offering_the_same_scope_at_once_end_on_one_channel() {
     assert_eq!(b.store().current_notes().unwrap().len(), 2);
 }
 
+#[tokio::test]
+async fn the_relay_chosen_for_a_machine_reaches_every_scope_linked_to_it() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    let lote = |name: &str| {
+        let id = hangar_core::ids::sha256_hex(name.as_bytes());
+        project::open_store_with_label(&a.root(), &id, Some(name))
+            .unwrap()
+            .save(Draft {
+                title: name.into(),
+                body: "Nota de outro projeto.".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        id
+    };
+    lote("outro");
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let card = Book::read(&a.root(), a.generation())
+        .unwrap()
+        .links
+        .into_iter()
+        .find(|link| link.local.scope() == a.scope)
+        .unwrap()
+        .local
+        .encode()
+        .unwrap();
+    a.command(json!({"op":"relay","peer":"notebook","local_card":card,"relay":"relay"}))
+        .await;
+    // O projeto que aparece depois já nasce com o mesmo depósito.
+    let later = lote("depois");
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    let scopes: Vec<_> = book
+        .links
+        .iter()
+        .filter(|link| link.local.peer() == "notebook")
+        .map(|link| (link.local.scope().to_owned(), link.relay.clone()))
+        .collect();
+    assert_eq!(scopes.len(), 3);
+    assert!(scopes.iter().any(|(scope, _)| *scope == later));
+    assert!(
+        scopes
+            .iter()
+            .all(|(_, relay)| relay.as_deref() == Some("relay"))
+    );
+}
+
+#[tokio::test]
+async fn after_the_update_a_machine_with_the_memory_on_sends_its_choices() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    configure(&a, json!({"enabled":true,"summary":"manual"})).await;
+    configure(&b, json!({"enabled":true,"summary":"session"})).await;
+    // Como na primeira volta depois da atualização: ninguém tem carimbo ainda.
+    for machine in [&a, &b] {
+        fs::remove_file(machine.st.hangar_dir.join("memory/settings-sync.json")).unwrap();
+    }
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert_eq!(
+        settings::read(&b.st.hangar_dir).unwrap().summary,
+        settings::SummaryMode::Manual
+    );
+}
+
 async fn configure(machine: &Machine, change: Value) {
     let app = memory::router(machine.st.clone());
     memory::tests::config_request(&app, Some(change), StatusCode::OK).await;
@@ -660,10 +730,8 @@ async fn memory_choices_made_on_one_machine_reach_the_other() {
     let there = settings::read(&b.st.hangar_dir).unwrap();
     assert_eq!(there.summary, settings::SummaryMode::Manual);
     assert_eq!(there.summary_model.as_deref(), Some("haiku"));
-    assert_eq!(
-        there.summary_fallback.unwrap().model.as_deref(),
-        Some("haiku")
-    );
+    // A outra máquina não tem a CLI do Claude: a reserva dela fica como estava.
+    assert!(there.summary_fallback.is_none());
     // A pasta é de cada máquina.
     configure(&b, json!({"enabled":true,"storage_dir":"~/Outra"})).await;
     crate::memory::shared::push(&b.st).await.unwrap();

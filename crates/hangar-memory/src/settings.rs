@@ -1,5 +1,4 @@
 //! Opção exclusiva do dono. Consultar a beta desligada não cria o diretório da memória.
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hangar_core::fs::{atomic_write, lock_file, read_replaced};
@@ -46,15 +45,15 @@ pub struct SemanticGrant {
 }
 
 // A versão anterior recusa campos desconhecidos no arquivo principal. A concessão antiga por
-// projeto não vale mais: a escolha única das Configurações a substitui. O mapa fica gravado
-// vazio porque a versão anterior o exige.
+// projeto, que arquivos antigos ainda trazem, é lida e ignorada: a escolha única das
+// Configurações a substitui.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SemanticSettings {
     generation: u64,
     revision: u64,
-    #[serde(default)]
-    projects: BTreeMap<String, SemanticGrant>,
+    #[serde(default, skip_serializing, rename = "projects")]
+    _projects: serde::de::IgnoredAny,
     /// Escolha única que vale para todo projeto e camada desta máquina.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     all: Option<SemanticGrant>,
@@ -602,7 +601,7 @@ fn write_semantic(root: &Path, settings: &Settings) -> Result<(), Error> {
     let data = serde_json::to_vec(&SemanticSettings {
         generation: settings.generation,
         revision: settings.semantic_revision,
-        projects: BTreeMap::new(),
+        _projects: serde::de::IgnoredAny,
         all: settings.semantic_all.clone(),
     })
     .map_err(|_| Error::Invalid)?;

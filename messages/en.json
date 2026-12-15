@@ -12600,7 +12600,7 @@
   "memory_sync_queued": "Sync requested. Refresh shortly to check delivery.",
   "memory_sync_relay": "Optional relay",
   "memory_sync_direct": "Direct only",
-  "memory_sync_route": "When the destination is offline, save an encrypted copy on this third machine. Select the same relay on both sides.",
+  "memory_sync_route": "When the destination is offline, save an encrypted copy on this third machine. It applies to every project with this machine; select the same relay on both sides.",
   "memory_sync_host": "Use this machine as a relay",
   "memory_sync_host_details": "Applies to the entire server. Holds encrypted batches for up to 7 days, with a total limit of 64 MiB.",
   "memory_sync_enable": "Enable relay",
