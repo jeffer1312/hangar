@@ -1255,7 +1255,7 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   `PeerClient`: a máquina que nem conecta cai antes, como inalcançável (`placement_peer_unreachable`, "confira se
   ela está ligada", com a causa); só a que conectou e passou do prazo chega a `placement_peer_timeout`, com "não
   respondeu a tempo (10 s): pode estar ocupada ou com a rede lenta". Custo: com uma máquina muda, a escolha
-  automática espera até 10 s em vez de 2 s.
+  automática espera até 10 s em vez de 2 s, e as telas (core e desktop) esperam a sugestão por 20 s, não mais 10.
 - **Perguntar.** No agente, `ask` devolve 409 `placement_ask` com a sugestão, só quando ela sai desta
   máquina (a que fica aqui abre direto); o agente pergunta à pessoa e abre de novo com a máquina escolhida. Na tela, `ask` ainda não tem desenho: a Nova
   conversa abre sem máquina marcada.
