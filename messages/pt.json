@@ -14717,6 +14717,8 @@
   "native_tour_tip_slack_app_body": "Conectar liga o Slack sem criar app: autorize no navegador e os agentes passam a buscar e ler suas mensagens. Mandar mensagem pede sua aprovação.",
   "mobile_tour_tip_slack_app_title": "Slack com um clique",
   "mobile_tour_tip_slack_app_body": "Toque no Slack e em Conectar: autorize no navegador e os agentes passam a buscar e ler suas mensagens. Mandar mensagem pede sua aprovação.",
+  "mobile_tour_tip_assistant_title": "Assistente",
+  "mobile_tour_tip_assistant_body": "Lê suas integrações nos horários marcados e avisa só o que precisa de você. Toque para abrir; o número mostra os cartões esperando resposta.",
   "news_slack_app_description": "Busca, leitura e envio de mensagens no Slack com um clique, sem criar app.",
   "news_demo_slack": "Slack",
   "news_demo_slack_account": "Hangar Teste · contato",

@@ -4,6 +4,7 @@ import Animated from 'react-native-reanimated';
 import { useIsFocused, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { haptic } from '../../ui/haptics';
+import { useTourAnchor } from '../tour/TourAnchor';
 import { AssistantMark, usePopStyle } from './AssistantMark';
 import { useServers } from '../../stores/servers';
 import { openCardsTotal, refreshAssistantBeta, useAssistantBeta, useAssistantLive } from './model';
@@ -19,14 +20,17 @@ export function AssistantButton() {
   const servers = useServers((s) => s.servers);
   const activeId = useServers((s) => s.activeId);
   const beta = useAssistantBeta((s) => s.beta);
+  const anchor = useTourAnchor('home-assistant');
   useEffect(() => { void refreshAssistantBeta(servers, activeId); }, [servers, activeId]);
   if (!beta) return null;
   return (
-    <Pressable onPress={() => { haptic.selection(); router.push('/assistant' as never); }} hitSlop={4}
-      accessibilityRole="button" accessibilityLabel={m.assistant_title()}
-      accessibilityValue={open ? { text: m.assistant_open_cards({ count: open }) } : undefined}>
-      <AssistantButtonFace open={open} active={focused} />
-    </Pressable>
+    <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
+      <Pressable onPress={() => { haptic.selection(); router.push('/assistant' as never); }} hitSlop={4}
+        accessibilityRole="button" accessibilityLabel={m.assistant_title()}
+        accessibilityValue={open ? { text: m.assistant_open_cards({ count: open }) } : undefined}>
+        <AssistantButtonFace open={open} active={focused} />
+      </Pressable>
+    </View>
   );
 }
 

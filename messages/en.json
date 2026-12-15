@@ -14717,6 +14717,8 @@
   "native_tour_tip_slack_app_body": "Connect links Slack without creating an app: allow it in the browser and your agents can search and read your messages. Sending a message asks for your approval.",
   "mobile_tour_tip_slack_app_title": "Slack in one click",
   "mobile_tour_tip_slack_app_body": "Tap Slack, then Connect: allow it in the browser and your agents can search and read your messages. Sending a message asks for your approval.",
+  "mobile_tour_tip_assistant_title": "Assistant",
+  "mobile_tour_tip_assistant_body": "Reads your integrations at the scheduled times and only flags what needs you. Tap to open; the number shows the cards waiting for you.",
   "news_slack_app_description": "Search, read and send Slack messages in one click, without creating an app.",
   "news_demo_slack": "Slack",
   "news_demo_slack_account": "Hangar Test · contato",
