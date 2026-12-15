@@ -384,6 +384,7 @@ impl Hangar {
             })));
         let body = div().id(SharedString::from(format!("machines-tray-rows-{key}"))).relative().w_full().flex().flex_col().gap(px(5.))
             .children(self.render_keyring_notice(key, false, cx))
+            .children(self.render_login_expiring_notice(key, false, cx))
             .when(!m.loaded && m.error.is_none(), |el| el.child(div().p_2().text_xs().text_color(theme::muted()).child(tr("loading"))))
             .when_some(m.error.clone(), |el, error| el.child(div().p(px(10.)).flex().items_center().gap(px(10.)).rounded(px(9.))
                 .border_1().border_color(theme::border())
