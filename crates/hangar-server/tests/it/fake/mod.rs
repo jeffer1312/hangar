@@ -214,6 +214,9 @@ pub async fn spawn_state(mut state: hangar_server::routes::AppState) -> SocketAd
     // numa tarefa bloqueante que segura o fim do runtime do teste.
     if state.list.env().dirs.as_ref().is_some_and(|dirs| is_real_home(&dirs.home)) {
         state.list = empty_list(&empty_home);
+        state.list.set_costs(state.costs.clone());
+        state.list.set_permissions(state.state.permissions.clone());
+        if let Some(share) = &state.share { state.list.set_shares(share.clone()); }
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
