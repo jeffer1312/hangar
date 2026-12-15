@@ -36,7 +36,7 @@ fn pulse_epoch() -> Instant {
 }
 
 /// Ponto do ciclo de `period` no relógio comum, de 0 a 1: toda animação igual anda em fase, como as do kit que nascem juntas.
-fn pulse_phase(period: Duration) -> f32 {
+pub(super) fn pulse_phase(period: Duration) -> f32 {
     (pulse_epoch().elapsed().as_secs_f64() % period.as_secs_f64() / period.as_secs_f64()) as f32
 }
 
@@ -70,7 +70,7 @@ thread_local! {
 
 /// Redesenha a view a cada batida da grade, a partir de `delay`, até ela sair da tela. Com movimento reduzido, com a
 /// janela sem foco, com desenho por software, ou com `awake` dizendo que ela não está à vista, não redesenha.
-fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>) {
+pub(super) fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>) {
     cx.spawn(async move |view, cx| {
         cx.background_executor().timer(delay).await;
         // Um desenho no fim da espera mesmo com movimento reduzido: o esqueleto nasce vazio e, sem ele, ficava vazio.
@@ -810,8 +810,8 @@ pub fn session_avatar(look: &AvatarLook, side: f32, motion: Option<(f32, f32)>) 
     // Sem agente conhecido, a marca do Hangar.
     let inner = match provider_logo(glyph, logo, if glyph == "codex" { theme::text() } else { color }) {
         Some(svg) => svg.into_any_element(),
-        // O Assistente não é um agente: a ✦ dele no lugar do logo.
-        None if glyph == "assistant" => small_icon(IconName::Sparkles, logo, theme::accent()).into_any_element(),
+        // O Assistente não é um agente: a marca do Hangar no destaque (a viva é a `assistant::mark`).
+        None if glyph == "assistant" => hangar_mark(logo, theme::accent()).into_any_element(),
         None => hangar_mark(logo, theme::muted()).into_any_element(),
     };
     let badge = (side * 14. / 36.).max(8.);

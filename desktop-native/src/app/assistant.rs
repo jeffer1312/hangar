@@ -5,11 +5,20 @@
 //! `assistant` da lista de cada máquina.
 use super::*;
 use super::costs::page_frame;
+#[path = "assistant_feed.rs"]
+mod feed;
+#[path = "assistant_mark.rs"]
+mod mark;
+#[path = "assistant_onboarding.rs"]
+mod onboarding;
+use feed::{Block, cited_ids, money, split_cited, summary_frame};
+use mark::{AssistantMark, MarkMode};
+use std::time::Instant;
 use super::device::Remote;
 use chrono::{Datelike, Local, NaiveDateTime, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::switch::Switch;
-use hangar_api::assistant::{Card, CardBody, CardState, Message, MessageKind, Round, Settings};
+use hangar_api::assistant::{Card, CardBody, CardState, Integration, Message, MessageKind, Round, Settings};
 use serde::Deserialize;
 
 const TIMEOUT: u64 = 15;
@@ -25,6 +34,16 @@ pub(super) struct Status {
     pub machine: String,
     #[serde(default)]
     pub running: bool,
+    /// A próxima rodada no fuso da máquina dona. Fora (servidor antigo) é `None`; `Some(None)` é sem rodada marcada.
+    #[serde(default, deserialize_with = "present")]
+    pub next_run_at: Option<Option<String>>,
+    #[serde(default)]
+    pub integrations: Vec<Integration>,
+}
+
+/// Distingue o campo ausente do `null`.
+fn present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(value).map(Some)
 }
 
 struct Machine {
@@ -74,6 +93,18 @@ pub(super) struct Assistant {
     /// Cartões abertos por máquina, do evento `assistant`.
     open_cards: HashMap<String, usize>,
     form: Option<Form>,
+    /// Cartão novo chegou: o número dele (a animação do botão recomeça a cada um) e quando.
+    ping: Option<(u64, Instant)>,
+    /// Cartões citados abertos por inteiro embaixo do link, pela mensagem e posição.
+    cited_open: HashSet<String>,
+    /// Atraso da entrada de cada mensagem (ms): as que chegam juntas entram uma de cada vez.
+    arrival: HashMap<String, u64>,
+    /// Mensagens que chegaram com a conversa rolada para cima.
+    unseen: usize,
+    /// A conversa estava no fim no último desenho.
+    at_bottom: bool,
+    /// A abertura já apareceu nesta execução.
+    onboarding_shown: bool,
 }
 
 #[derive(Deserialize)]
@@ -220,8 +251,13 @@ impl Hangar {
     /// Evento `assistant` da lista da máquina `server`; `None` é corpo inválido.
     pub(super) fn assistant_event(&mut self, server: &str, data: &Value, cx: &mut Context<Self>) -> Option<bool> {
         let event: Event = serde_json::from_value(data.clone()).ok()?;
+        let total = self.assistant_open_cards();
         let before = self.assistant.open_cards.insert(server.to_owned(), event.open_cards);
         let changed = before != Some(event.open_cards);
+        if self.assistant_open_cards() > total {
+            let seq = self.assistant.ping.map_or(1, |(n, _)| n + 1);
+            self.assistant.ping = Some((seq, Instant::now()));
+        }
         if event.messages_changed && self.assistant.open && self.assistant.owner.as_deref() == Some(server) {
             self.load_assistant_messages(cx);
             self.reload_assistant_owner(cx);
@@ -345,7 +381,19 @@ impl Hangar {
                 let value = result.map_err(|e| Self::failure(&e)).and_then(|v| {
                     serde_json::from_value::<Vec<Message>>(v["messages"].clone()).map_err(|_| tr("invalid_response"))
                 });
-                if this.assistant.messages.finish(seq, value) { this.assistant.scroll.scroll_to_bottom(); }
+                let before: Option<HashSet<String>> = this.assistant.messages.ok().map(|list| list.iter().map(|m| m.id.clone()).collect());
+                if !this.assistant.messages.finish(seq, value) { return; }
+                let Some(list) = this.assistant.messages.ok() else { return };
+                let fresh: Vec<&Message> = list.iter().filter(|m| before.as_ref().is_none_or(|seen| !seen.contains(&m.id))).collect();
+                // Na primeira leitura entram só as últimas, uma de cada vez; depois, as que chegaram.
+                let staggered = if before.is_none() { &fresh[fresh.len().saturating_sub(6)..] } else { &fresh[..] };
+                let step = motion::ASSISTANT_STAGGER.as_millis() as u64;
+                let arrivals: Vec<(String, u64)> = staggered.iter().enumerate().map(|(n, m)| (m.id.clone(), n.min(6) as u64 * step)).collect();
+                let news = fresh.iter().filter(|m| m.kind != MessageKind::Quiet && m.kind != MessageKind::Owner).count();
+                let own = fresh.iter().any(|m| m.kind == MessageKind::Owner);
+                this.assistant.arrival.extend(arrivals);
+                if before.is_none() || own || this.assistant.at_bottom { this.assistant.scroll.scroll_to_bottom(); this.assistant.unseen = 0; }
+                else { this.assistant.unseen += news; }
             });
     }
 
@@ -492,8 +540,15 @@ impl Hangar {
             window, cx, then);
     }
 
-    /// "Ligar o Assistente": liga na máquina ativa (ou na primeira), com a configuração que ela já tem.
+    /// "Ligar o Assistente" da tela desligada: da primeira vez, pela abertura, que liga na terceira tela.
     fn enable_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.assistant_onboarding_seen() { return self.open_assistant_onboarding(true, window, cx); }
+        self.enable_assistant_then(window, cx, |this, result, _, _| if let Err(error) = result { this.assistant.notice = Some(error) });
+    }
+
+    /// Liga na máquina ativa (ou na primeira), com a configuração que ela já tem; `then` recebe o erro já em texto.
+    fn enable_assistant_then(&mut self, window: &mut Window, cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static) {
         let active = self.active_key();
         let a = &self.assistant;
         let Some(target) = a.machines.iter().find(|m| m.key == active).or_else(|| a.machines.first()) else { return };
@@ -502,12 +557,10 @@ impl Hangar {
         let api = target.api.clone();
         if !self.assistant.busy.insert("enable".into()) { return; }
         self.assistant.notice = None;
-        self.put_assistant_settings(api, settings, window, cx, |this, result, _, cx| {
+        self.put_assistant_settings(api, settings, window, cx, move |this, result, window, cx| {
             this.assistant.busy.remove("enable");
-            match result {
-                Ok(()) => this.discover_assistant(cx),
-                Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error)),
-            }
+            if result.is_ok() { this.discover_assistant(cx); }
+            then(this, result.map_err(|error| Self::assistant_failure(&error)), window, cx);
         });
     }
 
@@ -645,6 +698,18 @@ impl Hangar {
         let count = self.assistant_open_cards();
         let label = if count > 0 { format!("{}, {}", tr("assistant_title"), tr("assistant_open_cards").replace("{n}", &count.to_string())) }
             else { tr("assistant_title") };
+        let running = self.assistant_owner().is_some_and(|m| matches!(&m.status, Some(Ok(Some(s))) if s.running)) || self.assistant.busy.contains("run");
+        let ink = if on { theme::accent_text() } else { theme::muted() };
+        let ping = self.assistant.ping;
+        let badge = div().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(theme::accent())
+            .text_color(theme::on_accent()).text_size(px(10.5)).flex().items_center().justify_center().child(count.to_string());
+        // Cartão novo: o número pulsa duas vezes. A GPUI não escala `div`: cresce a pílula e a letra.
+        let badge = match ping.filter(|_| !cx.reduce_motion()) {
+            Some((seq, _)) => badge.with_animation(SharedString::from(format!("assistant-badge-{seq}")), Animation::new(motion::ASSISTANT_BADGE.duration()),
+                |el, t| { let bump = (t * std::f32::consts::TAU).sin().abs(); el.min_w(px(16. + 4. * bump)).h(px(16. + 4. * bump)).text_size(px(10.5 + 2. * bump)) })
+                .into_any_element(),
+            None => badge.into_any_element(),
+        };
         Button::new("topbar-assistant")
             .custom(ButtonCustomVariant::new(cx)
                 .color(if on { theme::accent_dim() } else { transparent_black() })
@@ -654,15 +719,20 @@ impl Hangar {
             .when(on, |el| el.bg(theme::accent_dim()).border_1().border_color(theme::accent().opacity(0.35)))
             .accessibility_label(label.clone()).tooltip(label)
             .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
-                .child(chrome::small_icon(IconName::Sparkles, 13., if on { theme::accent_text() } else { theme::muted() }))
+                .child(AssistantMark::new("topbar-assistant-mark", 14., if running { MarkMode::Running } else { MarkMode::Still })
+                    .colors(ink, ink).ping(ping.map(|(_, at)| at)))
                 .child(tr("assistant_title"))
-                .when(count > 0, |el| el.child(div().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(theme::accent())
-                    .text_color(theme::on_accent()).text_size(px(10.5)).flex().items_center().justify_center().child(count.to_string()))))
+                .when(count > 0, |el| el.child(badge)))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(window, cx)))
             .into_any_element()
     }
 
     pub(super) fn render_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Ligado sozinho e nunca apresentado: a abertura aparece por cima uma vez.
+        if matches!(self.assistant_view(), View::Ready(..)) && !self.assistant.onboarding_shown && !self.assistant_onboarding_seen() {
+            self.assistant.onboarding_shown = true;
+            cx.defer_in(window, |this, window, cx| this.open_assistant_onboarding(false, window, cx));
+        }
         let view = self.assistant_view();
         let header = self.render_assistant_header(&view, cx);
         let retry = cx.listener(|this, _, _, cx| this.discover_assistant(cx));
@@ -676,7 +746,7 @@ impl Hangar {
         };
         let (body, bottom) = match (body, ready) {
             (Some(body), _) => (body, None),
-            (None, Some(status)) => (self.render_assistant_feed(window, cx), Some(self.render_assistant_composer(&status, window, cx))),
+            (None, Some(status)) => (self.render_assistant_feed(&status, window, cx), Some(self.render_assistant_composer(&status, window, cx))),
             (None, None) => (div().into_any_element(), None),
         };
         page_frame(div().size_full().flex().flex_col().child(header)
@@ -691,9 +761,8 @@ impl Hangar {
         let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
         let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
         let state = match ready { Some(_) if running => "working", Some(_) => "idle", None => "" };
-        let look = chrome::AvatarLook::new("assistant", None, state, false);
-        let avatar = if look.working() { chrome::LiveAvatar::new("assistant-avatar", look, 26.).into_any_element() }
-            else { chrome::session_avatar(&look, 26., None).into_any_element() };
+        let avatar = AssistantMark::new("assistant-avatar", 28., if running { MarkMode::Running } else { MarkMode::Idle }).plate()
+            .ping(self.assistant.ping.map(|(_, at)| at));
         let machine = ready.map(|(m, s)| if s.machine.is_empty() { m.label.clone() } else { s.machine.clone() });
         let place = machine.map(|machine| if beta {
             div().min_w_0().flex().items_center().gap(px(6.)).text_size(px(14.)).text_color(theme::muted())
@@ -733,7 +802,7 @@ impl Hangar {
     fn render_assistant_off(&self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.assistant.busy.contains("enable");
         div().size_full().flex().flex_col().items_center().justify_center().gap(px(10.)).px(px(24.))
-            .child(chrome::session_avatar(&chrome::AvatarLook::new("assistant", None, "", false), 56., None))
+            .child(AssistantMark::new("assistant-off-mark", 60., MarkMode::Idle).plate())
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("assistant_off_title")))
             .child(div().max_w(px(420.)).text_center().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("assistant_off_body")))
             .child(Button::new("assistant-enable").primary().label(tr("assistant_enable")).loading(busy).disabled(busy)
@@ -742,19 +811,39 @@ impl Hangar {
             .into_any_element()
     }
 
-    fn render_assistant_feed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let rows: Vec<AnyElement> = match self.assistant.messages.value.clone() {
-            None => vec![in_column(div().py_2().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element()],
-            Some(Err(error)) => vec![assistant_error(error, cx.listener(|this, _, _, cx| this.load_assistant_messages(cx))).into_any_element()],
-            Some(Ok(list)) if list.is_empty() => vec![in_column(div().py_2().text_sm().text_color(theme::muted()).whitespace_normal()
-                .child(tr("assistant_empty"))).into_any_element()],
-            Some(Ok(list)) => entries(&list).into_iter().flat_map(|entry| match entry {
-                Entry::Quiet(run) => vec![self.render_assistant_quiet(&run, window, cx)],
-                Entry::Message(m) => self.render_assistant_message(m, cx),
-            }).collect(),
-        };
-        div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
-            .child(div().w_full().pt(px(8.)).pb(px(16.)).flex().flex_col().children(rows))
+    fn render_assistant_feed(&mut self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // No fim (ou sem rolagem): o que chegar desce junto e as novidades contadas somem.
+        let (offset, max) = (self.assistant.scroll.offset().y, self.assistant.scroll.max_offset().y);
+        self.assistant.at_bottom = max <= px(1.) || -offset >= max - px(32.);
+        if self.assistant.at_bottom { self.assistant.unseen = 0; }
+        let mut rows: Vec<AnyElement> = self.render_assistant_apps(status, cx).into_iter().collect();
+        match self.assistant.messages.value.clone() {
+            None => rows.push(in_column(div().py_2().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element()),
+            Some(Err(error)) => rows.push(assistant_error(error, cx.listener(|this, _, _, cx| this.load_assistant_messages(cx))).into_any_element()),
+            Some(Ok(list)) if list.is_empty() => rows.push(in_column(div().py_2().text_sm().text_color(theme::muted()).whitespace_normal()
+                .child(tr("assistant_empty"))).into_any_element()),
+            Some(Ok(list)) => {
+                let cards: HashMap<String, Card> = list.iter().filter_map(|m| m.card.clone()).map(|c| (c.id.clone(), c)).collect();
+                // Cartão citado por alguma mensagem não aparece de novo solto.
+                let cited: HashSet<String> = list.iter().filter(|m| m.kind != MessageKind::Owner).flat_map(|m| cited_ids(&m.text).collect::<Vec<_>>()).collect();
+                for entry in entries(&list) {
+                    let (key, items) = match entry {
+                        Entry::Quiet(run) => (run[0].id.clone(), vec![self.render_assistant_quiet(&run, window, cx)]),
+                        Entry::Message(m) => (m.id.clone(), self.render_assistant_message(m, &cards, &cited, cx)),
+                    };
+                    if items.is_empty() { continue; }
+                    let delay = self.assistant.arrival.get(&key).copied().unwrap_or(0);
+                    let shown = motion::enter(SharedString::from(format!("assistant-in-{key}")), motion::ASSISTANT_ENTER.after(delay), window, cx);
+                    rows.push(motion::rise_in(div().w_full().flex().flex_col().children(items), shown).into_any_element());
+                }
+            }
+        }
+        if status.running || self.assistant.busy.contains("run") { rows.push(self.render_assistant_typing(status)); }
+        let news = self.render_assistant_news(cx);
+        div().relative().flex_1().min_h_0().flex().flex_col()
+            .child(div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
+                .child(div().w_full().pt(px(8.)).pb(px(16.)).flex().flex_col().children(rows)))
+            .children(news)
             .into_any_element()
     }
 
@@ -775,13 +864,21 @@ impl Hangar {
 
     /// A mensagem como na conversa da sessão: a do dono na bolha do usuário, a do Assistente (e a de boas-vindas) como
     /// o texto do agente, com hora e copiar ao passar o mouse; o cartão vem embaixo, no material das perguntas.
-    fn render_assistant_message(&mut self, m: &Message, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_assistant_message(&mut self, m: &Message, cards: &HashMap<String, Card>, cited: &HashSet<String>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let user = m.kind == MessageKind::Owner;
         if !m.text.trim().is_empty() {
-            let view = self.assistant_text_view(&m.id, &m.text, cx);
             let dotted = !user && appearance::get().tool_look == appearance::ToolLook::Terminal;
-            let content = conversation_text(div().flex().flex_col().gap_2(), user).child(chat_text(&view, cx));
+            let blocks = if user { Vec::new() } else { split_cited(&m.text) };
+            let plain = !m.summary && blocks.iter().all(|b| matches!(b, Block::Text(_)));
+            let content = if user || plain {
+                let view = self.assistant_text_view(&m.id, &m.text, cx);
+                conversation_text(div().flex().flex_col().gap_2(), user).child(chat_text(&view, cx))
+            } else {
+                let body = self.render_assistant_blocks(&m.id, blocks, cards, cx);
+                // O resumo da manhã vai no cartão dele, com o desenho no canto.
+                conversation_text(div().flex().flex_col().gap_2(), false).child(if m.summary { summary_frame(body) } else { body })
+            };
             let copy = m.text.clone();
             let actions = div().h(px(24.)).flex().items_center().gap_1().when(dotted, |el| el.pl(px(15.))).opacity(0.).group_hover(ROW_GROUP, |s| s.opacity(1.))
                 .child(div().text_xs().text_color(theme::faint()).child(when(&m.at)))
@@ -793,7 +890,7 @@ impl Hangar {
                 .child(actions);
             out.push(row_frame(row.into_any_element(), true, None).into_any_element());
         }
-        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden) { out.push(self.render_assistant_card(card, cx)); }
+        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !cited.contains(&c.id)) { out.push(self.render_assistant_card(card, cx)); }
         out
     }
 
@@ -816,7 +913,7 @@ impl Hangar {
                 let _ = weak.update(cx, |this, cx| { this.toggle_assistant_quiet(key, rounds, open, cx); cx.notify(); });
             })
             .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))
-            .child(chrome::small_icon(IconName::Sparkles, 14., theme::muted()))
+            .child(chrome::small_icon(IconName::Clock, 14., theme::muted()))
             .child(div().min_w_0().truncate().text_color(theme::muted()).child(title));
         let list = expanded.then(|| div().id(SharedString::from(format!("assistant-quiet-list-{key}"))).max_h(px(320.)).overflow_y_scroll()
             .flex().flex_col().py(px(4.)).border_t_1().border_color(theme::border())
@@ -938,12 +1035,16 @@ impl Hangar {
             .map(|el| if beta { el.text_size(px(13.)) } else { el.text_xs() }).text_color(ink)
             .child(chrome::small_icon(icon, 14., ink)).child(div().max_w(px(240.)).truncate().child(text));
         let settings = &status.settings;
-        // ponytail: o horário é lido no fuso deste PC; a rodada usa o da máquina dona.
-        let next = next_round(&settings.times, &settings.weekdays, Local::now().naive_local()).map(|next| {
+        // A próxima rodada vem da máquina dona, no fuso dela; servidor antigo sem o campo: a conta daqui, no fuso deste PC.
+        let next = match &status.next_run_at {
+            Some(at) => at.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Local).naive_local()),
+            None => next_round(&settings.times, &settings.weekdays, Local::now().naive_local()),
+        };
+        let next = next.map(|next| {
             let at = if next.date() == Local::now().date_naive() { next.format("%H:%M").to_string() } else { next.format("%d/%m %H:%M").to_string() };
             tr("assistant_next_round").replace("{hora}", &at)
         }).unwrap_or_else(|| tr("assistant_no_round"));
-        let budget = tr("assistant_budget_round").replace("{valor}", &format!("{:.2}", settings.budget_usd));
+        let budget = tr("assistant_budget_round").replace("{valor}", &money(settings.budget_usd));
         let open = self.assistant.messages.ok().map(|list| list.iter().filter(|m| m.card.as_ref().is_some_and(card_open)).count())
             .or_else(|| self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied())).unwrap_or(0);
         let cards = match open { 0 => tr("assistant_no_cards"), 1 => tr("assistant_open_cards_1"), n => tr("assistant_open_cards").replace("{n}", &n.to_string()) };
@@ -1073,7 +1174,7 @@ mod tests {
 
     #[test]
     fn quiet_rounds_in_a_row_become_one_entry() {
-        let msg = |id: &str, kind| Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None };
+        let msg = |id: &str, kind| Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false };
         let list = [msg("a", MessageKind::Quiet), msg("b", MessageKind::Quiet), msg("c", MessageKind::Assistant), msg("d", MessageKind::Quiet)];
         let shape: Vec<String> = entries(&list).iter().map(|e| match e {
             Entry::Message(m) => m.id.clone(),
