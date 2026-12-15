@@ -35,6 +35,8 @@ pub const DEFAULT_STATE_TTL: Duration = Duration::from_secs(600);
 
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const PROBE_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+// Os clientes dão 30 s ao callback inteiro; sem rótulo a tempo, o Testar grava depois.
+const ACCOUNT_LABEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_URL_BYTES: usize = 4096;
 const MAX_OAUTH_RESPONSE_BYTES: usize = 256 * 1024;
 const GOOGLE_ISSUER: &str = "https://accounts.google.com";
@@ -538,10 +540,14 @@ impl OAuthManager {
         persist_res?;
 
         if let Some((service, auth)) = account_auth {
-            let label = match builtin_account(service, &self.builtin, auth).await {
-                Ok(account) => account.label(),
-                Err(error) => {
+            let label = match tokio::time::timeout(ACCOUNT_LABEL_TIMEOUT, builtin_account(service, &self.builtin, auth)).await {
+                Ok(Ok(account)) => account.label(),
+                Ok(Err(error)) => {
                     tracing::warn!(%error, "auth.test falhou; a conta fica sem nome");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!("auth.test passou do prazo; a conta fica sem nome");
                     None
                 }
             };

@@ -3750,6 +3750,31 @@ async fn hangar_app_callback_exchanges_without_secret_and_stores_the_slack_user_
 }
 
 #[tokio::test]
+async fn hangar_app_callback_answers_ready_without_waiting_for_a_slow_auth_test() {
+    let app = Router::new()
+        .route("/api/oauth.v2.access", post(fake_slack_token))
+        .route("/api/auth.test", post(|| std::future::pending::<Response>()))
+        .with_state(FakeSlackState::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let env = TestEnv::new();
+    env.registry.create(slack_app_config("slack")).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+
+    // Os clientes dão 30 s ao pedido inteiro; o callback não pode gastar isso esperando o rótulo.
+    let result = tokio::time::timeout(Duration::from_secs(15), oauth.handle_callback(&state, Some("slack-code"), None, None))
+        .await
+        .expect("o callback responde antes do prazo dos clientes")
+        .unwrap();
+
+    assert_eq!(result.status, IntegrationStatus::Ready);
+    assert!(env.secrets.get("slack").await.unwrap().unwrap().oauth.is_some());
+    assert_eq!(env.registry.get("slack").unwrap().unwrap().account_label, None);
+}
+
+#[tokio::test]
 async fn hangar_app_callback_surfaces_slack_ok_false_without_storing_tokens() {
     let (addr, _slack) = spawn_fake_slack().await;
     let env = TestEnv::new();
