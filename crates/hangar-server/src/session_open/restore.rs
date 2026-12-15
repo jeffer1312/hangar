@@ -396,7 +396,10 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     }
     let cause = match &entry.unit { Some(unit) => super::fallen::cause(unit).await, None => super::fallen::OTHER.to_owned() };
     // O aviso do `session.end` pode chegar depois de o laço ver a sessão sumir.
-    if super::fallen::left_by_user(&entry.name) { return; }
+    if super::fallen::left_by_user(&entry.name) {
+        tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
+        return;
+    }
     let cwd = super::record::read(&home, &key)
         .inspect_err(|error| tracing::warn!(code = "fallen_spec_unreadable", %error, session = %entry.name, "a pasta da sessão caída não foi lida"))
         .ok().flatten().map(|spec| spec.cwd);
@@ -1792,7 +1795,8 @@ mod tests {
         assert!(super::super::fallen::get(dir.path(), "derrubada").is_some(), "o pane derrubado fica");
     }
 
-    /// A marca da saída pela pessoa sobrevive à confirmação que não decidiu (a sessão ainda no multiplexador).
+    /// A marca da saída pela pessoa não se gasta numa confirmação: a seguinte, com a sessão já fora do
+    /// multiplexador, ainda a vê.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_exit_mark_outlives_a_check_that_did_not_decide() {

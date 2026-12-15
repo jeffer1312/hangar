@@ -3212,6 +3212,16 @@ fn local_facts(home: &std::path::Path, runtime: &tokio::runtime::Runtime) -> fac
             std::sync::Arc::new(crate::list::procs::SystemProcs::default()))
 }
 
+/// A vida nova com o nome não herda a saída pela pessoa da anterior: se ela cair, fica na lista.
+#[test]
+fn opening_a_name_clears_the_exit_mark_of_the_life_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = local::LocalHost::new(std::collections::BTreeMap::from([("HOME".to_owned(), dir.path().display().to_string())]), None);
+    super::fallen::note_state("reaberto-depois", "fim", Some("prompt_input_exit"));
+    let _claim = test_runtime().block_on(open::claim_name(&host, "reaberto-depois")).unwrap();
+    assert!(!super::fallen::left_by_user("reaberto-depois"));
+}
+
 fn test_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()
 }

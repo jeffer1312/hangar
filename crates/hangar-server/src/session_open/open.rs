@@ -431,9 +431,11 @@ pub async fn open_session(host: &dyn OpenHost, resolved: Resolved, caller: &Open
 }
 
 /// A reserva pré-aquecida que segura o nome sai antes: a pessoa não a vê, e ela nunca vira "nome em uso".
-async fn claim_name(host: &dyn OpenHost, name: &str) -> Result<NameClaim, OpenError> {
+pub(super) async fn claim_name(host: &dyn OpenHost, name: &str) -> Result<NameClaim, OpenError> {
     if let Some(store) = host.prewarm() { store.discard_name(name, "nome_pedido").await; }
-    NameClaim::take(host.home(), name)
+    let claim = NameClaim::take(host.home(), name)?;
+    super::fallen::forget_exit(name);
+    Ok(claim)
 }
 
 /// `open_session` com a reserva pré-aquecida tirada para este pedido: o Claude sem terminal a adota se
