@@ -11372,6 +11372,7 @@
   "page_retry": "Try again",
   "page_expired": "This page was deleted when the session closed",
   "page_open_browser": "Open in browser",
+  "page_site_local": "Local address on the session's computer: it opens in the desktop app, not on the phone.",
   "page_no_image": "No preview: the server has no Chromium",
   "page_fullscreen": "Full screen",
   "page_fullscreen_title": "{title} in full screen",

@@ -3,7 +3,7 @@ import { Linking, Pressable, Text, View, useWindowDimensions, type LayoutChangeE
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useRouter } from 'expo-router';
-import { frameHeight, pageExpandable, parseHostMessage, reservedHeight, type HtmlPageRef } from '@hangar/core';
+import { frameHeight, localSiteUrl, pageExpandable, parseHostMessage, reservedHeight, type HtmlPageRef } from '@hangar/core';
 import { useAparencia } from '../../stores/aparencia';
 import { hasImageBackground } from '../../theme/aplicarMaterial';
 import { toast } from '../../ui/Toast';
@@ -20,16 +20,20 @@ export const HtmlPageCard = memo(function HtmlPageCard(props: { page: HtmlPageRe
   return props.page.url ? <SiteCard title={props.page.title} url={props.page.url} /> : <LivePageCard {...props} />;
 });
 
-// Site de verdade só vive no app desktop; aqui o cartão só abre o endereço.
+// Site de verdade só vive no app desktop; aqui o cartão só abre o endereço. O local não abre no celular: só o aviso.
 function SiteCard({ title, url }: { title: string; url: string }) {
   const open = () => { Linking.openURL(url).catch((err: unknown) => toast.erro(err instanceof Error ? err.message : String(err))); };
   return (
     <View style={styles.site}>
       <Text style={styles.siteTitle} selectable>{title}</Text>
       <Text style={styles.note} selectable numberOfLines={2}>{url}</Text>
-      <Pressable onPress={open} style={styles.retry} accessibilityRole="link" hitSlop={8}>
-        <Text style={styles.retryText}>{m.page_open_browser()}</Text>
-      </Pressable>
+      {localSiteUrl(url) ? (
+        <Text style={styles.note}>{m.page_site_local()}</Text>
+      ) : (
+        <Pressable onPress={open} style={styles.retry} accessibilityRole="link" hitSlop={8}>
+          <Text style={styles.retryText}>{m.page_open_browser()}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }

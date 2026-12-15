@@ -21,6 +21,9 @@ use crate::nav_requests::TICKET_PARAM;
 use crate::routes::{AppState, INFO_REASON, cors, gate, on_connect_port, on_guest_port, pass, route_failed};
 
 const MESSAGE: &str = "Mostrada ao leitor acima da resposta. Não mencione nem descreva a página; responda só o que ela não diz.";
+/// O endereço local é desta máquina: o desktop de outra máquina repassa a porta, o celular não alcança.
+const MESSAGE_LOCAL: &str = "Mostrada ao leitor acima da resposta no app desktop (de outra máquina, pela porta repassada). \
+    No celular o endereço local não abre: com o dono no celular, publique de novo com `html` ou mande print pelo caminho absoluto.";
 const SHOT_WIDTH: u32 = 728;
 const DRAFT_WIDTH_MIN: u32 = 240;
 const DRAFT_WIDTH_MAX: u32 = 1600;
@@ -341,12 +344,24 @@ fn render_jobs(draft_shot: Option<PathBuf>, width: u32, theme: Theme) -> Vec<Job
     measured.chain(draft_shot.map(|path| Job { width, theme, shot: Some(Shot::draft(path)) })).collect()
 }
 
+/// `127.0.0.1`, `localhost` e afins: só existem na máquina da sessão.
+fn loopback_url(url: &str) -> bool {
+    let Some(host) = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)) else { return false };
+    match host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
 /// Modo URL: só o endereço vai para o disco; sem medição nem print.
 async fn publish_site(st: &AppState, key: String, jsonl: String, title: String, height: u32, url: String) -> Value {
     let page = NewPage { html: String::new(), title: title.clone(), height: Some(height), heights: BTreeMap::new(), draft: false, own_theme: false, url: Some(url.clone()) };
     let pages = st.pages.clone();
     match tokio::task::spawn_blocking(move || pages.save(&key, &jsonl, &page).map_err(|e| (key, e))).await {
-        Ok(Ok(id)) => json!({"ok": true, "result": {"hangar_page": {"id": id, "title": title, "height": height, "heights": {}, "own_theme": false, "url": url}, "message": MESSAGE}}),
+        Ok(Ok(id)) => {
+            let message = if loopback_url(&url) { MESSAGE_LOCAL } else { MESSAGE };
+            json!({"ok": true, "result": {"hangar_page": {"id": id, "title": title, "height": height, "heights": {}, "own_theme": false, "url": url}, "message": message}})
+        }
         Ok(Err((key, e))) => {
             tracing::warn!(key = %key, "página não gravada: {e}");
             fail("erro_pagina_nao_gravada", "não foi possível gravar a página")
@@ -533,6 +548,16 @@ mod tests {
 
     async fn body(r: Response) -> String {
         String::from_utf8(to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn only_addresses_of_the_session_machine_are_local() {
+        for local in ["http://127.0.0.1:18873/index.html", "http://localhost:3000", "http://app.localhost/", "http://[::1]:8080", "http://0.0.0.0:5173"] {
+            assert!(loopback_url(local), "{local}");
+        }
+        for far in ["https://x.dev", "http://192.168.0.10:3000", "http://maquina.ts.net:5173", "nada"] {
+            assert!(!loopback_url(far), "{far}");
+        }
     }
 
     #[tokio::test]

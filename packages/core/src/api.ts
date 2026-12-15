@@ -1054,9 +1054,11 @@ export async function sendInputReceiptForServer(s: Server, name: string, text: s
   return { conversation: accepted && body?.conversation !== false, consumed: body?.consumed === true };
 }
 
-export function personMessageHeaders(server?: Server | null) {
+export function personMessageHeaders(server?: Server | null): Record<string, string> | undefined {
   if (server ? server.invite : apiEnv().isInvite?.()) return undefined;
-  return { 'X-Hangar-Message-Source': 'person' };
+  // O app que mandou (ios, android, pwa): o servidor conta à sessão de onde o dono escreveu.
+  const kind = apiEnv().deviceIdentity?.()?.kind;
+  return { 'X-Hangar-Message-Source': 'person', ...(kind && { 'X-Hangar-Client': kind }) };
 }
 
 async function postInputForServer(s: Server, name: string, text: string, delivery?: 'conversation') {
