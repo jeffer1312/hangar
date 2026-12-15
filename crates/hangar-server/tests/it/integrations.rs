@@ -688,6 +688,34 @@ async fn integrations_slack_app_is_served_once_and_keeps_its_preset() {
 }
 
 #[tokio::test]
+async fn integrations_slack_app_oauth_start_opens_slack_from_the_phone() {
+    let srv = spawn_test_server(Arc::new(MemoryKeyStore::new())).await;
+    let create = json!({
+        "id": "slack", "name": "Slack", "preset": "slack-app",
+        "transport": { "kind": "builtin", "service": "slack" },
+        "auth": { "kind": "oauth_hangar_app" }
+    });
+    let (status, _, raw) = call_owner(srv.addr, Method::POST, "/api/integrations", Some(create)).await;
+    assert_eq!(status, 201, "{raw}");
+
+    let start = json!({ "origin_client": "mobile" });
+    let (status, body, raw) = call_owner(srv.addr, Method::POST, "/api/integrations/slack/oauth/start", Some(start)).await;
+    assert_eq!(status, 200, "{raw}");
+    assert_eq!(body["mode"], "open_url", "o celular abre o Slack direto, sem passar pelo desktop");
+    assert_eq!(body["redirect_uri"], "hangar://slack/callback");
+    let url = body["authorize_url"].as_str().unwrap();
+    assert!(url.starts_with("https://slack.com/oauth/v2/authorize?"), "{url}");
+    for part in [
+        "client_id=12894633499463.12909866880946",
+        "user_scope=search%3Aread%2C",
+        "redirect_uri=hangar%3A%2F%2Fslack%2Fcallback",
+        "code_challenge_method=S256",
+    ] {
+        assert!(url.contains(part), "{part}: {url}");
+    }
+}
+
+#[tokio::test]
 async fn admin_routes_and_callback_reject_strangers_guests_and_guest_port() {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

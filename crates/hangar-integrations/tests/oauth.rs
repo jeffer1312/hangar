@@ -18,7 +18,7 @@ use hangar_integrations::{
     AuthConfig, ClientConfig, IntegrationConfig, IntegrationRegistry, IntegrationSecrets,
     IntegrationStatus, IntegrationUpdate, McpClientManager, MemoryKeyStore, OAUTH_CALLBACK_PATH,
     OAuthError, OAuthManager, OAuthOrigin, OAuthStartInput, OAuthStartOutcome, OAuthTokens,
-    HangarAppOAuth, PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
+    BuiltinService, HangarAppOAuth, PermissionPolicy, PresetAuthKind, SecretStore, TokenRefresher, ToolsCache, Transport, brand_for, catalog, catalog_for_port,
     compute_status, find_preset,
 };
 use ring::digest::{SHA256, digest};
@@ -3559,4 +3559,244 @@ async fn oauth_refresh_rejects_mismatched_config_fingerprint_before_posting() {
     );
 
     server_handle.abort();
+}
+
+
+// --- Login pelo app público do Hangar (Slack, PKCE sem segredo) ---
+
+const SLACK_APP_CLIENT_ID: &str = "12894633499463.12909866880946";
+const SLACK_APP_SCOPES: &str = "search:read,channels:history,groups:history,im:history,mpim:history,channels:read,groups:read,users:read,chat:write";
+
+fn slack_app_config(id: &str) -> IntegrationConfig {
+    IntegrationConfig {
+        id: id.to_owned(),
+        name: "Slack".to_owned(),
+        preset: Some("slack-app".to_owned()),
+        enabled: true,
+        transport: Transport::Builtin { service: BuiltinService::Slack },
+        auth: AuthConfig::OAuthHangarApp,
+        policy: PermissionPolicy::ReadFreeAskWrite,
+        pinned: false,
+        projects: vec![],
+        allowed_tools: BTreeSet::new(),
+        account_label: None,
+        created_at: 1_700_000_000.0,
+        updated_at: 1_700_000_000.0,
+    }
+}
+
+fn start_input(origin_client: OAuthOrigin) -> OAuthStartInput {
+    OAuthStartInput { origin_client, local_port: 8765, public_base_url: None, cimd_client_id_url: None }
+}
+
+#[derive(Default)]
+struct FakeSlack {
+    token_forms: Vec<HashMap<String, String>>,
+    auth_test_bearers: Vec<String>,
+    refresh_error: Option<&'static str>,
+    refreshes: usize,
+}
+
+type FakeSlackState = Arc<std::sync::Mutex<FakeSlack>>;
+
+async fn fake_slack_token(State(state): State<FakeSlackState>, body: Bytes) -> Response {
+    let form: HashMap<String, String> = form_urlencoded::parse(&body).into_owned().collect();
+    let mut slack = state.lock().unwrap();
+    slack.token_forms.push(form.clone());
+    // O Slack devolve erro com HTTP 200 e `ok: false`.
+    let reply = match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") if form.get("code").map(String::as_str) == Some("slack-code") => json!({
+            "ok": true,
+            "app_id": "A1",
+            "authed_user": {
+                "id": "U1",
+                "scope": SLACK_APP_SCOPES,
+                "access_token": "xoxp-1",
+                "token_type": "user",
+                "expires_in": 43200,
+                "refresh_token": "xoxe-1-r1"
+            },
+            "team": { "id": "T1", "name": "Hangar Teste" },
+            "enterprise": null,
+            "is_enterprise_install": false
+        }),
+        Some("authorization_code") => json!({ "ok": false, "error": "invalid_code" }),
+        Some("refresh_token") => match slack.refresh_error {
+            Some(error) => json!({ "ok": false, "error": error }),
+            None => {
+                slack.refreshes += 1;
+                let n = slack.refreshes + 1;
+                json!({
+                    "ok": true,
+                    "access_token": format!("xoxp-{n}"),
+                    "refresh_token": format!("xoxe-1-r{n}"),
+                    "expires_in": 43200,
+                    "token_type": "user"
+                })
+            }
+        },
+        _ => json!({ "ok": false, "error": "invalid_grant_type" }),
+    };
+    json_response(StatusCode::OK, reply)
+}
+
+async fn fake_slack_auth_test(State(state): State<FakeSlackState>, request: Request) -> Response {
+    let bearer = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    state.lock().unwrap().auth_test_bearers.push(bearer);
+    json_response(
+        StatusCode::OK,
+        json!({ "ok": true, "url": "https://hangar-teste.slack.com/", "team": "Hangar Teste", "user": "contato", "team_id": "T1", "user_id": "U1" }),
+    )
+}
+
+async fn spawn_fake_slack() -> (SocketAddr, FakeSlackState) {
+    let state = FakeSlackState::default();
+    let app = Router::new()
+        .route("/api/oauth.v2.access", post(fake_slack_token))
+        .route("/api/auth.test", post(fake_slack_auth_test).get(fake_slack_auth_test))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (addr, state)
+}
+
+fn slack_app_manager(env: &TestEnv, addr: SocketAddr) -> OAuthManager {
+    OAuthManager::new(env.registry.clone(), env.secrets.clone())
+        .with_hangar_app_token_url(format!("http://{addr}/api/oauth.v2.access"))
+}
+
+/// Inicia o login e devolve (`state`, `code_challenge`) da URL de autorização.
+async fn start_slack_app_login(oauth: &OAuthManager, id: &str) -> (String, String) {
+    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth.start(id, start_input(OAuthOrigin::Mobile)).await.unwrap() else {
+        panic!("esperava OpenUrl");
+    };
+    let params = query_params(&authorize_url);
+    (params["state"].clone(), params["code_challenge"].clone())
+}
+
+#[tokio::test]
+async fn hangar_app_start_uses_the_preset_and_returns_through_the_hangar_scheme_from_any_origin() {
+    let env = TestEnv::new();
+    env.registry.create(slack_app_config("slack")).unwrap();
+    let oauth = env.oauth_manager();
+
+    for origin in [OAuthOrigin::Mobile, OAuthOrigin::RemoteDesktop, OAuthOrigin::Desktop] {
+        let outcome = oauth.start("slack", start_input(origin)).await.unwrap();
+        let OAuthStartOutcome::OpenUrl { authorize_url, redirect_uri } = outcome else {
+            panic!("{origin:?}: esperava OpenUrl, sem passar pelo navegador do desktop");
+        };
+        assert_eq!(redirect_uri, "hangar://slack/callback");
+        let (base, _) = authorize_url.split_once('?').unwrap();
+        assert_eq!(base, "https://slack.com/oauth/v2/authorize");
+        assert!(authorize_url.contains("redirect_uri=hangar%3A%2F%2Fslack%2Fcallback"), "{authorize_url}");
+        let params = query_params(&authorize_url);
+        assert_eq!(params["client_id"], SLACK_APP_CLIENT_ID);
+        assert_eq!(params["user_scope"], SLACK_APP_SCOPES);
+        assert_eq!(params["response_type"], "code");
+        assert_eq!(params["code_challenge_method"], "S256");
+        assert_eq!(params["code_challenge"].len(), 43);
+        assert!(params["state"].len() >= 43);
+        // Token de usuário: sem escopo de bot e sem recurso MCP.
+        assert!(!params.contains_key("scope"), "{authorize_url}");
+        assert!(!params.contains_key("resource"), "{authorize_url}");
+    }
+}
+
+#[tokio::test]
+async fn hangar_app_callback_exchanges_without_secret_and_stores_the_slack_user_token() {
+    let (addr, slack) = spawn_fake_slack().await;
+    let env = TestEnv::new();
+    let cfg = slack_app_config("slack");
+    env.registry.create(cfg.clone()).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+
+    let (state, challenge) = start_slack_app_login(&oauth, "slack").await;
+    let result = oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+    assert_eq!(result.integration_id, "slack");
+    assert_eq!(result.status, IntegrationStatus::Ready);
+
+    let form = slack.lock().unwrap().token_forms[0].clone();
+    assert_eq!(form["grant_type"], "authorization_code");
+    assert_eq!(form["code"], "slack-code");
+    assert_eq!(form["client_id"], SLACK_APP_CLIENT_ID);
+    assert_eq!(form["redirect_uri"], "hangar://slack/callback");
+    let verifier_hash = URL_SAFE_NO_PAD.encode(digest(&SHA256, form["code_verifier"].as_bytes()).as_ref());
+    assert_eq!(verifier_hash, challenge, "PKCE S256 confere com o desafio enviado");
+    assert!(!form.contains_key("client_secret"));
+    assert!(!form.contains_key("resource"));
+
+    let stored = env.secrets.get("slack").await.unwrap().unwrap();
+    let tokens = stored.oauth.as_ref().unwrap();
+    assert_eq!(tokens.access_token.as_str(), "xoxp-1");
+    assert_eq!(tokens.refresh_token.as_deref().map(String::as_str), Some("xoxe-1-r1"));
+    assert_eq!(tokens.token_type.as_deref(), Some("user"));
+    assert_eq!(tokens.scope.as_deref(), Some(SLACK_APP_SCOPES));
+    assert_eq!(tokens.resource, None);
+    assert!(!tokens.auth_expired);
+    assert!(tokens.expires_at.is_some(), "expires_in do Slack vira prazo gravado");
+    assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::Ready);
+
+    assert_eq!(slack.lock().unwrap().auth_test_bearers, vec!["Bearer xoxp-1".to_owned()]);
+    let saved = env.registry.get("slack").unwrap().unwrap();
+    assert_eq!(saved.account_label.as_deref(), Some("Hangar Teste · contato"));
+}
+
+#[tokio::test]
+async fn hangar_app_callback_surfaces_slack_ok_false_without_storing_tokens() {
+    let (addr, _slack) = spawn_fake_slack().await;
+    let env = TestEnv::new();
+    let cfg = slack_app_config("slack");
+    env.registry.create(cfg.clone()).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+    let err = oauth.handle_callback(&state, Some("codigo-recusado"), None, None).await.unwrap_err();
+    assert!(matches!(err, OAuthError::ProviderError { .. }), "{err:?}");
+    assert!(!err.to_string().contains("codigo-recusado"));
+    let stored = env.secrets.get("slack").await.unwrap();
+    assert!(stored.as_ref().and_then(|s| s.oauth.as_ref()).is_none());
+    assert_eq!(compute_status(&cfg, stored.as_ref()), IntegrationStatus::AuthRequired);
+    assert_eq!(env.registry.get("slack").unwrap().unwrap().account_label, None);
+}
+
+#[tokio::test]
+async fn hangar_app_refresh_rotates_the_token_and_expired_refresh_asks_to_reconnect() {
+    let (addr, slack) = spawn_fake_slack().await;
+    let env = TestEnv::new();
+    let cfg = slack_app_config("slack");
+    env.registry.create(cfg.clone()).unwrap();
+    let oauth = slack_app_manager(&env, addr);
+    let (state, _) = start_slack_app_login(&oauth, "slack").await;
+    oauth.handle_callback(&state, Some("slack-code"), None, None).await.unwrap();
+
+    assert_eq!(oauth.refresh_access_token("slack").await.unwrap(), "xoxp-2");
+    let form = slack.lock().unwrap().token_forms.last().cloned().unwrap();
+    assert_eq!(form["grant_type"], "refresh_token");
+    assert_eq!(form["client_id"], SLACK_APP_CLIENT_ID);
+    assert_eq!(form["refresh_token"], "xoxe-1-r1");
+    assert!(!form.contains_key("client_secret"));
+    assert!(!form.contains_key("resource"));
+    let tokens = env.secrets.get("slack").await.unwrap().unwrap().oauth.unwrap();
+    assert_eq!(tokens.access_token.as_str(), "xoxp-2");
+    assert_eq!(tokens.refresh_token.as_deref().map(String::as_str), Some("xoxe-1-r2"), "grava o refresh rotacionado");
+
+    // A renovação seguinte usa o refresh novo.
+    assert_eq!(oauth.refresh_access_token("slack").await.unwrap(), "xoxp-3");
+    assert_eq!(slack.lock().unwrap().token_forms.last().unwrap()["refresh_token"], "xoxe-1-r2");
+
+    for error in ["invalid_refresh_token", "token_expired"] {
+        slack.lock().unwrap().refresh_error = Some(error);
+        let err = oauth.refresh_access_token("slack").await.unwrap_err();
+        assert!(matches!(err, OAuthError::InvalidGrant(_)), "{error}: {err:?}");
+        assert!(!err.to_string().contains("xoxe-1-r3"));
+        let stored = env.secrets.get("slack").await.unwrap().unwrap();
+        assert!(stored.oauth.as_ref().unwrap().auth_expired, "{error}");
+        assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::AuthExpired);
+    }
 }
