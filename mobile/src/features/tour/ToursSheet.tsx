@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { mobileTourOutcome, tourTipsOff, type MobileTourId } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { PageHeader } from '../config/PageHeader';
+import { TutorialLink } from '../tutorials/TutorialLink';
 import { useSessions } from '../../stores/sessions';
 import { recentSessions } from '../sessions/drawerMenu';
 import { useTourScope } from './TourHost';
@@ -32,6 +33,7 @@ export function ToursSheet() {
 
   return <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 24 }]}>
     <PageHeader title={m.native_tours_menu_title()} subtitle={m.mobile_tours_intro()} />
+    <TutorialLink topic="tutorials" />
     <ToursList entries={tourEntries(count, home, seen, listed)} tipsOn={tipsOn} onOpen={open} onTips={(on) => setTipsOff(!on)} />
   </ScrollView>;
 }

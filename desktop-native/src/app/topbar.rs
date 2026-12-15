@@ -75,8 +75,7 @@ impl Hangar {
         }).detach();
     }
 
-    /// O "?" que abre o menu de tours: a visão geral, os tours por área (desabilitado com o motivo quando não cabe na tela
-    /// de agora) e o "Mostrar dicas".
+    /// O "?" reúne os tours, os tutoriais em vídeo e a opção de mostrar dicas.
     fn render_tours_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
         let snapshot = self.tour_snapshot(cx);
@@ -111,8 +110,11 @@ impl Hangar {
                     menu.item(item(*which, sub, off.is_some()))
                 });
                 let toggle = weak.clone();
-                menu.separator().item(PopupMenuItem::new(tr("tour_tips_show")).checked(tips_on)
-                    .on_click(move |_, _, cx| { let _ = toggle.update(cx, |this, cx| this.set_tips_shown(!tips_on, cx)); }))
+                menu.separator()
+                    .item(PopupMenuItem::new(tr_shared("tutorials_all", &[])).icon(IconName::Play)
+                        .on_click(|_, _, cx| cx.open_url(&tutorials::url("tutorials"))))
+                    .item(PopupMenuItem::new(tr("tour_tips_show")).checked(tips_on)
+                        .on_click(move |_, _, cx| { let _ = toggle.update(cx, |this, cx| this.set_tips_shown(!tips_on, cx)); }))
             })
             .into_any_element()
     }

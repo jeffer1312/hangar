@@ -38,6 +38,7 @@
 <a class="navlink" href="#celular">«nav_phone»</a>
 <a class="navlink" href="#privacidade">«nav_privacy»</a>
 <a class="navlink" href="#download">Download</a>
+<a class="navlink tutorial-nav" href="#tutorials">«tutorials»</a>
 </div>
 <div class="nav-end">
 <div class="lang" role="group" aria-label="«lang_label»">
@@ -59,6 +60,7 @@ GitHub
 <a class="navlink" href="#celular">«nav_phone»</a>
 <a class="navlink" href="#privacidade">«nav_privacy»</a>
 <a class="navlink" href="#download">Download</a>
+<a class="navlink" href="#tutorials">«tutorials»</a>
 <a class="navlink" href="https://github.com/jeffer1312/hangar">GitHub</a>
 </div>
 </header>
@@ -386,6 +388,7 @@ GitHub
 <div class="center">
 <h2>«d_h2»</h2>
 <p class="body-lg">«d_p»</p>
+<a class="tutorial-link" href="#tutorials">«tutorials_link» <span aria-hidden="true">↓</span></a>
 </div>
 
 <div class="dl-grid">
@@ -417,6 +420,57 @@ GitHub
 </div>
 </section>
 
+<section class="section" id="tutorials" aria-labelledby="tutorials-title">
+<div class="wrap">
+<div class="head">
+<h2 id="tutorials-title">«tutorials_heading»</h2>
+<p class="body-lg">«tutorials_intro»</p>
+</div>
+<ol class="tutorial-list">
+<li>
+<a class="tutorial" id="tutorial-install" href="/assets/media/tutorials/install-v1-horizontal.mp4" data-vertical="/assets/media/tutorials/install-v1-vertical.mp4" data-cover="/assets/media/tutorials/install-v1-vertical.webp" aria-haspopup="dialog">
+<span class="tutorial-cover">
+<img loading="lazy" alt="" width="864" height="486" src="/assets/media/tutorials/install-v1.webp">
+<video muted loop playsinline preload="none" aria-hidden="true" data-src="/assets/media/tutorials/install-v1-preview.mp4"></video>
+<span class="tutorial-time">0:38</span>
+</span>
+<span class="tutorial-info"><span class="mono">01</span><span class="sr-only">«tutorial_watch»</span><span class="tutorial-title">«tutorial_install»</span><span class="tutorial-play" aria-hidden="true"></span></span>
+</a>
+</li>
+<li>
+<a class="tutorial" id="tutorial-first-chat" href="/assets/media/tutorials/first-chat-v1-horizontal.mp4" data-vertical="/assets/media/tutorials/first-chat-v1-vertical.mp4" data-cover="/assets/media/tutorials/first-chat-v1-vertical.webp" aria-haspopup="dialog">
+<span class="tutorial-cover">
+<img loading="lazy" alt="" width="864" height="486" src="/assets/media/tutorials/first-chat-v1.webp">
+<video muted loop playsinline preload="none" aria-hidden="true" data-src="/assets/media/tutorials/first-chat-v1-preview.mp4"></video>
+<span class="tutorial-time">0:36</span>
+</span>
+<span class="tutorial-info"><span class="mono">02</span><span class="sr-only">«tutorial_watch»</span><span class="tutorial-title">«tutorial_chat»</span><span class="tutorial-play" aria-hidden="true"></span></span>
+</a>
+</li>
+<li>
+<a class="tutorial" id="tutorial-connect" href="/assets/media/tutorials/connect-v1-horizontal.mp4" data-vertical="/assets/media/tutorials/connect-v1-vertical.mp4" data-cover="/assets/media/tutorials/connect-v1-vertical.webp" aria-haspopup="dialog">
+<span class="tutorial-cover">
+<img loading="lazy" alt="" width="864" height="486" src="/assets/media/tutorials/connect-v1.webp">
+<video muted loop playsinline preload="none" aria-hidden="true" data-src="/assets/media/tutorials/connect-v1-preview.mp4"></video>
+<span class="tutorial-time">0:42</span>
+</span>
+<span class="tutorial-info"><span class="mono">03</span><span class="sr-only">«tutorial_watch»</span><span class="tutorial-title">«tutorial_connect»</span><span class="tutorial-play" aria-hidden="true"></span></span>
+</a>
+</li>
+</ol>
+<dialog class="tutorial-dialog" aria-labelledby="tutorial-title">
+<div class="tutorial-bar">
+<h3 id="tutorial-title"></h3>
+<form method="dialog"><button aria-label="«tutorial_close»" autofocus>×</button></form>
+</div>
+<video controls playsinline preload="metadata"></video>
+<div class="tutorial-error" role="status" hidden>
+<p>«tutorial_error»</p><a class="tutorial-link" target="_blank" rel="noopener">«tutorial_direct»</a>
+</div>
+</dialog>
+</div>
+</section>
+
 <section class="closing">
 <svg width="64" height="64" viewBox="0 0 200 200" aria-hidden="true"><g transform="translate(0,16)" fill="none" stroke="currentColor" stroke-width="13" stroke-linecap="round">«HANGAR_ARCS»</g></svg>
 <h2>«close_h2»</h2>
@@ -438,6 +492,7 @@ Hangar
 <p class="foot-sponsor">«sponsored_by» <a class="sponsor-logo" href="https://pmedico.com" aria-label="Promedico"><span class="sponsor-mark"></span></a></p>
 </div>
 <div class="foot-links">
+<a class="navlink" href="#tutorials">«tutorials»</a>
 <a class="navlink" href="https://github.com/jeffer1312/hangar">GitHub</a>
 <a class="navlink" href="https://github.com/jeffer1312/hangar/releases">Releases</a>
 <a class="navlink" href="https://github.com/jeffer1312/hangar/blob/main/docs/USAGE.md">«docs»</a>
