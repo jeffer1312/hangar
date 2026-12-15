@@ -552,7 +552,7 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
             cases: cases.iter().map(|case| case.id.clone()).collect(),
             competitors: competitors.iter().map(record::competitor_snapshot).collect(),
             env: env.name(),
-            category: parsed.category.map(Category::as_str),
+            category: parsed.category,
             repos: repos.iter().map(|(name, clone)| (name.clone(), clone.to_string_lossy().into_owned())).collect(),
             parallel,
             repeat,

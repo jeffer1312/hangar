@@ -857,15 +857,8 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
 /// o limpo não aceita o que traz de volta o ambiente de alguém (plugins escolhidos, Code Mode, Jev) nem o grupo da criadora.
 fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headless: bool) -> Result<(), OpenError> {
     let Some(env) = request.bench_env else { return Ok(()) };
-    if env == BenchEnv::Clean && !matches!(provider, AgentProvider::Claude | AgentProvider::Codex) {
-        return Err(OpenError::new(400, "bench_clean_unsupported",
-            format!("o ambiente limpo da bancada não existe no {}: ele não desliga as personalizações do usuário", provider.name()))
-            .with_params(json!({"provider": provider.name()})));
-    }
-    if env == BenchEnv::UserNoMemory && !matches!(provider, AgentProvider::Claude | AgentProvider::Codex) {
-        return Err(OpenError::new(400, "bench_no_memory_unsupported",
-            format!("o ambiente do usuário sem memória da bancada não existe no {}: ele não desliga a memória do usuário", provider.name()))
-            .with_params(json!({"provider": provider.name()})));
+    if let Some((code, text)) = env.unsupported_by(provider) {
+        return Err(OpenError::new(400, code, text).with_params(json!({"provider": provider.name()})));
     }
     let conflict = if !headless {
         Some("terminal")

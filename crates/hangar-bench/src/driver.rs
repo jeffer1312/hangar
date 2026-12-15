@@ -11,24 +11,13 @@ use crate::suite::{Competitor, Harness};
 
 /// `clean`, `user` ou `user_no_memory`, pelo mesmo nome que o servidor lê.
 pub(crate) fn parse_env(value: &str) -> Option<BenchEnv> {
-    [BenchEnv::Clean, BenchEnv::User, BenchEnv::UserNoMemory].into_iter().find(|env| env.name() == value)
+    serde_json::from_value(json!(value)).ok()
 }
 
-/// O limpo e o sem memória só existem no Claude e no Codex: o `agy acp` não desliga as personalizações nem a memória
-/// do usuário. Mesma recusa do servidor, dada antes de montar cópia e rodar `setup`.
+/// A recusa do servidor ao ambiente que o harness não tem, dada antes de montar cópia e rodar `setup`.
 pub(crate) fn env_unsupported(env: BenchEnv, competitor: &Competitor) -> Option<String> {
-    if competitor.harness != Harness::Antigravity {
-        return None;
-    }
-    let (code, what, why) = match env {
-        BenchEnv::User => return None,
-        BenchEnv::Clean => ("bench_clean_unsupported", "o ambiente limpo", "as personalizações"),
-        BenchEnv::UserNoMemory => ("bench_no_memory_unsupported", "o ambiente do usuário sem memória", "a memória"),
-    };
-    Some(format!(
-        "{code}: {what} da bancada não existe no {}: ele não desliga {why} do usuário (competidor {:?}; use --env user)",
-        competitor.harness, competitor.id
-    ))
+    let (code, text) = env.unsupported_by(competitor.harness.provider())?;
+    Some(format!("{code}: {text} (competidor {:?}; use --env user)", competitor.id))
 }
 
 /// O que a abertura devolveu e a rodada grava.

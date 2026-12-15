@@ -1536,8 +1536,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   memória privada do Hangar põe na conversa o resumo das notas na partida e as lembranças a cada turno, pelos hooks).
   Codex: as `-c` do usuário (o 1M de contexto do Hangar) mais `features.memories=false` e
   `features.external_agent_memory_import=false`, sem os hooks de lembrança da memória do Hangar no `thread/start`, e
-  fora do app-server compartilhado como o limpo (as `-c` são do processo; `pool_launch_env` recusa com
-  `launch_bench_no_memory_pool`). Nos dois, a memória do Hangar recusa a sessão também pelas tools (`memory_*` do
+  fora do app-server compartilhado como o limpo (as `-c` são do processo; `pool_launch_env` recusa com o mesmo
+  `launch_bench_clean_pool`). Nos dois, a memória do Hangar recusa a sessão também pelas tools (`memory_*` do
   MCP e `hangar-send --memory` saem `memory_disabled`). Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
 

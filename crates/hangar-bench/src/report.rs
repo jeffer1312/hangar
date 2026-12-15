@@ -9,6 +9,7 @@ use hangar_costs::pricing::Pricing;
 use hangar_costs::py::LocalTs;
 use hangar_costs::rows::UsageRow;
 use hangar_costs::session_cost::{self, SessionCost};
+use hangar_session_open_policy::known_config_dir;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -368,69 +369,81 @@ pub(crate) struct Report {
 /// Uma conta usada na rodada: quem a usou e o uso de 7 dias lido no começo e no fim.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct QuotaRow {
-    /// O id da lista de cotas (`claude:<config_dir>`, `codex:<CODEX_HOME>`); `?` quando a conta não foi identificada.
-    pub account: String,
+    /// O id da lista de cotas (`claude:<config_dir>`, `codex:<CODEX_HOME>`); nulo quando a conta não foi identificada.
+    pub account: Option<String>,
     pub label: Option<String>,
     pub competitors: Vec<String>,
-    pub start_pct: Option<f64>,
-    pub start_reset_ts: Option<f64>,
-    pub end_pct: Option<f64>,
-    pub end_reset_ts: Option<f64>,
+    /// Nulo quando a conta não estava na leitura.
+    pub start: Option<Reading>,
+    pub end: Option<Reading>,
+}
+
+/// O uso de 7 dias de uma conta numa leitura; nulos quando a conta não tinha a janela.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub(crate) struct Reading {
+    pub pct: Option<f64>,
+    pub reset_ts: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub(crate) struct QuotaBoard {
     pub accounts: Vec<QuotaRow>,
-    pub start_ts: Option<f64>,
-    pub end_ts: Option<f64>,
-    pub start_error: Option<String>,
-    pub end_error: Option<String>,
+    /// Nulo quando a rodada não tem a leitura da fase.
+    pub start: Option<QuotaRead>,
+    pub end: Option<QuotaRead>,
+}
+
+/// Uma leitura da lista de cotas: quando a bancada leu e, na falha, o motivo.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct QuotaRead {
+    pub read_ts: f64,
+    pub error: Option<String>,
+}
+
+/// Mesma conta: o caminho do Claude pela regra do servidor (barra final, link, Windows); os outros ids sem a barra final.
+fn same_account(a: &str, b: &str) -> bool {
+    match (a.strip_prefix("claude:"), b.strip_prefix("claude:")) {
+        (Some(a), Some(b)) => known_config_dir([a], b).is_some(),
+        _ => a.trim_end_matches(['/', '\\']) == b.trim_end_matches(['/', '\\']),
+    }
 }
 
 /// A conta de cada execução, ligada à leitura de 7 dias do começo e do fim. Claude sem conta na abertura é a padrão
-/// (`default` na leitura); outra sem conta fica como `?`. A ordem é a dos competidores.
+/// (`default` na leitura); outra sem conta fica sem id. A ordem é a dos competidores.
 fn quota_board(run: &Value, competitors: &[CompetitorInfo], execs: &[Exec]) -> QuotaBoard {
     let reading = |phase: &str| &run["quota"][phase];
     let accounts = |phase: &str| reading(phase)["accounts"].as_array().cloned().unwrap_or_default();
     let (start, end) = (accounts("start"), accounts("end"));
-    // O mesmo caminho com e sem a barra do fim é a mesma conta.
-    let same = |a: &str, b: &str| a.trim_end_matches(['/', '\\']) == b.trim_end_matches(['/', '\\']);
     let default_id = start.iter().chain(&end).find(|account| account["default"] == true).and_then(|account| account["id"].as_str());
+    let same = |a: Option<&str>, b: Option<&str>| match (a, b) {
+        (Some(a), Some(b)) => same_account(a, b),
+        (a, b) => a == b,
+    };
     let mut rows: Vec<QuotaRow> = Vec::new();
     for info in competitors {
         let used: BTreeSet<Option<&str>> = execs.iter().filter(|exec| exec.competitor.id == info.id).map(|exec| exec.account.as_deref()).collect();
         for account in used {
-            let id = match (account, info.harness.as_str()) {
-                (Some(id), _) => id,
-                (None, "claude") => default_id.unwrap_or("?"),
-                (None, _) => "?",
-            };
-            if let Some(row) = rows.iter_mut().find(|row| same(&row.account, id)) {
+            let id = account.or_else(|| default_id.filter(|_| info.harness == "claude"));
+            if let Some(row) = rows.iter_mut().find(|row| same(row.account.as_deref(), id)) {
                 if !row.competitors.contains(&info.id) {
                     row.competitors.push(info.id.clone());
                 }
                 continue;
             }
-            let find = |list: &[Value]| list.iter().find(|account| account["id"].as_str().is_some_and(|known| same(known, id))).cloned();
+            let find = |list: &[Value]| id.and_then(|id| list.iter().find(|account| account["id"].as_str().is_some_and(|known| same_account(known, id))).cloned());
             let (first, last) = (find(&start), find(&end));
+            let usage = |account: &Value| Reading { pct: account["pct_7d"].as_f64(), reset_ts: account["reset_ts"].as_f64() };
             rows.push(QuotaRow {
-                account: id.to_owned(),
+                account: id.map(str::to_owned),
                 label: first.iter().chain(&last).find_map(|account| text_of(&account["label"])),
                 competitors: vec![info.id.clone()],
-                start_pct: first.as_ref().and_then(|account| account["pct_7d"].as_f64()),
-                start_reset_ts: first.as_ref().and_then(|account| account["reset_ts"].as_f64()),
-                end_pct: last.as_ref().and_then(|account| account["pct_7d"].as_f64()),
-                end_reset_ts: last.as_ref().and_then(|account| account["reset_ts"].as_f64()),
+                start: first.as_ref().map(usage),
+                end: last.as_ref().map(usage),
             });
         }
     }
-    QuotaBoard {
-        accounts: rows,
-        start_ts: reading("start")["read_ts"].as_f64(),
-        end_ts: reading("end")["read_ts"].as_f64(),
-        start_error: text_of(&reading("start")["error"]),
-        end_error: text_of(&reading("end")["error"]),
-    }
+    let read = |phase: &str| reading(phase)["read_ts"].as_f64().map(|read_ts| QuotaRead { read_ts, error: text_of(&reading(phase)["error"]) });
+    QuotaBoard { accounts: rows, start: read("start"), end: read("end") }
 }
 
 /// O que `load` devolve: o `run.json`, as execuções lidas e os registros que ficaram de fora, com o motivo.
@@ -790,17 +803,17 @@ fn quota_text(board: &QuotaBoard) -> String {
     if board.accounts.is_empty() {
         out.push_str("  nenhuma conta registrada\n");
     }
-    let pct = |value: Option<f64>| value.map_or_else(|| "?".to_owned(), |pct| format!("{pct:.1}%"));
+    let pct = |reading: Option<Reading>| reading.and_then(|reading| reading.pct).map_or_else(|| "?".to_owned(), |pct| format!("{pct:.1}%"));
     for row in &board.accounts {
-        let name = match (&row.label, row.account.as_str()) {
-            (_, "?") => "conta não identificada".to_owned(),
-            (Some(label), id) => format!("{label} ({id})"),
-            (None, id) => id.to_owned(),
+        let name = match (&row.label, &row.account) {
+            (_, None) => "conta não identificada".to_owned(),
+            (Some(label), Some(id)) => format!("{label} ({id})"),
+            (None, Some(id)) => id.clone(),
         };
-        let _ = writeln!(out, "  {name} · {}: {} → {}", row.competitors.join(", "), pct(row.start_pct), pct(row.end_pct));
+        let _ = writeln!(out, "  {name} · {}: {} → {}", row.competitors.join(", "), pct(row.start), pct(row.end));
     }
-    for (phase, error) in [("começo", &board.start_error), ("fim", &board.end_error)] {
-        if let Some(error) = error {
+    for (phase, read) in [("começo", &board.start), ("fim", &board.end)] {
+        if let Some(error) = read.as_ref().and_then(|read| read.error.as_ref()) {
             let _ = writeln!(out, "  leitura do {phase} falhou: {error}");
         }
     }
@@ -979,14 +992,16 @@ mod tests {
             "end": {"read_ts": 2.0, "error": null, "accounts": [account("claude:/h/.claude-x/", "x", false, 55.5)]},
         });
         let report = build("r", &run, &execs(&records), Vec::new(), &pricing);
+        let pct = |reading: Option<Reading>| reading.map(|reading| reading.pct);
         let rows: Vec<_> = report.quota.accounts.iter()
-            .map(|row| (row.account.as_str(), row.competitors.iter().map(String::as_str).collect(), row.start_pct, row.end_pct))
+            .map(|row| (row.account.as_deref(), row.competitors.iter().map(String::as_str).collect(), pct(row.start), pct(row.end)))
             .collect();
         assert_eq!(rows, [
-            ("claude:/h/.claude-x", vec!["a"], Some(40.0), Some(55.5)),
-            ("claude:/h/.claude", vec!["b"], Some(10.0), None),
-            ("codex:/h/.codex", vec!["c"], None, None),
+            (Some("claude:/h/.claude-x"), vec!["a"], Some(Some(40.0)), Some(Some(55.5))),
+            (Some("claude:/h/.claude"), vec!["b"], Some(Some(10.0)), None),
+            (Some("codex:/h/.codex"), vec!["c"], None, None),
         ]);
+        assert_eq!(report.quota.start, Some(QuotaRead { read_ts: 1.0, error: None }));
         let board = text(&report);
         assert!(board.contains("cota de 7 dias por conta (começo → fim)\n"), "{board}");
         assert!(board.contains("  x (claude:/h/.claude-x) · a: 40.0% → 55.5%\n"), "{board}");
@@ -995,7 +1010,7 @@ mod tests {
 
         run["quota"]["end"] = json!({"read_ts": 2.0, "error": "HTTP 503: fora", "accounts": []});
         let report = build("r", &run, &execs(&records), Vec::new(), &pricing);
-        assert_eq!(report.quota.end_error.as_deref(), Some("HTTP 503: fora"));
+        assert_eq!(report.quota.end, Some(QuotaRead { read_ts: 2.0, error: Some("HTTP 503: fora".into()) }));
         assert!(text(&report).contains("  leitura do fim falhou: HTTP 503: fora\n"), "{}", text(&report));
     }
 

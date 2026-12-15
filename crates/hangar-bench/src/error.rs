@@ -34,16 +34,20 @@ pub enum Error {
     /// Id que vira nome de pasta e de sessão: só letras, dígitos, `.`, `_` e `-`.
     #[error("{}: {field} {value:?} só aceita letras, dígitos, '.', '_' e '-' (até 40)", .file.display())]
     BadId { file: PathBuf, field: &'static str, value: String },
+    /// `__` separa caso, competidor e repetição no `exec_id`: `a__b` × `c` e `a` × `b__c` seriam a mesma pasta.
+    #[error("{}: {field} {value:?} não pode ter \"__\", que separa caso e competidor no exec_id", .file.display())]
+    DoubleUnderscoreId { file: PathBuf, field: &'static str, value: String },
     /// `--cases` e `--resume` acham o caso pela pasta `cases/<id>`; outro id ali seria outro caso.
     #[error("{}: id {id:?} precisa ser o nome da pasta do caso ({folder:?})", .file.display())]
     IdNotFolder { file: PathBuf, id: String, folder: String },
     /// O mesmo teste duas vezes (ou em `new` e `passing`) seria contado em dobro.
     #[error("{}: teste {id:?} repetido em [tests]", .file.display())]
     DuplicateTest { file: PathBuf, id: String },
-    #[error("{}: category {value:?} desconhecida; use back ou front", .file.display())]
-    UnknownCategory { file: PathBuf, value: String },
     #[error("{}: competidor {id:?} repetido", .file.display())]
     DuplicateCompetitor { file: PathBuf, id: String },
+    /// O nome da sessão troca '.' por '-': os dois abririam a mesma sessão, e com `--parallel` um fecharia o outro.
+    #[error("{}: competidores {first:?} e {second:?} dão o mesmo nome de sessão ('.' vira '-'); mude um dos ids", .file.display())]
+    CompetitorSessionClash { file: PathBuf, first: String, second: String },
     #[error("{}: competidor {id:?}: harness {value:?} desconhecido (claude, codex ou antigravity)", .file.display())]
     UnknownHarness { file: PathBuf, id: String, value: String },
     #[error("{}: competidor {id:?}: engine só vale com harness = \"claude\", veio \"{harness}\"", .file.display())]

@@ -1,5 +1,6 @@
 //! Custo previsto antes de abrir a primeira sessão. Por execução: a média do custo de execuções anteriores
-//! do mesmo competidor no mesmo caso; sem elas, os tokens médios do mesmo modelo no caso, preçados pela tabela;
+//! com nota do mesmo competidor no mesmo caso; sem elas, os tokens médios das execuções com nota do mesmo modelo no
+//! caso, preçados pela tabela;
 //! sem nada, "sem base".
 use std::fmt::Write as _;
 use std::path::Path;
@@ -19,7 +20,7 @@ pub(crate) struct Past {
     pub competitor: String,
     pub model: String,
     pub usd: Option<f64>,
-    /// Registro com nota (`record::GRADED`): só ele entra na média do competidor.
+    /// Registro com nota (`record::GRADED`): só ele entra na média do competidor e na do modelo.
     pub graded: bool,
     /// `[input, cache_read, cache_write, output]`.
     pub tokens: Option<[i64; 4]>,
@@ -31,7 +32,7 @@ pub(crate) struct Past {
 pub(crate) enum Basis {
     /// Média do custo de `count` execuções com nota do mesmo competidor no caso.
     SameCompetitor { count: usize },
-    /// Tokens médios de `count` execuções do mesmo modelo no caso, preçados agora.
+    /// Tokens médios de `count` execuções com nota do mesmo modelo no caso, preçados agora.
     SameModel { count: usize },
     /// Nada para comparar, ou o modelo sem tarifa.
     None,
@@ -117,7 +118,11 @@ fn line(case: &str, competitor: &Competitor, history: &[Past], pricing: &Pricing
     if !costs.is_empty() {
         return make(Some(mean(&costs)), Basis::SameCompetitor { count: costs.len() });
     }
-    let tokens: Vec<[i64; 4]> = history.iter().filter(|past| past.case == case && past.model == competitor.model).filter_map(|past| past.tokens).collect();
+    let tokens: Vec<[i64; 4]> = history
+        .iter()
+        .filter(|past| past.graded && past.case == case && past.model == competitor.model)
+        .filter_map(|past| past.tokens)
+        .collect();
     if tokens.is_empty() {
         return make(None, Basis::None);
     }
@@ -238,6 +243,21 @@ mod tests {
         let usd = estimate.lines[0].usd.unwrap();
         assert!((usd - (4.0 + 0.2 + 2.0)).abs() < 1e-9, "{usd}");
         assert_eq!(estimate.lines[0].basis, Basis::SameModel { count: 1 });
+    }
+
+    #[test]
+    fn same_model_tokens_skip_executions_without_grade() {
+        let (_dir, pricing) = pricing();
+        let graded = past("A", "outro", "claude-opus-5-5", None, Some([1_000_000, 1_000_000, 0, 100_000]));
+        // Parou no limite da conta logo no começo: os poucos tokens puxariam a média para baixo.
+        let stopped = Past { graded: false, ..past("A", "outro", "claude-opus-5-5", None, Some([10, 0, 0, 1])) };
+        let pair = [("A".into(), competitor("cc-novo", "claude-opus-5-5"))];
+        let estimate = estimate(&pair, &[graded, stopped.clone()], &pricing, 1);
+        assert_eq!(estimate.lines[0].basis, Basis::SameModel { count: 1 });
+        let usd = estimate.lines[0].usd.unwrap();
+        assert!((usd - (4.0 + 0.2 + 2.0)).abs() < 1e-9, "{usd}");
+        let only_stopped = super::estimate(&pair, &[stopped], &pricing, 1);
+        assert_eq!((only_stopped.lines[0].usd, &only_stopped.lines[0].basis), (None, &Basis::None), "sem nota não é base");
     }
 
     #[test]

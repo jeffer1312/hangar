@@ -76,10 +76,12 @@ passing = ["tests.test_x::test_b"]                # passam nos dois
 - `grade.command` roda por shell (`sh -c` no Unix, `cmd /C` no Windows) e precisa de `{junit}`, que o
   Hangar troca pelo caminho do JUnit XML, já escapado. O código de saída não decide a nota.
 - `id` é o nome da pasta `cases/<id>`: `--cases` e `--resume` acham o caso pela pasta; outro id é recusado.
-- `category`: `back` ou `front`; outro valor é recusado (`case.toml: category "x" desconhecida; use back ou front`);
-  ausente = sem categoria. `run` e `estimate` com `--category <back|front>` ficam só com os casos dela; com `--cases`,
-  vale a interseção, e nenhum caso sobrando é erro. O `--resume` não aceita `--category`: a lista de casos vem do
-  `run.json` (que grava também `category`, o filtro pedido). O `record.json` e o placar levam a categoria do caso.
+- Ids de caso e de competidor: letras, dígitos, `.`, `_` e `-`, até 40, e sem `__`, que separa caso, competidor e
+  repetição no `exec_id` (`<caso>__<competidor>`): com ele, `a__b` × `c` e `a` × `b__c` cairiam na mesma pasta.
+- `category`: `back` ou `front`; outro valor é recusado no erro de leitura do `case.toml`, que cita o arquivo e o
+  valor lido; ausente = sem categoria. `run` e `estimate` com `--category <back|front>` ficam só com os casos dela;
+  com `--cases`, vale a interseção, e nenhum caso sobrando é erro. O `--resume` não aceita `--category`: a lista de
+  casos vem do `run.json` (que grava também `category`, o filtro pedido). O `record.json` e o placar levam a categoria do caso.
 - Id do teste = `classname::name` do JUnit (pytest: `tests.api.test_x.TestY::test_z[p]`).
 - O `prompt.md` é recusado se tiver algum trecho de `forbidden_in_prompt`.
 
@@ -110,6 +112,9 @@ harness = "codex"
 model = "<modelo do Codex>"
 effort = "high"
 ```
+
+O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids só diferem nisso (`opus-4.5` e
+`opus-4-5`) abririam a mesma sessão, e o arquivo é recusado com o erro citando os dois.
 
 ## record.json (uma execução)
 
@@ -161,6 +166,9 @@ effort = "high"
   casos com custo.
   `setup_error`, `grade_error`, `account_limit`, `agent_error` e `invalid` ficam sem nota, e o placar diz
   quantas e por quê.
+- `timeout`: o prazo (`agent_timeout_s`) passou com a sessão já tendo trabalhado, e a nota é a do que ela deixou. A
+  sessão que não começou a trabalhar antes do prazo (nunca `working` nem resposta) fica `agent_error`, sem nota, com
+  o motivo "a sessão não começou a trabalhar antes do prazo".
 
 ## Cota de 7 dias das contas (`run.json`)
 

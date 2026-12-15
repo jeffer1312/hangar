@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::grade::Score;
-use crate::suite::{Competitor, FORMAT, Harness};
+use crate::suite::{Category, Competitor, FORMAT, Harness};
 use crate::usage::{Cost, Tokens};
 
 /// Status com nota: só eles entram na média e na estimativa (contrato em `docs/bench/formato.md`).
@@ -120,6 +120,13 @@ pub(crate) fn exec_id(case: &str, competitor: &str, repeat: Option<u32>) -> Stri
     }
 }
 
+/// O texto como o nome da sessão o leva: o que não é `[A-Za-z0-9_-]` vira `-`, como o servidor faria. Dois
+/// competidores que só se distinguem nisso abririam a mesma sessão, e a leitura do `competitors.toml` os recusa.
+#[must_use]
+pub(crate) fn session_safe(text: &str) -> String {
+    text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).collect()
+}
+
 /// `bench-<6 primeiros do run_id>-<caso>-<competidor>`, só com `[A-Za-z0-9_-]` (o servidor troca o resto) e
 /// até 64 caracteres. Passando do teto, o fim vira um resumo do nome inteiro: dois pares que dividem o começo
 /// não colidem, e a retomada acha o mesmo nome.
@@ -128,10 +135,7 @@ pub(crate) fn exec_id(case: &str, competitor: &str, repeat: Option<u32>) -> Stri
 pub(crate) fn session_name(run_id: &str, case: &str, competitor: &str, repeat: Option<u32>) -> String {
     let run6: String = run_id.chars().take(6).collect();
     let suffix = repeat.map_or_else(String::new, |k| format!("-r{k}"));
-    let full: String = format!("bench-{run6}-{case}-{competitor}{suffix}")
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
-        .collect();
+    let full = session_safe(&format!("bench-{run6}-{case}-{competitor}{suffix}"));
     if full.len() <= SESSION_NAME_MAX {
         return full;
     }
@@ -337,8 +341,8 @@ pub(crate) struct Record {
     pub run_id: String,
     pub exec_id: String,
     pub case: String,
-    /// `back`, `front` ou nulo (caso sem categoria).
-    pub category: Option<&'static str>,
+    /// Nulo: caso sem categoria.
+    pub category: Option<Category>,
     pub competitor: Value,
     /// Qual repetição do par caso × competidor (1 a `--repeat`).
     pub repeat: u32,
@@ -451,7 +455,7 @@ pub(crate) struct RunFile {
     pub competitors: Vec<Value>,
     pub env: &'static str,
     /// O `--category` da rodada; nulo = todas as categorias.
-    pub category: Option<&'static str>,
+    pub category: Option<Category>,
     /// `--repo`: nome do repositório e o clone.
     pub repos: BTreeMap<String, String>,
     pub parallel: usize,
@@ -502,12 +506,21 @@ pub(crate) struct SavedRun {
     pub versions: BTreeMap<String, Option<String>>,
 }
 
+/// O `run.json` inteiro, como está no disco.
+///
+/// # Errors
+///
+/// Arquivo ausente ou que não é JSON, com o caminho.
+pub(crate) fn read_run_value(path: &Path) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// # Errors
 ///
 /// Arquivo ausente, ilegível ou sem os campos da retomada.
 pub(crate) fn read_run(path: &Path) -> Result<SavedRun, String> {
-    let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let raw: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let raw = read_run_value(path)?;
     let bad = |field: &str| format!("{}: campo {field} ausente ou inválido", path.display());
     let suite_path = raw["suite"]["path"].as_str().ok_or_else(|| bad("suite.path"))?.into();
     let cases = raw["cases"].as_array().ok_or_else(|| bad("cases"))?.iter().filter_map(Value::as_str).map(str::to_owned).collect();

@@ -696,11 +696,7 @@ pub(crate) async fn for_agent(
 
 /// A bancada que mede sem memória de conversas antigas não lê nem grava a do Hangar, nem pelas tools.
 fn bench_without_memory(home: &Path, name: &str) -> bool {
-    crate::session_open::record::live(home, name)
-        .ok()
-        .flatten()
-        .and_then(|spec| spec.bench_env)
-        .is_some_and(crate::session_open::BenchEnv::memory_off)
+    crate::session_write::relaunch::bench_env_of(home, name).is_some_and(crate::session_open::BenchEnv::memory_off)
 }
 
 async fn execute(

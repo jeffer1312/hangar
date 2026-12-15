@@ -175,6 +175,21 @@ impl BenchEnv {
 
     /// Sem memória de conversas antigas: a automática do harness e a privada do Hangar ficam desligadas.
     pub fn memory_off(self) -> bool { self != Self::User }
+
+    /// A recusa (código, texto) do ambiente num agente que não o tem: o limpo e o sem memória só existem no Claude e
+    /// no Codex, porque o `agy acp` não desliga as personalizações nem a memória do usuário. A mesma no servidor e na
+    /// bancada, que recusa antes de abrir.
+    pub fn unsupported_by(self, provider: AgentProvider) -> Option<(&'static str, String)> {
+        if matches!(provider, AgentProvider::Claude | AgentProvider::Codex) {
+            return None;
+        }
+        let (code, what, why) = match self {
+            Self::User => return None,
+            Self::Clean => ("bench_clean_unsupported", "o ambiente limpo", "as personalizações"),
+            Self::UserNoMemory => ("bench_no_memory_unsupported", "o ambiente do usuário sem memória", "a memória"),
+        };
+        Some((code, format!("{what} da bancada não existe no {}: ele não desliga {why} do usuário", provider.name())))
+    }
 }
 
 impl AccountSource {

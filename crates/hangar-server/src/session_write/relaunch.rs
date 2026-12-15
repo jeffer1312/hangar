@@ -89,6 +89,7 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     let (parts, body) = req.into_parts();
     let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else { return too_large(&parts.headers) };
     let Some(terminal) = terminal_field(&parts.headers, &bytes) else { return invalid_body(&parts.headers) };
+    // Abrir o terminal na sessão da bancada tiraria o ambiente medido.
     if terminal {
         let (home, owned) = (st.accounts.env.home.clone(), name.clone());
         if let Ok(Some(env)) = tokio::task::spawn_blocking(move || bench_env_of(&home, &owned)).await {
@@ -123,9 +124,8 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     response
 }
 
-/// A marca da bancada da sessão `name` (Claude e Codex pelo spec vivo; Antigravity pelo registro da chave do sidecar):
-/// abrir o terminal nela tiraria o ambiente medido.
-fn bench_env_of(home: &std::path::Path, name: &str) -> Option<crate::session_open::BenchEnv> {
+/// A marca da bancada da sessão `name` (Claude e Codex pelo spec vivo; Antigravity pelo registro da chave do sidecar).
+pub(crate) fn bench_env_of(home: &std::path::Path, name: &str) -> Option<crate::session_open::BenchEnv> {
     use crate::session_open::record;
     if let Some(spec) = record::live(home, name).ok().flatten() { return spec.bench_env; }
     let dir = crate::runtime::antigravity_sidecar::dir(home);

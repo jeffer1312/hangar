@@ -150,7 +150,7 @@ fn the_clean_codex_launch_turns_off_the_user_config_and_says_what_stayed() {
     assert!(codex_launch::thread_config(&meta(Some("user_no_memory"))).unwrap().contains_key("mcp_servers.hangar.http_headers.X-Hangar-Key"),
         "o MCP hangar do usuário fica");
     let refused = codex_launch::pool_launch_env(&base, &sidecars, &meta(Some("user_no_memory"))).unwrap_err();
-    assert_eq!(refused.code, "launch_bench_no_memory_pool");
+    assert_eq!(refused.code, "launch_bench_clean_pool", "a mesma recusa do limpo");
     assert!(!codex_launch::shared_pool("codex", &meta(Some("user_no_memory")), true));
 
     for bench in [Some("user"), None] {

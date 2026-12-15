@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use hangar_session_open_policy::AgentProvider;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -62,11 +63,8 @@ pub struct Case {
     pub grade: Grade,
     #[serde(default)]
     pub tests: Tests,
-    /// `back` ou `front`, como está no arquivo; `category` é a lida.
-    #[serde(default, rename = "category")]
-    category_text: Option<String>,
     /// Ausente = sem categoria.
-    #[serde(skip)]
+    #[serde(default)]
     pub category: Option<Category>,
     /// Pasta do caso.
     #[serde(skip)]
@@ -80,7 +78,7 @@ pub struct Case {
 }
 
 /// A parte do produto que o caso exercita: `--category` roda só uma delas.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Category {
     Back,
@@ -247,12 +245,6 @@ impl Case {
         if ["\"{junit}\"", "'{junit}'"].iter().any(|quoted| case.grade.command.contains(quoted)) {
             return Err(Error::QuotedJunit { file });
         }
-        if let Some(text) = &case.category_text {
-            let Some(category) = Category::parse(text) else {
-                return Err(Error::UnknownCategory { file, value: text.clone() });
-            };
-            case.category = Some(category);
-        }
         if require_new_tests && case.tests.new.is_empty() {
             return Err(Error::EmptyNewTests { file });
         }
@@ -290,7 +282,8 @@ impl Competitor {
     ///
     /// # Errors
     ///
-    /// Arquivo fora do formato, `id` repetido, `harness` desconhecido ou `engine` fora do Claude.
+    /// Arquivo fora do formato, `id` repetido ou que vira o mesmo nome de sessão de outro, `harness` desconhecido
+    /// ou `engine` fora do Claude.
     pub fn load_all(file: &Path) -> Result<Vec<Self>, Error> {
         let parsed: CompetitorsFile = read_toml(file)?;
         let mut competitors: Vec<Self> = Vec::with_capacity(parsed.competitor.len());
@@ -298,6 +291,10 @@ impl Competitor {
             check_id(file, "competidor id", &entry.id)?;
             if competitors.iter().any(|seen| seen.id == entry.id) {
                 return Err(Error::DuplicateCompetitor { file: file.to_owned(), id: entry.id });
+            }
+            let session = crate::record::session_safe(&entry.id);
+            if let Some(seen) = competitors.iter().find(|seen| crate::record::session_safe(&seen.id) == session) {
+                return Err(Error::CompetitorSessionClash { file: file.to_owned(), first: seen.id.clone(), second: entry.id });
             }
             let Some(harness) = Harness::parse(&entry.harness) else {
                 return Err(Error::UnknownHarness { file: file.to_owned(), id: entry.id, value: entry.harness });
@@ -333,6 +330,15 @@ impl Harness {
 
     fn parse(value: &str) -> Option<Self> {
         [Self::Claude, Self::Codex, Self::Antigravity].into_iter().find(|harness| harness.as_str() == value)
+    }
+
+    /// O agente do servidor que roda este harness.
+    pub(crate) const fn provider(self) -> AgentProvider {
+        match self {
+            Self::Claude => AgentProvider::Claude,
+            Self::Codex => AgentProvider::Codex,
+            Self::Antigravity => AgentProvider::Antigravity,
+        }
     }
 }
 
@@ -404,7 +410,13 @@ fn check_id(file: &Path, field: &'static str, value: &str) -> Result<(), Error> 
     let ok = !value.is_empty()
         && value.len() <= 40
         && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
-    if ok { Ok(()) } else { Err(Error::BadId { file: file.to_owned(), field, value: value.to_owned() }) }
+    if !ok {
+        return Err(Error::BadId { file: file.to_owned(), field, value: value.to_owned() });
+    }
+    if value.contains("__") {
+        return Err(Error::DoubleUnderscoreId { file: file.to_owned(), field, value: value.to_owned() });
+    }
+    Ok(())
 }
 
 /// Arquivos sob `dir`, relativos a ela e em ordem; pasta que não existe é vazia.
@@ -612,8 +624,7 @@ mod tests {
             assert_eq!((case.category, case.category.map(Category::as_str)), (Some(expected), Some(text)));
         }
         let error = load_with(&valid_case().replace("[grade]", "category = \"meio\"\n[grade]")).unwrap_err();
-        assert!(matches!(&error, Error::UnknownCategory { value, .. } if value == "meio"), "{error}");
-        assert!(error.to_string().ends_with("case.toml: category \"meio\" desconhecida; use back ou front"), "{error}");
+        assert!(matches!(&error, Error::Parse { file, message } if file.ends_with("case.toml") && message.contains("meio")), "{error}");
     }
 
     #[test]
@@ -637,6 +648,29 @@ mod tests {
         let entry = "[[competitor]]\nid = \"cc\"\nname = \"Claude\"\nharness = \"claude\"\nmodel = \"m\"\n";
         let error = competitors(&format!("{entry}{entry}")).unwrap_err();
         assert!(matches!(&error, Error::DuplicateCompetitor { id, .. } if id == "cc"), "{error}");
+    }
+
+    #[test]
+    fn ids_with_double_underscore_are_refused() {
+        let error = load_with(&valid_case().replace("id = \"CASE-1\"", "id = \"a__b\"")).unwrap_err();
+        assert!(matches!(&error, Error::DoubleUnderscoreId { field: "id", value, .. } if value == "a__b"), "{error}");
+        let entry = |id: &str| format!("[[competitor]]\nid = \"{id}\"\nname = \"X\"\nharness = \"claude\"\nmodel = \"m\"\n");
+        let error = competitors(&entry("b__c")).unwrap_err();
+        assert!(matches!(&error, Error::DoubleUnderscoreId { field: "competidor id", value, .. } if value == "b__c"), "{error}");
+        assert!(error.to_string().contains("não pode ter \"__\""), "{error}");
+        assert!(competitors(&entry("cc_opus")).is_ok(), "um '_' só continua valendo");
+    }
+
+    #[test]
+    fn competitor_ids_that_meet_in_the_session_name_are_refused() {
+        let entry = |id: &str| format!("[[competitor]]\nid = \"{id}\"\nname = \"X\"\nharness = \"claude\"\nmodel = \"m\"\n");
+        let error = competitors(&format!("{}{}", entry("opus-4.5"), entry("opus-4-5"))).unwrap_err();
+        assert!(
+            matches!(&error, Error::CompetitorSessionClash { first, second, .. } if first == "opus-4.5" && second == "opus-4-5"),
+            "{error}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("\"opus-4.5\"") && message.contains("\"opus-4-5\""), "{message}");
     }
 
     #[test]

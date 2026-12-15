@@ -423,13 +423,15 @@ impl AgentEnd {
 /// Lê a lista até a sessão terminar. Terminou = `idle` por `settle` seguidos depois de ter trabalhado (estado
 /// `working` visto ou `last_reply_at` preenchido). 503 ou servidor fora = "não sei": tenta de novo até o prazo.
 /// Não depende do processo do agente terminar. `jsonl` fica com o último transcript que a linha mostrou.
+/// No prazo, `Timeout` (com nota) só para quem trabalhou; a sessão que nem começou é erro, sem nota.
 pub(crate) async fn wait<D: Driver>(driver: &D, name: &str, timeout: Duration, timing: &Timing, jsonl: &mut Option<String>) -> AgentEnd {
     let deadline = Instant::now() + timeout;
     let (mut worked, mut idle_since, mut problem_since, mut missing) = (false, None::<Instant>, None::<Instant>, 0_u32);
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return AgentEnd::Timeout;
+            // Quem não começou não teve a chance de resolver: 0% de prazo estourado mediria a abertura, não o agente.
+            return if worked { AgentEnd::Timeout } else { AgentEnd::Error("a sessão não começou a trabalhar antes do prazo".to_owned()) };
         }
         match driver.list().await {
             Err(DriverError::Refused { status: 401 | 403, message, .. }) => return AgentEnd::Error(format!("lista recusada: {message}")),
@@ -528,7 +530,7 @@ async fn run_exec<D: Driver>(shared: Arc<Shared<D>>, exec: Exec) -> ExecResult {
     let exec_dir = plan.paths.exec_dir(&exec.id);
     let work = plan.paths.work_dir(&exec.id);
     let mut record = Record::new(&plan.paths.run_id, &exec.id, &case.id, exec.repeat, competitor, plan.env.name());
-    record.category = case.category.map(crate::suite::Category::as_str);
+    record.category = case.category;
     record.effective = EffectiveRecord {
         code_mode: (plan.env == BenchEnv::Clean).then_some(false),
         cli_version: plan.versions.get(competitor.harness.as_str()).cloned().flatten(),
@@ -1016,6 +1018,8 @@ mod tests {
                 let mut row = Row { name: name.clone(), state: "working".into(), jsonl: Some(session.jsonl.clone()), ..Row::default() };
                 match (session.model.as_str(), session.polls) {
                     ("vanish", _) => continue,
+                    // Parada desde a abertura: nunca trabalha nem responde.
+                    ("stalled", _) => row.state = "idle".into(),
                     ("hang", _) | (_, 1) => {}
                     ("ask", _) => row.state = "awaiting_input".into(),
                     ("limit", _) => {
@@ -1229,6 +1233,21 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn session_that_never_started_by_the_deadline_is_agent_error_without_score() {
+        let tests = format!("[tests]\nnew = [\"{NEW_SOMA}\", \"{NEW_DOBRO}\"]\npassing = [\"{OLD}\"]\n");
+        let toy = toy::toy(&tests, "agent_timeout_s = 1\n", GRADE, 120);
+        let plan = make_plan(&toy, vec![competitor("cc", "stalled", None)], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        let summary = run_all(&driver, &plan).await;
+        let record = record_of(&plan, "TOY-1__cc");
+        assert_eq!((record["status"].as_str(), &record["score"]), (Some("agent_error"), &Value::Null), "sem nota, não 0%");
+        let error = summary.results[0].error.as_deref();
+        assert_eq!(error, Some("a sessão não começou a trabalhar antes do prazo"), "{:?}", summary.results);
+        assert!(!events_of(&plan, "TOY-1__cc").contains(&"graded".to_owned()), "não passa pela nota");
+        assert_eq!(driver.closed(), ["bench-abc123-TOY-1-cc"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn setup_broken_by_the_diff_scores_zero_and_setup_broken_at_start_is_setup_error() {
         let tests = format!("[tests]\nnew = [\"{NEW_SOMA}\", \"{NEW_DOBRO}\"]\npassing = [\"{OLD}\"]\n");
         // Passa na partida; com o dobro.txt que o agente cria, falha.
@@ -1430,6 +1449,6 @@ mod tests {
 
         let never = Script(Mutex::new(VecDeque::new()));
         let end = wait(&never, "s", Duration::from_millis(200), &FAST, &mut None).await;
-        assert_eq!(end, AgentEnd::Timeout, "sem working nem resposta, idle não é fim");
+        assert_eq!(end, AgentEnd::Error("a sessão não começou a trabalhar antes do prazo".to_owned()), "sem working nem resposta, idle não é fim");
     }
 }

@@ -162,15 +162,8 @@ pub fn launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -> Res
     program.extend(identity(&env));
     let codex_home = Path::new(&env["CODEX_HOME"]);
     // O 1M de contexto é padrão do Hangar, não do Codex: a bancada limpa fica com o do harness.
-    let overrides = match crate::session_open::BenchEnv::of_meta(&meta) {
-        Some(crate::session_open::BenchEnv::Clean)=>clean_overrides(codex_home,&base.home),
-        Some(crate::session_open::BenchEnv::UserNoMemory)=>{
-            let mut overrides = context_overrides(codex_home,&config);
-            overrides.extend(MEMORY_OFF.map(str::to_owned));
-            overrides
-        }
-        _=>context_overrides(codex_home,&config),
-    };
+    let mut overrides = if bench_clean(&meta) { clean_overrides(codex_home,&base.home) } else { context_overrides(codex_home,&config) };
+    if bench_memory_off(&meta) { overrides.extend(MEMORY_OFF.map(str::to_owned)); }
     program.extend(overrides.into_iter().flat_map(|value|["-c".to_owned(),value]));
     Ok(Launch { program,env })
 }
@@ -210,12 +203,12 @@ pub fn clean_gaps(codex_home:&Path) -> (Vec<String>,Vec<&'static str>) {
     (left_on,vec!["codex_project_hooks"])
 }
 
-/// As `-c` da bancada limpa, medidas no Codex do `app-server`: memória, hooks, apps e plugins desligados, sem
-/// instruções de desenvolvedor nem arquivo de projeto além do `AGENTS.md`, cada MCP do `config.toml` desligado (o
-/// `-c mcp_servers={}` mescla e não apaga nada) e cada skill do usuário desligada pelo caminho. As do `.system` vêm
-/// com o Codex e ficam.
+/// As `-c` da bancada limpa além das da memória (`MEMORY_OFF`), medidas no Codex do `app-server`: hooks, apps e
+/// plugins desligados, sem instruções de desenvolvedor nem arquivo de projeto além do `AGENTS.md`, cada MCP do
+/// `config.toml` desligado (o `-c mcp_servers={}` mescla e não apaga nada) e cada skill do usuário desligada pelo
+/// caminho. As do `.system` vêm com o Codex e ficam.
 pub(crate) fn clean_overrides(codex_home:&Path,home:&Path) -> Vec<String> {
-    let mut overrides:Vec<String> = [MEMORY_OFF[0],MEMORY_OFF[1],"features.hooks=false",
+    let mut overrides:Vec<String> = ["features.hooks=false",
         "features.apps=false","features.plugins=false","developer_instructions=\"\"","project_doc_fallback_filenames=[]"]
         .map(str::to_owned).into();
     for id in user_mcp_ids(codex_home) {
@@ -303,9 +296,8 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
     let meta = merged_meta(sidecar_dir,meta);
     // Valida modo e limite antes de adquirir o pool para nunca aceitar sidecar estragado.
     let _ = argv(&meta)?;
-    // As `-c` da bancada limpa não passam pelo pool: subir nele abriria a sessão com o ambiente do usuário.
-    if bench_clean(&meta) { return Err(refused("launch_bench_clean_pool","a sessão limpa da bancada não usa o app-server compartilhado")); }
-    if bench_memory_off(&meta) { return Err(refused("launch_bench_no_memory_pool","a sessão sem memória da bancada não usa o app-server compartilhado")); }
+    // As `-c` da bancada limpa e da sem memória não passam pelo pool: subir nele abriria a sessão com o ambiente do usuário.
+    if bench_memory_off(&meta) { return Err(refused("launch_bench_clean_pool","a sessão limpa ou sem memória da bancada não usa o app-server compartilhado")); }
     let config = runtime_config(base);
     let id = match &meta["codex_account"] {
         Value::Null=>"default",

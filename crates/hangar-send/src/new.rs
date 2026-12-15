@@ -52,7 +52,7 @@ struct Options {
     force_account: bool,
     /// Id da máquina onde abrir, ou `auto`; vazio = `auto` quando a criadora foi identificada, senão abre aqui.
     machine: String,
-    /// `clean` ou `user`: sessão da bancada; vazio = sessão normal.
+    /// `clean`, `user` ou `user_no_memory`: sessão da bancada; vazio = sessão normal.
     bench_env: String,
 }
 
