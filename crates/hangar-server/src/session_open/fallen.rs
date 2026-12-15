@@ -119,12 +119,14 @@ fn with_persisted<T>(home: &Path, change: impl FnOnce(&mut BTreeMap<String, Fall
 /// derrubado (SIGHUP, SIGTERM) chega como `other`.
 pub const USER_EXIT: &str = "prompt_input_exit";
 
-/// Quando cada nome avisou a saída pela pessoa.
+/// Quando cada nome avisou a saída pela pessoa. À parte do estado do plugin (`plugin::Store`), que a morte da
+/// sessão apaga antes de o laço do restore ver a sumida.
 static LEFT: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// Cada estado que o plugin manda: `fim` com `USER_EXIT` marca a saída; qualquer outro a desfaz.
 pub fn note_state(name: &str, state: &str, reason: Option<&str>) {
     let mut left = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    left.retain(|_, at| at.elapsed() < LEFT_FOR);
     if state == "fim" && reason == Some(USER_EXIT) { left.insert(name.to_owned(), std::time::Instant::now()); } else { left.remove(name); }
 }
 
@@ -132,8 +134,10 @@ pub fn note_state(name: &str, state: &str, reason: Option<&str>) {
 /// no tique seguinte, e a marca velha não decide pela vida nova com o mesmo nome.
 pub fn left_by_user(name: &str) -> bool {
     let at = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
-    at.is_some_and(|at| at.elapsed() < Duration::from_secs(300))
+    at.is_some_and(|at| at.elapsed() < LEFT_FOR)
 }
+
+const LEFT_FOR: Duration = Duration::from_secs(300);
 
 pub fn get(home: &Path, name: &str) -> Option<Fallen> { with(home, |map| (map.get(name).cloned(), false)) }
 
@@ -443,17 +447,17 @@ async fn journal(unit: &str) -> Option<String> {
 const JOURNAL_TRIES: u32 = 4;
 const JOURNAL_GAP: Duration = Duration::from_secs(5);
 
-/// A falha do escopo `unit`, esperando o journal alcançar a morte. O `Consumed …` sai por último, também
-/// no `/exit`: com ele e sem `Failed`, a unidade acabou bem e não há o que esperar.
-pub async fn cause(unit: &str) -> Option<String> {
+/// A falha do escopo `unit`, esperando o journal alcançar a morte; sem ela, `OTHER`. O `Consumed …` sai por
+/// último: com ele e sem `Failed`, não há o que esperar.
+pub async fn cause(unit: &str) -> String {
     for attempt in 0..JOURNAL_TRIES {
         let text = journal(unit).await.unwrap_or_default();
-        if let Some(found) = failure(&text) { return Some(found); }
-        if text.contains(": Consumed ") { return None; }
+        if let Some(found) = failure(&text) { return found; }
+        if text.contains(": Consumed ") { return OTHER.to_owned(); }
         if attempt + 1 < JOURNAL_TRIES { tokio::time::sleep(JOURNAL_GAP).await; }
     }
     tracing::warn!(code = "fallen_journal_silent", %unit, "o journal não disse como a unidade acabou; a sessão fica na lista como terminal_died");
-    None
+    OTHER.to_owned()
 }
 
 #[cfg(test)]

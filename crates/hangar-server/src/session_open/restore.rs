@@ -376,6 +376,10 @@ fn vanished(prev: &Snapshot, next: &Snapshot, closed: &[String]) -> Vec<(String,
 /// ou sem a unidade, é `terminal_died`.
 async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String, entry: Entry) {
     let started = std::time::Instant::now();
+    if super::fallen::left_by_user(&entry.name) {
+        tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
+        return;
+    }
     if stopping().await { return; }
     let mux = crate::state::capture::MuxProcess::new(&program, Duration::from_secs(5));
     match mux.has_session(&entry.name).await {
@@ -386,12 +390,7 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
             return;
         }
     }
-    if super::fallen::left_by_user(&entry.name) {
-        tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
-        return;
-    }
-    let cause = match &entry.unit { Some(unit) => super::fallen::cause(unit).await, None => None };
-    let cause = cause.unwrap_or_else(|| super::fallen::OTHER.to_owned());
+    let cause = match &entry.unit { Some(unit) => super::fallen::cause(unit).await, None => super::fallen::OTHER.to_owned() };
     let cwd = super::record::read(&home, &key)
         .inspect_err(|error| tracing::warn!(code = "fallen_spec_unreadable", %error, session = %entry.name, "a pasta da sessão caída não foi lida"))
         .ok().flatten().map(|spec| spec.cwd);
