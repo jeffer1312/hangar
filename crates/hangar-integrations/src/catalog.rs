@@ -122,7 +122,7 @@ pub fn catalog_for_port(port: u16) -> Vec<CatalogPreset> {
 }
 
 /// Marca de uma integração: a do preset dela; sem preset conhecido, a do serviço cujo endereço é o mesmo host ou, se
-/// só um preset usa aquele domínio, o mesmo domínio.
+/// todos os presets daquele domínio têm a mesma marca, o mesmo domínio.
 pub fn brand_for(preset: Option<&str>, url: Option<&str>) -> Option<Brand> {
     if let Some(brand) = preset.and_then(find_preset).and_then(|p| p.brand.clone()) {
         return Some(brand);

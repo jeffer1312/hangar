@@ -201,14 +201,14 @@ impl IntegrationConfig {
                 "serviço nativo do Hangar e login pelo app do Hangar só andam juntos".into(),
             ));
         }
-        // Client ID e endpoints do login vêm do preset: sem ele não há como entrar.
-        if hangar_app
-            && !self
-                .preset
-                .as_deref()
-                .and_then(crate::catalog::find_preset)
-                .is_some_and(|preset| preset.hangar_app.is_some())
-        {
+        // Client ID e endpoints do login vêm do preset; e preset com app do Hangar só entra por ele, senão app antigo
+        // que não conhece o tipo grava uma integração que nunca conecta.
+        let preset_has_app = self
+            .preset
+            .as_deref()
+            .and_then(crate::catalog::find_preset)
+            .is_some_and(|preset| preset.hangar_app.is_some());
+        if preset_has_app != hangar_app {
             return Err(ValidationError::InvalidPreset);
         }
         if let Some(label) = &self.account_label

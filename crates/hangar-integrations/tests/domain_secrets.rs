@@ -1217,6 +1217,18 @@ fn model_builtin_and_hangar_app_auth_only_go_together_with_a_hangar_app_preset()
         );
     }
 
+    let mut old_client_login = slack_app_instance();
+    old_client_login.transport = Transport::RemoteHttp {
+        url: "https://slack.com".to_owned(),
+        header_names: vec![],
+    };
+    old_client_login.auth = AuthConfig::OAuthDcr;
+    assert_eq!(
+        old_client_login.validate(),
+        Err(ValidationError::InvalidPreset),
+        "preset slack-app só entra pelo login do app do Hangar"
+    );
+
     let mut blank_label = slack_app_instance();
     blank_label.account_label = Some("  ".to_owned());
     assert_eq!(blank_label.validate(), Err(ValidationError::InvalidAccountLabel));
