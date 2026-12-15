@@ -617,7 +617,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `/input` do dono grava a origem em `~/.hangar/origem-mensagens.json` (`hangar_agent_hooks::origin`)
   ANTES da entrega; cada registro vale para uma mensagem só (o gancho o consome, entrega que falha o
   tira). O `nav-hook` põe uma linha só no contexto do agente: celular, desktop desta ou de
-  outra máquina; recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
+  outra máquina (com o nome do computador, que o desktop manda em `X-Hangar-Machine`); recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
   prefixo. `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o
   celular só avisa, e a tool avisa a sessão; o recado de pergunta de filha leva os caminhos que ela
   citou. Evidência em [plataforma.md](#origem-da-mensagem-do-dono-14122026).
@@ -8742,3 +8742,9 @@ só: o gancho o consome ao usar (trava de arquivo dividida com o servidor), e o 
 entrega falha. Sem isso, um "sim" digitado no terminal à tarde herdava a origem do "sim" mandado pelo
 celular de manhã. Sem o nome da própria sessão o gancho também não diz nada. O navegador do PC não se
 identifica (o `deviceIdentity` da web só existe em tela de toque) e fica sem linha.
+
+O app desktop manda também o nome do computador (`X-Hangar-Machine`, o mesmo nome que aparece na lista de
+quem entrou por convite), e a linha de outra máquina o cita: com celular, notebook e PC no mesmo dono,
+"outra máquina" sozinho não dizia qual (15/12/2026). O servidor só aceita um nome curto
+(`[A-Za-z0-9._-]`, até 64), porque ele vai ao contexto do agente; o nome do computador pode diferir do id da
+máquina na frota (`Jefferson-felizardo` × `jefferson-felizardo`), e por isso a linha mostra o nome como veio.

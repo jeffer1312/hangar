@@ -55,12 +55,13 @@ fn read(path: &Path) -> Vec<Value> {
         .and_then(|value| value.as_array().cloned()).unwrap_or_default()
 }
 
-/// Grava a mensagem do dono à sessão `session`; `local` = o app está na máquina da sessão.
-pub fn record(home: &Path, session: &str, client: Client, local: bool, text: &str, now: f64) -> std::io::Result<()> {
+/// Grava a mensagem do dono à sessão `session`; `local` = o app está na máquina da sessão; `machine` = o nome do
+/// computador que o app desktop diz.
+pub fn record(home: &Path, session: &str, client: Client, local: bool, machine: Option<&str>, text: &str, now: f64) -> std::io::Result<()> {
     let _one = lock(home)?;
     let path = file(home);
     let mut entries = read(&path);
-    entries.push(json!({"sessao": session, "cliente": client.as_str(), "local": local, "inicio": start(text), "ts": now}));
+    entries.push(json!({"sessao": session, "cliente": client.as_str(), "local": local, "maquina": machine, "inicio": start(text), "ts": now}));
     save(&path, &entries[entries.len().saturating_sub(KEEP)..])
 }
 
@@ -80,15 +81,16 @@ fn same_message(wanted: &str, start: &str) -> bool {
 
 fn ts(entry: &Value) -> f64 { entry["ts"].as_f64().unwrap_or(0.0) }
 
-fn origin(entry: &Value) -> Option<(Client, bool)> {
-    Some((Client::parse(entry["cliente"].as_str()?)?, entry["local"].as_bool().unwrap_or(false)))
+fn origin(entry: &Value) -> Option<(Client, bool, Option<&str>)> {
+    Some((Client::parse(entry["cliente"].as_str()?)?, entry["local"].as_bool().unwrap_or(false), entry["maquina"].as_str()))
 }
 
-fn describe((client, local): (Client, bool)) -> (&'static str, Option<&'static str>) {
-    match (client, local) {
-        (Client::Phone, _) => ("pelo celular", Some(FAR)),
-        (Client::Desktop, true) => ("pelo app desktop desta máquina", None),
-        (Client::Desktop, false) => ("pelo app desktop de outra máquina", Some(OTHER_DESKTOP)),
+fn describe((client, local, machine): (Client, bool, Option<&str>)) -> (String, Option<&'static str>) {
+    match (client, local, machine) {
+        (Client::Phone, ..) => ("pelo celular".into(), Some(FAR)),
+        (Client::Desktop, true, _) => ("pelo app desktop desta máquina".into(), None),
+        (Client::Desktop, false, Some(machine)) => (format!("pelo app desktop de outra máquina ({machine})"), Some(OTHER_DESKTOP)),
+        (Client::Desktop, false, None) => ("pelo app desktop de outra máquina".into(), Some(OTHER_DESKTOP)),
     }
 }
 
@@ -133,8 +135,9 @@ mod tests {
     #[test]
     fn phone_message_gets_the_far_advice_and_desktop_here_gets_none() {
         let home = tempfile::tempdir().unwrap();
-        record(home.path(), "s1", Client::Phone, false, "faz o mock   da tela", 100.0).unwrap();
-        record(home.path(), "s2", Client::Desktop, true, "outra coisa", 110.0).unwrap();
+        record(home.path(), "s1", Client::Phone, false, None, "faz o mock   da tela", 100.0).unwrap();
+        record(home.path(), "s2", Client::Desktop, true, Some("pc"), "outra coisa", 110.0).unwrap();
+        record(home.path(), "s3", Client::Desktop, false, Some("notebook"), "de longe", 110.0).unwrap();
         assert_eq!(text("faz o mock da tela", || None, home.path(), 120.0), None, "sem o próprio nome não diz nada");
         let phone = text("faz o mock da tela", me("s1"), home.path(), 120.0).unwrap();
         assert!(phone.contains("pelo celular") && phone.contains("127.0.0.1"), "{phone}");
@@ -142,13 +145,15 @@ mod tests {
         assert_eq!(text("outra coisa", me("s2"), home.path(), 120.0).as_deref(),
             Some("[hangar] O dono mandou esta mensagem pelo app desktop desta máquina."));
         assert_eq!(text("faz o mock da tela", me("s2"), home.path(), 120.0), None, "registro de outra sessão não vale");
+        let far = text("de longe", me("s3"), home.path(), 120.0).unwrap();
+        assert!(far.starts_with("[hangar] O dono mandou esta mensagem pelo app desktop de outra máquina (notebook)."), "{far}");
         assert_eq!(text("digitada no terminal", me("s1"), home.path(), 120.0), None);
     }
 
     #[test]
     fn relay_says_where_the_owner_spoke_last() {
         let home = tempfile::tempdir().unwrap();
-        record(home.path(), "pai", Client::Phone, false, "oi", 0.0).unwrap();
+        record(home.path(), "pai", Client::Phone, false, None, "oi", 0.0).unwrap();
         let relay = text("[de: pai] faça X", me("filha"), home.path(), 600.0).unwrap();
         assert!(relay.starts_with("[hangar] Recado de sessão, não do dono. O dono falou por último pelo celular, há 10 min."), "{relay}");
         assert_eq!(text("[de: pai] faça X", me("filha"), home.path(), LAST_SEEN_SECS + 1.0), None);
@@ -157,7 +162,7 @@ mod tests {
     #[test]
     fn a_message_that_was_not_delivered_leaves_no_origin() {
         let home = tempfile::tempdir().unwrap();
-        record(home.path(), "s", Client::Phone, false, "sim", 10.0).unwrap();
+        record(home.path(), "s", Client::Phone, false, None, "sim", 10.0).unwrap();
         forget(home.path(), "s", 10.0).unwrap();
         assert_eq!(text("sim", me("s"), home.path(), 20.0), None);
     }
@@ -165,7 +170,7 @@ mod tests {
     #[test]
     fn only_the_last_entries_are_kept() {
         let home = tempfile::tempdir().unwrap();
-        for n in 0..KEEP + 5 { record(home.path(), "s", Client::Desktop, false, &format!("m{n}"), n as f64).unwrap(); }
+        for n in 0..KEEP + 5 { record(home.path(), "s", Client::Desktop, false, None, &format!("m{n}"), n as f64).unwrap(); }
         assert_eq!(read(&file(home.path())).len(), KEEP);
         assert_eq!(text("m0", me("s"), home.path(), 50.0), None);
     }

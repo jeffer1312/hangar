@@ -38,7 +38,7 @@ pub(super) fn parse_invite_link(raw: &str) -> Option<(String, String)> {
 pub(super) fn ends_invite(status: Option<u16>) -> bool { matches!(status, Some(401 | 410)) }
 
 /// O nome desta máquina, que o dono vê na lista de quem entrou.
-pub(super) fn device_label() -> String {
+pub(crate) fn device_label() -> String {
     let name = if cfg!(windows) { std::env::var("COMPUTERNAME").ok() }
         else { std::fs::read_to_string("/etc/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok()) };
     name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Hangar".into())

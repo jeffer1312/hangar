@@ -19,13 +19,17 @@ use url::Url;
 use dto::{ChatEvent, CommandInfo, Delivery, MediaGap, PairResult, SessionInfo, UploadFile, Uploaded};
 
 const MESSAGE_SOURCE: &str = "X-Hangar-Message-Source";
-/// Só nas mensagens da pessoa: o servidor diz de qual app ela escreveu.
+/// Só nas mensagens da pessoa: o servidor diz de qual app e de qual computador ela escreveu.
 const CLIENT: &str = "X-Hangar-Client";
+const MACHINE: &str = "X-Hangar-Machine";
 
-/// A origem do pedido; a da pessoa leva junto o app, para o servidor dizer à sessão de onde ela escreveu.
+/// A origem do pedido; a da pessoa leva junto o app e o computador, para o servidor dizer à sessão de onde ela escreveu.
 fn with_source(req: reqwest::RequestBuilder, source: &str) -> reqwest::RequestBuilder {
     let req = req.header(MESSAGE_SOURCE, source);
-    if source == "person" { req.header(CLIENT, "desktop") } else { req }
+    if source != "person" { return req; }
+    let req = req.header(CLIENT, "desktop");
+    // Nome que não cabe num cabeçalho faria o envio inteiro falhar: aí a mensagem vai sem ele.
+    match header::HeaderValue::from_str(&crate::app::device_label()) { Ok(name) => req.header(MACHINE, name), Err(_) => req }
 }
 
 /// Só para medir a abertura de uma sessão: `HANGAR_NATIVE_OPEN_TRACE=1` escreve no stderr cada etapa, em ms desde o
@@ -2315,6 +2319,8 @@ mod tests {
             assert_eq!(sources, source.as_slice(), "{path}");
             let client = head.to_ascii_lowercase().contains("x-hangar-client: desktop\r\n");
             assert_eq!(client, source == Some("person"), "{path}: X-Hangar-Client só na mensagem da pessoa");
+            let machine = head.to_ascii_lowercase().contains("x-hangar-machine: ");
+            assert_eq!(machine, source == Some("person"), "{path}: X-Hangar-Machine só na mensagem da pessoa");
             assert_eq!(if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() }, body);
         }
 
