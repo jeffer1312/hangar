@@ -148,7 +148,7 @@
     "id": "slack-app",
     "name": "Slack",
     "category": "productivity",
-    "description": "Busca de mensagens e leitura de canais e conversas no Slack, sem criar app.",
+    "description": "Busca, leitura e envio de mensagens no Slack com um clique, sem criar app.",
     "url": "https://slack.com",
     "url_editable": false,
     "auth_kind": "oauth_hangar_app",

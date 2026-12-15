@@ -1833,9 +1833,7 @@ impl IntegrationsPage {
         let preset_cloned = preset.clone();
         let hangar_app = preset.auth_kind == PresetAuthKind::OAuthHangarApp;
         let creating = self.busy.contains(&format!("catalog:{}", preset.id));
-        let connect = Button::new(SharedString::from(format!("integrations-connect-{}", preset.id)))
-            .small()
-            .label(tr_shared(if connected > 0 { "integrations_add_account" } else { "integrations_connect" }, &[]))
+        let connect = preset_connect_button(preset, connected > 0)
             .loading(creating)
             .disabled(creating || preset.auth_kind == PresetAuthKind::Unknown)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1846,68 +1844,13 @@ impl IntegrationsPage {
                     this.open_form(FormMode::Preset(preset_cloned.clone()), window, cx);
                 }
             }));
-        let connect = if connected > 0 { connect.outline() } else { connect.primary() };
-        div()
-            .id(SharedString::from(format!("integrations-preset-{}", preset.id)))
-            .role(Role::ListItem)
-            .aria_label(preset.name.clone())
-            .p_4()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme::settings_card_border())
-            .bg(theme::settings_card())
-            .hover(|style| style.border_color(theme::accent().opacity(0.6)))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(integration_icon(preset.brand.as_ref(), &preset.name, false, 40.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(preset.name.clone()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(6.))
-                                    .child(chip(preset_auth_summary(preset.auth_kind), theme::muted(), theme::inset()))
-                                    // "Adicionada", não "Conectada": o estado de cada conta (token, login) fica no card dela.
-                                    .when(connected > 0, |el| {
-                                        el.child(chip(tr_shared("integrations_added", &[]), theme::accent_text(), theme::accent_dim()))
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(12.5))
-                    .text_color(theme::muted())
-                    .whitespace_normal()
-                    .line_clamp(3)
-                    .text_ellipsis()
-                    .child(preset.description.clone()),
-            )
-            .when(preset.id == "slack-app", |el| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::warning_text())
-                        .whitespace_normal()
-                        .child(tr_shared("integrations_slack_app_warning", &[])),
-                )
-            })
-            .child(div().flex().justify_end().child(connect))
-            .into_any_element()
+        let card = preset_card_view(preset, connected > 0, true, connect.into_any_element())
+            .hover(|style| style.border_color(theme::accent().opacity(0.6)));
+        if preset.id == SLACK_APP_PRESET {
+            popup::anchor(card, crate::tour::anchors::SLACK_APP).into_any_element()
+        } else {
+            card.into_any_element()
+        }
     }
 
     /// "Encontradas nos seus agentes": os MCPs que cada agente desta máquina carrega, com o Adicionar que abre a
@@ -3812,6 +3755,100 @@ pub(super) fn preset_auth_summary(kind: PresetAuthKind) -> String {
         PresetAuthKind::OAuthHangarApp => tr_shared("integrations_auth_hangar_app", &[]),
         PresetAuthKind::Unknown => tr_shared("integrations_unknown_kind", &[]),
     }
+}
+
+const SLACK_APP_PRESET: &str = "slack-app";
+
+/// O "Conectar" do cartão, sem ação: a página liga o clique e a novidade só o desenha.
+fn preset_connect_button(preset: &CatalogPreset, connected: bool) -> Button {
+    let connect = Button::new(SharedString::from(format!("integrations-connect-{}", preset.id)))
+        .small()
+        .label(tr_shared(if connected { "integrations_add_account" } else { "integrations_connect" }, &[]));
+    if connected { connect.outline() } else { connect.primary() }
+}
+
+/// O desenho do cartão do catálogo, o mesmo na página e na novidade; `details` = descrição e aviso do serviço.
+fn preset_card_view(preset: &CatalogPreset, connected: bool, details: bool, connect: AnyElement) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("integrations-preset-{}", preset.id)))
+        .role(Role::ListItem)
+        .aria_label(preset.name.clone())
+        .p_4()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(theme::settings_card_border())
+        .bg(theme::settings_card())
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(integration_icon(preset.brand.as_ref(), &preset.name, false, 40.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(div().font_weight(FontWeight::MEDIUM).truncate().child(preset.name.clone()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .child(chip(preset_auth_summary(preset.auth_kind), theme::muted(), theme::inset()))
+                                // "Adicionada", não "Conectada": o estado de cada conta (token, login) fica no card dela.
+                                .when(connected, |el| {
+                                    el.child(chip(tr_shared("integrations_added", &[]), theme::accent_text(), theme::accent_dim()))
+                                }),
+                        ),
+                ),
+        )
+        .when(details, |el| {
+            el.child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.5))
+                    .text_color(theme::muted())
+                    .whitespace_normal()
+                    .line_clamp(3)
+                    .text_ellipsis()
+                    .child(preset.description.clone()),
+            )
+            .when(preset.id == SLACK_APP_PRESET, |el| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::warning_text())
+                        .whitespace_normal()
+                        .child(tr_shared("integrations_slack_app_warning", &[])),
+                )
+            })
+        })
+        .child(div().flex().justify_end().child(connect))
+}
+
+/// O cartão do Slack do catálogo para a novidade, com o texto do catálogo do servidor; `decorate` enfeita o botão.
+pub(crate) fn slack_app_card_view(connected: bool, details: bool, decorate: impl FnOnce(Button) -> AnyElement) -> Stateful<Div> {
+    let preset = CatalogPreset {
+        id: SLACK_APP_PRESET.into(),
+        name: "Slack".into(),
+        category: String::new(),
+        description: tr_shared("news_slack_app_description", &[]),
+        url: "https://slack.com".into(),
+        url_editable: false,
+        auth_kind: PresetAuthKind::OAuthHangarApp,
+        default_scopes: Vec::new(),
+        requires_loopback_redirect: false,
+        setup_guide: None,
+        brand: Some(Brand { icon: "slack".into(), color: "#4A154B".into() }),
+    };
+    let connect = decorate(preset_connect_button(&preset, connected));
+    preset_card_view(&preset, connected, details, connect)
 }
 
 /// Criação pelo app do Hangar: o preset dá tudo, a pessoa só aperta "Conectar".

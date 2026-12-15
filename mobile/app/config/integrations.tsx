@@ -356,14 +356,19 @@ export default function IntegrationsScreen() {
             <InfoNotice text={m.native_settings_search_none()} />
           ) : (
             <MachineGroup>
-              {presetsShown.map((preset) => (
-                <CatalogPresetRow
-                  key={preset.id}
-                  preset={preset}
-                  connectedCount={countByPreset.get(preset.id) ?? 0}
-                  onPress={(picked) => openEditor({ mode: 'preset', preset: picked })}
-                />
-              ))}
+              {presetsShown.map((preset) => {
+                const row = (
+                  <CatalogPresetRow
+                    key={preset.id}
+                    preset={preset}
+                    connectedCount={countByPreset.get(preset.id) ?? 0}
+                    onPress={(picked) => openEditor({ mode: 'preset', preset: picked })}
+                  />
+                );
+                return preset.id === 'slack-app'
+                  ? <TourAnchor key={preset.id} id="settings-integrations-slack">{row}</TourAnchor>
+                  : row;
+              })}
             </MachineGroup>
           )}
         </>

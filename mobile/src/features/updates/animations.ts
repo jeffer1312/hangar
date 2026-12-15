@@ -5,6 +5,7 @@ import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
 import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
+import { SlackAppAnimation } from './SlackAppAnimation';
 import type { ComponentType } from 'react';
 import { AutoReportAnimation } from './AutoReportAnimation';
 import { CompanyPhotosAnimation } from './CompanyPhotosAnimation';
@@ -156,6 +157,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
   'mcps-dos-agentes': AgentMcpsAnimation,
+  'slack-um-clique': SlackAppAnimation,
   'nova-pasta-raiz': NewFolderRootAnimation,
   'pergunta-na-pilula': PendingQuestionPillAnimation,
 };
