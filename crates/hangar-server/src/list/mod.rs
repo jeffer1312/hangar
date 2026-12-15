@@ -16,6 +16,7 @@ pub mod hub;
 pub mod limit;
 pub mod links;
 pub mod local_facts;
+pub mod login_expiring;
 pub mod local_shortcuts;
 pub mod local_transfers;
 pub mod mux;
