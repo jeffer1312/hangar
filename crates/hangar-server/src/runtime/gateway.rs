@@ -3720,14 +3720,18 @@ impl RuntimeRegistry {
             None=>Some(self.waking_key(name).is_none() && self.asleep(name).await.is_some()),
         }
     }
-    /// O painel da fila tem botões? Sem terminal, tirar, editar e mover vão à fila do ator mesmo com o agente fora
-    /// do ar (`route_write`); com terminal, vale a saúde da escrita.
-    pub async fn queue_actions(&self,name:&str) -> Option<bool> {
+    /// Os botões do painel da fila: `(tirar/editar/mover, orientar)`. Sem terminal, os três primeiros vão à fila do
+    /// ator mesmo com o agente fora do ar (`route_write`), e orientar segue a saúde da escrita; ator encerrado não
+    /// tem nenhum. `None`: o ator não respondeu no prazo, e o painel fica como estava.
+    pub async fn queue_panel_caps(&self,name:&str) -> Option<(bool,bool)> {
         let handle = self.entries.lock().await.values().filter(|e|e.name==name).max_by_key(|e|e.generation).map(|e|e.handle.clone());
         match handle {
-            // Só com o ator respondendo ao retrato; sem resposta, o painel fica como estava.
-            Some(handle) if !handle.has_terminal() => probe(&handle).await.map(|_| true),
-            _ => self.write_health(name).await,
+            Some(handle) if !handle.has_terminal() => match tokio::time::timeout(Duration::from_secs(1),handle.snapshot()).await {
+                Ok(Ok(view)) => Some((true,healthy(false,&view))),
+                Ok(Err(_)) => Some((false,false)),
+                Err(_) => None,
+            },
+            _ => self.write_health(name).await.map(|health|(health,health)),
         }
     }
     /// A entrada mais nova do nome é de terminal? Sem retrato: serve a decisão que vem antes da porta.

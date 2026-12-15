@@ -284,13 +284,13 @@ describe('mergeHistoryWithLiveRetiring: fila que mudou com a tela fora (dropStal
     const givenUp = { ...waiting, desistiu: true };
     expect(mergeHistoryWithLiveRetiring([ev('a'), givenUp], current, { cachedEvents: new Set(current), dropStaleQueued: true }).events[1]).toBe(givenUp);
     expect(mergeHistoryWithLiveRetiring([ev('a'), { ...waiting }], current, { cachedEvents: new Set(current), dropStaleQueued: true }).events[1]).toBe(waiting);
-    // A que saiu depois de entregue continua dona da real de mesmo texto: a outra bolha igual não sai no lugar dela.
+    // A que saiu da tela pode ser a dona da real de mesmo texto: a irmã que o servidor diz não entregue fica.
     const real = { ...ev('r'), text: 'ok' };
     const delivered = [ev('a'), { ...ev('queued-1'), text: 'ok', queued_delivered: true }, { ...ev('queued-2'), text: 'ok' }];
     const owned = mergeHistoryWithLiveRetiring([ev('a'), delivered[2], real], delivered, { cachedEvents: new Set(delivered), dropStaleQueued: true, retireQueuedFromCurrent: true });
     expect(ids(owned.events)).toEqual(['a', 'queued-2', 'r']);
     expect(owned.retired).toEqual([]);
-    // A descartada nunca chegou ao agente: a real é da irmã, que sai.
+    // A irmã que o servidor diz entregue é a dona certa e sai.
     const discarded = [ev('a'), { ...ev('queued-1'), text: 'ok' }, { ...ev('queued-2'), text: 'ok', queued_delivered: true }];
     const sister = mergeHistoryWithLiveRetiring([ev('a'), discarded[2], real], discarded, { cachedEvents: new Set(discarded), dropStaleQueued: true, retireQueuedFromCurrent: true });
     expect(ids(sister.events)).toEqual(['a', 'r']);

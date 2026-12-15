@@ -122,11 +122,13 @@ const TRUNCATED_TS_SLACK_S = 1;
 /** Mensagem real que chegou pelo REST aposenta a bolha da fila dona da linha, como o caminho do SSE
  *  (Chat.svelte). Só reais que não estavam na tela, e só bolhas enfileiradas antes dela; a real cuja
  *  bolha o Chat já aposentou (`retiredBefore`) não leva outra junto. */
-function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, retiredBefore: ChatEvent[], eligibleQueued?: ReadonlySet<string>):
-  { events: ChatEvent[]; retired: string[] } {
+function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, retiredBefore: ChatEvent[], eligibleQueued?: ReadonlySet<string>,
+  unsureOwners: ChatEvent[] = []): { events: ChatEvent[]; retired: string[] } {
   let out = events;
   const retired: string[] = [];
   let pending = retiredBefore.filter((e) => !!e.text);
+  let unsure = unsureOwners.filter((e) => !!e.text);
+  const retire = (i: number) => { retired.push(out[i].id); out = [...out.slice(0, i), ...out.slice(i + 1)]; };
   for (const real of events) {
     if (real.kind !== 'user_msg' || !real.text || real.id.startsWith('queued-') || !fresh.has(real.id)) continue;
     const consumed = donoDaLinha(real.text, pending.map((e) => e.text!));
@@ -134,10 +136,15 @@ function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, 
     const filas = out.flatMap((e, i) => (e.kind === 'user_msg' && e.id.startsWith('queued-') && e.text
       && (!eligibleQueued || eligibleQueued.has(e.id))
       && (real.ts == null || e.queued_ts == null || real.ts + (e.queued_delivered === true && Number.isInteger(real.ts) ? TRUNCATED_TS_SLACK_S : 0) >= e.queued_ts) ? [{ i, text: e.text }] : []));
-    const dono = donoDaLinha(real.text, filas.map((f) => f.text));
-    if (dono < 0) continue;
-    retired.push(out[filas[dono].i].id);
-    out = [...out.slice(0, filas[dono].i), ...out.slice(filas[dono].i + 1)];
+    // Com bolha que saiu da tela e pode ser a dona, só a que o servidor diz entregue sai antes dela: a não entregue
+    // não produziu esta mensagem enquanto houver outra dona possível.
+    const sure = unsure.length ? filas.filter((f) => out[f.i].queued_delivered === true || !!out[f.i].queued_consumed) : filas;
+    const dono = donoDaLinha(real.text, sure.map((f) => f.text));
+    if (dono >= 0) { retire(sure[dono].i); continue; }
+    const own = donoDaLinha(real.text, unsure.map((e) => e.text!));
+    if (own >= 0) { unsure = unsure.filter((_, i) => i !== own); continue; }
+    const any = sure === filas ? -1 : donoDaLinha(real.text, filas.map((f) => f.text));
+    if (any >= 0) retire(filas[any].i);
   }
   return { events: out, retired };
 }
@@ -219,8 +226,8 @@ export function mergeHistoryWithLiveRetiring(
   // Filas que vieram no próprio REST podem ser posteriores às mensagens reais dele.
   // A que sumiu da cauda não é aposentada: se ainda estiver na fila, o reenvio do SSE a traz de volta. Ela segue
   // como dona possível da mensagem real de mesmo texto, para não aposentar a outra no lugar dela.
-  // Só as que saíram da tela, e só as que chegaram ao agente: a descartada nunca vira mensagem real.
+  // Só as que saíram da tela; o estado de entrega delas é de antes do fundo, então ficam como donas possíveis.
   const shownAfter = new Set(events);
-  const dropped = current.filter((e) => gone(e) && !shownAfter.has(e) && (e.queued_delivered === true || !!e.queued_consumed));
-  return retireQueuedCoveredBy(events, fresh, [...retiredBefore, ...dropped], options.retireQueuedFromCurrent ? onScreen : undefined);
+  const dropped = current.filter((e) => gone(e) && !shownAfter.has(e));
+  return retireQueuedCoveredBy(events, fresh, retiredBefore, options.retireQueuedFromCurrent ? onScreen : undefined, dropped);
 }

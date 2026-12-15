@@ -5536,6 +5536,10 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   Perguntando por conta própria, o `/events` sem o token do dono fazia uma consulta a mais.
 - `actions` mantém o último valor quando o retrato do ator não responde em 1 s (ele está entregando):
   sem isso os botões piscavam a cada entrega. Entrada ausente ou doente desliga na hora.
+- (14/12/2026) Sessão sem terminal com o agente fora do ar: o ator responde ao retrato e a fila é dele,
+  então `actions` fica ligado (tirar, editar e mover vão ao ator) e o evento leva `steer: false`, que
+  esconde Orientar, a única ação que pede o agente de pé. Ator encerrado (retrato com erro) desliga os
+  dois. Cliente sem o campo trata `steer` como `actions`.
 - A regra de "esperando" é uma só (`row_waits` em `runtime/queue.rs`): o painel lê a projeção, que
   não tem as operações; por um instante ele pode mostrar a linha que a drenagem acabou de pegar, e a
   ação nela volta 409.
