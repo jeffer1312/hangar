@@ -1177,11 +1177,21 @@ impl Api {
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
-    /// Rota que responde página HTML (o fim do OAuth): o status e o texto, sem tratar o status como falha.
+    /// Rota que responde página HTML (o fim do OAuth): status e texto da página, que diz o motivo mesmo fora de 2xx. Resposta em
+    /// JSON é a de outra trava (dono, convidado, rota): conferida como as leituras, e no 2xx não é a página esperada.
     pub async fn server_page(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<(u16, String), Failure> {
         let r = self.client.get(self.server_target(&Method::GET, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|e| Failure::lost("GET", &e, false))?;
-        let status = r.status().as_u16();
+        let html = r.headers().get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).is_some_and(|kind| kind.starts_with("text/html"));
+        if !html {
+            self.checked(r, false).await?;
+            return Err(Failure::local("invalid_response"));
+        }
+        let (status, url) = (r.status().as_u16(), r.url().clone());
+        if !r.status().is_success() {
+            recent::record("GET", &url, status, None);
+            diary::http_failure(self, "GET", &url, status, None);
+        }
         Ok((status, r.text().await.map_err(|_| Failure::transport(false))?))
     }
 
@@ -2086,6 +2096,41 @@ mod tests {
             Some("/home/u/.hangar/uploads/p-1a/s1/ditado.wav"), "o caminho absoluto vai inteiro, para valer depois do /clear");
         let fresh = api.transcribe_url(Some("s"), None, false, Some("prosa"));
         assert_eq!(fresh.query(), Some("limpar=0"), "sem limpar o estilo não vai, e áudio novo não leva nome");
+    }
+
+    #[tokio::test]
+    async fn oauth_page_is_html_and_any_json_reply_is_a_checked_failure() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let replies = [
+            ("200 OK", "text/html; charset=utf-8", "<p>ok</p>"),
+            ("400 Bad Request", "text/html; charset=utf-8", "<p>invalid_grant</p>"),
+            ("403 Forbidden", "application/json", r#"{"detail":{"code":"integration_owner_only","params":{},"msg":"só o dono administra integrações"}}"#),
+            ("200 OK", "application/json", r#"{"ok":true}"#),
+        ];
+        let server = tokio::spawn(async move {
+            for (status, kind, body) in replies {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                loop {
+                    let mut line = String::new();
+                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" { break; }
+                }
+                let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                stream.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+            }
+        });
+        let api = super::Api::new(&format!("http://{address}"), "fixture-owner").unwrap();
+        let page = |api: &super::Api| { let api = api.clone(); async move { api.server_page(&["integrations", "oauth", "callback"], &[("state", "s")], 5).await } };
+        assert_eq!(page(&api).await.unwrap(), (200, "<p>ok</p>".to_owned()));
+        assert_eq!(page(&api).await.unwrap(), (400, "<p>invalid_grant</p>".to_owned()));
+        let refused = page(&api).await.unwrap_err();
+        assert_eq!((refused.status, refused.code.as_deref()), (Some(403), Some("integration_owner_only")));
+        assert!(refused.detail.contains("só o dono administra integrações"), "{}", refused.detail);
+        assert_eq!(page(&api).await.unwrap_err().detail, "invalid_response");
+        server.await.unwrap();
     }
 
     #[tokio::test]

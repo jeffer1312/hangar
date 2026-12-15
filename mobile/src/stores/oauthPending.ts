@@ -32,6 +32,14 @@ export function takePendingOAuth(state: string, now = Date.now()): string | null
   return entry?.serverId ?? null;
 }
 
+const finished = new Set<() => void>();
+
+/** Avisa quando o servidor respondeu a um retorno: a tela de Integrações, ainda montada atrás, relê a lista. */
+export function onOAuthFinished(listener: () => void): () => void {
+  finished.add(listener);
+  return () => { finished.delete(listener); };
+}
+
 export type OAuthCallbackResult = { kind: 'done' } | { kind: 'expired' } | { kind: 'failed'; reason: string };
 
 /** Repassa o retorno ao servidor que começou o login; `state` desconhecido, vencido ou de servidor apagado não chama ninguém. */
@@ -42,5 +50,6 @@ export async function finishPendingOAuth(params: { state?: string; code?: string
   const server = servers.find((s) => s.id === serverId);
   if (!state || !server) return { kind: 'expired' };
   const outcome = await finishIntegrationOAuth(server, { state, ...(code ? { code } : {}), ...(error ? { error } : {}) });
+  finished.forEach((listener) => listener());
   return outcome.ok ? { kind: 'done' } : { kind: 'failed', reason: outcome.reason };
 }

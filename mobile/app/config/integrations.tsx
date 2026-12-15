@@ -26,6 +26,7 @@ import { IntegrationEditorSheet } from '../../src/features/integrations/Integrat
 import { integrationErrorText } from '../../src/features/integrations/errors';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { useServers } from '../../src/stores/servers';
+import { onOAuthFinished } from '../../src/stores/oauthPending';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type EditorDraft =
@@ -205,6 +206,9 @@ export default function IntegrationsScreen() {
     });
     return () => sub.remove();
   }, [load]);
+
+  // O retorno pelo link termina depois do `active` acima: a troca do código só acaba com a tela já de volta.
+  useEffect(() => onOAuthFinished(() => load({ silent: hasLoadedRef.current })), [load]);
 
   const q = fold(query.trim());
   const configuredShown = useMemo(() => {

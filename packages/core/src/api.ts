@@ -474,6 +474,11 @@ export function integrationsFetchForServer<T>(s: Server, path: string, init?: Re
   return apiFetchForServer<T>(s, path, init, timeoutMs);
 }
 
+/** Rota das integrações que responde página (o fim do OAuth): a `Response` crua, para decidir pelo status e pelo tipo. */
+export function integrationsPageForServer(s: Server, path: string, timeoutMs: number): Promise<Response> {
+  return apiFetchRes(path, { signal: AbortSignal.timeout(timeoutMs) }, s);
+}
+
 export { recentFailures, type RecentFailure };
 
 /** Teto do texto da pessoa no relatório; acima disso o servidor responde 422. */

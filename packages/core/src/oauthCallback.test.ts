@@ -27,9 +27,26 @@ describe('retorno do login pelo app', () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({ state: 's 1', code: 'c/1' });
   });
 
+  it('200 em JSON não é a página de sucesso', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), {
+      headers: { 'content-type': 'application/json' },
+    }));
+    await expect(finishIntegrationOAuth(server, { state: 's1', code: 'c1' })).resolves.toMatchObject({ ok: false });
+  });
+
+  it('recusa em JSON traz o motivo do servidor', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+      detail: { code: 'integration_owner_only', params: {}, msg: 'só o dono administra integrações' },
+    }), { status: 403, headers: { 'content-type': 'application/json' } }));
+    const outcome = await finishIntegrationOAuth(server, { state: 's1', code: 'c1' });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.ok ? '' : outcome.reason).toContain('só o dono administra integrações');
+  });
+
   it('recusa do servidor vira o motivo escrito na página, sem HTML', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(
-      page('Falha ao conectar integração', 'invalid_grant: código &lt;x&gt; &amp; &quot;y&quot; &#x27;z&#x27;'), { status: 400 }));
+      page('Falha ao conectar integração', 'invalid_grant: código &lt;x&gt; &amp; &quot;y&quot; &#x27;z&#x27;'),
+      { status: 400, headers: { 'content-type': 'text/html; charset=utf-8' } }));
     await expect(finishIntegrationOAuth(server, { state: 's1', error: 'access_denied' }))
       .resolves.toEqual({ ok: false, reason: 'invalid_grant: código <x> & "y" \'z\'' });
   });

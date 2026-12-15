@@ -1,6 +1,6 @@
 // Fim do login OAuth que volta pelo app (`hangar://slack/callback`): o app repassa code e state ao servidor
 // que começou o login, sem nuvem no meio.
-import { integrationsFetchForServer } from './api';
+import { errorDetail, integrationsPageForServer } from './api';
 import type { Server } from './servers';
 
 export interface OAuthCallbackParams { state: string; code?: string; error?: string }
@@ -30,13 +30,14 @@ export async function finishIntegrationOAuth(s: Server, params: OAuthCallbackPar
   const query = new URLSearchParams({ state: params.state });
   if (params.code) query.set('code', params.code);
   if (params.error) query.set('error', params.error);
+  let res: Response;
   try {
-    await integrationsFetchForServer<unknown>(s, `/api/integrations/oauth/callback?${query}`, undefined, 30_000);
-    return { ok: true };
+    res = await integrationsPageForServer(s, `/api/integrations/oauth/callback?${query}`, 30_000);
   } catch (e) {
-    // A rota responde página HTML, não JSON: no 200 só a leitura do JSON falha.
-    if (e instanceof SyntaxError) return { ok: true };
-    const message = e instanceof Error ? e.message : String(e);
-    return { ok: false, reason: typeof (e as { status?: unknown }).status === 'number' ? pageReason(message) : message };
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
   }
+  // Só o sucesso é 200 com página; recusa do OAuth vem em página fora de 2xx, e a das outras travas em JSON.
+  const page = (res.headers.get('content-type') ?? '').startsWith('text/html');
+  if (res.ok && page) return { ok: true };
+  return { ok: false, reason: page ? pageReason(await res.text()) : `${res.status}: ${await errorDetail(res)}` };
 }

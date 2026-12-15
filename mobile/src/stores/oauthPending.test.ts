@@ -64,4 +64,23 @@ describe('logins pendentes do celular', () => {
     await expect(finishPendingOAuth({}, [home, work], 1_000)).resolves.toEqual({ kind: 'expired' });
     expect(finish).not.toHaveBeenCalled();
   });
+
+  it('avisa quem mostra a lista quando o servidor respondeu, e só então', async () => {
+    const { finishPendingOAuth, onOAuthFinished, rememberPendingOAuth } = await import('./oauthPending');
+    const heard = vi.fn();
+    const stop = onOAuthFinished(heard);
+    rememberPendingOAuth(authorize('s-ok'), work, 0);
+    rememberPendingOAuth(authorize('s-bad'), work, 0);
+    finish.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, reason: 'invalid_grant' });
+    await finishPendingOAuth({ state: 'inventado', code: 'c1' }, [work], 1_000);
+    expect(heard).not.toHaveBeenCalled();
+    await finishPendingOAuth({ state: 's-ok', code: 'c1' }, [work], 1_000);
+    await finishPendingOAuth({ state: 's-bad', code: 'c1' }, [work], 1_000);
+    expect(heard).toHaveBeenCalledTimes(2);
+    stop();
+    rememberPendingOAuth(authorize('s-late'), work, 0);
+    finish.mockResolvedValueOnce({ ok: true });
+    await finishPendingOAuth({ state: 's-late', code: 'c1' }, [work], 1_000);
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
 });

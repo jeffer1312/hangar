@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   listIntegrationTools: vi.fn(),
   startIntegrationOAuth: vi.fn(),
   registrarDiag: vi.fn(),
+  oauthFinished: new Set<() => void>(),
 }));
 
 vi.mock('react-native', async (original) => {
@@ -31,7 +32,10 @@ vi.mock('react-native', async (original) => {
 });
 vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
 vi.mock('expo-linking', () => ({ openURL: vi.fn(async () => true) }));
-vi.mock('../../stores/oauthPending', () => ({ rememberPendingOAuth: vi.fn() }));
+vi.mock('../../stores/oauthPending', () => ({
+  rememberPendingOAuth: vi.fn(),
+  onOAuthFinished: (listener: () => void) => { mocks.oauthFinished.add(listener); return () => { mocks.oauthFinished.delete(listener); }; },
+}));
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
@@ -156,4 +160,13 @@ it('conectada mostra a conta, token vencido oferece Reconectar e tipo desconheci
 
   await act(async () => { container.querySelectorAll<HTMLButtonElement>('button[aria-label="Slack"]')[1]!.click(); });
   expect(button(m.integrations_reconnect())).not.toBeNull();
+});
+
+it('login concluído pelo link com a tela aberta lê a lista de novo', async () => {
+  await renderScreen();
+  expect(mocks.listIntegrations).toHaveBeenCalledTimes(1);
+  mocks.listIntegrations.mockResolvedValue([slack({ status: 'ready', account_label: 'Hangar Teste · contato' })]);
+  await act(async () => { mocks.oauthFinished.forEach((listener) => listener()); });
+  expect(mocks.listIntegrations).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain('Hangar Teste · contato');
 });

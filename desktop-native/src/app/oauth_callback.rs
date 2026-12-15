@@ -36,6 +36,7 @@ fn take_callback(link: &str, now: Duration) -> Option<(Api, Vec<(String, String)
     let query: Vec<(String, String)> = url.query_pairs().filter(|(key, _)| matches!(key.as_ref(), "code" | "error" | "state"))
         .map(|(key, value)| (key.into_owned(), value.into_owned())).collect();
     let state = query.iter().find(|(key, _)| key == "state").map(|(_, value)| value.as_str()).filter(|state| !state.is_empty())?;
+    if !query.iter().any(|(key, _)| key == "code" || key == "error") { return None; }
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     let index = pending.iter().position(|(known, _, _)| known == state)?;
     let (_, api, at) = pending.swap_remove(index);
@@ -67,7 +68,7 @@ impl Hangar {
             let note = match result {
                 Ok((status, _)) if (200..300).contains(&status) => Notification::success(tr_shared("integrations_oauth_callback_done", &[])),
                 Ok((status, body)) => failed(&page_reason(status, &body)),
-                Err(error) => failed(&Self::fetch_failure(&error)),
+                Err(error) => failed(&super::integrations::integrations_failure(&error)),
             };
             window.push_notification(note, cx);
         });
@@ -113,6 +114,10 @@ mod tests {
         remember_at(&authorize("oc-old"), &api, start);
         assert!(take_callback("hangar://slack/callback?code=c&state=oc-forged", start).is_none());
         assert!(take_callback("hangar://slack/callback?code=c", start).is_none());
+        // Só o state: nem chama servidor nem gasta o login, que ainda pode voltar certo.
+        assert!(take_callback("hangar://slack/callback?state=oc-old", start).is_none());
+        assert!(take_callback("hangar://slack/callback?error=access_denied&state=oc-old", start).is_some());
+        remember_at(&authorize("oc-old"), &api, start);
         assert!(take_callback("hangar://slack/callback?code=c&state=oc-old", start + Duration::from_secs(600)).is_none());
     }
 
