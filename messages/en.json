@@ -11731,6 +11731,8 @@
   "native_last_error_available": "The app recorded a fatal error. The report is in Settings > About > Last error.",
   "native_last_error_privacy": "Diagnostic saved on this device. Variable data is hidden. Release stacks may need the source map of the indicated update.",
   "native_last_error_native_privacy": "Native code crash, delivered by iOS. The device keeps only the type and signal, the reason the system gave, the exception class and name, and the stack as library name and offset. The exception message is not stored. Copy and export carry these same fields.",
+  "native_last_error_sent": "Already sent to the server diary.",
+  "native_last_error_not_sent": "Not sent to the server yet: the app keeps trying on its own.",
   "native_last_error_native_exception": "Exception: {value}",
   "native_last_error_native_signal": "Signal: {value}",
   "native_last_error_native_reason": "System reason: {value}",

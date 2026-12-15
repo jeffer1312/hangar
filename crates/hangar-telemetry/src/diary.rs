@@ -16,7 +16,7 @@ use crate::wire::{MAX_COUNT, MAX_RECORD_FIELDS, MAX_RECORD_TRAIL, MAX_RECORDS, M
 const SCREEN_EVENTS: &[&str] = &[
     "acao", "activity.subagents_failed", "ai_consent.host_missing", "ai_consent.present_timeout", "ai_consent.save_failed",
     "anexos.cache_falhou", "anexos.entrega_falhou", "anexos.miniatura_falhou",
-    "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.oculto", "app.pronto",
+    "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.crash_report_failed", "app.oculto", "app.pronto",
     "app.visivel", "atualizacao.pronto", "atualizacao.sw_timeout", "atualizacao.tique", "atualizacao.tique.erro",
     "atualizar.reabrir_falhou", "auto_report.read_failed", "busca.arquivo_conta", "chat.opened", "chat.replay_dropped", "chat.reset", "chat.sincronia_falhou",
     "chat.vazio_no_fim", "connect.aparelho_falhou", "connect.aparelho_recusado", "connect.conta_ilegivel",
@@ -551,6 +551,14 @@ mod tests {
         assert_eq!((record.event.as_str(), record.fields.get("codigo").map(String::as_str)), ("app.crash", Some("native_crash")));
         assert_eq!((record.ctx_first["exit"].as_str(), record.ctx_first["runtime"].as_str()), ("sigabrt", "8"));
         assert_eq!(crash("Namespace SIGNAL, Code 6").records[0].ctx_first["exit"], "other", "texto do sistema não sai");
+    }
+
+    #[test]
+    fn telemetry_crash_report_failure_keeps_its_reason() {
+        let detail = detail_of(&[line("2026-11-27T10:00:00Z", "owner_screen", "app.crash_report_failed", "aviso",
+            json!({"cliente": "ios", "codigo": "ack_mismatch"}))]);
+        let record = &detail.records[0];
+        assert_eq!((record.event.as_str(), record.fields.get("codigo").map(String::as_str)), ("app.crash_report_failed", Some("ack_mismatch")));
     }
 
     #[test]

@@ -201,6 +201,11 @@ export function readFatalError(): FatalErrorReport | null {
   return readStored()?.report ?? null;
 }
 
+/** Verdadeiro enquanto o servidor não confirmou que gravou o relatório no diário. */
+export function readFatalErrorPending(): boolean {
+  return readStored()?.pending === true;
+}
+
 // O aviso sai uma vez por erro; o relatório continua em Ajustes > Sobre.
 export function takeFatalErrorNotice(): boolean {
   const stored = readStored();
