@@ -1265,7 +1265,7 @@ impl BrowserPanel {
             #[cfg(not(target_os = "macos"))]
             Event::NewTab(new) => return self.page_opened_tab(tab, new, window, cx),
             // Vale para aba escondida também: o pedido veio da página, que não sai do lugar.
-            Event::External(url) => return open_external(&url, cx),
+            Event::External(url) => return self.open_external(tab, &url, cx),
             Event::TabKey(key) => return self.tab_key(key, window, cx),
             event => event,
         };
@@ -1316,7 +1316,7 @@ impl BrowserPanel {
 
     #[cfg(target_os = "linux")]
     fn receive_popup(&mut self, tab: TabId, event: crate::browser::Event, window: &mut Window, cx: &mut Context<Self>) {
-        if let crate::browser::Event::External(url) = event { return open_external(&url, cx); }
+        if let crate::browser::Event::External(url) = event { return self.open_external(tab, &url, cx); }
         if self.tabs.active() != Some(tab) {
             match event {
                 crate::browser::Event::Closed => {
@@ -4098,8 +4098,35 @@ impl BrowserPanel {
     }
 }
 
-/// Endereço de app da máquina pedido pela página: `hangar://` (retorno de login) volta a este app pela mesma fila do link
-/// aberto pelo sistema; o resto, o sistema abre.
+/// Uma abertura de app por aba a cada `EXTERNAL_PACE`: página que repete `location = 'zoommtg:…'` não abre o app sem parar.
+const EXTERNAL_PACE: Duration = Duration::from_secs(2);
+
+/// A aba pode abrir app agora, dado quando abriu o último; tempos contados do início do processo.
+fn external_paced(last: Option<Duration>, now: Duration) -> bool { last.is_none_or(|at| now.saturating_sub(at) >= EXTERNAL_PACE) }
+
+static EXTERNAL_EPOCH: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+
+thread_local! {
+    /// Última abertura de app por navegador e aba.
+    static EXTERNAL_LAST: RefCell<std::collections::HashMap<(String, TabId), Duration>> = RefCell::default();
+}
+
+impl BrowserPanel {
+    /// Endereço de app da máquina pedido pela página da aba `tab`: `hangar://` (retorno de login) volta a este app pela
+    /// mesma fila do link aberto pelo sistema; o resto, o sistema abre. A navegação já foi cancelada na página.
+    fn open_external(&self, tab: TabId, url: &str, cx: &mut App) {
+        let now = EXTERNAL_EPOCH.elapsed();
+        let paced = EXTERNAL_LAST.with_borrow_mut(|last| {
+            let key = (self.key.clone(), tab);
+            let paced = external_paced(last.get(&key).copied(), now);
+            if paced { last.insert(key, now); }
+            paced
+        });
+        if !paced { return crate::log_line("nav: app da maquina pedido de novo pela mesma aba em menos de 2 s; recusado"); }
+        open_external(url, cx);
+    }
+}
+
 fn open_external(url: &str, cx: &mut App) {
     if url.starts_with("hangar://") {
         // Convite e par só entram pelo link que a pessoa abriu ou colou: a página não põe o diálogo na frente dela.
@@ -4133,6 +4160,14 @@ mod tests {
     use crate::browser::control::Reply;
 
     fn code(r: Reply) -> Option<&'static str> { match r { Reply::Error(code, _) => Some(code), _ => None } }
+
+    #[test]
+    fn a_tab_opens_an_app_at_most_once_every_two_seconds() {
+        use std::time::Duration;
+        assert!(super::external_paced(None, Duration::from_secs(5)), "a primeira abre");
+        assert!(!super::external_paced(Some(Duration::from_secs(5)), Duration::from_millis(6_500)), "repetida em 1,5 s não abre");
+        assert!(super::external_paced(Some(Duration::from_secs(5)), Duration::from_secs(7)), "depois de 2 s abre de novo");
+    }
 
     #[test]
     fn a_verb_that_never_reaches_the_page_says_why() {

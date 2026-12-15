@@ -126,17 +126,21 @@ pub fn allowed_request(address: &str) -> bool {
 pub const BROWSER_SCHEMES: [&str; 16] = ["http", "https", "about", "data", "blob", "file", "javascript", "ws", "wss", "filesystem",
     "view-source", "devtools", "chrome", "chrome-extension", "chrome-untrusted", "edge"];
 
-/// Esquemas que nenhuma página abre: no Windows rodam código ou entregam a credencial da rede sem outra pergunta
-/// (`ms-msdt:`, `search-ms:`, `ms-officecmd:`, `smb:`).
-fn refused_scheme(scheme: &str) -> bool {
-    scheme.starts_with("ms-") || matches!(scheme, "search" | "search-ms" | "smb" | "vbscript" | "jar")
+/// Esquemas que uma página manda ao sistema: apps de conversa, reunião, mídia e editor. O resto fora do navegador
+/// (`ms-msdt:`, `smb:`, `jnlp:`, a letra de disco `c:/…` que o ShellExecute rodaria) é cancelado e não vai a lugar nenhum.
+const SYSTEM_SCHEMES: [&str; 20] = ["mailto", "tel", "sms", "callto", "facetime", "facetime-audio", "slack", "zoommtg", "zoomus",
+    "msteams", "discord", "spotify", "vscode", "vscode-insiders", "whatsapp", "tg", "skype", "webcal", "magnet", "hangar"];
+
+/// Endereço que o navegador não abre sozinho (nem web, nem página dele): vai ao sistema ou é recusado, nunca navega.
+pub fn outside_browser(address: &str) -> bool {
+    url::Url::parse(address).is_ok_and(|url| !BROWSER_SCHEMES.contains(&url.scheme()))
 }
 
 /// Endereço de um app da máquina (`slack://…`, `mailto:…`, `zoommtg://…`), que vai ao sistema em vez de navegar;
-/// `None` para web, página interna do navegador, esquema recusado ou endereço ilegível.
+/// `None` para web, página interna do navegador, esquema fora de `SYSTEM_SCHEMES` ou endereço ilegível.
 pub fn external_url(address: &str) -> Option<String> {
     let url = url::Url::parse(address).ok()?;
-    (!BROWSER_SCHEMES.contains(&url.scheme()) && !refused_scheme(url.scheme())).then(|| url.into())
+    SYSTEM_SCHEMES.contains(&url.scheme()).then(|| url.into())
 }
 
 #[cfg(test)]
@@ -197,7 +201,8 @@ mod tests {
         }
         for address in ["https://slack.com/", "http://127.0.0.1:8765/", "about:blank", "data:text/html,x", "blob:https://a.com/x",
             "file:///tmp/a", "javascript:alert(1)", "chrome://settings", "devtools://devtools/x", "sem esquema", "",
-            "ms-msdt:/id PCWDiagnostic", "search-ms:query=x&crumb=location:\\\\host\\share", "ms-officecmd:{}", "smb://host/share"] {
+            "ms-msdt:/id PCWDiagnostic", "search-ms:query=x&crumb=location:\\\\host\\share", "ms-officecmd:{}", "smb://host/share",
+            "c:/Windows/System32/calc.exe", "C:\\Users\\x\\Downloads\\a.exe", "jnlp://h/a.jnlp", "afp://h/share", "app-desconhecido://x"] {
             assert_eq!(external_url(address), None, "{address}");
         }
     }

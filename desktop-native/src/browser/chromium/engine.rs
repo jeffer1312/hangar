@@ -902,13 +902,13 @@ fn watch_new_pages(session: &Rc<Session>, main: &str, events: &async_channel::Se
     });
 }
 
-/// Redirecionamento do documento para app da máquina (`Location: slack://…`), lido na pausa da resposta.
-fn external_redirect(paused: &Value) -> Option<String> {
+/// Para onde o documento redireciona (`Location`, já resolvido contra o endereço pedido), lido na pausa da resposta.
+fn redirect_target(paused: &Value) -> Option<String> {
     if !paused["responseStatusCode"].as_u64().is_some_and(|status| (300..400).contains(&status)) { return None; }
     let location = paused["responseHeaders"].as_array()?.iter()
         .find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("location")))?["value"].as_str()?;
     let base = url::Url::parse(paused["request"]["url"].as_str()?).ok()?;
-    model::external_url(base.join(location).ok()?.as_str())
+    Some(base.join(location).ok()?.into())
 }
 
 /// Título de um `TargetInfo`. Sem `<title>` o Chromium devolve o endereço, às vezes sem `http://` e sem a barra do fim
@@ -996,9 +996,13 @@ fn listen(
         // Pausa na resposta: o documento segue, menos o que redireciona para app da máquina. `Aborted` deixa a página onde
         // está, sem a tela de erro.
         if !params["responseStatusCode"].is_null() || !params["responseErrorReason"].is_null() {
-            let Some(app) = external_redirect(&params) else { return drop(session.call("Fetch.continueRequest", json!({"requestId": id}))) };
+            // Recusado (`smb:`, `ms-msdt:`) também não segue: o Chromium abriria o diálogo invisível que trava a aba.
+            let Some(target) = redirect_target(&params).filter(|t| model::outside_browser(t)) else {
+                return drop(session.call("Fetch.continueRequest", json!({"requestId": id})));
+            };
             drop(session.call("Fetch.failRequest", json!({"requestId": id, "errorReason": "Aborted"})));
-            return drop(ev.try_send(Event::External(app)));
+            if let Some(app) = model::external_url(&target) { let _ = ev.try_send(Event::External(app)); }
+            return;
         }
         // `Aborted` deixa a página onde está; `BlockedByClient` a trocaria pela tela de erro do Chromium.
         if block_documents && params["frameId"] == m.as_str() {
@@ -1708,7 +1712,8 @@ mod tests {
     }
 
     /// Endereço de app da máquina: o redirecionamento do servidor (`Location: slack://…`) não navega e vai ao sistema, e a
-    /// navegação que o `EXTERNAL_SCHEMES` cancelou na página chega pelo `frameScheduledNavigation`. O resto segue.
+    /// navegação que o `EXTERNAL_SCHEMES` cancelou na página chega pelo `frameScheduledNavigation`. Esquema recusado
+    /// (`smb:`) também não navega, e não vai a lugar nenhum. O resto segue.
     #[::gpui::test]
     fn an_address_of_a_machine_app_goes_to_the_system_and_the_page_stays(cx: &mut ::gpui::TestAppContext) {
         use std::{cell::{Cell, RefCell}, rc::Rc};
@@ -1723,6 +1728,7 @@ mod tests {
         session.contract_event("Fetch.requestPaused", paused("R1", 302, "slack://T1/magic-login/abc"));
         session.contract_event("Fetch.requestPaused", paused("R2", 302, "/workspace-signin"));
         session.contract_event("Fetch.requestPaused", paused("R3", 200, ""));
+        session.contract_event("Fetch.requestPaused", paused("R4", 302, "smb://host/share"));
         for url in ["mailto:x@y.z", "https://slack.test/outra"] {
             session.contract_event("Page.frameScheduledNavigation", json!({"frameId": "MAIN", "reason": "scriptInitiated", "url": url}));
         }
@@ -1736,6 +1742,7 @@ mod tests {
             json!(["Fetch.failRequest", {"requestId": "R1", "errorReason": "Aborted"}]),
             json!(["Fetch.continueRequest", {"requestId": "R2"}]),
             json!(["Fetch.continueRequest", {"requestId": "R3"}]),
+            json!(["Fetch.failRequest", {"requestId": "R4", "errorReason": "Aborted"}]),
         ]);
     }
 

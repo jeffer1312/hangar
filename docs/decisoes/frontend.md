@@ -174,10 +174,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
-- **Endereço de app da máquina (`slack:`, `mailto:`, `zoommtg:`, `tel:`) vai ao sistema, sem perguntar, e a página não
-  sai do lugar.** Deixado ao Chromium sem janela, ele abre um diálogo invisível que trava tecla e clique da aba. Nenhuma
-  página abre `ms-*`, `search-ms:`, `smb:`, `vbscript:` e `jar:`, nem manda `hangar://convite/` ou `hangar://par/`;
-  o resto do `hangar://` volta à fila de links do próprio app.
+- **Endereço de app da máquina vai ao sistema, sem perguntar e sem exigir clique, e a página não sai do lugar.** Só os
+  esquemas de `model::SYSTEM_SCHEMES` (`mailto:`, `tel:`, `slack:`, `zoommtg:`, `msteams:`…) abrem, no máximo uma vez
+  a cada 2 s por aba; qualquer outro fora do navegador (`ms-msdt:`, `smb:`, `c:/…`) só é cancelado. Deixado ao
+  Chromium sem janela, o esquema externo abre um diálogo invisível que trava tecla e clique da aba. A página não manda
+  `hangar://convite/` nem `hangar://par/`; o resto do `hangar://` volta à fila de links do próprio app.
   [Decisão](#navegador-embutido-endereço-de-app-da-máquina-vai-ao-sistema-15122026).
 - **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
   O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
@@ -2072,5 +2073,9 @@ Decisão:
   comum, clique do meio, formulário, 302 → 302, 302 → `slack://`) a aba segue recebendo tecla e o endereço chega ao
   app. O salto de redirecionamento chega na fase de pedido sem `responseStatusCode` (com `redirectedRequestId`), então
   o `allowed_request` continua valendo para ele.
+- **Política (escolha do dono).** Lista de permitidos em vez de lista de recusados: fecha esquema perigoso que ainda não
+  conhecemos (`jnlp:`, `afp:`, a letra de disco que o ShellExecute rodaria). Sem exigir clique, porque o retorno de
+  login chega por redirecionamento, mas com uma abertura a cada 2 s por aba: página que repete a navegação não abre o
+  app sem parar.
 - **Fica de fora.** O iframe de outro site que navega sozinho (outro alvo, sem o script) e o iframe com `src` externo
   escrito no HTML. Não testado no Windows. Cada documento de site paga mais uma pausa do `Fetch` (fase de resposta).
