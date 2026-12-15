@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import type { AssistantCard, AssistantSettings } from '@hangar/core';
+import type { AssistantCard, AssistantMessage, AssistantStatus } from '@hangar/core';
+import { getLocale } from '@hangar/core/src/paraglide/runtime';
 
 /** Evento `assistant` da lista de cada servidor: cartões abertos e quantas vezes a conversa mudou. */
 export interface AssistantLive { openCards: number; changes: number }
@@ -35,21 +36,80 @@ export function parseTimes(text: string): string[] | null {
   return [...new Set(parts)].sort();
 }
 
-/** Próximo horário marcado depois de `now`. ponytail: usa o relógio do aparelho; máquina noutro fuso erra pelo fuso. */
-export function nextRound(settings: Pick<AssistantSettings, 'times' | 'weekdays'>, now: Date): Date | null {
-  const times = settings.times.filter((t) => TIME.test(t)).sort();
-  for (let day = 0; day <= 7; day++) {
-    const base = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day);
-    if (!settings.weekdays.includes(base.getDay())) continue;
-    for (const t of times) {
-      const [h, mm] = t.split(':').map(Number);
-      const at = new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, mm);
-      if (at > now) return at;
-    }
-  }
-  return null;
-}
-
 export const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 export const errorCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
 export const errorStatus = (e: unknown) => (e as { status?: unknown } | null)?.status;
+
+/** Campos do contrato que o core ainda não tipa: o servidor antigo não os manda. */
+export type AssistantLogo = 'gmail' | 'googlecalendar' | 'slack';
+export interface AssistantIntegration {
+  id: string; name: string; logo: AssistantLogo | null;
+  status: 'connected' | 'auth_required' | 'disabled' | 'error' | 'not_connected'; readable: boolean;
+}
+export type AssistantStatusView = AssistantStatus & { next_run_at?: string | null; integrations?: AssistantIntegration[] };
+export type AssistantMessageView = AssistantMessage & { summary?: boolean };
+
+/** Nomes das integrações conectadas que o Assistente lê; `null` quando o servidor não manda a lista. */
+export const readingNames = (status: AssistantStatusView): string[] | null =>
+  status.integrations ? status.integrations.filter((i) => i.status === 'connected' && i.readable).map((i) => i.name) : null;
+
+/** Os apps do catálogo (com logo) aparecem enquanto algum deles não estiver conectado. */
+export const catalogApps = (status: AssistantStatusView): AssistantIntegration[] => {
+  const apps = (status.integrations ?? []).filter((i) => i.logo);
+  return apps.some((i) => i.status !== 'connected') ? apps : [];
+};
+
+/** O teto no formato do idioma: "0,50" em português. */
+export const formatBudget = (usd: number) => {
+  const text = usd.toFixed(2);
+  return getLocale() === 'en' ? text : text.replace('.', ',');
+};
+
+/** Texto da mensagem partido nos links de cartão (`[título](assistant-card:id)`): o resto continua markdown. */
+export type MessagePiece =
+  | { kind: 'markdown'; text: string }
+  | { kind: 'card'; id: string; title: string; bullet: boolean }
+  | { kind: 'why'; text: string };
+const CARD_LINK = /\[([^\]\n]+)\]\(assistant-card:([^)\s]+)\)/g;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
+
+export const hasCardLinks = (text: string) => text.includes('](assistant-card:');
+
+export function cardLinkIds(text: string): string[] {
+  return [...text.matchAll(CARD_LINK)].map((x) => x[2]);
+}
+
+export function splitCardLinks(text: string): MessagePiece[] {
+  const out: MessagePiece[] = [];
+  let buffer: string[] = [];
+  let afterCard = false;
+  const flush = () => {
+    const chunk = buffer.join('\n').trim();
+    if (chunk) out.push({ kind: 'markdown', text: chunk });
+    buffer = [];
+  };
+  for (const line of text.split('\n')) {
+    const links = [...line.matchAll(CARD_LINK)];
+    if (!links.length) {
+      // A linha logo abaixo do item é o motivo dele, até a linha vazia ou o próximo item.
+      if (afterCard && line.trim() && !LIST_ITEM.test(line)) { out.push({ kind: 'why', text: line.trim() }); continue; }
+      afterCard = false;
+      buffer.push(line);
+      continue;
+    }
+    flush();
+    const bullet = LIST_ITEM.test(line);
+    let rest = line.replace(LIST_ITEM, '');
+    for (const link of rest.matchAll(CARD_LINK)) {
+      const at = rest.indexOf(link[0]);
+      const before = rest.slice(0, at).trim();
+      if (before) out.push({ kind: 'markdown', text: before });
+      out.push({ kind: 'card', id: link[2], title: link[1], bullet: bullet && !before });
+      rest = rest.slice(at + link[0].length);
+    }
+    if (rest.trim()) out.push({ kind: 'why', text: rest.trim() });
+    afterCard = true;
+  }
+  flush();
+  return out;
+}

@@ -1,0 +1,254 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Alert, Pressable, Text, View } from 'react-native';
+import Animated, {
+  cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withTiming,
+  type EntryExitAnimationFunction,
+} from 'react-native-reanimated';
+import Svg, { Path } from 'react-native-svg';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
+import type { AssistantCard, AssistantRound } from '@hangar/core';
+import { AssistantBubble, mkMarkdownStyle, mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
+import { UserBubble } from '../../chat/UserBubble';
+import { BubbleActions } from '../../chat/BubbleActions';
+import { openTextLink } from '../../chat/openTextLink';
+import { superficie } from '../../theme/superficie';
+import { Pill } from '../config/PageHeader';
+import { useSettingsColors, withAlpha } from '../config/colors';
+import { ASSISTANT_GLOW } from './AssistantMark';
+import { hasCardLinks, hhmm, splitCardLinks, type AssistantMessageView, type MessagePiece } from './model';
+import * as m from '@hangar/core/src/paraglide/messages';
+
+export type RoundView = AssistantRound | 'loading' | 'gone' | { error: string };
+export interface CardHandlers {
+  busy: ReadonlySet<string>;
+  onHide: (card: AssistantCard) => void;
+  onApprove: (card: AssistantCard) => void;
+  onStart: (card: AssistantCard) => void;
+}
+type Markdown = ReturnType<typeof mkMarkdownStyle>;
+
+// A lista é invertida (o fim da conversa embaixo): dentro da célula o eixo Y está virado, então o
+// deslocamento negativo começa abaixo do lugar e sobe.
+export const enterUp = (delay: number): EntryExitAnimationFunction => () => {
+  'worklet';
+  const easing = Easing.bezier(0.2, 0.8, 0.2, 1);
+  return {
+    initialValues: { opacity: 0, transform: [{ translateY: -14 }] },
+    animations: {
+      opacity: withDelay(delay, withTiming(1, { duration: 450, easing })),
+      transform: [{ translateY: withDelay(delay, withTiming(0, { duration: 500, easing })) }],
+    },
+  };
+};
+
+export function MessageRow({ message, serverId, cards, cited, handlers, round, roundOpen, onRound }: {
+  message: AssistantMessageView; serverId: string; cards: ReadonlyMap<string, AssistantCard>; cited: ReadonlySet<string>;
+  handlers: CardHandlers; round?: RoundView; roundOpen: boolean; onRound: (id: string) => void;
+}) {
+  const { theme } = useUnistyles();
+  const ts = Date.parse(message.at) / 1000;
+  if (message.kind === 'quiet') {
+    const id = message.round;
+    return <View style={styles.quietWrap}>
+      <Pressable onPress={id ? () => onRound(id) : undefined} disabled={!id} accessibilityRole={id ? 'button' : undefined}
+        accessibilityState={id ? { expanded: roundOpen } : undefined} style={styles.quiet} hitSlop={8}>
+        <Text style={styles.quietText}>{[m.assistant_quiet({ time: hhmm(new Date(message.at)) }), id ? (roundOpen ? m.assistant_quiet_hide() : m.assistant_quiet_show()) : ''].filter(Boolean).join(' · ')}</Text>
+      </Pressable>
+      {roundOpen ? <RoundCalls round={round} /> : null}
+    </View>;
+  }
+  if (message.kind === 'owner') return <UserBubble text={message.text} serverId={serverId} ts={ts} />;
+  const card = message.card && !cited.has(message.card.id) ? message.card : null;
+  const text = message.text
+    ? message.summary ? <SummaryCard text={message.text} cards={cards} handlers={handlers} ts={ts} serverId={serverId} />
+      : hasCardLinks(message.text) ? <View style={styles.rich}>
+        <RichText text={message.text} cards={cards} handlers={handlers} />
+        <BubbleActions text={message.text} ts={ts} serverId={serverId} />
+      </View>
+      : <AssistantBubble text={message.text} serverId={serverId} ts={ts} />
+    : null;
+  return <View style={styles.item}>
+    {text && message.kind === 'system' ? <View style={[styles.system, { borderColor: theme.tokens.status.warning }]}>{text}</View> : text}
+    {card ? <CardView card={card} busy={handlers.busy.has(card.id)} handlers={handlers} /> : null}
+    {card && !message.text ? <Text style={styles.time}>{hhmm(new Date(message.at))}</Text> : null}
+  </View>;
+}
+
+/** Mensagem com `summary: true`: o resumo da manhã, com o desenho no canto e a saudação em destaque. */
+function SummaryCard({ text, cards, handlers, ts, serverId }: {
+  text: string; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers; ts: number; serverId: string;
+}) {
+  const { theme } = useUnistyles();
+  const greeting = /^\s*\*\*(.+?)\*\*[ \t]*(?:\n|$)/.exec(text);
+  const rest = greeting ? text.slice(greeting[0].length) : text;
+  return <View style={styles.rich}>
+    <View style={styles.summary} accessibilityLabel={m.assistant_summary_label()}>
+      <View style={styles.doodle} pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants">
+        <Svg width={44} height={44} viewBox="0 0 64 64" fill="none" stroke={theme.tokens.text.secondary} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
+          <Path d="M10 30h44l-3 24H13z" /><Path d="M14 40h36" stroke={ASSISTANT_GLOW} /><Path d="M22 30V14l5 4 5-4v16" /><Path d="M40 30l6-18 5 2-5 16" />
+        </Svg>
+      </View>
+      {greeting ? <Text style={styles.greeting} accessibilityRole="header">{greeting[1]}</Text> : null}
+      <RichText text={rest} cards={cards} handlers={handlers} />
+    </View>
+    <BubbleActions text={text} ts={ts} serverId={serverId} />
+  </View>;
+}
+
+function RichText({ text, cards, handlers }: { text: string; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers }) {
+  const { theme } = useUnistyles();
+  const md = useMemo(() => mkMarkdownStyle(theme), [theme]);
+  const muted = useMemo(() => mkMutedMarkdownStyle(theme), [theme]);
+  const pieces = useMemo(() => splitCardLinks(text), [text]);
+  return <View style={styles.pieces}>
+    {pieces.map((p, i) => <Piece key={i} piece={p} md={md} muted={muted} indent={indented(pieces, i)} cards={cards} handlers={handlers} />)}
+  </View>;
+}
+
+// O motivo fica alinhado com o título do item de cima.
+const indented = (pieces: MessagePiece[], i: number) => {
+  for (let k = i - 1; k >= 0; k--) {
+    const p = pieces[k];
+    if (p.kind === 'card') return p.bullet;
+    if (p.kind !== 'why') return false;
+  }
+  return false;
+};
+
+function Piece({ piece, md, muted, indent, cards, handlers }: {
+  piece: MessagePiece; md: Markdown; muted: Markdown; indent: boolean; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers;
+}) {
+  if (piece.kind === 'markdown') return <EnrichedMarkdownText markdown={piece.text} markdownStyle={md} flavor="github" onLinkPress={({ url }) => openTextLink(url)} />;
+  if (piece.kind === 'why') return <View style={indent ? styles.why : null}>
+    <EnrichedMarkdownText markdown={piece.text} markdownStyle={muted} flavor="github" onLinkPress={({ url }) => openTextLink(url)} />
+  </View>;
+  return <CardLink title={piece.title} bullet={piece.bullet} card={cards.get(piece.id)} handlers={handlers} />;
+}
+
+const STATE_TEXT: Partial<Record<AssistantCard['state'], () => string>> = {
+  started: m.assistant_state_started, hidden: m.assistant_state_hidden, approved: m.assistant_state_approved,
+  sent: m.assistant_state_sent, uncertain: m.assistant_state_uncertain,
+};
+const stateText = (card: AssistantCard) => (card.state === 'failed' ? m.assistant_state_failed({ error: card.error ?? '' }) : STATE_TEXT[card.state]?.());
+
+/** O cartão citado na mensagem: o título abre o cartão inteiro; a ação fica sempre à vista. */
+function CardLink({ title, bullet, card, handlers }: { title: string; bullet: boolean; card?: AssistantCard; handlers: CardHandlers }) {
+  const { theme } = useUnistyles();
+  const c = useSettingsColors();
+  const [open, setOpen] = useState(false);
+  const busy = !!card && handlers.busy.has(card.id);
+  // A ação aprovada daqui não mostrou o texto: a confirmação mostra o que sai, montado pelo servidor.
+  const approve = (k: AssistantCard) => {
+    if (k.type !== 'action') return;
+    Alert.alert(m.assistant_approve_confirm(), k.preview, [
+      { text: m.comum_cancelar(), style: 'cancel' },
+      { text: m.assistant_approve(), onPress: () => handlers.onApprove(k) },
+    ]);
+  };
+  const status = card ? stateText(card) : undefined;
+  const bad = card?.state === 'failed' || card?.state === 'uncertain';
+  return <View style={styles.linkWrap}>
+    <View style={styles.linkRow}>
+      {bullet ? <View style={[styles.bullet, { backgroundColor: theme.tokens.text.muted }]} /> : null}
+      <Pressable onPress={card ? () => setOpen((v) => !v) : undefined} disabled={!card} hitSlop={6} style={styles.linkTitle}
+        accessibilityRole={card ? 'button' : 'text'} accessibilityState={card ? { expanded: open } : undefined}>
+        <Text style={[styles.linkText, { color: card ? theme.tokens.accent.base : theme.tokens.text.primary }]}>{title}</Text>
+      </Pressable>
+      {card?.state === 'open' ? <Pill label={card.type === 'task' ? m.assistant_start() : m.assistant_link_approve()}
+        icon={card.type === 'task' ? 'Play' : 'Send'} disabled={busy}
+        onPress={() => (card.type === 'task' ? handlers.onStart(card) : approve(card))} />
+        : status ? <Text style={[styles.linkState, { color: bad ? theme.tokens.status.error : card?.state === 'sent' || card?.state === 'started' ? theme.tokens.status.success : c.muted }]}
+          accessibilityLiveRegion="polite" numberOfLines={2}>{status}</Text> : null}
+    </View>
+    {open && card ? <CardView card={card} busy={busy} handlers={handlers} /> : null}
+  </View>;
+}
+
+export function CardView({ card, busy, handlers }: { card: AssistantCard; busy: boolean; handlers: CardHandlers }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const status = stateText(card);
+  const bad = card.state === 'failed' || card.state === 'uncertain';
+  return <View style={[styles.card, { borderColor: c.border }]}>
+    {card.type === 'task' ? <>
+      <Text style={styles.tag}>{m.assistant_task_tag()}</Text>
+      <Text style={styles.cardTitle}>{card.title}</Text>
+      <Text selectable style={styles.cardBody}>{card.context}</Text>
+      {card.cwd || card.provider ? <Text selectable style={styles.tag}>{[card.cwd, card.provider].filter(Boolean).join(' · ')}</Text> : null}
+      {card.links.map((link) => <Text key={link} selectable style={[styles.tag, { color: c.accentText }]}>{link}</Text>)}
+    </> : <>
+      <Text style={styles.tag}>{m.assistant_action_tag({ integration: card.integration, tool: card.tool })}</Text>
+      {/* O texto exato que sai, montado pelo servidor: é ele que a pessoa aprova. */}
+      <Text selectable style={styles.calls}>{card.preview}</Text>
+    </>}
+    {card.state === 'open' ? <View style={styles.cardActions}>
+      <Pill label={m.assistant_hide()} onPress={() => handlers.onHide(card)} disabled={busy} />
+      <Pill label={card.type === 'task' ? m.assistant_start() : m.assistant_approve()} icon={card.type === 'task' ? 'Play' : 'Send'}
+        onPress={() => (card.type === 'task' ? handlers.onStart(card) : handlers.onApprove(card))} disabled={busy} />
+    </View> : status ? <Text selectable accessibilityLiveRegion="polite"
+      style={[styles.tag, { color: bad ? theme.tokens.status.error : card.state === 'sent' || card.state === 'started' ? theme.tokens.status.success : c.muted }]}>{status}</Text> : null}
+  </View>;
+}
+
+function RoundCalls({ round }: { round?: RoundView }) {
+  const text = !round || round === 'loading' ? m.assistant_loading()
+    : round === 'gone' ? m.assistant_round_gone()
+    : 'error' in round ? round.error
+    : round.calls.length ? round.calls.map((x) => `${x.tool}(${JSON.stringify(x.arguments ?? {})})`).join('\n') : m.assistant_round_no_calls();
+  return <Text selectable style={styles.calls}>{text}</Text>;
+}
+
+/** "● ● ● lendo Slack, Gmail…" enquanto a rodada corre. */
+export function ReadingRow({ names }: { names: string[] | null }) {
+  const reduced = useReducedMotion();
+  return <View style={styles.reading} accessibilityLiveRegion="polite">
+    <View style={styles.dots}>{[0, 1, 2].map((k) => <Dot key={k} index={k} still={reduced} />)}</View>
+    <Text style={styles.readingText}>{names?.length ? m.assistant_reading({ names: names.join(', ') }) : m.assistant_reading_generic()}</Text>
+  </View>;
+}
+
+function Dot({ index, still }: { index: number; still: boolean }) {
+  const t = useSharedValue(0);
+  useEffect(() => {
+    if (still) return;
+    t.value = withDelay(index * 150, withRepeat(withSequence(withTiming(1, { duration: 300 }), withTiming(0, { duration: 300 }), withTiming(0, { duration: 400 })), -1, false));
+    return () => cancelAnimation(t);
+  }, [still, index, t]);
+  const style = useAnimatedStyle(() => ({ opacity: 0.35 + 0.65 * t.value, transform: [{ translateY: -4 * t.value }] }));
+  return <Animated.View style={[styles.dot, style]} />;
+}
+
+const styles = StyleSheet.create((theme) => ({
+  item: { alignSelf: 'stretch', alignItems: 'flex-start', gap: theme.base.space[1] },
+  rich: { alignSelf: 'stretch', gap: theme.base.space[1] },
+  pieces: { gap: theme.base.space[1.5] },
+  system: { alignSelf: 'stretch', borderWidth: 1, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[2] },
+  time: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted, paddingHorizontal: theme.base.space[1] },
+  summary: { alignSelf: 'stretch', gap: theme.base.space[2], padding: theme.base.space[3], borderRadius: theme.base.radius.lg, borderWidth: 1,
+    borderColor: theme.tokens.border.subtle, backgroundColor: superficie(theme) },
+  doodle: { position: 'absolute', top: theme.base.space[2], right: theme.base.space[2], opacity: 0.9 },
+  greeting: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.bold, color: theme.tokens.text.primary, paddingRight: theme.base.space[10] },
+  why: { paddingLeft: theme.base.space[4] },
+  linkWrap: { gap: theme.base.space[2] },
+  linkRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 36 },
+  bullet: { width: 5, height: 5, borderRadius: theme.base.radius.full, marginHorizontal: theme.base.space[1] },
+  linkTitle: { flex: 1, minWidth: 0 },
+  linkText: { fontSize: theme.base.text.base * theme.conversa.texto, fontWeight: theme.base.weight.semibold, textDecorationLine: 'underline' },
+  linkState: { fontSize: theme.base.text.xs, maxWidth: '40%', textAlign: 'right' },
+  quietWrap: { alignItems: 'center', gap: theme.base.space[1] },
+  quiet: { minHeight: 32, justifyContent: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: theme.tokens.border.default,
+    borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[3] },
+  quietText: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
+  calls: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxs, color: theme.tokens.text.primary,
+    backgroundColor: withAlpha(theme.tokens.text.primary, 0.06), borderRadius: theme.base.radius.sm, padding: theme.base.space[2] },
+  card: { alignSelf: 'stretch', borderWidth: 1, borderRadius: theme.base.radius.lg, padding: theme.base.space[3], gap: theme.base.space[1.5], backgroundColor: superficie(theme) },
+  tag: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
+  cardTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  cardBody: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
+  cardActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: theme.base.space[2], marginTop: theme.base.space[1] },
+  reading: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[1] },
+  dots: { flexDirection: 'row', gap: theme.base.space[1], alignItems: 'center', height: 16 },
+  dot: { width: 7, height: 7, borderRadius: theme.base.radius.full, backgroundColor: ASSISTANT_GLOW },
+  readingText: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
+}));

@@ -1,37 +1,72 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, Text, TextInput, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { ActivityIndicator, FlatList, Pressable, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import Animated, { useReducedMotion, useSharedValue } from 'react-native-reanimated';
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   approveAssistantCard, discoverAssistant, getAssistant, getAssistantMessages, getAssistantRound, hideAssistantCard, listIntegrations,
   postAssistantMessage, putAssistantSettings, runAssistant,
-  type AssistantCard, type AssistantMessage, type AssistantRound, type AssistantStatus, type Server,
+  type AssistantCard, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { Screen } from '../../ui/Screen';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { superficie } from '../../theme/superficie';import { mkMarkdownStyle } from '../../chat/AssistantBubble';
+import { ComposerBox, ComposerDock, ComposerInput, ComposerViewport } from '../../chat/ComposerField';
 import { Pill } from '../config/PageHeader';
-import { useSettingsColors, withAlpha } from '../config/colors';
 import { Notice } from '../machines/parts';
 import { taskWeekdays } from '../scheduledTasks/TaskRow';
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { AssistantSettingsView } from './AssistantSettings';
-import { errorCode, errorStatus, hhmm, nextRound, setPendingStart, useAssistantLive } from './model';
+import { AppsCard } from './AssistantApps';
+import { AssistantIntro, introSeen } from './AssistantIntro';
+import { AssistantMark } from './AssistantMark';
+import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
+import {
+  cardLinkIds, catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantLive,
+  type AssistantMessageView, type AssistantStatusView,
+} from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PAGE = 100;
+// Na primeira carga só as últimas entram animadas; as de cima já estavam lá.
+const FIRST_STAGGER = 8;
 type Phase =
   | { kind: 'loading' }
   | { kind: 'error'; text: string }
-  | { kind: 'off'; server: Server | null; status: AssistantStatus | null }
-  | { kind: 'on'; server: Server; status: AssistantStatus };
-type RoundView = AssistantRound | 'loading' | 'gone' | { error: string };
+  | { kind: 'off'; server: Server | null; status: AssistantStatusView | null }
+  | { kind: 'on'; server: Server; status: AssistantStatusView };
 
 const failText = (e: unknown) => (e instanceof Error && e.message) || m.assistant_error_generic();
+
+async function turnOnAssistant(server: Server, status: AssistantStatus) {
+  const { times, weekdays, model, budget_usd } = status.settings;
+  await putAssistantSettings(server, { enabled: true, times, weekdays, model, budget_usd });
+}
+
+/** Horário da próxima rodada, calculado pela máquina dona no fuso dela. */
+function nextRunText(at: string | null | undefined) {
+  if (!at) return '';
+  const next = new Date(at);
+  if (Number.isNaN(next.getTime())) return '';
+  return next.toDateString() === new Date().toDateString() ? hhmm(next) : `${taskWeekdays()[next.getDay()]} ${hhmm(next)}`;
+}
+
+/** Integrações que o Assistente lê; servidor sem a lista no status cai nas integrações ligadas. */
+function useReadingNames(server: Server | null, status: AssistantStatusView | null) {
+  const fromStatus = status ? readingNames(status) : null;
+  const [fallback, setFallback] = useState<string[] | null>(null);
+  const needs = !!server && !!status && fromStatus === null;
+  useEffect(() => {
+    if (!needs || !server) return;
+    let alive = true;
+    // Sem a lista (convidado, falha) só não cita as integrações.
+    listIntegrations(server).then((list) => { if (alive) setFallback(list.filter((i) => i.enabled).map((i) => i.name)); }, () => {});
+    return () => { alive = false; };
+  }, [needs, server?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return fromStatus ?? fallback;
+}
 
 /** O Assistente da máquina dona: conversa, cartões, campo e configurações. `?server=` (push) tenta essa máquina primeiro. */
 export function AssistantScreen() {
@@ -41,6 +76,7 @@ export function AssistantScreen() {
   const activeId = useServers((s) => s.activeId);
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const [view, setView] = useState<'chat' | 'settings'>('chat');
+  const [intro, setIntro] = useState(false);
   const serversRef = useRef(servers);
   serversRef.current = servers;
   // O evento `assistant` chega pelo stream da lista: com esta tela aberta ele fica ligado.
@@ -68,43 +104,45 @@ export function AssistantScreen() {
   }, [wanted, activeId]);
   useEffect(() => { void discover(); }, [discover]);
 
+  // A abertura aparece uma vez: ao ligar pela primeira vez, ou na primeira visita depois que ele ligou sozinho.
+  const canIntro = phase.kind === 'on' || (phase.kind === 'off' && !!phase.server && !!phase.status);
+  useEffect(() => { if (canIntro && !introSeen()) setIntro(true); }, [canIntro]);
+
   const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
   const on = phase.kind === 'on' ? phase : null;
+  const off = phase.kind === 'off' ? phase : null;
+  const names = useReadingNames(on?.server ?? null, on?.status ?? null);
   return (
     <Screen>
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
-        <Header phase={phase} settings={view === 'settings'} onBack={view === 'settings' ? () => setView('chat') : close}
+        <Header phase={phase} names={names} settings={view === 'settings'} onBack={view === 'settings' ? () => setView('chat') : close}
           onSettings={() => setView('settings')} onStatus={(status) => on && setPhase({ ...on, status })} />
         {phase.kind === 'loading' ? <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
           : view === 'settings' ? <AssistantSettingsView server={phase.server} status={phase.status}
             onSaved={(status) => { if (status.enabled) setPhase({ ...phase, status }); else void discover(); }} />
-          : <Chat key={phase.server.id} server={phase.server} onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
+          : <Chat key={phase.server.id} server={phase.server} status={phase.status} names={names}
+            onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
+      {intro && (on || (off?.server && off.status)) ? <AssistantIntro enabled={!!on}
+        onTurnOn={async () => { if (off?.server && off.status) await turnOnAssistant(off.server, off.status); }}
+        onClose={(turnedOn) => { setIntro(false); if (turnedOn) void discover(); }} /> : null}
     </Screen>
   );
 }
 
-function Header({ phase, settings, onBack, onSettings, onStatus }: {
-  phase: Phase; settings: boolean; onBack: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
+function Header({ phase, names, settings, onBack, onSettings, onStatus }: {
+  phase: Phase; names: string[] | null; settings: boolean; onBack: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const { theme } = useUnistyles();
+  const focused = useIsFocused();
   const on = phase.kind === 'on' ? phase : null;
-  const [integrations, setIntegrations] = useState('');
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
-  const serverId = on?.server.id;
-  useEffect(() => {
-    if (!on) return;
-    let alive = true;
-    // Sem a lista (convidado, falha) o cabeçalho só não cita as integrações.
-    listIntegrations(on.server).then((list) => { if (alive) setIntegrations(list.filter((i) => i.enabled).map((i) => i.name).join(', ')); }, () => {});
-    return () => { alive = false; };
-  }, [serverId]); // eslint-disable-line react-hooks/exhaustive-deps
-  const next = on ? nextRound(on.status.settings, new Date()) : null;
-  const when = next ? (next.toDateString() === new Date().toDateString() ? hhmm(next) : `${taskWeekdays()[next.getDay()]} ${hhmm(next)}`) : '';
-  const line = on ? [on.status.machine, on.status.running ? m.assistant_running() : when ? m.assistant_next_round({ time: when }) : '', integrations].filter(Boolean).join(' · ') : '';
+  const openCards = useAssistantLive((s) => (on ? s.byServer[on.server.id]?.openCards ?? 0 : 0));
+  const when = nextRunText(on?.status.next_run_at);
+  const line = on ? [on.status.machine, on.status.running ? m.assistant_running() : when ? m.assistant_next_round({ time: when }) : '', names?.join(', ')].filter(Boolean).join(' · ') : '';
   const run = async () => {
     if (!on || running) return;
     setRunning(true); setError('');
@@ -118,6 +156,9 @@ function Header({ phase, settings, onBack, onSettings, onStatus }: {
         <Pressable onPress={onBack} hitSlop={8} style={styles.back} accessibilityRole="button" accessibilityLabel={m.comum_voltar()}>
           <Icon name="ChevronLeft" size={26} color={theme.tokens.accent.base} />
         </Pressable>
+        {!settings ? <View style={styles.avatar}>
+          <AssistantMark size={26} color={theme.tokens.text.primary} running={!!on?.status.running} active={focused} pulse={openCards} />
+        </View> : null}
         <View style={styles.headerTexts}>
           <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{settings ? m.assistant_settings() : m.assistant_title()}</Text>
           {line && !settings ? <Text style={styles.subtitle} numberOfLines={2}>{line}</Text> : null}
@@ -133,18 +174,18 @@ function Header({ phase, settings, onBack, onSettings, onStatus }: {
 }
 
 function Off({ server, status, onDone }: { server: Server | null; status: AssistantStatus | null; onDone: () => void }) {
+  const { theme } = useUnistyles();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const turnOn = async () => {
     if (!server || !status || busy) return;
     setBusy(true); setError('');
-    const { times, weekdays, model, budget_usd } = status.settings;
-    try { await putAssistantSettings(server, { enabled: true, times, weekdays, model, budget_usd }); haptic.success(); onDone(); }
+    try { await turnOnAssistant(server, status); haptic.success(); onDone(); }
     catch (e) { haptic.error(); setError(failText(e)); setBusy(false); }
   };
   return (
     <Centered>
-      <Icon name="Sparkles" size={28} />
+      <AssistantMark size={36} color={theme.tokens.text.secondary} />
       <Text style={styles.offTitle}>{m.assistant_off_title()}</Text>
       <Muted>{server ? m.assistant_off_body() : m.assistant_not_supported()}</Muted>
       {server && status ? <Pill label={m.assistant_turn_on()} icon="Power" onPress={() => void turnOn()} disabled={busy} /> : null}
@@ -153,10 +194,13 @@ function Off({ server, status, onDone }: { server: Server | null; status: Assist
   );
 }
 
-export function Chat({ server, onDisabled, onStatus }: { server: Server; onDisabled: () => void; onStatus: (status: AssistantStatus) => void }) {
+export function Chat({ server, status, names, onDisabled, onStatus }: {
+  server: Server; status: AssistantStatusView; names: string[] | null; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
+}) {
   const router = useRouter();
   const { theme } = useUnistyles();
-  const [messages, setMessages] = useState<AssistantMessage[] | null>(null);
+  const reduced = useReducedMotion();
+  const [messages, setMessages] = useState<AssistantMessageView[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
@@ -165,6 +209,11 @@ export function Chat({ server, onDisabled, onStatus }: { server: Server; onDisab
   const [openRounds, setOpenRounds] = useState<Set<string>>(new Set());
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [unseen, setUnseen] = useState(0);
+  const rms = useSharedValue(0);
+  const listRef = useRef<FlatList<AssistantMessageView>>(null);
+  const atEnd = useRef(true);
   const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
   const generation = useRef(0);
 
@@ -188,12 +237,50 @@ export function Chat({ server, onDisabled, onStatus }: { server: Server; onDisab
   // A rodada que acabou muda a conversa: o "rodando" do cabeçalho acompanha.
   useEffect(() => { if (changes) getAssistant(server).then(onStatus, () => {}); }, [changes]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Entrada das mensagens: decidida no render em que elas chegam, para a linha já montar animada.
+  const seen = useRef<Set<string> | null>(null);
+  const enter = useRef(new Map<string, number>());
+  const counted = useRef<AssistantMessageView[] | null>(null);
+  if (messages && messages !== counted.current) {
+    counted.current = messages;
+    if (!seen.current) {
+      seen.current = new Set(messages.map((x) => x.id));
+      messages.slice(-FIRST_STAGGER).forEach((x, i) => enter.current.set(x.id, i * 60));
+    } else {
+      const fresh = messages.filter((x) => !seen.current!.has(x.id));
+      fresh.forEach((x, i) => { seen.current!.add(x.id); enter.current.set(x.id, i * 120); });
+    }
+  }
+  const takeEnter = (id: string) => {
+    const delay = enter.current.get(id);
+    enter.current.delete(id);
+    return reduced || delay === undefined ? undefined : enterUp(delay);
+  };
+
+  // Mensagem nova com a conversa rolada para cima vira o "↓ N novidades".
+  const lastId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!messages?.length) return;
+    const last = messages[messages.length - 1].id;
+    const before = lastId.current;
+    lastId.current = last;
+    if (!before || before === last || atEnd.current) return;
+    const at = messages.findIndex((x) => x.id === before);
+    if (at >= 0) setUnseen((n) => n + messages.length - 1 - at);
+  }, [messages]);
+  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    atEnd.current = e.nativeEvent.contentOffset.y < 48;
+    if (atEnd.current && unseen) setUnseen(0);
+  };
+  const toEnd = () => { listRef.current?.scrollToOffset({ offset: 0, animated: !reduced }); setUnseen(0); };
+
   const older = async () => {
     const first = messages?.[0];
     if (!first) return;
     try {
       const page = (await getAssistantMessages(server, { before: first.id, limit: PAGE })).messages;
       setHasMore(page.length >= PAGE);
+      page.forEach((x) => seen.current?.add(x.id));
       setMessages((current) => [...page.filter((x) => !current?.some((y) => y.id === x.id)), ...(current ?? [])]);
     } catch (e) { setNotice(failText(e)); }
   };
@@ -211,9 +298,11 @@ export function Chat({ server, onDisabled, onStatus }: { server: Server; onDisab
       else { haptic.error(); setNotice(failText(e)); }
     } finally { setBusyCards((s) => { const n = new Set(s); n.delete(card.id); return n; }); }
   };
-  const start = (card: AssistantCard) => {
-    setPendingStart({ serverId: server.id, card });
-    router.push('/assistant-start' as never);
+  const handlers: CardHandlers = {
+    busy: busyCards,
+    onHide: (c) => void cardAction(c, hideAssistantCard),
+    onApprove: (c) => void cardAction(c, approveAssistantCard),
+    onStart: (card) => { setPendingStart({ serverId: server.id, card }); router.push('/assistant-start' as never); },
   };
   const toggleRound = async (id: string) => {
     const opening = !openRounds.has(id);
@@ -230,6 +319,8 @@ export function Chat({ server, onDisabled, onStatus }: { server: Server; onDisab
     try {
       const sent = await postAssistantMessage(server, body);
       setText('');
+      atEnd.current = true;
+      listRef.current?.scrollToOffset({ offset: 0, animated: !reduced });
       setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
       haptic.success();
     } catch (e) {
@@ -237,101 +328,70 @@ export function Chat({ server, onDisabled, onStatus }: { server: Server; onDisab
       haptic.error(); setNotice(failText(e));
     } finally { setSending(false); }
   };
+  // Conectar abre as integrações da máquina do Assistente, que passa a ser a ativa.
+  const connect = () => {
+    const servers = useServers.getState();
+    if (servers.activeId !== server.id) servers.setActive(server.id);
+    router.push('/config/integrations' as never);
+  };
 
-  const md = useMemo(() => mkMarkdownStyle(theme), [theme]);
-  const shown = useMemo(() => (messages ? [...messages].reverse() : []), [messages]);
+  // Cartão citado por link numa mensagem não aparece de novo solto.
+  const cards = useMemo(() => new Map((messages ?? []).flatMap((x) => (x.card ? [[x.card.id, x.card] as const] : []))), [messages]);
+  const cited = useMemo(() => new Set((messages ?? []).flatMap((x) => (x.text ? cardLinkIds(x.text) : []))), [messages]);
+  const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || (x.card && !cited.has(x.card.id))).reverse(), [messages, cited]);
+  const apps = catalogApps(status);
+  const appsCard = apps.length ? <AppsCard apps={apps} onConnect={connect} /> : null;
+  const reading = status.running ? <ReadingRow names={names} /> : null;
+  const canSend = !!text.trim() && !sending;
+
   const body = messages === null
     ? loadError ? <Centered><Notice text={loadError} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void load()} /></Centered>
       : <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
-    : !messages.length ? <Centered><Icon name="Sparkles" size={24} /><Muted>{m.assistant_empty()}</Muted></Centered>
-    // Invertida: a conversa abre no fim e cresce para baixo, como um chat.
-    : <FlatList inverted data={shown} keyExtractor={(x) => x.id} contentContainerStyle={styles.feed} keyboardShouldPersistTaps="handled"
-      ListFooterComponent={hasMore ? <View style={styles.olderRow}><Pill label={m.assistant_older()} onPress={() => void older()} /></View> : null}
-      renderItem={({ item }) => <MessageRow message={item} md={md} busy={!!item.card && busyCards.has(item.card.id)}
-        round={item.round ? rounds[item.round] : undefined} roundOpen={!!item.round && openRounds.has(item.round)}
-        onRound={toggleRound} onHide={(c) => void cardAction(c, hideAssistantCard)} onApprove={(c) => void cardAction(c, approveAssistantCard)} onStart={start} />} />;
-  return (
-    <View style={styles.fill}>
-      {messages !== null && loadError ? <Notice text={loadError} error /> : null}
-      <View style={styles.fill}>{body}</View>
-      {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
-      <View style={styles.composer}>
-        <TextInput value={text} onChangeText={setText} placeholder={m.assistant_placeholder()} placeholderTextColor={theme.tokens.text.muted}
-          multiline editable={!sending} style={styles.input} accessibilityLabel={m.assistant_placeholder()} />
-        <Pressable onPress={() => void send()} disabled={!text.trim() || sending} hitSlop={6} accessibilityRole="button" accessibilityLabel={m.assistant_send()}
-          accessibilityState={{ disabled: !text.trim() || sending, busy: sending }} style={[styles.send, (!text.trim() || sending) && styles.dim]}>
-          {sending ? <ActivityIndicator color={theme.ink.onAccent} /> : <Icon name="ArrowUp" size={18} color={theme.ink.onAccent} />}
-        </Pressable>
-      </View>
+    : !shown.length ? <View style={styles.emptyWrap}>
+      {appsCard}
+      <Centered><AssistantMark size={32} color={theme.tokens.text.secondary} running={status.running} /><Muted>{m.assistant_empty()}</Muted></Centered>
+      {reading}
     </View>
+    // Invertida: a conversa abre no fim e cresce para baixo, como um chat.
+    : <FlatList ref={listRef} inverted data={shown} keyExtractor={(x) => x.id} contentContainerStyle={styles.feed} keyboardShouldPersistTaps="handled"
+      onScroll={onScroll} scrollEventThrottle={100}
+      ListHeaderComponent={reading}
+      ListFooterComponent={hasMore || appsCard ? <View style={styles.top}>
+        {hasMore ? <View style={styles.olderRow}><Pill label={m.assistant_older()} onPress={() => void older()} /></View> : null}
+        {appsCard}
+      </View> : null}
+      renderItem={({ item }) => <Animated.View entering={takeEnter(item.id)}>
+        <MessageRow message={item} serverId={server.id} cards={cards} cited={cited} handlers={handlers}
+          round={item.round ? rounds[item.round] : undefined} roundOpen={!!item.round && openRounds.has(item.round)} onRound={toggleRound} />
+      </Animated.View>} />;
+  return (
+    <ComposerViewport>
+      {messages !== null && loadError ? <Notice text={loadError} error /> : null}
+      <View style={styles.fill}>
+        {body}
+        {unseen ? <Pressable onPress={toEnd} accessibilityRole="button" hitSlop={8}
+          style={[styles.newer, { backgroundColor: theme.tokens.text.primary }]}>
+          <Icon name="ArrowDown" size={14} color={theme.tokens.bg.base} />
+          <Text style={[styles.newerText, { color: theme.tokens.bg.base }]}>{unseen === 1 ? m.assistant_new_one() : m.assistant_new_many({ count: unseen })}</Text>
+        </Pressable> : null}
+      </View>
+      {notice ? <View style={styles.noticeRow}><Notice text={notice} error /></View> : null}
+      <ComposerDock style={styles.dock}>
+        <ComposerBox focused={focused}
+          field={<ComposerInput value={text} onChangeText={setText} placeholder={m.assistant_placeholder()} editable={!sending}
+            accessibilityLabel={m.assistant_placeholder()} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+            recording={false} rms={rms} onCancelRecording={() => {}} />}
+          footer={<View style={styles.actions}>
+            <Pressable onPress={() => void send()} disabled={!canSend} hitSlop={5} accessibilityRole="button" accessibilityLabel={m.assistant_send()}
+              accessibilityState={{ disabled: !canSend, busy: sending }}
+              style={({ pressed }) => [styles.send, { backgroundColor: canSend ? theme.tokens.text.primary : theme.tokens.border.default }, pressed && canSend && styles.pressed]}>
+              {sending ? <ActivityIndicator size="small" color={theme.tokens.text.muted} />
+                : <Icon name="ArrowUp" size={18} color={canSend ? theme.tokens.bg.base : theme.tokens.text.muted} />}
+            </Pressable>
+          </View>} />
+      </ComposerDock>
+    </ComposerViewport>
   );
-}
-
-function MessageRow({ message, md, busy, round, roundOpen, onRound, onHide, onApprove, onStart }: {
-  message: AssistantMessage; md: ReturnType<typeof mkMarkdownStyle>; busy: boolean; round?: RoundView; roundOpen: boolean;
-  onRound: (id: string) => void; onHide: (card: AssistantCard) => void; onApprove: (card: AssistantCard) => void; onStart: (card: AssistantCard) => void;
-}) {
-  const time = hhmm(new Date(message.at));
-  if (message.kind === 'quiet') {
-    const id = message.round;
-    return <View style={styles.quietWrap}>
-      <Pressable onPress={id ? () => onRound(id) : undefined} disabled={!id} accessibilityRole={id ? 'button' : undefined}
-        accessibilityState={id ? { expanded: roundOpen } : undefined} style={styles.quiet} hitSlop={8}>
-        <Text style={styles.quietText}>{[m.assistant_quiet({ time }), id ? (roundOpen ? m.assistant_quiet_hide() : m.assistant_quiet_show()) : ''].filter(Boolean).join(' · ')}</Text>
-      </Pressable>
-      {roundOpen ? <RoundCalls round={round} /> : null}
-    </View>;
-  }
-  const mine = message.kind === 'owner';
-  return <View style={[styles.item, mine && styles.mine]}>
-    {message.text ? <View style={[styles.bubble, mine ? styles.bubbleMine : message.kind === 'system' ? styles.bubbleSystem : null]}>
-      {mine ? <Text selectable style={styles.mineText}>{message.text}</Text>
-        : <EnrichedMarkdownText markdown={message.text} markdownStyle={md} flavor="github" />}
-    </View> : null}
-    {message.card ? <CardView card={message.card} busy={busy} onHide={onHide} onApprove={onApprove} onStart={onStart} /> : null}
-    <Text style={styles.time}>{time}</Text>
-  </View>;
-}
-
-function RoundCalls({ round }: { round?: RoundView }) {
-  const text = !round || round === 'loading' ? m.assistant_loading()
-    : round === 'gone' ? m.assistant_round_gone()
-    : 'error' in round ? round.error
-    : round.calls.length ? round.calls.map((c) => `${c.tool}(${JSON.stringify(c.arguments ?? {})})`).join('\n') : m.assistant_round_no_calls();
-  return <Text selectable style={styles.calls}>{text}</Text>;
-}
-
-const STATE_TEXT: Partial<Record<AssistantCard['state'], () => string>> = {
-  started: m.assistant_state_started, hidden: m.assistant_state_hidden, approved: m.assistant_state_approved,
-  sent: m.assistant_state_sent, uncertain: m.assistant_state_uncertain,
-};
-
-export function CardView({ card, busy, onHide, onApprove, onStart }: {
-  card: AssistantCard; busy: boolean; onHide: (card: AssistantCard) => void; onApprove: (card: AssistantCard) => void; onStart: (card: AssistantCard) => void;
-}) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  const status = card.state === 'failed' ? m.assistant_state_failed({ error: card.error ?? '' }) : STATE_TEXT[card.state]?.();
-  const bad = card.state === 'failed' || card.state === 'uncertain';
-  return <View style={[styles.card, { borderColor: c.border }]}>
-    {card.type === 'task' ? <>
-      <Text style={styles.tag}>{m.assistant_task_tag()}</Text>
-      <Text style={styles.cardTitle}>{card.title}</Text>
-      <Text selectable style={styles.cardBody}>{card.context}</Text>
-      {card.cwd || card.provider ? <Text selectable style={styles.tag}>{[card.cwd, card.provider].filter(Boolean).join(' · ')}</Text> : null}
-      {card.links.map((link) => <Text key={link} selectable style={[styles.tag, { color: c.accentText }]}>{link}</Text>)}
-    </> : <>
-      <Text style={styles.tag}>{m.assistant_action_tag({ integration: card.integration, tool: card.tool })}</Text>
-      {/* O texto exato que sai, montado pelo servidor: é ele que a pessoa aprova. */}
-      <Text selectable style={styles.calls}>{card.preview}</Text>
-    </>}
-    {card.state === 'open' ? <View style={styles.cardActions}>
-      <Pill label={m.assistant_hide()} onPress={() => onHide(card)} disabled={busy} />
-      <Pill label={card.type === 'task' ? m.assistant_start() : m.assistant_approve()} icon={card.type === 'task' ? 'Play' : 'Send'}
-        onPress={() => (card.type === 'task' ? onStart(card) : onApprove(card))} disabled={busy} />
-    </View> : status ? <Text selectable accessibilityLiveRegion="polite"
-      style={[styles.tag, { color: bad ? theme.tokens.status.error : card.state === 'sent' || card.state === 'started' ? theme.tokens.status.success : c.muted }]}>{status}</Text> : null}
-  </View>;
 }
 
 const Centered = ({ children }: { children: React.ReactNode }) => <View style={styles.centered}>{children}</View>;
@@ -343,37 +403,25 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: 1, borderBottomColor: theme.tokens.border.default },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginLeft: -theme.base.space[2] },
+  avatar: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', marginRight: theme.base.space[1] },
   headerTexts: { flex: 1 },
   title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   subtitle: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   headerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.base.space[3], padding: theme.base.space[6] },
+  emptyWrap: { flex: 1, padding: theme.base.space[3], gap: theme.base.space[3] },
   muted: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary, textAlign: 'center' },
   offTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary, textAlign: 'center' },
-  feed: { padding: theme.base.space[3], gap: theme.base.space[2] },
+  feed: { padding: theme.base.space[3], gap: theme.base.space[4] },
+  top: { gap: theme.base.space[3] },
   olderRow: { alignItems: 'center', paddingVertical: theme.base.space[2] },
-  item: { alignItems: 'flex-start', gap: theme.base.space[1], maxWidth: '92%' },
-  mine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
-  bubble: { borderRadius: theme.base.radius.lg, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], backgroundColor: superficie(theme) },
-  bubbleMine: { backgroundColor: theme.tokens.accent.base },
-  bubbleSystem: { borderWidth: 1, borderColor: theme.tokens.status.warning },
-  mineText: { fontSize: theme.base.text.base, color: theme.ink.onAccent },
-  time: { fontSize: theme.base.text.xxxs, color: theme.tokens.text.muted, paddingHorizontal: theme.base.space[1] },
-  quietWrap: { alignItems: 'center', gap: theme.base.space[1] },
-  quiet: { minHeight: 32, justifyContent: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: theme.tokens.border.default,
-    borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[3] },
-  quietText: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
-  calls: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxs, color: theme.tokens.text.primary,
-    backgroundColor: withAlpha(theme.tokens.text.primary, 0.06), borderRadius: theme.base.radius.sm, padding: theme.base.space[2] },
-  card: { alignSelf: 'stretch', borderWidth: 1, borderRadius: theme.base.radius.lg, padding: theme.base.space[3], gap: theme.base.space[1.5], backgroundColor: superficie(theme) },
-  tag: { fontSize: theme.base.text.xxs, color: theme.tokens.text.secondary },
-  cardTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
-  cardBody: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
-  cardActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: theme.base.space[2], marginTop: theme.base.space[1] },
+  newer: { position: 'absolute', right: theme.base.space[4], bottom: theme.base.space[3], flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1],
+    minHeight: 36, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[3],
+    shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
+  newerText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   noticeRow: { paddingHorizontal: theme.base.space[3] },
-  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: theme.base.space[2], margin: theme.base.space[3], padding: theme.base.space[2],
-    borderWidth: 1, borderColor: theme.tokens.border.default, borderRadius: theme.base.radius.lg, backgroundColor: superficie(theme) },
-  input: { flex: 1, maxHeight: 140, minHeight: 36, fontSize: theme.base.text.base, color: theme.tokens.text.primary, paddingVertical: theme.base.space[1.5] },
-  send: { width: 36, height: 36, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.tokens.accent.base },
-  dim: { opacity: 0.5 },
+  dock: { paddingBottom: theme.base.space[2] },
+  actions: { flexDirection: 'row', justifyContent: 'flex-end' },
+  send: { width: 34, height: 34, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
+  pressed: { opacity: 0.8 },
 }));

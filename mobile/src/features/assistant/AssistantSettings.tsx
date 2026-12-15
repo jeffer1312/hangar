@@ -8,7 +8,7 @@ import { SettingRow } from '../create/SettingRow';
 import { useSettingsColors } from '../config/colors';
 import { taskWeekdays } from '../scheduledTasks/TaskRow';
 import { haptic } from '../../ui/haptics';
-import { parseTimes } from './model';
+import { formatBudget, parseTimes } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const MODELS = ['sonnet', 'opus', 'haiku'];
@@ -21,7 +21,7 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
   const [times, setTimes] = useState(s.times.join(', '));
   const [days, setDays] = useState(s.weekdays);
   const [model, setModel] = useState(s.model);
-  const [budget, setBudget] = useState(String(s.budget_usd));
+  const [budget, setBudget] = useState(formatBudget(s.budget_usd));
   const [notes, setNotes] = useState(s.notes);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

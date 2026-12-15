@@ -1,22 +1,26 @@
-import { Pressable, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { Pressable, Text } from 'react-native';
+import Animated from 'react-native-reanimated';
+import { useIsFocused, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
+import { AssistantMark, usePopStyle } from './AssistantMark';
 import { openCardsTotal, useAssistantLive } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** ✦ da barra da inicial, ao lado do ícone do Status: abre o Assistente com a contagem de cartões abertos. */
+/** Marca viva da barra da inicial, ao lado do ícone do Status: abre o Assistente com a contagem de cartões abertos. */
 export function AssistantButton() {
   const router = useRouter();
   const { theme } = useUnistyles();
+  // Coberta por outra tela, a inicial não anima.
+  const focused = useIsFocused();
   const open = useAssistantLive((s) => openCardsTotal(s.byServer));
+  const pop = usePopStyle(open, focused);
   return (
     <Pressable onPress={() => { haptic.selection(); router.push('/assistant' as never); }} style={styles.button} hitSlop={4}
       accessibilityRole="button" accessibilityLabel={m.assistant_title()}
       accessibilityValue={open ? { text: m.assistant_open_cards({ count: open }) } : undefined}>
-      <Icon name="Sparkles" size={20} color={open ? theme.tokens.accent.base : theme.tokens.text.secondary} />
-      {open ? <View style={styles.badge}><Text style={styles.count} maxFontSizeMultiplier={1.3}>{open}</Text></View> : null}
+      <AssistantMark size={22} color={open ? theme.tokens.accent.base : theme.tokens.text.secondary} active={focused} pulse={open} />
+      {open ? <Animated.View style={[styles.badge, pop]}><Text style={styles.count} maxFontSizeMultiplier={1.3}>{open}</Text></Animated.View> : null}
     </Pressable>
   );
 }
