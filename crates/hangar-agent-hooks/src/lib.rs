@@ -97,13 +97,8 @@ fn nav_hook(stdin: &[u8], context: &Context) -> Outcome {
 
 /// A origem da mensagem do dono (`origin`); aviso automático não tem dono.
 fn origin_text(stdin: &[u8], context: &Context, panes: &nav::Panes<'_>) -> Option<String> {
-    if input::parse(&input::decode(stdin))?.get("hook_event_name").and_then(serde_json::Value::as_str) != Some("UserPromptSubmit") {
-        return None;
-    }
-    let prompt = nav::prompt(stdin);
-    if nav::notification(&prompt) { return None; }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
-    origin::text(&prompt, sessions::own_name(context, panes).as_deref(), context.home.as_ref()?, now)
+    let prompt = sessions::person_prompt(stdin)?;
+    origin::text(&prompt, || sessions::own_name(context, panes), context.home.as_ref()?, input::now())
 }
 
 /// O subcomando inteiro: stdin do agente, ambiente do processo, saídas e código.

@@ -841,13 +841,13 @@ fn count_input(telemetry: Option<&hangar_telemetry::Telemetry>, message: Message
 }
 
 static COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^/[a-z][a-z0-9:_-]{0,30}$").unwrap());
-static FROM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*\[(de|grupo|de fora|painel):\s*([A-Za-z0-9._:-]{1,64})").unwrap());
+use hangar_agent_hooks::origin::RELAY as FROM;
 
 /// De onde o dono escreveu, para o `nav-hook` dizer ao agente. Grava antes da entrega, que dispara o hook.
 async fn note_origin(st: &AppState, name: &str, headers: &HeaderMap, peer: SocketAddr, text: &str) {
     if is_relay(text) || text.trim_start().starts_with('/') { return; }
     let Some(client) = message_client(headers) else { return };
-    let local = peer.ip().is_loopback() && !headers.contains_key("x-forwarded-for");
+    let local = hangar_core::auth::is_loopback(&st.cfg.trusted.resolve(peer.ip(), headers).0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or_default();
     let (home, session, text) = (st.accounts.env.home.clone(), name.to_owned(), text.to_owned());
     match tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::record(&home, &session, client, local, &text, now)).await {

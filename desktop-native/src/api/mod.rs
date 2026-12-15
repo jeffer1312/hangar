@@ -22,6 +22,12 @@ const MESSAGE_SOURCE: &str = "X-Hangar-Message-Source";
 /// Só nas mensagens da pessoa: o servidor diz de qual app ela escreveu.
 const CLIENT: &str = "X-Hangar-Client";
 
+/// A origem do pedido; a da pessoa leva junto o app, para o servidor dizer à sessão de onde ela escreveu.
+fn with_source(req: reqwest::RequestBuilder, source: &str) -> reqwest::RequestBuilder {
+    let req = req.header(MESSAGE_SOURCE, source);
+    if source == "person" { req.header(CLIENT, "desktop") } else { req }
+}
+
 /// Só para medir a abertura de uma sessão: `HANGAR_NATIVE_OPEN_TRACE=1` escreve no stderr cada etapa, em ms desde o
 /// clique (`open_trace_start`). Sem a variável, nada é formatado nem escrito.
 pub fn open_trace(stage: impl FnOnce() -> String) {
@@ -587,7 +593,7 @@ impl Api {
     // Texto vai direto ao turno em voo (Codex, sem terminal); a resposta não traz `delivered`.
     pub async fn steer_text(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
         let mut req = self.client.post(self.endpoint(Some(name), Some("steer")));
-        if !text.trim().is_empty() { req = req.header(MESSAGE_SOURCE, "person").header(CLIENT, "desktop"); }
+        if !text.trim().is_empty() { req = with_source(req, "person"); }
         let r = req.json(&json!({"text": text})).timeout(Duration::from_secs(60))
             .send_by(self).await.map_err(|_| Failure::transport(true))?;
         let value: Value = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
@@ -622,9 +628,8 @@ impl Api {
     }
 
     async fn post_input(&self, name: &str, body: &Value, source: &'static str) -> Result<Response, Failure> {
-        let mut req = self.client.post(self.endpoint(Some(name), Some("input"))).header(MESSAGE_SOURCE, source);
-        if source == "person" { req = req.header(CLIENT, "desktop"); }
-        req.json(body).timeout(Duration::from_secs(60))
+        with_source(self.client.post(self.endpoint(Some(name), Some("input"))), source)
+            .json(body).timeout(Duration::from_secs(60))
             .send_by(self).await.map_err(|e| if input_not_sent(&e) { Failure::not_sent() } else { Failure::transport(true) })
     }
 
@@ -1023,7 +1028,7 @@ impl Api {
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         let label = method.clone();
         let mut req = self.client.request(method, url);
-        if label == Method::POST && path == ["answer"] { req = req.header(MESSAGE_SOURCE, "person").header(CLIENT, "desktop"); }
+        if label == Method::POST && path == ["answer"] { req = with_source(req, "person"); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
@@ -1263,8 +1268,7 @@ impl Api {
     async fn send_to(&self, method: reqwest::Method, target: Url, body: Option<Value>, seconds: u64, source: Option<&str>) -> Result<Value, Failure> {
         let label = method.clone();
         let mut req = self.client.request(method, target);
-        if let Some(source) = source { req = req.header(MESSAGE_SOURCE, source); }
-        if source == Some("person") { req = req.header(CLIENT, "desktop"); }
+        if let Some(source) = source { req = with_source(req, source); }
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;

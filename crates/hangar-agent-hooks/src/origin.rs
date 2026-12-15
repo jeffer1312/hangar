@@ -20,7 +20,8 @@ const OTHER_DESKTOP: &str = "Endereço local desta máquina (127.0.0.1, localhos
 
 /// Um gravador por vez: o `/input` de duas sessões ao mesmo tempo não perde a linha de uma delas.
 static WRITE: Mutex<()> = Mutex::new(());
-static RELAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\[(de|grupo|de fora|painel):").unwrap());
+/// Recado de outra sessão ou aviso do app (`[de: …]`, `[grupo: …]`, `[de fora: …]`, `[painel: …]`); o servidor usa a mesma.
+pub static RELAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\[(de|grupo|de fora|painel):\s*([A-Za-z0-9._:-]{1,64})").unwrap());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Client { Phone, Desktop }
@@ -52,7 +53,10 @@ pub fn record(home: &Path, session: &str, client: Client, local: bool, text: &st
     entries.push(json!({"sessao": session, "cliente": client.as_str(), "local": local, "inicio": start(text), "ts": now}));
     let kept = &entries[entries.len().saturating_sub(KEEP)..];
     if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
-    hangar_core::fs::atomic_write(&path, &serde_json::to_vec(kept).map_err(std::io::Error::other)?)
+    // Dica de poucas horas: sem fsync, que pesaria em toda mensagem; a troca por rename basta para o hook não ler pela metade.
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(kept).map_err(std::io::Error::other)?)?;
+    hangar_core::fs::replace(&tmp, &path)
 }
 
 /// Mensagem curta casa inteira ("sim" não casa com "sim, pode"); a longa, pelo começo gravado.
@@ -79,7 +83,7 @@ fn line(head: String, advice: Option<&str>) -> String {
 }
 
 /// A linha do contexto para o prompt `prompt` da sessão `me`; `None` sem registro que diga a origem.
-pub(crate) fn text(prompt: &str, me: Option<&str>, home: &Path, now: f64) -> Option<String> {
+pub(crate) fn text(prompt: &str, me: impl FnOnce() -> Option<String>, home: &Path, now: f64) -> Option<String> {
     let entries = read(&file(home));
     if RELAY.is_match(prompt) {
         let last = entries.iter().rev().find(|entry| now - ts(entry) < LAST_SEEN_SECS)?;
@@ -89,9 +93,12 @@ pub(crate) fn text(prompt: &str, me: Option<&str>, home: &Path, now: f64) -> Opt
     }
     let wanted = start(prompt);
     if wanted.is_empty() { return None; }
-    let found = entries.iter().rev().filter(|entry| now - ts(entry) < MATCH_SECS)
-        .filter(|entry| me.is_none_or(|me| entry["sessao"].as_str() == Some(me)))
-        .find(|entry| entry["inicio"].as_str().is_some_and(|start| same_message(&wanted, start)))?;
+    let mut found = entries.iter().rev().filter(|entry| now - ts(entry) < MATCH_SECS)
+        .filter(|entry| entry["inicio"].as_str().is_some_and(|start| same_message(&wanted, start))).peekable();
+    found.peek()?;
+    // O nome desta sessão custa ler os sidecars e talvez chamar o tmux: só quando algum registro casa.
+    let me = me();
+    let found = found.find(|entry| me.as_deref().is_none_or(|me| entry["sessao"].as_str() == Some(me)))?;
     let (how, advice) = describe(origin(found)?);
     Some(line(format!("[hangar] O dono mandou esta mensagem {how}."), advice))
 }
@@ -100,26 +107,28 @@ pub(crate) fn text(prompt: &str, me: Option<&str>, home: &Path, now: f64) -> Opt
 mod tests {
     use super::*;
 
+    fn me(name: &str) -> impl FnOnce() -> Option<String> + '_ { move || Some(name.to_owned()) }
+
     #[test]
     fn phone_message_gets_the_far_advice_and_desktop_here_gets_none() {
         let home = tempfile::tempdir().unwrap();
         record(home.path(), "s1", Client::Phone, false, "faz o mock   da tela", 100.0).unwrap();
         record(home.path(), "s2", Client::Desktop, true, "outra coisa", 110.0).unwrap();
-        let phone = text("faz o mock da tela", Some("s1"), home.path(), 120.0).unwrap();
+        let phone = text("faz o mock da tela", me("s1"), home.path(), 120.0).unwrap();
         assert!(phone.contains("pelo celular") && phone.contains("127.0.0.1"), "{phone}");
-        assert_eq!(text("outra coisa", Some("s2"), home.path(), 120.0).as_deref(),
+        assert_eq!(text("outra coisa", me("s2"), home.path(), 120.0).as_deref(),
             Some("[hangar] O dono mandou esta mensagem pelo app desktop desta máquina."));
-        assert_eq!(text("faz o mock da tela", Some("s2"), home.path(), 120.0), None, "registro de outra sessão não vale");
-        assert_eq!(text("digitada no terminal", Some("s1"), home.path(), 120.0), None);
+        assert_eq!(text("faz o mock da tela", me("s2"), home.path(), 120.0), None, "registro de outra sessão não vale");
+        assert_eq!(text("digitada no terminal", me("s1"), home.path(), 120.0), None);
     }
 
     #[test]
     fn relay_says_where_the_owner_spoke_last() {
         let home = tempfile::tempdir().unwrap();
         record(home.path(), "pai", Client::Phone, false, "oi", 0.0).unwrap();
-        let relay = text("[de: pai] faça X", Some("filha"), home.path(), 600.0).unwrap();
+        let relay = text("[de: pai] faça X", me("filha"), home.path(), 600.0).unwrap();
         assert!(relay.starts_with("[hangar] Recado de sessão, não do dono. O dono falou por último pelo celular, há 10 min."), "{relay}");
-        assert_eq!(text("[de: pai] faça X", Some("filha"), home.path(), LAST_SEEN_SECS + 1.0), None);
+        assert_eq!(text("[de: pai] faça X", me("filha"), home.path(), LAST_SEEN_SECS + 1.0), None);
     }
 
     #[test]
@@ -127,6 +136,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         for n in 0..KEEP + 5 { record(home.path(), "s", Client::Desktop, false, &format!("m{n}"), n as f64).unwrap(); }
         assert_eq!(read(&file(home.path())).len(), KEEP);
-        assert_eq!(text("m0", Some("s"), home.path(), 50.0), None);
+        assert_eq!(text("m0", me("s"), home.path(), 50.0), None);
     }
 }

@@ -1,19 +1,15 @@
 //! Site publicado no endereço local da máquina da sessão: a porta a repassar e a troca de origem entre lá e aqui.
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
+use crate::app::browser_window::{LoopbackTarget, loopback_open_target};
 
-/// Porta e loopback do site publicado no endereço local da máquina da sessão (`localhost`, `*.localhost`, loopback ou
-/// `0.0.0.0`): de outra máquina ele só abre aqui pelo repasse dessa porta. `None` abre como veio.
+/// Porta e loopback do site publicado no endereço local da máquina da sessão, pela regra do navegador da sessão, com
+/// `0.0.0.0` e `[::]` valendo `localhost`: de outra máquina ele só abre aqui pelo repasse dessa porta. `None` abre como veio.
 pub(super) fn loopback_site(url: &str) -> Option<(u16, Option<IpAddr>)> {
-    let url = url::Url::parse(url).ok()?;
-    let host = match url.host()? {
-        url::Host::Ipv4(ip) if ip == Ipv4Addr::LOCALHOST => Some(IpAddr::V4(ip)),
-        url::Host::Ipv6(ip) if ip == Ipv6Addr::LOCALHOST => Some(IpAddr::V6(ip)),
-        url::Host::Ipv4(ip) if ip.is_loopback() || ip.is_unspecified() => None,
-        url::Host::Ipv6(ip) if ip.is_unspecified() => None,
-        url::Host::Domain(name) if name == "localhost" || name.ends_with(".localhost") => None,
-        _ => return None,
-    };
-    Some((url.port_or_known_default()?, host))
+    let url = crate::socks::localhost_url(url).unwrap_or_else(|| url.to_owned());
+    match loopback_open_target(&url)? {
+        LoopbackTarget::Forward(_, port, host) => Some((port, host)),
+        LoopbackTarget::UnsupportedIp => None,
+    }
 }
 
 /// `url` na origem de `to` (esquema, host e porta), com o mesmo caminho, busca e âncora, quando está na origem de

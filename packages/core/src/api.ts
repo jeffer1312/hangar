@@ -1058,7 +1058,7 @@ export function personMessageHeaders(server?: Server | null): Record<string, str
   if (server ? server.invite : apiEnv().isInvite?.()) return undefined;
   // O app que mandou (ios, android, pwa): o servidor conta à sessão de onde o dono escreveu.
   const kind = apiEnv().deviceIdentity?.()?.kind;
-  return kind ? { 'X-Hangar-Message-Source': 'person', 'X-Hangar-Client': kind } : { 'X-Hangar-Message-Source': 'person' };
+  return { 'X-Hangar-Message-Source': 'person', ...(kind && { 'X-Hangar-Client': kind }) };
 }
 
 async function postInputForServer(s: Server, name: string, text: string, delivery?: 'conversation') {
