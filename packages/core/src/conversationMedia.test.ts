@@ -132,6 +132,12 @@ describe('sentFiles', () => {
     expect(sentFilesOf(stretch).map((r) => r.path)).toEqual(['/tmp/a.png', '/tmp/r.pdf', '/tmp/c.mp4']);
     expect(sentFilesOf([])).toEqual([]);
   });
+
+  it('keeps a sent path whole, spaces and unknown extensions included', () => {
+    const call = send({ files: ['/home/u/Meus Documentos/print.png', '/tmp/dados.zip'] });
+    expect(sentFiles(call).map((r) => [r.path, r.name, r.kind])).toEqual([
+      ['/home/u/Meus Documentos/print.png', 'print.png', 'image'], ['/tmp/dados.zip', 'dados.zip', 'document']]);
+  });
 });
 
 describe('questionImages', () => {

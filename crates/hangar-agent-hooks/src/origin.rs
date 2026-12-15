@@ -91,6 +91,15 @@ pub fn last_device(home: &Path, session: &str, now: f64) -> Option<Device> {
     read_map(&last_file(home)).remove(session).filter(|entry| now - ts(entry) < LAST_SEEN_SECS).and_then(|entry| origin(&entry))
 }
 
+/// Tira o aparelho guardado de `session`: o dono escreveu por um caminho que não diz o aparelho.
+pub fn clear_last(home: &Path, session: &str) -> std::io::Result<()> {
+    let _one = lock(home)?;
+    let path = last_file(home);
+    let mut by_session = read_map(&path);
+    if by_session.remove(session).is_some() { save(&path, Value::Object(by_session))?; }
+    Ok(())
+}
+
 /// Tira o registro gravado em `now` para `session`: a mensagem não chegou, e um texto igual digitado depois não é dela.
 pub fn forget(home: &Path, session: &str, now: f64) -> std::io::Result<()> {
     let _one = lock(home)?;
@@ -152,7 +161,11 @@ pub(crate) fn text(prompt: &str, me: impl FnOnce() -> Option<String>, home: &Pat
     let entries = read(&file(home));
     let matches = |entry: &Value| now - ts(entry) < MATCH_SECS
         && entry["inicio"].as_str().is_some_and(|start| same_message(&wanted, start));
-    if !entries.iter().any(matches) { return None; }
+    if !entries.iter().any(matches) {
+        // Mensagem do dono sem registro foi digitada no terminal desta máquina: o celular guardado já não vale.
+        if !read_map(&last_file(home)).is_empty() && let Some(me) = me() { let _ = clear_last(home, &me); }
+        return None;
+    }
     // O nome desta sessão custa ler os sidecars e talvez chamar o tmux: só quando algum registro casa. Sem ele não
     // há como saber que o registro é desta sessão.
     let me = me()?;
@@ -219,6 +232,8 @@ mod tests {
         record(home.path(), "t", Client::Desktop, false, Some("notebook"), "c", 30.0).unwrap();
         assert_eq!(last_device(home.path(), "t", 40.0), Some(Device::OtherDesktop(Some("notebook".into()))));
         assert_eq!(last_device(home.path(), "s", 10.0 + LAST_SEEN_SECS), None);
+        assert_eq!(text("digitada no terminal", me("t"), home.path(), 50.0), None);
+        assert_eq!(last_device(home.path(), "t", 50.0), None, "o dono voltou ao terminal: o aparelho guardado sai");
     }
 
     #[test]

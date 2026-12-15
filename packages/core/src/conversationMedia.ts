@@ -71,6 +71,17 @@ export function isSendUserFile(ev: ChatEvent): boolean {
   return ev.kind === 'tool_use' && ev.tool_name?.toLowerCase() === 'senduserfile';
 }
 
+// O caminho do SendUserFile já é exato: vira referência direto, sem o leitor de prosa, que corta no espaço.
+function sentRefs(paths: readonly unknown[]): FileRef[] {
+  const seen = new Set<string>();
+  return paths.flatMap((p) => {
+    if (typeof p !== 'string' || !p.trim() || seen.has(p)) return [];
+    seen.add(p);
+    const name = p.split(/[\\/]/).pop() || p;
+    return [{ path: p, name, kind: fileKind(name) ?? 'document' }];
+  });
+}
+
 function sentPaths(ev: ChatEvent): unknown[] {
   const files = isSendUserFile(ev) ? ev.tool_input?.files : undefined;
   return Array.isArray(files) ? files : [];
@@ -79,12 +90,12 @@ function sentPaths(ev: ChatEvent): unknown[] {
 /** Arquivos que o agente pôs diante da pessoa pelo `SendUserFile` do Claude Code: os caminhos vêm em `files`.
  *  Ficam à vista mesmo com o trecho de ferramentas fechado, porque são a razão da chamada. */
 export function sentFiles(ev: ChatEvent): FileRef[] {
-  return citedIn(sentPaths(ev));
+  return sentRefs(sentPaths(ev));
 }
 
 /** Os arquivos de todos os `SendUserFile` de um trecho, cada um uma vez: o trecho os mostra juntos. */
 export function sentFilesOf(events: readonly ChatEvent[]): FileRef[] {
-  return citedIn(events.flatMap(sentPaths));
+  return sentRefs(events.flatMap(sentPaths));
 }
 
 /** Imagens citadas numa pergunta do AskUserQuestion (enunciado, opções e prévia), para virarem miniatura. */

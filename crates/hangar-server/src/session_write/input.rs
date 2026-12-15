@@ -850,7 +850,14 @@ static MACHINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| 
 /// a hora do registro, para tirá-lo se a entrega falhar.
 async fn note_origin(st: &AppState, name: &str, headers: &HeaderMap, peer: SocketAddr, text: &str) -> Option<f64> {
     if is_relay(text) || text.trim_start().starts_with('/') { return None; }
-    let client = message_client(headers)?;
+    let Some(client) = message_client(headers) else {
+        // App que não diz o aparelho (navegador do PC): o aparelho guardado da sessão não vale mais.
+        let (home, session) = (st.accounts.env.home.clone(), name.to_owned());
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || hangar_agent_hooks::origin::clear_last(&home, &session)).await {
+            tracing::warn!(session = %name, "aparelho antigo do dono não removido: {e}");
+        }
+        return None;
+    };
     let local = hangar_core::auth::is_loopback(&st.cfg.trusted.resolve(peer.ip(), headers).0);
     let machine = headers.get("x-hangar-machine").and_then(|v| v.to_str().ok()).map(str::trim)
         .filter(|name| MACHINE.is_match(name)).map(str::to_owned);

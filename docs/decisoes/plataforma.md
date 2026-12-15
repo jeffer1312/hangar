@@ -8757,7 +8757,8 @@ máquina na frota (`Jefferson-felizardo` × `jefferson-felizardo`), e por isso a
 
 Refino por aparelho (15/12/2026): o registro por mensagem some quando o gancho o lê, então nenhuma
 ferramenta sabia onde o dono estava no meio do turno. O servidor grava também o último aparelho de
-cada sessão, que não se consome e vale seis horas. Com ele, o `html_render` de endereço local e o
+cada sessão, que não se consome e vale seis horas; mensagem do dono que não diz o aparelho (digitada no
+terminal, ou do navegador do PC) o tira, para a sessão não achar por horas que ele segue no celular. Com ele, o `html_render` de endereço local e o
 `browser_open` dizem à sessão quando o dono está no celular. O cartão de site local do celular usa o
 túnel de portas que o app já tinha, só para porta que a sessão listou (a regra da tela do túnel). O
 Claude Code com terminal grava a chamada do AskUserQuestion no transcript só depois da resposta
