@@ -45,12 +45,14 @@ type Runtime = {
 };
 const KEY = 'diagnostics.lastFatalError';
 const LAUNCH_KEY = 'diagnostics.launch';
+const ROUTE_KEY = 'diagnostics.route';
 const BACKLOG_MAX = 5;
 let installed = false;
 let launch = 0;
 let nativeInstalled = false;
 let capturing = false;
 let route = '/startup';
+let previousRoute: string | undefined;
 let replaying = false;
 let replayAgain = false;
 const storedListeners = new Set<() => void>();
@@ -63,8 +65,20 @@ const EXCEPTIONS: Record<number, string> = { 1: 'EXC_BAD_ACCESS', 2: 'EXC_BAD_IN
 const SIGNAL_EXITS: Record<number, string> = { 5: 'sigtrap', 6: 'sigabrt', 9: 'sigkill', 10: 'sigbus', 11: 'sigsegv', 15: 'sigterm' };
 
 // A rota é a do arquivo do Router: nunca leva nome da sessão, servidor ou parâmetros.
+// Gravada a cada troca porque a queda nativa só chega na abertura seguinte, quando a rota em memória já é outra.
 export function setFatalErrorRoute(segments: readonly string[]): void {
-  route = `/${segments.join('/')}`;
+  const next = `/${segments.join('/')}`;
+  if (next === route) return;
+  route = next;
+  try {
+    lastLifeRoute();
+    prefs.set(ROUTE_KEY, route);
+  } catch { /* sem a tela gravada, a queda nativa sai sem rota */ }
+}
+
+function lastLifeRoute(): string {
+  previousRoute ??= prefs.getString(ROUTE_KEY) ?? '';
+  return previousRoute;
 }
 
 function safeMessage(value: unknown): string {
@@ -232,7 +246,8 @@ export function nativeCrashReport(summary: unknown, metadata: FatalErrorMetadata
   return {
     timestamp: new Date(at).toISOString(), name: signal ?? exception ?? 'NativeCrash',
     message: [exception, signal].filter(Boolean).join(' · ') || '[redacted]',
-    route: '', stack: native.frames.join('\n'), componentStack: '',
+    // De outro binário, a queda pode ser de uma vida anterior à última tela gravada.
+    route: s.sameBinary === true ? lastLifeRoute() : '', stack: native.frames.join('\n'), componentStack: '',
     // A atualização pelo ar da vida que caiu não chega no resumo; o runtime atual só vale se o binário é o mesmo.
     metadata: { platform: metadata.platform, version: build(s.appVersion) ?? metadata.version, runtime: s.sameBinary === true ? metadata.runtime : undefined },
     kind: 'native', native,

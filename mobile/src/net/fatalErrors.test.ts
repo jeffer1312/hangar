@@ -317,6 +317,19 @@ it('a queda nativa guardada durante um envio pede outro envio quando ele termina
   } finally { vi.useRealTimers(); }
 });
 
+it('a queda nativa traz a tela da vida que caiu, não a desta abertura', async () => {
+  (await import('./fatalErrors')).setFatalErrorRoute(['s', '[server]', '[name]']);
+  vi.resetModules();
+  const errors = await import('./fatalErrors');
+  // A abertura seguinte já desenhou outra tela quando o MetricKit entrega.
+  errors.setFatalErrorRoute(['index']);
+  const native = fakeNative();
+  errors.installNativeCrashCapture(native, meta);
+  native.deliver(crash);
+  expect(errors.readFatalError()?.route).toBe('/s/[server]/[name]');
+  expect(errors.nativeCrashReport({ ...crash, sameBinary: false }, meta)?.route).toBe('');
+});
+
 it('queda de um binário anterior não leva o runtime do app instalado agora', async () => {
   const errors = await import('./fatalErrors');
   expect(errors.nativeCrashReport({ ...crash, sameBinary: false }, meta)?.metadata.runtime).toBeUndefined();
