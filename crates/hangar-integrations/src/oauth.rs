@@ -579,8 +579,13 @@ impl OAuthManager {
                 .filter(|part| !part.trim().is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
-            self.registry
-                .set_account_label(&integration_id, (!label.is_empty()).then_some(label))?;
+            // O rótulo é só exibição: o token já está no cofre e o login vale mesmo sem ele.
+            if let Err(error) = self
+                .registry
+                .set_account_label(&integration_id, (!label.is_empty()).then_some(label))
+            {
+                tracing::warn!(%error, "não deu para gravar o nome da conta do Slack");
+            }
         }
 
         Ok(OAuthCallbackResult {
