@@ -127,7 +127,7 @@ impl ClaudeModel {
             _ = stop.wait_for(|stop| *stop) => None,
         };
         // Mata a árvore inteira, como no prazo: só o `kill_on_drop` deixaria os filhos do CLI.
-        crate::terminal_process::finish(&mut tree).await;
+        crate::accounts::refresh_guard::finish(&mut tree).await;
         let Some(done) = done else {
             let _ = child.wait().await;
             return Err(Failure::Stopped);

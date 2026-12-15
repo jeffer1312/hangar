@@ -273,7 +273,11 @@ async fn installed_plugins(cwd: &Path, config_dir: &Path) -> Result<Vec<Installa
     }).await;
     match result {
         Ok(result) => result,
-        Err(_) => Err(error(504, "claude_plugins_timeout", "A consulta de plugins demorou demais.")),
+        Err(_) => {
+            // O filho morre ao sair daqui (`kill_on_drop`): antes, a renovação de token em curso termina.
+            crate::accounts::refresh_guard::settle().await;
+            Err(error(504, "claude_plugins_timeout", "A consulta de plugins demorou demais."))
+        }
     }
 }
 

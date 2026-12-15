@@ -344,6 +344,8 @@ pub(super) async fn stop_tree(lives:Vec<(i64,f64)>) -> Result<(),RuntimeError> {
     // No Windows o `claude` não trata o pedido de saída: esperar o prazo inteiro só atrasa.
     let wait=if cfg!(windows) {Duration::from_millis(1500)} else {EXIT_WAIT};
     if wait_gone(lives.clone(),wait).await.is_ok() {return Ok(());}
+    // Matar à força no meio da renovação do token apaga o login da conta.
+    crate::accounts::refresh_guard::settle().await;
     let left=tokio::task::spawn_blocking(move||{
         let procs=SystemProcs::default();
         let left:Vec<(i64,f64)>=lives.into_iter().filter(|(pid,birth)|!super::lifecycle::process_absent(&procs,*pid,*birth).unwrap_or(false)).collect();
@@ -1541,6 +1543,7 @@ impl RuntimeRegistry {
                 let (program,prefix)=target.binding.mux_argv.split_first().ok_or_else(||Stop::Before(refused("lifecycle_mux","sem o multiplexador")))?;
                 self.close_claude_entry(&key,current.generation).await.map_err(before)?;
                 let session=crate::session_open::terminal::target(target.binding.windows,name);
+                crate::accounts::refresh_guard::settle().await;
                 let mut command=crate::terminal_input::child_command(program);
                 command.args(prefix).args(["kill-session","-t",&session]).stdin(std::process::Stdio::null()).kill_on_drop(true);
                 let killed=tokio::time::timeout(Duration::from_secs(5),command.output()).await.ok().and_then(Result::ok).is_some_and(|o|o.status.success());
@@ -1551,6 +1554,7 @@ impl RuntimeRegistry {
                 let lives=tree(*pane_pid).map_err(before)?;
                 let watcher=self.watcher_ref().ok_or_else(||Stop::Before(refused("runtime_binding","sem a vigia do terminal")))?;
                 let session=crate::session_open::terminal::target(cfg!(windows),name);
+                crate::accounts::refresh_guard::settle().await;
                 if watcher.mux_text(&["kill-session","-t",&session]).await.is_none() {
                     return Err(Stop::Before(refused("reopen_kill_mux","o terminal não fechou; a sessão não reabriu")));
                 }
@@ -1771,6 +1775,7 @@ impl RuntimeRegistry {
             return Err(cleanup_uncertain("o terminal não comprovou a chave da tentativa; nenhum processo foi encerrado"));
         }
         let lives = tree(pid).map_err(|error| cleanup_uncertain(&error.message))?;
+        crate::accounts::refresh_guard::settle().await;
         let killed = mux.run(vec![program, "kill-session".into(), "-t".into(), session]).await;
         if killed.code != Some(0) && !(killed.code == Some(1) && crate::list::mux::is_absence(&killed.stderr)) {
             return Err(cleanup_uncertain("o multiplexador não confirmou o fechamento do terminal"));

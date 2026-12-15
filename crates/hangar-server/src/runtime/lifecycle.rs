@@ -147,6 +147,7 @@ pub async fn kill_terminal(io:&dyn TerminalIo,procs:&dyn ProcessView,binding:&Te
     let after=pane(io,binding).await?;
     if after.pid!=before.pid || !procs.recipe(agent_pid).map_err(|_|failure("lifecycle_process_read"))?.same_process(&recipe) {return Err(failure("lifecycle_process_changed"));}
     let target=if binding.windows {binding.name.clone()} else {format!("={}",binding.name)};
+    crate::accounts::refresh_guard::settle().await;
     let output=mux(io,binding,vec!["kill-session".into(),"-t".into(),target]).await?;
     if !output.success {return Err(failure("lifecycle_kill"));}
     // Agente que passa do prazo não reprova o fechamento: sai à força, como na reabertura.
@@ -172,6 +173,7 @@ pub async fn wait_absent(procs:&dyn ProcessView,pid:i64,birth:f64,alive:&str)->R
 pub async fn kill_pane(io:&dyn TerminalIo,binding:&TerminalBinding,expected:&ProcessRecipe,procs:&dyn ProcessView)->Result<(),RuntimeError> {
     let current=pane(io,binding).await?;
     if current.dead || current.copy || !procs.recipe(expected.pid).map_err(|_|failure("lifecycle_process_read"))?.same_process(expected) {return Err(failure("lifecycle_process_changed"));}
+    crate::accounts::refresh_guard::settle().await;
     let output=mux(io,binding,vec!["kill-pane".into(),"-t".into(),binding.pane.clone()]).await?;
     if !output.success {return Err(failure("lifecycle_kill"));}
     wait_absent(procs,expected.pid,expected.birth,"lifecycle_kill").await

@@ -305,7 +305,7 @@ impl Process {
 
     async fn stop(&mut self) {
         if let Some(tree) = self.tree.as_mut() {
-            crate::terminal_process::finish(tree).await;
+            crate::accounts::refresh_guard::finish(tree).await;
         }
         if let Some(child) = self.child.as_mut() {
             let _ = child.wait().await;
@@ -320,16 +320,21 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         if let (Some(mut child), Some(mut tree)) = (self.child.take(), self.tree.take()) {
-            let _ = tree.terminate();
-            let _ = child.start_kill();
             let (directory, guard) = (self.directory.take(), self.guard.take());
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    crate::terminal_process::finish(&mut tree).await;
-                    let _ = child.wait().await;
-                    drop(directory);
-                    drop(guard);
-                });
+            // O término vai para a tarefa: matar aqui pegaria o Claude no meio da renovação do token.
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    runtime.spawn(async move {
+                        crate::accounts::refresh_guard::finish(&mut tree).await;
+                        let _ = child.wait().await;
+                        drop(directory);
+                        drop(guard);
+                    });
+                }
+                Err(_) => {
+                    let _ = tree.terminate();
+                    let _ = child.start_kill();
+                }
             }
         }
     }

@@ -491,6 +491,8 @@ async fn stop_cano(cano: &Cano, key: &str, sidecar_dir: &Path, hard: bool) -> Re
         Liveness::Dead => {}
         Liveness::Foreign => tracing::warn!(pid, "pid do cano não é mais o cano da sessão; não matei"),
         Liveness::Ours => {
+            // No Windows o sinal é `taskkill /F`: no meio da renovação do token ele apagaria o login.
+            crate::accounts::refresh_guard::settle().await;
             signal_group(pid)?;
             let gone = if hard { group_forced_out(pid).await } else { exited_within(pid, Duration::from_secs(5)).await };
             if !gone { return Err(ProcessError::StillAlive); }

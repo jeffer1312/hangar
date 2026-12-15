@@ -249,6 +249,7 @@ impl ServerHost {
             Err(_) => "a gravação não terminou".to_owned(),
         };
         tracing::warn!(cause, "o dono da sessão do convidado não foi registrado; a sessão sai");
+        crate::accounts::refresh_guard::settle().await;
         // No psmux o `=` não vale no `kill-session` e o nome cru já é exato.
         let killed = self.mux.run(vec![self.terminal.program.clone(), "kill-session".into(), "-t".into(), super::terminal::target(self.terminal.windows, &name)]).await;
         let closed = killed.code == Some(0);
