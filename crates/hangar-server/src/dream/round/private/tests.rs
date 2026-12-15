@@ -9,6 +9,16 @@ use hangar_memory::{
 };
 use serde_json::{Value, json};
 
+/// Sem camadas no caminho: as ações destes testes ficam no projeto.
+fn layers_at(root: &std::path::Path) -> Layers<'_> {
+    Layers {
+        root,
+        me: "local",
+        label: "Projeto".into(),
+        changes: BTreeMap::new(),
+    }
+}
+
 struct Review;
 impl Model for Review {
     fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
@@ -720,6 +730,7 @@ fn dream_private_promotion_reuses_only_a_dream_revision_the_model_read() {
             "Sonho novo",
             &mut live,
             &mut change,
+            &mut layers_at(store.path()),
             &mut NoteCounts::default(),
             &mut BTreeMap::new(),
         )
@@ -782,6 +793,7 @@ fn dream_private_refuses_an_action_whose_note_would_outgrow_the_store() {
         "Sonho teto",
         &mut live,
         &mut change,
+        &mut layers_at(store.path()),
         &mut counts,
         &mut BTreeMap::new(),
     )
@@ -1045,6 +1057,7 @@ fn dream_private_merge_keeps_links_added_earlier_in_the_batch() {
         "Sonho links",
         &mut live,
         &mut change,
+        &mut layers_at(store.path()),
         &mut NoteCounts::default(),
         &mut BTreeMap::new(),
     )
@@ -1054,4 +1067,124 @@ fn dream_private_merge_keeps_links_added_earlier_in_the_batch() {
     assert!(merged.body.starts_with("A e C."));
     assert!(merged.body.contains("Relacionado: [Regra 2026](./b.md)"));
     assert!(merged.links.contains(&"notes/b".to_owned()));
+}
+
+#[tokio::test]
+async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every_store() {
+    use hangar_memory::layer::{self, Layer};
+    struct ElevateModel;
+    impl Model for ElevateModel {
+        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+            Box::pin(async {
+                let elevate = |id: &str, layer: &str, topic: Option<&str>| {
+                    json!({"op":"elevate","id":id,"layer":layer,"topic":topic})
+                };
+                Ok(Reply {
+                    cost_usd: 0.1,
+                    text: json!({
+                        "actions": [
+                            elevate("decisions/emojis", "pessoal", None),
+                            elevate("notes/xwin", "conhecimento", Some("rust")),
+                            elevate("notes/sem-tema", "conhecimento", None),
+                            elevate("notes/repetida", "pessoal", None),
+                            {"op":"link","from_id":"solutions/k","to_id":"pessoal:decisions/regra-existente","reason":"Mesma regra"}
+                        ],
+                        "findings": []
+                    })
+                    .to_string(),
+                })
+            })
+        }
+    }
+
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let config = Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    };
+    config.save(&paths.config()).unwrap();
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let repo = temp.path().join("hangar-dev");
+    std::fs::create_dir_all(&repo).unwrap();
+    let memory_root = app.hangar_dir.join("memory");
+    let key = hangar_memory::project::resolve(&memory_root, &repo).unwrap();
+    let project = format!("memory:{key}");
+    let store = hangar_memory::project::open_store(&memory_root, &key, Some(&repo)).unwrap();
+    let save = |store: &Store, id: &str, title: &str, body: &str, kind: Kind| {
+        store
+            .save(Draft {
+                id: Some(id.into()),
+                title: title.into(),
+                body: body.into(),
+                kind,
+                ..Draft::default()
+            })
+            .unwrap()
+    };
+    save(&store, "decisions/emojis", "Sem emojis", "Nunca usar emojis.", Kind::Decision);
+    save(&store, "notes/xwin", "cargo xwin", "Compila para Windows.", Kind::Note);
+    save(&store, "notes/sem-tema", "Sem tema", "Fica no projeto.", Kind::Note);
+    save(&store, "notes/repetida", "Regra existente", "Já está na Pessoal.", Kind::Note);
+    save(&store, "solutions/k", "Probe", "Aumentar o startupProbe.", Kind::Solution);
+    let personal = layer::open(&memory_root, Layer::Personal).unwrap();
+    save(&personal, "decisions/regra-existente", "Regra existente", "Regra antiga.", Kind::Decision);
+    let knowledge = layer::open(&memory_root, Layer::Knowledge).unwrap();
+
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "elevate-1",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    review(&ctx, &mut saved, &project, generation, 0, &ElevateModel).await.unwrap().unwrap();
+    saved.save(&paths.state()).unwrap();
+
+    let moved = personal.get("decisions/sem-emojis").unwrap();
+    assert_eq!(moved.body, "Nunca usar emojis.");
+    assert!(moved.evidence.unwrap().contains("decisions/emojis"));
+    let origin = store.get("decisions/emojis").unwrap();
+    assert_eq!(origin.validity, Validity::Superseded);
+    assert!(origin.body.contains("](../../_pessoal/decisions/sem-emojis.md)"), "{}", origin.body);
+    assert_eq!(knowledge.get("rust/cargo-xwin").unwrap().title, "cargo xwin");
+    assert_eq!(store.get("notes/xwin").unwrap().validity, Validity::Superseded);
+    assert_eq!(store.get("notes/sem-tema").unwrap().validity, Validity::Current);
+    let rule = "pessoal:decisions/regra-existente".to_owned();
+    let repeated = store.get("notes/repetida").unwrap();
+    assert_eq!(repeated.validity, Validity::Current);
+    assert!(repeated.links.contains(&rule));
+    assert!(store.get("solutions/k").unwrap().links.contains(&rule));
+    assert_eq!(personal.current_notes().unwrap().len(), 2);
+
+    let (code, status) = call(&app, "GET", "/api/dream/status", Value::Null).await;
+    assert_eq!(code, 200);
+    let layer_row = status["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Pessoal")
+        .cloned()
+        .unwrap();
+    assert_eq!(layer_row["enabled"], true);
+
+    let (code, undone) = call(&app, "POST", "/api/dream/runs/elevate-1/undo", Value::Null).await;
+    assert_eq!(code, 200, "{undone}");
+    assert_eq!(undone["results"][0]["ok"], true, "{undone}");
+    assert!(personal.get("decisions/sem-emojis").is_err());
+    assert!(knowledge.get("rust/cargo-xwin").is_err());
+    assert_eq!(store.get("decisions/emojis").unwrap().body, "Nunca usar emojis.");
+    assert_eq!(store.get("decisions/emojis").unwrap().validity, Validity::Current);
+    assert_eq!(store.get("notes/xwin").unwrap().validity, Validity::Current);
+    assert!(!store.get("solutions/k").unwrap().links.contains(&rule));
 }
