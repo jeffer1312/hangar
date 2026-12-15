@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-use super::BuiltinAuth;
+use super::{BuiltinAccount, BuiltinAuth};
 use crate::client::{ClientError, TokenRefresher};
 
 pub(super) const SLACK_API_BASE: &str = "https://slack.com/api";
@@ -134,6 +134,18 @@ impl SlackServer {
         let mut out = pick(&body, &["channel", "ts"]);
         insert_date(&mut out, &body);
         Ok(Value::Object(out))
+    }
+
+    pub(super) async fn account(&self) -> Result<BuiltinAccount, ClientError> {
+        let body = self.call("auth.test", Vec::new()).await.map_err(|error| match error {
+            SlackError::Refresh(error) => error,
+            SlackError::Api(code) if is_auth_error(&code) => {
+                ClientError::AuthExpired(format!("o Slack recusou o token: {code}"))
+            }
+            other => ClientError::Transport(other.to_string()),
+        })?;
+        let text = |key: &str| body[key].as_str().unwrap_or_default().to_owned();
+        Ok(BuiltinAccount { team: text("team"), user: text("user") })
     }
 
     /// Chama o método e, se o Slack recusar o token, renova uma vez e repete.

@@ -35,6 +35,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
+use crate::builtin::{BuiltinAccount, BuiltinAuth, builtin_account, serve_builtin};
 use crate::model::{AuthConfig, IntegrationConfig, Transport, config_fingerprint};
 use http_client::McpHttpClient;
 use crate::registry::{IntegrationRegistry, RegistryError};
@@ -156,6 +157,8 @@ struct ManagerInner {
     tools_cache: Arc<ToolsCache>,
     config: ClientConfig,
     refresher: Option<Arc<dyn TokenRefresher>>,
+    /// Outra base da API dos serviços nativos (dublê em teste); `None` usa a do provedor.
+    builtin_api_base: Option<String>,
     slots: StdMutex<HashMap<String, Arc<Slot>>>,
     retired_cleanups: StdMutex<Vec<tokio::task::JoinHandle<()>>>,
     shutting_down: AtomicBool,
@@ -288,6 +291,7 @@ impl McpClientManager {
                 tools_cache,
                 config,
                 refresher: None,
+                builtin_api_base: None,
                 slots: StdMutex::new(HashMap::new()),
                 retired_cleanups: StdMutex::new(Vec::new()),
                 shutting_down: AtomicBool::new(false),
@@ -302,6 +306,33 @@ impl McpClientManager {
             .expect("with_refresher deve ser chamado antes de compartilhar o gerenciador");
         inner.refresher = Some(refresher);
         self
+    }
+
+    /// Troca a base da API dos serviços nativos, como `https://slack.com/api`, por outra (dublê em teste).
+    pub fn with_builtin_api_base(mut self, base: impl Into<String>) -> Self {
+        let inner = Arc::get_mut(&mut self.inner)
+            .expect("with_builtin_api_base deve ser chamado antes de compartilhar o gerenciador");
+        inner.builtin_api_base = Some(base.into());
+        self
+    }
+
+    /// Time e usuário donos do token de uma integração nativa, consultados no provedor; `None` para
+    /// as demais.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::AuthRequired`] sem token, [`ClientError::AuthExpired`] quando o provedor recusa o
+    /// token e a renovação falha, e [`ClientError::Transport`] nas outras falhas do provedor.
+    pub async fn builtin_account(&self, integration_id: &str) -> Result<Option<BuiltinAccount>, ClientError> {
+        let config = self.load_enabled_config(integration_id)?;
+        let Transport::Builtin { service } = config.transport else {
+            return Ok(None);
+        };
+        let secrets = self.inner.secrets.get(integration_id).await?.unwrap_or_default();
+        let auth = builtin_auth(&config, &secrets, None, self.inner.refresher.clone())?;
+        builtin_account(service, self.inner.builtin_api_base.as_deref(), auth)
+            .await
+            .map(Some)
     }
 
     /// Lista os `integration_id` com conexão atualmente ativa em memória.
@@ -1129,6 +1160,8 @@ impl McpClientManager {
             secrets,
             override_oauth_token,
             pending_stdio.clone_slot(),
+            self.inner.refresher.clone(),
+            self.inner.builtin_api_base.as_deref(),
         );
 
         let (running, stdio_owned) = match tokio::time::timeout(connect_timeout, connect_fut).await
@@ -1538,6 +1571,8 @@ async fn connect_transport(
     secrets: &IntegrationSecrets,
     override_oauth_token: Option<&str>,
     pending_stdio: Arc<StdMutex<Option<StdioOwned>>>,
+    refresher: Option<Arc<dyn TokenRefresher>>,
+    builtin_api_base: Option<&str>,
 ) -> Result<
     (
         RunningService<RoleClient, McpClientInfo>,
@@ -1557,11 +1592,33 @@ async fn connect_transport(
             let config_fp = config_fingerprint(config);
             connect_http(url, &config.auth, config_fp, secrets, override_oauth_token).await
         }
-        Transport::Builtin { service } => Err(ConnectFailure::Other(ClientError::Transport(format!(
-            "serviço nativo {} indisponível nesta versão",
-            service.as_str()
-        )))),
+        Transport::Builtin { service } => {
+            let auth = builtin_auth(config, secrets, override_oauth_token, refresher)
+                .map_err(ConnectFailure::Other)?;
+            let running = client_info()
+                .serve(serve_builtin(*service, builtin_api_base, auth))
+                .await
+                .map_err(map_init_error)?;
+            Ok((running, None))
+        }
     }
+}
+
+/// Token do cofre (ou o renovado em memória) e o renovador de uma integração nativa.
+fn builtin_auth(
+    config: &IntegrationConfig,
+    secrets: &IntegrationSecrets,
+    override_oauth_token: Option<&str>,
+    refresher: Option<Arc<dyn TokenRefresher>>,
+) -> Result<BuiltinAuth, ClientError> {
+    let config_fp = config_fingerprint(config);
+    let token = resolve_http_auth_header(&config.auth, config_fp, secrets, override_oauth_token)?
+        .ok_or_else(|| ClientError::AuthRequired("autenticação OAuth necessária".into()))?;
+    Ok(BuiltinAuth {
+        integration_id: config.id.clone(),
+        access_token: Zeroizing::new(token),
+        refresher,
+    })
 }
 
 /// O transporte e os segredos com as referências `${NOME}` resolvidas; `None` onde não havia nenhuma.

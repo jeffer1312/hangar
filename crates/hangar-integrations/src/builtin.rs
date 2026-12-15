@@ -5,10 +5,11 @@ mod slack;
 use std::sync::Arc;
 
 use rmcp::{ServerHandler, ServiceExt};
+use serde::Serialize;
 use tokio::io::DuplexStream;
 use zeroize::Zeroizing;
 
-use crate::client::TokenRefresher;
+use crate::client::{ClientError, TokenRefresher};
 use crate::model::BuiltinService;
 
 const DUPLEX_BUFFER_BYTES: usize = 64 * 1024;
@@ -20,16 +21,44 @@ pub struct BuiltinAuth {
     pub refresher: Option<Arc<dyn TokenRefresher>>,
 }
 
+/// Time e usuário donos do token, como o provedor os informa.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BuiltinAccount {
+    pub team: String,
+    pub user: String,
+}
+
 /// Sobe o servidor MCP do serviço numa tarefa do processo e devolve a ponta do cliente, que vira
 /// transporte rmcp direto (`client_info().serve(stream)`). O servidor termina quando a ponta fecha.
+/// `api_base` troca a API do provedor (dublê em teste).
 ///
 /// # Panics
 ///
 /// Fora de um runtime tokio.
-pub fn serve_builtin(service: BuiltinService, auth: BuiltinAuth) -> DuplexStream {
+pub fn serve_builtin(service: BuiltinService, api_base: Option<&str>, auth: BuiltinAuth) -> DuplexStream {
     match service {
-        BuiltinService::Slack => spawn(slack::SlackServer::new(slack::SLACK_API_BASE, auth)),
+        BuiltinService::Slack => spawn(slack_server(api_base, auth)),
     }
+}
+
+/// Conta dona do token, pelo `auth.test` do provedor; token recusado é renovado uma vez.
+///
+/// # Errors
+///
+/// [`ClientError::AuthExpired`] quando o provedor recusa o token e a renovação falha ou falta;
+/// [`ClientError::Transport`] nas demais falhas do provedor.
+pub async fn builtin_account(
+    service: BuiltinService,
+    api_base: Option<&str>,
+    auth: BuiltinAuth,
+) -> Result<BuiltinAccount, ClientError> {
+    match service {
+        BuiltinService::Slack => slack_server(api_base, auth).account().await,
+    }
+}
+
+fn slack_server(api_base: Option<&str>, auth: BuiltinAuth) -> slack::SlackServer {
+    slack::SlackServer::new(api_base.unwrap_or(slack::SLACK_API_BASE), auth)
 }
 
 fn spawn<S: ServerHandler>(server: S) -> DuplexStream {

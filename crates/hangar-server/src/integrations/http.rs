@@ -230,6 +230,8 @@ struct IntegrationView {
     #[serde(flatten)]
     config: IntegrationConfig,
     status: IntegrationStatus,
+    /// Sempre presente: `null` antes do login, para os clientes não confundirem com campo ausente.
+    account_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -251,7 +253,7 @@ fn google_credentials<'a>(
 }
 
 fn build_view(
-    config: IntegrationConfig,
+    mut config: IntegrationConfig,
     secrets: Option<&IntegrationSecrets>,
     last_error: Option<String>,
 ) -> IntegrationView {
@@ -266,9 +268,12 @@ fn build_view(
     };
     let brand = hangar_integrations::brand_for(config.preset.as_deref(), url);
     let can_reuse_google_credentials = google_credentials(&config, secrets).is_some().then_some(true);
+    // Sai do `config` achatado para não sair duas vezes no JSON.
+    let account_label = config.account_label.take();
     IntegrationView {
         config,
         status,
+        account_label,
         last_error,
         brand,
         can_reuse_google_credentials,
@@ -1358,6 +1363,11 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
 
     match state.integrations.clients.list_tools(id).await {
         Ok(tools) => {
+            // Integração nativa lista as ferramentas sem falar com o provedor: o `auth.test` confere o token.
+            let account = match state.integrations.clients.builtin_account(id).await {
+                Ok(account) => account,
+                Err(err) => return client_error(state, id, err),
+            };
             state.integrations.clear_error(id);
             let summaries = ToolsCache::into_tool_summaries(&config, tools);
             json_response(
@@ -1365,6 +1375,7 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
                 json!({
                     "status": "ready",
                     "tools": summaries,
+                    "account": account,
                 }),
             )
         }
