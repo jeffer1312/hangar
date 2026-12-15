@@ -223,32 +223,35 @@ pub async fn spawn_state(mut state: hangar_server::routes::AppState) -> SocketAd
 }
 
 /// A pasta da conta no banco de usuários do sistema, que o `HOME` de um processo filho isolado não muda.
-#[cfg(unix)]
-#[allow(unsafe_code)] // O std não expõe a consulta por uid.
 fn account_home() -> Option<&'static Path> {
-    use std::{ffi::{CStr, OsStr}, os::unix::ffi::OsStrExt, path::PathBuf, sync::OnceLock};
-    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    static HOME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     HOME.get_or_init(|| {
-        let mut size = 1024;
-        loop {
-            let mut storage = vec![0u8; size];
-            let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
-            let mut result = std::ptr::null_mut();
-            // Os buffers pertencem à chamada e só são lidos após a confirmação do sistema.
-            let code = unsafe { libc::getpwuid_r(libc::getuid(), record.as_mut_ptr(), storage.as_mut_ptr().cast(), storage.len(), &mut result) };
-            if code == libc::ERANGE { size = size.checked_mul(2)?; continue; }
-            if code != 0 || result.is_null() { return None; }
-            let record = unsafe { record.assume_init() };
-            return (!record.pw_dir.is_null()).then(|| PathBuf::from(OsStr::from_bytes(unsafe { CStr::from_ptr(record.pw_dir) }.to_bytes())));
-        }
+        let home = lookup_account_home();
+        if home.is_none() { eprintln!("fake::spawn_state: pasta da conta ilegível; a lista da máquina não é trocada"); }
+        home
     }).as_deref()
 }
 
-#[cfg(not(unix))]
-fn account_home() -> Option<&'static Path> {
-    static HOME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    HOME.get_or_init(|| std::env::var_os("USERPROFILE").map(Into::into)).as_deref()
+#[cfg(unix)]
+#[allow(unsafe_code)] // O std não expõe a consulta por uid.
+fn lookup_account_home() -> Option<std::path::PathBuf> {
+    use std::{ffi::{CStr, OsStr}, os::unix::ffi::OsStrExt};
+    let mut size = 1024;
+    loop {
+        let mut storage = vec![0u8; size];
+        let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut result = std::ptr::null_mut();
+        // Os buffers pertencem à chamada e só são lidos após a confirmação do sistema.
+        let code = unsafe { libc::getpwuid_r(libc::getuid(), record.as_mut_ptr(), storage.as_mut_ptr().cast(), storage.len(), &mut result) };
+        if code == libc::ERANGE { size = size.checked_mul(2)?; continue; }
+        if code != 0 || result.is_null() { return None; }
+        let record = unsafe { record.assume_init() };
+        return (!record.pw_dir.is_null()).then(|| OsStr::from_bytes(unsafe { CStr::from_ptr(record.pw_dir) }.to_bytes()).into());
+    }
 }
+
+#[cfg(not(unix))]
+fn lookup_account_home() -> Option<std::path::PathBuf> { std::env::var_os("USERPROFILE").map(Into::into) }
 
 /// As pastas dos agentes dentro de `home`, no formato do `HANGAR_LIST_DIRS`.
 pub fn dirs_json(home: &Path) -> String {
