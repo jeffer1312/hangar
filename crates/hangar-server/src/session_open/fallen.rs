@@ -130,11 +130,10 @@ pub fn note_state(name: &str, state: &str, reason: Option<&str>) {
     if state == "fim" && reason == Some(USER_EXIT) { left.insert(name.to_owned(), std::time::Instant::now()); } else { left.remove(name); }
 }
 
-/// A sessão sumida foi encerrada pela pessoa. Consome a marca, que só vale perto da saída: o laço vê a sumida
-/// no tique seguinte, e a marca velha não decide pela vida nova com o mesmo nome.
+/// A sessão sumida foi encerrada pela pessoa. A marca só vale perto da saída, e o estado seguinte da vida nova
+/// com o mesmo nome a tira (`note_state`).
 pub fn left_by_user(name: &str) -> bool {
-    let at = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
-    at.is_some_and(|at| at.elapsed() < LEFT_FOR)
+    LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name).is_some_and(|at| at.elapsed() < LEFT_FOR)
 }
 
 const LEFT_FOR: Duration = Duration::from_secs(300);

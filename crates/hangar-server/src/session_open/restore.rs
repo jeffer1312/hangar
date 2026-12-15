@@ -395,6 +395,8 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
         }
     }
     let cause = match &entry.unit { Some(unit) => super::fallen::cause(unit).await, None => super::fallen::OTHER.to_owned() };
+    // O aviso do `session.end` pode chegar depois de o laço ver a sessão sumir.
+    if super::fallen::left_by_user(&entry.name) { return; }
     let cwd = super::record::read(&home, &key)
         .inspect_err(|error| tracing::warn!(code = "fallen_spec_unreadable", %error, session = %entry.name, "a pasta da sessão caída não foi lida"))
         .ok().flatten().map(|spec| spec.cwd);
@@ -1788,6 +1790,21 @@ mod tests {
         }
         assert_eq!(super::super::fallen::get(dir.path(), "saiu-pelo-exit"), None, "/exit: a pessoa saiu");
         assert!(super::super::fallen::get(dir.path(), "derrubada").is_some(), "o pane derrubado fica");
+    }
+
+    /// A marca da saída pela pessoa sobrevive à confirmação que não decidiu (a sessão ainda no multiplexador).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_exit_mark_outlives_a_check_that_did_not_decide() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tmux");
+        let gone = dir.path().join("gone");
+        crate::write_test_executable(&program, format!("#!/bin/sh\n[ -e '{}' ] && exit 1\nexit 0\n", gone.display()));
+        super::super::fallen::note_state("saiu-devagar", "fim", Some("prompt_input_exit"));
+        confirm_fallen(dir.path().to_owned(), program.clone().into(), "k1".into(), entry("saiu-devagar", None), vanish_seen()).await;
+        std::fs::write(&gone, "").unwrap();
+        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("saiu-devagar", None), vanish_seen()).await;
+        assert_eq!(super::super::fallen::get(dir.path(), "saiu-devagar"), None);
     }
 
     /// Fechada de propósito depois de o laço vê-la sumir, antes de a confirmação começar: não fica na lista.
