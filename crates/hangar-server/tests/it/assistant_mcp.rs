@@ -397,3 +397,55 @@ async fn assistant_mcp_skips_integrations_the_owner_excluded() {
     assert!(scene.upstream_calls().is_empty());
     scene.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_tracks_pendings_and_posts_them() {
+    let scene = Scene::new().await;
+    scene.register("slack", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let token = scene.state.assistant.begin_round("r1", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let tools = round.tools().await;
+    assert!(tools.iter().any(|t| t == "assistant_pending_track") && tools.iter().any(|t| t == "assistant_pending_resolve"), "{tools:?}");
+    let pending = json!({"key": "slack:C1:1.2", "kind": "waiting", "source": "slack", "who": "Bruno", "title": "Revisar o PR",
+        "why": "DM há 5 h", "at": "2026-12-16T09:00:00Z"});
+
+    let mut unknown_source = pending.clone();
+    unknown_source["source"] = json!("e-mail");
+    assert!(failure(&round.call("assistant_pending_track", unknown_source).await).starts_with("assistant_invalid:"), "origem fora das integrações");
+    let pendings = scene.state.assistant.pendings_changed();
+    let first = success(&round.call("assistant_pending_track", pending.clone()).await);
+    assert!(pendings.has_changed().unwrap(), "pendência nova avisa as telas");
+    assert_eq!((&first["state"], &first["change"]), (&json!("open"), &json!("new")), "{first}");
+    let mut pendings = scene.state.assistant.pendings_changed();
+    pendings.mark_unchanged();
+    let again = success(&round.call("assistant_pending_track", pending.clone()).await);
+    assert_eq!((&again["pending_id"], &again["change"]), (&first["pending_id"], &json!("unchanged")));
+    assert!(!pendings.has_changed().unwrap(), "registro sem mudança não avisa");
+    let mut wrong = pending.clone();
+    wrong["kind"] = json!("someday");
+    assert!(failure(&round.call("assistant_pending_track", wrong).await).starts_with("assistant_invalid_arguments:"));
+
+    let unknown = round.call("assistant_post", json!({"text": "Oi", "pendings": ["nao-existe"]})).await;
+    assert!(failure(&unknown).starts_with("assistant_pending_not_found:"), "{unknown}");
+    let posted = success(&round.call("assistant_post", json!({"text": "Bom dia", "summary": true, "pendings": [first["pending_id"]],
+        "filtered": [{"title": "Alerta do Grafana", "reason": "bot"}]})).await);
+    let resolved = success(&round.call("assistant_pending_resolve", json!({"key": "slack:C1:1.2", "reason": "Você respondeu"})).await);
+    assert_eq!(resolved["state"], "resolved");
+
+    assert!(scene.state.assistant.end_round("r1").is_some());
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let message = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!(message.id, posted["message_id"].as_str().unwrap());
+    assert!(message.summary && message.pendings == [first["pending_id"].as_str().unwrap()] && message.filtered.len() == 1, "{message:?}");
+
+    // Tipo que o dono desligou é recusado.
+    let settings = store.settings().unwrap();
+    store.save_settings(hangar_api::assistant::Settings { watch_hangar: false, ..settings }, chrono::DateTime::parse_from_rfc3339("2026-12-16T12:00:00Z").unwrap().into()).unwrap();
+    let token = scene.state.assistant.begin_round("r2", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let mut hangar = pending.clone();
+    hangar["kind"] = json!("hangar");
+    hangar["key"] = json!("hangar:barra");
+    assert!(failure(&round.call("assistant_pending_track", hangar).await).starts_with("assistant_pending_unwatched:"));
+    scene.shutdown().await;
+}

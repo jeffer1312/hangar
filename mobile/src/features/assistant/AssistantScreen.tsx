@@ -5,9 +5,11 @@ import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  approveAssistantCard, assistantActive, assistantBetaMachine, cardLinkIds, discoverAssistant, errorText, getAssistant, getAssistantMessages,
-  getAssistantRound, hasCardLinks, hideAssistantCard, postAssistantMessage, runAssistant, uploadAssistantFile,
-  type AssistantCard, type AssistantMessage, type AssistantStatus, type Server,
+  approveAssistantCard, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, discoverAssistant,
+  editAssistantCard, errorText, getAssistant,
+  getAssistantMessages, getAssistantPendings, getAssistantRound, hasCardLinks, hideAssistantCard, muteAssistantPending, postAssistantMessage,
+  resolveAssistantPending, runAssistant, snoozeAssistantPending, uploadAssistantFile,
+  type AssistantCard, type AssistantMessage, type AssistantPending, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { Screen } from '../../ui/Screen';
 import { Icon } from '../../ui/Icon';
@@ -24,12 +26,13 @@ import { AppsCard } from './AssistantApps';
 import { AssistantComposer, assistantDraftFiles, releaseAssistantDraftFiles } from './AssistantComposer';
 import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
-import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
+import { MessageRow, ReadingRow, enterUp, pendingBusyKey, type CardHandlers, type PendingAction, type RoundView } from './AssistantMessage';
 import {
-  assistantDraft, catalogApps, errorCode, errorStatus, hhmm, patchAssistantDraft, readingNames, setPendingStart, useAssistantBeta, useAssistantDraft,
-  useAssistantLive, useAssistantSnapshot,
+  assistantDraft, catalogApps, errorCode, errorStatus, hhmm, mergeAssistantPendings, patchAssistantDraft, readingNames, setPendingStart, useAssistantBeta,
+  useAssistantDraft, useAssistantLive, useAssistantPendings, useAssistantSnapshot,
   forgetAssistantServers,
 } from './model';
+import { openSession } from '../worktrees/worktreeUi';
 import { turnOnAssistant, unreachableMachines } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -291,6 +294,8 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const changes = useAssistantLive((s) => s.byServer[server.id]?.changes ?? 0);
   const openCards = useAssistantLive((s) => s.byServer[server.id]?.openCards ?? 0);
   const running = useAssistantLive((s) => s.byServer[server.id]?.running);
+  const pendingsRev = useAssistantLive((s) => s.byServer[server.id]?.pendingsRev ?? 0);
+  const pendings = useAssistantPendings(server.id);
   const [stale, setStale] = useState(false);
   // Cada leitura tem o próprio contador: um "só as novas" não descarta a página inteira em voo, nem o contrário.
   const loadGen = useRef(0);
@@ -318,8 +323,10 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const load = useCallback(async (): Promise<AssistantMessage[] | null> => {
     const mine = ++loadGen.current;
     try {
-      const latest = (await getAssistantMessages(server, { limit: PAGE })).messages;
+      const page = await getAssistantMessages(server, { limit: PAGE });
+      const latest = page.messages;
       if (mine !== loadGen.current) return null;
+      mergeAssistantPendings(server.id, page.pendings);
       setLoadError('');
       const current = messagesRef.current;
       const cut = current && latest.length ? current.findIndex((x) => x.id === latest[0].id) : -1;
@@ -341,8 +348,10 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     if (!last) { await load(); return; }
     const mine = ++afterGen.current;
     try {
-      const fresh = (await getAssistantMessages(server, { after: last.id, limit: PAGE })).messages;
+      const page = await getAssistantMessages(server, { after: last.id, limit: PAGE });
+      const fresh = page.messages;
       if (mine !== afterGen.current) return;
+      mergeAssistantPendings(server.id, page.pendings);
       setLoadError('');
       if (!fresh.length || fresh.length >= PAGE) { await load(); return; }
       setMessages((list) => [...(list ?? []), ...fresh.filter((x) => !list?.some((y) => y.id === x.id))]);
@@ -355,12 +364,30 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const refreshStatus = useCallback(() => getAssistant(server).then(
     (fresh) => { setStale(false); onStatusRef.current(fresh); },
     () => setStale(true)), [server]);
+  // As pendências das mensagens carregadas no estado de agora; a dispensada não volta, e fica de fora.
+  const pendingsRef = useRef(pendings);
+  pendingsRef.current = pendings;
+  // O erro que esta releitura pôs no aviso: a próxima que der certo tira só ele, não o de uma leitura da conversa.
+  const pendingsError = useRef('');
+  const refreshPendings = useCallback(async () => {
+    const ids = [...new Set((messagesRef.current ?? []).flatMap((x) => x.pendings ?? []))]
+      .filter((id) => pendingsRef.current[id]?.state !== 'dismissed');
+    if (!ids.length) return;
+    try {
+      mergeAssistantPendings(server.id, (await getAssistantPendings(server, ids)).pendings);
+      const failed = pendingsError.current;
+      pendingsError.current = '';
+      if (failed) setLoadError((current) => (current === failed ? '' : current));
+    } catch (e) { pendingsError.current = errorText(e); setLoadError(pendingsError.current); }
+  }, [server]);
   // Evento da lista: conversa nova traz só o que veio depois; a contagem de cartões mudou, algum cartão já carregado
   // mudou de estado e a página mais nova volta inteira. O status só é relido quando pode ter mudado.
-  const live = useRef({ changes, openCards, running });
+  // A página lida traz as pendências das mensagens dela; as das já carregadas são relidas só quando a revisão sobe.
+  const live = useRef({ changes, openCards, running, pendingsRev });
   useEffect(() => {
     const before = live.current;
-    live.current = { changes, openCards, running };
+    live.current = { changes, openCards, running, pendingsRev };
+    if (before.pendingsRev !== pendingsRev) void refreshPendings();
     const cardsMoved = before.openCards !== openCards;
     const talked = cardsMoved || before.changes !== changes;
     // A rodada começou ou acabou sem mexer na conversa (rodada sem novidade): só o estado muda.
@@ -373,7 +400,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       roundAsked.current = false;
       void refreshStatus();
     }
-  }, [changes, openCards, running, load, loadAfter, refreshStatus]);
+  }, [changes, openCards, running, pendingsRev, load, loadAfter, refreshStatus, refreshPendings]);
 
   // Entrada das mensagens: decidida no render em que elas chegam, para a linha já montar animada.
   const seen = useRef<Set<string> | null>(null);
@@ -416,17 +443,22 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     const first = messages?.[0];
     if (!first) return;
     try {
-      const page = (await getAssistantMessages(server, { before: first.id, limit: PAGE })).messages;
+      const read = await getAssistantMessages(server, { before: first.id, limit: PAGE });
+      const page = read.messages;
+      mergeAssistantPendings(server.id, read.pendings);
       setHasMore(page.length >= PAGE);
       page.forEach((x) => seen.current?.add(x.id));
       setMessages((current) => [...page.filter((x) => !current?.some((y) => y.id === x.id)), ...(current ?? [])]);
     } catch (e) { setNotice(errorText(e)); }
   };
 
+  const markBusy = useCallback((key: string, on: boolean) => {
+    if (on) inFlight.current.add(key); else inFlight.current.delete(key);
+    setBusyCards(new Set(inFlight.current));
+  }, []);
   const cardAction = useCallback(async (card: AssistantCard, action: (server: Server, id: string) => Promise<AssistantCard>) => {
     if (inFlight.current.has(card.id)) return;
-    inFlight.current.add(card.id);
-    setBusyCards(new Set(inFlight.current)); setNotice('');
+    markBusy(card.id, true); setNotice('');
     try {
       const next = await action(server, card.id);
       setMessages((current) => current?.map((x) => (x.card?.id === next.id ? { ...x, card: next } : x)) ?? current);
@@ -437,21 +469,51 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       if (code === 'assistant_card_not_open') void load();
       else if (code === 'assistant_card_stale') { setNotice(m.assistant_card_stale()); void load(); }
       else { haptic.error(); setNotice(errorText(e)); }
-    } finally {
-      inFlight.current.delete(card.id);
-      setBusyCards(new Set(inFlight.current));
-    }
-  }, [server, load, setMessages]);
+    } finally { markBusy(card.id, false); }
+  }, [server, load, setMessages, markBusy]);
+  const pendingAction = useCallback(async (pending: AssistantPending, action: PendingAction) => {
+    const key = pendingBusyKey(pending.id);
+    if (inFlight.current.has(key)) return;
+    markBusy(key, true); setNotice('');
+    try {
+      const next = action === 'resolve' ? await resolveAssistantPending(server, pending.id)
+        : action === 'mute' ? await muteAssistantPending(server, pending.id)
+        : await snoozeAssistantPending(server, pending.id, action === 'week' ? 'week' : 'tomorrow');
+      mergeAssistantPendings(server.id, [next]);
+      haptic.success();
+    } catch (e) { haptic.error(); setNotice(m.assistant_pending_action_failed({ erro: errorText(e) })); }
+    finally { markBusy(key, false); }
+  }, [server, markBusy]);
+  const editCard = useCallback(async (card: AssistantCard, text: string): Promise<boolean> => {
+    if (inFlight.current.has(card.id)) return false;
+    markBusy(card.id, true); setNotice('');
+    try {
+      const next = await editAssistantCard(server, card.id, text);
+      setMessages((current) => current?.map((x) => (x.card?.id === next.id ? { ...x, card: next } : x)) ?? current);
+      haptic.success();
+      return true;
+    } catch (e) {
+      // Já não está aberto (enviado ou oculto noutra tela): a conversa relida mostra o estado real.
+      if (errorCode(e) === 'assistant_card_not_open') void load();
+      haptic.error(); setNotice(m.assistant_pending_action_failed({ erro: errorText(e) }));
+      return false;
+    } finally { markBusy(card.id, false); }
+  }, [server, load, setMessages, markBusy]);
   const handlers = useMemo<CardHandlers>(() => ({
     busy: busyCards,
     onHide: (c) => void cardAction(c, hideAssistantCard),
     onApprove: (c) => void cardAction(c, approveAssistantCard),
     onStart: (card) => { setPendingStart({ serverId: server.id, card }); router.push('/assistant-start' as never); },
     // A sessão do cartão nasce na máquina dona, a mesma desta conversa.
-    onOpenSession: (card) => {
-      if (card.session) router.push(`/s/${encodeURIComponent(server.id)}/${encodeURIComponent(card.session)}` as never);
+    onOpenSession: (card) => { if (card.session) openSession(server.id, card.session); },
+    pending: {
+      onAction: (p, action) => void pendingAction(p, action),
+      onEditCard: editCard,
+      // A sessão da pendência do Hangar é da máquina dona, a desta conversa.
+      onOpenSession: (session) => openSession(server.id, session),
+      sourceName: (source) => assistantSourceName(source, statusRef.current.integrations),
     },
-  }), [busyCards, cardAction, server.id, router]);
+  }), [busyCards, cardAction, pendingAction, editCard, server.id, router]);
   const toggleRound = useCallback(async (id: string) => {
     const opening = !openRoundsRef.current.has(id);
     setOpenRounds((s) => { const n = new Set(s); if (opening) n.add(id); else n.delete(id); return n; });
@@ -512,14 +574,26 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   // Cartão citado por link numa mensagem não aparece de novo solto.
   const cards = useMemo(() => new Map((messages ?? []).flatMap((x) => (x.card ? [[x.card.id, x.card] as const] : []))), [messages]);
   const cited = useMemo(() => new Set((messages ?? []).flatMap((x) => (x.text ? cardLinkIds(x.text) : []))), [messages]);
-  const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || x.attachments?.length
-    || (x.card && !cited.has(x.card.id))).reverse(), [messages, cited]);
+  // Por mensagem, as pendências dela e os cartões delas; a entrada que não mudou fica a mesma.
+  const pendingRowsRef = useRef<PendingRows>(new Map());
+  const pendingRows = useMemo(() => {
+    const next = buildPendingRows(messages ?? [], pendings, cards, pendingRowsRef.current);
+    pendingRowsRef.current = next;
+    return next;
+  }, [messages, pendings, cards]);
+  // Os cartões de uma pendência aparecem no cartão dela, não soltos.
+  const pendingCards = useMemo(() => new Set([...pendingRows.values()].flatMap((r) => [...r.cards.keys()])), [pendingRows]);
+  const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || x.attachments?.length || x.pendings?.length
+    || x.filtered?.length || (x.card && !cited.has(x.card.id) && !pendingCards.has(x.card.id))).reverse(), [messages, cited, pendingCards]);
   // A linha só recebe o mapa de cartões quando cita algum: as outras ficam iguais e a memória dela vale.
-  const renderItem = useCallback(({ item }: { item: AssistantMessage }) => <Animated.View entering={takeEnter(item.id)}>
-    <MessageRow message={item} serverId={server.id} cards={item.text && hasCardLinks(item.text) ? cards : undefined}
-      cardCited={!!item.card && cited.has(item.card.id)} handlers={handlers}
-      round={item.round ? rounds[item.round] : undefined} roundOpen={!!item.round && openRounds.has(item.round)} onRound={toggleRound} />
-  </Animated.View>, [takeEnter, server.id, cards, cited, handlers, rounds, openRounds, toggleRound]);
+  const renderItem = useCallback(({ item }: { item: AssistantMessage }) => {
+    const row = pendingRows.get(item.id);
+    return <Animated.View entering={takeEnter(item.id)}>
+      <MessageRow message={item} serverId={server.id} cards={item.text && hasCardLinks(item.text) ? cards : row?.cards} pendings={row?.list}
+        cardCited={!!item.card && (cited.has(item.card.id) || pendingCards.has(item.card.id))} handlers={handlers}
+        round={item.round ? rounds[item.round] : undefined} roundOpen={!!item.round && openRounds.has(item.round)} onRound={toggleRound} />
+    </Animated.View>;
+  }, [takeEnter, server.id, cards, pendingRows, pendingCards, cited, handlers, rounds, openRounds, toggleRound]);
   const apps = catalogApps(status);
   const appsCard = apps.length ? <AppsCard apps={apps} onConnect={connect} /> : null;
   const reading = status.running ? <ReadingRow names={names} /> : null;
@@ -560,6 +634,24 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
 }
 
 const messageKey = (x: AssistantMessage) => x.id;
+type PendingRows = Map<string, { list: AssistantPending[]; cards: Map<string, AssistantCard> }>;
+const sameItems = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+/** As pendências de cada mensagem, na ordem dela, com os cartões ligados; reaproveita a entrada de `prev` com os mesmos
+ * objetos, para a linha memorizada não redesenhar. */
+function buildPendingRows(messages: readonly AssistantMessage[], pendings: Readonly<Record<string, AssistantPending>>,
+  cards: ReadonlyMap<string, AssistantCard>, prev: PendingRows): PendingRows {
+  const next: PendingRows = new Map();
+  for (const x of messages) {
+    if (!x.pendings?.length) continue;
+    const list = citedAssistantPendings(x.pendings, pendings);
+    const linked = new Map(list.flatMap((p) => [p.reply_card, p.task_card])
+      .flatMap((id) => (id && cards.has(id) ? [[id, cards.get(id)!] as const] : [])));
+    const old = prev.get(x.id);
+    const same = old && sameItems(old.list, list) && sameItems([...old.cards.values()], [...linked.values()]);
+    next.set(x.id, same ? old : { list, cards: linked });
+  }
+  return next;
+}
 /** `Promise.all` com no máximo `limit` em curso, na ordem da entrada; depois da primeira falha nenhum outro começa, e a
  * falha só sobe quando os que já subiam terminam: o envio segue travado enquanto um deles ainda pode publicar. */
 async function mapLimited<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {

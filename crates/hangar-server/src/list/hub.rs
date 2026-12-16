@@ -430,8 +430,8 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                     if let Some(json) = devices.current() { publish_devices(&hub.tx, &mut last, json); }
                     continue;
                 }
-                () = assistant_changed(&mut assistant), if clients > 0 => {
-                    publish_assistant(&hub.tx, &mut last, assistant.as_ref(), true, tokio::time::Instant::now(), &diag).await;
+                messages_changed = assistant_changed(&mut assistant), if clients > 0 => {
+                    publish_assistant(&hub.tx, &mut last, assistant.as_ref(), messages_changed, tokio::time::Instant::now(), &diag).await;
                     continue;
                 }
                 w = files.recv() => w,
@@ -866,19 +866,25 @@ fn publish_connect(tx: &watch::Sender<Arc<Published>>, last: &mut Last, host: Op
     tx.send_replace(Arc::new(next));
 }
 
-/// O Assistente e o aviso de mudança dele (`Assistant::changed`).
-struct AssistantFeed { assistant: Arc<crate::assistant::Assistant>, dir: PathBuf, changed: watch::Receiver<u64> }
+/// O Assistente e os avisos de mudança dele (`Assistant::changed` e `Assistant::pendings_changed`).
+struct AssistantFeed { assistant: Arc<crate::assistant::Assistant>, dir: PathBuf, changed: watch::Receiver<u64>, pendings: watch::Receiver<u64> }
 
 /// Lista aberta antes da primeira do dono: até a ligação, o produtor o procura a cada volta.
 fn bind_assistant(hub: &ListHub, feed: &mut Option<AssistantFeed>) {
     if feed.is_none() {
-        *feed = hub.assistant.get().map(|(assistant, dir)| AssistantFeed { assistant: assistant.clone(), dir: dir.clone(), changed: assistant.changed() });
+        *feed = hub.assistant.get().map(|(assistant, dir)| AssistantFeed { assistant: assistant.clone(), dir: dir.clone(), changed: assistant.changed(),
+            pendings: assistant.pendings_changed() });
     }
 }
 
-async fn assistant_changed(feed: &mut Option<AssistantFeed>) {
-    if let Some(feed) = feed && feed.changed.changed().await.is_ok() {
-        return;
+/// `true` = mensagem nova; `false` = só pendência mudou.
+async fn assistant_changed(feed: &mut Option<AssistantFeed>) -> bool {
+    if let Some(feed) = feed {
+        tokio::select! {
+            Ok(()) = feed.changed.changed() => return true,
+            Ok(()) = feed.pendings.changed() => return false,
+            else => {}
+        }
     }
     // Sem Assistente ligado, ou sem o emissor (que vive no estado do servidor): não há o que esperar.
     std::future::pending().await
@@ -898,12 +904,12 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     let read = tokio::task::spawn_blocking(move || {
         // Sem banco o Assistente nunca rodou aqui: a lista não o cria só para contar zero.
         if !hangar_assistant::store_path(&dir).exists() {
-            return Ok((0, false));
+            return Ok((0, false, 0, 0));
         }
         assistant.store(&dir).and_then(|store| assistant_counts(&store))
     })
     .await;
-    let (open_cards, running) = match read {
+    let (open_cards, running, open_pendings, pendings_rev) = match read {
         Ok(Ok(read)) => read,
         failed => {
             let code = match failed { Ok(Err(error)) => error.code, _ => "assistant_task_failed" };
@@ -915,19 +921,24 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     };
     last.assistant_retry = None;
     let mut next = (**tx.borrow()).clone();
-    let event = hangar_api::assistant::ListEvent { messages_changed, open_cards, running };
+    let event = hangar_api::assistant::ListEvent { messages_changed, open_cards, running, open_pendings, pendings_rev };
     next.assistant = Some(sse_frame("assistant", &serde_json::to_string(&event).unwrap_or_default(), None));
     next.assistant_seq += 1;
     last.assistant_published = true;
     tx.send_replace(Arc::new(next));
 }
 
-/// Os cartões abertos e a rodada em curso. Fora de `Settings::active` as telas escondem o Assistente: o selo da
-/// lista não conta cartão que ninguém vê.
-fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, bool), hangar_assistant::Error> {
+/// Os cartões abertos, a rodada em curso, as pendências abertas e o contador das gravações delas. Fora de
+/// `Settings::active` as telas escondem o Assistente: o selo da lista não conta cartão que ninguém vê.
+fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, bool, usize, u64), hangar_assistant::Error> {
     let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
-    let open_cards = if store.settings()?.active() { store.open_card_count()? } else { 0 };
-    Ok((open_cards, running))
+    // Antes do contador: o adiamento que vence agora já sai neste evento.
+    store.expire_due(chrono::Utc::now())?;
+    let rev = store.pendings_rev()?;
+    if !store.settings()?.active() {
+        return Ok((0, running, 0, rev));
+    }
+    Ok((store.open_card_count()?, running, store.open_pending_count(chrono::Utc::now())?, rev))
 }
 
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o
@@ -1342,9 +1353,9 @@ mod tests {
         store.add_message(MessageKind::Assistant, "", None, Some(task), now).unwrap();
         // Ligado, mas fora do Beta.
         store.save_settings(Settings { enabled: true, ..Settings::default() }, now).unwrap();
-        assert_eq!(assistant_counts(&store).unwrap(), (0, false));
+        assert_eq!(assistant_counts(&store).unwrap(), (0, false, 0, 0));
         store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
-        assert_eq!(assistant_counts(&store).unwrap(), (1, false));
+        assert_eq!(assistant_counts(&store).unwrap(), (1, false, 0, 0));
     }
 
     fn published(sessions: &str, seq: u64) -> Published {
@@ -1742,7 +1753,7 @@ mod tests {
 
     fn assistant_feed(dir: &Path) -> AssistantFeed {
         let assistant = Arc::new(crate::assistant::Assistant::default());
-        AssistantFeed { changed: assistant.changed(), assistant, dir: dir.into() }
+        AssistantFeed { changed: assistant.changed(), pendings: assistant.pendings_changed(), assistant, dir: dir.into() }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1777,7 +1788,7 @@ mod tests {
         let (tx, _rx) = watch::channel(Arc::new(Published::default()));
         let (mut last, diag, t0) = (Last::default(), DiagClient::new(), tokio::time::Instant::now());
         let published = |changed: bool| {
-            let frame = format!("event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"running\":false}}");
+            let frame = format!("event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"running\":false");
             tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(frame.as_bytes()))
         };
         publish_assistant(&tx, &mut last, Some(&feed), false, t0, &diag).await;

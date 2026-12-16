@@ -9,7 +9,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 const h = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), params: {} as Record<string, string>,
   created: null as null | ((serverId: string, session: string) => void) }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, replace: h.replace, canGoBack: () => true }), useLocalSearchParams: () => h.params, useIsFocused: () => true }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, back: h.back, replace: h.replace, canGoBack: () => true }), useLocalSearchParams: () => h.params, useIsFocused: () => true,
+  router: { push: h.push } }));
 vi.mock('../create/CreateSessionSheet', () => ({ CreateSessionSheet: ({ onCreated }: { onCreated: (serverId: string, session: string) => void }) => {
   h.created = onCreated;
   return null;
@@ -73,10 +74,12 @@ vi.mock('../../stores/servers', async () => {
   return { useServers };
 });
 
+import { Alert } from 'react-native';
 import { useServers } from '../../stores/servers';
 import { AssistantScreen, watchAssistantServers } from './AssistantScreen';
 import { AssistantStart } from './AssistantStart';
 import { createAttachmentSlot } from '../attachments/composerAttachments';
+import { pendingWhen } from './page';
 import { applyAssistantEvent, clearPendingStart, patchAssistantDraft, setPendingStart, useAssistantLive, useAssistantSnapshot } from './model';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -107,7 +110,7 @@ beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
   h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; h.created = null; copies.removed = [];
   useAssistantLive.setState({ byServer: {} });
-  useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map() });
+  useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -544,4 +547,129 @@ it('a cópia que um envio em curso leva só sai quando ele termina', () => {
   patchAssistantDraft('casa', { sending: false });
   expect(copies.removed).toEqual(['file:///copias/foto.png']);
   expect(useAssistantSnapshot.getState().drafts.casa).toBeUndefined();
+});
+
+// Pendências: o resumo com os grupos, o cartão de cada uma e as ações do dono.
+const reply = { id: 'k3', type: 'action', state: 'open', error: null, integration: 'Slack', tool: 'send_message', arguments: { channel: 'D1', text: 'Opa Ana' },
+  preview: 'para Ana: Opa Ana', config_fingerprint: 'f' };
+const reply2 = { ...reply, id: 'k5', arguments: { text: 'Segue a planilha' }, preview: 'para Bruno: Segue a planilha' };
+const job = { id: 'k4', type: 'task', state: 'open', error: null, title: 'Vídeo', context: 'Gravar o vídeo do Assistente', cwd: '/p/hangar', provider: 'codex', links: [] };
+const pend = (over: Record<string, unknown> = {}) => ({ id: 'p1', key: 'slack:D1', kind: 'waiting', source: 'slack', who: 'Ana', title: 'Ana pediu o vídeo',
+  why: 'DM no Slack', quote: 'consegue fazer o vídeo?', link: null, at, state: 'open', session: null, reply_card: 'k3', task_card: 'k4', snooze_until: null,
+  resolved_reason: null, created_at: at, updated_at: at, ...over });
+const pendList = () => [
+  pend(),
+  pend({ id: 'p2', kind: 'promised', who: 'Bruno', title: 'Mandar a planilha', quote: 'mando amanhã', reply_card: 'k5', task_card: null }),
+  pend({ id: 'p3', kind: 'hangar', source: 'hangar', who: null, title: 'PM-1 espera sua resposta', quote: null, session: 'PM-1', reply_card: null, task_card: null }),
+  pend({ id: 'p4', kind: 'hangar', source: 'hangar', who: null, title: 'Ajuste no OHIF', quote: null, state: 'working', session: 'PM-2', reply_card: null, task_card: null }),
+];
+const summary = [
+  { id: 'q0', at, round: 'r0', kind: 'quiet', text: '', card: null, open_pendings: 3 },
+  { id: 'c3', at, round: 'r1', kind: 'assistant', text: '', card: reply },
+  { id: 'c4', at, round: 'r1', kind: 'assistant', text: '', card: job },
+  { id: 'c5', at, round: 'r1', kind: 'assistant', text: '', card: reply2 },
+  { id: 's1', at, round: 'r1', kind: 'assistant', summary: true, text: '**Bom dia, Lia**\n3 coisas esperam você.', card: null,
+    pendings: ['p1', 'p2', 'p3', 'p4'], filtered: [{ title: 'Deploy ok', reason: 'bot' }, { title: 'Newsletter', reason: 'fyi' }] },
+];
+const withPendings = () => {
+  messages = summary;
+  routes['GET /api/assistant/messages'] = () => json({ messages, pendings: pendList() });
+};
+const pendingsShown = () => until(() => expect(host.textContent).toContain('Ana pediu o vídeo'));
+const buttons = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.getAttribute('aria-label') === label || b.textContent === label);
+
+it('o resumo agrupa as pendências com a ação de cada uma, esconde os cartões delas e conta o que ficou de fora', async () => {
+  withPendings();
+  await mount(); await pendingsShown();
+  for (const t of [m.assistant_pending_section_waiting(), m.assistant_pending_section_promised(), m.assistant_pending_section_hangar()]) {
+    expect(host.textContent).toContain(t);
+  }
+  expect(button(m.assistant_pending_view())).toBeTruthy();
+  expect(button(m.assistant_pending_draft())).toBeTruthy();
+  expect(host.textContent).toContain(m.assistant_pending_working());
+  // Os cartões da pendência só aparecem no cartão dela.
+  expect(host.textContent).not.toContain('para Ana: Opa Ana');
+  expect(host.textContent).not.toContain(m.assistant_task_tag());
+  expect(host.textContent).toContain(m.assistant_quiet_open({ n: 3 }));
+  expect(host.textContent).not.toContain('Deploy ok');
+  await act(async () => buttons(m.assistant_pending_filtered_show()).at(-1)!.click());
+  expect(host.textContent).toContain('Deploy ok');
+  expect(host.textContent).toContain(m.assistant_pending_filtered_bot({ n: 1 }));
+  await act(async () => button(m.assistant_open_session())!.click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/PM-1');
+});
+
+it('o cartão da pendência lembra amanhã e dispensa como resolvida, relendo as pendências', async () => {
+  withPendings();
+  routes['POST /api/assistant/pendings/p1/snooze'] = () => json(pend({ state: 'snoozed', snooze_until: '2026-12-17T12:00:00Z' }));
+  routes['POST /api/assistant/pendings/p2/resolve'] = () => json({ ...pendList()[1], state: 'resolved' });
+  routes['GET /api/assistant/pendings'] = () => json({ pendings: [] });
+  await mount(); await pendingsShown();
+  await act(async () => button(m.assistant_pending_view())!.click());
+  expect(host.textContent).toContain('consegue fazer o vídeo?');
+  expect(host.textContent).toContain(m.assistant_pending_last_not_yours());
+  expect(host.textContent).toContain('para Ana: Opa Ana');
+  expect(host.textContent).toContain('/p/hangar · codex');
+  await act(async () => button(m.assistant_pending_remind())!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_pending_snoozed({ when: pendingWhen('2026-12-17T12:00:00Z') })));
+  expect(calls('/api/assistant/pendings/p1/snooze', 'POST').map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ until: 'tomorrow' }]);
+  // A resposta já traz o estado: a releitura fica para o evento.
+  expect(calls('/api/assistant/pendings')).toHaveLength(0);
+
+  await act(async () => button(m.assistant_pending_draft())!.click());
+  // A promessa é do dono: a linha "a última não é sua" fica só em quem espera resposta.
+  expect(host.textContent).toContain('mando amanhã');
+  await act(async () => button(m.assistant_pending_dismiss())!.click());
+  await act(async () => button(m.assistant_pending_done())!.click());
+  await until(() => expect(host.textContent).toContain(m.assistant_pending_resolved()));
+  expect(calls('/api/assistant/pendings/p2/resolve', 'POST')).toHaveLength(1);
+});
+
+it('editar o rascunho grava o texto novo e o Enviar confirma antes de aprovar', async () => {
+  withPendings();
+  routes['POST /api/assistant/cards/k3/edit'] = (init) => json({ ...reply, arguments: { channel: 'D1', text: JSON.parse(String(init?.body)).text },
+    preview: 'para Ana: Mando na quinta' });
+  routes['POST /api/assistant/cards/k3/approve'] = () => json({ ...reply, state: 'sent', preview: 'para Ana: Mando na quinta' });
+  routes['GET /api/assistant/pendings'] = () => json({ pendings: [] });
+  const alert = vi.spyOn(Alert, 'alert');
+  await mount(); await pendingsShown();
+  await act(async () => button(m.assistant_pending_view())!.click());
+  await act(async () => button(m.assistant_pending_edit())!.click());
+  const input = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.assistant_pending_reply_title()}"]`)!;
+  expect(input.value).toBe('Opa Ana');
+  await act(async () => { input.value = 'Mando na quinta'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await act(async () => button(m.assistant_pending_edit_save())!.click());
+  await until(() => expect(host.textContent).toContain('para Ana: Mando na quinta'));
+  expect(calls('/api/assistant/cards/k3/edit', 'POST').map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ text: 'Mando na quinta' }]);
+  await act(async () => button(m.assistant_pending_send())!.click());
+  expect(calls('/api/assistant/cards/k3/approve', 'POST')).toHaveLength(0);
+  const [, preview, options] = alert.mock.calls[0] as [string, string, { onPress?: () => void }[]];
+  expect(preview).toBe('para Ana: Mando na quinta');
+  await act(async () => options[1].onPress!());
+  await until(() => expect(host.textContent).toContain(m.assistant_state_sent()));
+});
+
+it('a revisão das pendências que sobe no evento relê as das mensagens carregadas, menos as dispensadas', async () => {
+  withPendings();
+  routes['GET /api/assistant/messages'] = () => json({ messages, pendings: pendList().map((p) => (p.id === 'p2' ? { ...p, state: 'dismissed' } : p)) });
+  routes['GET /api/assistant/pendings'] = () => json({ pendings: [pend({ state: 'resolved', updated_at: '2026-12-15T12:00:00Z' })] });
+  await mount(); await pendingsShown();
+  await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 0, open_pendings: 2 })));
+  expect(calls('/api/assistant/pendings')).toHaveLength(0);
+  await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 0, open_pendings: 2, pendings_rev: 5 })));
+  await until(() => expect(host.textContent).toContain(m.assistant_pending_resolved()));
+  expect(new URL(String(calls('/api/assistant/pendings')[0][0])).searchParams.get('ids')).toBe('p1,p3,p4');
+});
+
+it('a pendência em andamento pela tarefa iniciada leva à sessão, já que o cartão da tarefa não aparece solto', async () => {
+  withPendings();
+  const started = { ...job, state: 'started', session: 'PM-9' };
+  messages = summary.map((x) => (x.id === 'c4' ? { ...x, card: started } : x));
+  routes['GET /api/assistant/messages'] = () => json({ messages, pendings: pendList().map((p) => (p.id === 'p1' ? { ...p, state: 'working', session: 'PM-9' } : p)) });
+  await mount(); await pendingsShown();
+  expect(host.textContent).not.toContain(m.assistant_task_tag());
+  const open = buttons(m.assistant_open_session());
+  expect(open).toHaveLength(2);
+  await act(async () => open[0].click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/PM-9');
 });

@@ -7,7 +7,8 @@ use super::feed::{logo_image, money};
 use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner};
 use gpui_kit::base::{Button as Press, Switch as SwitchBase};
 use gpui_kit::component::shimmer::ShimmerText;
-use hangar_api::assistant::{Activity, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{Activity, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview,
+    PENDING_AFTER_HOURS, RoundStatus, RoundTrigger};
 use std::collections::VecDeque;
 
 /// Abaixo disto a coluna lateral desce para baixo da principal.
@@ -47,6 +48,7 @@ const ICON_SHIELD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 const ICON_CLOCK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>"#;
 const ICON_STAR: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 14.4 7.2 16.9l.9-5.4L4.2 7.7l5.4-.8z"/></svg>"#;
 const ICON_ACTIVITY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>"#;
+const ICON_EYE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>"#;
 const ICON_CHECK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5l2.2 2.2L9.5 3.5"/></svg>"#;
 
 #[derive(Clone)]
@@ -72,7 +74,7 @@ enum After { Toast(String), Instructions(u64) }
 /// De onde veio um aviso de erro da página: ele só sai quando a pessoa mexe de novo ali ou fecha a página, nunca com a
 /// gravação boa de outro lugar nem com a de uma tentativa seguinte no mesmo lugar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Budget }
+enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Budget, Watch, Ignore }
 
 /// Como a troca de máquina terminou quando não deu: a dona ligada (nunca desligou ou religou), desligada, ou sem
 /// confirmação de nenhum dos dois.
@@ -130,6 +132,8 @@ pub(super) struct PageUi {
     /// O que a última leitura pôs nos campos de texto: igual ao que está neles, não há rascunho da pessoa.
     instructions_shown: String,
     budget_shown: String,
+    /// O campo do "Ignorar".
+    ignore_input: Option<Entity<InputState>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,12 +148,26 @@ impl PageUi {
     }
 }
 
-/// O que a troca de máquina leva da dona para a escolhida, ligada: o jeito de agir, a agenda, o modelo e os apps.
-fn carried_settings(settings: &Settings) -> Value {
-    json!({
-        "times": settings.times, "weekdays": settings.weekdays, "model": settings.model, "budget_usd": settings.budget_usd,
-        "instructions": settings.instructions, "excluded_integrations": settings.excluded_integrations,
-    })
+/// Campos que cada servidor controla por si: a troca de máquina nunca os leva.
+const SERVER_FIELDS: [&str; 5] = ["beta", "notes", "enabled", "enabled_at", "configured"];
+
+/// O que a troca de máquina leva da dona para a escolhida, ligada: toda escolha do dono que a configuração lida da
+/// escolhida também tem, menos o que o servidor controla. Campo novo vai junto sem mexer aqui.
+fn carried_settings(owner: &Settings, target: &Settings) -> Value {
+    let (Ok(Value::Object(owner)), Ok(Value::Object(target))) = (serde_json::to_value(owner), serde_json::to_value(target)) else { return json!({}) };
+    Value::Object(owner.into_iter().filter(|(key, _)| target.contains_key(key) && !SERVER_FIELDS.contains(&key.as_str())).collect())
+}
+
+/// "1 hora", "4 horas".
+fn hours_label(n: u32) -> String { if n == 1 { tr("assistant_watch_hours_one") } else { tr("assistant_watch_hours").replace("{n}", &n.to_string()) } }
+
+/// A lista do "Ignorar" com `typed` no fim, como o servidor aceita: sem vazio, sem repetido (maiúsculas não contam), cada
+/// item até `IGNORED_ITEM_MAX` letras e a lista até `IGNORED_MAX`. Nada a acrescentar, `None`.
+fn with_ignored(list: &[String], typed: &str) -> Option<Vec<String>> {
+    let item: String = typed.trim().chars().take(IGNORED_ITEM_MAX).collect();
+    let item = item.trim();
+    if item.is_empty() || list.len() >= IGNORED_MAX || list.iter().any(|i| i.to_lowercase() == item.to_lowercase()) { return None; }
+    Some(list.iter().cloned().chain([item.to_owned()]).collect())
 }
 
 /// Liga o Assistente na máquina `api` gravando `body`, que já leva o `enabled`; fora do Beta ela não roda, então o Beta
@@ -401,6 +419,15 @@ fn card(icon: &'static [u8], title: String, subtitle: Option<String>, right: Opt
                 .children(subtitle.map(|s| div().mt(px(3.)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(s))))
             .children(right))
         .child(div().px(px(22.)).pt(px(16.)).pb(px(22.)).child(body))
+}
+
+/// A ficha com × da página (horários, Ignorar): `remove` tira o item; `label` é o nome lido pelo leitor de tela no ×.
+fn removable_chip(id: SharedString, content: impl IntoElement, label: String, remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    div().flex().items_center().gap(px(4.)).pl(px(10.)).pr(px(6.)).py(px(4.)).rounded_full().bg(s2()).border_1().border_color(theme::border_strong())
+        .text_size(px(12.5)).text_color(theme::body_text())
+        .child(content)
+        .child(press(id, Look::Ghost).px(px(4.)).py_0().rounded_full().border_0().text_color(theme::faint()).accessibility_label(label).child("×")
+            .on_click(remove))
 }
 
 fn hint(text: String) -> Div { div().mt(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(text) }
@@ -693,11 +720,11 @@ impl Hangar {
         let Some((owner, owner_label, carried, off, back)) = self.assistant_owner().and_then(|m| {
             let settings = &m.status.ready()?.settings;
             let body = |patch: Value| settings_body(m.api_level, Some(settings), patch);
-            Some((m.api.clone(), m.label.clone(), carried_settings(settings), body(json!({ "enabled": false }))?, body(json!({ "enabled": true }))?))
+            Some((m.api.clone(), m.label.clone(), settings.clone(), body(json!({ "enabled": false }))?, body(json!({ "enabled": true }))?))
         }) else { return };
         let Some((api, beta, label, on)) = self.assistant.machines.iter().find(|m| m.key == to).and_then(|m| {
             let status = m.status.ready()?;
-            let mut patch = carried;
+            let mut patch = carried_settings(&carried, &status.settings);
             patch["enabled"] = json!(true);
             Some((m.api.clone(), status.settings.beta, m.label.clone(), settings_body(m.api_level, Some(&status.settings), patch)?))
         }) else { return };
@@ -769,8 +796,13 @@ impl Hangar {
                     _ => {}
                 }),
             ];
+            let ignore = cx.new(|cx| InputState::new(window, cx).placeholder(tr("assistant_watch_ignore_placeholder")));
+            let mut subscriptions = subscriptions;
+            subscriptions.push(cx.subscribe_in(&ignore, window, |this: &mut Self, _, event: &InputEvent, window, cx| if matches!(event, InputEvent::PressEnter { .. }) {
+                this.add_ignored(window, cx);
+            }));
             let page = &mut self.assistant.page;
-            (page.instructions, page.budget, page.new_time, page._subscriptions) = (Some(input), Some(budget), Some(time), subscriptions);
+            (page.instructions, page.budget, page.new_time, page.ignore_input, page._subscriptions) = (Some(input), Some(budget), Some(time), Some(ignore), subscriptions);
         }
         let Some((key, settings)) = self.page_machine().and_then(|m| Some((m.key.clone(), m.status.ready()?.settings.clone()))) else { return };
         // Outra máquina enche de novo; a mesma relida atualiza o campo que a pessoa não está mexendo.
@@ -889,6 +921,35 @@ impl Hangar {
         if days.contains(&day) { days.retain(|d| *d != day) } else { days.push(day) }
         days.sort();
         self.patch_page(Field::Weekdays, json!({ "weekdays": days }), After::Toast(tr("assistant_page_saved")), cx);
+    }
+
+    /// Um dos interruptores do "O que ele acompanha": `field` é o campo da configuração.
+    fn set_watch(&mut self, field: &'static str, on: bool, cx: &mut Context<Self>) {
+        self.patch_page(Field::Watch, json!({ field: on }), After::Toast(tr("assistant_page_saved")), cx);
+    }
+
+    fn set_pending_after(&mut self, hours: u32, cx: &mut Context<Self>) {
+        if self.page_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.pending_after_hours == hours) { return; }
+        self.patch_page(Field::Watch, json!({ "pending_after_hours": hours }), After::Toast(tr("assistant_page_saved")), cx);
+    }
+
+    /// Adicionar do "Ignorar": o que está no campo entra no fim da lista; repetido só limpa o campo.
+    fn add_ignored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.assistant.page.ignore_input.clone() else { return };
+        let Some(list) = self.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.ignored.clone()) else { return };
+        let typed = input.read(cx).value().to_string();
+        if typed.trim().is_empty() { return; }
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        match with_ignored(&list, &typed) {
+            Some(next) => self.patch_page(Field::Ignore, json!({ "ignored": next }), After::Toast(tr("assistant_page_saved")), cx),
+            None => cx.notify(),
+        }
+    }
+
+    fn remove_ignored(&mut self, item: String, cx: &mut Context<Self>) {
+        let Some(mut list) = self.page_machine().and_then(|m| m.status.ready()).map(|s| s.settings.ignored.clone()) else { return };
+        list.retain(|i| *i != item);
+        self.patch_page(Field::Ignore, json!({ "ignored": list }), After::Toast(tr("assistant_page_saved")), cx);
     }
 
     fn toggle_app(&mut self, id: String, use_it: bool, cx: &mut Context<Self>) {
@@ -1028,6 +1089,7 @@ impl Hangar {
         let stats = self.render_page_stats(status, wide, window, cx);
         let left = div().flex().flex_col().gap(px(24.)).min_w_0()
             .child(self.render_page_instructions(status, window, cx))
+            .child(self.render_page_watch(status, window, cx))
             .child(self.render_page_machines(key, window, cx))
             .child(self.render_page_apps(status, cx))
             .child(card(ICON_SHIELD, tr("assistant_page_can_title"), Some(tr("assistant_page_can_sub")), None, div().flex().flex_col().gap(px(8.))
@@ -1412,6 +1474,61 @@ impl Hangar {
                 .child(add))
     }
 
+    /// "O que ele acompanha": os três tipos de pendência, depois de quanto tempo sem resposta e o que ele não lê.
+    fn render_page_watch(&self, status: &Status, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let settings = &status.settings;
+        let weak = cx.entity().downgrade();
+        let line = |title: String, sub: String, right: AnyElement| div().flex().items_center().gap(px(12.)).py(px(12.))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+                .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(sub)))
+            .child(right);
+        let switches = [("watch_waiting", settings.watch_waiting), ("watch_promised", settings.watch_promised), ("watch_hangar", settings.watch_hangar)]
+            .into_iter().map(|(field, on)| {
+                let title = tr(&format!("assistant_{field}"));
+                let weak = weak.clone();
+                let switch = toggle(SharedString::from(format!("assistant-page-{field}")), on, false, title.clone(), window, cx,
+                    move |next, _, cx| { let _ = weak.update(cx, |this, cx| this.set_watch(field, next, cx)); });
+                line(title, tr(&format!("assistant_{field}_hint")), switch)
+            }).collect::<Vec<_>>();
+        let current = settings.pending_after_hours;
+        let after_weak = weak.clone();
+        let after = Button::new("assistant-page-watch-after").outline().small().rounded(px(99.))
+            .accessibility_label(tr("assistant_watch_after"))
+            .child(div().flex().items_center().gap(px(6.)).child(hours_label(current)).child(chrome::small_icon(IconName::ChevronDown, 13., theme::muted())))
+            .dropdown_menu(move |menu, _, _| PENDING_AFTER_HOURS.into_iter().fold(menu, |menu, hours| {
+                let weak = after_weak.clone();
+                menu.item(PopupMenuItem::new(hours_label(hours)).checked(hours == current)
+                    .on_click(move |_, _, cx| { let _ = weak.update(cx, |this, cx| this.set_pending_after(hours, cx)); }))
+            }));
+        let chips = settings.ignored.iter().map(|item| {
+            let remove = item.clone();
+            removable_chip(SharedString::from(format!("assistant-page-ignore-x-{item}")), item.clone(), tr("assistant_watch_ignore_remove").replace("{name}", item),
+                cx.listener(move |this, _, _, cx| this.remove_ignored(remove.clone(), cx)))
+        }).collect::<Vec<_>>();
+        let full = settings.ignored.len() >= IGNORED_MAX;
+        let add = if full {
+            Some(div().text_size(px(12.)).text_color(theme::faint()).child(tr("assistant_watch_ignore_full").replace("{n}", &IGNORED_MAX.to_string())).into_any_element())
+        } else {
+            self.assistant.page.ignore_input.clone().map(|input| div().flex().items_center().gap(px(6.))
+                .child(div().w(px(220.)).child(Input::new(&input).small().aria_label(tr("assistant_watch_ignore"))))
+                .child(press("assistant-page-ignore-add", Look::Plain).px(px(12.)).py(px(4.)).child(tr("assistant_watch_ignore_add"))
+                    .on_click(cx.listener(|this, _, window, cx| this.add_ignored(window, cx))))
+                .into_any_element())
+        };
+        let ignore = div().py(px(12.)).flex().flex_col().gap(px(8.))
+            .child(div().flex().flex_col()
+                .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("assistant_watch_ignore")))
+                .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr("assistant_watch_ignore_hint"))))
+            .when(!chips.is_empty(), |el| el.child(div().flex().flex_wrap().items_center().gap(px(6.)).children(chips)))
+            .children(add);
+        let rows: Vec<AnyElement> = switches.into_iter().map(IntoElement::into_any_element)
+            .chain([line(tr("assistant_watch_after"), tr("assistant_watch_after_hint"), after.into_any_element()).into_any_element(), ignore.into_any_element()])
+            .collect();
+        card(ICON_EYE, tr("assistant_watch_title"), None, None,
+            div().flex().flex_col().children(rows.into_iter().enumerate().map(|(n, row)| div().when(n > 0, |el| el.border_t_1().border_color(theme::border())).child(row))))
+    }
+
     fn render_page_when(&mut self, status: &Status, cx: &mut Context<Self>) -> Div {
         let settings = &status.settings;
         let page = &self.assistant.page;
@@ -1425,14 +1542,12 @@ impl Hangar {
             let entering = page.fresh_times.get(time).map_or(1., |at| motion::ASSISTANT_CHIP.ease(motion::ASSISTANT_CHIP.raw(*at)));
             let leaving = page.leaving_times.get(time).map_or(0., |at| motion::ASSISTANT_CHIP.ease(motion::ASSISTANT_CHIP.raw(*at)));
             let remove = time.clone();
-            div().flex().items_center().gap(px(4.)).pl(px(10.)).pr(px(6.)).py(px(4.)).rounded_full().bg(s2()).border_1()
-                .border_color(if n == 0 { theme::accent().opacity(0.55) } else { theme::border_strong() })
-                .text_size(px(12.5)).text_color(theme::body_text()).opacity(entering * (1. - leaving))
-                .child(div().id(SharedString::from(format!("assistant-page-time-{time}"))).child(time.clone())
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tr(if n == 0 { "assistant_page_time_summary" } else { "assistant_page_time_check" })).build(window, cx)))
-                .child(press(SharedString::from(format!("assistant-page-time-x-{time}")), Look::Ghost).px(px(4.)).py_0().rounded_full().border_0()
-                    .text_color(theme::faint()).accessibility_label(tr("assistant_page_time_remove").replace("{hora}", time)).child("×")
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_time(remove.clone(), cx))))
+            let label = div().id(SharedString::from(format!("assistant-page-time-{time}"))).child(time.clone())
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tr(if n == 0 { "assistant_page_time_summary" } else { "assistant_page_time_check" })).build(window, cx));
+            removable_chip(SharedString::from(format!("assistant-page-time-x-{time}")), label, tr("assistant_page_time_remove").replace("{hora}", time),
+                cx.listener(move |this, _, _, cx| this.remove_time(remove.clone(), cx)))
+                .when(n == 0, |el| el.border_color(theme::accent().opacity(0.55)))
+                .opacity(entering * (1. - leaving))
         }).collect::<Vec<_>>();
         let add = if page.adding_time {
             page.new_time.clone().map(|input| div().w(px(84.)).child(Input::new(&input).small().rounded_full()).into_any_element())
@@ -1564,8 +1679,9 @@ fn capitalize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, After, Failure, Field, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write, activity_line, apply_patch,
-        carried_settings, days_hint, next_round, off_outcome, reading_list, refresh, restored, settings_body, tr, with_pending};
+    use super::{Activity, After, Failure, Field, IGNORED_ITEM_MAX, IGNORED_MAX, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write,
+        activity_line, apply_patch, carried_settings, days_hint, hours_label, next_round, off_outcome, reading_list, refresh, restored, settings_body, tr,
+        with_ignored, with_pending};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
     use serde_json::json;
@@ -1614,12 +1730,37 @@ mod tests {
     fn moving_carries_the_owner_settings() {
         let settings = Settings { times: vec!["08:00".into()], weekdays: vec![1, 2], model: "opus".into(), budget_usd: 0.8,
             instructions: "curto".into(), excluded_integrations: vec!["slack".into()], ..Settings::default() };
-        let carried = carried_settings(&settings);
+        let carried = carried_settings(&settings, &Settings::default());
         let moved = apply_patch(&Settings::default(), &carried).expect("vira configuração");
         assert_eq!((moved.times, moved.weekdays, moved.model, moved.instructions, moved.excluded_integrations),
             (settings.times, settings.weekdays, settings.model, settings.instructions, settings.excluded_integrations));
         assert!((moved.budget_usd - 0.8).abs() < f64::EPSILON);
         assert!(carried.get("enabled").is_none() && carried.get("notes").is_none(), "ligar é de quem liga; notas não vão pelo PUT");
+        assert!(["beta", "enabled_at", "configured"].iter().all(|key| carried.get(key).is_none()), "o que o servidor controla fica");
+    }
+
+    #[test]
+    fn assistant_watch_choices_move_with_the_owner_and_patch_alone() {
+        let settings = Settings { watch_promised: false, pending_after_hours: 8, ignored: vec!["#alertas".into()], ..Settings::default() };
+        let moved = apply_patch(&Settings::default(), &carried_settings(&settings, &Settings::default())).expect("vira configuração");
+        assert_eq!((moved.watch_waiting, moved.watch_promised, moved.watch_hangar, moved.pending_after_hours, moved.ignored),
+            (true, false, true, 8, vec!["#alertas".to_owned()]));
+        let next = apply_patch(&settings, &serde_json::json!({ "watch_hangar": false })).expect("junta");
+        assert!(!next.watch_hangar && !next.watch_promised && next.pending_after_hours == 8, "só o interruptor mexido muda");
+        assert_eq!(hours_label(1), tr("assistant_watch_hours_one"));
+        assert_eq!(hours_label(4), tr("assistant_watch_hours").replace("{n}", "4"));
+    }
+
+    #[test]
+    fn assistant_ignored_list_refuses_blank_repeated_and_overflow() {
+        let list = vec!["#alertas".to_owned()];
+        assert_eq!(with_ignored(&list, "  @bot alerta "), Some(vec!["#alertas".to_owned(), "@bot alerta".to_owned()]));
+        assert_eq!(with_ignored(&list, "#ALERTAS"), None, "maiúsculas não fazem outro item");
+        assert_eq!(with_ignored(&list, "   "), None);
+        let long = "x".repeat(IGNORED_ITEM_MAX + 10);
+        assert_eq!(with_ignored(&[], &long).map(|l| l[0].chars().count()), Some(IGNORED_ITEM_MAX));
+        let full: Vec<String> = (0..IGNORED_MAX).map(|n| format!("#c{n}")).collect();
+        assert_eq!(with_ignored(&full, "#outro"), None);
     }
 
     #[test]

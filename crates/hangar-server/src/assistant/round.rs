@@ -24,6 +24,8 @@ pub const ROUND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const IMAGES_MAX: usize = 5;
 const MESSAGES_IN_PROMPT: usize = 30;
 const FOLDERS_IN_PROMPT: usize = 20;
+/// Dispensadas que o pedido lembra ao modelo.
+const DISMISSED_IN_PROMPT: usize = 30;
 /// Nome do servidor no `--mcp-config`: as ferramentas chegam ao modelo como `mcp__assistant__<nome>`.
 const MCP_PREFIX: &str = "mcp__assistant__";
 
@@ -190,8 +192,10 @@ pub async fn run_round(
     let stopped = matches!(outcome, Outcome::Stopped);
     let mut writes = st.assistant.end_round(&round.id).unwrap_or_default();
     let end = now + chrono::Duration::from_std(clock.elapsed()).unwrap_or_default();
+    // Decidido pelo que a rodada deixou na conversa, já no banco: sem nada dela, "nada novo" ou o que não leu.
+    let quiet = (matches!(outcome, Outcome::Done) && !writes.acted).then(|| unwritten(&writes));
     let (status, note) = match outcome {
-        Outcome::Done => (RoundStatus::Done, (writes.messages == 0).then(|| unwritten(&writes))),
+        Outcome::Done => (RoundStatus::Done, None),
         Outcome::Limited => (RoundStatus::Limited, Some((MessageKind::System,
             "Todas as contas Claude estão no limite de uso. O Assistente tenta de novo no próximo horário.".to_owned()))),
         Outcome::Stopped => (RoundStatus::Failed, Some((MessageKind::System, "Rodada interrompida.".to_owned()))),
@@ -206,6 +210,14 @@ pub async fn run_round(
     let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
     let round_id = round.id.clone();
     let finished = blocking(move || {
+        let note = match quiet.map(|quiet| (store.round_wrote(&round_id), quiet)) {
+            None => note,
+            Some((Ok(wrote), quiet)) => (!wrote).then_some(quiet),
+            Some((Err(error), _)) => {
+                tracing::warn!(code = error.code, detail = ?error.detail, round = %round_id, "rodada do Assistente sem saber se escreveu; sem linha de fim");
+                None
+            }
+        };
         if let Some((kind, text)) = note
             && let Err(error) = store.add_message(kind, &text, Some(&round_id), None, end)
         {
@@ -278,10 +290,11 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         } else {
             (Vec::new(), 0)
         };
-        Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?))
+        Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?, store.tracked_pendings(now)?,
+            store.dismissed_pendings(DISMISSED_IN_PROMPT)?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, left_out, cards, last_summary) = match read {
+    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -325,8 +338,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         trigger: round.trigger,
         since,
         now: local_now,
-        notes: &settings.notes,
-        instructions: &settings.instructions,
+        settings: &settings,
         messages: &messages,
         cards: &cards,
         folders: machine.folders.as_deref(),
@@ -335,6 +347,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         morning: is_morning(round.trigger, last_summary.as_slice(), local_now),
         images: &attached.images,
         unopened: &attached.unopened,
+        pendings: &pendings,
+        dismissed: &dismissed,
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
@@ -560,6 +574,36 @@ impl Host for ServerHost {
     }
 }
 
+/// Teto da espera pelo próximo fim de adiamento: o relógio da máquina pode mudar no meio.
+const SNOOZE_WAIT_MAX: Duration = Duration::from_secs(60 * 60);
+const SNOOZE_RETRY: Duration = Duration::from_secs(60);
+
+/// O adiamento vence mesmo sem ninguém ler as pendências: acorda no próximo `snooze_until` e roda o vencimento, que
+/// avisa as telas. Uma pendência que muda (outro adiamento) refaz a conta.
+async fn wake_snoozed(st: Arc<AppState>, store: Arc<Store>) {
+    let mut changed = st.assistant.pendings_changed();
+    loop {
+        let read = store.clone();
+        let wait = match blocking(move || read.next_snooze_end()).await {
+            Ok(next) => next.map_or(SNOOZE_WAIT_MAX, |at| (at - Utc::now()).to_std().unwrap_or_default().min(SNOOZE_WAIT_MAX)),
+            Err(error) => {
+                tracing::warn!(code = "assistant_snooze_wake_failed", detail = ?error.detail, "próximo fim de adiamento ilegível; tenta de novo depois");
+                SNOOZE_RETRY
+            }
+        };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            _ = changed.changed() => continue,
+        }
+        let expire = store.clone();
+        if let Err(error) = blocking(move || expire.expire_due(Utc::now())).await {
+            tracing::warn!(code = "assistant_snooze_wake_failed", detail = ?error.detail, "adiamento vencido não voltou a aberto");
+            // O vencido segue no passado: sem a pausa, a volta seguinte tentaria na hora, sem fim.
+            tokio::time::sleep(SNOOZE_RETRY).await;
+        }
+    }
+}
+
 /// Espera entre as tentativas de abrir o banco na subida: começa em 5 s e dobra até 5 min.
 const OPEN_RETRY_FIRST: Duration = Duration::from_secs(5);
 const OPEN_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
@@ -580,6 +624,7 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 }
             }
         };
+        tokio::spawn(wake_snoozed(st.clone(), store.clone()));
         let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
         let (handle, dispatcher) = Dispatcher::new(store, host);
         let _ = st.assistant.dispatch.set(handle);
