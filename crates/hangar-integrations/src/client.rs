@@ -345,20 +345,25 @@ impl McpClientManager {
     }
 
     /// E-mail da conta Google de uma integração pelo app do Hangar, lido no userinfo com o token do cofre e gravado se
-    /// ele ainda for o atual; `None` sem token ou sem resposta do Google, porque o rótulo é só exibição.
-    pub async fn google_account_label(&self, config: &IntegrationConfig) -> Option<String> {
+    /// ele ainda for o atual; `None` sem token ou sem resposta do Google, porque o rótulo é só exibição. Só a renovação
+    /// recusada vira erro: o login caiu e o Testar não pode dizer que está pronto.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::AuthExpired`] quando o userinfo recusa o token e a renovação também é recusada.
+    pub async fn google_account_label(&self, config: &IntegrationConfig) -> Result<Option<String>, ClientError> {
         let secrets = match self.inner.secrets.get(&config.id).await {
             Ok(secrets) => secrets.unwrap_or_default(),
             Err(error) => {
                 tracing::warn!(%error, "não deu para ler o token para o nome da conta Google");
-                return None;
+                return Ok(None);
             }
         };
         let auth = match builtin_auth(config, &secrets, None, self.inner.refresher.clone()) {
             Ok(auth) => auth,
             Err(error) => {
                 tracing::warn!(%error, "sem token para o nome da conta Google");
-                return None;
+                return Ok(None);
             }
         };
         let api = &self.inner.builtin;
@@ -369,22 +374,26 @@ impl McpClientManager {
             Err(UserinfoFailure::Unauthorized) => {
                 let Some(refresher) = auth.refresher else {
                     tracing::warn!("userinfo do Google recusou o token e não há quem o renove; a conta fica sem nome");
-                    return None;
+                    return Ok(None);
                 };
                 match refresher.refresh(&config.id).await {
                     Ok(fresh) => token = Zeroizing::new(fresh),
+                    Err(error @ ClientError::AuthExpired(_)) => return Err(error),
                     Err(error) => {
                         tracing::warn!(%error, "não deu para renovar o token para o nome da conta Google");
-                        return None;
+                        return Ok(None);
                     }
                 }
-                crate::builtin::google_account_label(api, &token).await.ok()?
+                match crate::builtin::google_account_label(api, &token).await {
+                    Ok(label) => label,
+                    Err(_) => return Ok(None),
+                }
             }
-            Err(UserinfoFailure::Other) => return None,
+            Err(UserinfoFailure::Other) => return Ok(None),
         };
         let registry = self.inner.registry.clone();
         save_account_label(registry, &self.inner.secrets, &config.id, token, Some(label.clone())).await;
-        Some(label)
+        Ok(Some(label))
     }
 
     /// Lista os `integration_id` com conexão atualmente ativa em memória.

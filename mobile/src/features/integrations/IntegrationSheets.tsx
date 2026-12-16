@@ -38,7 +38,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 /**
  * Aviso do Google à espera de login: no app do Hangar, o do "app não verificado" e a saída pelo projeto próprio; no
- * projeto próprio vencido, o dos 7 dias do modo Testing. A mesma regra do desktop (`google_hint_key`).
+ * projeto próprio vencido, o do modo Testing. A mesma regra do desktop (`google_hint_key`).
  */
 function googleHint(view: IntegrationView): string | null {
   if (isGoogleHangarApp(view.preset, view.auth.kind)) {

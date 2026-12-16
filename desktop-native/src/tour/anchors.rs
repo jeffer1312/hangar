@@ -98,9 +98,12 @@ const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, CREATE_DIALOG_ONLY];
 /// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
 pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }
 
-/// A posição das abas só chega no quadro seguinte ao de abrir o Status.
-pub(crate) fn dismiss_missing_news(id: &str, status_available: bool) -> bool {
-    matches!(id, MEMORY_SEMANTIC | MEMORY_SYNC | MEMORY_TEAM) || (id == STATUS_TABS && !status_available)
+/// A posição das abas só chega no quadro seguinte ao de abrir o Status. O cartão do Google de um clique só existe
+/// quando o servidor o oferece: com o catálogo já carregado sem ele, a novidade sai da fila.
+pub(crate) fn dismiss_missing_news(id: &str, status_available: bool, google_card_missing: bool) -> bool {
+    matches!(id, MEMORY_SEMANTIC | MEMORY_SYNC | MEMORY_TEAM)
+        || (id == STATUS_TABS && !status_available)
+        || (id == GOOGLE_APP && google_card_missing)
 }
 
 /// A entrada Empresa em Configurações (diretório da equipe e convites no Hangar Connect).
@@ -160,12 +163,18 @@ mod tests {
 
     #[test]
     fn status_news_waits_for_layout_but_does_not_block_other_tips_after_leaving() {
-        assert!(!dismiss_missing_news(STATUS_TABS, true));
-        assert!(dismiss_missing_news(STATUS_TABS, false));
-        assert!(!dismiss_missing_news(HEALTH_ICON, false));
+        assert!(!dismiss_missing_news(STATUS_TABS, true, false));
+        assert!(dismiss_missing_news(STATUS_TABS, false, false));
+        assert!(!dismiss_missing_news(HEALTH_ICON, false, true));
         for id in [MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM] {
-            assert!(dismiss_missing_news(id, false));
+            assert!(dismiss_missing_news(id, false, false));
         }
+    }
+
+    #[test]
+    fn google_news_waits_for_the_catalog_and_leaves_when_the_card_is_not_served() {
+        assert!(!dismiss_missing_news(GOOGLE_APP, true, false));
+        assert!(dismiss_missing_news(GOOGLE_APP, true, true));
     }
 
     #[test]

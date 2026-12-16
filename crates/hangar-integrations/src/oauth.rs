@@ -527,6 +527,13 @@ impl OAuthManager {
                 if let Err(err) = ensure_oauth_config_matches(&current_cfg, expected_fp) {
                     return Ok(Err(err));
                 }
+                // O nome gravado é da conta do login anterior: some junto com a troca do token, para não sobreviver
+                // a uma parada antes do rótulo novo.
+                if current_cfg.account_label.is_some()
+                    && let Err(err) = registry.set_account_label(&check_id, None)
+                {
+                    return Ok(Err(OAuthError::Registry(err)));
+                }
                 let secrets = slot.get_or_insert_with(IntegrationSecrets::default);
                 secrets.oauth = Some(OAuthTokens {
                     access_token: Zeroizing::new(token.access_token),

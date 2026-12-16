@@ -136,11 +136,7 @@ pub fn catalog() -> &'static [CatalogPreset] {
     })
 }
 
-/// Catálogo servido aos clientes, com os presets escondidos marcados, como a pessoa deve segui-lo nesta máquina: no
-/// guia de quem exige redirecionamento local, o `<porta>` do texto vira a porta do servidor e `redirect_uri` traz o
-/// endereço pronto para copiar. Porta 0 (ainda não ligada) devolve o catálogo como está. O app do Hangar sem serviço
-/// nativo sai sem `hangar_app` (o desktop publicado exige `service` nele e derrubaria o catálogo inteiro), e só quando
-/// o build tem o segredo do cliente.
+/// Catálogo servido aos clientes, com o guia de redirecionamento local na porta do servidor (porta 0: como está).
 pub fn catalog_for_port(port: u16) -> Vec<CatalogPreset> {
     served_presets(catalog(), port)
 }
@@ -231,7 +227,8 @@ fn served_presets(presets: &[CatalogPreset], port: u16) -> Vec<CatalogPreset> {
                 }
                 guide.redirect_uri = Some(crate::oauth::loopback_redirect_uri(Some(&preset.id), port));
             }
-            // Campo a campo para o segredo do cliente nunca ser copiado: só o app com serviço nativo sai.
+            // Campo a campo para o segredo do cliente nunca ser copiado. O app sem serviço nativo (Google) sai sem
+            // `hangar_app`: o desktop publicado exige `service` nele e derrubaria o catálogo inteiro.
             Some(CatalogPreset {
                 id: preset.id.clone(),
                 name: preset.name.clone(),

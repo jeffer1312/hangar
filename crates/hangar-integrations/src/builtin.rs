@@ -25,8 +25,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const GOOGLE_USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const MAX_USERINFO_BYTES: usize = 64 * 1024;
 
-/// Prazo da consulta do nome da conta: os clientes dão 30 s ao callback inteiro, e sem rótulo a tempo o Testar
-/// grava depois.
+/// Prazo curto da consulta do nome da conta, para não atrasar o callback; sem rótulo a tempo, o Testar grava depois.
 pub(crate) const ACCOUNT_LABEL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Erro MCP do serviço nativo quando o login caiu; o gerenciador o traduz em [`ClientError::AuthExpired`].

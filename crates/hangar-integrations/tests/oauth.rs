@@ -4317,7 +4317,7 @@ async fn google_app_login_works_without_userinfo_and_the_test_fills_the_email_la
     google.lock().unwrap().userinfo_down = false;
     let clients = env.client_manager(oauth).with_builtin_api(BuiltinApi::with_google_base(&base, Some(GOOGLE_APP_SECRET)));
     let cfg = env.registry.get("gmail").unwrap().unwrap();
-    assert_eq!(clients.google_account_label(&cfg).await.as_deref(), Some("pessoa@gmail.com"));
+    assert_eq!(clients.google_account_label(&cfg).await.unwrap().as_deref(), Some("pessoa@gmail.com"));
     assert_eq!(env.registry.get("gmail").unwrap().unwrap().account_label.as_deref(), Some("pessoa@gmail.com"));
     assert_eq!(google.lock().unwrap().userinfo_bearers.last().map(String::as_str), Some("Bearer ya29.primeiro"));
 }
@@ -4363,8 +4363,41 @@ async fn google_app_account_label_renews_an_expired_token_once() {
         .with_builtin_api(BuiltinApi::with_google_base(&base, Some(GOOGLE_APP_SECRET)));
 
     let cfg = env.registry.get("gmail").unwrap().unwrap();
-    assert_eq!(clients.google_account_label(&cfg).await.as_deref(), Some("pessoa@gmail.com"));
+    assert_eq!(clients.google_account_label(&cfg).await.unwrap().as_deref(), Some("pessoa@gmail.com"));
     let bearers = google.lock().unwrap().userinfo_bearers.clone();
     assert_eq!(bearers[bearers.len() - 2..], ["Bearer ya29.primeiro".to_owned(), "Bearer ya29.renovado".to_owned()]);
     assert_eq!(env.registry.get("gmail").unwrap().unwrap().account_label.as_deref(), Some("pessoa@gmail.com"));
+}
+
+#[tokio::test]
+async fn google_app_account_label_reports_a_refused_renewal() {
+    let (env, oauth, google, base) = google_app_logged_in("gmail").await;
+    env.registry.set_account_label("gmail", None).unwrap();
+    {
+        let mut google = google.lock().unwrap();
+        google.expired_bearer = Some("Bearer ya29.primeiro".to_owned());
+        google.refresh_revoked = true;
+    }
+    let clients = env
+        .client_manager(Arc::new(oauth))
+        .with_builtin_api(BuiltinApi::with_google_base(&base, Some(GOOGLE_APP_SECRET)));
+
+    let cfg = env.registry.get("gmail").unwrap().unwrap();
+    let err = clients.google_account_label(&cfg).await.unwrap_err();
+    assert!(matches!(err, ClientError::AuthExpired(_)), "o Testar não pode dizer pronto: {err:?}");
+}
+
+#[tokio::test]
+async fn google_app_reconnect_drops_the_previous_account_name() {
+    let (env, oauth, google, _base) = google_app_logged_in("gmail").await;
+    assert_eq!(env.registry.get("gmail").unwrap().unwrap().account_label.as_deref(), Some("pessoa@gmail.com"));
+
+    google.lock().unwrap().userinfo_down = true;
+    let (state, _) = start_google_app_login(&oauth, "gmail").await;
+    oauth.handle_callback(&state, Some("google-code"), None, None).await.unwrap();
+    assert_eq!(
+        env.registry.get("gmail").unwrap().unwrap().account_label,
+        None,
+        "sem o e-mail do login novo, o da conta anterior não fica"
+    );
 }

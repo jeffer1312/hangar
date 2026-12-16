@@ -769,6 +769,11 @@ impl IntegrationsPage {
         let _ = self.next_tools_seq(id);
     }
 
+    /// O catálogo já chegou e não traz o preset: a novidade que aponta para o cartão dele não tem onde aparecer.
+    pub(crate) fn catalog_lacks(&self, preset_id: &str) -> bool {
+        matches!(&self.catalog, Some(Ok(presets)) if !presets.iter().any(|preset| preset.id == preset_id))
+    }
+
     fn preset_for(&self, preset_id: Option<&str>) -> Option<CatalogPreset> {
         let id = preset_id?;
         self.catalog
@@ -4002,7 +4007,7 @@ fn is_google_hangar_app(preset: Option<&str>, hangar_app: bool) -> bool {
 }
 
 /// Aviso do Google à espera de login: no app do Hangar, o do "app não verificado" e a saída pelo projeto próprio; no
-/// projeto próprio vencido, o dos 7 dias do modo Testing. A mesma regra do Expo (`IntegrationSheets`).
+/// projeto próprio vencido, o do modo Testing. A mesma regra do Expo (`IntegrationSheets`).
 fn google_hint_key(preset: Option<&str>, hangar_app: bool, status: IntegrationStatus) -> Option<&'static str> {
     if is_google_hangar_app(preset, hangar_app) {
         return matches!(status, IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired)

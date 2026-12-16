@@ -1430,7 +1430,10 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
         Transport::RemoteHttp { .. }
             if matches!(config.auth, AuthConfig::OAuthHangarApp) && config.account_label.is_none() =>
         {
-            state.integrations.clients.google_account_label(&config).await
+            match state.integrations.clients.google_account_label(&config).await {
+                Ok(label) => label,
+                Err(err) => return client_error(state, id, err),
+            }
         }
         _ => config.account_label.clone(),
     };
