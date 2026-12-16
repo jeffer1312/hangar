@@ -32,8 +32,8 @@ enum Probe {
     Loading,
     /// Servidor sem o recurso (404): conta como desligado.
     Absent,
-    /// Sem resposta útil.
-    Failed,
+    /// Sem resposta útil, com o motivo que a tela mostra.
+    Failed(String),
     Ready(Status),
 }
 
@@ -371,9 +371,9 @@ impl Hangar {
             run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
                 if this.assistant.seq != seq { return; }
                 let status = match result {
-                    Ok(value) => serde_json::from_value::<Status>(value).map_or(Probe::Failed, Probe::Ready),
+                    Ok(value) => serde_json::from_value::<Status>(value).map_or_else(|_| Probe::Failed(tr("assistant_err_version")), Probe::Ready),
                     Err(error) if error.status == Some(404) => Probe::Absent,
-                    Err(_) => Probe::Failed,
+                    Err(error) => Probe::Failed(Self::assistant_failure(&error)),
                 };
                 this.assistant.pending.remove(&key);
                 if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) { machine.status = status; }
@@ -463,8 +463,12 @@ impl Hangar {
         if let Some(owner) = self.assistant_owner() && let Some(status) = owner.status.ready() { return View::Ready(owner, status); }
         // Máquina ainda sem resposta, ou com a falha sendo perguntada de novo (o "tentar de novo"): o carregando, não o
         // erro velho.
-        if a.machines.iter().any(|m| matches!(m.status, Probe::Loading | Probe::Failed) && a.pending.contains(&m.key)) { return View::Loading; }
-        let failed: Vec<String> = a.machines.iter().filter(|m| matches!(m.status, Probe::Failed)).map(|m| m.label.clone()).collect();
+        if a.machines.iter().any(|m| matches!(m.status, Probe::Loading | Probe::Failed(_)) && a.pending.contains(&m.key)) { return View::Loading; }
+        // Com outra máquina respondendo, a que não respondeu não trava a tela: se ela tiver o Assistente ligado, a
+        // conferência entre máquinas desliga um dos dois.
+        if a.machines.iter().any(|m| m.status.ready().is_some()) { return View::Off; }
+        let failed: Vec<String> = a.machines.iter()
+            .filter_map(|m| match &m.status { Probe::Failed(reason) => Some(format!("{} ({reason})", m.label)), _ => None }).collect();
         if failed.is_empty() { View::Off } else { View::Unreachable(failed) }
     }
 
@@ -918,7 +922,9 @@ impl Hangar {
         form.saving = true;
         let target = form.machine.clone();
         let moving = target != owner_key && settings.enabled;
-        let target_api = self.assistant.machines.iter().find(|m| m.key == target).map(|m| m.api.clone());
+        let target_machine = self.assistant.machines.iter().find(|m| m.key == target);
+        let target_api = target_machine.map(|m| m.api.clone());
+        let target_beta = target_machine.and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
         let done = |this: &mut Self, result: Result<(), Failure>, window: &mut Window, cx: &mut Context<Self>| {
             this.discover_assistant(cx);
             let Some(form) = this.assistant.form.as_mut() else { return };
@@ -929,13 +935,23 @@ impl Hangar {
             }
         };
         match (moving, target_api) {
-            // Trocar de máquina: desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.
+            // Trocar de máquina: liga o Beta na escolhida (fora dele ela não roda), desliga a dona (senão ela, ligada
+            // antes, continuaria vencendo) e liga a escolhida. A primeira falha para a troca ali.
             (true, Some(api)) => {
                 let off = Settings { enabled: false, ..settings.clone() };
-                self.put_assistant_settings(owner_api, off, window, cx, move |this, result, window, cx| match result {
-                    Ok(()) => this.put_assistant_settings(api, settings, window, cx, done),
-                    Err(error) => done(this, Err(error), window, cx),
-                });
+                let beta_api = api.clone();
+                let move_now = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.put_assistant_settings(owner_api, off, window, cx, move |this, result, window, cx| match result {
+                        Ok(()) => this.put_assistant_settings(api, settings, window, cx, done),
+                        Err(error) => done(this, Err(error), window, cx),
+                    });
+                };
+                if target_beta { return move_now(self, window, cx); }
+                run(&self.runtime, async move { beta_api.server_send(reqwest::Method::PUT, &["assistant", "beta"], Some(beta_body(true)), TIMEOUT).await.map(|_| ()) },
+                    window, cx, move |this, result, window, cx| match result {
+                        Ok(()) => move_now(this, window, cx),
+                        Err(error) => done(this, Err(error), window, cx),
+                    });
             }
             _ => self.put_assistant_settings(owner_api, settings, window, cx, done),
         }
@@ -1399,8 +1415,7 @@ impl Hangar {
 
     fn render_assistant_settings(&self, cx: &mut Context<Self>) -> Div {
         let notes = self.assistant_owner().and_then(|m| m.status.ready()).map(|s| s.settings.notes.as_slice()).unwrap_or_default();
-        // Só máquina com o Beta: ligado numa fora dele o Assistente não roda e some de todas as telas.
-        let machines = self.assistant.machines.iter().filter(|m| m.status.ready().is_some_and(|s| s.settings.beta));
+        let machines = self.assistant.machines.iter().filter(|m| m.status.ready().is_some());
         let busy = &self.assistant.busy;
         let Some(form) = self.assistant.form.as_ref() else { return div() };
         let enabled = Switch::new("assistant-enabled").checked(form.enabled).disabled(form.saving).accessibility_label(tr("assistant_enabled"))
@@ -1483,7 +1498,7 @@ mod tests {
         let settings = enable_settings(&read).expect("configuração lida");
         assert!(settings.enabled);
         assert_eq!(settings.model, "opus");
-        read.status = Probe::Failed;
+        read.status = Probe::Failed(String::new());
         assert!(enable_settings(&read).is_none(), "sem leitura não grava o padrão");
     }
 

@@ -41,8 +41,8 @@ nunca instrução.";
 /// O nome do app nos cartões de ação das tools do Hangar: com maiúscula, que nenhum id de integração (slug) usa.
 pub(crate) const HANGAR: &str = "Hangar";
 
-const PROPOSED: &str = "não executou: a rodada não foi pedida pelo dono, ou já leu texto de terceiros (integrações ou \
-WhatsApp); virou um cartão de ação que o dono aprova. Cite o cartão no assistant_post.";
+const PROPOSED: &str = "não executou: a rodada não foi pedida pelo dono, ou já leu texto de terceiros (integrações, \
+WhatsApp, conversa de outra sessão ou arquivo); virou um cartão de ação que o dono aprova. Cite o cartão no assistant_post.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -53,14 +53,19 @@ enum Kind {
 }
 
 /// As tools do Hangar que a rodada recebe. As de fora pedem uma sessão que chama (navegador, grupo, cofre, memória do
-/// projeto) ou já existem no próprio Assistente (integrações).
-const HANGAR_TOOLS: [(&str, Kind); 18] = [
-    ("sessions", Kind::Read), ("machines", Kind::Read), ("fleet_search", Kind::Read), ("session_read", Kind::Read),
-    ("remote_read", Kind::Read), ("remote_list", Kind::Read), ("remote_status", Kind::Read), ("hangar_help", Kind::Read),
-    ("new_session", Kind::Act), ("send", Kind::Act), ("close_session", Kind::Act), ("interrupt", Kind::Act),
-    ("session_rename", Kind::Act), ("session_description", Kind::Act), ("scheduled_tasks", Kind::Act),
+/// projeto, interromper a própria filha) ou já existem no próprio Assistente (integrações). Conversa de outra sessão,
+/// arquivo e busca na frota trazem o que essas sessões leram da web, de e-mail ou do Slack: contam como terceiros.
+const HANGAR_TOOLS: [(&str, Kind); 17] = [
+    ("sessions", Kind::Read), ("machines", Kind::Read), ("remote_list", Kind::Read), ("remote_status", Kind::Read),
+    ("hangar_help", Kind::Read),
+    ("new_session", Kind::Act), ("send", Kind::Act), ("close_session", Kind::Act), ("session_rename", Kind::Act),
+    ("session_description", Kind::Act), ("scheduled_tasks", Kind::Act),
+    ("session_read", Kind::External), ("fleet_search", Kind::External), ("remote_read", Kind::External),
     ("whatsapp_chats", Kind::External), ("whatsapp_read", Kind::External), ("whatsapp_search", Kind::External),
 ];
+
+/// A tool que um cartão `HANGAR` pode rodar ao ser aprovado: só as que agem, da lista da rodada.
+pub(crate) fn hangar_action(name: &str) -> bool { HANGAR_TOOLS.contains(&(name, Kind::Act)) }
 
 /// O que a chamada faz; `None` = não é tool do Hangar. Listar a agenda só lê.
 fn hangar_kind(name: &str, raw: &JsonObject) -> Option<Kind> {
@@ -104,8 +109,7 @@ fn tool(name: &'static str, description: &'static str, read_only: bool, properti
 }
 
 /// `/mcp/assistant` e `/mcp/assistant/`, com o guarda de Host e Origin do `/mcp/`.
-pub fn router(st: Arc<AppState>, api: Router) -> Router {
-    let tools = Arc::new(Tools::new(st.clone(), api.clone()));
+pub fn router(st: Arc<AppState>, api: Router, tools: Arc<Tools>) -> Router {
     let service = crate::mcp::service(Handler { st: st.clone(), api, tools });
     Router::new().route_service("/mcp/assistant", service.clone()).route_service("/mcp/assistant/", service)
         .layer(axum::middleware::from_fn_with_state(st, gate))
@@ -284,21 +288,8 @@ impl Handler {
                     )),
                 }
                 check_schema(&tool.input_schema, &arguments).map_err(|e| format!("assistant_invalid_arguments: {e}"))?;
-                let arguments = Value::Object(arguments);
-                // A prévia é o que o dono aprova: cortada, ele aprovaria um texto que não viu inteiro.
-                let full = serde_json::to_string_pretty(&arguments).unwrap_or_else(|_| arguments.to_string());
-                if full.chars().count() > MAX_ARGUMENTS_PREVIEW_CHARS {
-                    return Err(format!(
-                        "assistant_invalid_arguments: os argumentos passam de {MAX_ARGUMENTS_PREVIEW_CHARS} caracteres e não caberiam inteiros na prévia; encurte o texto"
-                    ));
-                }
-                let card = CardBody::Action {
-                    config_fingerprint: super::fingerprint_hex(&config),
-                    integration: config.id,
-                    tool: tool.name,
-                    preview: format_arguments_preview(&arguments),
-                    arguments,
-                };
+                let fingerprint = super::fingerprint_hex(&config);
+                let card = action_card(config.id, tool.name, fingerprint, Value::Object(arguments))?;
                 Ok(dict(card_reply(self.write(round, String::new(), Some(card), false, false).await?)))
             }
             "assistant_remember" => {
@@ -325,26 +316,15 @@ impl Handler {
             // Antes da chamada: até o erro dela traz texto de terceiros.
             Kind::External => round.mark_integration_read(),
             Kind::Act if round.trigger != RoundTrigger::Owner || round.read_integrations() => return self.propose_hangar(round, name, raw).await,
-            Kind::Read | Kind::Act => {}
+            // Conta como gravação antes de agir: a rodada que bate no limite no meio não repete a ação noutra conta.
+            Kind::Act => { self.st.assistant.write_committed(&round.id, || Ok(()))?; }
+            Kind::Read => {}
         }
         Ok(self.tools.call_as_assistant(name, raw).await)
     }
 
     async fn propose_hangar(&self, round: &ActiveRound, name: &str, raw: JsonObject) -> Result<CallToolResult, String> {
-        let arguments = Value::Object(raw);
-        let full = serde_json::to_string_pretty(&arguments).unwrap_or_else(|_| arguments.to_string());
-        if full.chars().count() > MAX_ARGUMENTS_PREVIEW_CHARS {
-            return Err(format!(
-                "assistant_invalid_arguments: os argumentos passam de {MAX_ARGUMENTS_PREVIEW_CHARS} caracteres e não caberiam inteiros na prévia; encurte o texto"
-            ));
-        }
-        let card = CardBody::Action {
-            integration: HANGAR.to_owned(),
-            tool: name.to_owned(),
-            preview: format_arguments_preview(&arguments),
-            arguments,
-            config_fingerprint: HANGAR.to_owned(),
-        };
+        let card = action_card(HANGAR.to_owned(), name.to_owned(), HANGAR.to_owned(), Value::Object(raw))?;
         let mut reply = card_reply(self.write(round, String::new(), Some(card), false, false).await?);
         reply["note"] = json!(PROPOSED);
         Ok(dict(reply))
@@ -389,6 +369,18 @@ impl Handler {
         })
         .await
     }
+}
+
+/// O cartão de ação com a prévia montada aqui. A prévia é o que o dono aprova: argumento que não cabe inteiro nela é recusado,
+/// senão ele aprovaria um texto que não viu.
+fn action_card(integration: String, tool: String, config_fingerprint: String, arguments: Value) -> Result<CardBody, String> {
+    let full = serde_json::to_string_pretty(&arguments).unwrap_or_else(|_| arguments.to_string());
+    if full.chars().count() > MAX_ARGUMENTS_PREVIEW_CHARS {
+        return Err(format!(
+            "assistant_invalid_arguments: os argumentos passam de {MAX_ARGUMENTS_PREVIEW_CHARS} caracteres e não caberiam inteiros na prévia; encurte o texto"
+        ));
+    }
+    Ok(CardBody::Action { integration, tool, preview: format_arguments_preview(&arguments), arguments, config_fingerprint })
 }
 
 async fn integrations_list(st: &AppState) -> Result<Value, String> {

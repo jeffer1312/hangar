@@ -37,6 +37,9 @@ pub const HINT: &str = "nenhum cabeçalho de identidade resolveu uma sessão viv
 pub enum Origin { Voice, Key, Pane, Name, Assistant }
 
 impl Origin {
+    /// A voz e o Assistente não são sessão: agem como o dono e dizem em nome de qual sessão.
+    pub fn is_session(self) -> bool { !matches!(self, Origin::Voice | Origin::Assistant) }
+
     pub fn as_str(self) -> &'static str {
         match self { Origin::Voice => VOICE, Origin::Key => "chave", Origin::Pane => "pane", Origin::Name => "nome", Origin::Assistant => "assistente" }
     }

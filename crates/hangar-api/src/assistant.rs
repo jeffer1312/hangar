@@ -43,7 +43,7 @@ pub struct Card {
     pub state: CardState,
     #[serde(default)]
     pub error: Option<String>,
-    /// A sessão que o cartão de tarefa abriu: pelo Iniciar ou por `assistant_open_session`.
+    /// A sessão que o Iniciar do cartão de tarefa abriu.
     #[serde(default)]
     pub session: Option<String>,
 }

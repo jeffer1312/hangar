@@ -328,13 +328,15 @@ it('salvar as configurações relê o estado da máquina', async () => {
   await until(() => expect(calls('/api/assistant').length).toBeGreaterThan(reads));
 });
 
-it('trocar a máquina nas configurações desliga a dona e liga a escolhida; máquina fora do Beta não aparece', async () => {
+it('trocar para uma máquina fora do Beta liga o Beta dela, desliga a dona e liga a escolhida', async () => {
   const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'owner' };
-  const velha = { id: 'velha', label: 'Velha', baseUrl: 'https://velha.test', token: 'owner' };
-  useServers.setState({ servers: [casa, note, velha], activeId: 'casa' });
-  let noteStatus = { ...status, machine: 'notebook-jefferson', settings: { ...settings, enabled: false, enabled_at: null } };
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  let noteStatus = { ...status, machine: 'notebook-jefferson', settings: { ...settings, enabled: false, beta: false, enabled_at: null } };
   routes['GET note.test/api/assistant'] = () => json(noteStatus);
-  routes['GET velha.test/api/assistant'] = () => json({ ...status, machine: 'velha', settings: { ...settings, enabled: false, beta: false } });
+  routes['PUT note.test/api/assistant/beta'] = (init) => {
+    noteStatus = { ...noteStatus, settings: { ...noteStatus.settings, beta: JSON.parse(String(init?.body)).beta } };
+    return json(noteStatus);
+  };
   routes['PUT casa.test/api/assistant/settings'] = (init) => {
     status = { ...status, settings: { ...status.settings, ...JSON.parse(String(init?.body)) } };
     return json(status.settings);
@@ -346,12 +348,11 @@ it('trocar a máquina nas configurações desliga a dona e liga a escolhida; má
   await mount(); await opened();
   await act(async () => button(m.assistant_settings())!.click());
   await until(() => expect(button(`${m.assistant_settings_machine()}: notebook-jefferson`)).toBeTruthy());
-  expect(button(`${m.assistant_settings_machine()}: velha`)).toBeUndefined();
   await act(async () => button(`${m.assistant_settings_machine()}: notebook-jefferson`)!.click());
   await act(async () => button(m.assistant_settings_save())!.click());
   await until(() => expect(host.textContent).toContain('notebook-jefferson'));
   expect(status.settings.enabled).toBe(false);
-  expect(noteStatus.settings.enabled).toBe(true);
+  expect([noteStatus.settings.beta, noteStatus.settings.enabled]).toEqual([true, true]);
   await opened();
 });
 

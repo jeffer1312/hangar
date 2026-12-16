@@ -1059,14 +1059,15 @@ impl Tools {
         identity::resolve(headers, &local, &self.st.cfg.internal_secret).await.map_err(|e| { fail("caller_unknown"); format!("sessao_desconhecida: {e}") })
     }
 
-    /// `(nome, não é sessão)`: a voz e o Assistente agem como o dono e dizem em nome de qual sessão.
+    /// `(nome, não é sessão)` (`Origin::is_session`).
     pub(super) async fn caller(&self, headers: &HeaderMap) -> Result<(String, bool), String> {
-        self.resolve(headers).await.map(|(name, origin)| (name, matches!(origin, Origin::Voice | Origin::Assistant)))
+        self.resolve(headers).await.map(|(name, origin)| (name, !origin.is_session()))
     }
 
     /// A tool chamada pela rodada do Assistente, que não é sessão nem manda cabeçalho de identidade.
     pub(crate) async fn call_as_assistant(&self, name: &str, raw: JsonObject) -> CallToolResult {
-        identity::as_assistant(self.call(name, raw, &HeaderMap::new(), None, None)).await
+        // Em debug o futuro de todas as tools junto estoura a pilha do worker, como no `/mcp/`.
+        identity::as_assistant(Box::pin(self.call(name, raw, &HeaderMap::new(), None, None))).await
     }
 
     /// A sessão em nome de quem a tool age. A voz não tem grupo, navegador nem conversa: diz qual.

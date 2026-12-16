@@ -10,7 +10,7 @@ export type AssistantCardBody =
   | { type: 'task'; title: string; context: string; cwd: string | null; provider: string | null; links: string[] }
   /** `preview` é montada pelo servidor; `config_fingerprint` diferente faz o Aprovar recusar. */
   | { type: 'action'; integration: string; tool: string; arguments: unknown; preview: string; config_fingerprint: string };
-/** `session`: a sessão que o cartão de tarefa abriu (Iniciar ou `assistant_open_session`); servidor antigo não manda. */
+/** `session`: a sessão que o Iniciar do cartão de tarefa abriu; servidor antigo não manda. */
 export type AssistantCard = { id: string; state: AssistantCardState; error: string | null; session?: string | null } & AssistantCardBody;
 /** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã.
  * `attachments`: os nomes dos anexos do dono no cofre do Assistente (`assistantUploadUrlNative`); servidor antigo não manda. */
@@ -165,15 +165,19 @@ export async function discoverAssistant(servers: readonly Server[]): Promise<Ass
 }
 
 /** A máquina que decide o Beta e recebe o interruptor: a dona; sem dona, a que tem o Assistente ligado mesmo fora do
- * Beta (é ela que rodaria); sem nenhuma, a ativa (ou a primeira própria), pela resposta que a descoberta já tem. `null`
- * sem máquina ou quando ela não tem o recurso; a falha de leitura dela sobe. */
+ * Beta (é ela que rodaria); sem nenhuma, a ativa (ou a primeira própria) entre as que responderam, pela resposta que a
+ * descoberta já tem. `null` sem máquina ou quando ela não tem o recurso; sem nenhuma resposta, a falha de leitura sobe. */
 export function assistantBetaMachine(found: AssistantDiscovery, activeId: string | null): AssistantPlace | null {
   if (found.owner) return found.owner;
   const enabled = lowestOwnerKey(found.answers.flatMap((a) => (a.status?.settings.enabled ? [{ server: a.server, status: a.status }] : [])));
   if (enabled) return enabled;
-  const target = found.answers.find((a) => a.server.id === activeId) ?? found.answers[0];
-  if (!target) return null;
-  if ('error' in target) throw target.error;
+  const answered = found.answers.filter((a) => !('error' in a));
+  const target = answered.find((a) => a.server.id === activeId) ?? answered[0];
+  if (!target) {
+    const failed = found.answers.find((a) => 'error' in a);
+    if (failed && 'error' in failed) throw failed.error;
+    return null;
+  }
   return target.status ? { server: target.server, status: target.status } : null;
 }
 

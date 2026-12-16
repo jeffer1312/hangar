@@ -34,6 +34,8 @@ struct Routes {
     st: Arc<AppState>,
     /// O roteador público: a descoberta de ferramentas e a admissão do envio o recebem.
     api: Router,
+    /// As tools do Hangar que o cartão `HANGAR` aprovado roda.
+    tools: Arc<crate::mcp::tools::Tools>,
 }
 
 /// As rotas daqui, para a tabela das rotas do Rust (`owned_routes::rust_route`); o método desconhecido
@@ -42,11 +44,11 @@ pub fn matches(path: &str) -> bool {
     path == "/api/assistant" || path.strip_prefix("/api/assistant/").is_some_and(|rest| !rest.is_empty())
 }
 
-pub fn router(st: Arc<AppState>, api: Router) -> Router {
+pub fn router(st: Arc<AppState>, api: Router, tools: Arc<crate::mcp::tools::Tools>) -> Router {
     Router::new()
         .route("/api/assistant", any(route))
         .route("/api/assistant/{*rest}", any(route))
-        .with_state(Arc::new(Routes { st, api }))
+        .with_state(Arc::new(Routes { st, api, tools }))
 }
 
 async fn route(State(routes): State<Arc<Routes>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -297,6 +299,9 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
         return Err(Error::invalid("só cartão de ação se aprova"));
     };
     if integration == super::mcp::HANGAR {
+        if !super::mcp::hangar_action(&tool) {
+            return Err(Error::invalid(format!("'{tool}' não é uma ação do Hangar que o cartão roda")));
+        }
         return approve_hangar(routes, id, tool, arguments).await;
     }
     let (config, tool, fingerprint) = admission(&routes.st, &routes.api, &integration, &tool, &proposed).await?;
@@ -349,13 +354,13 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
 async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Value) -> Result<Value, Error> {
     let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
     routes.st.assistant.mark_changed();
-    let (st, api, approved) = (routes.st.clone(), routes.api.clone(), card.clone());
+    let (st, tools, approved) = (routes.st.clone(), routes.tools.clone(), card.clone());
     // Tarefa própria, como no envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
     let ran = tokio::spawn(async move {
         let Value::Object(raw) = arguments else { return finish_card(&st, &card, CardState::Failed, Some("argumentos inválidos".into())).await };
-        let result = crate::mcp::tools::Tools::new(st.clone(), api).call_as_assistant(&tool, raw).await;
-        let reason = (result.is_error == Some(true)).then(|| serde_json::to_value(&result).ok()
-            .and_then(|value| value["content"][0]["text"].as_str().map(str::to_owned)).unwrap_or_else(|| "a tool recusou".into()));
+        let result = tools.call_as_assistant(&tool, raw).await;
+        let reason = (result.is_error == Some(true)).then(|| result.content.first().and_then(|c| c.as_text())
+            .map_or_else(|| "a tool recusou".to_owned(), |t| t.text.clone()));
         let state = if reason.is_some() { CardState::Failed } else { CardState::Sent };
         finish_card(&st, &card, state, reason).await
     })

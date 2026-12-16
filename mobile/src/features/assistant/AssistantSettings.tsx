@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { ScrollView } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  deleteAssistantNote, discoverAssistant, errorText, getAssistant, parseAssistantTimes, putAssistantSettings, type AssistantPlace, type AssistantStatus,
+  deleteAssistantNote, discoverAssistant, errorText, getAssistant, parseAssistantTimes, putAssistantBeta, putAssistantSettings, type AssistantPlace,
+  type AssistantStatus,
   type Server,
 } from '@hangar/core';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
@@ -32,11 +33,10 @@ export function AssistantSettingsView({ server, status, onSaved, onMoved }: {
   const [saved, setSaved] = useState('');
   const [machine, setMachine] = useState(server.id);
   const [others, setOthers] = useState<AssistantPlace[]>([]);
-  // Só máquina com o Beta: ligado numa fora dele o Assistente não roda e some de todas as telas.
   useEffect(() => {
     let live = true;
     void discoverAssistant(useServers.getState().servers).then((found) => {
-      if (live) setOthers(found.answers.flatMap((a) => (a.status?.settings.beta === true && a.server.id !== server.id ? [{ server: a.server, status: a.status }] : [])));
+      if (live) setOthers(found.answers.flatMap((a) => (a.status && a.server.id !== server.id ? [{ server: a.server, status: a.status }] : [])));
     });
     return () => { live = false; };
   }, [server.id]);
@@ -53,6 +53,8 @@ export function AssistantSettingsView({ server, status, onSaved, onMoved }: {
     const input = { enabled, times: parsedTimes, weekdays: [...days].sort(), model, budget_usd: parsedBudget };
     try {
       if (moving) {
+        // Fora do Beta a escolhida não roda: liga antes, e a falha aqui ainda não mexeu em nada.
+        if (target.status.settings.beta !== true) await putAssistantBeta(target.server, true);
         // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.
         await putAssistantSettings(server, { ...input, enabled: false });
         try { await putAssistantSettings(target.server, input); }

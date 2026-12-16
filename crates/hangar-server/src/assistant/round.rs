@@ -131,7 +131,7 @@ impl Executor for Cli {
 
 /// As pastas onde o dono trabalhou nesta máquina dentro da janela `RECENT_SECS`, da mais nova para a mais velha:
 /// as mesmas da lista de worktrees e do balanceamento. Lê o disco: fora do executor.
-pub(crate) fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
+fn recent_folders(st: &AppState) -> Result<Vec<String>, &'static str> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let bases = crate::worktree_context::project_bases(st)?;
     let mut recent = crate::archive_list::worktree_activities(st, &bases, now);

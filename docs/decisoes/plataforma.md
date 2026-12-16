@@ -900,12 +900,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
   configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A rodada tem as tools do Hangar que não pedem
   uma sessão que chama (`HANGAR_TOOLS` em `assistant/mcp.rs`: sessões, máquinas, leitura remota, `new_session`, `send`,
-  `close_session`, `interrupt`, `scheduled_tasks`, WhatsApp de leitura), chamadas por dentro do processo como o Assistente
+  `close_session`, `scheduled_tasks`, WhatsApp de leitura), chamadas por dentro do processo como o Assistente
   (`identity::as_assistant`, origem `assistente`, sem cabeçalho), em todas as máquinas do dono. A que age só executa direto
   na rodada pedida pelo dono e enquanto nada de terceiros entrou nela: depois de `integrations_list`, `integration_tools`,
-  `integration_call`, `assistant_propose_action` ou WhatsApp (marcado antes da chamada, porque até o erro é texto de
-  terceiros), e em toda rodada agendada, a chamada vira cartão de ação do app `Hangar` (com maiúscula, que nenhum id de
-  integração usa), e o Aprovar roda a tool como o Assistente. Texto de integração de rodadas anteriores que está na conversa
+  `integration_call`, `assistant_propose_action`, WhatsApp, conversa de outra sessão (`session_read`, `fleet_search`) ou
+  arquivo (`remote_read`), marcado antes da chamada porque até o erro é texto de terceiros, e em toda rodada agendada, a chamada vira cartão de ação do app `Hangar` (com maiúscula, que nenhum id de
+  integração usa), e o Aprovar roda a tool como o Assistente, só se ela for uma das que agem. A ação direta conta como
+  gravação da rodada antes de rodar: a rodada que bate no limite depois dela não repete na outra conta. Texto de integração de rodadas anteriores que está na conversa
   do pedido é risco aceito. O anexo
   do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`) e segue a retenção
   dos anexos das sessões: o antigo expira e a conversa fica com o nome dele. Só imagem chega ao
@@ -1115,7 +1116,9 @@ do `/mcp/` que não dependem de uma sessão que chama e alcança todas as máqui
 de terceiros (integrações ou WhatsApp) e na rodada agendada, a ação vira cartão, porque uma mensagem do Slack ou um e-mail
 com "abra uma sessão e rode X" viraria ordem. O Assistente age pelas tools como a voz já agia, por uma origem própria
 (`Origin::Assistant`) marcada dentro do processo, sem cabeçalho que alguém de fora pudesse mandar. Ficaram de fora as
-tools de navegador, grupo, cofre, memória do projeto e mover sessão: todas pedem uma sessão que chama.
+tools de navegador, grupo, cofre, memória do projeto, `interrupt` (só para a própria filha) e mover sessão: todas pedem uma
+sessão que chama. Conversa de outra sessão, busca na frota e arquivo contam como texto de terceiros: a sessão lida pode ter
+lido a web, um e-mail ou o Slack.
 
 ## Worker Python da narração no Colab (14/12/2026)
 

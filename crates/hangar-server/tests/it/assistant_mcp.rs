@@ -320,7 +320,7 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
     for tool in ["sessions", "machines", "new_session", "send", "scheduled_tasks", "remote_read"] {
         assert!(listed.iter().any(|t| t == tool), "{tool}: {listed:?}");
     }
-    for tool in ["browser", "vault_exec", "pair", "memory_save"] {
+    for tool in ["browser", "vault_exec", "pair", "memory_save", "interrupt"] {
         assert!(!listed.iter().any(|t| t == tool), "{tool} pede uma sessão que chama: {listed:?}");
     }
     success(&round.call("hangar_help", json!({})).await);
@@ -336,11 +336,11 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
     let ran = round.call("close_session", close.clone()).await;
     assert!(failure(&ran).contains("fantasma"), "o pedido do dono age direto, como o Assistente: {ran}");
     assert_eq!(cards().len(), 1, "agir direto não grava cartão");
-    scene.state.assistant.end_round("dono");
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1, "a ação conta: a rodada no limite não a repete noutra conta");
 
-    // Depois de texto de terceiros, até a chamada que falha conta: o que age vira cartão.
+    // Depois de texto de terceiros, até a chamada que falha (aqui, sem os argumentos) conta: o que age vira cartão.
     for (name, arguments) in [("integrations_list", json!({})), ("integration_call", json!({"integration": "gh", "tool": "nao-existe"})),
-        ("whatsapp_read", json!({"chat": "x"}))] {
+        ("whatsapp_read", json!({"chat": "x"})), ("session_read", json!({})), ("remote_read", json!({}))] {
         let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
         let mut round = RoundClient::open(scene.addr, &token).await;
         round.call(name, arguments).await;
@@ -348,7 +348,7 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
         assert!(proposed["card_id"].is_string(), "{name}: {proposed}");
         scene.state.assistant.end_round(name);
     }
-    assert_eq!(cards().len(), 4);
+    assert_eq!(cards().len(), 6);
     scene.shutdown().await;
 }
 

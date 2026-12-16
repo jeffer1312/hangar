@@ -139,8 +139,11 @@ export function AssistantScreen() {
     const found = await discoverAssistant(list);
     useAssistantBeta.setState({ owner: found.owner?.server.id ?? null });
     if (found.owner) { apply({ kind: 'on', ...found.owner }); return; }
-    if (found.unknown.length) {
-      if (!quiet) apply({ kind: 'error', text: m.assistant_error_unreachable({ machines: found.unknown.map((s) => s.label).join(', ') }) });
+    // Com outra máquina respondendo, a que não respondeu não trava a tela: se ela tiver o Assistente ligado, a conferência
+    // entre máquinas desliga um dos dois.
+    if (found.unknown.length && !found.answers.some((a) => a.status)) {
+      const machines = found.answers.flatMap((a) => ('error' in a ? [`${a.server.label} (${errorText(a.error)})`] : [])).join(', ');
+      if (!quiet) apply({ kind: 'error', text: m.assistant_error_unreachable({ machines }) });
       return;
     }
     // Nenhuma ativa: liga na ativa (ou na primeira própria), pela resposta que a descoberta já tem.
