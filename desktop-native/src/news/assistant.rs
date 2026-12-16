@@ -63,7 +63,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
             error: None,
             session: None,
         };
-        app::assistant_card_view(&card, false, None, |hide, go| [hide.tab_stop(false), go.tab_stop(false).selected(f.pressed)])
+        app::assistant_card_view(&card, false, None, None, |hide, go| [hide.tab_stop(false), go.tab_stop(false).selected(f.pressed)])
     });
     stage.h(px(STAGE_HEIGHT)).child(bar).child(div().flex_1().min_h_0().pt(px(6.)).children(card)).child(shield).into_any_element()
 }

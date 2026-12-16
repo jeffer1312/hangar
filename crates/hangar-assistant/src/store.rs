@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use hangar_api::assistant::{
-    Card, CardBody, CardState, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
+    Card, CardBody, CardState, MAX_ATTACHMENTS, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
     RoundTrigger, Settings,
 };
 use hangar_scheduled_tasks::{Schedule, next_run};
@@ -23,7 +23,6 @@ const NOTES_MAX: usize = 100;
 const BUDGET_MAX_USD: f64 = 10.0;
 const CALLS_MAX: usize = 200;
 const CALL_ARGUMENTS_MAX: usize = 2048;
-const ATTACHMENTS_MAX: usize = 10;
 
 /// Bancos que este processo já recuperou: só a primeira abertura depois da subida recupera. A segunda (duas
 /// aberturas que correm, um teste que reabre) não marca como incerta a aprovação que este processo envia agora.
@@ -134,9 +133,9 @@ impl Store {
         attachments: Vec<String>,
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
-        if attachments.len() > ATTACHMENTS_MAX || !attachments.iter().all(|name| short(name, 255)) {
+        if attachments.len() > MAX_ATTACHMENTS || !attachments.iter().all(|name| short(name, 255)) {
             return Err(Error::invalid(format!(
-                "A mensagem leva até {ATTACHMENTS_MAX} anexos."
+                "A mensagem leva até {MAX_ATTACHMENTS} anexos."
             )));
         }
         let mut message = new_message(MessageKind::Owner, text, None, None, false, now);

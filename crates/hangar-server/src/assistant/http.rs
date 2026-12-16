@@ -144,7 +144,7 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             with_store(st, move |store| super::enable::set_beta(&state, store, beta, Utc::now())).await?;
             // Ligar o Beta não liga o Assistente: o liga-sozinho confere se pode.
             if beta {
-                super::enable::integration_ready(st.clone());
+                super::enable::integrations_changed(st.clone());
             }
             status(st).await
         }
@@ -215,9 +215,8 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
             return featured(IntegrationState::Error);
         }
     };
-    let mut rest = Vec::with_capacity(configs.len());
-    // ponytail: o cofre de segredos não lê em lote; uma leitura por integração.
-    for config in configs {
+    // O cofre de segredos não lê em lote: uma leitura por integração, todas juntas.
+    let rows = configs.into_iter().map(|config| async move {
         let url = match &config.transport {
             Transport::RemoteHttp { url, .. } => Some(url.as_str()),
             Transport::LocalStdio { .. } | Transport::Builtin { .. } => None,
@@ -228,20 +227,17 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
             "slack" => Some(IntegrationLogo::Slack),
             _ => None,
         });
-        let status = match checked::integration_status(st, &config).await {
+        // O ✓ é o mesmo teste do liga-sozinho: a integração que a rodada lê.
+        let (status, reads) = checked::assistant_reads(st, &config, false).await;
+        let status = match status {
             Ok(IntegrationStatus::Ready) => IntegrationState::Connected,
             Ok(IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired) => IntegrationState::AuthRequired,
             Ok(IntegrationStatus::Disabled) => IntegrationState::Disabled,
-            Ok(IntegrationStatus::Error) => IntegrationState::Error,
-            Err(reason) => {
-                tracing::warn!(code = "assistant_integration_secrets_unreadable", "{reason}");
-                IntegrationState::Error
-            }
+            Ok(IntegrationStatus::Error) | Err(_) => IntegrationState::Error,
         };
-        // A restrita a projetos fica fora da rodada (`integrations_list` do MCP): o Assistente não lê por ela.
-        let readable = config.projects.is_empty() && checked::has_read_tool(st, &config) == Some(true);
-        rest.push(Integration { id: config.id, name: config.name, logo, status, readable });
-    }
+        Integration { id: config.id, name: config.name, logo, status, readable: reads == Ok(true) }
+    });
+    let mut rest = futures_util::future::join_all(rows).await;
     let mut out = Vec::with_capacity(rest.len() + FEATURED.len());
     for placeholder in featured(IntegrationState::NotConnected) {
         let (found, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|row| row.logo == placeholder.logo);
@@ -452,58 +448,28 @@ async fn uploads(st: &Arc<AppState>, rest: &str, req: Request) -> Response {
 }
 
 async fn upload(st: &Arc<AppState>, query: std::collections::HashMap<String, String>, req: Request) -> Response {
-    use crate::uploads::http::storage_error;
-    use futures_util::StreamExt;
-    let filename = req.headers().get("x-filename").and_then(|v| v.to_str().ok()).map(str::to_owned)
-        .or_else(|| query.get("name").cloned()).unwrap_or_default();
-    let length = req.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
-    let stream = req.into_body().into_data_stream().map(|item| item.map_err(|error| {
-        // O teto do corpo da borda é o mesmo do arquivo: estourar é 413, não falha do disco.
-        if crate::http_body_limit::is_limit(&error) { std::io::ErrorKind::FileTooLarge.into() } else { std::io::Error::other(error) }
-    }));
+    use crate::uploads::http::{publish, retention, storage_error, upload_body, upload_name};
+    let filename = upload_name(&req, &query);
     let store = match super::uploads(st) {
         Ok(store) => store,
         Err(error) => return storage_error(error, false),
     };
-    let path = match store.publish(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, &filename, length, stream).await {
-        Ok(path) => path,
-        Err(error) => return storage_error(error, true),
-    };
-    let (retention, now) = (crate::uploads::http::retention(st).await, (st.upload_naming.now)());
-    if tokio::task::spawn_blocking(move || store.prune(super::UPLOADS_PROJECT, retention, now)).await.map_or(true, |r| r.is_err()) {
-        tracing::warn!(code = "upload_prune_failed", "poda de anexos do Assistente falhou após o upload");
+    let retention = retention(st).await;
+    let (length, stream) = upload_body(req);
+    match publish(st, &store, super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, retention, &filename, length, stream).await {
+        Ok(path) => {
+            let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            hangar_core::http::json_response(StatusCode::OK, json!({"file": file}))
+        }
+        Err(response) => response,
     }
-    let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    hangar_core::http::json_response(StatusCode::OK, json!({"file": file}))
 }
 
 async fn serve_upload(st: &Arc<AppState>, file: &str, query: &std::collections::HashMap<String, String>, req: Request) -> Response {
-    use crate::uploads::http::storage_error;
-    let download = match query.get("download").map(|v| crate::query::fastapi_bool(v)) {
-        None => false,
-        Some(Some(value)) => value,
-        Some(None) => return failure(&Error::invalid("valor booleano inválido")),
-    };
-    let width = match crate::thumbnail::parse_width(query.get("w")) {
-        Ok(width) => width,
-        Err(response) => return response,
-    };
-    let (st2, name) = (st.clone(), file.to_owned());
-    let opened = tokio::task::spawn_blocking(move || super::uploads(&st2)?.open(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, &name))
-        .await
-        .unwrap_or_else(|error| Err(std::io::Error::other(error)));
-    let (path, handle) = match opened {
-        Ok(opened) => opened,
-        Err(error) => return storage_error(error, false),
-    };
     let media = mime_guess::from_path(file).first_or_octet_stream().to_string();
-    let head = req.method() == axum::http::Method::HEAD;
-    let mut response =
-        crate::thumbnail::serve(tokio::fs::File::from_std(handle), &path, req.headers(), download, Some(&media), width).await;
-    if head {
-        *response.body_mut() = axum::body::Body::empty();
-    }
-    response
+    let (st, name) = (st.clone(), file.to_owned());
+    crate::uploads::http::serve(req, query, &media, move || super::uploads(&st)?.open(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, &name))
+        .await
 }
 
 /// Cada anexo precisa estar no cofre do Assistente: o nome publicado, nunca um caminho.

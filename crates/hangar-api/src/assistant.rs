@@ -2,6 +2,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Anexos por mensagem do dono: o servidor recusa acima disso e os clientes não deixam passar.
+pub const MAX_ATTACHMENTS: usize = 10;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,

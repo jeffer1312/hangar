@@ -20,9 +20,8 @@ use crate::dream::cli::{self, Failure, Login, Spec};
 use crate::routes::AppState;
 
 pub const ROUND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// Imagens do dono que seguem por rodada, e o tamanho de cada uma: o resto vira nota no pedido.
+/// Imagens do dono que seguem por rodada: o resto vira nota no pedido.
 const IMAGES_MAX: usize = 5;
-const IMAGE_MAX_BYTES: u64 = 5 * 1024 * 1024;
 const MESSAGES_IN_PROMPT: usize = 30;
 const FOLDERS_IN_PROMPT: usize = 20;
 /// Nome do servidor no `--mcp-config`: as ferramentas chegam ao modelo como `mcp__assistant__<nome>`.
@@ -31,13 +30,12 @@ const MCP_PREFIX: &str = "mcp__assistant__";
 /// Uma tentativa numa conta.
 pub struct Attempt<'a> {
     pub model: &'a str,
-    pub prompt: &'a str,
+    /// O pedido; com imagem do dono, o turno `stream-json` que as leva.
+    pub input: cli::Input<'a>,
     pub budget_usd: f64,
     /// Pasta de config da conta (`claude_p::order`); `None` é a padrão.
     pub account: Option<&'a str>,
     pub mcp_config: &'a Path,
-    /// Blocos `image` (base64) dos anexos do dono; com algum, o pedido vai como turno `stream-json`.
-    pub images: &'a [Value],
     pub on_line: &'a (dyn Fn(&str) + Sync),
     /// Muda quando o Assistente pede a parada (`Assistant::stop_round`): a tentativa morre como `Failure::Stopped`.
     pub stop: watch::Receiver<u64>,
@@ -70,17 +68,9 @@ impl Executor for Cli {
     fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
         Box::pin(async move {
             let workdir = attempt.mcp_config.parent().unwrap_or(attempt.mcp_config);
-            let line;
-            let (prompt, stream_input) = if attempt.images.is_empty() {
-                (attempt.prompt, false)
-            } else {
-                line = user_turn(attempt.images, attempt.prompt);
-                (line.as_str(), true)
-            };
             let spec = Spec {
                 model: attempt.model,
-                prompt,
-                stream_input,
+                input: attempt.input,
                 workdir,
                 budget_usd: attempt.budget_usd,
                 login: Login::Account(attempt.account.map(Path::new)),
@@ -272,12 +262,12 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
         Vec::new()
     });
-    let attached = if round.trigger == RoundTrigger::Owner {
+    let mut attached = if round.trigger == RoundTrigger::Owner {
         let names = owner_attachments(&messages);
-        let (root, naming) = (st.hangar_dir.join("uploads"), st.upload_naming.clone());
-        blocking(move || {
-            let uploads = crate::uploads::store::UploadStore::new(&root).map(|store| store.with_naming(naming));
-            Ok(load_attachments(uploads.as_ref().ok(), &names))
+        let vault = super::uploads(st);
+        tokio::task::spawn_blocking(move || match vault {
+            Ok(vault) => load_attachments(&vault, &names),
+            Err(_) => Attached { unopened: names.iter().map(|name| format!("{name}: {UNOPENED}")).collect(), ..Attached::default() },
         })
         .await
         .unwrap_or_default()
@@ -314,6 +304,9 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             calls.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
         }
     };
+    // Montado uma vez: as tentativas em outra conta levam a mesma linha.
+    let turn = (!attached.blocks.is_empty()).then(|| cli::Turn::new(std::mem::take(&mut attached.blocks), &text));
+    let input = turn.as_ref().map_or(cli::Input::Text(&text), cli::Input::Turn);
     let mut current = crate::claude_p::order(&rows).swap_remove(0);
     let mut tries = 0;
     loop {
@@ -322,11 +315,10 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         let result = executor
             .run(Attempt {
                 model: &settings.model,
-                prompt: &text,
+                input,
                 budget_usd: settings.budget_usd,
                 account: current.as_deref(),
                 mcp_config: &config,
-                images: &attached.blocks,
                 on_line: &on_line,
                 stop: stop.clone(),
             })
@@ -406,14 +398,16 @@ fn owner_attachments(messages: &[hangar_api::assistant::Message]) -> Vec<String>
     messages[messages.len() - unanswered..].iter().flat_map(|m| m.attachments.iter().cloned()).collect()
 }
 
-/// Lê cada imagem do cofre (`None` = cofre ilegível). O que não é imagem, passa do teto ou não abre vai para o pedido
-/// só pelo nome: o modelo diz ao dono que não viu.
-fn load_attachments(uploads: Option<&crate::uploads::store::UploadStore>, names: &[String]) -> Attached {
-    use base64::Engine;
-    use std::io::Read;
+/// O motivo do anexo que não abriu, inclusive com o cofre ilegível.
+const UNOPENED: &str = "o arquivo não abriu";
+
+/// Lê cada imagem do cofre, reduzida como a do `claude -p` sem terminal (`local_policy::image_block`). O que não é
+/// imagem, passa do teto ou não abre vai para o pedido só pelo nome: o modelo diz ao dono que não viu.
+fn load_attachments(vault: &crate::uploads::store::UploadStore, names: &[String]) -> Attached {
+    use crate::runtime::local_policy::{IMAGE_CAP, ImageSkip, image_block, image_mime};
     let mut out = Attached::default();
     for name in names {
-        let Some(media) = image_media(name) else {
+        let Some(mime) = image_mime(Path::new(name)) else {
             out.unopened.push(format!("{name}: não é imagem"));
             continue;
         };
@@ -421,43 +415,17 @@ fn load_attachments(uploads: Option<&crate::uploads::store::UploadStore>, names:
             out.unopened.push(format!("{name}: só {IMAGES_MAX} imagens seguem por rodada"));
             continue;
         }
-        let opened = uploads.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)).and_then(|store| {
-            let (_, file) = store.open(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, name)?;
-            let mut data = Vec::new();
-            file.take(IMAGE_MAX_BYTES + 1).read_to_end(&mut data)?;
-            Ok(data)
-        });
-        match opened {
-            Err(_) => out.unopened.push(format!("{name}: o arquivo não abriu")),
-            Ok(data) if data.len() as u64 > IMAGE_MAX_BYTES => {
-                out.unopened.push(format!("{name}: passa de {} MB", IMAGE_MAX_BYTES / (1024 * 1024)));
-            }
-            Ok(data) => {
-                out.blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": media,
-                    "data": base64::engine::general_purpose::STANDARD.encode(&data)}}));
+        let opened = vault.open(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, name).map_err(ImageSkip::Unreadable);
+        match opened.and_then(|(_, file)| image_block(file, mime, true)) {
+            Err(ImageSkip::Unreadable(_)) => out.unopened.push(format!("{name}: {UNOPENED}")),
+            Err(ImageSkip::TooLarge(_)) => out.unopened.push(format!("{name}: passa de {} MB", IMAGE_CAP / (1024 * 1024))),
+            Ok(block) => {
+                out.blocks.push(block);
                 out.images.push(name.clone());
             }
         }
     }
     out
-}
-
-fn image_media(name: &str) -> Option<&'static str> {
-    match Path::new(name).extension()?.to_string_lossy().to_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        _ => None,
-    }
-}
-
-/// O pedido como um turno do usuário no `--input-format stream-json`: as imagens antes do texto.
-fn user_turn(images: &[Value], text: &str) -> String {
-    let mut content = images.to_vec();
-    content.push(json!({"type": "text", "text": text}));
-    let turn = json!({"type": "user", "session_id": "", "parent_tool_use_id": null, "message": {"role": "user", "content": content}});
-    format!("{turn}\n")
 }
 
 /// O `--mcp-config` com o token no cabeçalho: nunca na linha de comando, que outro usuário lê.
@@ -569,17 +537,6 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn user_turn_is_one_stream_json_line_with_the_images_before_the_text() {
-        let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "cG5n"}});
-        let line = user_turn(std::slice::from_ref(&image), "pedido");
-        assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line}");
-        let turn: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(turn["type"], "user");
-        assert_eq!(turn["message"]["role"], "user");
-        assert_eq!(turn["message"]["content"], json!([image, {"type": "text", "text": "pedido"}]));
-    }
 
     #[test]
     fn only_the_unanswered_owner_messages_bring_attachments() {

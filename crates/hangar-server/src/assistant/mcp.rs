@@ -28,6 +28,8 @@ use serde_json::{Map, Value, json};
 use super::ActiveRound;
 use crate::mcp::identity::Origin;
 use crate::mcp::integrations as checked;
+use crate::session_open::SessionOpenRequest;
+use crate::session_open::server::{Decision, open_owned};
 use crate::mcp::tools::dict;
 use crate::routes::AppState;
 
@@ -74,8 +76,6 @@ assistant_post cita como [título](assistant-card:<card_id>).", false,
 
 /// Os agentes que a sessão aberta pela rodada aceita: os que o Iniciar do cartão também abre.
 const PROVIDERS: [&str; 4] = ["claude", "codex", "antigravity", "pi"];
-/// Tentativas de nome quando o do título já está em uso: `nome`, `nome-2`, … `nome-5`.
-const NAME_TRIES: usize = 5;
 
 fn tool(name: &'static str, description: &'static str, read_only: bool, properties: Value, required: &[&str]) -> Tool {
     let mut schema = Map::new();
@@ -303,8 +303,8 @@ impl Handler {
         }
     }
 
-    /// Abre a sessão pela mesma rota da tela de nova sessão (`POST /api/sessions`), nesta máquina, e grava o cartão
-    /// de tarefa já `started` com o nome dela. Pasta, agente e nome são conferidos pela rota; a recusa volta como erro.
+    /// Abre a sessão nesta máquina pela abertura do servidor como dono (`open_owned`), e grava o cartão de tarefa já
+    /// `started` com o nome dela. Pasta e agente são conferidos pela abertura; a recusa volta como erro.
     async fn open_session(&self, round: &ActiveRound, a: OpenArgs) -> Result<CallToolResult, String> {
         if let Some(provider) = a.provider.as_deref().filter(|p| !PROVIDERS.contains(p)) {
             return Err(format!("assistant_invalid_arguments: provider '{provider}' fora de {}", PROVIDERS.join(", ")));
@@ -312,28 +312,21 @@ impl Handler {
         if a.title.trim().is_empty() || a.prompt.trim().is_empty() || a.cwd.trim().is_empty() {
             return Err("assistant_invalid_arguments: title, prompt e cwd não podem ficar vazios".into());
         }
-        let st = &*self.st;
-        let local = st.current_server_id();
-        let base = session_name(&a.title);
-        let mut body = json!({"cwd": a.cwd, "initial_prompt": a.prompt,
-            "machine": if local.is_empty() { "local".to_owned() } else { local }});
-        if let Some(provider) = &a.provider {
-            body["provider"] = json!(provider);
-        }
-        let mut info = None;
-        for attempt in 1..=NAME_TRIES {
-            body["name"] = json!(if attempt == 1 { base.clone() } else { format!("{base}-{attempt}") });
-            let (status, value) = crate::mcp::tools::call_route(self.api.clone(), &st.cfg.auth_token, None, None,
-                axum::http::Method::POST, "/api/sessions", Some(body.clone())).await;
-            if (200..300).contains(&status) {
-                info = Some(value);
-                break;
+        // A abertura acrescenta `-2`, `-3`… quando o nome do título está em uso.
+        let request = SessionOpenRequest {
+            name_base: Some(hangar_session_open_policy::scheduled_base(&a.title)),
+            cwd: a.cwd.clone(),
+            initial_prompt: Some(a.prompt.clone()),
+            provider: a.provider.clone(),
+            ..SessionOpenRequest::default()
+        };
+        let info = match open_owned(&self.st, request).await {
+            Decision::Opened(opened) => opened.body,
+            Decision::Refused(error) => {
+                return Err(error.code.map_or_else(|| error.msg.clone(), |code| format!("{code}: {}", error.msg)));
             }
-            if value["detail"]["code"] != "erro_nome_em_uso" || attempt == NAME_TRIES {
-                return Err(crate::mcp::tools::coded(status, &value));
-            }
-        }
-        let info = info.ok_or_else(|| "erro_nome_em_uso: nenhum nome livre para a sessão".to_owned())?;
+            Decision::NotOurs => return Err("erro_criacao_sessao: a sessão não abre nesta máquina".into()),
+        };
         let session = info["name"].as_str().unwrap_or_default().to_owned();
         let card = CardBody::Task { title: a.title, context: a.prompt, cwd: Some(a.cwd), provider: a.provider, links: Vec::new() };
         // A sessão já abriu: o cartão que não se grava não a desfaz, e o erro diz o nome dela.
@@ -468,23 +461,6 @@ fn object(arguments: Option<Value>) -> Result<Map<String, Value>, String> {
         Some(Value::Object(map)) => Ok(map),
         Some(_) => Err("assistant_invalid_arguments: `arguments` deve ser um objeto JSON".into()),
     }
-}
-
-/// O nome da sessão a partir do título: minúsculas, letras e números separados por hífen, até 40 caracteres. A rota
-/// ainda passa o nome pela limpeza dela.
-fn session_name(title: &str) -> String {
-    let slug = crate::uploads::store::slug(&title.to_lowercase());
-    let mut name = String::new();
-    for part in slug.split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty()) {
-        if !name.is_empty() && name.len() + part.len() + 1 > 40 {
-            break;
-        }
-        if !name.is_empty() {
-            name.push('-');
-        }
-        name.push_str(&part[..part.len().min(40)]);
-    }
-    if name.is_empty() { "assistente".to_owned() } else { name }
 }
 
 fn card_reply(message: Message) -> Value {

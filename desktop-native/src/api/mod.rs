@@ -685,15 +685,7 @@ impl Api {
         struct Reply { #[serde(flatten)] uploaded: Uploaded, #[serde(default)] media_id: Option<String> }
         let mut url = self.endpoint(Some(name), Some("upload"));
         if crate::audio::is_video(filename) { url.query_pairs_mut().append_pair("media", "later"); }
-        let total = bytes.len() as u64;
-        let r = self.client.post(url)
-            .header(header::CONTENT_TYPE, mime)
-            .header("X-Filename", crate::composer::encode_component(if filename.is_empty() { "arquivo" } else { filename }))
-            // Corpo em pedaços para contar o que sai; o tamanho declarado mantém o envio sem `chunked`, como antes.
-            .header(header::CONTENT_LENGTH, total)
-            .body(reqwest::Body::wrap_stream(download::counted_chunks(bytes, report))).timeout(Duration::from_secs(UPLOAD_SECONDS))
-            .send_by(self).await.map_err(|_| Failure::transport(true))?;
-        let reply: Reply = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
+        let reply: Reply = self.post_upload(url, filename, mime, bytes, report).await?;
         let mut uploaded = reply.uploaded;
         if let Some(id) = reply.media_id.filter(|id| !id.is_empty()) {
             match self.upload_media(name, &id).await {
@@ -747,15 +739,24 @@ impl Api {
     pub async fn assistant_upload(&self, filename: &str, bytes: Vec<u8>, report: impl FnMut(u64, u64) + Send + 'static) -> Result<Uploaded, Failure> {
         #[derive(serde::Deserialize)]
         struct Reply { file: String }
+        let url = self.server_target(&Method::POST, &["assistant", "uploads"], &[]).await;
+        let reply: Reply = self.post_upload(url, filename, crate::composer::mime_for(filename), bytes, report).await?;
+        Ok(Uploaded { path: reply.file, ..Uploaded::default() })
+    }
+
+    /// O corpo cru de um anexo para `url`, com o progresso, e a resposta lida em `T`. Queda depois de mandar é incerteza:
+    /// o arquivo pode ter sido salvo.
+    async fn post_upload<T: serde::de::DeserializeOwned>(&self, url: Url, filename: &str, mime: &str, bytes: Vec<u8>,
+        report: impl FnMut(u64, u64) + Send + 'static) -> Result<T, Failure> {
         let total = bytes.len() as u64;
-        let r = self.client.post(self.server_target(&Method::POST, &["assistant", "uploads"], &[]).await)
-            .header(header::CONTENT_TYPE, crate::composer::mime_for(filename))
+        let r = self.client.post(url)
+            .header(header::CONTENT_TYPE, mime)
             .header("X-Filename", crate::composer::encode_component(if filename.is_empty() { "arquivo" } else { filename }))
+            // Corpo em pedaços para contar o que sai; o tamanho declarado mantém o envio sem `chunked`, como antes.
             .header(header::CONTENT_LENGTH, total)
             .body(reqwest::Body::wrap_stream(download::counted_chunks(bytes, report))).timeout(Duration::from_secs(UPLOAD_SECONDS))
             .send_by(self).await.map_err(|_| Failure::transport(true))?;
-        let reply: Reply = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
-        Ok(Uploaded { path: reply.file, ..Uploaded::default() })
+        self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
 
     /// Áudio do ditado nos anexos (`?audio_only=1`): o backend não trata como vídeo (quadros e transcrição de fala).

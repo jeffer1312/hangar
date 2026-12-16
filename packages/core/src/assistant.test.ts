@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import {
-  assistantBetaMachine, assistantUploadUrl, assistantUploadUrlNative, cardLinkIds, discoverAssistant, parseAssistantTimes, pickOwner,
-  postAssistantMessage, putAssistantBeta, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantStatus,
+  assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, parseAssistantTimes, pickOwner,
+  postAssistantMessage, putAssistantBeta, readsApp, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
+  type AssistantStatus,
 } from './assistant';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import type { Server } from './servers';
@@ -135,13 +136,31 @@ it('anexo sobe cru em POST /api/assistant/uploads com o nome no X-Filename', asy
   expect(answer.file).toBe('1765-ab12cd.png');
 });
 
-it('URL do anexo: a da web leva o token e a miniatura; a nativa, só a miniatura', () => {
-  const url = new URL(assistantUploadUrl(server('a'), 'x y.png', { width: 320 }));
-  expect(url.pathname).toBe('/api/assistant/uploads/x%20y.png');
-  expect(url.searchParams.get('token')).toBe('token-a');
-  expect(url.searchParams.get('w')).toBe('320');
-  expect(url.searchParams.has('download')).toBe(false);
+it('URL nativa do anexo: sem token, com a miniatura pedida', () => {
+  expect(assistantUploadUrlNative(server('a'), 'x y.png')).toBe('https://a.test/api/assistant/uploads/x%20y.png');
   expect(assistantUploadUrlNative(server('a'), 'x.png', 160)).toBe('https://a.test/api/assistant/uploads/x.png?w=160');
+});
+
+const app = (id: string, logo: AssistantIntegration['logo'], status: AssistantIntegration['status'], readable = false): AssistantIntegration =>
+  ({ id, name: id, logo, status, readable });
+
+it('apps de destaque: Gmail, Agenda e Slack nessa ordem, um de cada, sem os outros', () => {
+  const apps = [
+    app('slack', 'slack', 'connected', true),
+    app('gmail-pessoal', 'gmail', 'auth_required'),
+    app('linear', null, 'connected', true),
+    app('gmail-trabalho', 'gmail', 'connected', true),
+    app('google-calendar', 'googlecalendar', 'not_connected'),
+    app('gmail-velho', 'gmail', 'connected'),
+  ];
+  expect(featuredApps(apps).map((a) => a.id)).toEqual(['gmail-trabalho', 'google-calendar', 'slack']);
+  expect(featuredApps([app('slack', 'slack', 'error')]).map((a) => a.id)).toEqual(['slack']);
+});
+
+it('a rodada lê só o app conectado com leitura', () => {
+  expect(readsApp(app('a', 'gmail', 'connected', true))).toBe(true);
+  expect(readsApp(app('b', 'gmail', 'connected', false))).toBe(false);
+  expect(readsApp(app('c', 'gmail', 'auth_required', true))).toBe(false);
 });
 
 it('Iniciar com a sessão aberta grava o nome; sem ela, vai sem corpo', async () => {

@@ -8,14 +8,12 @@ import Svg, { Path } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
-  assistantUploadUrlNative, fileAuthHeader, fileKind, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantMessage,
+  assistantUploadUrlNative, fileAuthHeader, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantMessage,
   type AssistantMessagePiece as MessagePiece, type AssistantRound,
 } from '@hangar/core';
 import { AssistantBubble, mkMarkdownStyle, mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
 import { UserBubble } from '../../chat/UserBubble';
-import { ImageThumb, type MediaItem } from '../../chat/ImageThumb';
-import { FileCard } from '../../chat/FileCard';
-import { thumbWidthFor } from '../../chat/thumbs';
+import { AttachmentGallery, splitUploaded, uploadedMedia } from '../../chat/AttachmentGallery';
 import { useRouteBase } from '../../net/routeBase';
 import { useServers } from '../../stores/servers';
 import { BubbleActions } from '../../chat/BubbleActions';
@@ -98,26 +96,12 @@ function OwnerMessage({ text, files, serverId, ts }: { text: string; files: read
   // Recalcula as URLs quando a rota do servidor muda (rede local ↔ Tailscale).
   useRouteBase(server);
   const headers = useMemo(() => (server ? fileAuthHeader(server) : undefined), [server]);
-  const media: MediaItem[] = [];
-  const others: string[] = [];
-  if (server) for (const f of files) {
-    const kind = fileKind(f);
-    const uri = assistantUploadUrlNative(server, f);
-    if (kind === 'video') media.push({ uri, headers, name: f, kind: 'video' });
-    else if (kind === 'image') {
-      const width = thumbWidthFor(f);
-      media.push({ uri, thumbUri: width ? assistantUploadUrlNative(server, f, width) : undefined, headers, name: f, kind: 'image' });
-    } else others.push(f);
-  }
+  const { videos, images, others } = splitUploaded(files);
+  const url = (f: string, width?: number) => assistantUploadUrlNative(server!, f, width);
   return <View style={styles.owner}>
     {text ? <UserBubble text={text} serverId={serverId} ts={ts} /> : null}
-    {/* A URI muda com a rota; como chave, remontaria a miniatura e fecharia o visor. */}
-    {media.length ? <View style={styles.ownerThumbs}>
-      {media.map((_, i) => <ImageThumb key={i} items={media} index={i} style={styles.ownerThumb} />)}
-    </View> : null}
-    {server && others.length ? <View style={styles.ownerFiles}>
-      {others.map((f) => <FileCard key={f} uri={assistantUploadUrlNative(server, f)} headers={headers} name={f} />)}
-    </View> : null}
+    {server ? <AttachmentGallery media={uploadedMedia(videos, images, url, headers)} files={others} url={url} headers={headers}
+      thumbsStyle={styles.ownerThumbs} filesStyle={styles.ownerFiles} /> : null}
   </View>;
 }
 
@@ -284,8 +268,7 @@ const styles = StyleSheet.create((theme) => ({
   item: { alignSelf: 'stretch', alignItems: 'flex-start', gap: theme.base.space[1] },
   // A coluna da bolha do dono (82%, à direita), com as miniaturas e os arquivos embaixo do texto.
   owner: { alignSelf: 'stretch', alignItems: 'flex-end', gap: theme.base.space[2] },
-  ownerThumbs: { maxWidth: '82%', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: theme.base.space[2] },
-  ownerThumb: { width: 96, height: 96, borderRadius: theme.base.radius.md, backgroundColor: superficie(theme, 0.8) },
+  ownerThumbs: { maxWidth: '82%', justifyContent: 'flex-end' },
   // O cartão de arquivo estica até a largura do pai: com largura fixa ele não vaza pela esquerda.
   ownerFiles: { width: '82%', gap: theme.base.space[2] },
   rich: { alignSelf: 'stretch', gap: theme.base.space[1] },

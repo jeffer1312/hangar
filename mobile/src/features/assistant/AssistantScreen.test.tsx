@@ -46,6 +46,12 @@ vi.mock('../../ui/AttachSheet', () => ({ AttachSheet: ({ open, onPick, onClose }
     createElement('button', { 'aria-label': 'pick-image', onClick: () => { onPick({ uri: 'file:///foto.png', name: 'foto.png', mime: 'image/png', kind: 'image', size: 10 }); onClose(); } }),
     createElement('button', { 'aria-label': 'pick-file', onClick: () => { onPick({ uri: 'file:///notas.zip', name: 'notas.zip', mime: 'application/zip', kind: 'file', size: 20 }); onClose(); } }))
   : null }));
+// A cópia do anexo na pasta do app: o caminho troca de pasta, como o `retainDraftAttachment` de verdade.
+const copies = vi.hoisted(() => ({ removed: [] as string[] }));
+vi.mock('../../chat/draftAttachments', () => ({
+  retainDraftAttachment: async (a: { uri: string }) => ({ ...a, uri: a.uri.replace('file:///', 'file:///copias/') }),
+  removeDraftAttachment: (uri: string) => { copies.removed.push(uri); },
+}));
 // O envio nativo lê o arquivo do disco; aqui vai pelo mesmo fetch falso, com o caminho no corpo.
 vi.mock('../../net/uploadFromDisk', () => ({
   sendFromDisk: (uri: string) => (url: string, init?: RequestInit) => globalThis.fetch(url, { ...init, body: uri }),
@@ -97,7 +103,7 @@ const calls = (path: string, method = 'GET') => fetchMock.mock.calls.filter(([ur
 
 beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
-  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; h.created = null;
+  h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; h.created = null; copies.removed = [];
   useAssistantLive.setState({ byServer: {} });
   useAssistantSnapshot.setState({ place: null, chats: {} });
   useServers.setState({ servers: [casa], activeId: 'casa' });
@@ -363,6 +369,18 @@ it('anexo sem texto sobe pelo Assistente, vai na mensagem na ordem da escolha e 
   await until(() => expect(button(m.board_remover_anexo())).toBeUndefined());
   expect(host.textContent).toContain('up-notas.zip');
   expect(host.querySelector('img')).not.toBeNull();
+});
+
+it('o anexo sobe da cópia do app, e a cópia some depois de entregue', async () => {
+  const bodies: unknown[] = [];
+  routes['POST /api/assistant/uploads'] = (init) => { bodies.push(init?.body); return json({ file: `up-${uploadName(init)}` }); };
+  routes['POST /api/assistant/messages'] = (init) => json({ id: 'm9', at, round: null, kind: 'owner', text: JSON.parse(String(init?.body)).text, card: null });
+  await mount(); await opened();
+  await attach('pick-image'); await attach('pick-file');
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(calls('/api/assistant/messages', 'POST')).toHaveLength(1));
+  expect(bodies).toEqual(['file:///copias/foto.png', 'file:///copias/notas.zip']);
+  await until(() => expect(copies.removed).toEqual(['file:///copias/foto.png', 'file:///copias/notas.zip']));
 });
 
 it('anexo que não subiu deixa texto e anexos no campo sem mandar a mensagem; de novo, sobe só o que faltou', async () => {

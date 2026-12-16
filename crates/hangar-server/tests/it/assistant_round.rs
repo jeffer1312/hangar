@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use hangar_api::assistant::{Message, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round};
 use hangar_server::claude_p::Output;
-use hangar_server::dream::cli::Failure;
+use hangar_server::dream::cli::{Failure, Input};
 use hangar_server::routes::AppState;
 use serde_json::{Value, json};
 
@@ -317,7 +317,7 @@ async fn assistant_round_unreadable_quotas_on_retry_fail_instead_of_limited() {
     assert!(last.text.contains("cotas ilegíveis: accounts_unavailable"), "{}", last.text);
 }
 
-/// Guarda quantas imagens e qual pedido a tentativa levou.
+/// Guarda quantas imagens e qual texto de pedido a tentativa levou.
 #[derive(Default)]
 struct Sees {
     seen: Mutex<Option<(usize, String)>>,
@@ -326,7 +326,16 @@ struct Sees {
 impl Executor for Sees {
     fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
         Box::pin(async move {
-            *self.seen.lock().unwrap() = Some((attempt.images.len(), attempt.prompt.to_owned()));
+            let seen = match attempt.input {
+                Input::Text(text) => (0, text.to_owned()),
+                Input::Turn(turn) => {
+                    let turn: Value = serde_json::from_str(turn.as_str()).unwrap();
+                    let content = turn["message"]["content"].as_array().unwrap();
+                    let images = content.iter().filter(|block| block["type"] == "image").count();
+                    (images, content.last().unwrap()["text"].as_str().unwrap().to_owned())
+                }
+            };
+            *self.seen.lock().unwrap() = Some(seen);
             Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
         })
     }

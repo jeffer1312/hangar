@@ -302,6 +302,41 @@ pub(crate) fn has_read_tool(st: &AppState, config: &IntegrationConfig) -> Option
     st.integrations.tools_cache.get(&config.id).map(|tools| tools.iter().any(|tool| is_read_tool(config, tool)))
 }
 
+/// Se a rodada do Assistente lê esta integração: o estado do login e `reads`. `reads` é `Ok(true)` só para a
+/// ligada, fora de projeto, pronta (`Ready`) e com ferramenta só de leitura; `Err` quando não deu para saber
+/// (cofre ilegível, última chamada falhou, ferramentas ilegíveis). As ferramentas vêm do cache e, sem ele, da descoberta,
+/// que o preenche: é o que a rodada faz (`discover_tools_checked`), então o ✓ da tela e o liga-sozinho dizem o mesmo
+/// que ela. Só a pronta sem cache fala com o servidor da integração.
+/// `discover` falso fica no cache: o `GET /api/assistant` (também chamado pelos peers) não espera o servidor da integração.
+pub(crate) async fn assistant_reads(st: &AppState, config: &IntegrationConfig, discover: bool) -> (Result<IntegrationStatus, String>, Result<bool, String>) {
+    let status = integration_status(st, config).await;
+    if let Err(reason) = &status {
+        tracing::warn!(code = "assistant_integration_secrets_unreadable", integration = %config.id, "{reason}");
+    }
+    if !config.enabled || !config.projects.is_empty() {
+        return (status, Ok(false));
+    }
+    let reads = match &status {
+        // As ferramentas ficam descobertas depois que o login cai: sem login válido, a rodada não lê nada.
+        Ok(IntegrationStatus::Ready) => match has_read_tool(st, config) {
+            Some(readable) => Ok(readable),
+            None if !discover => Ok(false),
+            None => match st.integrations.clients.list_tools(&config.id).await {
+                Ok(tools) => Ok(tools.iter().any(|tool| is_read_tool(config, tool))),
+                Err(error) => {
+                    tracing::warn!(code = "assistant_tools_unreadable", integration = %config.id, ?error, "ferramentas da integração ilegíveis");
+                    Err(format!("ferramentas de {} ilegíveis", config.id))
+                }
+            },
+        },
+        // A pronta cuja última chamada falhou pode voltar sozinha: não se sabe se lê.
+        Ok(IntegrationStatus::Error) => Err(format!("a última chamada de {} falhou", config.id)),
+        Ok(_) => Ok(false),
+        Err(reason) => Err(reason.clone()),
+    };
+    (status, reads)
+}
+
 /// Garante que integrações marcadas como expiradas localmente não sejam chamadas sem reconexão.
 pub(crate) async fn check_local_auth_state(st: &AppState, config: &IntegrationConfig) -> Result<(), String> {
     let secrets = st

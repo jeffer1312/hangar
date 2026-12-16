@@ -140,6 +140,18 @@ pub(super) fn app_reads(logo: IntegrationLogo) -> String {
     }
 }
 
+/// O que falta num app do catálogo, com a ação dele: o login vencido ou o Conectar. Conectado é `None`: cada tela mostra
+/// o seu estado.
+pub(super) fn app_state_chip(app: &Integration, id: SharedString, open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Option<AnyElement> {
+    match app.status {
+        IntegrationState::Connected => None,
+        IntegrationState::AuthRequired => Some(div().id(id).px(px(8.)).py(px(2.)).rounded_full().text_xs().text_color(theme::warning_text())
+            .bg(theme::warning().opacity(0.12)).cursor_pointer().hover(|s| s.bg(theme::warning().opacity(0.2)))
+            .child(tr("assistant_app_login")).on_click(open).into_any_element()),
+        _ => Some(Button::new(id).xsmall().primary().rounded(px(10.)).label(tr("assistant_app_connect")).on_click(open).into_any_element()),
+    }
+}
+
 /// O logo colorido (`assets/integrations-color`); os de `assets/integrations` são de uma cor só.
 pub(super) fn logo_image(logo: IntegrationLogo) -> Arc<Image> {
     static LOGOS: LazyLock<[Arc<Image>; 3]> = LazyLock::new(|| [
@@ -231,14 +243,8 @@ impl Hangar {
             let reads = app_reads(logo);
             let id = SharedString::from(format!("assistant-app-{}", app.id));
             let open = cx.listener(|this, _, window, cx| this.open_settings(super::super::settings::Page::Integrations, window, cx));
-            let state = match app.status {
-                IntegrationState::Connected => div().px(px(8.)).py(px(2.)).rounded_full().text_xs().text_color(theme::success_text())
-                    .bg(theme::success().opacity(0.12)).child(format!("● {}", tr("assistant_app_connected"))).into_any_element(),
-                IntegrationState::AuthRequired => div().id(id).px(px(8.)).py(px(2.)).rounded_full().text_xs().text_color(theme::warning_text())
-                    .bg(theme::warning().opacity(0.12)).cursor_pointer().hover(|s| s.bg(theme::warning().opacity(0.2)))
-                    .child(tr("assistant_app_login")).on_click(open).into_any_element(),
-                _ => Button::new(id).xsmall().primary().rounded(px(10.)).label(tr("assistant_app_connect")).on_click(open).into_any_element(),
-            };
+            let state = app_state_chip(app, id, open).unwrap_or_else(|| div().px(px(8.)).py(px(2.)).rounded_full().text_xs()
+                .text_color(theme::success_text()).bg(theme::success().opacity(0.12)).child(format!("● {}", tr("assistant_app_connected"))).into_any_element());
             div().flex_1().min_w(px(170.)).flex().flex_col().items_start().gap(px(6.)).p(px(10.)).rounded(px(10.)).bg(theme::inset())
                 .child(div().size(px(34.)).flex().items_center().justify_center().rounded(px(9.)).bg(theme::elevated()).border_1().border_color(theme::border())
                     .child(img(logo_image(logo)).size(px(20.)).object_fit(ObjectFit::Contain)))

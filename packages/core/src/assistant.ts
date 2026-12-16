@@ -1,6 +1,5 @@
 // Contrato do Assistente: espelha `crates/hangar-api/src/assistant.rs` (nomes e valores do serde).
-import { apiFetchForServer, uploadTimeoutMs } from './api';
-import { baseOf } from './rota';
+import { apiFetchForServer, postUpload, uploadUrlNativeAt } from './api';
 import { validDreamHour } from './dream';
 import type { Server } from './servers';
 import { ownUpdatableServers } from './updateAll';
@@ -14,7 +13,7 @@ export type AssistantCardBody =
 /** `session`: a sessão que o cartão de tarefa abriu (Iniciar ou `assistant_open_session`); servidor antigo não manda. */
 export type AssistantCard = { id: string; state: AssistantCardState; error: string | null; session?: string | null } & AssistantCardBody;
 /** `text` pode citar cartão pelo link markdown `[título](assistant-card:<card_id>)`; `summary` marca o resumo da manhã.
- * `attachments`: os nomes dos anexos do dono no cofre do Assistente (`assistantUploadUrl`); servidor antigo não manda. */
+ * `attachments`: os nomes dos anexos do dono no cofre do Assistente (`assistantUploadUrlNative`); servidor antigo não manda. */
 export interface AssistantMessage {
   id: string; at: string; round: string | null; kind: AssistantMessageKind; text: string; card: AssistantCard | null; summary: boolean;
   attachments?: string[];
@@ -75,29 +74,10 @@ export const postAssistantMessage = (server: Server, text: string, attachments: 
   apiFetchForServer<AssistantMessage>(server, `${root}/messages`, json('POST', attachments.length ? { text, attachments } : { text }));
 /** Sobe um anexo para a conversa do Assistente e devolve o nome publicado, que vai em `postAssistantMessage`.
  * `send`: o envio nativo que lê o arquivo do disco (o `fetch` do app), como no anexo de sessão. Maior que 100 MiB: 413. */
-export function uploadAssistantFile(
-  server: Server,
-  file: { name: string; type: string; size?: number },
-  body: RequestInit['body'],
-  send?: typeof fetch,
-): Promise<{ file: string }> {
-  return apiFetchForServer<{ file: string }>(server, `${root}/uploads`, {
-    method: 'POST',
-    headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name || 'arquivo') },
-    body,
-  }, uploadTimeoutMs(file.size), false, send);
-}
-const uploadPath = (file: string) => `${root}/uploads/${encodeURIComponent(file)}`;
-/** URL de um anexo do dono com o `?token`: `<img>` não manda o cabeçalho. `width` pede miniatura. */
-export function assistantUploadUrl(server: Server, file: string, opts: { download?: boolean; width?: number } = {}): string {
-  const query = new URLSearchParams({ token: server.token });
-  if (opts.download) query.set('download', '1');
-  if (opts.width) query.set('w', String(opts.width));
-  return `${baseOf(server)}${uploadPath(file)}?${query}`;
-}
-/** Par nativo do `assistantUploadUrl`: o token vai no cabeçalho (`fileAuthHeader`), nunca na URL. */
-export const assistantUploadUrlNative = (server: Server, file: string, width?: number): string =>
-  `${baseOf(server)}${uploadPath(file)}${width ? `?w=${width}` : ''}`;
+export const uploadAssistantFile = (server: Server, file: { name: string; type: string; size?: number }, body: RequestInit['body'], send?: typeof fetch) =>
+  postUpload<{ file: string }>(server, `${root}/uploads`, file, body, send);
+/** URL de um anexo do dono; o token vai no cabeçalho (`fileAuthHeader`), nunca na URL. `width` pede miniatura. */
+export const assistantUploadUrlNative = (server: Server, file: string, width?: number): string => uploadUrlNativeAt(root, file, server, width);
 /** Cartão que não está aberto: 409 `assistant_card_not_open`, a tela trata como já feito. */
 export const hideAssistantCard = (server: Server, id: string) => apiFetchForServer<AssistantCard>(server, cardPath(id, 'hide'), { method: 'POST' });
 /** Além do `assistant_card_not_open`, 409 `assistant_card_stale` quando a configuração da integração mudou. */
@@ -113,6 +93,24 @@ export const putAssistantBeta = (server: Server, beta: boolean) => apiFetchForSe
 export const deleteAssistantNote = (server: Server, id: string) => apiFetchForServer<void>(server, `${root}/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
 /** Desligado: 409 `assistant_disabled`. */
 export const runAssistant = (server: Server) => apiFetchForServer<void>(server, `${root}/run`, { method: 'POST' });
+
+/** O servidor recusa mensagem com mais anexos que isso (`hangar_assistant::store::ATTACHMENTS_MAX`). */
+export const MAX_ATTACHMENTS = 10;
+
+/** A rodada lê pelo app: conectado e com ferramenta de leitura. */
+export const readsApp = (app: AssistantIntegration) => app.status === 'connected' && app.readable;
+
+const FEATURED_LOGOS: readonly AssistantIntegrationLogo[] = ['gmail', 'googlecalendar', 'slack'];
+/** Gmail, Google Agenda e Slack, nesta ordem e um de cada: com duas contas do mesmo app aparece uma só, a que a rodada
+ * lê, senão a conectada, senão a primeira. */
+export function featuredApps(apps: readonly AssistantIntegration[]): AssistantIntegration[] {
+  const rank = (app: AssistantIntegration) => (readsApp(app) ? 2 : app.status === 'connected' ? 1 : 0);
+  return FEATURED_LOGOS.flatMap((logo) => {
+    let best: AssistantIntegration | undefined;
+    for (const app of apps) if (app.logo === logo && (!best || rank(app) > rank(best))) best = app;
+    return best ? [best] : [];
+  });
+}
 
 /** Ligado e no Beta (`Settings::active`): só assim ele roda, aparece e tem próxima rodada. */
 export const assistantActive = (settings: Pick<AssistantSettings, 'enabled' | 'beta'>) => settings.enabled && settings.beta === true;

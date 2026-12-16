@@ -299,14 +299,15 @@ async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, Failure> + 
 }
 
 /// Onde os anexos de uma sessão são lidos e gravados. Local, também as imagens citadas e as do transcript vêm do disco.
+/// `Assistant` é o cofre do Assistente na máquina dona: lido como o de outra máquina, gravado pela rota dele.
 #[derive(Clone)]
-pub(super) enum Uploads { Local { dir: PathBuf, cwd: PathBuf, jsonl: PathBuf, use_api_list: bool }, Remote }
+pub(super) enum Uploads { Local { dir: PathBuf, cwd: PathBuf, jsonl: PathBuf, use_api_list: bool }, Remote, Assistant }
 
 impl Uploads {
     pub(super) async fn list(&self, api: &Api, name: &str) -> Result<Vec<UploadFile>, Failure> {
         match self {
             Uploads::Local { dir, use_api_list: false, .. } => { let dir = dir.clone(); blocking(move || Ok(list(&dir))).await }
-            Uploads::Local { use_api_list: true, .. } | Uploads::Remote => api.uploads(name).await,
+            Uploads::Local { use_api_list: true, .. } | Uploads::Remote | Uploads::Assistant => api.uploads(name).await,
         }
     }
 
@@ -333,7 +334,7 @@ impl Uploads {
     pub(super) async fn fetch_preview(&self, api: &Api, name: &str, source: &Source, width: u32) -> Result<Vec<u8>, Failure> {
         match self {
             Uploads::Local { .. } => self.fetch(api, name, source).await,
-            Uploads::Remote => api.fetch_sized(name, source, preview_width(source, width)).await,
+            Uploads::Remote | Uploads::Assistant => api.fetch_sized(name, source, preview_width(source, width)).await,
         }
     }
 
@@ -388,6 +389,7 @@ impl Uploads {
                     Ok(saved)
                 }).await
             }
+            Uploads::Assistant => api.assistant_upload(filename, bytes, report).await,
             _ => api.upload_with_progress(name, filename, composer::mime_for(filename), bytes, report).await,
         }
     }
@@ -522,6 +524,7 @@ impl Hangar {
 
     /// Anexos da sessão aberta: da pasta desta máquina quando dá, senão pelo backend.
     pub(super) fn uploads_for(&self, key: &SessionKey) -> Uploads {
+        if *key == super::assistant::assistant_key() { return Uploads::Assistant; }
         let local = self.local_cwd(self.api_for(&key.server), &key.name).and_then(|(_, real)| {
             let id = upload_session_id(key)?;
             let dir = uploads_dir(&std::env::home_dir()?, &real, &id)?;

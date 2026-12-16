@@ -12,7 +12,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { withAlpha } from '../config/colors';
 import { Notice } from '../machines/parts';
-import type { AssistantIntegration } from '@hangar/core';
+import { featuredApps, readsApp, type AssistantIntegration } from '@hangar/core';
 import { AppLogo, AppRow } from './AssistantApps';
 import { ASSISTANT_GLOW, AssistantMark } from './AssistantMark';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -135,8 +135,8 @@ function OrbitArt({ still, apps, onConnect }: { still: boolean; apps: AssistantI
   const at = (deg: number) => ({ left: r + r * Math.cos((deg * Math.PI) / 180), top: r + r * Math.sin((deg * Math.PI) / 180) });
   const logos = [['slack', -90], ['gmail', 150], ['googlecalendar', 30]] as const;
   // Só os apps de destaque; o ✓ é só de quem o Assistente lê de verdade.
-  const featured = apps?.filter((app) => app.logo) ?? null;
-  const reading = featured?.some((app) => app.status === 'connected' && app.readable) ?? false;
+  const featured = apps ? featuredApps(apps) : null;
+  const reading = featured?.some(readsApp) ?? false;
   return <>
     <View style={styles.art}>
       <Animated.View style={[{ position: 'absolute', width: ORBIT, height: ORBIT }, orbit]}>

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import {
-  assistantBetaMachine, discoverAssistant, type AssistantCard, type AssistantIntegration, type AssistantMessage, type AssistantPlace, type AssistantStatus,
-  type Server,
+  assistantBetaMachine, discoverAssistant, featuredApps, readsApp, type AssistantCard, type AssistantIntegration, type AssistantMessage,
+  type AssistantPlace, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 
@@ -56,11 +56,11 @@ export const errorStatus = (e: unknown) => (e as { status?: unknown } | null)?.s
 
 /** Nomes das integrações conectadas que o Assistente lê. */
 export const readingNames = (status: AssistantStatus): string[] =>
-  status.integrations.filter((i) => i.status === 'connected' && i.readable).map((i) => i.name);
+  status.integrations.filter(readsApp).map((i) => i.name);
 
-/** Os apps do catálogo (com logo) aparecem enquanto algum deles não estiver conectado. */
+/** Os apps de destaque aparecem enquanto algum deles não estiver conectado. */
 export const catalogApps = (status: AssistantStatus): AssistantIntegration[] => {
-  const apps = status.integrations.filter((i) => i.logo);
+  const apps = featuredApps(status.integrations);
   return apps.some((i) => i.status !== 'connected') ? apps : [];
 };
 

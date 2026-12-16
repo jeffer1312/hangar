@@ -3265,7 +3265,7 @@ fn guest_view(rows: Vec<Value>, visible: impl Fn(&str, Option<&str>) -> bool) ->
 
 /// A rota pública como o dono, fora de uma tool: a recusa do rascunho na chamada largada também passa por aqui.
 /// `guest`: o pedido vai pelo porteiro do convidado, sem o token do dono.
-pub(crate) async fn call_route(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
+pub(super) async fn call_route(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
     caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let agent = caller.map_or_else(|| "hangar-mcp".to_owned(), mcp_agent);
     let mut request = Request::builder().method(method).uri(path).header("user-agent", agent);
@@ -3474,7 +3474,7 @@ fn unshared_failed(why: &str) -> String {
     format!("{}: {why}; a sessão não lê o WhatsApp sem saber se é compartilhada", whatsapp::CHECK_FAILED)
 }
 /// O código na frente, quando a rota deu um: o agente decide por ele (`erro_contrato_mudou`, `mission_gate_pending`).
-pub(crate) fn coded(status: u16, value: &Value) -> String {
+pub(super) fn coded(status: u16, value: &Value) -> String {
     match value["detail"]["code"].as_str() {
         Some(code) => format!("{code}: {}", detail(status, value)),
         None => detail(status, value),

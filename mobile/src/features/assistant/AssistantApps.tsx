@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { superficie } from '../../theme/superficie';
 import { Icon } from '../../ui/Icon';
 import { withAlpha } from '../config/colors';
-import type { AssistantIntegration, AssistantIntegrationLogo as AssistantLogo } from '@hangar/core';
+import { readsApp, type AssistantIntegration, type AssistantIntegrationLogo as AssistantLogo } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Logos oficiais das marcas (Wikimedia Commons), como estão: aqui o app aparece como o dono o reconhece.
@@ -44,7 +44,7 @@ export function AppRow({ app, onConnect, tick = false }: { app: AssistantIntegra
       <Text style={styles.name} numberOfLines={1}>{app.name}</Text>
       {app.logo ? <Text style={styles.reads} numberOfLines={2}>{READS[app.logo]()}</Text> : null}
     </View>
-    {app.status === 'connected' && tick && app.readable ? <View accessible accessibilityLabel={`${app.name}: ${m.assistant_apps_connected()}`}
+    {tick && readsApp(app) ? <View accessible accessibilityLabel={`${app.name}: ${m.assistant_apps_connected()}`}
         style={[styles.chip, { backgroundColor: withAlpha(ok, 0.12) }]}>
       <Icon name="Check" size={14} color={ok} />
     </View>

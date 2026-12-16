@@ -44,10 +44,14 @@ async function turnOnAssistant(server: Server, status: AssistantStatus) {
   await putAssistantSettings(server, { enabled: true, times, weekdays, model, budget_usd });
 }
 
+// Só a volta das integrações relê as máquinas: a de uma sessão aberta pelo cartão não muda o Assistente.
+let integrationsOpened = false;
+
 // Conectar abre as integrações da máquina do Assistente, que passa a ser a ativa.
 function openIntegrations(router: ReturnType<typeof useRouter>, serverId: string) {
   const servers = useServers.getState();
   if (servers.activeId !== serverId) servers.setActive(serverId);
+  integrationsOpened = true;
   router.push('/config/integrations' as never);
 }
 
@@ -65,13 +69,19 @@ export function AssistantScreen() {
   const { server: wanted } = useLocalSearchParams<{ server?: string }>();
   const servers = useServers((s) => s.servers);
   // A última dona vista abre na hora; a descoberta confirma em segundo plano.
-  const [phase, setPhase] = useState<Phase>(() => {
+  const [phase, setPhaseState] = useState<Phase>(() => {
     const last = useAssistantSnapshot.getState().place;
     const server = last && (!wanted || wanted === last.server.id) ? servers.find((s) => s.id === last.server.id) : undefined;
     return last && server ? { kind: 'on', server, status: last.status } : { kind: 'loading' };
   });
   const [view, setView] = useState<'chat' | 'settings'>('chat');
   const [intro, setIntro] = useState(false);
+  // A dona achada (ou nenhuma, desligado) vai já para a última vista; carregando e erro não mudam a última.
+  const setPhase = useCallback((next: Phase) => {
+    setPhaseState(next);
+    if (next.kind === 'on') useAssistantSnapshot.setState({ place: { server: next.server, status: next.status } });
+    else if (next.kind === 'off') useAssistantSnapshot.setState({ place: null });
+  }, []);
   const serversRef = useRef(servers);
   serversRef.current = servers;
   const routerRef = useRef(router);
@@ -114,22 +124,22 @@ export function AssistantScreen() {
     const target = assistantBetaMachine(found, useServers.getState().activeId);
     if (target?.status.settings.beta !== true) { leave(); return; }
     apply({ kind: 'off', ...target });
-  }, [wanted]);
+  }, [wanted, setPhase]);
   // Com a dona achada a conversa fica montada: trocar a máquina ativa (o Conectar troca) não recomeça a busca.
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   useEffect(() => { void discover(phaseRef.current.kind === 'on'); }, [discover]);
-  useEffect(() => {
-    if (phase.kind === 'on') useAssistantSnapshot.setState({ place: { server: phase.server, status: phase.status } });
-    else if (phase.kind === 'off') useAssistantSnapshot.setState({ place: null });
-  }, [phase]);
   // Na volta das integrações (o Conectar) o estado relido mostra o app conectado e o Assistente que ligou sozinho.
   const focused = useIsFocused();
   const wasFocused = useRef(focused);
   useEffect(() => {
     const back = focused && !wasFocused.current;
     wasFocused.current = focused;
-    if (back) { const kind = phaseRef.current.kind; void discover(kind === 'on' || kind === 'off'); }
+    if (back && integrationsOpened) {
+      integrationsOpened = false;
+      const kind = phaseRef.current.kind;
+      void discover(kind === 'on' || kind === 'off');
+    }
   }, [focused, discover]);
   // Desligado, religar abre a conversa, não as configurações de antes.
   useEffect(() => { if (phase.kind === 'off') setView('chat'); }, [phase.kind]);
@@ -236,11 +246,23 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
   // A conversa já vista aparece na hora; a leitura de baixo traz só o que mudou.
-  const [messages, setMessages] = useState<AssistantMessage[] | null>(() => useAssistantSnapshot.getState().chats[server.id]?.messages ?? null);
-  const [hasMore, setHasMore] = useState(() => useAssistantSnapshot.getState().chats[server.id]?.hasMore ?? false);
-  useEffect(() => {
-    if (messages) useAssistantSnapshot.setState((s) => ({ chats: { ...s.chats, [server.id]: { messages, hasMore } } }));
-  }, [server.id, messages, hasMore]);
+  const messages = useAssistantSnapshot((s) => s.chats[server.id]?.messages ?? null);
+  const hasMore = useAssistantSnapshot((s) => s.chats[server.id]?.hasMore ?? false);
+  const setMessages = useCallback((next: AssistantMessage[] | ((current: AssistantMessage[] | null) => AssistantMessage[] | null)) => {
+    useAssistantSnapshot.setState((s) => {
+      const chat = s.chats[server.id];
+      const current = chat?.messages ?? null;
+      const value = typeof next === 'function' ? next(current) : next;
+      return value && value !== current ? { chats: { ...s.chats, [server.id]: { messages: value, hasMore: chat?.hasMore ?? false } } } : s;
+    });
+  }, [server.id]);
+  // Só depois da primeira página: sem ela a conversa ainda está carregando.
+  const setHasMore = useCallback((value: boolean) => {
+    useAssistantSnapshot.setState((s) => {
+      const chat = s.chats[server.id];
+      return chat && chat.hasMore !== value ? { chats: { ...s.chats, [server.id]: { ...chat, hasMore: value } } } : s;
+    });
+  }, [server.id]);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [busyCards, setBusyCards] = useState<Set<string>>(new Set());
@@ -282,14 +304,14 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       setLoadError('');
       const current = messagesRef.current;
       const cut = current && latest.length ? current.findIndex((x) => x.id === latest[0].id) : -1;
-      if (cut < 0) setHasMore(latest.length >= PAGE);
       setMessages(cut < 0 ? latest : [...current!.slice(0, cut), ...latest]);
+      if (cut < 0) setHasMore(latest.length >= PAGE);
       return latest;
     } catch (e) {
       if (mine === loadGen.current) setLoadError(errorText(e));
       return null;
     }
-  }, [server]);
+  }, [server, setMessages, setHasMore]);
   useEffect(() => { void load(); }, [load]);
 
   // Só as mensagens depois da última conhecida. Volta vazia é mudança no lugar (estado de cartão) e página cheia pode ter
@@ -308,7 +330,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     } catch (e) {
       if (mine === afterGen.current) setLoadError(errorText(e));
     }
-  }, [server, load]);
+  }, [server, load, setMessages]);
 
   // Falha ao reler fica à vista: o cabeçalho pode estar mostrando uma rodada que já acabou.
   const refreshStatus = useCallback(() => getAssistant(server).then(
@@ -400,7 +422,7 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
       inFlight.current.delete(card.id);
       setBusyCards(new Set(inFlight.current));
     }
-  }, [server, load]);
+  }, [server, load, setMessages]);
   const handlers = useMemo<CardHandlers>(() => ({
     busy: busyCards,
     onHide: (c) => void cardAction(c, hideAssistantCard),
@@ -436,18 +458,15 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     };
     let names: string[] | null = null;
     try {
-      // Um de cada vez: a mensagem cita os anexos na ordem da escolha.
-      const list: string[] = [];
-      for (const f of files) {
-        let name = uploaded.current.get(f.uri);
-        if (!name) {
-          const size = f.size ?? await diskFileSize(f.uri);
-          name = (await uploadAssistantFile(server, { name: f.name, type: f.mime, size }, undefined, sendFromDisk(f.uri))).file;
-          uploaded.current.set(f.uri, name);
-        }
-        list.push(name);
-      }
-      names = list;
+      // Sobem juntos; a mensagem cita os anexos na ordem da escolha.
+      names = await Promise.all(files.map(async (f) => {
+        const known = uploaded.current.get(f.uri);
+        if (known) return known;
+        const size = f.size ?? await diskFileSize(f.uri);
+        const name = (await uploadAssistantFile(server, { name: f.name, type: f.mime, size }, undefined, sendFromDisk(f.uri))).file;
+        uploaded.current.set(f.uri, name);
+        return name;
+      }));
       const sent = await postAssistantMessage(server, body, names);
       setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
       delivered();

@@ -657,6 +657,8 @@ enum Payload {
     UploadStep(SessionKey, u64, Option<Result<Uploaded, Failure>>),
     /// A legenda e as referências do Enter vão com os uploads até a mensagem sair.
     UploadsDone(SessionKey, String, String, Vec<crate::context_refs::ContextRef>, SendTiming, HashSet<String>, Option<Vec<String>>),
+    /// O lote do compositor do Assistente fechou: a máquina dona e o texto do Enter vão com ele até a mensagem sair.
+    AssistantUploadsDone(Api, String),
     QueueJev(String, u64, Result<bool, String>),
     Commands(String, u64, Result<Vec<CommandInfo>, Failure>),
     Recent(SessionKey, Result<Vec<UploadFile>, Failure>),
@@ -2994,6 +2996,7 @@ impl Hangar {
                 cx.notify();
                 return;
             }
+            Payload::AssistantUploadsDone(api, text) => { self.finish_assistant_uploads(api, text, window, cx); cx.notify(); return; }
             Payload::UploadProgress(key, id, sent, total) => {
                 let key = self.delivery.current(key);
                 if let Some(attachment) = self.attachments.get_mut(&key).and_then(|list| list.iter_mut().find(|a| a.id == id))
@@ -4046,7 +4049,7 @@ impl Hangar {
             Payload::Dossier(key, seq, result) => { self.receive_dossier(key, seq, result, cx); return; }
             Payload::DesktopPalette(seq, result) => { self.receive_desktop_palette(seq, result, window, cx); return; }
             Payload::Sent(..) | Payload::Interrupted(..) | Payload::Acted(..) | Payload::Files(..) | Payload::UploadStep(..)
-                | Payload::UploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
+                | Payload::UploadsDone(..) | Payload::AssistantUploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
                 | Payload::AppearanceSaved(..) | Payload::RowLayoutSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
                 | Payload::Remote(..) | Payload::Route(..) | Payload::Keyring(..) | Payload::Presence(..) | Payload::Voice(..) | Payload::VoiceGate(..) | Payload::VoiceMemory(..) | Payload::VoiceModels(..) | Payload::QueueJev(..)
                 | Payload::Mermaid(..) | Payload::TourProgress(..) | Payload::PrefetchHistory(..) => unreachable!(),
@@ -5549,9 +5552,15 @@ impl Hangar {
         true
     }
 
-    // Sobe um por vez; o que já subiu não sobe de novo numa nova tentativa, e falha para a fila sem repetir.
     fn start_uploads(&mut self, key: SessionKey, draft: String, field: String, refs: Vec<crate::context_refs::ContextRef>, steer: SendTiming, known: HashSet<String>, group: Option<Vec<String>>, cx: &mut Context<Self>) {
         let Some(api) = self.api_for(&key.server) else { return; };
+        let done = Payload::UploadsDone(key.clone(), draft, field, refs, steer, known, group);
+        self.upload_batch(key, api, done, cx);
+    }
+
+    /// Os anexos de `key` sobem por `api` um por vez: o que já subiu não sobe de novo numa nova tentativa, e falha para a
+    /// fila sem repetir. `done` chega à tela no fim; o compositor do Assistente fecha o lote dele com outro.
+    fn upload_batch(&mut self, key: SessionKey, api: Api, done: Payload, cx: &mut Context<Self>) {
         let Some(list) = self.attachments.get_mut(&key) else { return; };
         let mut jobs = Vec::new();
         for attachment in list.iter_mut() {
@@ -5564,7 +5573,7 @@ impl Hangar {
         self.uploading.insert(key.clone(), list.iter().map(|a| a.id).collect());
         let (connection, tx, uploads) = (self.connection, self.tx.clone(), self.uploads_for(&key));
         self.runtime.spawn(async move {
-            let retention = match uploads { disk::Uploads::Local { .. } => disk::retention(&api).await, disk::Uploads::Remote => None };
+            let retention = if matches!(uploads, disk::Uploads::Local { .. }) { disk::retention(&api).await } else { None };
             for (id, name, bytes, background) in jobs {
                 if let Some(mut background) = background {
                     let done = background.wait_for(Option::is_some).await.ok().and_then(|done| (*done).clone()).and_then(Result::ok);
@@ -5581,7 +5590,7 @@ impl Hangar {
                 if tx.send(Envelope { connection, selection: None, payload: Payload::UploadStep(key.clone(), id, Some(result)) }).await.is_err() { return; }
                 if failed { break; }
             }
-            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::UploadsDone(key, draft, field, refs, steer, known, group) }).await;
+            let _ = tx.send(Envelope { connection, selection: None, payload: done }).await;
         });
         cx.notify();
     }
@@ -5641,14 +5650,13 @@ impl Hangar {
 
     // Na sessão que já existe o anexo sobe ao entrar; a conversa por nascer só sobe depois de criada.
     fn background_upload(&self, key: &SessionKey, id: u64, name: &str, bytes: &Arc<Vec<u8>>) -> Option<Background> {
-        if *key == assistant::assistant_key() { return self.assistant_background_upload(id, name, bytes); }
         if *key == create::new_chat_key() { return None; }
-        let api = self.api_for(&key.server)?;
+        let api = self.attachment_api(key)?;
         let (connection, tx, uploads) = (self.connection, self.tx.clone(), self.uploads_for(key));
         let (key, name, bytes) = (key.clone(), name.to_owned(), bytes.clone());
         let (done, result) = tokio::sync::watch::channel(None);
         let task = self.runtime.spawn(async move {
-            let retention = match uploads { disk::Uploads::Local { .. } => disk::retention(&api).await, disk::Uploads::Remote => None };
+            let retention = if matches!(uploads, disk::Uploads::Local { .. }) { disk::retention(&api).await } else { None };
             let report = upload_reporter(tx.clone(), connection, key.clone(), id);
             let outcome = uploads.upload(&api, &key.name, &name, bytes.to_vec(), retention, report).await;
             // A tela recebe antes do envio que espera: quando ele fecha o lote, o estado já está no anexo.
@@ -5687,14 +5695,14 @@ impl Hangar {
         else { self.action_feedback.insert(attachment_key, (problems.join(" "), true)); }
     }
 
-    // Leitura do disco fora da janela; tamanho conferido antes de ler.
-    fn read_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some(key) = self.composer_key() else { return; };
-        self.read_paths_into(key, paths, cx);
+    /// O compositor que recebe anexos agora: o do Assistente com a conversa dele à vista, senão o da sessão.
+    fn attach_key(&self) -> Option<SessionKey> {
+        if self.assistant_composing() { Some(assistant::assistant_key()) } else { self.composer_key() }
     }
 
-    /// O mesmo para os anexos guardados em `key` (o compositor do Assistente tem os dele).
-    pub(super) fn read_paths_into(&mut self, key: SessionKey, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    // Leitura do disco fora da janela; tamanho conferido antes de ler.
+    fn read_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(key) = self.attach_key() else { return; };
         if paths.is_empty() || self.uploading.contains_key(&key) { return; }
         let generation = self.check_dictation_owner(cx);
         let owner = self.dictation_owner(cx);
@@ -5713,17 +5721,14 @@ impl Hangar {
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.composer_key() else { return; };
-        self.pick_files_into(key, cx);
-    }
-
-    pub(super) fn pick_files_into(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        let Some(key) = self.attach_key() else { return; };
         let prompt = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
         cx.spawn(async move |this, cx| {
             let chosen = prompt.await;
             let Some(this) = this.upgrade() else { return; };
             this.update(cx, |this, cx| match chosen {
-                Ok(Ok(Some(paths))) if this.attach_key_live(&key) => this.read_paths_into(key.clone(), paths, cx),
+                // A escolha volta depois: só vale se o compositor à vista ainda é o mesmo.
+                Ok(Ok(Some(paths))) if this.attach_key().as_ref() == Some(&key) => this.read_paths(paths, cx),
                 Ok(Ok(_)) => {}
                 _ => { this.action_feedback.insert(key, (tr("picker_failed"), true)); cx.notify(); }
             });
@@ -5732,11 +5737,7 @@ impl Hangar {
 
     // Colar: imagem vira anexo e arquivo copiado vira anexo; texto segue para o campo.
     fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
-        let Some(key) = self.composer_key() else { return false; };
-        self.paste_into(key, item, cx)
-    }
-
-    pub(super) fn paste_into(&mut self, key: SessionKey, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.attach_key() else { return false; };
         let mut paths = Vec::new();
         let mut took = false;
         let mut attached = false;
@@ -5756,24 +5757,15 @@ impl Hangar {
                 _ => {}
             }
         }
-        if !problems.is_empty() { self.action_feedback.insert(key.clone(), (problems.join(" "), true)); }
-        if !paths.is_empty() { self.read_paths_into(key, paths, cx); }
+        if !problems.is_empty() { self.action_feedback.insert(key, (problems.join(" "), true)); }
+        if !paths.is_empty() { self.read_paths(paths, cx); }
         // A imagem colada não passa pelo `receive_files`.
         if attached { self.tour_event(crate::tour::TourEvent::ContextAdded, cx); }
         took
     }
 
     fn remove_attachment(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.composer_key() else { return; };
-        self.remove_attachment_from(key, id, window, cx);
-    }
-
-    /// A escolha do arquivo volta depois: ela só vale se a chave ainda é a do compositor à vista.
-    fn attach_key_live(&self, key: &SessionKey) -> bool {
-        if *key == assistant::assistant_key() { self.assistant.open } else { self.composer_key().as_ref() == Some(key) }
-    }
-
-    fn remove_attachment_from(&mut self, key: SessionKey, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.attach_key() else { return; };
         if self.uploading.contains_key(&key) { return; }
         if let Some(list) = self.attachments.get_mut(&key) {
             let gone = list.iter().position(|a| a.id == id).map(|n| list.remove(n));
@@ -5838,23 +5830,24 @@ impl Hangar {
 
     fn ensure_media(&mut self, source: &Source, reveal: bool) {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return; };
-        self.ensure_media_for(api, key, source, reveal);
+        self.ensure_media_for(&api, &key, source, reveal);
     }
 
     /// O mesmo para os anexos de `key`, lidos por `api`: o Assistente guarda os dele fora de qualquer sessão.
-    fn ensure_media_for(&mut self, api: Api, key: SessionKey, source: &Source, reveal: bool) {
+    fn ensure_media_for(&mut self, api: &Api, key: &SessionKey, source: &Source, reveal: bool) {
         let slot = (key.clone(), source.clone());
         let width = media::thumb_width(media::THUMB_BOX_SIDE, self.display_scale);
         // Roda a cada quadro: a pasta da sessão só é olhada quando há o que buscar.
         let fresh = !self.media.contains(&slot);
         if fresh { self.media.start_at(slot, width); } else if !self.media.grow(&slot, width) { return; }
-        let uploads = self.uploads_for(&key);
+        let uploads = self.uploads_for(key);
         // Miniatura de outra máquina vem reduzida ao `w` pedido: numa tela mais densa ela é pedida de novo, maior. A
         // daqui é o arquivo inteiro, reduzido na decodificação a um tamanho fixo.
-        if !fresh && !matches!(uploads, disk::Uploads::Remote) { return; }
+        if !fresh && matches!(uploads, disk::Uploads::Local { .. }) { return; }
         let reveal = reveal && fresh;
         media::trace(format_args!("thumb start {source:?}"));
         let (connection, tx, source, fetches) = (self.connection, self.tx.clone(), source.clone(), self.media_fetches.clone());
+        let (api, key) = (api.clone(), key.clone());
         self.runtime.spawn(async move {
             // A vaga vale até decodificar: o que pesa é ler e decodificar, não só baixar.
             let _slot = fetches.acquire_owned().await.ok();
@@ -5903,6 +5896,11 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Conexão que lê os arquivos de `key`: a da conversa aberta, ou a de quem guarda a chave.
+    fn files_api(&self, key: &SessionKey) -> Option<Api> {
+        if self.selected_key().as_ref() == Some(key) { self.session_api() } else { self.attachment_api(key) }
+    }
+
     // Abrir entrega ao programa do sistema o próprio arquivo, quando a sessão é desta máquina, ou uma cópia privada;
     // salvar pergunta o destino. Nunca há token em URL.
     fn keep_file(&mut self, source: Source, name: String, open: bool, cx: &mut Context<Self>) {
@@ -5912,9 +5910,7 @@ impl Hangar {
 
     /// O mesmo para a sessão `key`: o visor guarda a dele, que pode já não ser a aberta.
     pub(super) fn keep_file_for(&mut self, key: SessionKey, source: Source, name: String, open: bool, cx: &mut Context<Self>) {
-        let selected = self.selected_key().as_ref() == Some(&key);
-        let api = if selected { self.session_api() } else { self.attachment_api(&key) };
-        let Some(api) = api else { return; };
+        let Some(api) = self.files_api(&key) else { return; };
         let safe = composer::safe_name(&name);
         // Único ponto por onde os botões passam: não abre o que o sistema executaria.
         if open && !composer::openable(&safe) {
@@ -7940,18 +7936,17 @@ impl Hangar {
         let (open_source, open_name) = (source.clone(), name.clone());
         let save_name = name.clone();
         let cancel_card = key.map(|key| (key.clone(), source.clone()));
-        // O anexo do Assistente não é da conversa aberta: Abrir e Baixar vão pela chave dele.
-        let assistant = key.filter(|key| **key == assistant::assistant_key()).cloned();
-        let save_assistant = assistant.clone();
+        // O anexo do Assistente não é da conversa aberta: Abrir e Baixar vão pela chave dele; o resto, pela conversa aberta
+        // na hora do clique.
+        let target = key.filter(|key| **key == assistant::assistant_key()).cloned();
+        let save_target = target.clone();
         let still = cx.reduce_motion();
         file_card(row, n, &name, state, openable, page, play,
-            cx.listener(move |this, _, _, cx| match assistant.clone() {
-                Some(key) => this.keep_file_for(key, open_source.clone(), open_name.clone(), true, cx),
-                None => this.keep_file(open_source.clone(), open_name.clone(), true, cx),
+            cx.listener(move |this, _, _, cx| if let Some(key) = target.clone().or_else(|| this.selected_key()) {
+                this.keep_file_for(key, open_source.clone(), open_name.clone(), true, cx);
             }),
-            cx.listener(move |this, _, _, cx| match save_assistant.clone() {
-                Some(key) => this.keep_file_for(key, source.clone(), save_name.clone(), false, cx),
-                None => this.keep_file(source.clone(), save_name.clone(), false, cx),
+            cx.listener(move |this, _, _, cx| if let Some(key) = save_target.clone().or_else(|| this.selected_key()) {
+                this.keep_file_for(key, source.clone(), save_name.clone(), false, cx);
             }),
             cx.listener(move |this, _, _, cx| if let Some(card) = cancel_card.clone() { this.cancel_download(card, cx); }),
             still)
@@ -7959,19 +7954,15 @@ impl Hangar {
 
     /// Miniaturas da bolha do usuário (`.thumb-row` do `UserBubble` web): 96 px, 80 quando há várias. Abrir e salvar
     /// ficam no visor, que o clique abre.
-    fn render_thumbs(&mut self, row: &str, images: Vec<Source>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (key, api) = (self.selected_key(), self.session_api());
-        self.render_thumbs_for(row, key, api, images, cx)
-    }
-
-    /// As miniaturas dos anexos de `key`, lidos por `api`; a conversa aberta passa a dela.
-    fn render_thumbs_for(&mut self, row: &str, key: Option<SessionKey>, api: Option<Api>, images: Vec<Source>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// `key`: de quem são os anexos, a conversa aberta ou o Assistente.
+    fn render_thumbs(&mut self, row: &str, key: Option<SessionKey>, images: Vec<Source>, cx: &mut Context<Self>) -> Option<AnyElement> {
         if images.is_empty() { return None; }
+        let api = key.as_ref().and_then(|key| self.files_api(key));
         let side = px(if images.len() > 1 { 80. } else { 96. });
         let label = activity::web("anexos_ver_original");
         let mut tiles = Vec::new();
         for (n, source) in images.iter().enumerate() {
-            if let (Some(api), Some(key)) = (&api, &key) { self.ensure_media_for(api.clone(), key.clone(), source, false); }
+            if let (Some(api), Some(key)) = (&api, &key) { self.ensure_media_for(api, key, source, false); }
             let state = key.as_ref().and_then(|key| self.media.get(&(key.clone(), source.clone())));
             let failed = matches!(state, Some(MediaState::Failed(_)));
             let inner = match state {
@@ -8033,7 +8024,7 @@ impl Hangar {
         let images: Vec<(u64, Source)> = list.iter().filter(|a| a.image.is_some())
             .map(|a| (a.id, Source::Memory(a.name.clone(), crate::api::Shared(a.bytes.clone())))).collect();
         let tiles = list.iter().map(|attachment| {
-            let (id, remove_key) = (attachment.id, key.clone());
+            let id = attachment.id;
             let (status, color) = match &attachment.state {
                 AttachState::Waiting => (if busy { tr("attach_waiting") } else { String::new() }, theme::muted()),
                 AttachState::Uploading => (match attachment.sent.and_then(|(sent, total)| api::download::percent(sent, Some(total))) {
@@ -8071,7 +8062,7 @@ impl Hangar {
                     .custom(ButtonCustomVariant::new(cx).color(theme::inset()).foreground(theme::muted()).hover(theme::raised()).active(theme::raised())).bg(theme::inset())
                     .icon(chrome::small_icon(IconName::Close, 12., theme::muted())).size(px(20.)).rounded_full().border_1().border_color(theme::border_strong())
                     .accessibility_label(tr("attach_remove").replace("{name}", &attachment.name)).tooltip(tr("attach_remove").replace("{name}", &attachment.name)).disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| this.remove_attachment_from(remove_key.clone(), id, window, cx)))));
+                    .on_click(cx.listener(move |this, _, window, cx| this.remove_attachment(id, window, cx)))));
             (tile, (!status.is_empty() && (failed || gap || matches!(attachment.state, AttachState::Uploading))).then(|| (attachment.name.clone(), status, color)))
         });
         let (tiles, notes): (Vec<_>, Vec<_>) = tiles.unzip();
@@ -8788,7 +8779,7 @@ impl Hangar {
         let peer_scope = peer.as_ref().map(|peer| peer.scope);
         let peer_head = peer.map(|peer| self.peer_head(&id, peer, cx));
         let (images, refs): (Vec<_>, Vec<_>) = refs.into_iter().partition(|(_, _, image)| user && *image);
-        let thumbs = self.render_thumbs(&id, images.into_iter().map(|(source, _, _)| source).collect(), cx);
+        let thumbs = self.render_thumbs(&id, self.selected_key(), images.into_iter().map(|(source, _, _)| source).collect(), cx);
         let ts = match self.conversation.items.get(index) { Some(Item::Event(i)) => self.chat.events.get(*i).and_then(|event| event.ts), _ => None };
         let files = (!refs.is_empty()).then(|| self.render_refs(&id, refs, ts, cx));
         let more_key = format!("{id}#more");

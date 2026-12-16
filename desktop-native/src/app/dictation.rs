@@ -452,6 +452,9 @@ impl Drop for ClientTiming {
     }
 }
 
+/// Nome do dono do ditado no Assistente: fora de `[A-Za-z0-9._-]`, nenhuma sessão se chama assim.
+const ASSISTANT_OWNER: &str = ":assistant";
+
 /// O que o microfone de um campo fora do compositor mostra: gravando, transcrevendo, se pode começar e a falha dele.
 pub(super) struct FieldMic { pub(super) recording: bool, pub(super) transcribing: bool, pub(super) ready: bool, pub(super) error: Option<String> }
 
@@ -729,6 +732,7 @@ impl Hangar {
     }
     /// Dono do ditado: a sessão aberta ou, sem ela, a tela sem sessão (nome vazio) antes do Enviar.
     pub(super) fn dictation_owner(&self, cx: &App) -> Option<SessionOwner> {
+        if self.assistant_dictation() { return Some((self.connection, self.assistant_api()?.identity(), ASSISTANT_OWNER.into())); }
         self.session_owner().or_else(|| {
             if !self.new_chat_screen() || self.opening.is_some() { return None; }
             Some((self.connection, self.new_chat_api(cx)?.identity(), String::new()))
@@ -764,8 +768,13 @@ impl Hangar {
         generation
     }
 
-    /// Destino do ditado que começa agora: a sessão aberta, com a máquina dela. Tela sem sessão: nenhum.
+    /// O compositor do Assistente está à vista: o ditado é dele, na máquina dona e sem pasta de sessão, como na tela
+    /// sem sessão. A prévia de aba desenha uma sessão, então fica de fora.
+    fn assistant_dictation(&self) -> bool { !self.in_tab_preview && self.assistant_composing() }
+
+    /// Destino do ditado que começa agora: a sessão aberta, com a máquina dela. Tela sem sessão ou Assistente: nenhum.
     fn open_dictation_target(&self) -> Option<DictationTarget> {
+        if self.assistant_dictation() { return None; }
         Some(DictationTarget { key: self.selected_key()?, life: self.selected.as_ref()?.lifecycle_id.clone(), api: self.session_api()? })
     }
 
@@ -843,12 +852,16 @@ impl Hangar {
     fn dictation_ready(&self, cx: &App) -> bool {
         let Some((api,_))=self.dictation_target(cx) else{return false};
         if !self.dictation.organization.as_ref().is_some_and(|(identity,_)|*identity==api.identity()){return false;}
+        // A sessão por trás da página do Assistente não conta: basta a configuração lida da máquina dona.
+        if self.assistant_dictation() { return true; }
         if self.selected.is_none() { return self.new_chat_screen() && self.opening.is_none(); }
         self.selected_key().is_some() && self.chat_online && self.history_installed
     }
 
     /// Para onde vai o áudio: a sessão aberta, ou a máquina escolhida nos chips da tela sem sessão, sem sessão ainda.
+    /// No Assistente, a máquina dona dele, sem sessão.
     fn dictation_target(&self, cx: &App) -> Option<(Api, Option<String>)> {
+        if self.assistant_dictation() { return Some((self.assistant_api()?, None)); }
         // Sessão aberta pela porta de convidado: lá a configuração e a transcrição são fora do convite (403).
         if self.selected.as_ref().is_some_and(|s| s.guest_kind.is_some()) { return None; }
         match self.selected_key() {
@@ -958,7 +971,9 @@ impl Hangar {
 
     /// `None` sem a seleção lida desta máquina: quem grava recusa em vez de mandar sem organizar.
     fn dictation_options(&self, cx: &App)->Option<api::DictationOptions> {
-        self.dictation_selection(cx).map(|selection|selection.options(self.selected.as_ref()))
+        // No Assistente o modelo, a conta e a geração não são os da sessão escondida atrás da página.
+        let session = self.selected.as_ref().filter(|_| !self.assistant_dictation());
+        self.dictation_selection(cx).map(|selection|selection.options(session))
     }
 
     /// Lido da configuração da máquina do ditado; `None` antes da leitura. Leitura que falhou ou sem máquina para ler
