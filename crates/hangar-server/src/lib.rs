@@ -9,6 +9,7 @@ pub mod auto_continue;
 mod auxiliary;
 pub mod central;
 pub mod archive_history;
+pub mod assistant;
 pub mod archive_list;
 pub mod artifacts;
 pub use hangar_core::auth;

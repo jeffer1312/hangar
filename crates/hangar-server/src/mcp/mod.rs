@@ -5,7 +5,7 @@ mod child_answer;
 mod fleet;
 mod help;
 pub mod identity;
-mod integrations;
+pub(crate) mod integrations;
 mod remote_fs;
 pub(crate) mod shared_guard;
 pub(crate) mod tools;
@@ -332,7 +332,7 @@ pub fn router(st: Arc<AppState>, api: Router) -> Router {
         .layer(axum::middleware::from_fn_with_state(st, gate))
 }
 
-fn service<H: ServerHandler + Clone + Send + Sync + 'static>(handler: H) -> StreamableHttpService<H, LocalSessionManager> {
+pub(crate) fn service<H: ServerHandler + Clone + Send + Sync + 'static>(handler: H) -> StreamableHttpService<H, LocalSessionManager> {
     // Só esta máquina fala com o /mcp: Host e Origin de fora são recusados (DNS rebinding).
     let config = StreamableHttpServerConfig::default()
         .with_allowed_origins(["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]);

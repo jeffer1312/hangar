@@ -24,12 +24,13 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::themes_routes::owns_path(path)
         || hangar_shortcut_transfer::owns_path(path)
         || crate::central::owns_path(path)
+        || crate::assistant::http::matches(path)
         || matches!(path, "/api/config-sync/apply" | "/api/update-channel") { return true; }
     if *method == Method::GET && matches!(path, "/api/config-sync/manifest" | "/api/config-sync/bundle") { return true; }
     if crate::ui::matches(method, path) || crate::dictation::http::matches(method, path)
         || crate::speech::http::matches(method, path) { return true; }
     // O serviço MCP responde também aos métodos recusados, sem repasse ao Python.
-    if matches!(path, "/mcp" | "/mcp/") { return true; }
+    if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/") { return true; }
     if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
     if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
     if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
@@ -321,6 +322,7 @@ mod tests {
                 assert!(rust_route(&method, path), "MCP já pertence ao Rust: {method} {path}");
             }
         }
+        assert!(rust_route(&Method::POST, "/mcp/assistant/") && rust_route(&Method::POST, "/mcp/assistant"), "MCP da rodada do Assistente");
         assert!(!rust_route(&Method::POST, "/mcp/unknown"));
         for (method, path) in [
             (Method::GET, "/"), (Method::HEAD, "/assets/app.js"),
@@ -336,6 +338,19 @@ mod tests {
         ] {
             assert!(rust_route(&method, path), "rota de voz fora do Rust: {method} {path}");
         }
+    }
+
+    #[test]
+    fn assistant_routes_belong_to_rust() {
+        for (method, path) in [
+            (Method::GET, "/api/assistant"), (Method::GET, "/api/assistant/messages"), (Method::POST, "/api/assistant/messages"),
+            (Method::POST, "/api/assistant/cards/c1/hide"), (Method::POST, "/api/assistant/cards/c1/approve"),
+            (Method::POST, "/api/assistant/cards/c1/start"), (Method::GET, "/api/assistant/rounds/r1"),
+            (Method::PUT, "/api/assistant/settings"), (Method::PUT, "/api/assistant/beta"), (Method::DELETE, "/api/assistant/notes/n1"), (Method::POST, "/api/assistant/run"),
+        ] {
+            assert!(rust_route(&method, path), "rota do Assistente fora do Rust: {method} {path}");
+        }
+        assert!(!rust_route(&Method::GET, "/api/assistants"));
     }
 
     #[test]
