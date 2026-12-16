@@ -37,6 +37,7 @@ pub mod costs_routes;
 pub use hangar_core::costs_failure;
 pub mod devices;
 pub mod diag;
+pub mod draft_port;
 pub(crate) mod diag_report;
 pub use hangar_core::display_env;
 pub mod fleet;

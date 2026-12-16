@@ -207,6 +207,39 @@ pub fn resolve_url(name: &str, raw: &str, listen: SocketAddr, tickets: &PageTick
     Ok(if SCHEME.is_match(u) { u.to_owned() } else { format!("http://{u}") })
 }
 
+/// Por que o navegador da sessão no app de outra máquina não alcança `raw`, no lugar do erro de proxy cru. Esse app
+/// chega aqui só pelo túnel de portas: loopback desta máquina, menos as portas do próprio servidor (`reserved`).
+pub fn unreachable_elsewhere(raw: &str, reserved: impl Fn(u16) -> bool) -> Option<String> {
+    const HOW: &str = "sirva o conteúdo em 127.0.0.1 por um processo da sessão e abra http://127.0.0.1:<porta>; \
+        o rascunho do html_render abre pela url relativa dele";
+    let u = raw.trim_matches(py_space);
+    if u.starts_with('/') {
+        return (!PAGE.is_match(u)).then(|| format!("no app de outra máquina, caminho relativo só abre a página de rascunho do html_render; {HOW}"));
+    }
+    let with_scheme = if SCHEME.is_match(u) { u.to_owned() } else { format!("http://{u}") };
+    let url = reqwest::Url::parse(&with_scheme).ok()?;
+    let port = url.port_or_known_default()?;
+    let host = url.host_str()?;
+    let (loopback, network) = match host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            (ip.is_loopback() || ip.is_unspecified(), ip.is_private() || ip.is_link_local() || (a == 100 && (64..128).contains(&b)))
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            let s = ip.segments()[0];
+            (ip.is_loopback() || ip.is_unspecified(), (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80)
+        }
+        Err(_) => {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            (name == "localhost" || name.ends_with(".localhost"), name == "local" || name.ends_with(".local"))
+        }
+    };
+    if network {
+        return Some(format!("{host} é endereço de rede, e o app de outra máquina só chega a esta pelo endereço local; {HOW}"));
+    }
+    (loopback && reserved(port)).then(|| format!("a porta {port} é do servidor do Hangar e o túnel até o app de outra máquina a recusa; {HOW}"))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenBody { url: String }
@@ -287,6 +320,20 @@ mod tests {
     use super::*;
 
     fn listen(s: &str) -> SocketAddr { s.parse().unwrap() }
+
+    /// O app de outra máquina só chega aqui pelo loopback, menos a porta do servidor; o resto volta com o motivo.
+    #[test]
+    fn elsewhere_refuses_what_the_tunnel_cannot_reach() {
+        let reserved = |port: u16| port == 8765;
+        for open in ["/api/sessions/s/pages/abc", "http://127.0.0.1:8799/index.html", "localhost:5173", "https://example.com", "http://[::1]:3000"] {
+            assert_eq!(unreachable_elsewhere(open, reserved), None, "{open}");
+        }
+        for (closed, says) in [("http://127.0.0.1:8765/api/sessions/s/pages/abc", "porta 8765"), ("http://100.64.0.2:8800/", "100.64.0.2"),
+            ("192.168.0.5:3000", "192.168.0.5"), ("http://pc.local/", "pc.local"), ("/api/sessions/s/visual/1-2/compare", "caminho relativo")] {
+            let why = unreachable_elsewhere(closed, reserved).unwrap_or_default();
+            assert!(why.contains(says) && why.contains("127.0.0.1"), "{closed}: {why}");
+        }
+    }
 
     /// B10: a transferência gravada em curso (a que a lista lê do disco) recusa como a `main`.
     #[test]
