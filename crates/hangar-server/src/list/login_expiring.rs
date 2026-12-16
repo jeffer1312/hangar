@@ -12,35 +12,44 @@ pub const WARN_S: f64 = 12.0 * 3600.0;
 const STALE_S: f64 = 24.0 * 3600.0;
 
 /// `{label, expires_at}` das contas com renovação que vence em até `WARN_S` (ou já venceu), da que vence primeiro.
-/// O rótulo do catálogo já traz o apelido da conta. `None`: alguma credencial não se leu, e o último aviso fica.
-pub fn expiring(catalog: &Value, facts: impl Fn(&Path) -> LoginFacts, now: f64) -> Option<Vec<Value>> {
-    let mut unreadable = false;
+/// O rótulo do catálogo já traz o apelido da conta. Também devolve os rótulos das contas cuja credencial não se leu:
+/// para elas vale o último aviso publicado.
+pub fn expiring(catalog: &Value, facts: impl Fn(&Path) -> LoginFacts, now: f64) -> (Vec<Value>, Vec<String>) {
+    let mut unreadable = Vec::new();
     let mut out: Vec<(f64, Value)> = catalog.as_array().into_iter().flatten().filter_map(|row| {
         let path = row["path"].as_str()?;
         let login = facts(Path::new(path));
+        let label = row["label"].as_str().unwrap_or(path);
         if login.stored == "ilegivel" {
-            unreadable = true;
+            unreadable.push(label.to_owned());
             return None;
         }
         // Na recusa o CLI esvazia os tokens e pode manter o prazo da renovação: o login acabou na regravação.
         let at = if login.cleared { login.written_at } else { login.refresh_expires_at.filter(|_| login.has_refresh) }
             .filter(|at| *at - now < WARN_S && now - *at < STALE_S)?;
-        let label = row["label"].as_str().unwrap_or(path);
         Some((at, json!({"label": label, "expires_at": at})))
     }).collect();
-    if unreadable {
-        tracing::warn!(code = "login_expiring_credentials_unread", "credencial de conta Claude ilegível; o aviso de login vencendo fica como estava");
-        return None;
+    if !unreadable.is_empty() {
+        tracing::warn!(code = "login_expiring_credentials_unread", "credencial de conta Claude ilegível; o aviso dela fica como estava");
     }
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(out.into_iter().map(|(_, row)| row).collect())
+    (out.into_iter().map(|(_, row)| row).collect(), unreadable)
+}
+
+/// A lista nova mais o último aviso das contas que não se leram desta vez, da que vence primeiro.
+pub fn keep_unread(fresh: Vec<Value>, unreadable: &[String], previous: Option<&Value>) -> Vec<Value> {
+    let mut rows = fresh;
+    rows.extend(previous.and_then(|p| p["accounts"].as_array()).into_iter().flatten()
+        .filter(|row| row["label"].as_str().is_some_and(|label| unreadable.iter().any(|u| u == label))).cloned());
+    rows.sort_by(|a, b| a["expires_at"].as_f64().unwrap_or(0.).total_cmp(&b["expires_at"].as_f64().unwrap_or(0.)));
+    rows
 }
 
 /// Leitura do disco: catálogo e credencial de cada conta. `None`: o catálogo não se leu, e o último aviso fica.
-pub fn read(home: &Path, claude_base: &Path, now: f64) -> Option<Vec<Value>> {
+pub fn read(home: &Path, claude_base: &Path, now: f64) -> Option<(Vec<Value>, Vec<String>)> {
     // No macOS a credencial mora no chaveiro: um arquivo que sobrou não diz o prazo do login em uso.
     if cfg!(target_os = "macos") {
-        return Some(Vec::new());
+        return Some((Vec::new(), Vec::new()));
     }
     let mut env = crate::accounts::environment::AccountEnvironment::capture();
     env.home = home.to_path_buf();
@@ -52,7 +61,7 @@ pub fn read(home: &Path, claude_base: &Path, now: f64) -> Option<Vec<Value>> {
             return None;
         }
     };
-    expiring(&catalog, crate::accounts::claude_refresh::login_facts, now)
+    Some(expiring(&catalog, crate::accounts::claude_refresh::login_facts, now))
 }
 
 #[cfg(test)]
@@ -73,17 +82,23 @@ mod tests {
             "/sem-oauth" => LoginFacts { has_access: false, has_refresh: false, written_at: Some(now - 60.0), ..facts(false, None) },
             _ => facts(true, Some(now - 3.0 * 86400.0)),
         }, now);
-        assert_eq!(rows, Some(vec![json!({"label":"apagada","expires_at":now - 600.0})]));
+        assert_eq!(rows, (vec![json!({"label":"apagada","expires_at":now - 600.0})], Vec::new()));
     }
 
     #[test]
-    fn an_unreadable_credential_keeps_the_last_banner() {
-        let catalog = json!([{"path":"/a","label":"a"},{"path":"/b","label":"b"}]);
-        let rows = expiring(&catalog, |path| match path.to_str().unwrap() {
+    fn an_unreadable_credential_keeps_only_its_own_last_banner() {
+        let catalog = json!([{"path":"/a","label":"a"},{"path":"/b","label":"b"},{"path":"/c","label":"c"}]);
+        let (fresh, unreadable) = expiring(&catalog, |path| match path.to_str().unwrap() {
             "/a" => facts(true, Some(1000.0 + 3600.0)),
-            _ => LoginFacts { stored: "ilegivel", ..facts(false, None) },
+            "/b" => LoginFacts { stored: "ilegivel", ..facts(false, None) },
+            _ => facts(true, Some(1000.0 + 86400.0)),
         }, 1000.0);
-        assert_eq!(rows, None);
+        assert_eq!(unreadable, vec!["b".to_owned()]);
+        let previous = json!({"accounts":[{"label":"b","expires_at":1500.0},{"label":"c","expires_at":1600.0}]});
+        assert_eq!(keep_unread(fresh, &unreadable, Some(&previous)), vec![
+            json!({"label":"b","expires_at":1500.0}),
+            json!({"label":"a","expires_at":1000.0 + 3600.0}),
+        ], "b fica como estava; c, que se leu e não vence, sai");
     }
 
     #[test]
@@ -97,9 +112,9 @@ mod tests {
             "/d" => facts(false, Some(now + 3600.0)),
             _ => facts(true, None),
         }, now);
-        assert_eq!(rows, Some(vec![
+        assert_eq!(rows, (vec![
             json!({"label":"Felizardo 2","expires_at":now - 60.0}),
             json!({"label":"a","expires_at":now + 11.0 * 3600.0}),
-        ]));
+        ], Vec::new()));
     }
 }

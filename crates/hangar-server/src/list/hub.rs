@@ -303,7 +303,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let review = list.work_review.get().cloned();
     let mut connect = None;
     // A leitura das credenciais roda fora do laço, uma por vez: disco travado não para a lista.
-    let (login_tx, mut login_rx) = mpsc::unbounded_channel::<Vec<Value>>();
+    let (login_tx, mut login_rx) = mpsc::unbounded_channel::<(Vec<Value>, Vec<String>)>();
     let login_reading = Arc::new(AtomicBool::new(false));
     let mut assistant = None;
     loop {
@@ -404,7 +404,8 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                     if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
                     continue;
                 }
-                Some(accounts) = login_rx.recv() => {
+                Some((fresh, unreadable)) = login_rx.recv() => {
+                    let accounts = super::login_expiring::keep_unread(fresh, &unreadable, last.login_expiring.as_ref());
                     publish_login_expiring(&hub.tx, &mut last, json!({"accounts": accounts}));
                     continue;
                 }

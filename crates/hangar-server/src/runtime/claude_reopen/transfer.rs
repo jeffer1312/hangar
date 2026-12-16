@@ -2338,7 +2338,7 @@ impl RuntimeRegistry {
         // O registro da volta não aponta para o recorte: ele não fica na pasta.
         if let Err(e) = std::fs::remove_file(&path) { tracing::warn!(transfer=%record.id,kind=?e.kind(),"recorte da volta ao Claude não foi apagado"); }
         let context = context?;
-        Ok((context.items.len() > 1).then_some(context))
+        Ok((context.items.len() > 1 || context.omitted_images > 0).then_some(context))
     }
 
     async fn restore_antigravity_transfer(&self,store:&Store,record:&TransferRecord,private:&Value,spec:&SessionSpec) -> Result<(),TransferError> {
@@ -2521,8 +2521,22 @@ impl RuntimeRegistry {
                 Some(context) => hangar_conversation_transfer::claude_history(context,rows_key,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?,
                 None => Vec::new(),
             };
+            // Na volta, o destino que já existe é lido antes de montar: pode ser a base, e o desfazer volta a ele.
+            let before = match &back {
+                Some(_) => match std::fs::read(&destination) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => return Err(error("session_transfer_source_unreadable")),
+                },
+                None => None,
+            };
             let raw = match &back {
-                Some((_,original,_)) => append_to_original(std::fs::read(original).map_err(|_|error("session_transfer_source_unreadable"))?,&rows,&sid)?,
+                Some((_,original,_)) => {
+                    let original = std::fs::read(original).map_err(|_|error("session_transfer_source_unreadable"))?;
+                    // Uma volta anterior que falhou sem desfazer deixou turnos no destino: ele é a base e eles não se repetem.
+                    let base = match &before { Some(before) if before.starts_with(&original) => before.clone(), _ => original };
+                    append_to_original(base,&rows,&sid)?
+                }
                 None => {
                     if !rows.is_empty() {
                         record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:rows.len() as u64,
@@ -2535,11 +2549,6 @@ impl RuntimeRegistry {
             if back.is_some() || !raw.is_empty() {
                 // O desfazer fica pronto antes da escrita: ela pode falhar depois de já ter trocado o arquivo.
                 let written = if back.is_some() {
-                    let before = match std::fs::read(&destination) {
-                        Ok(bytes) => Some(bytes),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                        Err(_) => return Err(error("session_transfer_source_unreadable")),
-                    };
                     // A conta de destino só pode ter a original ou uma cópia antiga dela: turnos que só ela tem não se perdem.
                     if before.as_ref().is_some_and(|before| !raw.starts_with(before)) {
                         return Err(error("session_transfer_destination_diverged"));

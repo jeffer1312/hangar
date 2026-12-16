@@ -1558,7 +1558,9 @@ pasta da conta de destino quando muda. Só os turnos do outro agente depois do c
 encadeada já separa pelo `boundary`) viram texto atribuído, encadeados na última mensagem da original
 (`parentUuid`), com uuids gerados pelo id da troca para não repetir os de uma volta anterior. O registro da
 volta não leva `source` nem `boundary`: o arquivo já tem a conversa inteira, e a próxima saída lê o arquivo
-como está. Falha no meio devolve o arquivo ao que era antes (ou o apaga, se a troca o criou). Sem registro,
+como está. Falha no meio devolve o arquivo ao que era antes (ou o apaga, se a troca o criou),
+depois de o destino parar; sem a parada confirmada o arquivo fica como está, e a volta seguinte parte dele sem
+repetir os turnos. Sem registro,
 a volta continua criando conversa nova pelo resumo.
 
 ## Ambiente limpo da bancada (14/12/2026)
