@@ -312,6 +312,7 @@ impl Models {
             && !crate::accounts::claude_refresh::token_clear_for_helper(&context.home, crate::state::monitor::wall_now())
             && let Some(row) = stored.filter(|row| row.durable)
         {
+            tracing::info!(code = "model_catalog_kept_for_token", fresh, "catálogo de modelos: token perto de vencer, devolvida a última lista da conta");
             return Ok((row.models, row.raw));
         }
         // Só a consulta real ocupa vaga; o cache continua respondendo com as vagas cheias.

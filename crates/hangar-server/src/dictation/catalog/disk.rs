@@ -33,10 +33,17 @@ impl Models {
     pub(super) fn load(&self, service: &AccountService) {
         self.disk.get_or_init(|| {
             let path = disk_path(service);
-            let saved: Vec<Saved> = std::fs::read(&path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
+            let saved: Vec<Saved> = match std::fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                    tracing::warn!(code = "model_catalog_unreadable", %error, "catálogo de modelos gravado ilegível; as contas consultam o CLI de novo");
+                    Vec::new()
+                }),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => {
+                    tracing::warn!(code = "model_catalog_unreadable", %error, "catálogo de modelos gravado ilegível; as contas consultam o CLI de novo");
+                    Vec::new()
+                }
+            };
             let mut cache = self.cache.lock().unwrap();
             for row in saved {
                 cache.entry(("claude".into(), row.home)).or_insert(Cached {
@@ -58,7 +65,7 @@ impl Models {
         let Some(path) = self.disk.get() else {
             return;
         };
-        let _writing = self.writing.lock().unwrap();
+        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let rows = durable_rows(&self.cache.lock().unwrap());
         let written = serde_json::to_vec(&rows)
             .map_err(std::io::Error::other)
