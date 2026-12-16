@@ -252,8 +252,17 @@ fn configure_plugin_command(command: &mut tokio::process::Command, cwd: &Path, c
 async fn installed_plugins(cwd: &Path, config_dir: &Path) -> Result<Vec<Installation>> {
     let mut command = tokio::process::Command::new("claude");
     configure_plugin_command(&mut command, cwd, config_dir);
-    let mut child = command.spawn().map_err(|_| error(503, "claude_plugins_unavailable", "Consulta nativa de plugins indisponível."))?;
-    let stdout = child.stdout.take().ok_or_else(|| error(503, "claude_plugins_unavailable", "Consulta nativa de plugins indisponível."))?;
+    let unavailable = || error(503, "claude_plugins_unavailable", "Consulta nativa de plugins indisponível.");
+    let mut tree = crate::terminal_process::CommandTree::configure(&mut command).map_err(|_| unavailable())?;
+    let mut child = command.spawn().map_err(|_| unavailable())?;
+    if tree.attach(&child).is_err() {
+        crate::terminal_process::finish(&mut tree).await;
+        let _ = child.wait().await;
+        return Err(unavailable());
+    }
+    // Erro, prazo ou pedido cancelado não matam o Claude no meio da renovação do token.
+    let mut process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
+    let stdout = process.child().stdout.take().ok_or_else(unavailable)?;
     let result = tokio::time::timeout(Duration::from_secs(12), async {
         let mut bytes = Vec::new();
         stdout.take((2 * MAX_SOURCE + 1) as u64).read_to_end(&mut bytes).await
@@ -261,7 +270,7 @@ async fn installed_plugins(cwd: &Path, config_dir: &Path) -> Result<Vec<Installa
         if bytes.len() > 2 * MAX_SOURCE {
             return Err(error(502, "claude_plugins_too_large", "Lista de plugins excedeu o limite."));
         }
-        let status = child.wait().await
+        let status = process.child().wait().await
             .map_err(|_| error(503, "claude_plugins_unavailable", "Consulta nativa de plugins indisponível."))?;
         if !status.success() {
             return Err(error(502, "claude_plugins_failed", "O Claude recusou a consulta de plugins."));
@@ -271,6 +280,7 @@ async fn installed_plugins(cwd: &Path, config_dir: &Path) -> Result<Vec<Installa
         if rows.len() > MAX_PLUGINS { return Err(error(502, "claude_plugins_too_large", "Lista de plugins excedeu o limite.")); }
         Ok(rows)
     }).await;
+    process.stop().await;
     match result {
         Ok(result) => result,
         Err(_) => Err(error(504, "claude_plugins_timeout", "A consulta de plugins demorou demais.")),

@@ -204,6 +204,8 @@ impl AccountService {
             return Err("cli_failed");
         }
         let mut stdout = child.stdout.take().unwrap().take(65537);
+        // Cancelar quem espera (a renovação que cede a vez) não mata o CLI no meio da renovação.
+        let mut process = super::refresh_guard::SettlingChild::new(tree, child);
         let timeout = self.claude_auth.cli_timeout
             .unwrap_or(Duration::from_secs(if args == ["mcp", "list"] {20} else {10}));
         let result = tokio::time::timeout(timeout, async {
@@ -212,7 +214,7 @@ impl AccountService {
                 .read_to_end(&mut bytes)
                 .await
                 .map_err(|_| "cli_failed")?;
-            let status = child.wait().await.map_err(|_| "cli_failed")?;
+            let status = process.child().wait().await.map_err(|_| "cli_failed")?;
             if bytes.len() > 65536 {
                 return Err("cli_invalid");
             }
@@ -220,8 +222,7 @@ impl AccountService {
         })
         .await
         .unwrap_or(Err("cli_timeout"));
-        crate::terminal_process::finish(&mut tree).await;
-        let _ = child.wait().await;
+        process.stop().await;
         result
     }
     // O chamador conserva a guarda da tentativa; nunca readquirir uma shared aqui.

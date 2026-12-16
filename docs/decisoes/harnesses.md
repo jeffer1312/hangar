@@ -832,6 +832,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `accounts/claude_config.rs`) — senão cada reconciliação acha "deriva" e gaveta de novo, e a trava
   da renovação dividida deixa duas renovações do mesmo login correrem juntas (relatório `szuy5pse`,
   11/12/2026: as duas contas da máquina perderam o login no mesmo dia).
+- **Antes de matar um Claude, o Hangar espera a trava de renovação do token sumir**
+  (`accounts/refresh_guard.rs`: `settle` olha `.oauth_refresh.lock` em toda pasta `.claude*` da home e no
+  `CLAUDE_CONFIG_DIR` do servidor, ignora trava de dono morto e para em 10 s). Vale para cano, pane,
+  janela de renovação e auxiliar; auxiliar cancelado ou no prazo usa `SettlingChild` ou o `finish` dela, nunca
+  `terminate`/`start_kill` síncrono no `Drop`. Matar no meio da renovação apaga o login da conta. A varredura de órfãos da subida também espera.
+  Fica de fora o servidor saindo sem runtime. Trava com data mais velha que 20 s conta como abandonada. Ver
+  [medição](accounts-uploads-rust.md#matar-o-claude-no-meio-da-renovação-apaga-o-login-15122026).
 - **O diálogo de confiança do Claude Code derruba três coisas**: a chave do pre-trust usa barra
   normal no Windows, `is_overlay` tem que ignorar as linhas em branco do fim do pane, e o Enter
   às cegas cai em "No, exit".
