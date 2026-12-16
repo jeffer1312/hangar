@@ -13,7 +13,8 @@ use super::{key, openrouter, permission, valid};
 // Constante do RRF. Com 60, o 1º e o 10º lugar de uma lista quase empatam, e a nota que aparece
 // em posição mediana nas duas listas passa à frente do 1º lugar da busca por significado.
 const RRF_K: f64 = 10.0;
-// Resumos de sessão cobrem muitos assuntos e aparecem nas duas listas: contam metade na fusão.
+// Resumos de sessão cobrem muitos assuntos e aparecem nas duas listas: o resumo achado pelas duas
+// buscas conta metade na fusão. Achado por uma só, mantém o peso cheio e o 1º lugar dela.
 const SUMMARY_WEIGHT: f64 = 0.5;
 
 pub(in crate::memory) struct Query {
@@ -210,19 +211,6 @@ pub(in crate::memory) fn results_with_local(
     Ok(json!({"notes": local.hits, "search_mode": mode}))
 }
 
-// Só a lista vetorial traz id sem a nota: o resumo é reconhecido pela pasta ou pelo id solto do Sonho.
-fn vector_only_weight(id: &str) -> f64 {
-    let summaries = hangar_memory::store::category_dir(Kind::Summary);
-    let in_sessions = id
-        .strip_prefix(summaries)
-        .is_some_and(|rest| rest.starts_with('/'));
-    if in_sessions || id.starts_with("dream-") {
-        SUMMARY_WEIGHT
-    } else {
-        1.0
-    }
-}
-
 // FTS e cosseno têm escalas diferentes. Em empate, a posição por palavras decide.
 fn fuse(
     store: &Store,
@@ -231,22 +219,20 @@ fn fuse(
     limit: usize,
     vector_weight: f64,
 ) -> Result<Vec<SearchHit>, Error> {
-    // Por id: pontuação, posição na lista por palavras e peso do tipo da nota.
-    let mut scores = BTreeMap::<String, (f64, usize, f64)>::new();
+    // Por id: pontuação, posição na lista por palavras e se a nota é resumo de sessão.
+    let mut scores = BTreeMap::<String, (f64, usize, bool)>::new();
     for (i, hit) in text.iter().enumerate() {
-        let weight = if hit.note.kind == Kind::Summary {
-            SUMMARY_WEIGHT
-        } else {
-            1.0
-        };
-        let score = weight / (RRF_K + 1.0 + i as f64);
-        scores.insert(hit.note.id.clone(), (score, i, weight));
+        let score = 1.0 / (RRF_K + 1.0 + i as f64);
+        let summary = hit.note.kind == Kind::Summary;
+        scores.insert(hit.note.id.clone(), (score, i, summary));
     }
+    // A lista vetorial não repete id, e só quem veio da lista por palavras é marcado como resumo.
     for (i, id) in vector.into_iter().enumerate() {
-        let entry = scores
-            .entry(id)
-            .or_insert_with_key(|id| (0.0, usize::MAX, vector_only_weight(id)));
-        entry.0 += entry.2 * vector_weight / (RRF_K + 1.0 + i as f64);
+        let entry = scores.entry(id).or_insert((0.0, usize::MAX, false));
+        entry.0 += vector_weight / (RRF_K + 1.0 + i as f64);
+        if entry.2 {
+            entry.0 *= SUMMARY_WEIGHT;
+        }
     }
     let mut ranked: Vec<_> = scores.into_iter().collect();
     ranked.sort_by(|(_, a), (_, b)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -342,8 +328,41 @@ mod tests {
                 .collect::<Vec<_>>(),
             [target, summary, lexical]
         );
-        assert_eq!(vector_only_weight("dream-resumo"), SUMMARY_WEIGHT);
-        assert_eq!(vector_only_weight("sessions/dream-resumo"), SUMMARY_WEIGHT);
-        assert_eq!(vector_only_weight("sessionsx/nota"), 1.0);
+    }
+
+    #[test]
+    fn memory_embedding_fusion_keeps_summary_found_by_one_list_on_top() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let add = |id: &str, kind: Kind| {
+            store
+                .save(Draft {
+                    id: Some(id.into()),
+                    title: id.into(),
+                    body: "Conteúdo".into(),
+                    kind,
+                    ..Draft::default()
+                })
+                .unwrap()
+                .id
+        };
+        let summary = add("sessions/resumo-certo", Kind::Summary);
+        let first = add("notes/outra-a", Kind::Note);
+        let second = add("notes/outra-b", Kind::Note);
+        let merged = fuse(
+            &store,
+            &mut Vec::new(),
+            vec![summary.clone(), first.clone(), second],
+            2,
+            2.5,
+        )
+        .unwrap();
+        assert_eq!(
+            merged
+                .into_iter()
+                .map(|hit| hit.note.id)
+                .collect::<Vec<_>>(),
+            [summary, first]
+        );
     }
 }
