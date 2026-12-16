@@ -163,7 +163,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   preparada com texto atribuído; na volta de uma ida registrada que saiu do Claude na mesma sessão
   (mesma chave), ele retoma a conversa original (`origin_meta.session_id`, com o arquivo copiado para a
   conta de destino quando ela muda) e só os turnos do outro agente depois do corte entram, encadeados no fim
-  dela ([volta à conversa original](#volta-ao-claude-retoma-a-conversa-original-15122026)); Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
+  dela, pela mesma seleção por orçamento do dossiê (o cabeçalho anexado diz quantos itens ficaram de fora e aponta
+  a fonte completa) ([volta à conversa original](#volta-ao-claude-retoma-a-conversa-original-15122026)); Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
   por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
   para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
   combina a fonte integral com os turnos novos, sem a cópia injetada. O agendamento `when_idle` vale

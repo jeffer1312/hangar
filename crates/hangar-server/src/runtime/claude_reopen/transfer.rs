@@ -2516,7 +2516,7 @@ impl RuntimeRegistry {
             let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
             if omitted_images > 0 && let Some(meta) = record.destination_meta.as_mut() {meta["images_omitted"] = json!(true);}
             // Na volta, os uuids vêm da ida: outra ida gera outros, e repetir esta volta não duplica os turnos.
-            let rows_key = back.as_ref().map_or(&id,|(_,_,ida)|ida);
+            let rows_key = back.as_ref().map_or(&id,|(_,_,outbound_id)|outbound_id);
             let rows = match &context {
                 Some(context) => hangar_conversation_transfer::claude_history(context,rows_key,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?,
                 None => Vec::new(),

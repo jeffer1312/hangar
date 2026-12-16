@@ -3139,8 +3139,10 @@ impl Hangar {
                         servers::RemoteUpdate::Stream(Update::Frame(frame)) if frame.event == "keyring" => keyring::locked(&frame.data),
                         _ => None,
                     };
+                    // Recusada (401/403/410), a conexão termina sem stream e sem queda: o aviso velho sai aqui.
                     let login = match &update {
                         servers::RemoteUpdate::Stream(Update::Offline(_)) => Some(Vec::new()),
+                        servers::RemoteUpdate::Sessions(Err(error)) if matches!(error.status, Some(401 | 403 | 410)) => Some(Vec::new()),
                         servers::RemoteUpdate::Stream(Update::Frame(frame)) if frame.event == "login_expiring" => login_expiring::parse(&frame.data),
                         _ => None,
                     };
