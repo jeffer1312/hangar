@@ -26,6 +26,7 @@ import { ASSISTANT_GLOW } from './AssistantMark';
 import { Button } from './AssistantPageParts';
 import { hhmm } from './model';
 import { pendingWhen } from './page';
+import { LaunchBlock, SuggestionCard, launchCard, type SuggestionHandlers } from './SuggestionCard';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type RoundView = AssistantRound | 'loading' | 'gone' | { error: string };
@@ -33,7 +34,8 @@ export interface CardHandlers {
   busy: ReadonlySet<string>;
   onHide: (card: AssistantCard) => void;
   onApprove: (card: AssistantCard) => void;
-  onStart: (card: AssistantCard) => void;
+  /** A frase de abertura dos cartões de tarefa; sem ela (animação das novidades) o cartão só mostra o estado. */
+  suggestion?: SuggestionHandlers;
   /** Abre a sessão que o cartão de tarefa abriu (`card.session`). */
   onOpenSession: (card: AssistantCard) => void;
   /** As ações das pendências; sem elas (animação das novidades) as linhas só mostram o estado. */
@@ -102,20 +104,20 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
   const text = message.summary ? <SummaryCard text={message.text} cards={cards} handlers={handlers} ts={ts} serverId={serverId} extra={extra} />
     // Mensagem do dia com pendências: o texto e as linhas, no mesmo quadro do resumo, sem os grupos.
     : extra ? <View style={styles.rich}>
-      <View style={styles.summary}>{message.text ? <RichText text={message.text} cards={cards} handlers={handlers} /> : null}{extra}</View>
+      <View style={styles.summary}>{message.text ? <RichText text={message.text} cards={cards} handlers={handlers} serverId={serverId} /> : null}{extra}</View>
       {message.text ? <BubbleActions text={message.text} ts={ts} serverId={serverId} /> : null}
     </View>
     : message.text
     ? hasCardLinks(message.text) ? <View style={styles.rich}>
-        <RichText text={message.text} cards={cards} handlers={handlers} />
+        <RichText text={message.text} cards={cards} handlers={handlers} serverId={serverId} />
         <BubbleActions text={message.text} ts={ts} serverId={serverId} />
       </View>
       : <AssistantBubble text={message.text} serverId={serverId} ts={ts} />
     : null;
   return <View style={styles.item}>
     {text && message.kind === 'system' ? <View style={[styles.system, { borderColor: theme.tokens.status.warning }]}>{text}</View> : text}
-    {card ? <CardView card={card} busy={handlers.busy.has(card.id)} handlers={handlers} /> : null}
-    {(card || extra) && !message.text ? <Text style={styles.time}>{hhmm(new Date(message.at))}</Text> : null}
+    {card ? <CardView card={card} busy={handlers.busy.has(card.id)} handlers={handlers} serverId={serverId} /> : null}
+    {((card && !(card.type === 'task' && card.state === 'hidden')) || extra) && !message.text ? <Text style={styles.time}>{hhmm(new Date(message.at))}</Text> : null}
   </View>;
 });
 
@@ -175,21 +177,34 @@ function SummaryCard({ text, cards, handlers, ts, serverId, extra }: {
         </Svg>
       </View>
       {greeting ? <Text style={styles.greeting} accessibilityRole="header">{greeting[1]}</Text> : null}
-      <RichText text={rest} cards={cards} handlers={handlers} />
+      <RichText text={rest} cards={cards} handlers={handlers} serverId={serverId} />
       {extra}
     </View>
     <BubbleActions text={text} ts={ts} serverId={serverId} />
   </View>;
 }
 
-function RichText({ text, cards, handlers }: { text: string; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers }) {
+function RichText({ text, cards, handlers, serverId }: { text: string; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers; serverId: string }) {
   const { theme } = useUnistyles();
   const md = useMemo(() => mkMarkdownStyle(theme), [theme]);
   const muted = useMemo(() => mkMutedMarkdownStyle(theme), [theme]);
   const pieces = useMemo(() => splitCardLinks(text), [text]);
-  return <View style={styles.pieces}>
-    {pieces.map((p, i) => <Piece key={i} piece={p} md={md} muted={muted} indent={indented(pieces, i)} cards={cards} handlers={handlers} />)}
-  </View>;
+  const suggestion = handlers.suggestion;
+  // Tarefa citada vira o cartão de sugestão inteiro, e o motivo logo abaixo do link vai para dentro dele.
+  const taskAt = (p: MessagePiece | undefined) => (p?.kind === 'card' && cards.get(p.id)?.type === 'task' && suggestion ? cards.get(p.id) : undefined);
+  const out: React.ReactNode[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    const task = taskAt(p);
+    if (task?.type === 'task' && suggestion) {
+      const why: string[] = [];
+      while (pieces[i + 1]?.kind === 'why') why.push((pieces[++i] as { text: string }).text);
+      out.push(<SuggestionCard key={i} card={task} serverId={serverId} handlers={suggestion} why={why.length ? why.join('\n') : undefined} />);
+      continue;
+    }
+    out.push(<Piece key={i} piece={p} md={md} muted={muted} indent={indented(pieces, i)} cards={cards} handlers={handlers} serverId={serverId} />);
+  }
+  return <View style={styles.pieces}>{out}</View>;
 }
 
 // O motivo fica alinhado com o título do item de cima.
@@ -202,14 +217,14 @@ const indented = (pieces: MessagePiece[], i: number) => {
   return false;
 };
 
-function Piece({ piece, md, muted, indent, cards, handlers }: {
-  piece: MessagePiece; md: Markdown; muted: Markdown; indent: boolean; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers;
+function Piece({ piece, md, muted, indent, cards, handlers, serverId }: {
+  piece: MessagePiece; md: Markdown; muted: Markdown; indent: boolean; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers; serverId: string;
 }) {
   if (piece.kind === 'markdown') return <EnrichedMarkdownText markdown={piece.text} markdownStyle={md} flavor="github" onLinkPress={({ url }) => openTextLink(url)} />;
   if (piece.kind === 'why') return <View style={indent ? styles.why : null}>
     <EnrichedMarkdownText markdown={piece.text} markdownStyle={muted} flavor="github" onLinkPress={({ url }) => openTextLink(url)} />
   </View>;
-  return <CardLink title={piece.title} bullet={piece.bullet} card={cards.get(piece.id)} handlers={handlers} />;
+  return <CardLink title={piece.title} bullet={piece.bullet} card={cards.get(piece.id)} handlers={handlers} serverId={serverId} />;
 }
 
 const STATE_TEXT: Partial<Record<AssistantCard['state'], () => string>> = {
@@ -221,13 +236,11 @@ const stateColor = (card: AssistantCard, theme: Theme, muted: string) =>
   card.state === 'failed' || card.state === 'uncertain' ? theme.tokens.status.error
     : card.state === 'sent' || card.state === 'started' ? theme.tokens.status.success : muted;
 
-/** Iniciar (tarefa) ou Aprovar (ação) do cartão aberto; `approve` troca o Aprovar direto, `approveLabel` o rótulo dele. */
+/** Aprovar do cartão de ação aberto; `approve` troca o Aprovar direto, `approveLabel` o rótulo dele. A tarefa usa a frase de abertura. */
 function ActionPill({ card, busy, handlers, approve = handlers.onApprove, approveLabel = m.assistant_approve() }: {
   card: AssistantCard; busy: boolean; handlers: CardHandlers; approve?: (card: AssistantCard) => void; approveLabel?: string;
 }) {
-  const task = card.type === 'task';
-  return <Pill label={task ? m.assistant_start() : approveLabel} icon={task ? 'Play' : 'Send'} disabled={busy}
-    onPress={() => (task ? handlers.onStart(card) : approve(card))} />;
+  return <Pill label={approveLabel} icon="Send" disabled={busy} onPress={() => approve(card)} />;
 }
 
 /** Tarefa que já virou sessão nesta máquina: o cartão leva até ela. */
@@ -237,7 +250,7 @@ function OpenSessionPill({ card, handlers }: { card: AssistantCard; handlers: Ca
 }
 
 /** O cartão citado na mensagem: o título abre o cartão inteiro; a ação fica sempre à vista. */
-function CardLink({ title, bullet, card, handlers }: { title: string; bullet: boolean; card?: AssistantCard; handlers: CardHandlers }) {
+function CardLink({ title, bullet, card, handlers, serverId }: { title: string; bullet: boolean; card?: AssistantCard; handlers: CardHandlers; serverId: string }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const [open, setOpen] = useState(false);
@@ -258,19 +271,20 @@ function CardLink({ title, bullet, card, handlers }: { title: string; bullet: bo
         accessibilityRole={card ? 'button' : 'text'} accessibilityState={card ? { expanded: open } : undefined}>
         <Text style={[styles.linkText, { color: card ? theme.tokens.accent.base : theme.tokens.text.primary }]}>{title}</Text>
       </Pressable>
-      {card?.state === 'open' ? <ActionPill card={card} busy={busy} handlers={handlers} approve={approve} approveLabel={m.assistant_link_approve()} />
+      {card?.state === 'open' && card.type === 'action' ? <ActionPill card={card} busy={busy} handlers={handlers} approve={approve} approveLabel={m.assistant_link_approve()} />
         : card && opensSession(card) ? <OpenSessionPill card={card} handlers={handlers} />
         : card && status ? <Text style={[styles.linkState, { color: stateColor(card, theme, c.muted) }]}
           accessibilityLiveRegion="polite" numberOfLines={2}>{status}</Text> : null}
     </View>
-    {open && card ? <CardView card={card} busy={busy} handlers={handlers} /> : null}
+    {open && card ? <CardView card={card} busy={busy} handlers={handlers} serverId={serverId} /> : null}
   </View>;
 }
 
-export function CardView({ card, busy, handlers }: { card: AssistantCard; busy: boolean; handlers: CardHandlers }) {
+export function CardView({ card, busy, handlers, serverId }: { card: AssistantCard; busy: boolean; handlers: CardHandlers; serverId: string }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const status = stateText(card);
+  if (card.type === 'task' && handlers.suggestion) return <SuggestionCard card={card} serverId={serverId} handlers={handlers.suggestion} />;
   return <View style={[styles.card, { borderColor: c.border }]}>
     {card.type === 'task' ? <>
       <Text style={styles.tag}>{m.assistant_task_tag()}</Text>
@@ -283,7 +297,7 @@ export function CardView({ card, busy, handlers }: { card: AssistantCard; busy: 
       {/* O texto exato que sai, montado pelo servidor: é ele que a pessoa aprova. */}
       <Text selectable style={styles.calls}>{card.preview}</Text>
     </>}
-    {card.state === 'open' ? <View style={styles.cardActions}>
+    {card.state === 'open' && card.type === 'action' ? <View style={styles.cardActions}>
       <Pill label={m.assistant_hide()} onPress={() => handlers.onHide(card)} disabled={busy} />
       <ActionPill card={card} busy={busy} handlers={handlers} />
     </View> : status ? <Text selectable accessibilityLiveRegion="polite"
@@ -358,7 +372,10 @@ function RowPill({ pill, pending, handlers, onOpen }: { pill: AssistantPendingPi
   }
   if (pill.kind === 'start') {
     const card = pill.card;
-    return <Button label={m.assistant_start()} onPress={() => handlers.onStart(card)} disabled={handlers.busy.has(card.id)} />;
+    const suggestion = handlers.suggestion;
+    // Abre o cartão junto: o andamento e um erro aparecem na frase dele.
+    return suggestion && card.type === 'task' ? <Button label={card.send_to ? m.assistant_suggest_send() : m.assistant_start()}
+      onPress={() => { onOpen(); void launchCard(card, suggestion); }} disabled={handlers.busy.has(card.id)} /> : null;
   }
   const session = pill.session;
   return actions ? <Button label={m.assistant_open_session()} onPress={() => actions.onOpenSession(session)} /> : null;
@@ -427,11 +444,7 @@ function PendingCard({ pending: p, reply, task, handlers }: {
     </View> : null}
     {task?.type === 'task' ? <View style={[styles.opt, { borderColor: c.border, backgroundColor: theme.tokens.bg.base }]}>
       <Text style={styles.optTitle}>{m.assistant_pending_task_title()}</Text>
-      <Text selectable style={styles.cardBody}>{task.context}</Text>
-      {task.cwd || task.provider ? <Text selectable style={styles.meta}>{[task.cwd, task.provider].filter(Boolean).join(' · ')}</Text> : null}
-      {task.state === 'open' ? <View style={styles.cardActions}>
-        <Button kind="primary" label={m.assistant_start()} onPress={() => handlers.onStart(task)} disabled={handlers.busy.has(task.id)} />
-      </View> : <CardStatus card={task} handlers={handlers} />}
+      {handlers.suggestion ? <LaunchBlock card={task} handlers={handlers.suggestion} /> : <CardStatus card={task} handlers={handlers} />}
     </View> : null}
     {p.state === 'open' && actions ? <>
       <View style={styles.cardActions}>

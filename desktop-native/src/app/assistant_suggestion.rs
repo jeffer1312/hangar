@@ -1,0 +1,1189 @@
+//! O cartão de sugestão do Assistente: a frase "Abrir no … em … com … na conta …" (ou "Mandar para …"), o menu de cada
+//! parte, o Iniciar que cria a sessão direto, o Mandar e o descarte com Desfazer. A lógica pura repete a do
+//! `assistantSuggestion.ts` do core, que o celular usa.
+use super::*;
+use super::feed::logo_image;
+use super::pending::since;
+use super::super::controls::effort_label;
+use super::super::create::{self, CodexAccount, ConfigDir};
+use super::super::create::choices::{ModelOption, QuotaLine, catalog_models, fixed_levels, quota_of};
+use super::super::grouping::identity_of;
+use crate::composer::basename;
+use gpui_kit::base::Button as Press;
+use gpui_kit::component::input::{InputEvent, InputState};
+use hangar_api::assistant::{DismissReason, IntegrationLogo, Opened, source_name};
+
+/// Quanto o aviso do descarte segura o Desfazer.
+const UNDO_FOR: Duration = Duration::from_secs(5);
+/// O ✓ do botão antes de o cartão virar "Aberta no …".
+const DONE_FLASH: Duration = Duration::from_millis(700);
+/// A troca de valor de uma parte da frase e a saída do cartão descartado.
+const SWAP: Duration = Duration::from_millis(220);
+const LEAVE: Duration = Duration::from_millis(260);
+/// Largura do menu de uma parte da frase.
+pub(super) const MENU_WIDTH: f32 = 320.;
+/// Os níveis do Codex quando o modelo escolhido não diz os dele.
+const CODEX_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+/// O código do servidor para nome de sessão já usado: outra tela criou no meio.
+const NAME_TAKEN: &str = "erro_nome_em_uso";
+
+/// As escolhas da frase. `machine` `None` = a máquina dona do Assistente; `account` `None` = automática.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Launch {
+    pub(super) machine: Option<String>,
+    pub(super) cwd: Option<String>,
+    pub(super) provider: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) account: Option<String>,
+}
+
+/// Uma parte da frase que abre menu; `Dismiss` é o X do canto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Token { Machine, Folder, Agent, Account, Target, Dismiss }
+
+impl Token {
+    fn key(self) -> &'static str {
+        match self { Token::Machine => "machine", Token::Folder => "folder", Token::Agent => "agent", Token::Account => "account",
+            Token::Target => "target", Token::Dismiss => "dismiss" }
+    }
+    fn searchable(self) -> bool { matches!(self, Token::Machine | Token::Folder | Token::Target) }
+}
+
+fn clean(value: Option<&str>) -> Option<String> { value.map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned) }
+
+/// O esforço que o agente aceita: o da lista fechada dele (a da Nova sessão); no Codex, qualquer um, que o modelo decide.
+fn effort_fits(provider: &str, effort: &str) -> bool { fixed_levels(provider).is_none_or(|levels| levels.contains(&effort)) }
+
+/// Os valores iniciais da frase: o que o Assistente sugeriu. A máquina que é a própria dona vira `None`; o esforço que o
+/// agente não tem sai.
+pub(super) fn launch_from(body: &CardBody, own: Option<&str>) -> Launch {
+    let CardBody::Task { cwd, provider, machine, model, effort, account, .. } = body else { return Launch::default() };
+    let provider = clean(provider.as_deref());
+    let agent = provider.as_deref().unwrap_or("claude");
+    Launch {
+        machine: clean(machine.as_deref()).filter(|m| Some(m.as_str()) != own),
+        cwd: clean(cwd.as_deref()), model: clean(model.as_deref()), effort: clean(effort.as_deref()).filter(|e| effort_fits(agent, e)),
+        account: clean(account.as_deref()), provider,
+    }
+}
+
+/// As partes trocadas em relação à sugestão, na ordem da frase: elas ganham o ponto e o "voltar à sugestão".
+pub(super) fn edited(initial: &Launch, current: &Launch) -> Vec<Token> {
+    let mut out = Vec::new();
+    if initial.machine != current.machine { out.push(Token::Machine); }
+    if initial.cwd != current.cwd { out.push(Token::Folder); }
+    if (&initial.provider, &initial.model, &initial.effort) != (&current.provider, &current.model, &current.effort) { out.push(Token::Agent); }
+    if initial.account != current.account { out.push(Token::Account); }
+    out
+}
+
+/// O corpo do `POST /api/sessions` do Iniciar, no servidor dono do Assistente. Escolher a própria dona não manda
+/// `machine`; conta automática não manda conta, e o servidor escolhe a de mais folga.
+pub(super) fn quick_body(prompt: &str, launch: &Launch, name: &str, own: Option<&str>) -> Value {
+    let mut body = json!({ "name": name, "initial_prompt": prompt });
+    let mut put = |key: &str, value: &Option<String>| if let Some(value) = value { body[key] = json!(value); };
+    put("cwd", &launch.cwd);
+    put("provider", &launch.provider);
+    put("model", &launch.model);
+    put("effort", &launch.effort);
+    match launch.provider.as_deref().unwrap_or("claude") {
+        "claude" => put("config_dir", &launch.account),
+        "codex" => put("codex_account", &launch.account),
+        _ => {}
+    }
+    if launch.machine.as_deref().is_some_and(|m| Some(m) != own) { put("machine", &launch.machine); }
+    body
+}
+
+/// A conta em que a sessão nasceu, como as listas a identificam: Claude pelo config dir (`conta` = `claude:<dir>`).
+pub(super) fn session_account(session: &SessionInfo) -> Option<String> {
+    clean(session.conta.as_deref().and_then(|c| c.strip_prefix("claude:")).filter(|_| session.provider != "codex"))
+}
+
+/// O que vai no `start`: o que a frase pediu, com o que a sessão criada diz por cima (a conta real quando foi automática).
+pub(super) fn opened_of(launch: &Launch, session: Option<&SessionInfo>) -> Opened {
+    let from = |value: Option<&str>| clean(value);
+    Opened {
+        machine: launch.machine.clone(),
+        cwd: session.and_then(|s| from(s.cwd.as_deref())).or_else(|| launch.cwd.clone()),
+        provider: session.and_then(|s| from(Some(s.provider.as_str()))).or_else(|| launch.provider.clone()),
+        model: launch.model.clone().or_else(|| session.and_then(|s| from(s.model.as_deref()))),
+        effort: launch.effort.clone().or_else(|| session.and_then(|s| from(s.effort.as_deref()))),
+        account: session.and_then(session_account).or_else(|| launch.account.clone()),
+        account_auto: launch.account.is_none(),
+    }
+}
+
+/// "nenhuma sugestão aberta", "1 sugestão aberta", "N sugestões abertas".
+pub(super) fn open_count_text(n: usize) -> String {
+    match n {
+        0 => tr_shared("assistant_suggest_count_none", &[]),
+        1 => tr_shared("assistant_suggest_count_one", &[]),
+        n => tr_shared("assistant_suggest_count_many", &[("n", &n.to_string())]),
+    }
+}
+
+fn undo_text(reason: DismissReason) -> String {
+    match reason {
+        DismissReason::Done => tr("assistant_sug_undo_done"),
+        DismissReason::Later => tr_shared("assistant_suggest_toast_later", &[]),
+        DismissReason::Never => tr_shared("assistant_suggest_toast_never", &[]),
+    }
+}
+
+/// O que os menus de uma máquina mostram, lido dela quando um menu que precisa abre.
+#[derive(Default)]
+pub(super) struct Lists {
+    providers: Remote<Vec<String>>,
+    claude: Remote<Vec<ConfigDir>>,
+    codex: Remote<Vec<CodexAccount>>,
+    quotas: Remote<Vec<QuotaLine>>,
+    models: HashMap<String, Remote<Vec<ModelOption>>>,
+}
+
+/// O descarte que o aviso ainda pode desfazer.
+pub(super) struct Undo { card: String, reason: DismissReason, seq: u64 }
+
+/// O menu aberto de uma parte da frase.
+pub(in crate::app) struct Menu {
+    card: String,
+    token: Token,
+    /// A peça onde o menu se prende (cartão, parte e lugar da conversa).
+    pub(in crate::app) anchor: String,
+    /// A máquina da frase quando o menu abriu (a chave do app): as listas são dela.
+    key: Option<String>,
+    query: Option<Entity<InputState>>,
+    focus: FocusHandle,
+    /// Quem tinha o foco ao abrir: o Esc o devolve.
+    origin: Option<FocusHandle>,
+    highlight: usize,
+    /// O agente do segmentado do menu de agente.
+    tab: String,
+    /// As linhas já filtradas e o porquê, refeitos na busca, na troca de agente e na chegada de uma lista.
+    sections: Sections,
+    why: Option<String>,
+    _query_events: Option<Subscription>,
+}
+
+/// O estado dos cartões de sugestão da conversa do Assistente.
+#[derive(Default)]
+pub(in crate::app) struct Suggest {
+    /// A frase como o dono deixou, pelo cartão; sem entrada, a sugestão do Assistente.
+    choices: HashMap<String, Launch>,
+    /// O alvo do "Mandar para" trocado no menu, pelo cartão.
+    targets: HashMap<String, String>,
+    pub(in crate::app) menu: Option<Menu>,
+    /// Listas por máquina (a chave do app).
+    lists: HashMap<String, Lists>,
+    /// Cartões saindo depois do descarte: quando começou e a altura que tinham.
+    leaving: HashMap<String, (Instant, f32)>,
+    undo: Option<Undo>,
+    undo_seq: u64,
+    /// Quando o Iniciar deu certo, para o ✓ do botão.
+    done: HashMap<String, Instant>,
+}
+
+/// A dona do Assistente e os ids das máquinas, lidos uma vez por desenho ou ação: os ids saem de um mapa montado na hora.
+pub(super) struct Machines { owner: Option<String>, own_id: Option<String>, ids: HashMap<String, String> }
+
+impl Machines {
+    /// A chave do app da máquina `machine` (id de peer); `None` é a dona.
+    fn key(&self, machine: Option<&str>) -> Option<String> {
+        let Some(id) = machine.filter(|id| Some(*id) != self.own_id.as_deref()) else { return self.owner.clone() };
+        self.ids.keys().find(|key| identity_of(key, &self.ids) == Some(id)).cloned()
+    }
+
+    fn is_owner(&self, key: &str) -> bool { self.owner.as_deref() == Some(key) }
+}
+
+/// O que uma linha do menu escolhe.
+#[derive(Clone, Debug, PartialEq)]
+enum Pick { Machine(Option<String>), Folder(String), Model(String), Effort(String), Account(Option<String>), Target(String), Dismiss(DismissReason) }
+
+/// A marca à esquerda da linha.
+#[derive(Clone)]
+enum Mark { Icon(IconName, Hsla), Glyph(Hsla, &'static str) }
+
+#[derive(Clone)]
+struct Item {
+    pick: Pick,
+    label: String,
+    desc: Option<String>,
+    meta: String,
+    /// Folga da conta, de 0 a 1.
+    bar: Option<f32>,
+    dot: Option<Hsla>,
+    mark: Mark,
+    selected: bool,
+    disabled: bool,
+    danger: bool,
+}
+
+impl Item {
+    fn new(pick: Pick, label: impl Into<String>, mark: Mark) -> Self {
+        Self { pick, label: label.into(), desc: None, meta: String::new(), bar: None, dot: None, mark, selected: false, disabled: false, danger: false }
+    }
+    fn wanted(&self, query: &str) -> bool {
+        query.is_empty() || self.label.to_lowercase().contains(query) || self.desc.as_deref().is_some_and(|d| d.to_lowercase().contains(query))
+    }
+}
+
+type Sections = Vec<(String, Vec<Item>)>;
+
+fn mark_view(mark: &Mark, size: f32) -> Div {
+    let tile = div().size(px(size)).flex_shrink_0().rounded(px(5.)).flex().items_center().justify_center();
+    match mark {
+        Mark::Icon(icon, color) => tile.bg(theme::hover()).child(chrome::small_icon(icon.clone(), size - 6., *color)),
+        Mark::Glyph(color, glyph) => tile.bg(color.opacity(0.16)).text_size(px(size * 0.6)).font_weight(FontWeight::BOLD).text_color(*color).child(*glyph),
+    }
+}
+
+fn provider_mark(provider: &str) -> Mark { let (color, glyph) = theme::provider(provider); Mark::Glyph(color, glyph) }
+
+impl Hangar {
+    pub(super) fn suggestion_machines(&self) -> Machines {
+        let owner = self.assistant.owner.clone();
+        let ids = self.identities();
+        let own_id = owner.as_ref().and_then(|owner| ids.get(owner).cloned()
+            .or_else(|| self.assistant.machines.iter().find(|m| &m.key == owner).and_then(|m| m.status.ready()).map(|s| s.machine.clone())))
+            .filter(|id| !id.is_empty());
+        Machines { owner, own_id, ids }
+    }
+
+    fn suggestion_api(&self, key: &str) -> Option<Api> {
+        if self.assistant.owner.as_deref() == Some(key) { return self.assistant_api(); }
+        self.machine_api(key).or_else(|| self.server_choices().into_iter().find(|c| c.key == key).and_then(|c| Api::new(&c.address, &c.token).ok()))
+    }
+
+    fn suggestion_initial(&self, card: &Card, machines: &Machines) -> Launch { launch_from(&card.body, machines.own_id.as_deref()) }
+
+    /// A frase de agora: a do dono, ou a sugestão.
+    fn suggestion_launch(&self, card: &Card, machines: &Machines) -> Launch {
+        self.assistant.suggest.choices.get(&card.id).cloned().unwrap_or_else(|| self.suggestion_initial(card, machines))
+    }
+
+    /// As sessões que a lista do app tem de uma máquina.
+    fn machine_session_list(&self, key: &str) -> &[SessionInfo] {
+        if key == self.active_key() { return &self.sessions; }
+        self.remote.get(key).map(|list| list.sessions.as_slice()).unwrap_or_default()
+    }
+
+    fn suggestion_machine_text(&self, machines: &Machines, machine: Option<&str>, cx: &App) -> String {
+        match machines.key(machine) {
+            Some(key) => self.machine_label(&key, cx),
+            None => machine.unwrap_or_default().to_owned(),
+        }
+    }
+
+    fn suggestion_account_text(&self, key: Option<&str>, provider: &str, account: Option<&str>) -> String {
+        let Some(account) = account else { return tr_shared("assistant_suggest_auto", &[]) };
+        let lists = key.and_then(|key| self.assistant.suggest.lists.get(key));
+        let found = match provider {
+            "codex" => lists.and_then(|l| l.codex.ok()).and_then(|list| list.iter().find(|a| a.id == account || a.name == account).map(|a| a.name.clone())),
+            _ => lists.and_then(|l| l.claude.ok()).and_then(|list| list.iter().find(|a| a.path == account || a.label == account).map(|a| a.label.clone())),
+        };
+        found.unwrap_or_else(|| basename(account).trim_start_matches(".claude-").trim_start_matches(".codex-").to_owned())
+    }
+
+    fn suggestion_model_text(&self, key: Option<&str>, provider: &str, model: &str) -> String {
+        key.and_then(|key| self.assistant.suggest.lists.get(key)).and_then(|l| l.models.get(provider)).and_then(Remote::ok)
+            .and_then(|list| list.iter().find(|m| m.value() == model || m.id == model)).map_or_else(|| model.to_owned(), ModelOption::label)
+    }
+
+    fn suggestion_agent_text(&self, key: Option<&str>, launch: &Launch) -> String {
+        let provider = launch.provider.as_deref().unwrap_or("claude");
+        let mut parts = vec![create::provider_name(provider).to_owned()];
+        if let Some(model) = &launch.model { parts.push(self.suggestion_model_text(key, provider, model)); }
+        if let Some(effort) = &launch.effort { parts.push(effort_label(effort)); }
+        parts.join(" · ")
+    }
+
+    /// O cartão de tarefa saindo da conversa ou já escondido: não aparece.
+    pub(super) fn suggestion_gone(&self, card: &Card) -> bool {
+        card.state == CardState::Hidden && !self.assistant.suggest.leaving.contains_key(&card.id)
+    }
+
+    /// Cartões abertos que a conversa mostra, sem os que estão saindo.
+    pub(super) fn suggestion_open_count(&self) -> Option<usize> {
+        let list = self.assistant.messages.ok()?;
+        Some(list.iter().filter_map(|m| m.card.as_ref()).filter(|c| card_open(c) && !self.assistant.suggest.leaving.contains_key(&c.id)).count())
+    }
+
+    // ------------------------------------------------------------------------------------------------- desenho
+
+    /// O cartão inteiro: a fonte (da pendência ligada, quando há), o título, o porquê, a citação e a frase.
+    pub(super) fn render_suggestion_card(&self, place: &str, card: &Card, why: &[String], feed: &FeedCache, cx: &mut Context<Self>) -> AnyElement {
+        let CardBody::Task { title, context, .. } = &card.body else { return div().into_any_element() };
+        if self.suggestion_gone(card) { return div().into_any_element(); }
+        let pending = feed.task_pending(&card.id, &self.assistant.pendings);
+        let machines = self.suggestion_machines();
+        let integrations = self.assistant_owner().and_then(|o| o.status.ready()).map(|s| s.integrations.as_slice()).unwrap_or_default();
+        let group = SharedString::from(format!("assistant-sug-{place}-{}", card.id));
+        let logo = pending.and_then(|p| integrations.iter().find(|i| i.id == p.source).and_then(|i| i.logo)
+            .or_else(|| match p.source.as_str() { s if s.starts_with("slack") => Some(IntegrationLogo::Slack), s if s.starts_with("gmail") => Some(IntegrationLogo::Gmail), _ => None }));
+        let source = div().size(px(34.)).flex_shrink_0().rounded(px(10.)).flex().items_center().justify_center().bg(theme::raised())
+            .border_1().border_color(theme::border_strong())
+            .child(match logo {
+                Some(logo) => img(logo_image(logo)).size(px(18.)).object_fit(ObjectFit::Contain).into_any_element(),
+                None if pending.is_some_and(|p| p.source == "hangar") => chrome::small_icon(IconName::SquareTerminal, 17., theme::muted()).into_any_element(),
+                None => chrome::small_icon(IconName::Sparkles, 17., theme::accent_text()).into_any_element(),
+            });
+        let meta: Vec<String> = pending.map(|p| {
+            [p.who.clone().filter(|w| !w.trim().is_empty()), Some(source_name(&p.source, integrations).to_owned()), Some(since(&p.at)).filter(|s| !s.is_empty())]
+                .into_iter().flatten().collect()
+        }).unwrap_or_default();
+        let meta = (!meta.is_empty()).then(|| div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::faint())
+            .children(meta.into_iter().enumerate().flat_map(|(n, text)| {
+                let dot = (n > 0).then(|| div().size(px(3.)).rounded_full().bg(theme::faint()).into_any_element());
+                let text = if n == 0 { div().text_color(theme::muted()).child(text) } else { div().child(text) };
+                dot.into_iter().chain([text.into_any_element()])
+            })));
+        let badge = self.render_suggestion_badge(card, &machines);
+        let dismiss_anchor = format!("{group}-dismiss");
+        let menu_open = self.suggestion_menu_open(&card.id, Token::Dismiss, &dismiss_anchor);
+        let dismiss = card_open(card).then(|| {
+            let (id, anchor) = (card.id.clone(), dismiss_anchor.clone());
+            popup::anchor(div().flex_shrink_0().opacity(if menu_open { 1. } else { 0. }).group_hover(group.clone(), |s| s.opacity(1.)), dismiss_anchor.clone())
+                .child(Press::new(SharedString::from(format!("{group}-x"))).size(px(28.)).rounded(px(8.)).cursor_pointer()
+                    .accessibility_label(tr("assistant_sug_dismiss"))
+                    .hover(|s| s.bg(theme::hover())).active(|s| s.bg(theme::hover())).focus_visible(|s| s.bg(theme::hover()))
+                    .when(menu_open, |el| el.bg(theme::hover()))
+                    .child(chrome::small_icon(IconName::Close, 15., theme::muted()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_suggestion_menu(id.clone(), Token::Dismiss, anchor.clone(), window, cx))))
+        });
+        // O porquê: o que a mensagem diz embaixo do link, ou a pendência; sem nenhum, o pedido do cartão.
+        let reason: Vec<String> = if !why.is_empty() { why.to_vec() }
+            else { pending.map(|p| p.why.clone()).filter(|w| !w.trim().is_empty()).map_or_else(|| vec![context.clone()], |w| vec![w]) };
+        let quote = pending.and_then(|p| p.quote.clone()).filter(|q| !q.trim().is_empty());
+        let top = div().flex().items_start().gap(px(12.))
+            .child(source)
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                .child(div().flex().flex_wrap().items_center().gap(px(8.))
+                    .child(div().min_w_0().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(title.clone()))
+                    .children(badge))
+                .children(meta))
+            .children(dismiss);
+        let body = div().id(group.clone()).group(group.clone()).relative().w_full().p(px(16.)).pb(px(14.)).rounded(px(14.))
+            .bg(theme::ask_card_bg()).border_1().border_color(theme::border()).shadow(theme::card_shadow())
+            .hover(|s| s.border_color(theme::border_strong()))
+            .child(top)
+            .children(reason.into_iter().map(|line| div().ml(px(46.)).mt(px(8.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(line)))
+            .children(quote.map(|q| div().ml(px(46.)).mt(px(8.)).pl(px(11.)).py(px(6.)).pr(px(10.)).border_l_2().border_color(theme::accent().opacity(0.35))
+                .rounded_r(px(8.)).bg(theme::hover()).text_size(px(12.5)).text_color(theme::body_text()).whitespace_normal().child(q)))
+            .child(div().mt(px(14.)).child(self.render_suggestion_launch(&group, card, &machines, cx)));
+        let body = popup::anchor(div().w_full(), format!("{group}-frame")).child(body);
+        match self.assistant.suggest.leaving.get(&card.id).copied() {
+            // Saindo: a altura fecha e o cartão apaga, sem esperar a resposta do servidor.
+            Some((_, height)) if !cx.reduce_motion() => div().w_full().overflow_hidden().child(body)
+                .with_animation(SharedString::from(format!("{group}-leave")), Animation::new(LEAVE).with_easing(motion::ease_out), move |el, t| {
+                    el.h(px(height * (1. - t))).opacity(1. - t).mt(px(-10. * t))
+                }).into_any_element(),
+            Some(_) => div().into_any_element(),
+            None => body.into_any_element(),
+        }
+    }
+
+    /// O selo ao lado do título: a sessão aberta trabalhando, ou o pedido entregue.
+    fn render_suggestion_badge(&self, card: &Card, machines: &Machines) -> Option<AnyElement> {
+        let pill = || div().h(px(22.)).px(px(9.)).rounded_full().flex().items_center().gap(px(6.)).text_size(px(12.))
+            .text_color(theme::success_text()).bg(theme::success().opacity(0.12));
+        match card.state {
+            CardState::Started => {
+                let session = card.session.clone().filter(|s| !s.is_empty())?;
+                let key = machines.key(card.opened.as_ref().and_then(|o| o.machine.as_deref()));
+                let state = key.as_deref().and_then(|key| self.target_session(&super::super::sidebar::Target::new(key, &session))).map(|s| s.state.clone());
+                let working = state.as_deref() == Some("working");
+                let dot = div().size(px(7.)).rounded_full().bg(theme::success());
+                let dot = if working { div().child(dot).with_animation(SharedString::from(format!("assistant-sug-live-{}", card.id)),
+                    Animation::new(motion::PULSE).repeat(), |el, t| el.opacity(0.45 + 0.55 * (1. - motion::pulse_wave(t)))).into_any_element() }
+                    else { dot.into_any_element() };
+                let text = if working { format!("{session} · {}", tr("assistant_sug_working")) } else { session };
+                Some(pill().child(dot).child(text).into_any_element())
+            }
+            CardState::Sent => Some(pill().child(chrome::small_icon(IconName::Check, 13., theme::success_text())).child(tr_shared("assistant_suggest_delivered", &[])).into_any_element()),
+            _ => None,
+        }
+    }
+
+    fn suggestion_menu_open(&self, card: &str, token: Token, anchor: &str) -> bool {
+        self.assistant.suggest.menu.as_ref().is_some_and(|m| m.card == card && m.token == token && m.anchor == anchor)
+    }
+
+    /// A frase com as partes e, à direita, "voltar à sugestão" e o Iniciar (ou Mandar); aberta, só leitura com "Abrir
+    /// sessão". `place` separa o mesmo cartão desenhado em dois lugares.
+    pub(super) fn render_suggestion_launch(&self, place: &str, card: &Card, machines: &Machines, cx: &mut Context<Self>) -> AnyElement {
+        let CardBody::Task { send_to, .. } = &card.body else { return div().into_any_element() };
+        let open = card_open(card);
+        let busy = self.assistant.busy.contains(&card.id);
+        let flash = self.assistant.suggest.done.get(&card.id).is_some_and(|at| at.elapsed() < DONE_FLASH);
+        let settled = !open;
+        let id = card.id.clone();
+        let token = |token: Token, mark: Mark, value: String, sub: Option<String>, changed: bool, cx: &mut Context<Self>| {
+            let anchor = format!("{place}-{}", token.key());
+            let expanded = self.suggestion_menu_open(&id, token, &anchor);
+            let (card, anchor_for_click) = (id.clone(), anchor.clone());
+            let label = div().flex().items_center().gap(px(5.)).child(value.clone()).children(sub.map(|s| div().text_color(theme::muted()).child(s)));
+            // A troca de valor entra com um esmaecer curto; a primeira vista não anima.
+            let label = if changed && !cx.reduce_motion() {
+                div().relative().child(label).with_animation(SharedString::from(format!("{anchor}-v-{value}")), Animation::new(SWAP).with_easing(motion::ease_out),
+                    |el, t| el.opacity(t).top(px(3. * (1. - t)))).into_any_element()
+            } else { label.into_any_element() };
+            let button = Press::new(SharedString::from(format!("{anchor}-token"))).relative().h(px(28.)).pl(px(5.)).pr(px(8.)).gap(px(6.)).rounded(px(8.))
+                .text_size(px(13.)).text_color(theme::text()).whitespace_nowrap()
+                .bg(if expanded { theme::accent_dim() } else { theme::hover() })
+                .border_1().border_color(if expanded { theme::accent().opacity(0.45) } else { theme::border() })
+                .accessibility_label(value.clone())
+                .child(mark_view(&mark, 18.))
+                .child(label)
+                .when(!settled, |el| el.cursor_pointer().hover(|s| s.bg(theme::accent_dim())).active(|s| s.bg(theme::accent_dim().opacity(0.8)))
+                    .focus_visible(|s| s.border_color(theme::accent()))
+                    .child(chrome::small_icon(if expanded { IconName::ChevronUp } else { IconName::ChevronDown }, 11., theme::faint()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_suggestion_menu(card.clone(), token, anchor_for_click.clone(), window, cx))))
+                .when(changed && !settled, |el| el.child(div().absolute().top(px(-3.)).right(px(-3.)).size(px(8.)).rounded_full().bg(theme::accent())
+                    .border_2().border_color(theme::ask_card_bg())));
+            popup::anchor(div().flex_shrink_0(), anchor).child(button).into_any_element()
+        };
+        let word = |text: String| div().flex_shrink_0().text_size(px(13.)).text_color(theme::faint()).child(text).into_any_element();
+        let shared = |key: &str| tr_shared(key, &[]);
+        let mut parts: Vec<AnyElement> = Vec::new();
+        let initial = self.suggestion_initial(card, machines);
+        let current = self.suggestion_launch(card, machines);
+        if let Some(target) = send_to {
+            let target = self.assistant.suggest.targets.get(&card.id).cloned().filter(|_| open).or_else(|| card.session.clone().filter(|_| !open)).unwrap_or_else(|| target.clone());
+            let changed = open && target != *send_to.as_ref().unwrap_or(&target);
+            parts.push(word(shared(if open { "assistant_suggest_send_to" } else { "assistant_suggest_sent_to" })));
+            parts.push(token(Token::Target, Mark::Icon(IconName::SquareTerminal, theme::muted()), target, None, changed, cx));
+        } else {
+            let (launch, auto) = match card.opened.clone().filter(|_| !open) {
+                None => (current.clone(), false),
+                Some(o) => (Launch { machine: o.machine, cwd: o.cwd, provider: o.provider, model: o.model, effort: o.effort, account: o.account }, o.account_auto),
+            };
+            let changed = if open { edited(&initial, &launch) } else { Vec::new() };
+            let key = machines.key(launch.machine.as_deref());
+            let provider = launch.provider.clone().unwrap_or_else(|| "claude".into());
+            parts.push(word(shared(if open { "assistant_suggest_open_in" } else { "assistant_suggest_opened_in" })));
+            parts.push(token(Token::Machine, Mark::Icon(IconName::Monitor, theme::muted()), self.suggestion_machine_text(machines, launch.machine.as_deref(), cx), None,
+                changed.contains(&Token::Machine), cx));
+            parts.push(word(shared("assistant_suggest_in")));
+            let folder = launch.cwd.as_deref().map(basename).filter(|f| !f.is_empty()).map_or_else(|| tr("assistant_sug_pick_folder"), str::to_owned);
+            parts.push(token(Token::Folder, Mark::Icon(IconName::Folder, theme::muted()), folder, None, changed.contains(&Token::Folder), cx));
+            parts.push(word(shared("assistant_suggest_with")));
+            parts.push(token(Token::Agent, provider_mark(&provider), self.suggestion_agent_text(key.as_deref(), &launch), None, changed.contains(&Token::Agent), cx));
+            parts.push(word(tr("assistant_sug_account")));
+            let account = self.suggestion_account_text(key.as_deref(), &provider, launch.account.as_deref());
+            let sub = auto.then(|| format!("· {}", shared("assistant_suggest_auto")));
+            let mark = if launch.account.is_none() && open { Mark::Icon(IconName::Sparkles, theme::accent_text()) } else { Mark::Icon(IconName::UserRound, theme::muted()) };
+            parts.push(token(Token::Account, mark, account, sub, changed.contains(&Token::Account) || (auto && !open), cx));
+        }
+        let changed_any = open && if send_to.is_some() { self.assistant.suggest.targets.contains_key(&card.id) }
+            else { initial != current };
+        let actions = self.render_suggestion_actions(place, card, send_to.is_some(), changed_any, busy, flash, cx);
+        let error = self.assistant.card_errors.get(&card.id).cloned().or_else(|| (card.state == CardState::Failed).then(|| card.error.clone()).flatten())
+            .map(|e| div().id(SharedString::from(format!("{place}-error"))).role(Role::Alert).text_xs().text_color(theme::danger_text()).whitespace_normal().child(e));
+        let state = (!open && !matches!(card.state, CardState::Started | CardState::Sent | CardState::Failed)).then(|| state_text(card)).flatten()
+            .map(|text| div().text_xs().text_color(theme::muted()).child(text));
+        let started = matches!(card.state, CardState::Started | CardState::Sent);
+        let launch_box = div().w_full().flex().flex_wrap().items_center().gap(px(16.)).py(px(8.)).pl(px(12.)).pr(px(8.)).rounded(px(12.))
+            .bg(if started { theme::success().opacity(0.05) } else { theme::inset() })
+            .border_1().border_color(if started { theme::success().opacity(0.18) } else { theme::border() })
+            .child(div().flex_1().min_w(px(240.)).flex().flex_wrap().items_center().gap(px(6.)).children(parts))
+            .child(actions);
+        div().w_full().flex().flex_col().gap(px(6.)).child(launch_box).children(error).children(state).into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_suggestion_actions(&self, place: &str, card: &Card, send: bool, changed: bool, busy: bool, flash: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id = card.id.clone();
+        let row = div().flex_shrink_0().ml_auto().flex().items_center().gap(px(6.));
+        if !card_open(card) && !flash {
+            let open = match card.state {
+                CardState::Started | CardState::Sent => card.session.clone().filter(|s| !s.is_empty()),
+                _ => None,
+            };
+            let label = if card.state == CardState::Sent { tr_shared("assistant_suggest_view_session", &[]) } else { tr("assistant_open_session") };
+            return row.children(open.map(|session| {
+                let machine = card.opened.as_ref().and_then(|o| o.machine.clone());
+                Button::new(SharedString::from(format!("{place}-open"))).small().outline().icon(IconName::ExternalLink).label(label)
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_suggestion_session(machine.as_deref(), &session, window, cx)))
+            })).into_any_element();
+        }
+        let reset = changed.then(|| {
+            let card = id.clone();
+            Press::new(SharedString::from(format!("{place}-reset"))).px(px(6.)).py(px(4.)).rounded(px(6.)).cursor_pointer().text_size(px(12.))
+                .text_color(theme::accent_text()).hover(|s| s.bg(theme::accent_dim())).focus_visible(|s| s.bg(theme::accent_dim()))
+                .child(tr_shared("assistant_suggest_reset", &[]))
+                .on_click(cx.listener(move |this, _, _, cx| this.reset_suggestion(&card, cx)))
+        });
+        let (label, icon) = if send { (tr_shared("assistant_suggest_send", &[]), IconName::ArrowRight) } else { (tr("assistant_start"), IconName::Zap) };
+        let go = if flash {
+            Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(IconName::Check).label(label)
+        } else {
+            let card = id.clone();
+            Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(icon).label(label).loading(busy).disabled(busy)
+                .child(div().ml(px(2.)).px(px(5.)).rounded(px(5.)).bg(theme::on_accent().opacity(0.12)).font_family(theme::MONO).text_size(px(11.)).child("↵"))
+                .on_click(cx.listener(move |this, _, window, cx| this.suggestion_go(&card, window, cx)))
+        };
+        row.children(reset).child(go).into_any_element()
+    }
+
+    /// O aviso do descarte no pé da conversa, com o Desfazer e a barra do tempo.
+    pub(super) fn render_suggestion_undo(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let undo = self.assistant.suggest.undo.as_ref()?;
+        let seq = undo.seq;
+        let bar = div().absolute().left_0().bottom_0().h(px(2.)).w_full().bg(theme::accent());
+        let bar = if cx.reduce_motion() { bar.into_any_element() } else {
+            bar.with_animation(SharedString::from(format!("assistant-undo-bar-{seq}")), Animation::new(UNDO_FOR), |el, t| el.w(relative(1. - t))).into_any_element()
+        };
+        let toast = div().id("assistant-undo").relative().overflow_hidden().h(px(42.)).pl(px(16.)).pr(px(8.)).flex().items_center().gap(px(14.))
+            .rounded(px(12.)).bg(theme::popup_fill(theme::raised())).border_1().border_color(theme::glass_border()).shadow(theme::popover_shadow())
+            .role(Role::Status).text_size(px(13.)).text_color(theme::text())
+            .child(undo_text(undo.reason))
+            .child(Button::new("assistant-undo-button").xsmall().ghost().label(tr_shared("assistant_suggest_undo", &[]))
+                .on_click(cx.listener(|this, _, _, cx| this.restore_suggestion(cx))))
+            .child(bar);
+        let toast = if cx.reduce_motion() { toast.into_any_element() } else {
+            div().relative().child(toast).with_animation(SharedString::from(format!("assistant-undo-in-{seq}")), Animation::new(motion::ASSISTANT_TOAST.duration())
+                .with_easing(motion::ease_out), |el, t| el.opacity(t).top(px(16. * (1. - t)))).into_any_element()
+        };
+        Some(div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(toast).into_any_element())
+    }
+
+    // ------------------------------------------------------------------------------------------------- menu
+
+    fn toggle_suggestion_menu(&mut self, card: String, token: Token, anchor: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.suggestion_menu_open(&card, token, &anchor) { self.close_suggestion_menu(window, cx); return; }
+        let Some(found) = self.assistant_card(&card).cloned() else { return };
+        let machines = self.suggestion_machines();
+        let launch = self.suggestion_launch(&found, &machines);
+        let key = machines.key(launch.machine.as_deref());
+        let query = token.searchable().then(|| {
+            let placeholder = tr(match token { Token::Machine => "assistant_sug_search_machine", Token::Folder => "assistant_sug_search_folder", _ => "assistant_sug_search_session" });
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        });
+        let sub = query.as_ref().map(|input| cx.subscribe_in(input, window, |this, _, event: &InputEvent, _, cx| {
+            if !matches!(event, InputEvent::Change) { return; }
+            if let Some(menu) = this.assistant.suggest.menu.as_mut() { menu.highlight = 0; }
+            this.refresh_suggestion_menu(cx);
+        }));
+        let focus = cx.focus_handle();
+        let origin = window.focused(cx);
+        let tab = launch.provider.clone().unwrap_or_else(|| "claude".into());
+        let menu = Menu { card, token, anchor, key: key.clone(), query, focus, origin, highlight: 0, tab: tab.clone(), sections: Vec::new(), why: None, _query_events: sub };
+        match &menu.query { Some(input) => input.update(cx, |input, cx| input.focus(window, cx)), None => menu.focus.focus(window, cx) }
+        self.assistant.suggest.menu = Some(menu);
+        if let Some(key) = key { self.load_suggestion_lists(&key, token, &tab, cx); }
+        self.refresh_suggestion_menu(cx);
+        // O realce começa no escolhido.
+        if let Some(menu) = self.assistant.suggest.menu.as_mut() {
+            let selected = menu_items(menu).position(|i| i.selected && !i.disabled).unwrap_or(0);
+            menu.highlight = selected;
+        }
+    }
+
+    /// Fecha o menu de uma parte da frase; diz se havia um. `window` devolve o foco a quem o abriu.
+    pub(in crate::app) fn close_suggestion_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.assistant.suggest.menu.take() else { return false };
+        if let Some(origin) = menu.origin { origin.focus(window, cx); }
+        cx.notify();
+        true
+    }
+
+    /// Refaz as linhas do menu aberto: ao abrir, na busca, na troca de agente e na chegada de uma lista.
+    fn refresh_suggestion_menu(&mut self, cx: &mut Context<Self>) {
+        let Some((sections, why)) = self.suggestion_sections(cx) else { return };
+        if let Some(menu) = self.assistant.suggest.menu.as_mut() { (menu.sections, menu.why) = (sections, why); }
+        cx.notify();
+    }
+
+    /// A ida ao servidor de cada lista que o menu de `token` precisa e ainda não foi lida nem está a caminho: o de agente
+    /// lê os agentes e os modelos; o de conta, as contas do agente e a cota.
+    fn load_suggestion_lists(&mut self, key: &str, token: Token, provider: &str, cx: &mut Context<Self>) {
+        let Some(api) = self.suggestion_api(key) else { return };
+        let lists = self.assistant.suggest.lists.entry(key.to_owned()).or_default();
+        type Put = fn(&mut Lists, u64, Result<Value, String>);
+        let mut work: Vec<(u64, &'static str, Put)> = Vec::new();
+        match token {
+            Token::Agent if fresh(&lists.providers) => work.push((lists.providers.start(), "providers", |l, seq, r| {
+                let parsed = r.and_then(|v| serde_json::from_value::<HashMap<String, create::Probe>>(v).map_err(|_| tr("invalid_response")))
+                    .map(|map| create::PROVIDERS.into_iter().filter(|p| map.get(*p).is_some_and(|probe| probe.disponivel)).map(str::to_owned).collect());
+                l.providers.finish(seq, parsed);
+            })),
+            Token::Account if matches!(provider, "claude" | "codex") => {
+                if provider == "claude" && fresh(&lists.claude) {
+                    work.push((lists.claude.start(), "claude-configs", |l, seq, r| { l.claude.finish(seq, parsed(r)); }));
+                }
+                if provider == "codex" && fresh(&lists.codex) {
+                    work.push((lists.codex.start(), "codex-contas", |l, seq, r| { l.codex.finish(seq, parsed(r)); }));
+                }
+                if fresh(&lists.quotas) { work.push((lists.quotas.start(), "cotas", |l, seq, r| { l.quotas.finish(seq, parsed(r)); })); }
+            }
+            _ => {}
+        }
+        for (seq, path, put) in work {
+            let (api, key) = (api.clone(), key.to_owned());
+            run_no_window(&self.runtime, async move { api.server_read(&[path], &[], TIMEOUT * 2).await }, cx, move |this: &mut Self, result, cx| {
+                put(this.assistant.suggest.lists.entry(key).or_default(), seq, result.map_err(|e| Self::fetch_failure(&e)));
+                this.refresh_suggestion_menu(cx);
+            });
+        }
+        if token == Token::Agent { self.load_suggestion_models(key, provider, cx); }
+    }
+
+    fn load_suggestion_models(&mut self, key: &str, provider: &str, cx: &mut Context<Self>) {
+        let Some(api) = self.suggestion_api(key) else { return };
+        let remote = self.assistant.suggest.lists.entry(key.to_owned()).or_default().models.entry(provider.to_owned()).or_default();
+        if !fresh(remote) { return; }
+        let seq = remote.start();
+        let (key, provider) = (key.to_owned(), provider.to_owned());
+        let query = provider.clone();
+        run_no_window(&self.runtime, async move {
+            api.server_read(&["model-options"], &[("provider", query.as_str())], TIMEOUT * 2).await
+        }, cx, move |this: &mut Self, result, cx| {
+            let parsed = result.map_err(|e| Self::fetch_failure(&e)).and_then(|v| catalog_models(&v));
+            this.assistant.suggest.lists.entry(key).or_default().models.entry(provider).or_default().finish(seq, parsed);
+            this.refresh_suggestion_menu(cx);
+        });
+    }
+
+    /// As seções do menu aberto, já filtradas pela busca, e o porquê do Assistente.
+    fn suggestion_sections(&self, cx: &App) -> Option<(Sections, Option<String>)> {
+        let menu = self.assistant.suggest.menu.as_ref()?;
+        let card = self.assistant_card(&menu.card)?;
+        let CardBody::Task { send_to, reasons, cwd: suggested_cwd, .. } = &card.body else { return None };
+        let machines = self.suggestion_machines();
+        let launch = self.suggestion_launch(card, &machines);
+        let query = menu.query.as_ref().map(|q| q.read(cx).value().trim().to_lowercase()).unwrap_or_default();
+        let key = menu.key.as_deref();
+        let lists = key.and_then(|k| self.assistant.suggest.lists.get(k));
+        let reason = |r: &Option<String>| r.clone().filter(|r| !r.trim().is_empty());
+        let mut sections: Sections = Vec::new();
+        let why = match menu.token {
+            Token::Machine => {
+                let mut choices = self.server_choices();
+                choices.sort_by_key(|c| !machines.is_owner(&c.key));
+                let items = choices.into_iter().map(|c| {
+                    let own = machines.is_owner(&c.key);
+                    let id = if own { None } else { identity_of(&c.key, &machines.ids).map(str::to_owned) };
+                    let has = launch.cwd.as_deref().is_some_and(|cwd| create::recents::recent_cwds(self.machine_session_list(&c.key)).iter()
+                        .any(|r| create::recents::same_path(&r.path, cwd)));
+                    let mut item = Item::new(Pick::Machine(id.clone()), self.machine_label(&c.key, cx), Mark::Icon(IconName::Monitor, theme::muted()));
+                    item.dot = Some(if c.offline { theme::faint() } else { theme::success() });
+                    item.meta = if c.offline { tr("assistant_sug_offline") } else if has { tr_shared("assistant_suggest_has_folder", &[]) } else { tr("assistant_sug_online") };
+                    item.disabled = c.offline || (!own && id.is_none());
+                    item.selected = if own { launch.machine.is_none() } else { id.is_some() && launch.machine == id };
+                    item
+                }).filter(|i| i.wanted(&query)).collect::<Vec<_>>();
+                sections.push((tr_shared("assistant_suggest_machines", &[]), items));
+                reason(&reasons.machine)
+            }
+            Token::Folder => {
+                let mut suggested: Vec<String> = suggested_cwd.iter().cloned().collect();
+                if let Some(cwd) = &launch.cwd { if !suggested.contains(cwd) { suggested.insert(0, cwd.clone()); } }
+                let recents: Vec<String> = key.map(|k| create::recents::recent_cwds(self.machine_session_list(k)).into_iter().map(|r| r.path)
+                    .filter(|p| !suggested.contains(p)).take(12).collect()).unwrap_or_default();
+                let item = |path: String| {
+                    let mut item = Item::new(Pick::Folder(path.clone()), basename(&path), Mark::Icon(IconName::Folder, theme::muted()));
+                    item.selected = launch.cwd.as_deref() == Some(path.as_str());
+                    item.desc = Some(path);
+                    item
+                };
+                sections.push((tr("assistant_sug_suggested"), suggested.into_iter().map(item).filter(|i| i.wanted(&query)).collect()));
+                let machine = self.suggestion_machine_text(&machines, launch.machine.as_deref(), cx);
+                sections.push((tr("assistant_sug_recent_on").replace("{maquina}", &machine), recents.into_iter().map(item).filter(|i| i.wanted(&query)).collect()));
+                reason(&reasons.cwd)
+            }
+            Token::Agent => {
+                let tab = menu.tab.as_str();
+                let models = lists.and_then(|l| l.models.get(tab)).and_then(Remote::ok);
+                let current = launch.provider.as_deref().unwrap_or("claude") == tab;
+                let items: Vec<Item> = models.into_iter().flatten().map(|m| {
+                    let mut item = Item::new(Pick::Model(m.value()), m.label(), provider_mark(tab));
+                    item.selected = current && launch.model.as_deref().is_some_and(|v| v == m.value() || v == m.id);
+                    item
+                }).collect();
+                sections.push((tr_shared("assistant_suggest_model", &[]), items));
+                let efforts: Vec<String> = match fixed_levels(tab) {
+                    Some(levels) => levels.iter().map(|e| (*e).to_owned()).collect(),
+                    None => models.and_then(|list| list.iter().find(|m| current && launch.model.as_deref() == Some(m.value().as_str())))
+                        .map(|m| m.efforts.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| CODEX_EFFORTS.map(String::from).to_vec()),
+                };
+                if !efforts.is_empty() {
+                    sections.push((tr_shared("assistant_suggest_effort", &[]), efforts.into_iter().map(|e| {
+                        let mut item = Item::new(Pick::Effort(e.clone()), effort_label(&e), Mark::Icon(IconName::Zap, theme::muted()));
+                        item.selected = current && launch.effort.as_deref() == Some(e.as_str());
+                        if e == "high" { item.meta = tr("assistant_sug_recommended"); }
+                        if e == "low" { item.meta = tr("assistant_sug_fast"); }
+                        item
+                    }).collect()));
+                }
+                reason(&reasons.agent)
+            }
+            Token::Account => {
+                let provider = launch.provider.as_deref().unwrap_or("claude");
+                let mut auto = Item::new(Pick::Account(None), tr_shared("assistant_suggest_auto_title", &[]), Mark::Icon(IconName::Sparkles, theme::accent_text()));
+                auto.desc = Some(tr("assistant_sug_auto_desc"));
+                auto.selected = launch.account.is_none();
+                // O uso como a Nova sessão mostra: a janela de sessão ou de semana mais cheia, sem as que já viraram.
+                let now = chrono::Local::now().timestamp() as f64;
+                let used = |id: &str| lists.and_then(|l| l.quotas.ok()).and_then(|q| quota_of(q, id)).and_then(|q| q.used(now));
+                let account_item = |value: String, label: String, pct: Option<f64>| {
+                    let mut item = Item::new(Pick::Account(Some(value.clone())), label, Mark::Icon(IconName::UserRound, theme::muted()));
+                    item.selected = launch.account.as_deref() == Some(value.as_str());
+                    if let Some(pct) = pct {
+                        item.meta = tr_shared("assistant_suggest_used", &[("pct", &format!("{}", pct.round() as i64))]);
+                        item.bar = Some((1. - pct / 100.).clamp(0., 1.) as f32);
+                    }
+                    item
+                };
+                let mut items = vec![auto];
+                match provider {
+                    "claude" => items.extend(lists.and_then(|l| l.claude.ok()).into_iter().flatten()
+                        .map(|a| account_item(a.path.clone(), a.label.clone(), used(format!("claude:{}", a.path).as_str())))),
+                    "codex" => items.extend(lists.and_then(|l| l.codex.ok()).into_iter().flatten()
+                        .map(|a| account_item(a.id.clone(), a.name.clone(), a.credential_id.as_deref().and_then(used)))),
+                    _ => {}
+                }
+                sections.push((tr("assistant_sug_account_of").replace("{agente}", create::provider_name(provider)), items));
+                reason(&reasons.account)
+            }
+            Token::Target => {
+                let current = self.assistant.suggest.targets.get(&card.id).cloned().or_else(|| send_to.clone()).unwrap_or_default();
+                let mut items: Vec<Item> = Vec::new();
+                for key in self.group_machines() {
+                    let prefix = if machines.is_owner(&key) { String::new() } else {
+                        let Some(id) = identity_of(&key, &machines.ids) else { continue };
+                        format!("{id}::")
+                    };
+                    let machine = self.machine_label(&key, cx);
+                    for s in self.machine_session_list(&key) {
+                        let value = format!("{prefix}{}", s.name);
+                        let mut item = Item::new(Pick::Target(value.clone()), s.name.clone(), Mark::Icon(IconName::SquareTerminal, theme::muted()));
+                        let working = s.state == "working";
+                        item.meta = format!("{machine} · {}", tr(if working { "assistant_sug_working" } else { "assistant_sug_stopped" }));
+                        item.dot = working.then(theme::success);
+                        item.selected = value == current;
+                        items.push(item);
+                    }
+                }
+                items.sort_by_key(|i| !i.selected);
+                if !items.iter().any(|i| i.selected) && !current.is_empty() {
+                    let mut item = Item::new(Pick::Target(current.clone()), current.clone(), Mark::Icon(IconName::SquareTerminal, theme::muted()));
+                    item.selected = true;
+                    items.insert(0, item);
+                }
+                sections.push((tr("assistant_sug_sessions"), items.into_iter().filter(|i| i.wanted(&query)).collect()));
+                None
+            }
+            Token::Dismiss => {
+                let item = |reason: DismissReason, key: &str, icon: IconName| {
+                    let mut item = Item::new(Pick::Dismiss(reason), tr_shared(&format!("assistant_suggest_dismiss_{key}"), &[]), Mark::Icon(icon, theme::muted()));
+                    item.desc = Some(tr_shared(&format!("assistant_suggest_dismiss_{key}_hint"), &[]));
+                    item.danger = reason == DismissReason::Never;
+                    if item.danger { item.mark = Mark::Icon(IconName::Ban, theme::danger_text()); }
+                    item
+                };
+                sections.push((tr("assistant_sug_dismiss"), vec![item(DismissReason::Done, "done", IconName::Check), item(DismissReason::Later, "later", IconName::Clock),
+                    item(DismissReason::Never, "never", IconName::Ban)]));
+                None
+            }
+        };
+        Some((sections.into_iter().filter(|(_, items)| !items.is_empty()).collect(), why))
+    }
+
+    /// O conteúdo do menu preso à parte da frase: o porquê, a busca, o segmentado do agente, as seções e as teclas.
+    pub(in crate::app) fn render_suggestion_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.assistant.suggest.menu.as_ref()?;
+        let (token, focus, highlight, tab) = (menu.token, menu.focus.clone(), menu.highlight, menu.tab.clone());
+        let typed = menu.query.as_ref().map(|q| q.read(cx).value().trim().to_owned()).unwrap_or_default();
+        let lists = menu.key.as_deref().and_then(|k| self.assistant.suggest.lists.get(k));
+        let mut column = div().w(px(MENU_WIDTH)).p(px(popup::INSET + 2.)).flex().flex_col();
+        if let Some(why) = menu.why.clone() {
+            column = column.child(div().flex().items_start().gap(px(8.)).px(px(10.)).pt(px(8.)).pb(px(10.)).mb(px(4.)).border_b_1().border_color(theme::border())
+                .text_size(px(12.)).text_color(theme::muted())
+                .child(div().mt(px(1.)).child(chrome::small_icon(IconName::Sparkles, 14., theme::accent_text())))
+                .child(div().flex_1().min_w_0().whitespace_normal().child(why)));
+        }
+        if let Some(input) = &menu.query {
+            column = column.child(div().pb(px(4.)).child(Input::new(input).h(px(34.)).aria_label(tr("ctl_search"))
+                .prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))));
+        }
+        if token == Token::Agent {
+            let providers: Vec<String> = lists.and_then(|l| l.providers.ok()).cloned()
+                .unwrap_or_else(|| vec![tab.clone()]);
+            let segments = providers.into_iter().map(|p| {
+                let on = p == tab;
+                let (color, glyph) = theme::provider(&p);
+                let pick = p.clone();
+                Press::new(SharedString::from(format!("assistant-sug-tab-{p}"))).flex_1().h(px(28.)).gap(px(5.)).rounded(px(7.)).cursor_pointer()
+                    .text_size(px(12.)).text_color(if on { theme::text() } else { theme::muted() })
+                    .when(on, |el| el.bg(theme::raised()).border_1().border_color(theme::border_strong()))
+                    .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.bg(theme::hover()))
+                    .accessibility_label(create::provider_name(&p).to_owned())
+                    .child(div().text_color(color).font_weight(FontWeight::BOLD).child(glyph))
+                    .child(create::provider_name(&p))
+                    .on_click(cx.listener(move |this, _, _, cx| this.suggestion_tab(pick.clone(), cx)))
+            });
+            column = column.child(div().flex().p(px(3.)).mx(px(2.)).mb(px(6.)).rounded(px(10.)).bg(theme::inset()).border_1().border_color(theme::border())
+                .children(segments));
+            match lists.and_then(|l| l.models.get(&tab)).map(|r| (r.loading, r.value.as_ref())) {
+                Some((_, Some(Err(error)))) => column = column.child(div().px(px(10.)).py(px(8.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(error.clone())),
+                Some((true, None)) | None => column = column.child(popup::skeleton("assistant-sug-models", 3)),
+                _ => {}
+            }
+        }
+        let mut n = 0;
+        let mut list = div().id("assistant-sug-menu-list").max_h(px(300.)).overflow_y_scroll().flex().flex_col();
+        for (title, items) in &menu.sections {
+            list = list.child(popup::title(title.clone(), None));
+            for item in items {
+                list = list.child(self.render_suggestion_row(item, n == highlight, n, cx));
+                n += 1;
+            }
+        }
+        if n == 0 && token != Token::Agent {
+            let text = if typed.is_empty() { tr("ctl_no_results") } else { tr("assistant_sug_nothing").replace("{busca}", &typed) };
+            list = list.child(div().px(px(10.)).py(px(14.)).text_center().text_size(px(12.5)).text_color(theme::faint()).child(text));
+        }
+        let hint = |keys: &'static str, text: &str| div().flex().items_center().gap(px(4.)).child(popup::key_hint(keys)).child(text.to_owned());
+        let footer = div().mt(px(4.)).pt(px(8.)).px(px(10.)).pb(px(4.)).border_t_1().border_color(theme::border()).flex().gap(px(12.))
+            .text_size(px(11.)).text_color(theme::faint())
+            .child(hint("↑↓", &tr("assistant_sug_key_move"))).child(hint("↵", &tr("assistant_sug_key_pick"))).child(hint("esc", &tr("assistant_sug_key_close")));
+        Some(column.id("assistant-sug-menu").track_focus(&focus).role(Role::Menu)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.suggestion_menu_key(event, window, cx)))
+            .child(list).child(footer).into_any_element())
+    }
+
+    fn render_suggestion_row(&self, item: &Item, highlighted: bool, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        let pick = item.pick.clone();
+        let meta = div().ml_auto().flex_shrink_0().flex().items_center().gap(px(8.)).text_size(px(11.5)).text_color(theme::faint())
+            .children(item.dot.map(|color| div().size(px(7.)).rounded_full().bg(color)))
+            .children(item.bar.map(|free| div().w(px(54.)).h(px(4.)).rounded(px(2.)).bg(theme::hover()).overflow_hidden()
+                .child(div().h_full().rounded(px(2.)).w(relative(free)).bg(if free < 0.1 { theme::danger() } else if free < 0.2 { theme::warning() } else { theme::success() }))))
+            .when(!item.meta.is_empty(), |el| el.child(item.meta.clone()));
+        let label = div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
+            .child(div().truncate().text_size(px(13.)).text_color(if item.danger { theme::danger_text() } else { theme::text() }).child(item.label.clone()))
+            .children(item.desc.clone().map(|d| div().truncate().text_size(px(11.5)).text_color(theme::faint()).child(d)));
+        let check = div().w(px(14.)).flex_shrink_0().when(item.selected, |el| el.child(chrome::small_icon(IconName::Check, 14., theme::accent_text())));
+        popup::row(SharedString::from(format!("assistant-sug-opt-{at}")), highlighted).min_h(px(36.)).disabled(item.disabled)
+            .when(item.disabled, |el| el.opacity(0.42))
+            .aria_selected(item.selected).accessibility_label(item.label.clone())
+            .child(div().w_full().flex().items_center().gap(px(10.)).child(mark_view(&item.mark, 22.)).child(label).child(meta).child(check))
+            .on_click(cx.listener(move |this, _, window, cx| this.suggestion_pick(pick.clone(), window, cx)))
+            .into_any_element()
+    }
+
+    fn suggestion_menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.assistant.suggest.menu.as_mut() else { return };
+        // A escolha de cada linha, `None` na desabilitada.
+        let picks: Vec<Option<Pick>> = menu_items(menu).map(|i| (!i.disabled).then(|| i.pick.clone())).collect();
+        match event.keystroke.key.as_str() {
+            "escape" => { self.close_suggestion_menu(window, cx); }
+            "down" | "up" if !picks.is_empty() => {
+                let step = if event.keystroke.key == "down" { 1 } else { picks.len() - 1 };
+                let mut next = menu.highlight.min(picks.len() - 1);
+                for _ in 0..picks.len() {
+                    next = (next + step) % picks.len();
+                    if picks[next].is_some() { break; }
+                }
+                menu.highlight = next;
+                cx.notify();
+            }
+            "enter" => {
+                if let Some(pick) = picks.get(menu.highlight).cloned().flatten() { self.suggestion_pick(pick, window, cx); }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn suggestion_tab(&mut self, provider: String, cx: &mut Context<Self>) {
+        let Some(menu) = self.assistant.suggest.menu.as_mut() else { return };
+        menu.tab = provider.clone();
+        menu.highlight = 0;
+        if let Some(key) = menu.key.clone() { self.load_suggestion_models(&key, &provider, cx); }
+        self.refresh_suggestion_menu(cx);
+    }
+
+    fn suggestion_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.assistant.suggest.menu.as_ref() else { return };
+        let (id, tab) = (menu.card.clone(), menu.tab.clone());
+        let Some(card) = self.assistant_card(&id).cloned() else { return };
+        let machines = self.suggestion_machines();
+        let mut launch = self.suggestion_launch(&card, &machines);
+        match pick {
+            Pick::Dismiss(reason) => { self.close_suggestion_menu(window, cx); self.dismiss_suggestion(&id, reason, cx); return; }
+            Pick::Target(target) => {
+                if card_body_send_to(&card).as_deref() == Some(target.as_str()) { self.assistant.suggest.targets.remove(&id); }
+                else { self.assistant.suggest.targets.insert(id.clone(), target); }
+                self.close_suggestion_menu(window, cx);
+                return;
+            }
+            Pick::Machine(machine) => {
+                // Outra máquina: as contas são de lá; a conta fixada daqui não vale.
+                if launch.machine != machine { launch.account = None; }
+                launch.machine = machine;
+            }
+            Pick::Folder(path) => launch.cwd = Some(path),
+            Pick::Model(model) => {
+                if launch.provider.as_deref().unwrap_or("claude") != tab {
+                    (launch.account, launch.effort) = (None, launch.effort.filter(|e| effort_fits(&tab, e)));
+                }
+                (launch.provider, launch.model) = (Some(tab), Some(model));
+            }
+            Pick::Effort(effort) => {
+                if launch.provider.as_deref().unwrap_or("claude") != tab { (launch.provider, launch.model, launch.account) = (Some(tab), None, None); }
+                launch.effort = Some(effort);
+            }
+            Pick::Account(account) => launch.account = account,
+        }
+        if launch == self.suggestion_initial(&card, &machines) { self.assistant.suggest.choices.remove(&card.id); }
+        else { self.assistant.suggest.choices.insert(card.id.clone(), launch); }
+        self.close_suggestion_menu(window, cx);
+    }
+
+    fn reset_suggestion(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.assistant.suggest.choices.remove(id);
+        self.assistant.suggest.targets.remove(id);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------------------------------------------- ações
+
+    /// Iniciar ou Mandar, pelo cartão.
+    pub(super) fn suggestion_go(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.assistant_card(id).cloned() else { return };
+        if card_body_send_to(&card).is_some() { self.send_suggestion(id, cx) } else { self.start_suggestion(&card, window, cx) }
+    }
+
+    /// Cria a sessão direto, com o que a frase mostra, e marca o cartão com o que abriu de fato. Sem pasta, o diálogo de
+    /// nova sessão escolhe.
+    fn start_suggestion(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = card.body.task_prompt() else { return };
+        let machines = self.suggestion_machines();
+        let launch = self.suggestion_launch(card, &machines);
+        let Some(cwd) = launch.cwd.clone() else { self.start_assistant_card_dialog(&card.id, window, cx); return };
+        let Some(api) = self.assistant_api() else { return };
+        if !self.assistant.busy.insert(card.id.clone()) { return; }
+        self.assistant.card_errors.remove(&card.id);
+        let mut taken: HashSet<String> = machines.key(launch.machine.as_deref()).map(|key| self.machine_session_list(&key).iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
+        let own = machines.own_id;
+        let remote = launch.machine.as_deref().is_some_and(|m| Some(m) != own.as_deref());
+        let id = card.id.clone();
+        let done_id = id.clone();
+        run_no_window(&self.runtime, async move {
+            // Noutra máquina a criação pode clonar o repositório lá: o prazo é o do pior caso.
+            let post = |name: &str| api.server_send(reqwest::Method::POST, &["sessions"], Some(quick_body(&prompt, &launch, name, own.as_deref())),
+                if remote { 900 } else { 120 });
+            let mut name = create::unique_name(basename(&cwd), &taken);
+            let mut created = post(&name).await;
+            // Nome em uso: outra tela criou no meio; tenta o próximo livre uma vez.
+            if created.as_ref().is_err_and(|e| e.code.as_deref() == Some(NAME_TAKEN)) {
+                taken.insert(name);
+                name = create::unique_name(basename(&cwd), &taken);
+                created = post(&name).await;
+            }
+            let session = create::opened(&api, created, &name, &cwd, None, !remote).await.map_err(Failure::local)?.session;
+            let opened = opened_of(&launch, Some(&session));
+            let marked = api.server_send(reqwest::Method::POST, &["assistant", "cards", &id, "start"], Some(json!({ "session": session.name, "opened": opened })), TIMEOUT).await;
+            Ok((session.name, marked))
+        }, cx, move |this: &mut Self, result, cx| {
+            this.assistant.busy.remove(&done_id);
+            match result {
+                Ok((_, Ok(value))) => match serde_json::from_value::<Card>(value) {
+                    Ok(card) => {
+                        this.assistant.suggest.done.insert(card.id.clone(), Instant::now());
+                        this.assistant.suggest.choices.remove(&card.id);
+                        this.assistant_replace_card(card);
+                        // O ✓ fica um instante; depois o cartão mostra o que abriu.
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(DONE_FLASH).await;
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        }).detach();
+                    }
+                    Err(_) => this.load_assistant_messages(cx),
+                },
+                // A sessão nasceu, mas o cartão não foi marcado: o erro diz qual sessão é, e a conversa relida mostra o cartão.
+                Ok((session, Err(error))) => {
+                    this.assistant.card_errors.insert(done_id.clone(),
+                        tr("assistant_start_failed").replace("{error}", &format!("{session} · {}", Self::assistant_failure(&error))));
+                    this.load_assistant_messages(cx);
+                }
+                Err(error) => { this.assistant.card_errors.insert(done_id.clone(), Self::assistant_failure(&error)); }
+            }
+        });
+        cx.notify();
+    }
+
+    /// Mandar: o servidor entrega o pedido à sessão (a do cartão ou a trocada no menu) e devolve o cartão entregue ou falho.
+    fn send_suggestion(&mut self, id: &str, cx: &mut Context<Self>) {
+        let body = self.assistant.suggest.targets.get(id).map(|session| json!({ "session": session }));
+        let Some(api) = self.assistant_api() else { return };
+        self.assistant_card_action_on(api, id.to_owned(), "send", body, cx);
+    }
+
+    /// Descarta: o cartão começa a sair na hora; a resposta confirma e abre o aviso com o Desfazer.
+    fn dismiss_suggestion(&mut self, id: &str, reason: DismissReason, cx: &mut Context<Self>) {
+        let Some(api) = self.assistant_api() else { return };
+        if !self.assistant.busy.insert(id.to_owned()) { return; }
+        self.assistant.card_errors.remove(id);
+        let height = self.suggestion_height(id).unwrap_or(220.);
+        self.assistant.suggest.leaving.insert(id.to_owned(), (Instant::now(), height));
+        let card = id.to_owned();
+        run_no_window(&self.runtime, async move {
+            api.server_send(reqwest::Method::POST, &["assistant", "cards", &card, "dismiss"], Some(json!({ "reason": reason })), TIMEOUT).await
+        }, cx, {
+            let id = id.to_owned();
+            move |this: &mut Self, result, cx| {
+                this.assistant.busy.remove(&id);
+                match result.map(serde_json::from_value::<Card>) {
+                    Ok(Ok(card)) => {
+                        this.assistant_replace_card(card);
+                        this.assistant.suggest.undo_seq += 1;
+                        let seq = this.assistant.suggest.undo_seq;
+                        this.assistant.suggest.undo = Some(Undo { card: id.clone(), reason, seq });
+                        // Terminada a saída, o cartão escondido some de vez (sem a margem da animação).
+                        let gone = id.clone();
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(LEAVE).await;
+                            let _ = this.update(cx, |this, cx| { this.assistant.suggest.leaving.remove(&gone); cx.notify(); });
+                        }).detach();
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(UNDO_FOR).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.assistant.suggest.undo.as_ref().is_some_and(|u| u.seq == seq) { this.assistant.suggest.undo = None; cx.notify(); }
+                            });
+                        }).detach();
+                    }
+                    Ok(Err(_)) => this.load_assistant_messages(cx),
+                    Err(error) => {
+                        // Volta para o lugar: nada mudou no servidor.
+                        this.assistant.suggest.leaving.remove(&id);
+                        this.assistant.card_errors.insert(id.clone(), Self::assistant_failure(&error));
+                        if error.code.as_deref() == Some("assistant_card_not_open") { this.load_assistant_messages(cx); }
+                    }
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// A altura do cartão desenhado, para a saída fechar dela até zero.
+    fn suggestion_height(&self, id: &str) -> Option<f32> {
+        let suffix = format!("-{id}-frame");
+        popup::frame_height(&suffix)
+    }
+
+    /// Desfazer: o cartão volta a aberto (e a pendência que o "Já resolvi" fechou reabre, pelo servidor).
+    fn restore_suggestion(&mut self, cx: &mut Context<Self>) {
+        let Some(undo) = self.assistant.suggest.undo.take() else { return };
+        let Some(api) = self.assistant_api() else { return };
+        self.assistant.suggest.leaving.remove(&undo.card);
+        let card = undo.card.clone();
+        run_no_window(&self.runtime, async move {
+            api.server_send(reqwest::Method::POST, &["assistant", "cards", &card, "restore"], None, TIMEOUT).await
+        }, cx, move |this: &mut Self, result, cx| {
+            match result.map(serde_json::from_value::<Card>) {
+                Ok(Ok(card)) => this.assistant_replace_card(card),
+                Ok(Err(_)) => this.load_assistant_messages(cx),
+                Err(error) => { this.assistant.notice = Some(Self::assistant_failure(&error)); this.load_assistant_messages(cx); }
+            }
+        });
+        cx.notify();
+    }
+
+    /// "Abrir sessão" / "Ver na sessão": a sessão na máquina onde ela nasceu (`machine`, id de peer) ou pelo
+    /// `servidor::nome`.
+    fn open_suggestion_session(&mut self, machine: Option<&str>, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if session.contains("::") || machine.is_none() { self.open_pending_session(session, window, cx); return; }
+        match self.suggestion_machines().key(machine) {
+            Some(key) => self.open_assistant_session_on(key, session.to_owned(), window, cx),
+            None => window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", session)), cx),
+        }
+    }
+}
+
+/// A lista ainda não lida (ou que falhou) e sem pedido a caminho.
+fn fresh<T>(remote: &Remote<T>) -> bool { remote.value.as_ref().is_none_or(Result::is_err) && !remote.loading }
+
+fn parsed<T: serde::de::DeserializeOwned>(read: Result<Value, String>) -> Result<T, String> {
+    read.and_then(|value| serde_json::from_value(value).map_err(|_| tr("invalid_response")))
+}
+
+/// As linhas do menu, na ordem das seções.
+fn menu_items(menu: &Menu) -> impl Iterator<Item = &Item> { menu.sections.iter().flat_map(|(_, items)| items) }
+
+fn card_body_send_to(card: &Card) -> Option<String> {
+    match &card.body { CardBody::Task { send_to, .. } => clean(send_to.as_deref()), _ => None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Launch, Token, edited, launch_from, open_count_text, opened_of, quick_body, session_account};
+    use crate::api::dto::SessionInfo;
+    use hangar_api::assistant::{CardBody, TaskReasons};
+    use serde_json::json;
+
+    fn task(machine: Option<&str>, account: Option<&str>) -> CardBody {
+        CardBody::Task { title: "Medir os hooks".into(), context: "O doctor mostra 70 s.".into(), cwd: Some("/home/j/promedico/pmedico".into()),
+            provider: Some("claude".into()), links: vec!["https://x.dev/1".into()], machine: machine.map(str::to_owned), model: Some("opus".into()),
+            effort: Some("high".into()), account: account.map(str::to_owned), send_to: None, reasons: TaskReasons::default() }
+    }
+
+    #[test]
+    fn assistant_suggestion_own_machine_is_the_owner_and_edits_are_tracked_per_part() {
+        let initial = launch_from(&task(Some("notebook"), None), Some("notebook"));
+        assert_eq!(initial.machine, None, "a própria dona não vira máquina");
+        assert_eq!(launch_from(&task(Some("casa"), None), Some("notebook")).machine.as_deref(), Some("casa"));
+        let mut current = initial.clone();
+        assert!(edited(&initial, &current).is_empty());
+        current.effort = Some("max".into());
+        current.account = Some("/home/j/.claude-junior".into());
+        assert_eq!(edited(&initial, &current), vec![Token::Agent, Token::Account]);
+    }
+
+    #[test]
+    fn assistant_suggestion_drops_the_effort_the_agent_does_not_have() {
+        let CardBody::Task { title, context, cwd, links, machine, model, account, send_to, reasons, .. } = task(None, None) else { unreachable!() };
+        let kimi = CardBody::Task { title, context, cwd, links, machine, model, account, send_to, reasons, provider: Some("kimi".into()), effort: Some("high".into()) };
+        assert_eq!(launch_from(&kimi, None).effort, None, "o Kimi não tem esforço");
+        assert_eq!(launch_from(&task(None, None), None).effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn assistant_suggestion_quick_body_mirrors_the_dialog() {
+        let launch = Launch { machine: Some("casa".into()), cwd: Some("/p".into()), provider: Some("claude".into()), model: Some("opus".into()),
+            effort: Some("high".into()), account: None };
+        assert_eq!(quick_body("T", &launch, "p", Some("notebook")), json!({ "name": "p", "initial_prompt": "T", "cwd": "/p", "provider": "claude",
+            "model": "opus", "effort": "high", "machine": "casa" }), "conta automática não vai; outra máquina vai");
+        let own = Launch { machine: Some("notebook".into()), account: Some("/c".into()), provider: Some("codex".into()), ..launch };
+        let body = quick_body("x", &own, "p", Some("notebook"));
+        assert!(body.get("machine").is_none(), "a própria dona não manda machine");
+        assert_eq!(body["codex_account"], "/c");
+        assert!(body.get("config_dir").is_none());
+    }
+
+    #[test]
+    fn assistant_suggestion_opened_takes_the_real_account_of_the_session() {
+        let launch = Launch { cwd: Some("/p".into()), provider: Some("claude".into()), ..Launch::default() };
+        let session = SessionInfo { name: "p".into(), cwd: Some("/home/j/p".into()), provider: "claude".into(), conta: Some("claude:/home/j/.claude".into()),
+            model: Some("claude-opus".into()), ..SessionInfo::default() };
+        assert_eq!(session_account(&session).as_deref(), Some("/home/j/.claude"));
+        let opened = opened_of(&launch, Some(&session));
+        assert_eq!(opened.account.as_deref(), Some("/home/j/.claude"), "automática vira a conta real");
+        assert!(opened.account_auto, "e fica marcada como automática");
+        assert_eq!(opened.cwd.as_deref(), Some("/home/j/p"));
+        assert_eq!(opened.model.as_deref(), Some("claude-opus"));
+        assert_eq!(opened_of(&launch, None).account, None);
+        let fixed = Launch { account: Some("/home/j/.claude".into()), ..launch };
+        assert!(!opened_of(&fixed, Some(&session)).account_auto);
+    }
+
+    #[test]
+    fn assistant_suggestion_count_reads_in_three_forms() {
+        let forms = [open_count_text(0), open_count_text(1), open_count_text(3)];
+        assert!(forms[2].contains('3'));
+        assert!(forms[0] != forms[1] && forms[1] != forms[2]);
+    }
+}

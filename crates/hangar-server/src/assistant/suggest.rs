@@ -1,0 +1,206 @@
+//! A frase de abertura do cartão de tarefa (`assistant_suggest_task`) conferida antes de gravar, e o destino do Mandar
+//! (`send_to`, também o que o dono troca no `POST /cards/{id}/send`). O modelo erra nome de máquina, de pasta e de conta:
+//! o cartão que chega ao dono abre como a frase mostra ou é recusado aqui com o código, para a rodada corrigir.
+use std::sync::Arc;
+
+use hangar_api::assistant::{CARD_SESSION_MAX, CardBody, TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons};
+use hangar_session_open_policy::{AgentProvider, check_effort};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::fleet::ResolveResult;
+use crate::harness_setup::commands;
+use crate::mcp::identity::{self, Local};
+use crate::routes::AppState;
+use crate::visual::home;
+
+/// Os argumentos de `assistant_suggest_task`.
+#[derive(Deserialize)]
+pub(crate) struct TaskArgs {
+    title: String,
+    context: String,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    links: Vec<String>,
+    #[serde(default)]
+    machine: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    send_to: Option<String>,
+    #[serde(default)]
+    reasons: TaskReasons,
+}
+
+/// O cartão com cada parte conferida: a máquina vira o id do peer (`None` = esta), a conta vira o identificador que a criação
+/// de sessão aceita (Claude: o config dir; Codex: o id), e cada motivo fica em até `TASK_REASON_MAX` caracteres.
+///
+/// # Errors
+///
+/// A frase com o código (`assistant_invalid_*`) que diz ao modelo o que corrigir.
+pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBody, String> {
+    let machine = match blank(a.machine) {
+        None => None,
+        Some(raw) => match st.fleet.resolve_machine(st, &raw).await {
+            ResolveResult::Local => None,
+            ResolveResult::Peer(id) => Some(id),
+            ResolveResult::Ambiguous(ids) => {
+                return Err(format!("assistant_invalid_machine: '{raw}' é ambígua entre {}; use o id exato (machines)", ids.join(", ")));
+            }
+            ResolveResult::NotFound => return Err(format!("assistant_invalid_machine: a máquina '{raw}' não existe (machines)")),
+        },
+    };
+    let here = machine.is_none();
+    let cwd = blank(a.cwd);
+    if here && let Some(cwd) = &cwd {
+        let full = crate::list::bridge::expand_home(cwd, &home(st));
+        if !full.is_dir() {
+            return Err(format!("assistant_invalid_cwd: a pasta '{cwd}' não existe nesta máquina"));
+        }
+    }
+    let provider = blank(a.provider);
+    let agent = match provider.as_deref() {
+        // O agente omitido abre como Claude, como no Iniciar do cliente.
+        None => AgentProvider::Claude,
+        Some(name) => AgentProvider::parse(name)
+            .ok_or_else(|| format!("assistant_invalid_provider: '{name}' não é agente do Hangar ({})", commands::NAMES.join(", ")))?,
+    };
+    let model = blank(a.model);
+    if model.as_deref().is_some_and(|model| model.chars().count() > TASK_MODEL_MAX) {
+        return Err(format!("assistant_invalid_model: o modelo passa de {TASK_MODEL_MAX} caracteres"));
+    }
+    let effort = blank(a.effort);
+    if let Some(effort) = effort.as_deref() {
+        check_effort(agent, effort).map_err(|error| format!("assistant_invalid_effort: {}", error.msg))?;
+    }
+    let account = match blank(a.account) {
+        Some(account) if here => Some(local_account(st, agent, &account).await?),
+        other => other,
+    };
+    let send_to = match blank(a.send_to) {
+        Some(raw) => {
+            let target = session_target(st, &raw).await?;
+            if !target.contains("::") && !identity::exists(&Local { home: &home(st), mux: &st.list.env().mux }, &target).await {
+                return Err(format!("assistant_invalid_send_to: a sessão '{target}' não está viva nesta máquina (sessions)"));
+            }
+            Some(target)
+        }
+        None => None,
+    };
+    Ok(CardBody::Task {
+        title: a.title,
+        context: a.context,
+        cwd,
+        provider,
+        links: a.links,
+        machine,
+        model,
+        effort,
+        account,
+        send_to,
+        reasons: clip_reasons(a.reasons),
+    })
+}
+
+/// A sessão que recebe o Mandar, `nome` desta máquina ou `servidor::nome` com o id do peer. Não confere se ela está
+/// viva: o cartão confere ao ser sugerido, e o envio pela tool `send` na hora do Mandar.
+///
+/// # Errors
+///
+/// `assistant_invalid_send_to` com o motivo.
+pub(crate) async fn session_target(st: &Arc<AppState>, raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    let (server, name) = match raw.split_once("::") {
+        Some((server, name)) => (Some(server), name),
+        None => (None, raw),
+    };
+    if raw.chars().count() > CARD_SESSION_MAX || !hangar_core::ids::valid_session_name(name) {
+        return Err(format!("assistant_invalid_send_to: '{raw}' não é nome de sessão"));
+    }
+    if let Some(server) = server {
+        match st.fleet.resolve_machine(st, server).await {
+            ResolveResult::Peer(id) => return Ok(format!("{id}::{name}")),
+            ResolveResult::Local => {}
+            ResolveResult::Ambiguous(_) | ResolveResult::NotFound => {
+                return Err(format!("assistant_invalid_send_to: a máquina '{server}' não existe (machines)"));
+            }
+        }
+    }
+    Ok(name.to_owned())
+}
+
+/// A conta desta máquina pelo nome que a lista mostra ou pelo identificador: Claude pelo rótulo ou pelo config dir,
+/// Codex pelo id (que é também o nome). Outro agente não escolhe conta.
+async fn local_account(st: &Arc<AppState>, agent: AgentProvider, asked: &str) -> Result<String, String> {
+    let list = match agent {
+        AgentProvider::Claude => {
+            let accounts = st.accounts.clone();
+            tokio::task::spawn_blocking(move || accounts.claude_catalog()).await.map_err(|error| error.to_string())
+                .and_then(|read| read.map_err(|error| format!("{error:?}")))
+        }
+        AgentProvider::Codex => st.accounts.visible_codex_accounts().map_err(|error| format!("{error:?}"))
+            .map(|accounts| accounts.into_iter().map(|account| json!({"path": account.id, "label": account.id})).collect()),
+        other => return Err(format!("assistant_invalid_account: o {} não escolhe conta; omita account", other.name())),
+    };
+    let list = list.map_err(|reason| format!("assistant_unavailable: a lista de contas do {} não abriu ({reason}); omita account", agent.name()))?;
+    find_account(&list, "path", "label", asked).ok_or_else(|| {
+        let names: Vec<&str> = rows(&list).filter_map(|row| row["label"].as_str()).collect();
+        format!("assistant_invalid_account: a conta '{asked}' não existe no {} desta máquina (há: {})", agent.name(), names.join(", "))
+    })
+}
+
+fn rows(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+/// O identificador da conta cujo id ou rótulo é `asked` (o rótulo sem diferença de maiúscula).
+fn find_account(list: &Value, id: &str, label: &str, asked: &str) -> Option<String> {
+    let asked = asked.trim();
+    rows(list)
+        .find(|row| row[id].as_str() == Some(asked) || row[label].as_str().is_some_and(|l| l.eq_ignore_ascii_case(asked)))
+        .and_then(|row| row[id].as_str().map(str::to_owned))
+}
+
+fn clip_reasons(reasons: TaskReasons) -> TaskReasons {
+    let clip = |reason: Option<String>| {
+        blank(reason).map(|reason| reason.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TASK_REASON_MAX).collect())
+    };
+    TaskReasons { machine: clip(reasons.machine), cwd: clip(reasons.cwd), agent: clip(reasons.agent), account: clip(reasons.account) }
+}
+
+/// Vazio ou só espaço conta como não dito.
+fn blank(value: Option<String>) -> Option<String> {
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_account_is_found_by_label_or_id_and_stored_by_id() {
+        let claude = json!([{"path": "/h/.claude", "label": "Felizardo"}, {"path": "/h/.claude-b", "label": "junior-2"}]);
+        assert_eq!(find_account(&claude, "path", "label", "felizardo").as_deref(), Some("/h/.claude"));
+        assert_eq!(find_account(&claude, "path", "label", "/h/.claude-b").as_deref(), Some("/h/.claude-b"));
+        assert_eq!(find_account(&claude, "path", "label", "outra"), None);
+        assert_eq!(find_account(&json!({"x": 1}), "path", "label", "felizardo"), None);
+    }
+
+    #[test]
+    fn reasons_are_one_line_up_to_the_limit_and_blank_is_dropped() {
+        let long = "a ".repeat(300);
+        let clipped = clip_reasons(TaskReasons { machine: Some(long), cwd: Some("  ".into()), agent: Some("linha\nduas".into()), account: None });
+        assert_eq!(clipped.machine.as_ref().map(|r| r.chars().count()), Some(TASK_REASON_MAX));
+        assert_eq!(clipped.cwd, None);
+        assert_eq!(clipped.agent.as_deref(), Some("linha duas"));
+    }
+}

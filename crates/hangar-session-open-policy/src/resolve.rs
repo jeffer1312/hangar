@@ -906,25 +906,37 @@ fn codex_fits(request: &SessionOpenRequest, account: &str, facts: &dyn OpenFacts
 }
 
 /// `model_args.validar`: a regex é a barreira do shell, e cada binário tem a própria flag de esforço.
+/// O esforço que a criação de sessão aceita para o agente; também confere o do cartão de tarefa do Assistente.
+///
+/// # Errors
+///
+/// 400 com os níveis do agente, ou que ele não escolhe esforço (Kimi).
+pub fn check_effort(provider: AgentProvider, effort: &str) -> Result<(), OpenError> {
+    let levels: &[&str] = match provider {
+        AgentProvider::Codex if CODEX_EFFORT_OK.is_match(effort) => return Ok(()),
+        AgentProvider::Codex => return Err(OpenError::plain(400,
+            "effort: use letras minúsculas (2 a 32) — os níveis do Codex variam por modelo e vêm do provedor")),
+        AgentProvider::Claude => &EFFORT_CLAUDE,
+        AgentProvider::Pi | AgentProvider::Omp => &EFFORT_PI,
+        // `agy --effort` aceita os mesmos níveis do Claude.
+        AgentProvider::Antigravity => &EFFORT_CLAUDE,
+        AgentProvider::Kimi => {
+            return Err(OpenError::plain(400, format!("provider '{}' não aceita escolha de esforço aqui", provider.name())));
+        }
+    };
+    if levels.contains(&effort) {
+        Ok(())
+    } else {
+        Err(OpenError::plain(400, format!("effort: use um de {}", levels.join(", "))))
+    }
+}
+
 fn validate_choice(provider: AgentProvider, model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> Result<(), OpenError> {
-    let name = provider.name();
     if let Some(model) = model && (!MODEL_OK.is_match(model) || model.starts_with('-')) {
         return Err(OpenError::plain(400, "model: use letras, números e . _ : / - ~ [ ] (até 128 caracteres, sem começar com -)"));
     }
     if let Some(effort) = effort {
-        let levels: &[&str] = match provider {
-            AgentProvider::Codex if CODEX_EFFORT_OK.is_match(effort) => &[],
-            AgentProvider::Codex => return Err(OpenError::plain(400,
-                "effort: use letras minúsculas (2 a 32) — os níveis do Codex variam por modelo e vêm do provedor")),
-            AgentProvider::Claude => &EFFORT_CLAUDE,
-            AgentProvider::Pi | AgentProvider::Omp => &EFFORT_PI,
-            // `agy --effort` aceita os mesmos níveis do Claude.
-            AgentProvider::Antigravity => &EFFORT_CLAUDE,
-            AgentProvider::Kimi => return Err(OpenError::plain(400, format!("provider '{name}' não aceita escolha de esforço aqui"))),
-        };
-        if !levels.is_empty() && !levels.contains(&effort) {
-            return Err(OpenError::plain(400, format!("effort: use um de {}", levels.join(", "))));
-        }
+        check_effort(provider, effort)?;
     }
     let (known, modes): (fn(&str) -> Option<PermissionMode>, &[PermissionMode]) = if provider == AgentProvider::Antigravity {
         (PermissionMode::antigravity, &PermissionMode::ANTIGRAVITY)

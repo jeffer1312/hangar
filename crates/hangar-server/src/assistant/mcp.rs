@@ -133,9 +133,16 @@ mais novo. session = a sessão que já trabalha no assunto (fica em andamento)."
             &["key", "kind", "source", "title", "why", "at"]),
         tool("assistant_pending_resolve", "Fecha uma pendência pela key, com a prova em reason (o dono respondeu, a sessão entregou).",
             false, json!({"key": text, "reason": text}), &["key", "reason"]),
-        tool("assistant_suggest_task", "Cartão de tarefa: o dono inicia uma sessão com context como pedido. Devolve o card_id, \
-que o assistant_post cita como [título](assistant-card:<card_id>).", false,
-            json!({"title": text, "context": text, "cwd": text, "provider": text, "links": {"type": "array", "items": text}}),
+        tool("assistant_suggest_task", "Cartão de tarefa pronto para abrir: o dono inicia, com um clique, uma sessão com context como \
+pedido, na máquina, pasta, agente, modelo, esforço e conta do cartão (cada um pode trocar antes). machine: id de machines (omitido = \
+esta); cwd: nesta máquina precisa existir; account: omita para a automática (a de mais folga); effort: um \
+nível do agente (Claude: low a max; Pi e omp também off e minimal; Kimi não escolhe). send_to: a sessão viva que já cuida do \
+assunto (nome ou servidor::nome); com ele o cartão manda o pedido a ela em vez de abrir outra. reasons: uma frase curta (até 200) do \
+porquê de cada escolha. Devolve o card_id, que o assistant_post cita como [título](assistant-card:<card_id>).", false,
+            json!({"title": text, "context": text, "cwd": text, "provider": text, "links": {"type": "array", "items": text},
+                "machine": text, "model": text, "effort": text,
+                "account": text, "send_to": text,
+                "reasons": {"type": "object", "properties": {"machine": text, "cwd": text, "agent": text, "account": text}}}),
             &["title", "context"]),
         tool("assistant_propose_action", "Cartão de ação numa ferramenta access=propose; nada sai sem o dono aprovar. Devolve o \
 card_id, que o assistant_post cita como [título](assistant-card:<card_id>).", false,
@@ -231,18 +238,6 @@ struct PostArgs {
 struct ResolveArgs {
     key: String,
     reason: String,
-}
-
-#[derive(Deserialize)]
-struct TaskArgs {
-    title: String,
-    context: String,
-    #[serde(default)]
-    cwd: Option<String>,
-    #[serde(default)]
-    provider: Option<String>,
-    #[serde(default)]
-    links: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -360,8 +355,8 @@ impl Handler {
                 Ok(dict(json!({"pending_id": pending.id, "state": pending.state})))
             }
             "assistant_suggest_task" => {
-                let a: TaskArgs = parse(raw)?;
-                let card = CardBody::Task { title: a.title, context: a.context, cwd: a.cwd, provider: a.provider, links: a.links };
+                let a: super::suggest::TaskArgs = parse(raw)?;
+                let card = super::suggest::task_card(&self.st, a).await?;
                 Ok(dict(card_reply(self.write_card(round, card).await?)))
             }
             "assistant_propose_action" => {

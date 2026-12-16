@@ -1057,7 +1057,7 @@ impl Hangar {
         let group = |label: String| div().px(px(10.)).pt(px(12.)).pb(px(6.)).flex().items_center().gap_2()
             .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label);
         let server = self.render_server_picker(cx);
-        let nav =div().w(px(NAV_WIDTH)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::chrome())
+        let nav =div().w(px(NAV_WIDTH)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::settings_nav())
             .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                 else { el.border_r_1().border_color(theme::border()) })
             .child(div().h(px(44.)).flex_shrink_0().px(px(6.)).flex().items_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings")))
@@ -1138,7 +1138,7 @@ impl Hangar {
         let column = move || match article {
             Some(width) => reading_column(div(), width),
             None if grid => wide_column(div()),
-            None if centered => centered_column(div()),
+            None if centered => full_column(div()),
             None => page_column(div()),
         };
         let SettingsPage { header, body, footer, sidebar } = view;
@@ -1346,18 +1346,13 @@ pub(crate) fn wide_column(el: Div) -> Div {
     el.w_full().max_w(px(WIDE_WIDTH)).px(px(COLUMN_INSET))
 }
 
-/// Teto da página do Assistente, centralizada no painel (o desenho aprovado dela).
-const CENTERED_WIDTH: f32 = 1040.;
-const CENTERED_INSET: f32 = 36.;
+/// Recuo da página do Assistente, que ocupa a largura toda do painel (o desenho aprovado dela): os cartões ganham colunas.
+const FULL_INSET: f32 = 36.;
 
-fn centered_column(el: Div) -> Div {
-    el.w_full().max_w(px(CENTERED_WIDTH + 2. * CENTERED_INSET)).mx_auto().px(px(CENTERED_INSET))
-}
+fn full_column(el: Div) -> Div { el.w_full().px(px(FULL_INSET)) }
 
-/// Largura útil da coluna centralizada para a janela dada, a mesma conta de `centered_column`.
-pub(crate) fn centered_column_width(window: f32) -> f32 {
-    panel_width(window).min(CENTERED_WIDTH + 2. * CENTERED_INSET) - 2. * CENTERED_INSET
-}
+/// Largura útil da coluna da página do Assistente para a janela dada, a mesma conta de `full_column`.
+pub(crate) fn full_column_width(window: f32) -> f32 { panel_width(window) - 2. * FULL_INSET }
 
 /// A coluna do artigo do Manual: texto do começo ao fim, na largura de leitura.
 fn reading_column(el: Div, width: f32) -> Div {

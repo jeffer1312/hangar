@@ -4,6 +4,7 @@ pub mod enable;
 pub mod http;
 pub mod mcp;
 pub mod round;
+pub mod suggest;
 
 use std::collections::HashMap;
 use std::path::Path;

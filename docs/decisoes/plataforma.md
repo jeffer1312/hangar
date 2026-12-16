@@ -953,6 +953,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   servidor; `Settings::ignored` só entra no pedido, como exclusão das buscas. O dono fecha, adia (amanhã 09:00 no fuso
   da máquina, ou 7 dias) e dispensa por `/api/assistant/pendings/{id}/*`. O Editar do rascunho só troca o campo de texto
   (`editable_field`) do cartão de ação aberto, com a mesma conferência do Aprovar e o schema da ferramenta.
+- **O cartão de tarefa do Assistente chega pronto para abrir.** `assistant_suggest_task` traz a frase inteira (máquina,
+  pasta, agente, modelo, esforço, conta e os motivos de cada escolha), conferida antes de gravar em
+  `assistant/suggest.rs`: máquina conhecida (gravada pelo id do peer; a própria fica vazia), pasta que existe e conta da
+  lista do agente só quando é esta máquina, esforço nos níveis que a criação de sessão aceita para o agente
+  (`check_effort`); conta omitida é a automática. Com `send_to` (sessão
+  viva ou `servidor::nome`) o cartão manda o pedido a ela pela tool `send` do MCP, como o Assistente, passando por
+  `approved` (o segundo clique leva 409, a queda vira `uncertain`) até `sent` ou `failed`; o dono pode trocar a sessão
+  no corpo. Na hora do Mandar quem confere se a sessão está viva é a tool `send`: a morta termina `failed` com a recusa. O Iniciar dos clientes cria a sessão direto e grava no `start` o que abriu de fato (`opened`). Descartar é
+  `/cards/{id}/dismiss`: `done` resolve a pendência ligada com "Você marcou como resolvida", `never` põe o título no pedido
+  das rodadas seguintes como "não sugira de novo" (os últimos 30), `later` só esconde; `/restore` é o Desfazer e só
+  reabre a pendência que o próprio `done` fechou.
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag

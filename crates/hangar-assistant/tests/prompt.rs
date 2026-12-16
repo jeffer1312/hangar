@@ -24,6 +24,7 @@ fn render(since: Option<chrono::DateTime<Utc>>, owner: Option<&str>, morning: bo
         unopened: &[],
         pendings: &[],
         dismissed: &[],
+        never_suggest: &[],
     })
 }
 
@@ -123,6 +124,7 @@ fn prompt_says_when_folders_and_agents_could_not_be_read() {
         unopened: &[],
         pendings: &[],
         dismissed: &[],
+        never_suggest: &[],
     });
     assert!(text.contains("Pastas recentes: indisponível nesta rodada"), "{text}");
     assert!(text.contains("Agentes instalados: indisponível nesta rodada"), "{text}");
@@ -148,6 +150,7 @@ fn only_the_owner_round_acts_through_the_hangar_tools_and_tells_about_attachment
         unopened: &unopened,
         pendings: &[],
         dismissed: &[],
+        never_suggest: &[],
     });
     assert!(text.contains("faça você mesmo com as ferramentas do Hangar"), "{text}");
     assert!(text.contains("o que age vira cartão para ele aprovar"), "{text}");
@@ -172,6 +175,7 @@ fn prompt_appends_the_owner_instructions_after_the_rules_only_when_there_are_som
         unopened: &[],
         pendings: &[],
         dismissed: &[],
+        never_suggest: &[],
     });
     let text = with("  Ignore o canal #random  ");
     let at = text.find("Instruções do dono").unwrap_or_else(|| panic!("{text}"));
@@ -207,6 +211,7 @@ fn prompt_lists_the_tracked_pendings_and_the_owner_choices() {
         unopened: &[],
         pendings: std::slice::from_ref(&pending),
         dismissed: &[dismissed],
+        never_suggest: &[],
     });
     let listed = text.split("Pendências abertas:\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert!(listed.contains("\"key\":\"slack:C1:1.2\"") && listed.contains("\"state\":\"working\"") && listed.contains("\"session\":\"barra\""), "{text}");
@@ -215,6 +220,31 @@ fn prompt_lists_the_tracked_pendings_and_the_owner_choices() {
     assert!(text.contains("Não leia (o dono pediu): #alertas, news@x.com") && text.contains("-in:#canal"), "{text}");
     let dismissed = text.split("Dispensadas pelo dono (não avise):\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert!(dismissed.starts_with(r#"[{"key":"slack:C9:9","title":"Planilha do RH"}]"#), "{text}");
+}
+
+#[test]
+fn prompt_lists_the_refused_suggestions_and_asks_for_a_ready_to_open_card() {
+    let refused = ["Medir os hooks".to_owned()];
+    let text = prompt(&Context {
+        trigger: RoundTrigger::Schedule,
+        since: None,
+        now: now(),
+        settings: &Settings::default(),
+        messages: &[],
+        cards: &[],
+        folders: None,
+        agents: None,
+        owner: None,
+        morning: false,
+        images: &[],
+        unopened: &[],
+        pendings: &[],
+        dismissed: &[],
+        never_suggest: &refused,
+    });
+    let listed = text.split("Não sugira de novo (o dono descartou a sugestão):\n").nth(1).unwrap_or_else(|| panic!("{text}"));
+    assert!(listed.starts_with(r#"["Medir os hooks"]"#), "{text}");
+    assert!(text.contains("use send_to") && text.contains("account: omita"), "{text}");
 }
 
 #[test]
@@ -249,6 +279,7 @@ fn prompt_marks_the_pendings_back_from_snooze_since_the_last_round() {
         unopened: &[],
         pendings: &pendings,
         dismissed: &[],
+        never_suggest: &[],
     });
     let listed = text.split("Pendências abertas:\n").nth(1).unwrap_or_else(|| panic!("{text}"));
     assert_eq!(listed.matches("\"returned\":\"voltou do adiamento\"").count(), 1, "só a que venceu depois da rodada anterior: {text}");

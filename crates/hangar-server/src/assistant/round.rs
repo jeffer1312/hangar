@@ -291,10 +291,10 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             (Vec::new(), 0)
         };
         Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?, store.tracked_pendings(now)?,
-            store.dismissed_pendings(DISMISSED_IN_PROMPT)?))
+            store.dismissed_pendings(DISMISSED_IN_PROMPT)?, store.never_suggest_titles(DISMISSED_IN_PROMPT)?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed) = match read {
+    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -349,6 +349,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         unopened: &attached.unopened,
         pendings: &pendings,
         dismissed: &dismissed,
+        never_suggest: &never_suggest,
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,

@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use hangar_api::assistant::{Card, CardBody, CardState, Filtered, Pending, PendingKind, PendingState, Settings};
+use hangar_api::assistant::{Card, CardBody, CardState, DismissReason, Filtered, Pending, PendingKind, PendingState, Settings};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -373,11 +373,18 @@ pub(super) fn check_cited(tx: &Transaction<'_>, ids: &[String], filtered: &[Filt
     Ok(())
 }
 
-/// Os ganchos dos cartões: o Iniciar da tarefa põe a pendência em andamento na sessão aberta; a resposta enviada a fecha.
+/// Os ganchos dos cartões: o Iniciar e o Mandar da tarefa põem a pendência em andamento na sessão; a resposta enviada
+/// a fecha; o "Já resolvi" a resolve e o Desfazer dele (o cartão de volta a `open`) a reabre.
 pub(super) fn card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>) -> Result<(), Error> {
+    match card.state {
+        CardState::Hidden if card.dismissed == Some(DismissReason::Done) => return resolve_by_card(tx, &card.id, now),
+        CardState::Open => return reopen_by_card(tx, &card.id, now),
+        _ => {}
+    }
     // O caminho literal: o índice de expressão só vale com ele.
     let (sql, closes) = match (card.state, &card.body) {
-        (CardState::Started, CardBody::Task { .. }) => ("SELECT body FROM pendings WHERE json_extract(body, '$.task_card') = ?1", false),
+        // O Mandar entrega à sessão viva: ela passa a cuidar da pendência, como no Iniciar.
+        (CardState::Started | CardState::Sent, CardBody::Task { .. }) => ("SELECT body FROM pendings WHERE json_extract(body, '$.task_card') = ?1", false),
         (CardState::Sent, CardBody::Action { .. }) => ("SELECT body FROM pendings WHERE json_extract(body, '$.reply_card') = ?1", true),
         _ => return Ok(()),
     };
@@ -396,6 +403,45 @@ pub(super) fn card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>
         write(tx, &pending)?;
     }
     Ok(())
+}
+
+/// O motivo que o "Já resolvi" do cartão deixa na pendência; o Desfazer só reabre a fechada com ele.
+const RESOLVED_BY_OWNER: &str = "Você marcou como resolvida";
+
+/// O "Já resolvi" do cartão: fecha a pendência ligada a ele (tarefa ou resposta) que ainda pedia o dono.
+fn resolve_by_card(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Result<(), Error> {
+    for mut pending in by_card(tx, card)? {
+        if matches!(pending.state, PendingState::Dismissed | PendingState::Resolved) {
+            continue;
+        }
+        close(&mut pending, PendingState::Resolved, Some(RESOLVED_BY_OWNER.to_owned()), now);
+        write(tx, &pending)?;
+    }
+    Ok(())
+}
+
+/// O Desfazer do "Já resolvi": a pendência que ele fechou volta a aberta.
+fn reopen_by_card(tx: &Transaction<'_>, card: &str, now: DateTime<Utc>) -> Result<(), Error> {
+    for mut pending in by_card(tx, card)? {
+        if pending.state != PendingState::Resolved || pending.resolved_reason.as_deref() != Some(RESOLVED_BY_OWNER) {
+            continue;
+        }
+        pending.state = if works(pending.kind, pending.session.as_deref()) { PendingState::Working } else { PendingState::Open };
+        pending.resolved_reason = None;
+        pending.updated_at = stamp(now);
+        write(tx, &pending)?;
+    }
+    Ok(())
+}
+
+/// As pendências que citam o cartão, como tarefa ou como resposta.
+fn by_card(tx: &Transaction<'_>, card: &str) -> Result<Vec<Pending>, Error> {
+    read_bodies(
+        tx,
+        "SELECT body FROM pendings WHERE json_extract(body, '$.task_card') = ?1 UNION ALL
+        SELECT body FROM pendings WHERE json_extract(body, '$.reply_card') = ?1 AND json_extract(body, '$.task_card') IS NOT ?1",
+        [card],
+    )
 }
 
 /// O adiamento vencido; o `stamp` grava em UTC até o segundo, e a comparação de texto vale como a de datas.

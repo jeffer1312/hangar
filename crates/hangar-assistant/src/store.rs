@@ -7,8 +7,9 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use hangar_api::assistant::{
-    Card, CardBody, CardState, Filtered, IGNORED_ITEM_MAX, editable_field, IGNORED_MAX, MAX_ATTACHMENTS, MAX_INSTRUCTIONS, Message, MessageKind,
-    Note, PENDING_AFTER_HOURS, Round, RoundCall, RoundStatus, RoundTrigger, Settings,
+    CARD_SESSION_MAX, Card, CardBody, CardState, DismissReason, Filtered, IGNORED_ITEM_MAX, editable_field, IGNORED_MAX, MAX_ATTACHMENTS,
+    MAX_INSTRUCTIONS, Message, MessageKind, Note, Opened, PENDING_AFTER_HOURS, Round, RoundCall, RoundStatus, RoundTrigger, Settings,
+    TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons,
 };
 
 mod pending;
@@ -91,7 +92,8 @@ impl Store {
                 CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
                 CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;
-                CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;",
+                CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;
+                CREATE INDEX IF NOT EXISTS messages_never ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'never';",
             )?;
         // O -wal e o -shm já existem depois do CREATE; o SQLite copia o modo do banco, e aqui ele fica explícito.
         #[cfg(unix)]
@@ -290,55 +292,140 @@ impl Store {
         card_message(&connection, id)?.card.ok_or_else(|| Error::missing("O cartão"))
     }
 
-    /// `open` → `started` (tarefa) | `approved` (ação) | `hidden`; `approved` → `sent` | `uncertain` |
-    /// `failed`. Os outros estados são finais: nada volta a `open`.
+    /// `open` → `started` (tarefa) | `approved` (ação, ou tarefa com destino) | `hidden`; `approved` → `sent` |
+    /// `uncertain` | `failed`; `hidden` descartado pelo dono → `open` (o Desfazer). Os outros estados são finais.
+    /// A tarefa que falha (só no Mandar) perde a sessão: ela não recebeu o pedido.
     ///
     /// # Errors
     ///
     /// - `assistant_not_found` para cartão que não existe.
     /// - `assistant_card_not_open` (409) ao iniciar, aprovar ou esconder cartão que não está aberto.
     /// - `assistant_card_state` (409) para as outras mudanças fora da regra.
-    /// - `assistant_invalid` ao iniciar uma ação ou aprovar uma tarefa.
+    /// - `assistant_invalid` ao iniciar uma ação ou aprovar uma tarefa sem destino.
     pub fn set_card_state(
         &self,
         id: &str,
         next: CardState,
         error: Option<&str>,
     ) -> Result<Card, Error> {
-        self.change_card(id, next, error, None)
-    }
-
-    /// Iniciar de um cartão de tarefa; `session` é a sessão que o cliente abriu por ele.
-    ///
-    /// # Errors
-    ///
-    /// Os de `set_card_state`, e `assistant_invalid` para nome de sessão fora dos limites.
-    pub fn start_task(&self, id: &str, session: Option<&str>) -> Result<Card, Error> {
-        if session.is_some_and(|session| !short(session, 256)) {
-            return Err(Error::invalid("Nome de sessão inválido."));
-        }
-        self.change_card(id, CardState::Started, None, session)
-    }
-
-    fn change_card(
-        &self,
-        id: &str,
-        next: CardState,
-        error: Option<&str>,
-        session: Option<&str>,
-    ) -> Result<Card, Error> {
-        self.transaction(|tx| {
-            let mut message = card_message(tx, id)?;
-            let card = message.card.as_mut().ok_or_else(|| Error::missing("O cartão"))?;
+        self.change_card(id, Utc::now(), |card| {
             check_transition(card, next)?;
             card.state = next;
             card.error = error.map(|error| error.chars().take(400).collect());
+            if next == CardState::Failed && matches!(card.body, CardBody::Task { .. }) {
+                card.session = None;
+            }
+            Ok(())
+        })
+    }
+
+    /// Iniciar de um cartão de tarefa; `session` é a sessão que o cliente abriu por ele e `opened` o que ela abriu de fato.
+    ///
+    /// # Errors
+    ///
+    /// Os de `set_card_state`, e `assistant_invalid` para nome de sessão ou `opened` fora dos limites.
+    pub fn start_task(&self, id: &str, session: Option<&str>, opened: Option<Opened>) -> Result<Card, Error> {
+        if session.is_some_and(|session| !short(session, CARD_SESSION_MAX)) {
+            return Err(Error::invalid("Nome de sessão inválido."));
+        }
+        if let Some(opened) = &opened {
+            check_opened(opened)?;
+        }
+        self.change_card(id, Utc::now(), |card| {
+            check_transition(card, CardState::Started)?;
+            card.state = CardState::Started;
+            card.error = None;
             if let Some(session) = session {
                 card.session = Some(session.to_owned());
             }
+            card.opened = opened;
+            Ok(())
+        })
+    }
+
+    /// O descarte do dono: o cartão aberto some (`hidden`) com o motivo. `Done` resolve a pendência ligada ainda aberta;
+    /// `Never` põe o título entre os que a rodada não sugere de novo (`never_suggest_titles`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found`; `assistant_card_not_open` (409) para cartão que não está aberto.
+    pub fn dismiss_card(&self, id: &str, reason: DismissReason, now: DateTime<Utc>) -> Result<Card, Error> {
+        self.change_card(id, now, |card| {
+            check_transition(card, CardState::Hidden)?;
+            card.state = CardState::Hidden;
+            card.dismissed = Some(reason);
+            Ok(())
+        })
+    }
+
+    /// O Desfazer do descarte: volta a `open` e a pendência que o "Já resolvi" fechou reabre.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found`; `assistant_card_not_dismissed` (409) para cartão que não foi descartado pelo dono.
+    pub fn restore_card(&self, id: &str, now: DateTime<Utc>) -> Result<Card, Error> {
+        self.change_card(id, now, |card| {
+            check_transition(card, CardState::Open)?;
+            card.state = CardState::Open;
+            card.dismissed = None;
+            Ok(())
+        })
+    }
+
+    /// O Mandar do cartão de tarefa: `open` → `approved` antes da entrega, com a sessão que vai receber em `session`
+    /// (`target`, que troca o `send_to` sugerido, ou ele). O fim é o do Aprovar (`set_card_state`): o segundo clique leva
+    /// 409 e a queda do servidor no meio vira `uncertain` (`recover`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found`; `assistant_card_not_open` (409); `assistant_invalid` para cartão de ação, sem sessão
+    /// para receber ou com nome inválido.
+    pub fn begin_send(&self, id: &str, target: Option<&str>) -> Result<Card, Error> {
+        if target.is_some_and(|target| !short(target, CARD_SESSION_MAX)) {
+            return Err(Error::invalid("Nome de sessão inválido."));
+        }
+        self.change_card(id, Utc::now(), |card| {
+            let CardBody::Task { send_to, .. } = &mut card.body else {
+                return Err(Error::invalid("Só o cartão de tarefa se manda a uma sessão."));
+            };
+            if let Some(target) = target {
+                *send_to = Some(target.to_owned());
+            }
+            let target = send_to.clone();
+            check_transition(card, CardState::Approved)?;
+            card.state = CardState::Approved;
+            card.error = None;
+            card.session = target;
+            Ok(())
+        })
+    }
+
+    /// Os títulos dos cartões de tarefa que o dono descartou com "Não me sugira isso", do mais novo para o mais velho.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn never_suggest_titles(&self, limit: usize) -> Result<Vec<String>, Error> {
+        let connection = self.lock()?;
+        // Pelo índice `messages_never`: a expressão é a dele.
+        let mut statement = connection.prepare(
+            "SELECT json_extract(body, '$.card.title') FROM messages WHERE json_extract(body, '$.card.dismissed') = 'never'
+            AND json_extract(body, '$.card.type') = 'task' ORDER BY seq DESC LIMIT ?1",
+        )?;
+        let titles = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| row.get::<_, String>(0))?;
+        Ok(titles.collect::<Result<_, _>>()?)
+    }
+
+    /// Muda o cartão numa transação e roda os ganchos das pendências ligadas (`pending::card_changed`). A mudança de
+    /// estado passa por `check_transition`.
+    fn change_card(&self, id: &str, now: DateTime<Utc>, change: impl FnOnce(&mut Card) -> Result<(), Error>) -> Result<Card, Error> {
+        self.transaction(|tx| {
+            let mut message = card_message(tx, id)?;
+            let card = message.card.as_mut().ok_or_else(|| Error::missing("O cartão"))?;
+            change(card)?;
             let card = card.clone();
             write_message(tx, &message)?;
-            pending::card_changed(tx, &card, Utc::now())?;
+            pending::card_changed(tx, &card, now)?;
             Ok(card)
         })
     }
@@ -795,6 +882,8 @@ fn new_message(
             state: CardState::Open,
             error: None,
             session: None,
+            opened: None,
+            dismissed: None,
         }),
         summary,
         attachments: Vec::new(),
@@ -833,6 +922,12 @@ pub fn validate_card(body: &CardBody) -> Result<(), Error> {
             cwd,
             provider,
             links,
+            machine,
+            model,
+            effort,
+            account,
+            send_to,
+            reasons,
         } => {
             short(title, 200)
                 && !context.trim().is_empty()
@@ -843,6 +938,12 @@ pub fn validate_card(body: &CardBody) -> Result<(), Error> {
                     .is_none_or(|provider| short(provider, 64))
                 && links.len() <= 20
                 && links.iter().all(|link| short(link, 2048))
+                && machine.as_deref().is_none_or(|machine| short(machine, 128))
+                && model.as_deref().is_none_or(|model| short(model, TASK_MODEL_MAX))
+                && effort.as_deref().is_none_or(|effort| short(effort, 32))
+                && account.as_deref().is_none_or(|account| short(account, 4096))
+                && send_to.as_deref().is_none_or(|target| short(target, CARD_SESSION_MAX))
+                && reasons_ok(reasons)
         }
         CardBody::Action {
             integration,
@@ -872,14 +973,41 @@ fn short(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
+/// Cada motivo da frase: uma linha até `TASK_REASON_MAX`.
+fn reasons_ok(reasons: &TaskReasons) -> bool {
+    [&reasons.machine, &reasons.cwd, &reasons.agent, &reasons.account]
+        .into_iter()
+        .all(|reason| reason.as_deref().is_none_or(|reason| short(reason, TASK_REASON_MAX)))
+}
+
+/// O que o cliente conta que abriu: textos de uma linha, nos limites do cartão.
+fn check_opened(opened: &Opened) -> Result<(), Error> {
+    let fields = [
+        (&opened.machine, 128),
+        (&opened.cwd, 4096),
+        (&opened.provider, 64),
+        (&opened.model, TASK_MODEL_MAX),
+        (&opened.effort, 32),
+        (&opened.account, 4096),
+    ];
+    if fields.into_iter().all(|(value, max)| value.as_deref().is_none_or(|value| short(value, max))) {
+        Ok(())
+    } else {
+        Err(Error::invalid("O que abriu tem campos vazios ou grandes demais."))
+    }
+}
+
 fn check_transition(card: &Card, next: CardState) -> Result<(), Error> {
     use CardState::{Approved, Failed, Hidden, Open, Sent, Started, Uncertain};
     match (card.state, next, &card.body) {
         (Open, Hidden, _)
         | (Open, Started, CardBody::Task { .. })
-        | (Open, Approved, CardBody::Action { .. })
+        | (Open, Approved, CardBody::Action { .. } | CardBody::Task { send_to: Some(_), .. })
         | (Approved, Sent | Uncertain | Failed, _) => Ok(()),
-        (Open, Started | Approved, _) => Err(Error::invalid(
+        (Hidden, Open, _) if card.dismissed.is_some() => Ok(()),
+        (_, Open, _) => Err(Error::new(409, "assistant_card_not_dismissed", "Este cartão não foi descartado.")),
+        (Open, Approved, CardBody::Task { .. }) => Err(Error::invalid("Diga a sessão que recebe o pedido.")),
+        (Open, Started, _) => Err(Error::invalid(
             "Tarefa se inicia e ação se aprova; este cartão é do outro tipo.",
         )),
         (_, Started | Approved | Hidden, _) => Err(Error::new(

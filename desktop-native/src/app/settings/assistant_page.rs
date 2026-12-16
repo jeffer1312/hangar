@@ -4,7 +4,7 @@
 //! inteira), uma gravação por vez em cada máquina; a falha aparece na página, nunca some.
 use super::*;
 use super::feed::{logo_image, money};
-use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner};
+use super::super::settings::{SettingsPage, full_column_width, settings_alert_banner};
 use gpui_kit::base::{Button as Press, Switch as SwitchBase};
 use gpui_kit::component::shimmer::ShimmerText;
 use hangar_api::assistant::{Activity, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview,
@@ -13,6 +13,8 @@ use std::collections::VecDeque;
 
 /// Abaixo disto a coluna lateral desce para baixo da principal.
 const TWO_COLUMNS: f32 = 760.;
+/// A partir desta largura os cartões da esquerda se dividem em duas colunas.
+const THREE_COLUMNS: f32 = 1240.;
 /// O indicador "Salvo" volta a "Salvo automaticamente" depois disto.
 const SAVED_FOR: Duration = Duration::from_millis(1600);
 /// Quanto o aviso do pé fica à vista.
@@ -1079,7 +1081,9 @@ impl Hangar {
     }
 
     fn render_assistant_page_body(&mut self, key: &str, status: &Status, running: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let wide = centered_column_width(f32::from(window.viewport_size().width)) >= TWO_COLUMNS;
+        let width = full_column_width(f32::from(window.viewport_size().width));
+        let wide = width >= TWO_COLUMNS;
+        let three = width >= THREE_COLUMNS;
         let on = self.assistant.owner.is_some();
         let reveal = |n: u64, window: &mut Window, cx: &App| motion::enter(SharedString::from(format!("assistant-page-reveal-{n}")),
             motion::ASSISTANT_PAGE_REVEAL.after(n * motion::ASSISTANT_PAGE_STEP), window, cx);
@@ -1087,22 +1091,28 @@ impl Hangar {
         let rise = |el: Div, t: f32| el.relative().opacity(t).top(px(8. * (1. - t)));
         let head = self.render_page_head(key, status, on, running, window, cx);
         let stats = self.render_page_stats(status, wide, window, cx);
-        let left = div().flex().flex_col().gap(px(24.)).min_w_0()
+        let column = || div().flex().flex_col().gap(px(24.)).min_w_0();
+        let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el };
+        let first = column()
             .child(self.render_page_instructions(status, window, cx))
-            .child(self.render_page_watch(status, window, cx))
+            .child(self.render_page_watch(status, window, cx));
+        let second = column()
             .child(self.render_page_machines(key, window, cx))
             .child(self.render_page_apps(status, cx))
             .child(card(ICON_SHIELD, tr("assistant_page_can_title"), Some(tr("assistant_page_can_sub")), None, div().flex().flex_col().gap(px(8.))
                 .child(permission("✓", tr("assistant_page_can_direct"), tr("assistant_page_can_direct_sub")))
                 .child(permission("◇", tr("assistant_page_can_suggest"), tr("assistant_page_can_suggest_sub")))));
+        // Com espaço, a coluna da esquerda vira duas; senão, uma só como antes.
+        let left = if three { div().flex().items_start().gap(px(24.)).child(grow(first, 1.)).child(grow(second, 1.)) }
+            else { column().child(first).child(second) };
         let right = div().flex().flex_col().gap(px(24.)).min_w_0()
             .child(self.render_page_when(status, cx))
             .child(self.render_page_model(status, cx))
             .child(self.render_page_activity(status, window, cx));
         let columns = if wide {
             div().flex().items_start().gap(px(24.))
-                .child(left.map(|mut el| { el.style().flex_grow = Some(1.6); el.style().flex_basis = Some(relative(0.).into()); el }))
-                .child(right.map(|mut el| { el.style().flex_grow = Some(1.); el.style().flex_basis = Some(relative(0.).into()); el }))
+                .child(grow(left, if three { 2. } else { 1.6 }))
+                .child(grow(right, 1.))
         } else { div().flex().flex_col().gap(px(24.)).child(left).child(right) };
         let dim = |el: Div| if on { el } else { el.opacity(0.45) };
         div().relative().w_full().flex().flex_col()

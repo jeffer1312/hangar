@@ -13,6 +13,8 @@ mod mark;
 mod onboarding;
 #[path = "assistant_pending.rs"]
 mod pending;
+#[path = "assistant_suggestion.rs"]
+mod suggestion;
 // A página Configurações › Assistente: mora com as Configurações, mas é deste módulo, dono do estado.
 #[path = "settings/assistant_page.rs"]
 mod page;
@@ -120,6 +122,8 @@ pub(super) struct Assistant {
     reply_edit: Option<(String, Entity<TextareaState>)>,
     /// Mensagens com a lista do "Deixei de fora" aberta.
     filtered_open: HashSet<String>,
+    /// Os cartões de sugestão: a frase trocada, o menu aberto, as listas por máquina e o descarte com Desfazer.
+    pub(super) suggest: suggestion::Suggest,
 }
 
 /// O que o desenho da conversa tira da lista, refeito só quando ela muda.
@@ -132,18 +136,24 @@ struct FeedCache {
     cited: HashSet<String>,
     /// O texto das mensagens que não são do dono, cortado nos cartões citados.
     blocks: HashMap<String, Vec<Block>>,
+    /// A pendência ligada a cada cartão de tarefa (`Pending::task_card`): a fonte do cartão de sugestão. As pendências
+    /// que chegam derrubam o cache.
+    tasks: HashMap<String, String>,
 }
 
 impl FeedCache {
-    fn new(list: Rc<Vec<Message>>) -> Self {
+    fn new(list: Rc<Vec<Message>>, pendings: &HashMap<String, Pending>) -> Self {
         let cards = list.iter().enumerate().filter_map(|(n, m)| m.card.as_ref().map(|c| (c.id.clone(), n))).collect();
         let others = || list.iter().filter(|m| m.kind != MessageKind::Owner);
         let cited = others().flat_map(|m| cited_ids(&m.text)).collect();
         let blocks = others().filter(|m| !m.text.trim().is_empty()).map(|m| (m.id.clone(), split_cited(&m.text))).collect();
-        Self { list, cards, cited, blocks }
+        let tasks = pendings.values().filter_map(|p| p.task_card.clone().map(|card| (card, p.id.clone()))).collect();
+        Self { list, cards, cited, blocks, tasks }
     }
 
     fn card(&self, id: &str) -> Option<&Card> { self.cards.get(id).and_then(|n| self.list[*n].card.as_ref()) }
+
+    fn task_pending<'a>(&self, card: &str, pendings: &'a HashMap<String, Pending>) -> Option<&'a Pending> { pendings.get(self.tasks.get(card)?) }
 }
 
 /// O que a volta do `after` acrescenta lê até este tanto; cheio, pode ter mais e a conversa é relida inteira.
@@ -824,17 +834,15 @@ impl Hangar {
     fn assistant_card_go(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.assistant_card(id) else { return };
         match card.body {
-            CardBody::Task { .. } => self.start_assistant_card(id, window, cx),
+            CardBody::Task { .. } => self.suggestion_go(id, window, cx),
             CardBody::Action { .. } => self.assistant_card_action(id.to_owned(), "approve", cx),
         }
     }
 
-    /// Iniciar: o diálogo de nova sessão na máquina dona, com pasta, agente e o pedido do cartão.
-    fn start_assistant_card(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(server), Some(CardBody::Task { title, context, cwd, provider, links })) =
-            (self.assistant.owner.clone(), self.assistant_card(id).map(|c| &c.body)) else { return };
-        let mut prompt = format!("{title}\n\n{context}");
-        if !links.is_empty() { prompt = format!("{prompt}\n\n{}", links.join("\n")); }
+    /// O diálogo de nova sessão na máquina dona, com pasta, agente e o pedido do cartão: o Iniciar sem pasta escolhida.
+    fn start_assistant_card_dialog(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(server), Some(body)) = (self.assistant.owner.clone(), self.assistant_card(id).map(|c| &c.body)) else { return };
+        let (Some(prompt), CardBody::Task { cwd, provider, .. }) = (body.task_prompt(), body) else { return };
         let (cwd, provider) = (cwd.clone(), provider.as_deref().and_then(known_provider));
         self.open_assistant_task(super::create::AssistantTask { server, card: id.to_owned(), prompt }, cwd, provider, window, cx);
     }
@@ -846,12 +854,7 @@ impl Hangar {
         self.assistant_card_action_on(api, card, "start", session.map(|session| json!({ "session": session })), cx);
     }
 
-    /// "Abrir sessão" do cartão iniciado: a sessão na máquina dona, como o clique na lista; a página sai com a troca.
-    fn open_assistant_session(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(server) = self.assistant.owner.clone() else { return };
-        self.open_assistant_session_on(server, name, window, cx);
-    }
-
+    /// "Abrir sessão": a sessão na máquina `server`, como o clique na lista; a página sai com a troca.
     fn open_assistant_session_on(&mut self, server: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let target = super::sidebar::Target::new(&server, &name);
         if self.target_session(&target).is_some() { self.open_target(&target, window, cx); }
@@ -1043,7 +1046,7 @@ impl Hangar {
     /// A lista que o desenho usa: a guardada, ou refeita (e o que era de mensagem que saiu, podado) quando a lista mudou.
     fn assistant_feed(&mut self, list: &Rc<Vec<Message>>) -> Rc<FeedCache> {
         if let Some(feed) = &self.assistant.feed && Rc::ptr_eq(&feed.list, list) { return feed.clone(); }
-        let feed = Rc::new(FeedCache::new(list.clone()));
+        let feed = Rc::new(FeedCache::new(list.clone(), &self.assistant.pendings));
         let ids: HashSet<&str> = list.iter().map(|m| m.id.as_str()).collect();
         // `texts` e `cited_open` guardam `<id>` e `<id>#<n>`.
         let live = |key: &String| ids.contains(key.rsplit_once('#').map_or(key.as_str(), |(id, _)| id)) || ids.contains(key.as_str());
@@ -1089,10 +1092,12 @@ impl Hangar {
         }
         rows.extend(typing);
         let news = self.render_assistant_news(cx);
+        let undo = self.render_suggestion_undo(cx);
         div().relative().flex_1().min_h_0().flex().flex_col()
             .child(div().id("assistant-feed").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.assistant.scroll)
                 .child(div().w_full().pt(px(8.)).pb(px(16.)).flex().flex_col().children(rows)))
             .children(news)
+            .children(undo)
             .into_any_element()
     }
 
@@ -1147,7 +1152,7 @@ impl Hangar {
                 .child(actions);
             out.push(row_frame(row.into_any_element(), true, None).into_any_element());
         }
-        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, cx)); }
+        if let Some(card) = m.card.as_ref().filter(|c| c.state != CardState::Hidden && !feed.cited.contains(&c.id)) { out.push(self.render_assistant_card(card, feed, cx)); }
         out
     }
 
@@ -1210,18 +1215,13 @@ impl Hangar {
         in_column(super::linked_children::linked_frame().child(header).children(list)).py_1().into_any_element()
     }
 
-    /// Tarefa e ação no cartão de pedido da conversa, com Ocultar e a ação ligados.
-    fn render_assistant_card(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
+    /// O cartão da conversa: a tarefa vira o cartão de sugestão; a ação, o cartão de pedido com Ocultar e Aprovar ligados.
+    fn render_assistant_card(&self, card: &Card, feed: &FeedCache, cx: &mut Context<Self>) -> AnyElement {
+        if matches!(card.body, CardBody::Task { .. }) { return self.render_suggestion_card(&format!("card-{}", card.id), card, &[], feed, cx); }
         let busy = self.assistant.busy.contains(&card.id);
         let error = self.assistant.card_errors.get(&card.id).cloned();
         let (hide, go_id) = (card.id.clone(), card.id.clone());
-        let open = match (&card.body, card.state, card.session.clone()) {
-            (CardBody::Task { .. }, CardState::Started, Some(session)) if !session.is_empty() =>
-                Some(Button::new(SharedString::from(format!("assistant-open-{}", card.id))).small().primary().label(tr("assistant_open_session"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_assistant_session(session.clone(), window, cx)))),
-            _ => None,
-        };
-        card_view(card, busy, error, open, |hide_button, go| [
+        card_view(card, busy, error, |hide_button, go| [
             hide_button.on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(hide.clone(), "hide", cx))),
             go.on_click(cx.listener(move |this, _, window, cx| this.assistant_card_go(&go_id, window, cx))),
         ])
@@ -1229,11 +1229,10 @@ impl Hangar {
 }
 
 /// O cartão de pedido da conversa (o de plano e opções) para tarefa e ação: título na faixa, conteúdo e as ações
-/// embaixo. `wire` liga Ocultar e a ação principal; a novidade os deixa sem clique. `open`: o "Abrir sessão" da tarefa
-/// iniciada, que leva à sessão que ela abriu.
-pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, open: Option<Button>, wire: impl FnOnce(Button, Button) -> [Button; 2]) -> AnyElement {
+/// embaixo. `wire` liga Ocultar e a ação principal; a novidade os deixa sem clique.
+pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, wire: impl FnOnce(Button, Button) -> [Button; 2]) -> AnyElement {
     let (title, body, primary) = match &card.body {
-        CardBody::Task { title, context, cwd, provider, links } => {
+        CardBody::Task { title, context, cwd, provider, links, .. } => {
             let place: Vec<String> = cwd.iter().cloned().chain(provider.as_deref().map(|p| super::create::provider_name(p).to_owned())).collect();
             (tr("assistant_card_task"), div().flex().flex_col().gap(px(6.))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(title.clone()))
@@ -1262,8 +1261,7 @@ pub(crate) fn card_view(card: &Card, busy: bool, error: Option<String>, open: Op
     ));
     let footer = div().flex().flex_wrap().items_center().gap_2()
         .child(div().flex_1().min_w(px(120.)).flex().flex_col().gap_1().children(state).children(error))
-        .children(buttons.into_iter().flatten())
-        .children(open);
+        .children(buttons.into_iter().flatten());
     interaction_card_view(title, body.into_any_element(), footer.into_any_element())
 }
 
@@ -1338,9 +1336,9 @@ impl Hangar {
             tr("assistant_next_round").replace("{hora}", &at)
         }).unwrap_or_else(|| tr("assistant_no_round"));
         let budget = tr("assistant_budget_round").replace("{valor}", &money(settings.budget_usd));
-        let open = self.assistant.messages.ok().map(|list| list.iter().filter(|m| m.card.as_ref().is_some_and(card_open)).count())
+        let open = self.suggestion_open_count()
             .or_else(|| self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied())).unwrap_or(0);
-        let cards = match open { 0 => tr("assistant_no_cards"), 1 => tr("assistant_open_cards_1"), n => tr("assistant_open_cards").replace("{n}", &n.to_string()) };
+        let cards = suggestion::open_count_text(open);
         composer_footer()
             .child(item(IconName::Clock, next))
             .child(item(IconName::RotateCw, days_label(&settings.weekdays)))
@@ -1455,7 +1453,7 @@ mod tests {
     fn only_open_cards_have_buttons_and_uncertain_says_so() {
         let card = |state| Card { id: "c".into(), state, error: Some("timeout".into()),
             body: CardBody::Action { integration: "slack".into(), tool: "send_message".into(), arguments: Value::Null, preview: String::new(),
-                config_fingerprint: String::new() }, session: None };
+                config_fingerprint: String::new() }, session: None, opened: None, dismissed: None };
         assert!(card_open(&card(CardState::Open)));
         assert!(!card_open(&card(CardState::Uncertain)));
         assert!(state_text(&card(CardState::Open)).is_none());

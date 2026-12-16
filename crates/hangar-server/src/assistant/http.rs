@@ -13,7 +13,7 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    Card, CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, RoundStatus, RoundTrigger,
+    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, RoundStatus, RoundTrigger,
     Settings, Status,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
@@ -118,12 +118,44 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             struct Start {
                 #[serde(default)]
                 session: Option<String>,
+                /// O que abriu de fato; cliente antigo não manda.
+                #[serde(default)]
+                opened: Option<Opened>,
             }
             let id = (*id).to_owned();
             let start: Start = optional_body(req).await?;
-            let card = with_store(st, move |store| store.start_task(&id, start.session.as_deref())).await?;
+            let card = with_store(st, move |store| store.start_task(&id, start.session.as_deref(), start.opened)).await?;
             st.assistant.mark_changed();
             Ok(json!(card))
+        }
+        ("POST", ["cards", id, "dismiss"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Dismiss {
+                reason: DismissReason,
+            }
+            let Dismiss { reason } = body(req).await?;
+            let id = (*id).to_owned();
+            let card = with_store(st, move |store| store.dismiss_card(&id, reason, Utc::now())).await?;
+            st.assistant.mark_changed();
+            Ok(json!(card))
+        }
+        ("POST", ["cards", id, "restore"]) => {
+            let id = (*id).to_owned();
+            let card = with_store(st, move |store| store.restore_card(&id, Utc::now())).await?;
+            st.assistant.mark_changed();
+            Ok(json!(card))
+        }
+        ("POST", ["cards", id, "send"]) => {
+            // Corpo opcional: `session` troca o `send_to` sugerido.
+            #[derive(Default, Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Send {
+                #[serde(default)]
+                session: Option<String>,
+            }
+            let send: Send = optional_body(req).await?;
+            send_card(routes, id, send.session).await
         }
         ("POST", ["cards", id, "approve"]) => approve(routes, id).await,
         ("POST", ["cards", id, "edit"]) => {
@@ -449,29 +481,57 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     }
 }
 
+/// O Mandar do cartão de tarefa: o pedido (`CardBody::task_prompt`) vai à sessão pela tool `send` do MCP, como o
+/// Assistente; o fluxo é o do Aprovar da ação do Hangar. Quem confere se a sessão está viva é a própria tool.
+async fn send_card(routes: &Routes, id: &str, session: Option<String>) -> Result<Value, Error> {
+    let st = &routes.st;
+    let target = match session.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(super::suggest::session_target(st, &raw).await.map_err(Error::invalid)?),
+        None => None,
+    };
+    let id = id.to_owned();
+    let card = with_store(st, move |store| store.begin_send(&id, target.as_deref())).await?;
+    st.assistant.mark_changed();
+    let mut raw = serde_json::Map::new();
+    raw.insert("alvo".into(), json!(card.session));
+    raw.insert("texto".into(), json!(card.body.task_prompt()));
+    let dropped = "O envio caiu no meio. Confira na sessão antes de repetir.";
+    Ok(json!(run_approved(routes, card, "send".to_owned(), raw, "a sessão recusou", dropped).await))
+}
+
 /// Roda a tool do Hangar do cartão como o Assistente. A recusa dela termina o cartão em `failed` com o motivo.
 async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Value) -> Result<Value, Error> {
     let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
     routes.st.assistant.mark_changed();
-    let (st, tools, approved) = (routes.st.clone(), routes.tools.clone(), card.clone());
-    // Tarefa própria, como no envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
+    let Value::Object(raw) = arguments else {
+        let card = finish_card(&routes.st, &card, CardState::Failed, Some("argumentos inválidos".into())).await;
+        return Ok(json!(card.unwrap_or_else(|card| card)));
+    };
+    let dropped = "A ação caiu no meio. Confira no Hangar antes de repetir.";
+    Ok(json!(run_approved(routes, card, tool, raw, "a tool recusou", dropped).await))
+}
+
+/// Roda `tool` como o Assistente para o cartão já `approved` e grava o fim: `sent`, `failed` com a recusa (`refused`
+/// quando a tool não diz o motivo) ou `uncertain` com `dropped` quando a tarefa cai no meio. Tarefa própria, como no
+/// envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
+async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_json::Map<String, Value>, refused: &'static str,
+    dropped: &str) -> Card {
+    let (st, tools, card) = (routes.st.clone(), routes.tools.clone(), approved.clone());
     let ran = tokio::spawn(async move {
-        let Value::Object(raw) = arguments else { return finish_card(&st, &card, CardState::Failed, Some("argumentos inválidos".into())).await };
         let result = tools.call_as_assistant(&tool, raw).await;
         let reason = (result.is_error == Some(true)).then(|| result.content.first().and_then(|c| c.as_text())
-            .map_or_else(|| "a tool recusou".to_owned(), |t| t.text.clone()));
+            .map_or_else(|| refused.to_owned(), |t| t.text.clone()));
         let state = if reason.is_some() { CardState::Failed } else { CardState::Sent };
         finish_card(&st, &card, state, reason).await
     })
     .await;
-    Ok(json!(match ran {
+    match ran {
         Ok(Ok(card) | Err(card)) => card,
         Err(_) => {
             tracing::warn!(code = "assistant_send_failed", card = %approved.id, "a tool do Hangar do cartão caiu no meio");
-            let reason = "A ação caiu no meio. Confira no Hangar antes de repetir.".to_owned();
-            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(dropped.to_owned())).await.unwrap_or_else(|card| card)
         }
-    }))
+    }
 }
 
 /// Grava o fim do envio, com uma segunda tentativa. Falhando as duas, `Err` traz o cartão como `uncertain`: no banco

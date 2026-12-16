@@ -12777,7 +12777,12 @@ impl Render for Hangar {
                 if this.worktrees.view.is_some() { this.close_worktrees(window, cx); cx.stop_propagation(); return; }
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
-                if this.assistant.open { this.close_assistant(window, cx); cx.stop_propagation(); return; }
+                if this.assistant.open {
+                    // O menu da frase de um cartão fecha antes da página.
+                    if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
+                    cx.stop_propagation();
+                    return;
+                }
                 // O painel preso a um botão é a camada de cima: fecha antes de arquivos e terminal, e o foco volta ao campo.
                 // Com a página de configurações aberta nenhum painel está na tela; a flag das pastas fica para quando ela fechar.
                 if (this.settings.is_none() || this.settings_live()) && this.close_popups() {

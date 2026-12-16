@@ -79,7 +79,7 @@ pub(crate) fn has_surfaces(provider: &str) -> bool { matches!(provider, "claude"
 
 
 #[derive(Clone, Debug, Deserialize)]
-struct Probe { disponivel: bool, #[serde(default)] default: bool }
+pub(super) struct Probe { pub(super) disponivel: bool, #[serde(default)] default: bool }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Checkout { current: Option<String>, branches: Vec<String>, remotes: Vec<String>, dirty: bool,
@@ -192,7 +192,7 @@ fn commits_left_out<'a>(c: &'a Checkout, base: &str) -> Option<(&'a str, u64)> {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct ConfigDir { path: String, label: String, #[serde(default)] active: bool }
+pub(super) struct ConfigDir { pub(super) path: String, pub(super) label: String, #[serde(default)] active: bool }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Issue { code: String, #[serde(default)] params: HashMap<String, String> }
@@ -204,7 +204,7 @@ struct Auth { #[serde(default)] status: String, email: Option<String>, #[serde(d
 struct Inherit { #[serde(default)] status: String, #[serde(default)] issues: Vec<Issue> }
 
 #[derive(Clone, Debug, Deserialize)]
-struct CodexAccount { id: String, name: String, credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
+pub(super) struct CodexAccount { pub(super) id: String, pub(super) name: String, pub(super) credential_id: Option<String>, #[serde(default)] is_default: bool, #[serde(default)] auth: Auth, #[serde(default)] sync: Inherit }
 
 impl CodexAccount {
     fn auth_text(&self) -> String {

@@ -106,6 +106,7 @@ export * from './scheduledTasks';
 export * from './dream';
 export * from './assistant';
 export * from './assistantPending';
+export * from './assistantSuggestion';
 export * from './memorySync';
 export * from './memoryTeam';
 export * from './privateMemory';

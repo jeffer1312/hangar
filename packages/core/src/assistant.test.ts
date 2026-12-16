@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import {
   assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, parseAssistantTimes, pickOwner,
-  postAssistantMessage, putAssistantBeta, readsApp, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
+  dismissAssistantCard, postAssistantMessage, putAssistantBeta, readsApp, restoreAssistantCard, sendAssistantCard, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
   type AssistantStatus,
 } from './assistant';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
@@ -171,6 +171,23 @@ it('Iniciar com a sessão aberta grava o nome; sem ela, vai sem corpo', async ()
   expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe('/api/assistant/cards/c1/start');
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ session: 'revisar-pr' });
   expect(fetch.mock.calls[1][1]?.body).toBeUndefined();
+});
+
+it('descartar, desfazer e mandar: a rota de cada um e o corpo só com o que veio', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
+  await startAssistantCard(server('a'), 'c1', 'pmedico', { machine: 'notebook', account: '/h/.claude' });
+  await dismissAssistantCard(server('a'), 'c1', 'never');
+  await restoreAssistantCard(server('a'), 'c1');
+  await sendAssistantCard(server('a'), 'c2');
+  await sendAssistantCard(server('a'), 'c2', 'casa::memoria');
+  const calls = fetch.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.body ? JSON.parse(String(init.body)) : undefined]);
+  expect(calls).toEqual([
+    ['/api/assistant/cards/c1/start', { session: 'pmedico', opened: { machine: 'notebook', account: '/h/.claude' } }],
+    ['/api/assistant/cards/c1/dismiss', { reason: 'never' }],
+    ['/api/assistant/cards/c1/restore', undefined],
+    ['/api/assistant/cards/c2/send', undefined],
+    ['/api/assistant/cards/c2/send', { session: 'casa::memoria' }],
+  ]);
 });
 
 it('as pendências pedidas por id vêm em lotes de 200, juntas na ordem', async () => {

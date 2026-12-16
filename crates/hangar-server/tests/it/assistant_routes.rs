@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use chrono::{DateTime, Utc};
-use hangar_api::assistant::{CardBody, MessageKind};
+use hangar_api::assistant::{CardBody, CardState, MessageKind};
 use hangar_integrations::{
     AuthConfig, DiscoveredTool, IntegrationConfig, IntegrationUpdate, MemoryKeyStore, PermissionPolicy, Transport,
     config_fingerprint, format_arguments_preview,
@@ -322,7 +322,7 @@ async fn assistant_routes_follow_the_client_contract() {
     assert_eq!((status, code(&both)), (400, &json!("assistant_invalid")));
 
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    let task = CardBody::Task { title: "Revisar PR".into(), context: "PR 12".into(), cwd: None, provider: None, links: Vec::new() };
+    let task = CardBody::Task { title: "Revisar PR".into(), context: "PR 12".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
     let card = store.add_message(MessageKind::Assistant, "", None, Some(task), at()).unwrap().card.unwrap().id;
     let hide = format!("/api/assistant/cards/{card}/hide");
     let (status, hidden) = scene.call(Method::POST, &hide, None).await;
@@ -609,7 +609,7 @@ async fn assistant_upload_over_the_cap_answers_the_upload_json() {
 async fn assistant_routes_start_records_the_session_the_client_opened() {
     let scene = Scene::new().await;
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    let task = || CardBody::Task { title: "Revisar".into(), context: "Revise o PR".into(), cwd: None, provider: None, links: Vec::new() };
+    let task = || CardBody::Task { title: "Revisar".into(), context: "Revise o PR".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
     let named = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
     let bare = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
 
@@ -617,6 +617,39 @@ async fn assistant_routes_start_records_the_session_the_client_opened() {
     assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &json!("revisar")), "{card}");
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{bare}/start"), None).await;
     assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &Value::Null), "cliente antigo inicia sem corpo: {card}");
+    let opened = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+    let body = json!({"session": "pmedico", "opened": {"machine": "notebook", "provider": "claude", "account": "/h/.claude"}});
+    let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{opened}/start"), Some(body)).await;
+    assert_eq!((status, &card["opened"]["account"]), (200, &json!("/h/.claude")), "{card}");
+    scene.shutdown().await;
+}
+
+/// Descartar esconde com o motivo e o Desfazer volta a aberto; o Mandar sem sessão para receber é recusado com o cartão
+/// aberto, e o que vai a uma sessão que não está viva termina `failed` com a recusa da tool `send`.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_dismiss_restore_and_fail_a_send_without_a_live_session() {
+    let scene = Scene::new().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let task = CardBody::Task { title: "Revisar".into(), context: "Revise o PR".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task), at()).unwrap().card.unwrap().id;
+    let path = |action: &str| format!("/api/assistant/cards/{card}/{action}");
+
+    let (status, refused) = scene.call(Method::POST, &path("dismiss"), Some(json!({"reason": "talvez"}))).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")));
+    let (status, hidden) = scene.call(Method::POST, &path("dismiss"), Some(json!({"reason": "never"}))).await;
+    assert_eq!((status, &hidden["state"], &hidden["dismissed"]), (200, &json!("hidden"), &json!("never")), "{hidden}");
+    assert_eq!(store.never_suggest_titles(30).unwrap(), ["Revisar"]);
+    let (status, back) = scene.call(Method::POST, &path("restore"), None).await;
+    assert_eq!((status, &back["state"], back.get("dismissed")), (200, &json!("open"), None), "{back}");
+    let (status, again) = scene.call(Method::POST, &path("restore"), None).await;
+    assert_eq!((status, code(&again)), (409, &json!("assistant_card_not_dismissed")));
+
+    let (status, refused) = scene.call(Method::POST, &path("send"), None).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "sem send_to nem sessão: {refused}");
+    assert_eq!(store.card(&card).unwrap().state, CardState::Open, "a recusa não gasta o cartão");
+    let (status, failed) = scene.call(Method::POST, &path("send"), Some(json!({"session": "nao-existe"}))).await;
+    assert_eq!((status, &failed["state"], &failed["session"]), (200, &json!("failed"), &Value::Null), "{failed}");
+    assert!(failed["error"].as_str().is_some_and(|error| !error.is_empty()), "{failed}");
     scene.shutdown().await;
 }
 
@@ -660,7 +693,7 @@ async fn assistant_routes_serve_and_change_pendings() {
     let fingerprint = config_fingerprint(&gh).iter().map(|b| format!("{b:02x}")).collect::<String>();
     let reply_card = store.add_message(MessageKind::Assistant, "", None, Some(action("gh", fingerprint)), at()).unwrap().card.unwrap().id;
     let gone = store.add_message(MessageKind::Assistant, "", None, Some(action("removida", "abc".into())), at()).unwrap().card.unwrap().id;
-    let task = CardBody::Task { title: "t".into(), context: "c".into(), cwd: None, provider: None, links: Vec::new() };
+    let task = CardBody::Task { title: "t".into(), context: "c".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
     let task_card = store.add_message(MessageKind::Assistant, "", None, Some(task), at()).unwrap().card.unwrap().id;
     let track = |key: &str| hangar_assistant::Track {
         key: key.into(), kind: hangar_api::assistant::PendingKind::Waiting, source: "slack".into(), who: None,
