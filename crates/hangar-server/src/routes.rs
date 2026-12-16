@@ -75,6 +75,8 @@ pub struct AppState {
     pub webhook: Option<SocketAddr>,
     /// A prévia de porta aberta e quem entrou nela.
     pub connect_previews: Arc<crate::connect::preview::Previews>,
+    /// A porta local da página de rascunho, aberta na primeira vez que o app de outra máquina a pede.
+    pub draft_port: tokio::sync::OnceCell<SocketAddr>,
     /// A conferência de fora da primeira prévia; o teste troca o DNS e a internet.
     pub connect_preview_reach: Arc<crate::share::owner_routes::Reach>,
     /// Pontes de webhook pelo Connect (`~/.hangar/webhooks.json` + buffer do inspetor em memória).
@@ -339,7 +341,7 @@ impl AppState {
         let search = crate::search::Index::server(accounts.clone());
         let nav_home = accounts.env.home.clone();
         let webhooks = Arc::new(hangar_webhooks::Webhooks::open(hangar_dir.join("webhooks.json")));
-        AppState { assistant: Arc::default(), scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
+        AppState { assistant: Arc::default(), scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), draft_port: tokio::sync::OnceCell::new(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
             workspace_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             login_browser: Arc::default(),
             interactions, plugin,
