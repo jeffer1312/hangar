@@ -129,6 +129,8 @@ pub const THEMES_GALLERY: &str = "settings-themes";
 pub const INTEGRATIONS_FOUND: &str = "settings-integrations-found";
 /// O cartão do Slack no catálogo das Integrações, que conecta pelo app do Hangar.
 pub const SLACK_APP: &str = "settings-integrations-slack";
+/// O cartão do Gmail de um clique no catálogo das Integrações, o primeiro dos três do Google pelo app do Hangar.
+pub const GOOGLE_APP: &str = "settings-integrations-google";
 /// O botão "Central" na barra do topo; só aparece com a tela inicial Central (Beta) ligada.
 pub const TOPBAR_CENTRAL: &str = "topbar-central";
 /// O botão "Assistente" na barra do topo, ao lado da Central, com a contagem dos cartões abertos.
@@ -147,7 +149,7 @@ pub const ALL: &[&str] = &[NEW_SESSION, TUTORIAL_FIRST_CHAT, TUTORIAL_GALLERY, T
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, PRIVATE_MEMORY, MEMORY_SYNC, MEMORY_SEMANTIC, MEMORY_FIRST_PROMPT, MEMORY_TEAM, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, STATUS_TABS, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, VISUAL_MARK, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, API_KEYS];
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, SLACK_APP, GOOGLE_APP, TOPBAR_CENTRAL, TOPBAR_ASSISTANT, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT, API_KEYS];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

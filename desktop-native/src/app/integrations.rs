@@ -1882,10 +1882,10 @@ impl IntegrationsPage {
             }));
         let card = preset_card_view(preset, connected > 0, true, connect.into_any_element())
             .hover(|style| style.border_color(theme::accent().opacity(0.6)));
-        if preset.id == SLACK_APP_PRESET {
-            popup::anchor(card, crate::tour::anchors::SLACK_APP).into_any_element()
-        } else {
-            card.into_any_element()
+        match preset.id.as_str() {
+            SLACK_APP_PRESET => popup::anchor(card, crate::tour::anchors::SLACK_APP).into_any_element(),
+            GMAIL_APP_PRESET => popup::anchor(card, crate::tour::anchors::GOOGLE_APP).into_any_element(),
+            _ => card.into_any_element(),
         }
     }
 
@@ -3814,6 +3814,7 @@ pub(super) fn preset_auth_summary(kind: PresetAuthKind) -> String {
 }
 
 const SLACK_APP_PRESET: &str = "slack-app";
+const GMAIL_APP_PRESET: &str = "google-gmail-app";
 
 /// O "Conectar" do cartão, sem ação: a página liga o clique e a novidade só o desenha.
 /// Presets da grade de adicionar: os escondidos ficam só para editar as integrações antigas.
@@ -3918,6 +3919,27 @@ pub(crate) fn slack_app_card_view(connected: bool, details: bool, decorate: impl
         requires_loopback_redirect: false,
         setup_guide: None,
         brand: Some(Brand { icon: "slack".into(), color: "#4A154B".into() }),
+        hangar_app: None,
+        hidden: false,
+    };
+    let connect = decorate(preset_connect_button(&preset, connected));
+    preset_card_view(&preset, connected, details, connect)
+}
+
+/// O cartão do Gmail de um clique para a novidade, com o aviso do Google do cartão real; `decorate` enfeita o botão.
+pub(crate) fn google_app_card_view(connected: bool, details: bool, decorate: impl FnOnce(Button) -> AnyElement) -> Stateful<Div> {
+    let preset = CatalogPreset {
+        id: GMAIL_APP_PRESET.into(),
+        name: "Gmail".into(),
+        category: String::new(),
+        description: tr_shared("news_google_app_description", &[]),
+        url: "https://gmailmcp.googleapis.com/mcp/v1self".into(),
+        url_editable: false,
+        auth_kind: PresetAuthKind::OAuthHangarApp,
+        default_scopes: Vec::new(),
+        requires_loopback_redirect: true,
+        setup_guide: None,
+        brand: Some(Brand { icon: "gmail".into(), color: "#EA4335".into() }),
         hangar_app: None,
         hidden: false,
     };
