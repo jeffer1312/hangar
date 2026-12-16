@@ -88,11 +88,14 @@ export function pushRegistrationKey(servers: Server[], locale: string): string {
 }
 
 export function openFromNotification(data: unknown, servers: Server[]): void {
-  const d = (data ?? {}) as { server?: unknown; session?: unknown; server_id?: unknown; request_id?: unknown; whatsapp_draft_id?: unknown };
+  const d = (data ?? {}) as { server?: unknown; session?: unknown; server_id?: unknown; request_id?: unknown; whatsapp_draft_id?: unknown; assistant_message_id?: unknown };
   const known = typeof d.server === 'string' && servers.some((s) => s.id === d.server);
   const ownerKnown = typeof d.server_id === 'string' && servers.some((s) => s.id === d.server_id);
+  // Aviso do Assistente: abre a conversa dele, começando pela máquina que avisou.
+  if (typeof d.assistant_message_id === 'string' && d.assistant_message_id && ownerKnown) {
+    router.push({ pathname: '/assistant', params: { server: d.server_id as string } } as never);
   // Rascunho de WhatsApp: a folha mora na raiz do app, como a do cofre.
-  if (typeof d.whatsapp_draft_id === 'string' && d.whatsapp_draft_id && ownerKnown) {
+  } else if (typeof d.whatsapp_draft_id === 'string' && d.whatsapp_draft_id && ownerKnown) {
     openWhatsAppDraft({ serverId: d.server_id as string, draftId: d.whatsapp_draft_id });
     router.push('/');
   // Pedido do cofre: a folha mora na raiz do app; a lista mantém o stream que a carrega.

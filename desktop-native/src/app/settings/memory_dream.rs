@@ -2017,7 +2017,7 @@ fn valid_hour(text: &str) -> bool {
     })
 }
 
-fn cap(text: &str) -> Option<f64> {
+pub(in crate::app) fn cap(text: &str) -> Option<f64> {
     text.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.)
 }
 

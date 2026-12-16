@@ -274,6 +274,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   queda de energia ou do sistema logo depois do envio pode reenviar a mensagem, duplicada; queda só do
   processo não perde nada. Evidência em
   [plataforma.md](#lote-de-despacho-da-fila-sem-fsync-11122026).
+- **Sessão com terminal que some sem fechamento pelo Hangar fica na lista para reabrir.** Vira registro em
+  `fallen-sessions.json` (linha `dead`) com a causa do journal quando há e `terminal_died` quando não há,
+  inclusive sem unidade do pane. Só não entra a que o Hangar fechou (`restore::forget`) e a que a pessoa
+  encerrou no próprio agente: o `session.end` do Claude com `prompt_input_exit`, que o plugin manda ao
+  servidor, preso à chave da vida (atravessa o `/clear`). Agente sem esse aviso (Codex, Pi, omp, Kimi, Antigravity) fica na lista e se dispensa. O órfão
+  do psmux não é trocado pela morte comum do pane, e o nome que um órfão segura fica só com a busca dos
+  órfãos. Quem mata o terminal de propósito sem reabrir chama `forget` (exclusão da conta, convidado sem dono,
+  o sono e a troca para sem terminal, antes de fechar o pane). Só a queda com a linha do journal vai à
+  telemetria como erro de saúde; a sem linha só conta. Evidência em
+  [plataforma.md](#sessão-sumida-sem-fechamento-vira-caída-15122026).
 
 ### Grupos, filhas e orquestração
 
@@ -617,9 +627,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `/input` do dono grava a origem em `~/.hangar/origem-mensagens.json` (`hangar_agent_hooks::origin`)
   ANTES da entrega; cada registro vale para uma mensagem só (o gancho o consome, entrega que falha o
   tira). O `nav-hook` põe uma linha só no contexto do agente: celular, desktop desta ou de
-  outra máquina; recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
-  prefixo. `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o
-  celular só avisa, e a tool avisa a sessão; o recado de pergunta de filha leva os caminhos que ela
+  outra máquina (com o nome do computador, que o desktop manda em `X-Hangar-Machine`); recado de sessão diz onde o dono falou por último. O texto da mensagem nunca ganha
+  prefixo. O aparelho da última mensagem de cada sessão fica em `~/.hangar/origem-ultima.json`, que
+  não se consome: as ferramentas o leem no meio do turno (`origin::last_device`, uma hora).
+  `html_render` com `url` local: o desktop de outra máquina abre pela porta repassada, o celular
+  abre pelo túnel de portas quando a porta está na lista da sessão (senão avisa), a versão web só
+  oferece o botão rodando na máquina da sessão, e a tool diz à sessão quando o dono está no celular;
+  `browser_open` avisa que ele não vê o navegador. Celular e web mostram os arquivos do
+  `SendUserFile` e as imagens citadas numa pergunta; a rota `/file` também aceita o caminho
+  citado na pergunta ainda aberta. O recado de pergunta de filha leva os caminhos que ela
   citou. Evidência em [plataforma.md](#origem-da-mensagem-do-dono-14122026).
 - **Arquivo citado na conversa é LEGÍVEL e EDITÁVEL; a citação é o consentimento.** Fora da raiz
   da sessão a política de caminho é a citação no transcript verificado, não a raiz — e é a mesma
@@ -788,7 +804,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nome, pane ambíguo não resolve, nada resolvido é erro (nunca `cli`). O bearer do dono é conferido
   antes do servidor MCP e nunca entra no ambiente do pane: Claude via `headersHelper`, Codex via
   `http_headers`. Tool mapeia 1:1 numa rota que já existe, chamada dentro do processo; o CLI continua
-  como fallback e resolve identidade sozinho. O Python não tem rota `/mcp`.
+  como fallback e resolve identidade sozinho. O Python não tem rota `/mcp`. Exceção: o `/mcp/assistant/`
+  é um MCP à parte, só da rodada do Assistente: entra pelo token da rodada, não tem CLI de reserva e as
+  ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota.
 - **Plugins do Claude são do Rust (`hangar-plugins`), pela CLI oficial na pasta principal.** Vale
   para todas as contas da máquina: ligar e remover gravam no `~/.claude/settings.json` (remover
   grava `false`, porque o espelho não apaga nas contas), e toda subida de processo Claude em conta
@@ -859,6 +877,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O registro de cada chamada guarda os passos do modelo, nunca o que as ferramentas devolvem; o
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
   [Medição](#sonho-da-memória-13112026).
+- **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada num `claude -p` enxuto
+  e só lê as integrações.** A rodada sai sem o perfil do usuário (`--setting-sources "" --strict-mcp-config
+  --tools ""`; sem `--safe-mode`, que tira todo MCP) e sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e
+  `TMUX*` no ambiente. Fala com o servidor só pelo `/mcp/assistant/`, com um token que vale durante a
+  rodada, num arquivo de `--mcp-config` 0600 apagado ao fim e em cabeçalho `Authorization` fixo; nunca
+  `headersHelper`, que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
+  Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
+  montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
+  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. Das rodadas
+  fica só `{tool, arguments}` de cada chamada, nunca o que voltou, e por 30 dias. Um push por rodada, no
+  fim. Roda numa máquina só: com duas ligadas, vence a que ligou primeiro e a outra se desliga com aviso.
+  Fica atrás de "Assistente (Beta)": fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
+  dão 409 `assistant_disabled`. [Medição](#assistente-proativo-15122026).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -973,6 +1004,58 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/colab/omnivoice_job.py` roda só numa VM do Google Colab, mandado pela
   `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Sessão sumida sem fechamento vira caída (15/12/2026)
+
+A sessão `hangar-assistente-proativo`, parada no limite semanal, sumiu quando o `hangar-server` caiu
+(`hangar_server.caiu`, 16:09:08) e voltou (16:09:50): o laço do restore gravou `sessao.sumiu
+session_gone_without_close` e o Reabrir respondeu 404 `session_not_fallen`, porque só entrava no registro a
+unidade com `Failed with result` no journal, e não havia essa linha. A regra antiga tratava toda sumida sem
+essa linha como a pessoa saindo. Agora a sumida sem `forget` sempre entra, e o sinal da saída pela pessoa é o
+`session.end` do plugin do Claude: medido no Claude Code 2.1.347 com um hook `SessionEnd`, `/exit` manda
+`reason: "prompt_input_exit"`; `tmux kill-session` (SIGHUP) e `kill -TERM` mandam `other`. O transcript não
+serve: nenhum transcript desta máquina tem o `/exit` gravado. O código de saída do pane também não: o
+comando é `exec claude …` sem `remain-on-exit`, e ele some com a sessão. A marca vale 5 min e sai com
+qualquer estado seguinte do plugin; servidor reiniciado entre a saída e a leitura perde a marca, e a sessão
+fica na lista para dispensar. A marca é da chave da sessão, não da conversa: o `/clear` e o `/resume` trocam a
+conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
+saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
+(com o pid que o Reabrir encerra) não é trocado pela morte comum.
+
+## Assistente proativo (15/12/2026)
+
+Plano em `docs/superpowers/plans/2026-12-15-assistente-proativo.md`. O Assistente lê as integrações
+conectadas nos horários (resumo às 08:00, checagens às 11:00, 14:00, 17:00 e 20:00, de segunda a sexta) e
+quando o dono escreve, e avisa só o que precisa dele.
+
+Custo de abrir uma conversa: o 1º turno de uma conversa nova do Claude Code nesta máquina tem ~77 mil
+tokens de entrada (~97 mil no repositório hangar). Fonte: o `usage` do 1º turno dos transcripts Opus dos
+últimos 3 dias. Por isso foram descartadas a sessão fixa (a sessão sem terminal sempre carrega o perfil
+inteiro, `runtime/claude_launch.rs`, e o contexto cresce a cada rodada) e a conversa nova por rodada
+(~80 a 100 mil tokens só para abrir, cinco vezes por dia). Cada rodada é um `claude -p` enxuto.
+
+Medido no claude 2.1.347 (6 chamadas Haiku, ~US$ 0,02):
+
+- MCP http por arquivo de `--mcp-config` com cabeçalho `Authorization` fixo conecta e responde.
+- `--safe-mode` remove todo MCP (`init` com `mcp_servers: []`); por isso saiu das flags.
+- Sem `--allowedTools mcp__assistant` a chamada à ferramenta é negada.
+- Cabeçalho fixo, e não `headersHelper`: o `hangar-mcp-headers` manda a identidade do pane do ambiente,
+  e o servidor tomaria a rodada por uma sessão viva.
+- Flags finais: `--setting-sources "" --strict-mcp-config --mcp-config <arquivo 0600> --tools ""
+  --no-session-persistence --allowedTools mcp__assistant`.
+
+Rodada enxuta (Haiku, 1º turno): **3.879** tokens de entrada contra **41.346** da mesma chamada sem
+`--setting-sources ""`. A diferença são os 21 hooks, 323 skills, 63 agentes e 14 plugins do usuário e o
+CLAUDE.md.
+
+Decisões da revisão do plano: um push por rodada, no fim, e não um por mensagem, o que segura avisos em
+excesso, inclusive os provocados por uma mensagem maliciosa; o registro da rodada guarda só a ferramenta e
+os argumentos, nunca o conteúdo de terceiros (a regra do Sonho); `assistant_remember` só em rodada pedida
+pelo dono, com as notas visíveis e apagáveis, para uma mensagem do Slack não gravar ordem permanente. As
+ferramentas da rodada ficam num MCP à parte em vez de rotas: o token só existe durante a rodada, então não
+há CLI de reserva, e a escrita vai ao store do `hangar-assistant`. Peer que não responde não segura o
+liga-sozinho; se ele voltar ligado, a conferência entre máquinas (a cada 15 min e ao ligar) desliga a que
+ligou depois. O Beta segura tudo até o Slack testado e o Google com um clique.
 
 ## Worker Python da narração no Colab (14/12/2026)
 
@@ -5666,7 +5749,8 @@ defeitos achados nele (todos consertados no Rust, decisão do usuário) estão n
   `terminal_died` para o resto), com Reabrir (`POST /api/sessions/{name}/reopen`, pelo spec, como o
   restore) e Dispensar (`POST /api/sessions/{name}/dismiss`, que só age se o nome ainda está caído: a
   linha velha no app não fecha a sessão que acabou de reabrir). `/exit` e kill pedido não deixam `Failed with result`: é a pessoa
-  saindo, sem linha (decisão do usuário). Sem journal (Windows/psmux) não há registro pela queda; lá a
+  saindo, sem linha (decisão do usuário; substituída em
+  [15/12/2026](#sessão-sumida-sem-fechamento-vira-caída-15122026)). Sem journal (Windows/psmux) não há registro pela queda; lá a
   linha vem do servidor do psmux vivo que perdeu a ficha em `~/.psmux` (`<nome>.port`): o `ls` não o vê, e
   ele seguia com o agente e segurando o nome. A busca roda a cada tique do restore (`session_open/orphans.rs`,
   processo com mais de 60 s). O nome conta como ocupado, mas a linha só é acionável se a própria instância
@@ -8742,3 +8826,21 @@ só: o gancho o consome ao usar (trava de arquivo dividida com o servidor), e o 
 entrega falha. Sem isso, um "sim" digitado no terminal à tarde herdava a origem do "sim" mandado pelo
 celular de manhã. Sem o nome da própria sessão o gancho também não diz nada. O navegador do PC não se
 identifica (o `deviceIdentity` da web só existe em tela de toque) e fica sem linha.
+
+O app desktop manda também o nome do computador (`X-Hangar-Machine`, o mesmo nome que aparece na lista de
+quem entrou por convite), e a linha de outra máquina o cita: com celular, notebook e PC no mesmo dono,
+"outra máquina" sozinho não dizia qual (15/12/2026). O servidor só aceita um nome curto
+(`[A-Za-z0-9._-]`, até 64), porque ele vai ao contexto do agente; o nome do computador pode diferir do id da
+máquina na frota (`Jefferson-felizardo` × `jefferson-felizardo`), e por isso a linha mostra o nome como veio.
+
+Refino por aparelho (15/12/2026): o registro por mensagem some quando o gancho o lê, então nenhuma
+ferramenta sabia onde o dono estava no meio do turno. O servidor grava também o último aparelho de
+cada sessão, que não se consome. O recado entre sessões o lê por seis horas; as ferramentas, por uma hora só, e
+mensagem do dono por app que não diz o aparelho (o navegador do PC) o tira: a mensagem digitada no terminal não
+passa pelo `/input`, e o gancho não sabe separá-la de comando com barra ou aviso automático, então o prazo curto é
+o que evita dizer "celular" a quem já voltou ao PC. Com ele, o `html_render` de endereço local e o
+`browser_open` dizem à sessão quando o dono está no celular. O cartão de site local do celular usa o
+túnel de portas que o app já tinha, só para porta que a sessão listou (a regra da tela do túnel). O
+Claude Code com terminal grava a chamada do AskUserQuestion no transcript só depois da resposta
+(memória do projeto, conferida na v2.1.195): por isso a rota `/file` também aceita o caminho que a
+pergunta pendente cita, lida pelo mesmo arquivo de captura que leva a pergunta aos apps.
