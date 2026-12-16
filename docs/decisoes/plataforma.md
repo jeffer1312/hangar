@@ -347,7 +347,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   409 `busy`, 429, 401 e 408 tentam de novo; outro 4xx com código é recusa. Membro de fora só
   alcança a máquina do par; par 1:1 antigo vira grupo sozinho. Sem rede sob o lock de grupo.
   Evidência em [plataforma.md](#grupo-entre-máquinas-do-dono-uma-dona-um-gid-e-fila-em-disco-20102026).
-- **Sessão filha ligada: `link` na abertura (ou no `pair` de uma sessão já aberta), vínculo no arquivo de grupo da filha.** Só o dono liga
+- **Sessão filha ligada: a sessão aberta por outra nasce filha dela por padrão (ou pelo `pair` de uma sessão já aberta), vínculo no arquivo de grupo da filha.**
+  `link` é tri-estado: omitido, liga quando há `creator` e a ligação cabe, e senão abre solta, sem
+  `link_error` (convidado, `bench_env`, criadora ou nome de outra máquina, criadora em grupo `orq` ou
+  conduzindo orquestração viva, grupo da criadora visto por alguém de fora, conferido só nesta máquina,
+  grupos ilegíveis; falha do `pair` volta em `avisos`); `false` nunca liga; `true` é o estrito; nenhum
+  dos dois combina com `resume`. A filha que leu a linha de filha e ficou sem a ligação, ou com ela
+  incerta (padrão ou `true`), recebe pela fila dela o recado de mandar a resposta final ao pai por
+  `hangar-send`. Abertura do servidor com criadora que tem retorno próprio (conserto de aviso)
+  e o corpo encaminhado a outra máquina vão com `link: false`. Só o dono liga
   (`erro_link_convidado`), a criadora é desta máquina (`erro_link_remoto`), nunca em grupo `orq`. A
   filha pode abrir noutra máquina (`servidor::nome`, `machine`): a ligação é feita daqui, e o vínculo
   vai pela federação (`GroupRecord.links`, `linked_by = "<id A>::pai"` no sidecar da filha lá). O
@@ -6000,9 +6008,32 @@ provedor e vê "N subagents · X working". O código dele não é aproveitável 
 Effect-TS, ~69 mil linhas); a ideia sim, e o Hangar já tinha quase tudo: `new_session` noutro
 provedor, grupos e recados. Faltavam quatro coisas, que entraram assim.
 
-- **Ligar é escolha, não padrão.** Sessão aberta por outra muitas vezes não é "filha": repasse de
-  trabalho noutro repositório, executor e revisor da `orquestrar` (grupo `orq` próprio), sessões da
-  voz. Entrar no grupo funde grupos e manda avisos `[grupo: …]` a quem entra, então só com `link`.
+- **Ligar é escolha, não padrão** (até 16/12/2026): [superado](superado.md#ligar-é-escolha-não-padrão-1810-a-16122026),
+  substituído pelo item seguinte.
+- **Filha por padrão (16/12/2026).** Pedido do dono: "quando 1 thread abre outra, ela deveria abrir
+  como filha" e "se não tem relação ele não deveria abrir como filha"; decidido no Hangar, não no
+  plugin que abre sessões. `link` virou tri-estado (`Option<bool>`): omitido com `creator`, liga; `true`
+  continua estrito (`link_error`, saída 1 no `hangar-send`, erro no MCP); `false` nunca liga. O padrão
+  só liga onde cabe e abre solto sem erro onde não cabe, porque quem não pediu a ligação não deve ver
+  falha por ela: convidado, `bench_env`, criadora ou nome `srv::`, criadora em grupo `orq` ou que
+  conduz orquestração viva (o grupo `orq` recusa filha), grupo da criadora com convite, convidado ou
+  par de fora (a filha ficaria visível a essa pessoa pelo `grant_members`; conferido só nesta máquina,
+  sem rede, porque toda abertura padrão passa por ali: o grupo cuja dona é outra máquina conta como
+  visto), grupos ilegíveis, e a identidade do `hangar-send` que só saiu do cliente tmux anexado
+  (palpite: vai `link: false`, como o `--pair --link` recusa). O `pair` que falha não vira
+  `link_error`, mas volta à criadora em `avisos` da resposta (o agente que abriu precisa saber que a
+  resposta final não volta sozinha nem há `child_status`), distinguindo a recusa ("abriu solta") da
+  ligação que não se confirmou (resposta perdida ou `erro_link_registro`, o registro do retorno não
+  gravado). As exceções do item anterior ficam assim: a voz e o app não mandam
+  `creator`; o árbitro da `orquestrar` abre executor e revisor antes do `--pair --orq` e por isso abre
+  com `--no-link`; o conserto de aviso (`notice_actions`) tem retorno próprio e vai com `link: false`;
+  o corpo encaminhado a outra máquina leva `link: false`, para lá não ligar de novo. `servidor::nome`
+  sem `link: true` continua indo direto para lá, solto: pelo servidor daqui (o caminho do `--link`),
+  sessão em grupo `orq` ou convidada seria recusada (`placement_not_here`, pelo `local_only` da
+  escolha de máquina) e a pasta pedida viraria a do mesmo projeto lá. A filha noutra máquina pelo
+  padrão nasce pela escolha do servidor (`machine: auto`, o caminho normal de uma sessão). O texto do bloco Sessões-irmãs e do `new_session` diz quando é filha (tarefa
+  sua, que você passa e acompanha, inclusive a que uma skill manda abrir) e quando não é (sessão que o
+  usuário pediu para ele usar, num assunto que você não acompanha: `link: false`/`--no-link`).
 - **O vínculo mora no arquivo de grupo da filha (`linked_by`), não no `SessionSpec`.** O spec não
   é legível por nome para Claude com terminal, Pi, omp e Kimi, e não acompanha rename nem saída do
   grupo. No sidecar, `linked_by` vale só com o pai entre os `peers`, o pai sair o apaga

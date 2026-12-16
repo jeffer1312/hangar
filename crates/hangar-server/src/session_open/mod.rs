@@ -49,27 +49,38 @@ pub use hangar_session_open_policy::{
     Surface, WorktreeSpec,
 };
 
-/// O vínculo pedido, decidido antes de abrir; `Err` recusa a abertura.
+/// O vínculo, decidido antes de abrir; `Err` recusa a abertura. Só o `link: true` acusa a ligação que não cabe.
 pub(crate) fn link_plan(request: &SessionOpenRequest, caller: &OpenCaller) -> Result<LinkPlan, OpenError> {
-    if !request.link { return Ok(LinkPlan::No); }
-    // A ligação sai da máquina da criadora; a filha vai a outra por `machine`, nunca por `srv::` no nome.
-    if [request.name.as_deref(), request.creator.as_deref()].into_iter().flatten().any(crate::groups::local::is_remote) {
-        return Err(OpenError::new(400, "erro_link_remoto", "a criadora é desta máquina; para a filha abrir noutra, use `machine`"));
+    let remote = [request.name.as_deref(), request.creator.as_deref()].into_iter().flatten().any(crate::groups::local::is_remote);
+    let guest = matches!(caller, OpenCaller::Guest { .. });
+    match request.link {
+        Some(false) => Ok(LinkPlan::No),
+        // Sem criadora (app, CLI fora de sessão, voz), convidado, bancada ou criadora de outra máquina: solta.
+        None => Ok(match request.creator.as_deref() {
+            Some(creator) if !remote && !guest && request.bench_env.is_none() => LinkPlan::Join { parent: creator.to_owned(), asked: false },
+            _ => LinkPlan::No,
+        }),
+        Some(true) => {
+            // A ligação sai da máquina da criadora; a filha vai a outra por `machine`, nunca por `srv::` no nome.
+            if remote {
+                return Err(OpenError::new(400, "erro_link_remoto", "a criadora é desta máquina; para a filha abrir noutra, use `machine`"));
+            }
+            // O convidado nunca entra no grupo de uma sessão do dono.
+            if guest {
+                return Err(OpenError::new(403, "erro_link_convidado", "convidado não liga sessões"));
+            }
+            Ok(match request.creator.as_deref() {
+                Some(creator) => LinkPlan::Join { parent: creator.to_owned(), asked: true },
+                None => LinkPlan::Unlinked("erro_link_sem_criador", "sem sessão criadora, a sessão abriu sem ligação"),
+            })
+        }
     }
-    // O convidado nunca entra no grupo de uma sessão do dono.
-    if matches!(caller, OpenCaller::Guest { .. }) {
-        return Err(OpenError::new(403, "erro_link_convidado", "convidado não liga sessões"));
-    }
-    Ok(match request.creator.as_deref() {
-        Some(creator) => LinkPlan::Join(creator.to_owned()),
-        None => LinkPlan::Unlinked("erro_link_sem_criador", "sem sessão criadora, a sessão abriu sem ligação"),
-    })
 }
 
 /// O que fazer com o vínculo depois de abrir: nada, entrar no grupo da criadora, ou só avisar
-/// (código e detalhe do `link_error`).
+/// (código e detalhe do `link_error`). `asked`: `link: true`, cuja falha vira `link_error`.
 #[derive(Clone, Debug, PartialEq)]
-pub enum LinkPlan { No, Join(String), Unlinked(&'static str, &'static str) }
+pub enum LinkPlan { No, Join { parent: String, asked: bool }, Unlinked(&'static str, &'static str) }
 
 impl LinkPlan {
     /// O pai cuja linha a filha recebe: só quando a ligação deve dar certo. `parent_orq` é o grupo do pai
@@ -77,8 +88,17 @@ impl LinkPlan {
     /// linha prometeria um retorno que não vem.
     pub fn line_parent(&self, parent_orq: Option<bool>) -> Option<&str> {
         match (self, parent_orq) {
-            (LinkPlan::Join(parent), Some(false)) => Some(parent),
+            (LinkPlan::Join { parent, .. }, Some(false)) => Some(parent),
             _ => None,
+        }
+    }
+
+    /// O padrão abre solto quando o grupo da criadora recusaria a filha (`orq`, orquestração viva) ou a mostraria a
+    /// quem é de fora (`outsiders`), e quando não se leu; o `link: true` segue e acusa a falha.
+    pub fn settled(self, parent_orq: Option<bool>, orchestrates: bool, outsiders: bool) -> LinkPlan {
+        match self {
+            LinkPlan::Join { asked: false, .. } if parent_orq != Some(false) || orchestrates || outsiders => LinkPlan::No,
+            plan => plan,
         }
     }
 }
@@ -87,10 +107,11 @@ impl LinkPlan {
 /// a linha sozinha abriria um turno que ninguém pediu. Só o provedor que devolve a resposta sozinho:
 /// a Pi, omp e Kimi a linha mandaria não responder, e nada voltaria. Decidido depois da resolução,
 /// porque o provedor omitido vem da criadora. Vai no prompt, não no `SessionStart`: o vínculo só é
-/// gravado depois de o processo subir.
-pub(crate) fn prefix_child_line(resolved: &mut Resolved, parent: &str) {
-    if !crate::groups::link_return::returnable(resolved.spec.provider.name()) { return; }
-    if let Some(prompt) = resolved.initial_prompt.as_mut().filter(|p| !p.is_empty()) {
-        *prompt = hangar_delegation::guidance::with_child_prefix(parent, prompt);
-    }
+/// gravado depois de o processo subir. Devolve se a linha entrou: só a filha que a leu precisa do recado quando a
+/// ligação não se faz.
+pub(crate) fn prefix_child_line(resolved: &mut Resolved, parent: &str) -> bool {
+    if !crate::groups::link_return::returnable(resolved.spec.provider.name()) { return false; }
+    let Some(prompt) = resolved.initial_prompt.as_mut().filter(|p| !p.is_empty()) else { return false };
+    *prompt = hangar_delegation::guidance::with_child_prefix(parent, prompt);
+    true
 }

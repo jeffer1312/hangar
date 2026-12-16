@@ -144,7 +144,7 @@ impl hangar_ticket_actions::Sessions for SessionNotify {
         use hangar_ticket_actions::Failure;
         let bytes = serde_json::to_vec(&options).map_err(|_|Failure::new(422,"ticket_open_invalid","opções de criação inválidas"))?;
         let request = crate::session_open::SessionOpenRequest::parse(&bytes).map_err(|_|Failure::new(422,"ticket_open_invalid","opções de criação inválidas"))?;
-        if request.name.is_some() || request.initial_prompt.is_some() || request.link || request.branch.is_some() || request.new_branch || request.base.is_some() || request.creator.is_some() {
+        if request.name.is_some() || request.initial_prompt.is_some() || request.link == Some(true) || request.branch.is_some() || request.new_branch || request.base.is_some() || request.creator.is_some() {
             return Err(Failure::new(422,"ticket_open_invalid","o board escolhe o nome e a primeira mensagem; o plugin prepara a branch"));
         }
         Ok(options)

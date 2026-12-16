@@ -413,7 +413,8 @@ impl WorktreeUndo {
 
 /// O que a abertura devolve: o corpo da resposta e a worktree criada (quem registra o convidado a
 /// desfaz se o registro falhar).
-pub struct Opened { pub body: Value, pub undo: Option<WorktreeUndo>, pub key: String, pub life: Option<String> }
+/// `child_line`: o primeiro prompt levou a linha de filha (`prefix_child_line`).
+pub struct Opened { pub body: Value, pub undo: Option<WorktreeUndo>, pub key: String, pub life: Option<String>, pub child_line: bool }
 
 /// O provedor pedido, para o diário das recusas de antes da resolução.
 pub fn requested_provider(request: &super::SessionOpenRequest) -> &'static str {
@@ -559,7 +560,7 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
             // A sessão nova com o nome desliga a recusa "foi para outra máquina" de uma mudança antiga dele.
             crate::machine_move::outgoing::release_name(host.home(), &spec.name);
             let life = host.session_life(&spec.name).await;
-            Ok(Opened { body: created_body(&spec, jsonl.as_deref(), warnings, route.as_ref(), codex_home.as_deref(), provider_source), undo, key: spec.key.clone(), life })
+            Ok(Opened { body: created_body(&spec, jsonl.as_deref(), warnings, route.as_ref(), codex_home.as_deref(), provider_source), undo, key: spec.key.clone(), life, child_line: false })
         }
         // Incerta, a sessão pode estar de pé na worktree: desfazer apagaria a pasta debaixo dela.
         Err(error) => {

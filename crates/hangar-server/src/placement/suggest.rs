@@ -444,7 +444,7 @@ async fn local_only(st: &AppState, request: &SessionOpenRequest, caller: &OpenCa
 
 /// `creator` é o condutor (`<gid>-orq`) ou o árbitro de uma orquestração viva, pela mesma leitura de
 /// `groups::orq::is_orchestrator`.
-async fn orchestrates(st: &AppState, creator: &str) -> Result<bool, ()> {
+pub(crate) async fn orchestrates(st: &AppState, creator: &str) -> Result<bool, ()> {
     use crate::orchestration::runs;
     let (home, creator) = (st.accounts.env.home.clone(), creator.to_owned());
     tokio::task::spawn_blocking(move || runs::active(&home, runs::now()).map(|rows| leads(&rows, &creator)))
@@ -577,7 +577,7 @@ mod tests {
         // Motor vazio é o mesmo que nenhum: a tela manda `engine: null`.
         assert_eq!(kept_by_request(&SessionOpenRequest { engine: Some(String::new()), ..plain.clone() }, &owner), None);
         // A filha ligada vai a outra máquina: a ligação é feita pela federação dos grupos.
-        assert_eq!(kept_by_request(&SessionOpenRequest { link: true, creator: Some("pai".into()), ..plain }, &owner), None);
+        assert_eq!(kept_by_request(&SessionOpenRequest { link: Some(true), creator: Some("pai".into()), ..plain }, &owner), None);
     }
 
     #[test]
