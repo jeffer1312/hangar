@@ -118,6 +118,12 @@ fn visible_tools(flags: FeatureFlags) -> impl Iterator<Item=&'static Tool> {
     CATALOG.iter().filter(move |tool| flags.memory || !tool.name.starts_with("memory_"))
 }
 
+/// O catálogo ligado nesta máquina, sem as fixadas: de onde o Assistente tira as tools do Hangar.
+pub(crate) fn active_catalog(st: &AppState) -> Vec<Tool> {
+    let flags = feature_flags(st);
+    visible_tools(flags).filter(|tool| inactive_reason_for(tool, flags).is_none()).cloned().collect()
+}
+
 fn is_whatsapp_tool(tool: &Tool) -> bool { tool.name.starts_with("whatsapp_") }
 
 fn is_connect_tool(tool: &Tool) -> bool {

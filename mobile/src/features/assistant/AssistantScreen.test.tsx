@@ -65,9 +65,6 @@ vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}), mkMu
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../machines/parts', () => ({ Notice: ({ text }: { text: string }) => (text ? createElement('p', { role: 'alert' }, text) : null) }));
-vi.mock('../create/SettingRow', () => ({ SettingRow: ({ label, actions, onAction }: { label: string; actions?: { id: string; title: string }[]; onAction?: (id: string) => void }) =>
-  actions ? createElement('div', null, ...actions.map((a) => createElement('button', { key: a.id, 'aria-label': `${label}: ${a.title}`, onClick: () => onAction?.(a.id) })))
-    : null }));
 vi.mock('../scheduledTasks/TaskRow', () => ({ taskWeekdays: () => ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'] }));
 vi.mock('../../stores/sessions', () => ({ useSessions: { getState: () => ({ retain: () => () => {} }) } }));
 vi.mock('../../stores/servers', async () => {
@@ -84,7 +81,8 @@ import { applyAssistantEvent, clearPendingStart, patchAssistantDraft, setPending
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' };
-const settings = { enabled: true, beta: true, configured: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5, notes: [] };
+const settings = { enabled: true, beta: true, configured: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5, notes: [],
+  instructions: '', excluded_integrations: [] };
 const action = { id: 'k2', type: 'action', state: 'open', error: null, integration: 'Slack', tool: 'send_message', arguments: {}, preview: 'text: "Olho hoje à tarde."', config_fingerprint: 'f' };
 const task = { id: 'k1', type: 'task', state: 'open', error: null, title: 'Revisar o PR', context: 'O Ciclano pediu.', cwd: '/p/hangar', provider: 'claude', links: [] };
 const at = '2026-12-15T11:00:00Z';
@@ -236,7 +234,7 @@ it('sem conversa mostra o vazio', async () => {
   await until(() => expect(host.textContent).toContain(m.assistant_empty()));
 });
 
-it('desligado oferece ligar, manda a configuração inteira e abre a conversa', async () => {
+it('desligado oferece ligar, manda só o ligar e abre a conversa', async () => {
   status = { ...status, settings: { ...settings, enabled: false } };
   routes['PUT /api/assistant/settings'] = (init) => {
     status = { ...status, settings: { ...status.settings, enabled: true } };
@@ -247,7 +245,7 @@ it('desligado oferece ligar, manda a configuração inteira e abre a conversa', 
   expect(host.textContent).toContain(m.assistant_off_title());
   await act(async () => button(m.assistant_turn_on())!.click());
   await opened();
-  expect(JSON.parse(String(calls('/api/assistant/settings', 'PUT')[0][1]?.body))).toEqual({ enabled: true, times: ['08:00'], weekdays: [1, 2, 3, 4, 5], model: 'sonnet', budget_usd: 0.5 });
+  expect(JSON.parse(String(calls('/api/assistant/settings', 'PUT')[0][1]?.body))).toEqual({ enabled: true });
 });
 
 it('máquina que não responde vira erro com o nome dela e o tentar de novo', async () => {
@@ -319,74 +317,10 @@ it('trocar a máquina ativa não recomeça a busca nem desmonta a conversa', asy
   expect(host.textContent).toContain(m.assistant_task_tag());
 });
 
-it('salvar as configurações relê o estado da máquina', async () => {
-  routes['PUT /api/assistant/settings'] = (init) => json({ ...settings, ...JSON.parse(String(init?.body)) });
+it('Configurações abre a página do Assistente nas Configurações', async () => {
   await mount(); await opened();
   await act(async () => button(m.assistant_settings())!.click());
-  const reads = calls('/api/assistant').length;
-  await act(async () => button(m.assistant_settings_save())!.click());
-  await until(() => expect(calls('/api/assistant').length).toBeGreaterThan(reads));
-});
-
-it('trocar a máquina nas configurações desliga a dona e liga a escolhida; máquina fora do Beta não aparece', async () => {
-  const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'owner' };
-  const velha = { id: 'velha', label: 'Velha', baseUrl: 'https://velha.test', token: 'owner' };
-  useServers.setState({ servers: [casa, note, velha], activeId: 'casa' });
-  let noteStatus = { ...status, machine: 'notebook-jefferson', settings: { ...settings, enabled: false, enabled_at: null } };
-  routes['GET note.test/api/assistant'] = () => json(noteStatus);
-  routes['GET velha.test/api/assistant'] = () => json({ ...status, machine: 'velha', settings: { ...settings, enabled: false, beta: false } });
-  routes['PUT casa.test/api/assistant/settings'] = (init) => {
-    status = { ...status, settings: { ...status.settings, ...JSON.parse(String(init?.body)) } };
-    return json(status.settings);
-  };
-  routes['PUT note.test/api/assistant/settings'] = (init) => {
-    noteStatus = { ...noteStatus, settings: { ...noteStatus.settings, ...JSON.parse(String(init?.body)), enabled_at: at } };
-    return json(noteStatus.settings);
-  };
-  await mount(); await opened();
-  await act(async () => button(m.assistant_settings())!.click());
-  await until(() => expect(button(`${m.assistant_settings_machine()}: notebook-jefferson`)).toBeTruthy());
-  expect(button(`${m.assistant_settings_machine()}: velha`)).toBeUndefined();
-  await act(async () => button(`${m.assistant_settings_machine()}: notebook-jefferson`)!.click());
-  await act(async () => button(m.assistant_settings_save())!.click());
-  await until(() => expect(host.textContent).toContain('notebook-jefferson'));
-  expect(status.settings.enabled).toBe(false);
-  expect(noteStatus.settings.enabled).toBe(true);
-  await opened();
-});
-
-it('a máquina escolhida recusar religa a dona e o erro fica nas configurações', async () => {
-  const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'owner' };
-  useServers.setState({ servers: [casa, note], activeId: 'casa' });
-  routes['GET note.test/api/assistant'] = () => json({ ...status, machine: 'notebook-jefferson', settings: { ...settings, enabled: false, enabled_at: null } });
-  const casaPuts: { enabled: boolean }[] = [];
-  routes['PUT casa.test/api/assistant/settings'] = (init) => {
-    casaPuts.push(JSON.parse(String(init?.body)));
-    return json({ ...settings, ...casaPuts.at(-1) });
-  };
-  routes['PUT note.test/api/assistant/settings'] = () => json({ detail: { code: 'boom', msg: 'Falhou no notebook.' } }, 500);
-  await mount(); await opened();
-  await act(async () => button(m.assistant_settings())!.click());
-  await until(() => expect(button(`${m.assistant_settings_machine()}: notebook-jefferson`)).toBeTruthy());
-  await act(async () => button(`${m.assistant_settings_machine()}: notebook-jefferson`)!.click());
-  await act(async () => button(m.assistant_settings_save())!.click());
-  await until(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
-  expect(casaPuts.map((x) => x.enabled)).toEqual([false, true]);
-  expect(button(m.assistant_settings_save())).toBeTruthy();
-});
-
-it('desligado pelas configurações, religar abre a conversa e não as configurações', async () => {
-  routes['PUT /api/assistant/settings'] = (init) => {
-    const body = JSON.parse(String(init?.body));
-    status = { ...status, settings: { ...status.settings, enabled: !status.settings.enabled } };
-    return json({ ...settings, ...body, enabled: status.settings.enabled });
-  };
-  await mount(); await opened();
-  await act(async () => button(m.assistant_settings())!.click());
-  await act(async () => button(m.assistant_settings_save())!.click());
-  await until(() => expect(button(m.assistant_turn_on())).toBeTruthy());
-  await act(async () => button(m.assistant_turn_on())!.click());
-  await opened();
+  expect(h.push).toHaveBeenCalledWith('/config/assistant');
 });
 
 it('Iniciar sem o cartão na memória (rota restaurada) volta ao Assistente', async () => {

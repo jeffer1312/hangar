@@ -96,11 +96,7 @@ pub(super) fn money(value: f64) -> String {
 /// "lendo Slack e Gmail…": as integrações ligadas que a rodada consegue ler.
 pub(super) fn reading_line(integrations: &[Integration]) -> String {
     let names: Vec<&str> = integrations.iter().filter(|i| reads(i)).map(|i| i.name.as_str()).collect();
-    match names.split_last() {
-        None => tr("assistant_reading_any"),
-        Some((one, [])) => tr("assistant_reading").replace("{integracoes}", one),
-        Some((last, head)) => tr("assistant_reading").replace("{integracoes}", &tr("assistant_and").replace("{a}", &head.join(", ")).replace("{b}", last)),
-    }
+    if names.is_empty() { tr("assistant_reading_any") } else { tr("assistant_reading").replace("{integracoes}", &super::and_list(&names)) }
 }
 
 /// A ordem dos apps do catálogo: Gmail, Google Agenda, Slack.
@@ -323,7 +319,7 @@ mod tests {
     }
 
     fn app(id: &str, logo: IntegrationLogo, status: IntegrationState, readable: bool) -> Integration {
-        Integration { id: id.into(), name: id.into(), logo: Some(logo), status, readable }
+        Integration { id: id.into(), name: id.into(), logo: Some(logo), status, readable, used: true }
     }
 
     #[test]

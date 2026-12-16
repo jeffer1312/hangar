@@ -29,12 +29,16 @@ const WEBHOOKS = '/config/webhooks';
 // títulos de linha que a busca acha, que só abre a página.
 const DEVICE: Page[] = [
   { route: '/config/geral', icon: 'Globe', title: m.native_settings_page_general,
-    rows: [m.config_idioma_rotulo, m.lista_agrupar, m.delivery_mode_title, m.native_settings_assistant_beta] },
+    rows: [m.config_idioma_rotulo, m.lista_agrupar, m.delivery_mode_title] },
   { route: '/config/aparencia', icon: 'Palette', title: m.native_settings_page_appearance,
     rows: [m.config_tema_curto, m.native_settings_accent, m.config_fundo_curto, m.config_fundo_escolher,
       m.config_fundo_transparencia, m.config_fundo_solidez, m.config_aparencia_pensamento_tools] },
   // Vale para todas as máquinas próprias de uma vez: por isso fica fora do grupo do servidor escolhido.
   { route: '/config/sessions', icon: 'EyeOff', title: m.settings_sessions_title, rows: [m.session_auto_hide_label] },
+  // Vale para todas as máquinas próprias (o interruptor é um só), como Sessões.
+  { route: '/config/assistant', icon: 'Sparkles', title: m.assistant_title,
+    rows: [m.assistant_page_how_title, m.assistant_page_where_title, m.assistant_page_apps_title, m.assistant_page_when_title,
+      m.assistant_page_model_title, m.assistant_page_activity_title] },
   { route: '/connect', icon: 'Cloud', title: m.connect_title, rows: [m.connect_password_title, m.connect_end_sessions] },
   // Leem o servidor ativo, mas são do aparelho: o filtro é o do celular.
   { route: UPDATES, icon: 'Sparkles', title: m.updates_history_title, rows: [] },

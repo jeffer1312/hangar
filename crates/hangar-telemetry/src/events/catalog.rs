@@ -409,7 +409,7 @@ pub const WARN_CODES: &[&str] = &[
     "connect_hook_port_failed", "webhooks_store_unreadable", "webhooks_store_write_failed",
     "assistant_attachments_failed", "assistant_auto_disabled", "assistant_auto_enable_peer_silent", "assistant_auto_enabled", "assistant_dispatch_missing",
     "assistant_integration_secrets_unreadable", "assistant_integration_still_failing", "assistant_integrations_unreadable",
-    "assistant_machine_failed", "assistant_open_session_card_unsaved", "assistant_open_session_panicked", "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_registry_unreadable",
+    "assistant_machine_failed", "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_registry_unreadable", "assistant_settings_unreadable", "assistant_action_note_unsaved",
     "assistant_round_failed", "assistant_round_panicked", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable",
 ];
@@ -645,5 +645,5 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/assistant/rounds/{}", "assistant.rounds.item"), ("/api/assistant/notes/{}", "assistant.notes.item"),
     ("/api/assistant/cards/{}/approve", "assistant.cards.approve"), ("/api/assistant/cards/{}/hide", "assistant.cards.hide"),
     ("/api/assistant/cards/{}/start", "assistant.cards.start"),
-    ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"),
+    ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"), ("/api/assistant/overview", "assistant.overview"),
 ];

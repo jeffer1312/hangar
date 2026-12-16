@@ -38,7 +38,7 @@ use zeroize::Zeroizing;
 
 const VOICE_CLOSE_REFUSED: &str = "recusado: a voz fecha sessão pela própria ferramenta close_session, que pede o sim \
 falado do usuário";
-const VOICE_NEEDS_SESSION: &str = "a assistente de voz não é uma sessão: passe `sessao` com o nome da sessão em nome de \
+const VOICE_NEEDS_SESSION: &str = "quem chama (a voz ou o Assistente) não é uma sessão: passe `sessao` com o nome da sessão em nome de \
 quem agir (tool `sessions`)";
 const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasceu sem ele (abra uma com \
 `hangar-send --new <nome> <cwd> --jev`, ou marque o Jev em \"Mais opções\" ao criar), ou o MCP hangar desta \
@@ -245,7 +245,7 @@ fn move_started(answer: &Value, machine: &str, me: &str) -> Value {
         Falhando, ela volta aqui como estava e o aviso diz a etapa.")})
 }
 
-const VOICE_NEEDS_TARGET: &str = "a assistente de voz não é uma sessão: passe `alvo` com o nome da sessão (tool `sessions`)";
+const VOICE_NEEDS_TARGET: &str = "quem chama (a voz ou o Assistente) não é uma sessão: passe `alvo` com o nome da sessão (tool `sessions`)";
 
 /// Uma ação sobre `/api/scheduled-tasks`; `task` é o corpo da rota (na edição, só os campos que mudam).
 #[derive(Deserialize)]
@@ -353,7 +353,7 @@ fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method
         "create" => {
             let mut task = a.task.clone().ok_or("scheduled_tasks create: informe `task` com name, prompt e schedule")?;
             if !task.contains_key("target") {
-                if voice { return Err("scheduled_tasks create: a voz não é sessão; informe `task.target`".into()); }
+                if voice { return Err("scheduled_tasks create: quem chama (a voz ou o Assistente) não é sessão; informe `task.target`".into()); }
                 task.insert("target".into(), json!({"kind": "session", "name": me}));
             }
             task.entry("enabled").or_insert(json!(true));
@@ -1061,9 +1061,15 @@ impl Tools {
         identity::resolve(headers, &local, &self.st.cfg.internal_secret).await.map_err(|e| { fail("caller_unknown"); format!("sessao_desconhecida: {e}") })
     }
 
-    /// `(nome, é a voz)`.
+    /// `(nome, não é sessão)` (`Origin::is_session`).
     pub(super) async fn caller(&self, headers: &HeaderMap) -> Result<(String, bool), String> {
-        self.resolve(headers).await.map(|(name, origin)| (name, origin == Origin::Voice))
+        self.resolve(headers).await.map(|(name, origin)| (name, !origin.is_session()))
+    }
+
+    /// A tool chamada pela rodada do Assistente, que não é sessão nem manda cabeçalho de identidade.
+    pub(crate) async fn call_as_assistant(&self, name: &str, raw: JsonObject) -> CallToolResult {
+        // Em debug o futuro de todas as tools junto estoura a pilha do worker, como no `/mcp/`.
+        identity::as_assistant(Box::pin(self.call(name, raw, &HeaderMap::new(), None, None))).await
     }
 
     /// A sessão em nome de quem a tool age. A voz não tem grupo, navegador nem conversa: diz qual.
@@ -1157,6 +1163,9 @@ impl Tools {
         let (name, origin) = self.resolve(headers).await?;
         if origin == Origin::Voice {
             return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})));
+        }
+        if origin == Origin::Assistant {
+            return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "assistant", "label": "Assistente do Hangar"})));
         }
         let mut out = Map::from_iter([("name".into(), json!(name)), ("origem".into(), json!(origin.as_str()))]);
         let can_see_fleet = acting_guest().is_none()
@@ -1548,8 +1557,8 @@ impl Tools {
     }
 
     async fn close_session(&self, headers: &HeaderMap, alvo: &str) -> Outcome {
-        let (me, voice) = self.caller(headers).await?;
-        if voice { return Err(VOICE_CLOSE_REFUSED.into()); }
+        let (me, origin) = self.resolve(headers).await?;
+        if origin == Origin::Voice { return Err(VOICE_CLOSE_REFUSED.into()); }
         // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
         let own = self.st.current_server_id();
         let (server, alvo) = close_target(alvo, &own)?;

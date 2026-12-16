@@ -397,7 +397,7 @@ fn published_api(state: &Value) -> u32 {
 
 /// `GET /api/client-api`. 404 é servidor anterior à rota; qualquer outra falha (o 503 do modo python inclusive) é
 /// desconhecido, que nunca vira 1.
-fn client_api(read: Result<Value, Failure>) -> Option<u32> {
+pub(crate) fn client_api(read: Result<Value, Failure>) -> Option<u32> {
     match read {
         Ok(value) => value["api"].as_u64().and_then(|api| u32::try_from(api).ok()),
         Err(error) if error.status == Some(404) => Some(first_api()),

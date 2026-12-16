@@ -368,17 +368,6 @@ fn store_keeps_the_folder_and_the_wal_private() {
 }
 
 #[test]
-fn store_opened_task_is_born_started_with_its_session() {
-    let (_dir, store) = open();
-    let message = store.add_opened_task(Some("r1"), task(), "revisar-o-pr", at("2026-12-15T12:00:00Z")).unwrap();
-    let card = message.card.unwrap();
-    assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar-o-pr")));
-    assert_eq!(store.open_card_count().unwrap(), 0, "já começou: não pede Iniciar");
-    assert!(store.add_opened_task(None, action(), "x", at("2026-12-15T12:00:00Z")).is_err(), "só cartão de tarefa");
-    assert!(store.add_opened_task(None, task(), " ", at("2026-12-15T12:00:00Z")).is_err(), "sessão sem nome");
-}
-
-#[test]
 fn store_start_task_records_the_session_once() {
     let (_dir, store) = open();
     let id = store.add_message(MessageKind::Assistant, "", None, Some(task()), at("2026-12-15T12:00:00Z")).unwrap().card.unwrap().id;
@@ -386,21 +375,6 @@ fn store_start_task_records_the_session_once() {
     assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar")));
     assert_eq!(store.start_task(&id, Some("outra")).unwrap_err().code, "assistant_card_not_open");
     assert_eq!(store.card(&id).unwrap().session.as_deref(), Some("revisar"));
-}
-
-/// A sessão aberta marca o pedido que a rodada levou, mesmo com a rodada terminando parada.
-#[test]
-fn store_opened_task_marks_the_owner_message_of_its_round() {
-    let (_dir, store) = open();
-    let now = at("2026-12-15T12:00:00Z");
-    assert_eq!(store.opened_owner_message().unwrap(), None);
-    let asked = store.add_owner_message("abre uma sessão", Vec::new(), now).unwrap();
-    let round = store.start_round(RoundTrigger::Owner, None, now).unwrap();
-    store.set_last_owner_message(&round.id, &asked.id).unwrap();
-    store.add_opened_task(Some(&round.id), task(), "revisar", now).unwrap();
-    store.finish_round(&round.id, RoundStatus::Failed, None, Vec::new(), now).unwrap();
-    assert_eq!(store.opened_owner_message().unwrap().as_deref(), Some(asked.id.as_str()));
-    assert_eq!(store.answered_owner_message("outra").unwrap(), None, "a rodada parada não responde os anexos");
 }
 
 #[test]
