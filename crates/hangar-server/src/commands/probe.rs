@@ -319,20 +319,21 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if let (Some(mut child), Some(mut tree)) = (self.child.take(), self.tree.take()) {
+        if let (Some(mut child), Some(tree)) = (self.child.take(), self.tree.take()) {
             let (directory, guard) = (self.directory.take(), self.guard.take());
             // O término vai para a tarefa: matar aqui pegaria o Claude no meio da renovação do token.
+            let armed = crate::accounts::refresh_guard::arm(tree);
             match tokio::runtime::Handle::try_current() {
                 Ok(runtime) => {
                     runtime.spawn(async move {
-                        crate::accounts::refresh_guard::finish_owned(tree).await;
+                        crate::accounts::refresh_guard::finish_armed(armed).await;
                         let _ = child.wait().await;
                         drop(directory);
                         drop(guard);
                     });
                 }
                 Err(_) => {
-                    let _ = tree.terminate();
+                    drop(armed);
                     let _ = child.start_kill();
                 }
             }

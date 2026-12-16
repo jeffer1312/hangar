@@ -171,6 +171,8 @@ pub async fn run(
         return Err(failed(e));
     }
     let (mut stdin, mut out, mut err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    // Rodada cancelada no meio não mata o Claude no meio da renovação do token.
+    let mut process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
     let work = tokio::time::timeout(spec.timeout, async {
         let write = async {
             let r = stdin.write_all(spec.prompt.as_bytes()).await;
@@ -195,7 +197,7 @@ pub async fn run(
         };
         let mut e = Vec::new();
         let (_, ro, re) = tokio::join!(write, read_out, err.read_to_end(&mut e));
-        let status = child.wait().await;
+        let status = process.child().wait().await;
         (ro.and(re.map(|_| ())).and(status), o, e)
     });
     let done = tokio::select! {
@@ -203,9 +205,8 @@ pub async fn run(
         () = stop => None,
     };
     // Mata a árvore inteira, como no prazo: só o `kill_on_drop` deixaria os filhos do CLI.
-    crate::accounts::refresh_guard::finish(&mut tree).await;
+    process.stop().await;
     let Some(done) = done else {
-        let _ = child.wait().await;
         return Err(Failure::Stopped);
     };
     match done {
@@ -214,14 +215,8 @@ pub async fn run(
             stdout: String::from_utf8_lossy(&o).into_owned(),
             stderr: String::from_utf8_lossy(&e).into_owned(),
         }),
-        Ok((Err(e), _, _)) => {
-            let _ = child.wait().await;
-            Err(Failure::Start(format!("claude -p falhou ao ler a saída: {}", e.kind())))
-        }
-        Err(_) => {
-            let _ = child.wait().await;
-            Err(Failure::Timeout)
-        }
+        Ok((Err(e), _, _)) => Err(Failure::Start(format!("claude -p falhou ao ler a saída: {}", e.kind()))),
+        Err(_) => Err(Failure::Timeout),
     }
 }
 

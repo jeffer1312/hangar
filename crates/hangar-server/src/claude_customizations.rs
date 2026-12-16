@@ -260,9 +260,9 @@ async fn installed_plugins(cwd: &Path, config_dir: &Path) -> Result<Vec<Installa
         let _ = child.wait().await;
         return Err(unavailable());
     }
-    let stdout = child.stdout.take().ok_or_else(unavailable)?;
     // Erro, prazo ou pedido cancelado não matam o Claude no meio da renovação do token.
     let mut process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
+    let stdout = process.child().stdout.take().ok_or_else(unavailable)?;
     let result = tokio::time::timeout(Duration::from_secs(12), async {
         let mut bytes = Vec::new();
         stdout.take((2 * MAX_SOURCE + 1) as u64).read_to_end(&mut bytes).await

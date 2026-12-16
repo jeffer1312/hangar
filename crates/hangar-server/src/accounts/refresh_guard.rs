@@ -11,20 +11,29 @@ const OWNER: &str = ".oauth_refresh.lock.owner";
 /// O Claude Code renova a data da trava enquanto a segura e toma a de um morto em ~10 s: mais velha que
 /// isto é abandonada, mesmo com o pid reaproveitado por outro processo.
 const STALE: Duration = Duration::from_secs(20);
+/// Trava recém-criada cujo `.owner` ainda é o do dono anterior: o atual não o gravou ainda.
+const FRESH: Duration = Duration::from_secs(2);
+
+/// Disco e `/proc` fora da thread do runtime quando ele tem várias.
+fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
 
 /// Espera as renovações de token Claude em curso na máquina terminarem, até [`SETTLE_LIMIT`]. Olha todas
 /// as pastas de conta: quem chama não precisa saber de qual conta é o processo que vai matar.
 pub async fn settle() {
-    settle_in(&account_dirs()).await
+    settle_in(&blocking(account_dirs)).await
 }
 
 async fn settle_in(dirs: &[PathBuf]) {
     let deadline = tokio::time::Instant::now() + SETTLE_LIMIT;
-    let multi = tokio::runtime::Handle::current().runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread;
-    let busy = || dirs.iter().any(|dir| live_lock(dir));
-    while if multi { tokio::task::block_in_place(busy) } else { busy() } {
+    while let Some(dir) = blocking(|| dirs.iter().find(|dir| live_lock(dir)).cloned()) {
         if tokio::time::Instant::now() >= deadline {
-            tracing::warn!(code = "claude_refresh_settle_timeout", "a trava de renovação do Claude não saiu no prazo; o término segue");
+            tracing::warn!(code = "claude_refresh_settle_timeout", dir = %dir.display(),
+                "a trava de renovação do Claude não saiu no prazo; o término segue");
             return;
         }
         tokio::time::sleep(POLL).await;
@@ -36,17 +45,21 @@ fn account_dirs() -> Vec<PathBuf> {
     let env = super::environment::AccountEnvironment::capture();
     let mut dirs = vec![env.claude_base.clone()];
     for item in env.claude_fixed.split(',').map(str::trim).filter(|item| !item.is_empty()) {
-        // "Rótulo:caminho"; no Windows o "C:\" do caminho não é rótulo.
+        // "Rótulo:caminho"; no Windows o "C:\\" do caminho não é rótulo.
         let pair = item.split_once(':').filter(|(label, tail)| {
             !(cfg!(windows) && label.len() == 1 && label.as_bytes()[0].is_ascii_alphabetic() && tail.starts_with(['\\', '/']))
         });
         dirs.push(super::environment::expand(pair.map_or(item, |(_, path)| path), &env.home));
     }
-    if let Ok(entries) = std::fs::read_dir(&env.home) {
-        dirs.extend(entries.flatten()
+    match std::fs::read_dir(&env.home) {
+        Ok(entries) => dirs.extend(entries.flatten()
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(".claude"))
             .map(|entry| entry.path())
-            .filter(|path| path.is_dir()));
+            .filter(|path| path.is_dir())),
+        Err(error) => if crate::warn_limit::allow(None, "claude_refresh_home_unreadable") {
+            tracing::warn!(code = "claude_refresh_home_unreadable", kind = ?error.kind(),
+                "home ilegível: a espera da renovação só olha a conta base e as fixas");
+        },
     }
     dirs.sort();
     dirs.dedup();
@@ -55,14 +68,25 @@ fn account_dirs() -> Vec<PathBuf> {
 
 /// Trava presente cujo dono ainda vive. Sem `.owner` legível conta como viva: o dono pode estar gravando.
 fn live_lock(dir: &Path) -> bool {
-    let Ok(lock) = std::fs::metadata(dir.join(LOCK)) else { return false };
+    let lock = match std::fs::metadata(dir.join(LOCK)) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        // Sem saber, espera: matar no escuro é o que apaga o login.
+        Err(error) => {
+            if crate::warn_limit::allow(dir.to_str(), "claude_refresh_lock_unreadable") {
+                tracing::warn!(code = "claude_refresh_lock_unreadable", dir = %dir.display(), kind = ?error.kind(),
+                    "trava de renovação ilegível; conta como viva");
+            }
+            return true;
+        }
+    };
     let locked_at = lock.modified().ok();
-    if locked_at.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STALE) {
+    let age = locked_at.and_then(|at| at.elapsed().ok());
+    if age.is_some_and(|age| age > STALE) {
         return false;
     }
-    // `.owner` mais velho que a trava é de um dono anterior: o atual ainda não o gravou.
     let owner_at = std::fs::metadata(dir.join(OWNER)).and_then(|meta| meta.modified()).ok();
-    if owner_at.zip(locked_at).is_some_and(|(owner, lock)| owner < lock) {
+    if age.is_some_and(|age| age < FRESH) && owner_at.zip(locked_at).is_some_and(|(owner, lock)| owner < lock) {
         return true;
     }
     let owner = std::fs::read(dir.join(OWNER)).ok()
@@ -100,45 +124,51 @@ impl SettlingChild {
 
 /// O `finish` da árvore depois da renovação em curso; árvore que já saiu não espera.
 pub async fn finish(tree: &mut impl OwnedTree) {
-    finish_in(tree, account_dirs).await
+    finish_in(tree, || blocking(account_dirs)).await
 }
 
 async fn finish_in(tree: &mut impl OwnedTree, dirs: impl FnOnce() -> Vec<PathBuf>) {
-    let multi = tokio::runtime::Handle::current().runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread;
-    let active = if multi { tokio::task::block_in_place(|| tree.active()) } else { tree.active() };
     // Árvore que já saiu: nada a esperar nem a matar.
-    if matches!(active, Ok(false)) {
+    if matches!(blocking(|| tree.active()), Ok(false)) {
         return;
     }
     settle_in(&dirs()).await;
     terminal_process::finish(tree).await;
 }
 
-/// O `finish` de uma árvore solta: tarefa cancelada antes do fim (servidor saindo) mata a árvore na hora.
-pub async fn finish_owned(tree: CommandTree) {
-    struct Armed(Option<CommandTree>);
-    impl Drop for Armed {
-        fn drop(&mut self) {
-            if let Some(tree) = self.0.as_mut() { let _ = tree.terminate(); }
-        }
-    }
-    let mut armed = Armed(Some(tree));
-    if let Some(tree) = armed.0.as_mut() { finish(tree).await; }
-    armed.0.take();
+/// Árvore que vai terminar numa tarefa: se a tarefa for descartada antes do fim (servidor saindo), a árvore
+/// morre na hora, sem esperar, em vez de deixar os filhos do CLI soltos.
+pub struct Armed(Option<CommandTree>);
+
+pub fn arm(tree: CommandTree) -> Armed {
+    Armed(Some(tree))
 }
 
-async fn end(tree: CommandTree, mut child: tokio::process::Child) {
-    finish_owned(tree).await;
-    let _ = child.wait().await;
+impl Drop for Armed {
+    fn drop(&mut self) {
+        if let Some(tree) = self.0.as_mut() {
+            tracing::warn!(code = "claude_killed_unsettled", "término de Claude sem esperar a renovação (servidor saindo)");
+            let _ = tree.terminate();
+        }
+    }
+}
+
+pub async fn finish_armed(mut armed: Armed) {
+    if let Some(tree) = armed.0.as_mut() {
+        finish(tree).await;
+    }
+    armed.0.take();
 }
 
 impl Drop for SettlingChild {
     fn drop(&mut self) {
-        let (Some(mut tree), Some(child)) = (self.tree.take(), self.child.take()) else { return };
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => { runtime.spawn(end(tree, child)); }
-            // Sem runtime (servidor saindo) não há como esperar.
-            Err(_) => { let _ = tree.terminate(); }
+        let (Some(tree), Some(mut child)) = (self.tree.take(), self.child.take()) else { return };
+        let armed = arm(tree);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                finish_armed(armed).await;
+                let _ = child.wait().await;
+            });
         }
     }
 }

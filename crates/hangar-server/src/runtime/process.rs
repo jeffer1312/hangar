@@ -292,6 +292,9 @@ fn prepared(spec: &LaunchSpec, bin: PathBuf, prefix: Vec<std::ffi::OsString>, ex
     let program=std::iter::once(exe.into_os_string()).chain(spec.program[1..].iter().map(std::ffi::OsString::from)).collect();
     // O exe pode ter vindo do PATH do registro: o filho precisa dele também, senão o shim não acha o node.
     let env=spec.env.iter().map(|(k,v)|(k.into(),if cfg!(windows)&&k.eq_ignore_ascii_case("PATH") {hangar_core::process::with_installed_path(v.as_ref())} else {v.into()})).collect();
+    let mut extra=extra;
+    // O término de cano que não é Claude não espera a renovação do token dele.
+    if spec.provider!=Provider::Claude {extra.insert("sem_renovacao_claude".into(),Value::Bool(true));}
     Ok(PreparedRecipe {bin,prefix,program,env,cwd:spec.cwd.clone(),key:spec.key.clone(),sidecar_dir:spec.sidecar_dir.clone(),extra})
 }
 
@@ -482,8 +485,11 @@ pub async fn kill_hard(cano: &Cano, key: &str, sidecar_dir: &Path) -> Result<(),
 
 async fn stop_cano(cano: &Cano, key: &str, sidecar_dir: &Path, hard: bool) -> Result<(), ProcessError> {
     // No Windows o sinal é `taskkill /F`: no meio da renovação do token ele apagaria o login. Antes da
-    // conferência do pid, para a espera não abrir intervalo entre conferir e matar.
-    crate::accounts::refresh_guard::settle().await;
+    // conferência do pid, para a espera não abrir intervalo entre conferir e matar. Cano sem a marca
+    // (antigo ou remontado da ligação) espera.
+    if cano.extra.get("sem_renovacao_claude").and_then(Value::as_bool) != Some(true) {
+        crate::accounts::refresh_guard::settle().await;
+    }
     let (pid, key_owned) = (cano.pid, key.to_owned());
     let state = tokio::task::spawn_blocking(move || identify(pid, &key_owned)).await
         .map_err(|_| ProcessError::StillAlive)?;
