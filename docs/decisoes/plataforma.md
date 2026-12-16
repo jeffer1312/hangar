@@ -967,8 +967,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lista do agente só quando é esta máquina, esforço nos níveis que a criação de sessão aceita para o agente
   (`check_effort`); conta omitida é a automática. Com `send_to` (sessão
   viva ou `servidor::nome`) o cartão manda o pedido a ela pela tool `send` do MCP, como o Assistente, passando por
-  `approved` (o segundo clique leva 409, a queda vira `uncertain`) até `sent` ou `failed`; o dono pode trocar a sessão
-  no corpo. Na hora do Mandar quem confere se a sessão está viva é a tool `send`: a morta termina `failed` com a recusa. O Iniciar dos clientes cria a sessão direto e grava no `start` o que abriu de fato (`opened`). Descartar é
+  `approved` (o segundo clique leva 409, a queda vira `uncertain`) até `sent`; a recusa devolve o cartão a `open` com
+  o erro, para o dono trocar o destino ou iniciar. O dono pode trocar a sessão no corpo. Na hora do Mandar quem confere se a sessão está viva é a tool `send`: a morta volta a `open` com a recusa. O Iniciar dos clientes cria a sessão direto e grava no `start` o que abriu de fato (`opened`) e a sessão, como `servidor::nome` quando nasceu noutra máquina. Descartar é
   `/cards/{id}/dismiss`: `done` resolve a pendência ligada com "Você marcou como resolvida", `never` põe o título no pedido
   das rodadas seguintes como "não sugira de novo" (os últimos 30), `later` só esconde; `/restore` é o Desfazer e só
   reabre a pendência que o próprio `done` fechou.
