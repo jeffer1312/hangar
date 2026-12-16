@@ -318,7 +318,7 @@ fn plain_command(program: &str, dir: &Path) -> Command {
     command
 }
 
-fn scrub(command: &mut Command) {
+pub(crate) fn scrub(command: &mut Command) {
     for key in PRIVATE_ENV_KEYS.iter().chain(GIT_LOCATION_KEYS.iter()) {
         command.env_remove(key);
     }

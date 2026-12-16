@@ -9,6 +9,7 @@ mod copy;
 mod driver;
 mod error;
 mod estimate;
+mod generate;
 mod grade;
 mod junit;
 mod leak;

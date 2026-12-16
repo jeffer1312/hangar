@@ -43,6 +43,9 @@ pub enum Error {
     /// O mesmo teste duas vezes (ou em `new` e `passing`) seria contado em dobro.
     #[error("{}: teste {id:?} repetido em [tests]", .file.display())]
     DuplicateTest { file: PathBuf, id: String },
+    /// O curinga já conta as variantes: o id dele de novo em [tests] contaria duas vezes.
+    #[error("{}: {id:?} já entra no curinga {wildcard:?} em [tests]", .file.display())]
+    CoveredByWildcard { file: PathBuf, wildcard: String, id: String },
     #[error("{}: competidor {id:?} repetido", .file.display())]
     DuplicateCompetitor { file: PathBuf, id: String },
     /// O nome da sessão troca '.' por '-': os dois abririam a mesma sessão, e com `--parallel` um fecharia o outro.

@@ -48,6 +48,7 @@ pub(crate) struct Effective {
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     pub(crate) permission: Option<String>,
+    pub(crate) service_tier: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -95,7 +96,7 @@ pub(crate) fn read(harness: Harness, transcript: &Path, engine: bool, pricing: &
     };
     // Acima do teto do `turn_facts` o recorte é recusado como dado inválido: tokens e custo continuam valendo.
     let effective = match read_turn(provider, transcript, 0, None) {
-        Ok(facts) => Effective { model: facts.model, effort: facts.effort, permission: facts.permission },
+        Ok(facts) => Effective { model: facts.model, effort: facts.effort, permission: facts.permission, service_tier: facts.tier.map(|tier| tier_name(&tier)) },
         Err(error) if error.kind() == io::ErrorKind::InvalidData => Effective::default(),
         Err(error) => return Err(error),
     };
@@ -115,6 +116,27 @@ pub(crate) fn check_effort(requested: Option<&str>, effective: Option<&str>) -> 
         (Some(_), None) => EffortCheck::Unknown,
         (Some(asked), Some(ran)) if asked.trim().eq_ignore_ascii_case(ran.trim()) => EffortCheck::Applied,
         (Some(_), Some(_)) => EffortCheck::NotApplied,
+    }
+}
+
+/// Motivo do `invalid` quando o harness rodou noutra velocidade.
+pub(crate) const TIER_NOT_APPLIED: &str = "velocidade não aplicada";
+
+/// O nome do transcript no vocabulário da abertura: o Claude grava `standard`/`fast`, o Codex o tier do catálogo.
+fn tier_name(tier: &str) -> String {
+    match tier.trim().to_ascii_lowercase().as_str() {
+        "standard" | "default" | "auto" => "default".to_owned(),
+        "fast" | "priority" => "priority".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// A velocidade pedida contra a do transcript; sem a dele, não dá para invalidar.
+pub(crate) fn check_tier(requested: hangar_session_open_policy::ServiceTier, effective: Option<&str>) -> EffortCheck {
+    match effective {
+        None => EffortCheck::Unknown,
+        Some(ran) if ran == requested.name() => EffortCheck::Applied,
+        Some(_) => EffortCheck::NotApplied,
     }
 }
 
@@ -255,6 +277,7 @@ mod tests {
         assert_eq!(usage.cost.null_reason, None);
         assert_eq!(usage.effective, Effective {
             model: Some("claude-opus-5-5".into()), effort: Some("high".into()), permission: Some("bypassPermissions".into()),
+            service_tier: None,
         });
     }
 
@@ -328,6 +351,15 @@ mod tests {
         assert_eq!(cost.usd, None);
         assert_eq!(cost.null_reason, Some("missing_models"));
         assert_eq!(cost.missing_models, vec!["modelo-sem-tarifa-x".to_owned()]);
+    }
+
+    #[test]
+    fn tier_check_reads_both_vocabularies() {
+        use hangar_session_open_policy::ServiceTier;
+        assert_eq!(check_tier(ServiceTier::Default, Some(&tier_name("standard"))), EffortCheck::Applied);
+        assert_eq!(check_tier(ServiceTier::Default, Some(&tier_name("ultrafast"))), EffortCheck::NotApplied);
+        assert_eq!(check_tier(ServiceTier::Priority, Some(&tier_name("fast"))), EffortCheck::Applied);
+        assert_eq!(check_tier(ServiceTier::Default, None), EffortCheck::Unknown);
     }
 
     #[test]

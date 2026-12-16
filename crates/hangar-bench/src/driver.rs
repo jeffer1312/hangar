@@ -113,6 +113,8 @@ pub(crate) fn open_body(spec: &OpenSpec<'_>) -> Value {
         "headless": true,
         "bench_env": spec.env.name(),
         "initial_prompt": spec.prompt,
+        // Sempre explícita: sem ela o Codex herda a do `config.toml` de quem roda, também no ambiente limpo.
+        "service_tier": competitor.service_tier.name(),
     });
     if let Some(effort) = &competitor.effort {
         body["effort"] = json!(effort);
@@ -335,6 +337,7 @@ mod tests {
             account: None,
             engine: None,
             engine_account: None,
+            service_tier: hangar_session_open_policy::ServiceTier::Default,
         }
     }
 
@@ -345,7 +348,20 @@ mod tests {
         assert_eq!(body, json!({
             "name": "bench-x", "cwd": "/w", "provider": "claude", "model": "m", "permission_mode": "bypassPermissions",
             "headless": true, "bench_env": "clean", "initial_prompt": "faça", "effort": "high", "code_mode": false, "jev": false,
+            "service_tier": "default",
         }));
+    }
+
+    #[test]
+    fn codex_always_gets_the_service_tier_in_every_environment() {
+        let mut competitor = competitor(Harness::Codex);
+        for env in [BenchEnv::Clean, BenchEnv::User, BenchEnv::UserNoMemory] {
+            let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env, prompt: "p" });
+            assert_eq!(body["service_tier"], "default", "{env:?}");
+        }
+        competitor.service_tier = hangar_session_open_policy::ServiceTier::Ultrafast;
+        let body = open_body(&OpenSpec { name: "b", cwd: "/w", competitor: &competitor, env: BenchEnv::User, prompt: "p" });
+        assert_eq!(body["service_tier"], "ultrafast");
     }
 
     #[test]

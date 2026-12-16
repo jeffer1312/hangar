@@ -426,7 +426,7 @@ pub(crate) enum AgentEnd {
 }
 
 impl AgentEnd {
-    const fn label(&self) -> &'static str {
+    pub(crate) const fn label(&self) -> &'static str {
         match self {
             Self::Done => "done",
             Self::Asked => "asked",
@@ -444,6 +444,17 @@ impl AgentEnd {
             Self::Timeout => Some("timeout"),
             Self::Limited(_) | Self::Error(_) => None,
         }
+    }
+}
+
+/// Depois do fim: espera o harness gravar a última resposta e relê o transcript, que o Codex sem terminal pode
+/// mostrar só depois da primeira resposta.
+pub(crate) async fn settle_transcript<D: Driver>(driver: &D, name: &str, timing: &Timing, jsonl: &mut Option<String>) {
+    tokio::time::sleep(timing.read_delay).await;
+    if let Ok(rows) = driver.list().await
+        && let Some(path) = rows.into_iter().find(|row| row.name == name).and_then(|row| row.jsonl)
+    {
+        *jsonl = Some(path);
     }
 }
 
@@ -712,13 +723,7 @@ impl<D: Driver> ExecRun<'_, D> {
             self.error = Some(detail.clone());
         }
 
-        tokio::time::sleep(plan.timing.read_delay).await;
-        // O Codex sem terminal pode mostrar o transcript só depois da primeira resposta.
-        if let Ok(rows) = shared.driver.list().await
-            && let Some(path) = rows.into_iter().find(|row| row.name == name).and_then(|row| row.jsonl)
-        {
-            jsonl = Some(path);
-        }
+        settle_transcript(shared.driver.as_ref(), &name, &plan.timing, &mut jsonl).await;
         self.record.transcript = jsonl;
         let history_error = match shared.driver.history(&name).await {
             Ok(events) => {
@@ -852,6 +857,12 @@ impl<D: Driver> ExecRun<'_, D> {
                 self.record.effective.permission = usage.effective.permission;
                 let check = usage::check_effort(self.competitor.effort.as_deref(), usage.effective.effort.as_deref());
                 self.record.effective.effort = usage.effective.effort;
+                let tier = usage::check_tier(self.competitor.service_tier, usage.effective.service_tier.as_deref());
+                self.record.effective.service_tier = usage.effective.service_tier;
+                if tier == EffortCheck::NotApplied && graded(self.record.status) {
+                    self.record.status = "invalid";
+                    self.record.invalid_reason = Some(usage::TIER_NOT_APPLIED.to_owned());
+                }
                 if check == EffortCheck::NotApplied && graded(self.record.status) {
                     self.record.status = "invalid";
                     self.record.invalid_reason = Some(usage::EFFORT_NOT_APPLIED.to_owned());
@@ -1158,6 +1169,7 @@ mod tests {
             account: None,
             engine: None,
             engine_account: None,
+            service_tier: hangar_session_open_policy::ServiceTier::Default,
         }
     }
 

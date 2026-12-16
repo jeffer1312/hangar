@@ -332,6 +332,8 @@ pub(crate) struct EffectiveRecord {
     /// `false` no ambiente limpo (a abertura desliga); no do usuário, o padrão dele, que a bancada não lê.
     pub code_mode: Option<bool>,
     pub cli_version: Option<String>,
+    /// A velocidade que o transcript mostra (`default`, `priority`, `ultrafast`); nula quando ele não diz.
+    pub service_tier: Option<String>,
 }
 
 /// Leitura suspeita fora da cópia: o que casou, a ferramenta e um trecho da entrada dela.
@@ -456,6 +458,8 @@ pub(crate) fn competitor_from_snapshot(value: &Value) -> Option<Competitor> {
         account: text("account"),
         engine: text("engine"),
         engine_account: text("engine_account"),
+        // Rodada de antes do campo: a retomada já passa a velocidade normal explícita.
+        service_tier: serde_json::from_value(value["service_tier"].clone()).unwrap_or(hangar_session_open_policy::ServiceTier::Default),
     })
 }
 
@@ -585,6 +589,7 @@ mod tests {
             account: Some("~/.claude-x".into()),
             engine: None,
             engine_account: None,
+            service_tier: hangar_session_open_policy::ServiceTier::Default,
         }
     }
 
