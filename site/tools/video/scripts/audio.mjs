@@ -13,8 +13,8 @@ export function takeVoiceKey(mode, requested, env) {
   return key;
 }
 
-export function spoken(line) {
-  for (const [brand, sound] of Object.entries(pronunciation)) {
+export function spoken(line, overrides) {
+  for (const [brand, sound] of Object.entries({ ...pronunciation, ...overrides }).sort(([a], [b]) => b.length - a.length)) {
     line = line.replaceAll(brand, sound);
   }
   return line;
@@ -23,7 +23,7 @@ export function spoken(line) {
 export async function speak(captions, {
   key, voice = 'ORgG8rwdAiMYRug8RJwR', model = 'eleven_multilingual_v2',
 }, send = fetch) {
-  const parts = captions.map(spoken);
+  const parts = captions.map(line => spoken(line));
   const text = parts.join(' ');
   const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice)}/with-timestamps?output_format=mp3_44100_128`;
   const response = await send(url, {
@@ -110,12 +110,12 @@ function joinClips(sources, captions, path) {
 }
 
 export async function soundtrack(scenes, {
-  key, voice, model, music, narration, omnivoice, musicBelow,
+  key, voice, model, music, narration, clipVoice, musicBelow,
 }, output, duration) {
-  if ([key, narration, omnivoice].filter(Boolean).length > 1) {
-    throw new Error('Escolha só uma entre --voice, --omnivoice e --narration');
+  if ([key, narration, clipVoice].filter(Boolean).length > 1) {
+    throw new Error('Escolha apenas uma fonte de narração');
   }
-  if (!music && !narration && !key && !omnivoice) return;
+  if (!music && !narration && !key && !clipVoice) return;
   const bed = music && asset(music);
   if (bed) checkDuration(probe(bed, 'a:0').duration, Infinity);
   const tracks = [];
@@ -138,11 +138,11 @@ export async function soundtrack(scenes, {
     }
   }
 
-  if (omnivoice) {
+  if (clipVoice) {
     const requests = scenes.flatMap(scene => scene.captions.map(caption => ({
-      text: spoken(caption), style: scene.style ?? omnivoice.style,
+      text: caption, style: scene.style,
     })));
-    const clips = await omnivoice.synthesize(requests);
+    const clips = await clipVoice.synthesize(requests);
     const late = [];
     let next = 0;
     for (const [i, scene] of scenes.entries()) {

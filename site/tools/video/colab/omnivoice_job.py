@@ -6,12 +6,12 @@ import os
 import subprocess
 import sys
 import tarfile
-import traceback
 import urllib.request
 
 WORK = sys.argv[1]
 OUT = os.path.join(WORK, 'out')
 RATE = 24000
+stage = 'preparação'
 
 
 def status(**data):
@@ -29,6 +29,7 @@ def samples(audio):
 
 
 def main():
+    global stage
     with open(os.path.join(WORK, 'job.json')) as f:
         job = json.load(f)
     try:
@@ -51,10 +52,12 @@ def main():
     with open(reference, 'wb') as f:
         f.write(data)
 
+    stage = 'modelo'
     print('carregando o modelo', flush=True)
     model = OmniVoice.from_pretrained('k2-fsa/OmniVoice', device_map='cuda:0', dtype=torch.float16)
     prompt = model.create_voice_clone_prompt(ref_audio=reference, ref_text=voice['text'])
 
+    stage = 'síntese'
     os.makedirs(OUT, exist_ok=True)
     clips = job['clips']
     for index, clip in enumerate(clips):
@@ -77,12 +80,12 @@ def pack():
         tar.add(OUT, arcname='out')
 
 
+os.umask(0o077)
 try:
     main()
 except BaseException as error:
-    traceback.print_exc()
     # As falas prontas antes da falha voltam para o cache local.
     partial = os.path.isdir(OUT) and bool(os.listdir(OUT))
     if partial:
         pack()
-    status(ok=False, partial=partial, error=f'{type(error).__name__}: {error}')
+    status(ok=False, partial=partial, stage=stage, error=type(error).__name__)
