@@ -50,7 +50,7 @@ pub fn order(rows: &[Value]) -> Vec<Option<String>> {
         .filter_map(|j| j["pct"].as_f64()).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p)))).unwrap_or(0.0);
     let now = crate::accounts::quotas::now();
     let below = |r: &Value| r["janelas"].as_array().and_then(|w| hangar_quota_priority::general_usage(w, now))
-        .is_some_and(|u| u < hangar_quota_priority::QUOTA_LIMIT);
+        .is_none_or(|u| u < hangar_quota_priority::QUOTA_LIMIT);
     // A ordem de `Priority::for_plan`: abaixo do limite primeiro, e ali a Pro atrás; acima dele, só a semana.
     let small = |r: &Value| hangar_quota_priority::is_small_plan_row(r) && below(r);
     others.sort_by(|a, b| (!below(a), small(a)).cmp(&(!below(b), small(b))).then(week(a).total_cmp(&week(b))));
