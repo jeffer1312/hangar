@@ -94,6 +94,8 @@ pub struct ClaudeEngine {
     effort_intent: Option<Value>,
     effort_deadline: Option<f64>,
     active_input: Option<String>,
+    /// Operação do comando local em curso: só o ack dela solta o turno local.
+    active_local: Option<String>,
     /// Orientação escrita com `now` no meio do turno: o próximo `result` é o do corte, e ela vira o turno seguinte.
     steer_now: Option<String>,
     /// `active_input` cujo lote de hooks `UserPromptSubmit` já começou: só um lote seguinte pode ser o da orientação.
@@ -231,7 +233,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeMap::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,active_local:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeMap::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -927,6 +929,7 @@ impl ClaudeEngine {
         self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:if text.starts_with("/effort ") { "effort" } else { "local" }.into(),request_id:None,final_result:false,consumed:false });
         self.start_turn();
         self.local_command_active = true;
+        self.active_local = Some(operation_id.clone());
         effects.push(Effect::Write { operation_id:Some(operation_id),frame:json!({"type":"user","session_id":"","parent_tool_use_id":null,
             "message":{"role":"user","content":[{"type":"text","text":text}]}}) });
     }
@@ -1074,7 +1077,8 @@ impl ClaudeEngine {
             self.active_input = None; self.in_progress = false; self.turn_start = None; self.label_deadline = None;
         }
         // O comando local que não saiu (o `/compact` da sessão parada) também solta o turno; recusado de fato, pode tentar de novo.
-        if kind == "local" && self.local_command_active && release_turn {
+        if kind == "local" && self.local_command_active && self.active_local.as_deref() == Some(operation_id.as_str()) && release_turn {
+            self.active_local = None;
             self.in_progress = false; self.local_command_active = false; self.turn_start = None; self.label_deadline = None;
             if outcome == WriteOutcome::NotWritten && self.idle_compact.auto { self.idle_compact.auto = false; self.idle_compact.tried = false; }
         }
