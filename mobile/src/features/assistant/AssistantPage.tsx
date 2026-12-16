@@ -1107,7 +1107,7 @@ const styles = StyleSheet.create((theme) => ({
   segBtn: { minHeight: 32, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.sm, borderWidth: 1, borderColor: 'transparent' },
   segText: { fontSize: theme.base.text.xs },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingVertical: theme.base.space[3], marginTop: theme.base.space[1.5] },
-  hoursTouch: { paddingVertical: 6 },
+  hoursTouch: { paddingVertical: theme.base.space[1.5] },
   hoursPill: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   watchIgnore: { borderTopWidth: 1, paddingTop: theme.base.space[3], gap: theme.base.space[2] },
   ignoreAdd: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
