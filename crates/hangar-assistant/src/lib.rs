@@ -14,7 +14,7 @@ pub use dispatcher::{DispatchHandle, Dispatcher, Host, HostFuture};
 pub use error::Error;
 pub use schedule::{Next, next_round};
 pub use overview::overview;
-pub use store::{RoundOutcome, Store, store_path, validate_card};
+pub use store::{Change, RoundOutcome, Store, Track, store_path, validate_card};
 
 /// Um instante como o Assistente grava: RFC 3339 em UTC, até o segundo.
 #[must_use]

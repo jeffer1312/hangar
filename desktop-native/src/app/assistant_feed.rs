@@ -175,7 +175,7 @@ fn paint_doodle(bounds: Bounds<Pixels>, window: &mut Window) {
 
 /// O cartão do resumo da manhã em volta do conteúdo da mensagem.
 pub(super) fn summary_frame(content: Div) -> Div {
-    div().relative().w_full().p(px(16.)).pr(px(68.)).rounded(px(14.)).border_1().border_color(theme::ask_card_border()).bg(theme::ask_card_bg())
+    div().relative().w_full().p(px(16.)).rounded(px(14.)).border_1().border_color(theme::ask_card_border()).bg(theme::ask_card_bg())
         .child(canvas(|_, _, _| {}, |bounds, _, window, _| paint_doodle(bounds, window)).absolute().top(px(12.)).right(px(14.)).size(px(44.)))
         .child(content)
 }
@@ -281,9 +281,9 @@ mod tests {
 
     #[test]
     fn morning_summary_items_take_the_line_below_as_the_reason() {
-        let text = "**Bom dia, Jefferson!**\nO build falhou à noite.\n\n- [💬 Revisar o PR #1012](assistant-card:a)\n  O Ciclano pediu às 13h22.\n- [Responder o Fulano](assistant-card:b)\n  Deixei a resposta pronta.";
+        let text = "**Bom dia, Lia!**\nO build falhou à noite.\n\n- [💬 Revisar o PR #1012](assistant-card:a)\n  O Ciclano pediu às 13h22.\n- [Responder o Fulano](assistant-card:b)\n  Deixei a resposta pronta.";
         assert_eq!(split_cited(text), vec![
-            Block::Text("**Bom dia, Jefferson!**\nO build falhou à noite.".into()),
+            Block::Text("**Bom dia, Lia!**\nO build falhou à noite.".into()),
             cited("a", "💬 Revisar o PR #1012", &["O Ciclano pediu às 13h22."]),
             cited("b", "Responder o Fulano", &["Deixei a resposta pronta."]),
         ]);

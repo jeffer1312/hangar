@@ -53,16 +53,16 @@ export function Tap({ onPress, children, style, scale = 0.96, disabled, label, r
   );
 }
 
-/** Botão do mock: `plain` com fundo e fio, `ghost` só texto, `primary` no destaque. */
-export function Button({ label, onPress, kind = 'plain', disabled, busy, icon }: {
-  label: string; onPress: () => void; kind?: 'plain' | 'ghost' | 'primary'; disabled?: boolean; busy?: boolean; icon?: ReactNode;
+/** Botão do mock: `plain` com fundo e fio, `ghost` só texto, `primary` no destaque. O `hitSlop` leva o toque aos 44 pt. */
+export function Button({ label, onPress, kind = 'plain', disabled, busy, icon, hitSlop = 4 }: {
+  label: string; onPress: () => void; kind?: 'plain' | 'ghost' | 'primary'; disabled?: boolean; busy?: boolean; icon?: ReactNode; hitSlop?: number;
 }) {
   const p = usePalette();
   const look = kind === 'primary' ? { backgroundColor: p.acc, borderColor: p.acc }
     : kind === 'ghost' ? { backgroundColor: 'transparent', borderColor: 'transparent' } : { backgroundColor: p.s2, borderColor: p.line2 };
   const color = kind === 'primary' ? p.onAcc : kind === 'ghost' ? (busy ? p.ink : p.sub) : p.ink;
   return (
-    <Tap onPress={onPress} disabled={disabled || busy} label={label} style={[styles.btn, look]}>
+    <Tap onPress={onPress} disabled={disabled || busy} label={label} hitSlop={hitSlop} style={[styles.btn, look]}>
       {busy ? <Spinner size={12} /> : icon}
       <Text style={[styles.btnText, { color }]} numberOfLines={1}>{label}</Text>
     </Tap>

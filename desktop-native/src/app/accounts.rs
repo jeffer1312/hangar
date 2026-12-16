@@ -37,6 +37,8 @@ pub(crate) use proxy_update::{update_available_banner as cliproxy_update_availab
     CardView as CliproxyCardView, adopt_button as cliproxy_adopt_button, adopt_done_banner as cliproxy_adopt_done_banner,
     adopt_running_banner as cliproxy_adopt_running_banner, card_note as cliproxy_card_note, connect_button as cliproxy_connect_button,
     proxy_card_view as cliproxy_card_view};
+pub(crate) use usage::{UsageBarView, UsageQuotaView, UsageRowView, usage_account_row_view, usage_filter_chip,
+    usage_footer_summary, usage_group_header};
 use super::settings::{Page, PageHeader, SettingsPage, segments, settings_alert_banner, settings_box, settings_toolbar};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use gpui_kit::component::menu::DropdownMenu;
@@ -281,6 +283,8 @@ pub(super) struct Accounts {
     pub(super) card_top: bool,
     /// Quando o cartão abriu: as barras dele sobem do zero a partir daí.
     pub(super) card_since: Option<Instant>,
+    /// Filtro de harness ativo no cartão de contas (`None` = todos os harnesses).
+    pub(super) card_filter: Option<String>,
     filter: Filter,
     /// Coluna e sentido escolhidos (`name`, `reset` ou o rótulo da janela); `None` = em uso primeiro. Lida do disco uma vez.
     sort: Option<(String, i8)>,

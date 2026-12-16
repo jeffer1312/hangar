@@ -29,6 +29,7 @@ use crate::routes::AppState;
 const OWNER_ONLY: (&str, &str) = ("assistant_owner_only", "só o dono usa o Assistente");
 const BODY_MAX: usize = 64 * 1024;
 const PAGE: usize = 50;
+const PENDING_IDS_MAX: usize = 1000;
 
 struct Routes {
     st: Arc<AppState>,
@@ -125,6 +126,54 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             Ok(json!(card))
         }
         ("POST", ["cards", id, "approve"]) => approve(routes, id).await,
+        ("POST", ["cards", id, "edit"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Edit {
+                text: String,
+            }
+            let Edit { text } = body(req).await?;
+            let id = (*id).to_owned();
+            let schema = edit_schema(routes, &id).await?;
+            let card = with_store(st, move |store| {
+                store.edit_action_card(&id, &text, |arguments| {
+                    // A mesma conferência da proposta: o texto editado precisa caber na ferramenta.
+                    if let (Some(schema), Some(fields)) = (&schema, arguments.as_object()) {
+                        super::mcp::check_schema(schema, fields).map_err(|e| Error::invalid(format!("O texto não serve para a ferramenta: {e}")))?;
+                    }
+                    super::mcp::checked_preview(arguments).map_err(|()| Error::invalid("O texto ficou grande demais para a prévia do cartão."))
+                })
+            })
+            .await?;
+            st.assistant.mark_changed();
+            Ok(json!(card))
+        }
+        ("GET", ["pendings"]) => with_store(st, move |store| pendings(store, &query)).await,
+        ("POST", ["pendings", id, action @ ("resolve" | "snooze" | "mute")]) => {
+            let (id, action) = ((*id).to_owned(), (*action).to_owned());
+            let until = if action == "snooze" {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Snooze {
+                    until: SnoozeFor,
+                }
+                let Snooze { until } = body(req).await?;
+                Some(snooze_until(until, Utc::now(), &super::round::local_zone()))
+            } else {
+                None
+            };
+            let pending = with_store(st, move |store| {
+                let now = Utc::now();
+                match until {
+                    Some(until) => store.snooze_pending(&id, until, now),
+                    None if action == "mute" => store.mute_pending(&id, now),
+                    None => store.resolve_pending(&id, now),
+                }
+            })
+            .await?;
+            st.assistant.mark_pendings_changed();
+            Ok(json!(pending))
+        }
         ("GET", ["rounds", id]) => {
             let id = (*id).to_owned();
             with_store(st, move |store| Ok(json!(store.round(&id)?))).await
@@ -286,7 +335,41 @@ fn messages(store: &Store, query: &str) -> Result<Value, Error> {
         (None, Some(after)) => store.messages_after(&after, limit)?,
         (before, None) => store.messages(before.as_deref(), limit)?,
     };
-    Ok(json!({"messages": messages}))
+    let cited: Vec<String> = messages.iter().flat_map(|message| message.pendings.iter().cloned()).collect();
+    let pendings = store.pendings(&cited, Utc::now())?;
+    Ok(json!({"messages": messages, "pendings": pendings}))
+}
+
+/// `GET /pendings?ids=a,b`: as destes ids, no estado de agora (o id que não existe fica de fora).
+fn pendings(store: &Store, query: &str) -> Result<Value, Error> {
+    let ids: Vec<String> = form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == "ids")
+        .map(|(_, ids)| ids.split(',').map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect())
+        .unwrap_or_default();
+    if ids.is_empty() || ids.len() > PENDING_IDS_MAX {
+        return Err(Error::invalid(format!("Informe ids com 1 a {PENDING_IDS_MAX} pendências.")));
+    }
+    Ok(json!({"pendings": store.pendings(&ids, Utc::now())?}))
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SnoozeFor {
+    Tomorrow,
+    Week,
+}
+
+/// Amanhã às 09:00 no fuso da máquina, ou daqui a 7 dias. A hora que não existe no fuso (mudança de horário) vira 24 h.
+fn snooze_until(until: SnoozeFor, now: DateTime<Utc>, zone: &chrono_tz::Tz) -> DateTime<Utc> {
+    match until {
+        SnoozeFor::Week => now + chrono::Duration::days(7),
+        SnoozeFor::Tomorrow => {
+            let morning = now.with_timezone(zone).date_naive().succ_opt().and_then(|day| day.and_hms_opt(9, 0, 0));
+            morning
+                .and_then(|at| at.and_local_timezone(*zone).earliest())
+                .map_or_else(|| now + chrono::Duration::days(1), |at| at.with_timezone(&Utc))
+        }
+    }
 }
 
 async fn change(st: &Arc<AppState>, id: &str, next: CardState) -> Result<Value, Error> {
@@ -432,6 +515,22 @@ impl Answer {
             Self::Card(reason) => reason.as_deref(),
             Self::Stale(reason) | Self::Unavailable(reason) => Some(reason),
         }
+    }
+}
+
+/// O `input_schema` da ferramenta do cartão de ação aberto, pela mesma admissão do Aprovar (`assistant_card_stale` ou
+/// `assistant_unavailable` quando não dá). Cartão de tarefa, já usado ou do Hangar: `None`, e o banco decide.
+async fn edit_schema(routes: &Routes, id: &str) -> Result<Option<Value>, Error> {
+    let card = {
+        let id = id.to_owned();
+        with_store(&routes.st, move |store| store.card(&id)).await?
+    };
+    match card.body {
+        CardBody::Action { integration, tool, config_fingerprint, .. } if card.state == CardState::Open && integration != super::mcp::HANGAR => {
+            let (_, tool, _) = admission(&routes.st, &routes.api, &integration, &tool, &config_fingerprint).await?;
+            Ok(Some(tool.input_schema))
+        }
+        _ => Ok(None),
     }
 }
 
