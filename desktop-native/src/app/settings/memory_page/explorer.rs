@@ -95,6 +95,9 @@ pub(super) struct Explorer {
     pub(super) selected: Option<String>,
     pub(super) read: Remote<PlaceRead>,
     pub(super) editor: Option<Entity<TextareaState>>,
+    /// A nota como estava ao abrir "Corrigir": a revisão dela vai na gravação, para uma leitura
+    /// que chegue depois não transformar o texto antigo editado em sobrescrita sem conflito.
+    pub(super) fix_base: Option<Note>,
     pub(super) history: Option<Result<Vec<Note>, String>>,
     pub(super) busy: Option<Busy>,
     /// O servidor disse que o projeto já tem rascunho: a nota espera "Substituir".

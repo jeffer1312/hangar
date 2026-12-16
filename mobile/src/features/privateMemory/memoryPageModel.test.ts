@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MemoryProject } from '@hangar/core';
 import {
-  WRITERS, activityTime, filterProjects, linkState, writerAvailable, writerMode, writerModels, writerOf,
+  WRITERS, activityTime, capFillPercent, filterProjects, linkState, writerAvailable, writerMode, writerModels, writerOf,
 } from './memoryPageModel';
 
 const project = (id: string, label: string, path?: string): MemoryProject =>
@@ -51,4 +51,11 @@ describe('atividade', () => {
     expect(activityTime(new Date(2026, 11, 16, 1, 2).getTime() / 1000, now)).toBe('01:02');
     expect(activityTime(new Date(2026, 11, 15, 23, 0).getTime() / 1000, now)).toBe('ontem');
   });
+});
+
+it('barra do teto do mês: teto zero fica vazia em vez de largura inválida, e gasto acima do teto não passa de cheia', () => {
+  expect(capFillPercent(3, 0)).toBe(0);
+  expect(capFillPercent(0, 0)).toBe(0);
+  expect(capFillPercent(1, 4)).toBe(25);
+  expect(capFillPercent(9, 4)).toBe(100);
 });

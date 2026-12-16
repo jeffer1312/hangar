@@ -32,6 +32,8 @@ export function useMemoryPage(server: Server | null) {
   const [activity, setActivity] = useState<Load<MemoryActivity>>({ kind: 'loading' });
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
+  // Gravações têm contagem própria: uma leitura nova não pode descartar o ajuste que o servidor já confirmou.
+  const writeSeq = useRef(0);
   // Os blocos de dados têm contagem própria: gravar um ajuste não descarta a leitura deles em curso.
   const dataSeq = useRef(0);
 
@@ -87,20 +89,22 @@ export function useMemoryPage(server: Server | null) {
 
   const change = useCallback(async (patch: MemoryConfigChange): Promise<boolean> => {
     if (!server) return false;
-    const id = ++seq.current;
+    const id = ++writeSeq.current;
+    // Leitura que saiu antes da gravação traria o ajuste de antes dela.
+    ++seq.current;
     setBusy(true);
     try {
       const next = await memorySettings(server, patch);
-      if (id !== seq.current) return false;
+      if (id !== writeSeq.current) return false;
       // Só ligar ou desligar muda o que os outros blocos mostram.
       if (config.kind === 'ok' && config.data.enabled === next.enabled) setConfig({ kind: 'ok', data: next });
       else apply(server, next);
       return true;
     } catch (e) {
-      if (id === seq.current) toast.erro(failure(e));
+      if (id === writeSeq.current) toast.erro(failure(e));
       return false;
     } finally {
-      if (id === seq.current) setBusy(false);
+      if (id === writeSeq.current) setBusy(false);
     }
   }, [server, config, apply]);
 

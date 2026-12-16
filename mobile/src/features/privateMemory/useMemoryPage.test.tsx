@@ -46,3 +46,33 @@ it('ajuste que falha não deixa os blocos de dados carregando para sempre, e o "
   expect(h.settings).toHaveBeenCalledTimes(2);
   root.unmount();
 });
+
+it('gravação confirmada entra e solta o "ocupado" mesmo com uma releitura no meio', async () => {
+  // O campo `generation` marca de qual resposta veio o ajuste mostrado.
+  h.settings.mockReset();
+  h.settings.mockResolvedValueOnce({ enabled: true, generation: 1 });
+  let confirm!: (config: unknown) => void;
+  h.settings.mockReturnValueOnce(new Promise((resolve) => { confirm = resolve; }));
+  h.settings.mockResolvedValueOnce({ enabled: true, generation: 2 });
+  h.places.mockResolvedValue({ projects: [] });
+  h.stats.mockResolvedValue({});
+  h.activity.mockResolvedValue({ items: [] });
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  function WriteProbe() {
+    page = useMemoryPage(server);
+    return createElement('span', null, `${page.busy ? 'busy' : 'idle'} ${page.config.kind === 'ok' ? page.config.data.generation : page.config.kind}`);
+  }
+  root.render(createElement(WriteProbe));
+  await vi.waitFor(() => expect(container.textContent).toBe('idle 1'));
+
+  const saved = page.change({ enabled: true, semantic: true });
+  await vi.waitFor(() => expect(container.textContent).toBe('busy 1'));
+  void page.load();
+  await vi.waitFor(() => expect(container.textContent).toBe('busy 2'));
+
+  confirm({ enabled: true, generation: 3 });
+  expect(await saved).toBe(true);
+  await vi.waitFor(() => expect(container.textContent).toBe('idle 3'));
+  root.unmount();
+});

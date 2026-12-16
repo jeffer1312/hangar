@@ -331,8 +331,11 @@ impl Job<'_> {
                 let title = self.store.get(local).ok().map(|note| note.title);
                 let qualified = layer::qualify(which, local);
                 let result = self.note_action(Action::Forget { id, expected_revision, confirm })?;
-                self.changed();
-                self.record(usage::Action::Forget, vec![qualified], title, 1);
+                // Sem confirmação é só a prévia: a nota continua, e o uso dela também.
+                if confirm {
+                    self.changed();
+                    self.record(usage::Action::Forget, vec![qualified], title, 1);
+                }
                 result
             }
             PlaceRequest::Pin { id, pinned, expected_revision } => {

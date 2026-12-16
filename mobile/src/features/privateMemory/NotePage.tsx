@@ -32,7 +32,8 @@ export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId;
   const project = place.startsWith('projeto:');
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
   const [busy, setBusy] = useState(false);
-  const edit = useSheet<true>();
+  // A folha guarda a nota lida ao abrir: depois de um conflito, gravar de novo volta a conflitar em vez de sobrescrever.
+  const edit = useSheet<MemoryNote>();
   const history = useSheet<true>();
   const share = useSheet<true>();
   const seq = useRef(0);
@@ -74,6 +75,7 @@ export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId;
   }
   const { note, file, uses } = load.data;
   const tag = kindTag(note.kind);
+  const opened = edit.value;
   const pin = (pinned: boolean) => void act(async () => {
     const saved = await api!.pin(note, pinned);
     setLoad({ kind: 'ok', data: { ...load.data, note: saved.note } });
@@ -131,7 +133,7 @@ export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId;
       </Group>
       <Group>
         <Row icon="PenLine" accent title={m.mobile_memory_correct()} description={m.mobile_memory_correct_hint()} chevron disabled={busy}
-          onPress={() => edit.show(true)} />
+          onPress={() => edit.show(note)} />
         <Row title={m.mobile_memory_pin()} description={m.mobile_memory_pin_hint()}
           right={<Switch value={note.pinned} label={m.mobile_memory_pin()} disabled={busy} onChange={pin} />} />
         <Row title={m.mobile_memory_history()} chevron disabled={busy}
@@ -144,9 +146,9 @@ export function NotePage({ place, id, name, dir, team }: { place: MemoryPlaceId;
         <HoldBar label={m.mobile_memory_hold_forget()} disabled={busy} onDone={forget} onConfirm={confirmForget} />
         <Foot>{m.mobile_memory_forget_foot()}</Foot>
       </View>
-      {edit.value ? <EditSheet open={edit.open} note={note} busy={busy} onClose={edit.close} onGone={edit.gone}
+      {opened ? <EditSheet open={edit.open} note={opened} busy={busy} onClose={edit.close} onGone={edit.gone}
         onSave={(title, body) => act(async () => {
-          await api!.save(memoryCorrection(note, title, body));
+          await api!.save(memoryCorrection(opened, title, body));
           await read(true);
         }, m.mobile_memory_corrected())} /> : null}
       {history.value ? <HistorySheet open={history.open} onGone={history.gone} load={() => api!.history(note.id)} /> : null}

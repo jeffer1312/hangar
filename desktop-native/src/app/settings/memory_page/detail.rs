@@ -203,11 +203,11 @@ impl Hangar {
     }
 
     fn memory_start_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(body) = self.settings_ui.memory_page.explorer.current().map(|(l, r)| r.map_or(&l.note, |r| &r.note).body.clone()) else { return };
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 14).default_value(body));
+        let Some(base) = self.memory_current_note() else { return };
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 14).default_value(base.body.clone()));
         input.update(cx, |input, cx| input.focus(window, cx));
         let ex = &mut self.settings_ui.memory_page.explorer;
-        (ex.editor, ex.failure) = (Some(input), None);
+        (ex.editor, ex.fix_base, ex.failure) = (Some(input), Some(base), None);
         cx.notify();
     }
 
@@ -225,7 +225,7 @@ impl Hangar {
 
     fn memory_save_fix(&mut self, cx: &mut Context<Self>) {
         let ex = &self.settings_ui.memory_page.explorer;
-        let (Some(editor), Some(note)) = (ex.editor.clone(), self.memory_current_note()) else { return };
+        let (Some(editor), Some(note)) = (ex.editor.clone(), ex.fix_base.clone()) else { return };
         let body = editor.read(cx).value().trim().to_owned();
         if body.is_empty() {
             self.settings_ui.memory_page.explorer.failure = Some(tr("memory_page_fix_empty"));

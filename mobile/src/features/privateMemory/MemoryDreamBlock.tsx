@@ -15,7 +15,7 @@ import { ProgressCard } from '../dream/ProgressCard';
 import type { useDream } from '../dream/useDream';
 import { ChoiceSheet, InputSheet, useSheet } from './MemorySheets';
 import { Foot, Group, Row, Section, StateRow, Switch, Value } from './pageParts';
-import { usd } from './memoryPageModel';
+import { capFillPercent, usd } from './memoryPageModel';
 
 type Dream = ReturnType<typeof useDream>;
 /** "hoje 01:02", como no mock; `at` em segundos Unix. */
@@ -115,7 +115,7 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
             : m.mobile_memory_dream_spent_of({ spent: usd(spent, locale), cap: usd(cap, locale) })}
           below={cap === null ? null : <View style={styles.barBox}>
             <View style={[styles.track, { backgroundColor: p.s3 }]}>
-              <View style={[styles.fill, { backgroundColor: p.acc, width: `${Math.min(100, (spent / cap) * 100)}%` }]} />
+              <View style={[styles.fill, { backgroundColor: p.acc, width: `${capFillPercent(spent, cap)}%` }]} />
             </View>
           </View>} />
         <ApiKeyPickerRow page server={dreamer} feature="memory_dream" title={m.dream_key()} description="" disabled={busy}

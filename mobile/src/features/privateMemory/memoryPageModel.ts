@@ -59,6 +59,11 @@ export function activityTime(at: number, now = new Date()): string {
   return when.toDateString() === now.toDateString() ? hhmm(when) : memoryDayText(at, now);
 }
 
+/** Quanto da barra do teto do mês fica cheio (0 a 100); teto zero deixa a barra vazia, como no desktop. */
+export function capFillPercent(spent: number, cap: number): number {
+  return cap > 0 ? Math.min(100, Math.max(0, (spent / cap) * 100)) : 0;
+}
+
 /** "US$ 3,40" no formato do idioma do app. */
 export function usd(value: number, locale: string): string {
   return new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' }).format(value);
