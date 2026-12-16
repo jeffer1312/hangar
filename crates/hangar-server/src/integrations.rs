@@ -70,6 +70,24 @@ impl IntegrationsService {
         )
     }
 
+    /// Cria o serviço falando com outro Google (`<base>/token`, `<base>/userinfo`), com `client_secret` no lugar do
+    /// segredo do build, para testes com dublê.
+    pub fn with_google_api_base(
+        hangar_dir: &Path,
+        key_store: Arc<dyn SecretKeyStore>,
+        base: &str,
+        client_secret: Option<&str>,
+    ) -> Self {
+        Self::build(
+            hangar_dir,
+            key_store,
+            ClientConfig::default(),
+            hangar_integrations::DEFAULT_STATE_TTL,
+            ApprovalConfig::default(),
+            BuiltinApi::with_google_base(base, client_secret),
+        )
+    }
+
     /// Cria o serviço com parâmetros configuráveis de cliente, OAuth e aprovações.
     pub fn with_options(
         hangar_dir: &Path,

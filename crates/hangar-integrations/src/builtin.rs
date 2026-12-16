@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use rmcp::model::ErrorCode;
 use rmcp::{ServerHandler, ServiceExt};
+use serde::Deserialize;
 use tokio::io::DuplexStream;
 use zeroize::Zeroizing;
 
@@ -15,22 +16,36 @@ use hangar_core::net::http_client;
 use crate::catalog::HangarAppOAuth;
 use crate::client::{ClientError, TokenRefresher};
 use crate::model::BuiltinService;
-use crate::oauth::{OAuthError, TokenResponse};
+use crate::oauth::{OAuthError, TokenResponse, read_bounded_body};
 use crate::registry::IntegrationRegistry;
 use crate::secrets::SecretStore;
 
 const DUPLEX_BUFFER_BYTES: usize = 64 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const GOOGLE_USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
+const MAX_USERINFO_BYTES: usize = 64 * 1024;
+
+/// Prazo da consulta do nome da conta: os clientes dão 30 s ao callback inteiro, e sem rótulo a tempo o Testar
+/// grava depois.
+pub(crate) const ACCOUNT_LABEL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Erro MCP do serviço nativo quando o login caiu; o gerenciador o traduz em [`ClientError::AuthExpired`].
 pub(crate) const AUTH_EXPIRED_CODE: ErrorCode = ErrorCode(-32_041);
 
-/// Cliente HTTP dos serviços nativos, um só para os gerenciadores, e a base da Web API do Slack.
+/// Cliente HTTP dos provedores do app do Hangar (Slack e Google), um só para os gerenciadores, e as bases deles.
 #[derive(Clone)]
 pub struct BuiltinApi {
     http: reqwest::Client,
     /// Outra base no lugar da do provedor (dublê em teste).
     slack_base: Option<String>,
+    google: Option<GoogleDouble>,
+}
+
+/// Google dublê: base do token e do userinfo, e o segredo do cliente no lugar do que vem do build.
+#[derive(Clone)]
+struct GoogleDouble {
+    base: String,
+    client_secret: Option<String>,
 }
 
 /// Token de usuário de uma integração nativa e quem o renova quando o provedor o recusa.
@@ -53,12 +68,30 @@ impl BuiltinApi {
         Self { slack_base: Some(base.into()), ..Self::default() }
     }
 
-    /// Endpoint de token do app do Hangar: o do preset, ou o da base trocada.
-    pub(crate) fn token_url(&self, app: &HangarAppOAuth) -> String {
-        match (app.service, &self.slack_base) {
-            (Some(BuiltinService::Slack), Some(base)) => format!("{base}/oauth.v2.access"),
-            _ => app.token_url.clone(),
+    /// Fala com um Google dublê em `base` (`{base}/token`, `{base}/userinfo`), com `client_secret` no lugar do
+    /// segredo do build (`None` simula o build sem ele).
+    pub fn with_google_base(base: impl Into<String>, client_secret: Option<&str>) -> Self {
+        let google = GoogleDouble { base: base.into(), client_secret: client_secret.map(str::to_owned) };
+        Self { google: Some(google), ..Self::default() }
+    }
+
+    /// O app do Hangar como o login o usa: o do preset, ou o endpoint de token (e, no Google, o segredo) do dublê.
+    pub(crate) fn login_app(&self, mut app: HangarAppOAuth) -> HangarAppOAuth {
+        match (app.service, &self.slack_base, &self.google) {
+            (Some(BuiltinService::Slack), Some(base), _) => app.token_url = format!("{base}/oauth.v2.access"),
+            (None, _, Some(google)) => {
+                app.token_url = format!("{}/token", google.base);
+                app.client_secret.clone_from(&google.client_secret);
+            }
+            _ => {}
         }
+        app
+    }
+
+    fn google_userinfo_url(&self) -> String {
+        self.google
+            .as_ref()
+            .map_or_else(|| GOOGLE_USERINFO_URL.to_owned(), |google| format!("{}/userinfo", google.base))
     }
 }
 
@@ -71,7 +104,7 @@ impl Default for BuiltinApi {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
         });
-        Self { http, slack_base: None }
+        Self { http, slack_base: None, google: None }
     }
 }
 
@@ -141,6 +174,43 @@ pub(crate) async fn save_account_label(
         Ok(Some(Err(error))) => tracing::warn!(%error, "não deu para gravar o nome da conta"),
         Err(error) => tracing::warn!(%error, "não deu para conferir o token antes de gravar o nome da conta"),
     }
+}
+
+/// E-mail da conta Google dona do token, pelo userinfo do OpenID, com prazo curto; `None` quando o Google não o
+/// informa a tempo, porque o rótulo é só exibição e o login vale sem ele.
+pub(crate) async fn google_account_label(api: &BuiltinApi, access_token: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct UserInfo {
+        #[serde(default)]
+        email: Option<String>,
+    }
+    let response = api
+        .http
+        .get(api.google_userinfo_url())
+        .bearer_auth(access_token)
+        .timeout(ACCOUNT_LABEL_TIMEOUT)
+        .send()
+        .await;
+    let response = match response {
+        Ok(response) if response.status().is_success() => response,
+        Ok(response) => {
+            tracing::warn!(status = response.status().as_u16(), "userinfo do Google recusou; a conta fica sem nome");
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "userinfo do Google falhou; a conta fica sem nome");
+            return None;
+        }
+    };
+    let info = read_bounded_body(response, MAX_USERINFO_BYTES)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<UserInfo>(&bytes).ok());
+    let email = info.and_then(|info| info.email).map(|email| email.trim().to_owned()).filter(|email| !email.is_empty());
+    if email.is_none() {
+        tracing::warn!("userinfo do Google sem e-mail legível; a conta fica sem nome");
+    }
+    email
 }
 
 /// Separador dos escopos na URL de autorização do app do Hangar.

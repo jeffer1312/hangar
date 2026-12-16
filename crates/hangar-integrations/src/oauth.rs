@@ -18,7 +18,9 @@ use zeroize::Zeroizing;
 
 use hangar_core::net::http_client;
 
-use crate::builtin::{self, BuiltinApi, BuiltinAuth, builtin_account, save_account_label};
+use crate::builtin::{
+    self, ACCOUNT_LABEL_TIMEOUT, BuiltinApi, BuiltinAuth, builtin_account, google_account_label, save_account_label,
+};
 use crate::catalog::{HangarAppOAuth, find_preset, is_google_workspace_client};
 use crate::client::{ClientError, TokenRefresher};
 use crate::model::{
@@ -35,13 +37,12 @@ pub const DEFAULT_STATE_TTL: Duration = Duration::from_secs(600);
 
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const PROBE_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
-// Os clientes dão 30 s ao callback inteiro; sem rótulo a tempo, o Testar grava depois.
-const ACCOUNT_LABEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_URL_BYTES: usize = 4096;
 const MAX_OAUTH_RESPONSE_BYTES: usize = 256 * 1024;
 const GOOGLE_ISSUER: &str = "https://accounts.google.com";
 const GOOGLE_AUTHORIZE_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
+const GOOGLE_APP_WITHOUT_SECRET: &str = "este build não tem o app do Google; use o (projeto próprio)";
 
 /// Origem do cliente que iniciou o fluxo OAuth (define política de `redirect_uri` e handoff).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +137,8 @@ struct PendingAuth {
     is_dcr: bool,
     /// Serviço do app do Hangar; ausente no login de um MCP.
     hangar_app: Option<BuiltinService>,
+    /// App do Hangar no Google: o nome da conta sai do userinfo depois da troca.
+    google_account: bool,
     created_at: Instant,
 }
 
@@ -295,20 +298,26 @@ impl OAuthManager {
             .ok_or_else(|| OAuthError::NotFound(integration_id.to_owned()))?;
         let target = self.login_target(&config)?;
         let config_fp = config_fingerprint(&config);
+        let google_account = matches!(&target, LoginTarget::HangarApp(app) if app.service.is_none());
         let (redirect, authorization_endpoint, token_endpoint, resource_uri, creds, scope_param, hangar_app) =
             match target {
-                // O retorno hangar:// cai no app do aparelho que abriu o login: nenhum aparelho precisa do desktop.
                 LoginTarget::HangarApp(app) => (
-                    ResolvedRedirect {
-                        redirect_uri: app.redirect_uri,
-                        handoff_reason: None,
+                    match app.service {
+                        // O retorno hangar:// cai no app do aparelho que abriu o login: nenhum aparelho precisa do
+                        // desktop.
+                        Some(_) => ResolvedRedirect {
+                            redirect_uri: app.redirect_uri,
+                            handoff_reason: None,
+                        },
+                        // Cliente Desktop do Google: só aceita o loopback do computador servidor.
+                        None => resolve_redirect(&config, &input)?,
                     },
                     app.authorize_url,
                     app.token_url,
                     None,
                     ClientCredentials {
                         client_id: app.client_id,
-                        client_secret: None,
+                        client_secret: app.client_secret.map(Zeroizing::new),
                         scopes: app.scopes,
                         persist_client_id: false,
                         is_dcr: false,
@@ -385,6 +394,7 @@ impl OAuthManager {
             persist_client_id: creds.persist_client_id,
             is_dcr: creds.is_dcr,
             hangar_app,
+            google_account,
             created_at: Instant::now(),
         };
         {
@@ -483,6 +493,7 @@ impl OAuthManager {
             };
             (service, auth)
         });
+        let google_token = entry.google_account.then(|| Zeroizing::new(token.access_token.clone()));
 
         let expires_at = compute_expires_at(token.expires_in);
         let fallback_scope = (!entry.scopes.is_empty()).then(|| entry.scopes.join(" "));
@@ -554,6 +565,10 @@ impl OAuthManager {
             };
             save_account_label(Arc::clone(&self.registry), &self.secrets, &integration_id, used, label).await;
         }
+        if let Some(token) = google_token {
+            let label = google_account_label(&self.builtin, &token).await;
+            save_account_label(Arc::clone(&self.registry), &self.secrets, &integration_id, token, label).await;
+        }
 
         Ok(OAuthCallbackResult {
             integration_id,
@@ -597,7 +612,7 @@ impl OAuthManager {
         }
 
         let (client_id, client_secret) = match (&target, &config.auth) {
-            (LoginTarget::HangarApp(app), _) => (app.client_id.clone(), None),
+            (LoginTarget::HangarApp(app), _) => (app.client_id.clone(), app.client_secret.clone().map(Zeroizing::new)),
             (_, AuthConfig::None | AuthConfig::Bearer | AuthConfig::OAuthHangarApp) => {
                 return Err(OAuthError::UnsupportedAuth);
             }
@@ -794,14 +809,20 @@ impl OAuthManager {
             (Transport::RemoteHttp { url, .. }, AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. }) => {
                 Ok(LoginTarget::Mcp(url))
             }
-            (Transport::Builtin { .. }, AuthConfig::OAuthHangarApp) => {
-                let mut app = config
+            (Transport::Builtin { .. } | Transport::RemoteHttp { .. }, AuthConfig::OAuthHangarApp) => {
+                let builtin = matches!(config.transport, Transport::Builtin { .. });
+                let app = config
                     .preset
                     .as_deref()
                     .and_then(find_preset)
                     .and_then(|preset| preset.hangar_app.clone())
+                    .filter(|app| app.service.is_some() == builtin)
                     .ok_or(OAuthError::UnsupportedAuth)?;
-                app.token_url = self.builtin.token_url(&app);
+                let app = self.builtin.login_app(app);
+                // O cliente Desktop do Google exige o segredo na troca e na renovação.
+                if app.service.is_none() && app.client_secret.is_none() {
+                    return Err(OAuthError::Validation(GOOGLE_APP_WITHOUT_SECRET.into()));
+                }
                 Ok(LoginTarget::HangarApp(app))
             }
             _ => Err(OAuthError::UnsupportedAuth),
@@ -2477,6 +2498,7 @@ mod tests {
                 persist_client_id: true,
                 is_dcr: true,
                 hangar_app: None,
+                google_account: false,
                 created_at: tokio::time::Instant::now(),
             },
         );

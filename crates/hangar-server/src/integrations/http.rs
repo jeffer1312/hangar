@@ -1412,6 +1412,12 @@ async fn test_integration(state: &AppState, id: &str) -> Response {
             }
             Err(err) => return client_error(state, id, err),
         },
+        // Google pelo app do Hangar: o MCP já conferiu o token; o e-mail só falta se o userinfo falhou no login.
+        Transport::RemoteHttp { .. }
+            if matches!(config.auth, AuthConfig::OAuthHangarApp) && config.account_label.is_none() =>
+        {
+            state.integrations.clients.google_account_label(&config).await
+        }
         _ => config.account_label.clone(),
     };
     state.integrations.clear_error(id);

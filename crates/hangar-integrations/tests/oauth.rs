@@ -4055,3 +4055,277 @@ async fn late_auth_test_of_an_older_login_does_not_overwrite_the_newer_account_n
     clients.builtin_account(&cfg, BuiltinService::Slack).await.unwrap();
     assert_eq!(env.registry.get("slack").unwrap().unwrap().account_label.as_deref(), Some("Antiga · eu"));
 }
+
+
+// --- Login pelo app do Hangar no Google (cliente Desktop: PKCE e segredo do build) ---
+
+const GOOGLE_APP_CLIENT_ID: &str = "123595455308-mrm9h12j0gfe5n1mn4jmrpccokckhrbr.apps.googleusercontent.com";
+const GOOGLE_APP_SECRET: &str = "segredo-do-cliente-google";
+const GOOGLE_LOOPBACK: &str = "http://127.0.0.1:8765/api/integrations/oauth/callback";
+const GMAIL_APP_SCOPES: &str = "openid https://www.googleapis.com/auth/userinfo.email \
+https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose";
+
+fn gmail_app_config(id: &str) -> IntegrationConfig {
+    let mut config = remote_config(
+        id,
+        "https://gmailmcp.googleapis.com/mcp/v1self".to_owned(),
+        Some("google-gmail-app"),
+        AuthConfig::OAuthHangarApp,
+    );
+    config.name = "Gmail".to_owned();
+    config
+}
+
+#[derive(Default)]
+struct FakeGoogle {
+    token_forms: Vec<HashMap<String, String>>,
+    userinfo_bearers: Vec<String>,
+    refresh_revoked: bool,
+    userinfo_down: bool,
+}
+
+type FakeGoogleState = Arc<std::sync::Mutex<FakeGoogle>>;
+
+/// Formato da documentação do Google: a troca traz `refresh_token` e `id_token`; a renovação, em geral, não traz
+/// refresh novo; refresh revogado é HTTP 400 `invalid_grant`.
+async fn fake_google_token(State(state): State<FakeGoogleState>, body: Bytes) -> Response {
+    let form: HashMap<String, String> = form_urlencoded::parse(&body).into_owned().collect();
+    let mut google = state.lock().unwrap();
+    google.token_forms.push(form.clone());
+    let refused = |error: &str| json_response(StatusCode::BAD_REQUEST, json!({ "error": error, "error_description": "Bad Request" }));
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") if form.get("code").map(String::as_str) == Some("google-code") => json_response(
+            StatusCode::OK,
+            json!({
+                "access_token": "ya29.primeiro",
+                "expires_in": 3599,
+                "refresh_token": "1//refresh-google",
+                "scope": GMAIL_APP_SCOPES,
+                "token_type": "Bearer",
+                "id_token": "eyJhbGciOiJSUzI1NiJ9.e30.assinatura"
+            }),
+        ),
+        Some("refresh_token") if google.refresh_revoked => json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_grant", "error_description": "Token has been expired or revoked." }),
+        ),
+        Some("refresh_token") => json_response(
+            StatusCode::OK,
+            json!({ "access_token": "ya29.renovado", "expires_in": 3599, "scope": GMAIL_APP_SCOPES, "token_type": "Bearer" }),
+        ),
+        Some("authorization_code") => refused("invalid_grant"),
+        _ => refused("unsupported_grant_type"),
+    }
+}
+
+async fn fake_google_userinfo(State(state): State<FakeGoogleState>, request: Request) -> Response {
+    let bearer = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let mut google = state.lock().unwrap();
+    google.userinfo_bearers.push(bearer);
+    if google.userinfo_down {
+        return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "backend_error" }));
+    }
+    json_response(
+        StatusCode::OK,
+        json!({ "sub": "1098", "email": "pessoa@gmail.com", "email_verified": true, "picture": "https://lh3.googleusercontent.com/a/x" }),
+    )
+}
+
+async fn spawn_fake_google() -> (String, FakeGoogleState) {
+    let state = FakeGoogleState::default();
+    let app = Router::new()
+        .route("/token", post(fake_google_token))
+        .route("/userinfo", get(fake_google_userinfo))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), state)
+}
+
+fn google_app_manager(env: &TestEnv, base: &str, secret: Option<&str>) -> OAuthManager {
+    OAuthManager::new(env.registry.clone(), env.secrets.clone()).with_builtin_api(BuiltinApi::with_google_base(base, secret))
+}
+
+/// Inicia o login no desktop e devolve (`state`, `code_challenge`) da URL de autorização.
+async fn start_google_app_login(oauth: &OAuthManager, id: &str) -> (String, String) {
+    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth.start(id, start_input(OAuthOrigin::Desktop)).await.unwrap() else {
+        panic!("esperava OpenUrl no desktop");
+    };
+    let params = query_params(&authorize_url);
+    (params["state"].clone(), params["code_challenge"].clone())
+}
+
+async fn google_app_logged_in(id: &str) -> (TestEnv, OAuthManager, FakeGoogleState, String) {
+    let (base, google) = spawn_fake_google().await;
+    let env = TestEnv::new();
+    env.registry.create(gmail_app_config(id)).unwrap();
+    let oauth = google_app_manager(&env, &base, Some(GOOGLE_APP_SECRET));
+    let (state, _) = start_google_app_login(&oauth, id).await;
+    oauth.handle_callback(&state, Some("google-code"), None, None).await.unwrap();
+    (env, oauth, google, base)
+}
+
+#[tokio::test]
+async fn google_app_start_asks_the_hangar_client_for_offline_consent_through_the_loopback() {
+    let (base, _google) = spawn_fake_google().await;
+    let env = TestEnv::new();
+    env.registry.create(gmail_app_config("gmail")).unwrap();
+    let oauth = google_app_manager(&env, &base, Some(GOOGLE_APP_SECRET));
+
+    let OAuthStartOutcome::OpenUrl { authorize_url, redirect_uri } =
+        oauth.start("gmail", start_input(OAuthOrigin::Desktop)).await.unwrap()
+    else {
+        panic!("esperava OpenUrl no desktop");
+    };
+    assert_eq!(redirect_uri, GOOGLE_LOOPBACK);
+    let (endpoint, _) = authorize_url.split_once('?').unwrap();
+    assert_eq!(endpoint, "https://accounts.google.com/o/oauth2/v2/auth");
+    assert!(
+        authorize_url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2Fapi%2Fintegrations%2Foauth%2Fcallback"),
+        "{authorize_url}"
+    );
+    let params = query_params(&authorize_url);
+    assert_eq!(params["client_id"], GOOGLE_APP_CLIENT_ID);
+    assert_eq!(params["scope"], GMAIL_APP_SCOPES, "escopos do Google separados por espaço");
+    assert_eq!(params["response_type"], "code");
+    assert_eq!(params["access_type"], "offline");
+    assert_eq!(params["prompt"], "consent");
+    assert_eq!(params["code_challenge_method"], "S256");
+    assert_eq!(params["code_challenge"].len(), 43);
+    assert!(!params.contains_key("resource"), "{authorize_url}");
+    assert!(!authorize_url.contains(GOOGLE_APP_SECRET), "o segredo só vai na troca");
+
+    for origin in [OAuthOrigin::Mobile, OAuthOrigin::RemoteDesktop] {
+        let outcome = oauth.start("gmail", start_input(origin)).await.unwrap();
+        let OAuthStartOutcome::HandoffDesktop { redirect_uri, .. } = outcome else {
+            panic!("{origin:?}: o Google só volta ao loopback do computador servidor");
+        };
+        assert_eq!(redirect_uri, GOOGLE_LOOPBACK);
+    }
+}
+
+#[tokio::test]
+async fn google_app_callback_exchanges_with_the_build_secret_and_names_the_account_by_its_email() {
+    let (base, google) = spawn_fake_google().await;
+    let env = TestEnv::new();
+    let cfg = gmail_app_config("gmail");
+    env.registry.create(cfg.clone()).unwrap();
+    let oauth = google_app_manager(&env, &base, Some(GOOGLE_APP_SECRET));
+
+    let (state, challenge) = start_google_app_login(&oauth, "gmail").await;
+    let result = oauth.handle_callback(&state, Some("google-code"), None, None).await.unwrap();
+    assert_eq!(result.status, IntegrationStatus::Ready);
+
+    let form = google.lock().unwrap().token_forms[0].clone();
+    assert_eq!(form["grant_type"], "authorization_code");
+    assert_eq!(form["code"], "google-code");
+    assert_eq!(form["client_id"], GOOGLE_APP_CLIENT_ID);
+    assert_eq!(form["client_secret"], GOOGLE_APP_SECRET);
+    assert_eq!(form["redirect_uri"], GOOGLE_LOOPBACK);
+    let verifier_hash = URL_SAFE_NO_PAD.encode(digest(&SHA256, form["code_verifier"].as_bytes()).as_ref());
+    assert_eq!(verifier_hash, challenge, "PKCE S256 confere com o desafio enviado");
+    assert!(!form.contains_key("resource"));
+
+    let stored = env.secrets.get("gmail").await.unwrap().unwrap();
+    let tokens = stored.oauth.as_ref().unwrap();
+    assert_eq!(tokens.access_token.as_str(), "ya29.primeiro");
+    assert_eq!(tokens.refresh_token.as_deref().map(String::as_str), Some("1//refresh-google"));
+    assert_eq!(tokens.token_type.as_deref(), Some("Bearer"));
+    assert_eq!(tokens.scope.as_deref(), Some(GMAIL_APP_SCOPES));
+    assert_eq!(tokens.resource, None);
+    assert!(tokens.expires_at.is_some());
+    assert!(tokens.registered_client_secret.is_none() && stored.client_secret.is_none(), "o segredo vem do build, não do cofre");
+    assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::Ready);
+
+    assert_eq!(google.lock().unwrap().userinfo_bearers, vec!["Bearer ya29.primeiro".to_owned()]);
+    let saved = env.registry.get("gmail").unwrap().unwrap();
+    assert_eq!(saved.account_label.as_deref(), Some("pessoa@gmail.com"));
+}
+
+#[tokio::test]
+async fn google_app_refresh_keeps_the_refresh_token_and_a_revoked_one_asks_to_reconnect() {
+    let (env, oauth, google, _) = google_app_logged_in("gmail").await;
+    let cfg = env.registry.get("gmail").unwrap().unwrap();
+
+    assert_eq!(oauth.refresh_access_token("gmail").await.unwrap(), "ya29.renovado");
+    let form = google.lock().unwrap().token_forms.last().cloned().unwrap();
+    assert_eq!(form["grant_type"], "refresh_token");
+    assert_eq!(form["refresh_token"], "1//refresh-google");
+    assert_eq!(form["client_id"], GOOGLE_APP_CLIENT_ID);
+    assert_eq!(form["client_secret"], GOOGLE_APP_SECRET);
+    assert!(!form.contains_key("resource"));
+    let tokens = env.secrets.get("gmail").await.unwrap().unwrap().oauth.unwrap();
+    assert_eq!(tokens.access_token.as_str(), "ya29.renovado");
+    assert_eq!(
+        tokens.refresh_token.as_deref().map(String::as_str),
+        Some("1//refresh-google"),
+        "sem refresh novo na resposta, o antigo fica"
+    );
+
+    google.lock().unwrap().refresh_revoked = true;
+    let err = oauth.refresh_access_token("gmail").await.unwrap_err();
+    assert!(matches!(err, OAuthError::InvalidGrant(_)), "{err:?}");
+    let shown = err.to_string();
+    assert!(!shown.contains("1//refresh-google") && !shown.contains(GOOGLE_APP_SECRET), "{shown}");
+    let stored = env.secrets.get("gmail").await.unwrap().unwrap();
+    assert!(stored.oauth.as_ref().unwrap().auth_expired);
+    assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::AuthExpired, "a tela mostra Reconectar");
+}
+
+#[tokio::test]
+async fn google_app_login_works_without_userinfo_and_the_test_fills_the_email_later() {
+    let (base, google) = spawn_fake_google().await;
+    google.lock().unwrap().userinfo_down = true;
+    let env = TestEnv::new();
+    let cfg = gmail_app_config("gmail");
+    env.registry.create(cfg.clone()).unwrap();
+    let oauth = Arc::new(google_app_manager(&env, &base, Some(GOOGLE_APP_SECRET)));
+    let (state, _) = start_google_app_login(&oauth, "gmail").await;
+
+    let result = oauth.handle_callback(&state, Some("google-code"), None, None).await.unwrap();
+    assert_eq!(result.status, IntegrationStatus::Ready, "userinfo fora do ar não derruba o login");
+    let stored = env.secrets.get("gmail").await.unwrap().unwrap();
+    assert_eq!(compute_status(&cfg, Some(&stored)), IntegrationStatus::Ready);
+    assert_eq!(env.registry.get("gmail").unwrap().unwrap().account_label, None);
+
+    // Segunda chance no Testar.
+    google.lock().unwrap().userinfo_down = false;
+    let clients = env.client_manager(oauth).with_builtin_api(BuiltinApi::with_google_base(&base, Some(GOOGLE_APP_SECRET)));
+    let cfg = env.registry.get("gmail").unwrap().unwrap();
+    assert_eq!(clients.google_account_label(&cfg).await.as_deref(), Some("pessoa@gmail.com"));
+    assert_eq!(env.registry.get("gmail").unwrap().unwrap().account_label.as_deref(), Some("pessoa@gmail.com"));
+    assert_eq!(google.lock().unwrap().userinfo_bearers.last().map(String::as_str), Some("Bearer ya29.primeiro"));
+}
+
+#[tokio::test]
+async fn google_app_in_a_build_without_the_secret_points_to_the_own_project() {
+    let (base, google) = spawn_fake_google().await;
+    let env = TestEnv::new();
+    env.registry.create(gmail_app_config("gmail")).unwrap();
+    let oauth = google_app_manager(&env, &base, None);
+
+    let err = oauth.start("gmail", start_input(OAuthOrigin::Desktop)).await.unwrap_err();
+    assert!(err.to_string().contains("este build não tem o app do Google; use o (projeto próprio)"), "{err}");
+
+    // Integração já conectada por um build com o segredo: a renovação diz o mesmo e não chega ao Google.
+    env.secrets
+        .update_with("gmail", |slot| {
+            slot.get_or_insert_with(IntegrationSecrets::default).oauth = Some(OAuthTokens {
+                access_token: Zeroizing::new("ya29.antigo".to_owned()),
+                refresh_token: Some(Zeroizing::new("1//refresh-antigo".to_owned())),
+                ..OAuthTokens::default()
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let err = TokenRefresher::refresh(&oauth, "gmail").await.unwrap_err();
+    assert!(err.to_string().contains("use o (projeto próprio)"), "{err}");
+    assert!(google.lock().unwrap().token_forms.is_empty(), "sem segredo, nada vai ao Google");
+}

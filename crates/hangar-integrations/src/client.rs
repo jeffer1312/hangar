@@ -343,6 +343,24 @@ impl McpClientManager {
         Ok(account)
     }
 
+    /// E-mail da conta Google de uma integração pelo app do Hangar, lido no userinfo com o token do cofre e gravado se
+    /// ele ainda for o atual; `None` sem token ou sem resposta do Google, porque o rótulo é só exibição.
+    pub async fn google_account_label(&self, config: &IntegrationConfig) -> Option<String> {
+        let secrets = match self.inner.secrets.get(&config.id).await {
+            Ok(secrets) => secrets?,
+            Err(error) => {
+                tracing::warn!(%error, "não deu para ler o token para o nome da conta Google");
+                return None;
+            }
+        };
+        let token = resolve_http_auth_header(&config.auth, config_fingerprint(config), &secrets, None).ok()??;
+        let token = Zeroizing::new(token);
+        let label = crate::builtin::google_account_label(&self.inner.builtin, &token).await?;
+        let registry = self.inner.registry.clone();
+        save_account_label(registry, &self.inner.secrets, &config.id, token, Some(label.clone())).await;
+        Some(label)
+    }
+
     /// Lista os `integration_id` com conexão atualmente ativa em memória.
     pub fn running_ids(&self) -> Vec<String> {
         let slots = self

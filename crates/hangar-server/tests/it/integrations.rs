@@ -179,10 +179,13 @@ async fn spawn_test_server_in_dir(
     dir: TempDir,
     secret_keys: Arc<dyn SecretKeyStore>,
 ) -> TestServer {
+    let (state, _launched_urls) = build_isolated_state(&dir, config("127.0.0.1"), secret_keys);
+    serve_isolated_state(dir, state).await
+}
+
+async fn serve_isolated_state(dir: TempDir, state: AppState) -> TestServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let cfg = config("127.0.0.1");
-    let (state, _launched_urls) = build_isolated_state(&dir, cfg, secret_keys);
     let state = Arc::new(state);
     let app = hangar_server::routes::router(state.clone())
         .into_make_service_with_connect_info::<SocketAddr>();
@@ -736,6 +739,118 @@ async fn integrations_google_app_keeps_its_login_and_address() {
     let stored = srv.state.integrations.registry.get("gmail").unwrap().unwrap();
     assert_eq!(stored.preset.as_deref(), Some("google-gmail-app"));
     assert_eq!(stored.auth, hangar_integrations::AuthConfig::OAuthHangarApp);
+}
+
+/// Google dublê da troca do código e do userinfo; devolve a base e os formulários recebidos no `/token`.
+async fn spawn_fake_google() -> (String, Arc<StdMutex<Vec<String>>>) {
+    let forms = Arc::new(StdMutex::new(Vec::new()));
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|State(forms): State<Arc<StdMutex<Vec<String>>>>, body: Bytes| async move {
+                forms.lock().unwrap().push(String::from_utf8_lossy(&body).into_owned());
+                google_json(json!({
+                    "access_token": "ya29.servidor",
+                    "expires_in": 3599,
+                    "refresh_token": "1//refresh-servidor",
+                    "scope": "openid https://www.googleapis.com/auth/userinfo.email",
+                    "token_type": "Bearer"
+                }))
+            }),
+        )
+        .route(
+            "/userinfo",
+            get(|| async { google_json(json!({ "sub": "1", "email": "dono@gmail.com", "email_verified": true })) }),
+        )
+        .with_state(forms.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), forms)
+}
+
+fn google_json(body: Value) -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+}
+
+#[tokio::test]
+async fn integrations_google_app_logs_in_through_this_machine_loopback_with_the_hangar_client() {
+    let (google_base, token_forms) = spawn_fake_google().await;
+    let dir = tempfile::tempdir().unwrap();
+    let keys: Arc<dyn SecretKeyStore> = Arc::new(MemoryKeyStore::new());
+    let (mut state, _) = build_isolated_state(&dir, config("127.0.0.1"), keys.clone());
+    state.integrations = Arc::new(IntegrationsService::with_google_api_base(
+        dir.path(),
+        keys,
+        &google_base,
+        Some("segredo-google"),
+    ));
+    state.hub = Arc::new(ListHub::with_feeds(state.vault_requests.feed(), state.integrations.approvals.feed()));
+    let srv = serve_isolated_state(dir, state).await;
+
+    let create = json!({
+        "id": "gmail", "name": "Gmail", "preset": "google-gmail-app",
+        "transport": { "kind": "remote_http", "url": "https://gmailmcp.googleapis.com/mcp/v1self" },
+        "auth": { "kind": "oauth_hangar_app" }
+    });
+    let (status, _, raw) = call_owner(srv.addr, Method::POST, "/api/integrations", Some(create)).await;
+    assert_eq!(status, 201, "{raw}");
+
+    let (status, body, raw) = call_owner(
+        srv.addr,
+        Method::POST,
+        "/api/integrations/gmail/oauth/start",
+        Some(json!({ "origin_client": "mobile" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{raw}");
+    assert_eq!(body["mode"], "handoff_desktop", "o Google só volta ao computador servidor");
+
+    let start = json!({ "origin_client": "desktop" });
+    let (status, body, raw) = call_owner(srv.addr, Method::POST, "/api/integrations/gmail/oauth/start", Some(start)).await;
+    assert_eq!(status, 200, "{raw}");
+    assert_eq!(body["mode"], "open_url");
+    let loopback = format!("http://127.0.0.1:{}/api/integrations/oauth/callback", srv.addr.port());
+    assert_eq!(body["redirect_uri"], loopback.as_str());
+    let url = body["authorize_url"].as_str().unwrap();
+    assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"), "{url}");
+    for part in [
+        "client_id=123595455308-mrm9h12j0gfe5n1mn4jmrpccokckhrbr.apps.googleusercontent.com",
+        "scope=openid+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly",
+        &format!("redirect_uri=http%3A%2F%2F127.0.0.1%3A{}%2Fapi%2Fintegrations%2Foauth%2Fcallback", srv.addr.port()),
+        "access_type=offline",
+        "code_challenge_method=S256",
+    ] {
+        assert!(url.contains(part), "{part}: {url}");
+    }
+    assert!(!raw.contains("segredo-google"), "o segredo do cliente nunca sai na resposta");
+
+    let oauth_state = form_urlencoded::parse(url.split_once('?').unwrap().1.as_bytes())
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("code", "google-code")
+        .append_pair("state", &oauth_state)
+        .finish();
+    let callback = client()
+        .get(format!("http://{}/api/integrations/oauth/callback?{query}", srv.addr))
+        .header(header::ACCEPT, "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(callback.status(), 200);
+    let form: std::collections::HashMap<String, String> =
+        form_urlencoded::parse(token_forms.lock().unwrap()[0].as_bytes()).into_owned().collect();
+    assert_eq!(form["client_secret"], "segredo-google");
+    assert_eq!(form["redirect_uri"], loopback);
+
+    let (status, list, raw) = call_owner(srv.addr, Method::GET, "/api/integrations", None).await;
+    assert_eq!(status, 200, "{raw}");
+    let view = list["integrations"].as_array().unwrap().iter().find(|e| e["id"] == "gmail").unwrap();
+    assert_eq!(view["status"], "ready", "{view}");
+    assert_eq!(view["account_label"], "dono@gmail.com", "{view}");
+    assert!(!raw.contains("ya29.servidor") && !raw.contains("1//refresh-servidor") && !raw.contains("segredo-google"));
 }
 
 #[tokio::test]
