@@ -907,13 +907,20 @@ fn catalog_exposes_all_16_presets_with_expected_urls_auth_and_guides() {
                 );
             }
             if id.starts_with("google-") && !id.ends_with("-app") {
-                assert!(joined.contains("is_agentic") && joined.contains("@gmail.com"));
-                assert!(joined.contains("7 dias"));
                 assert!(
-                    joined.contains("Público-alvo")
-                        && joined.contains("Usuários de teste")
-                        && joined.contains("Adicionar usuários"),
-                    "guia Google de {id} deve orientar cadastro em Usuários de teste"
+                    joined.contains("App para computador")
+                        && joined.contains("Usar este cliente para um agente com tecnologia de IA"),
+                    "guia Google de {id} deve orientar o cliente para computador com a opção de agente"
+                );
+                assert!(
+                    joined.contains("Público-alvo") && joined.contains("Em produção") && joined.contains("7 dias"),
+                    "guia Google de {id} deve publicar em produção, fora do vencimento de 7 dias do modo de teste"
+                );
+                assert!(joined.contains("não verificou"), "guia Google de {id} deve antecipar o aviso de app não verificado");
+                assert_eq!(
+                    guide.video_url.as_deref(),
+                    Some("https://hangar.dev.br/assets/media/google-projeto-proprio-v1.mp4"),
+                    "guia Google de {id} deve trazer o vídeo"
                 );
             }
             if id == "slack" {
@@ -1120,6 +1127,13 @@ fn catalog_for_port_fills_this_machine_redirect_in_loopback_guides() {
     let presets = catalog_for_port(8765);
     let guide = |id: &str| presets.iter().find(|p| p.id == id).and_then(|p| p.setup_guide.clone());
     let gmail = guide("google-gmail").unwrap();
+    assert_eq!(
+        serde_json::to_value(&gmail).expect("serializar guia")["video_url"],
+        "https://hangar.dev.br/assets/media/google-projeto-proprio-v1.mp4",
+        "o /catalog leva o vídeo aos clientes"
+    );
+    let github = serde_json::to_value(guide("github").unwrap()).expect("serializar guia");
+    assert!(github.get("video_url").is_none(), "guia sem vídeo não manda o campo: {github}");
     assert_eq!(
         gmail.redirect_uri.as_deref(),
         Some("http://127.0.0.1:8765/api/integrations/oauth/callback")

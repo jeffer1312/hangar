@@ -138,7 +138,14 @@ export function IntegrationDetailSheet({
     return () => { toolsVersionRef.current += 1; };
   }, [refreshTools]);
 
-  const hangarApp = view.transport.kind === 'builtin' && view.auth.kind === 'oauth_hangar_app';
+  const hangarApp = view.auth.kind === 'oauth_hangar_app';
+  // Google esperando login: no projeto próprio, o aviso dos 7 dias do modo Testing quando venceu; no app do Hangar,
+  // o do "app não verificado" e a saída pelo projeto próprio quando o Google recusa.
+  const googleHint = !view.preset?.startsWith('google-')
+    ? null
+    : hangarApp
+      ? view.status === 'auth_required' || view.status === 'auth_expired' ? m.integrations_google_app_warning() : null
+      : view.status === 'auth_expired' ? m.integrations_google_testing_hint() : null;
   const supportsOAuth = supportsIntegrationOAuth(view);
   const unknownKind = isUnknownIntegration(view);
 
@@ -379,9 +386,7 @@ export function IntegrationDetailSheet({
       </MachineGroup>
 
       {view.last_error ? <Notice text={view.last_error} error /> : null}
-      {view.preset?.startsWith('google-') && view.status === 'auth_expired'
-        ? <InfoNotice text={m.integrations_google_testing_hint()} />
-        : null}
+      {googleHint ? <InfoNotice text={googleHint} /> : null}
 
       <MachineGroup>
         {supportsOAuth ? (

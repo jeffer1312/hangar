@@ -6,6 +6,7 @@ import {
   createIntegration,
   formatCommandArgs,
   hangarAppIntegrationInput,
+  isGoogleHangarApp,
   isUnknownIntegration,
   isValidIntegrationUrl,
   parseCommandArgs,
@@ -190,7 +191,10 @@ export function IntegrationEditorSheet({
 
   const isPreset = !!preset;
   const hangarAppNew = !editing && preset?.auth_kind === 'oauth_hangar_app';
-  const fixedConnection = !!editing && (editing.transport.kind === 'builtin' || isUnknownIntegration(editing));
+  // A conexão do app do Hangar vem do preset (nativa ou o MCP remoto do Google): editar só mexe no resto.
+  const fixedConnection = !!editing && (
+    editing.transport.kind === 'builtin' || editing.auth.kind === 'oauth_hangar_app' || isUnknownIntegration(editing)
+  );
   const urlEditable = isPreset ? preset.url_editable : true;
   const authChoices: AuthKind[] = isPreset
     ? presetAuthChoices(preset)
@@ -455,6 +459,7 @@ export function IntegrationEditorSheet({
     return (
       <MachineSheet title={title} onClose={onClose}>
         {preset?.id === 'slack-app' ? <InfoNotice text={m.integrations_slack_app_warning()} /> : null}
+        {preset && isGoogleHangarApp(preset.id, preset.auth_kind) ? <InfoNotice text={m.integrations_google_app_warning()} /> : null}
         <Notice text={apiError} error />
         <MachineGroup>
           <MachineRow

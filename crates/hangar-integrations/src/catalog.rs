@@ -64,6 +64,9 @@ pub struct SetupGuide {
     /// Endereço de retorno desta máquina, preenchido por [`catalog_for_port`] para quem exige redirecionamento local.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_uri: Option<String>,
+    /// Vídeo curto (HTTPS) que mostra a configuração; os clientes o abrem no navegador antes dos passos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_url: Option<String>,
 }
 
 /// Marca do serviço: logo (`icon`, nome do arquivo que os clientes embutem) e a cor de fundo dele, `#RRGGBB`.
