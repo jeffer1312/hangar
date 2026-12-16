@@ -543,7 +543,7 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, _, cx| this.restore_suggestion(cx))))
             .child(bar);
         let toast = if cx.reduce_motion() { toast.into_any_element() } else {
-            div().relative().child(toast).with_animation(SharedString::from(format!("assistant-undo-in-{seq}")), Animation::new(motion::ASSISTANT_TOAST.duration())
+            div().relative().child(toast).with_animation(SharedString::from(format!("assistant-undo-in-{seq}")), Animation::new(motion::PAGE_TOAST.duration())
                 .with_easing(motion::ease_out), |el, t| el.opacity(t).top(px(16. * (1. - t)))).into_any_element()
         };
         Some(div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(toast).into_any_element())

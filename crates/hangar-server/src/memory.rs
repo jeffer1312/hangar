@@ -19,7 +19,11 @@ use serde_json::{Value, json};
 
 use crate::mcp::identity;
 use crate::routes::AppState;
+mod place;
+mod places;
 mod shared;
+mod stats;
+mod usage;
 
 pub(crate) mod embedding;
 pub(crate) mod recall;
@@ -71,6 +75,11 @@ pub(crate) fn router(st: Arc<AppState>) -> Router {
             axum::routing::post(claude_import_global),
         )
         .route("/api/memory/layer", axum::routing::post(layers::route))
+        .route(places::PATH, get(places::route))
+        .route(place::PATH, axum::routing::post(place::route))
+        .route(stats::STATS, get(stats::stats))
+        .route(stats::ACTIVITY, get(stats::activity))
+        .route(team::PATH, axum::routing::post(team::route))
         .route("/api/memory", axum::routing::post(request))
         .with_state(st)
 }
@@ -671,6 +680,11 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
     }
 }
 
+/// Apaga o uso das notas que saíram por fora da memória (o Desfazer do Sonho).
+pub(crate) fn forget_usage(st: &AppState, place: &str, ids: &[String]) {
+    usage::forget(st, place, ids);
+}
+
 enum Caller {
     Owner(Option<String>),
     Agent {
@@ -801,6 +815,12 @@ async fn execute(
             true
         }
     };
+    let plan = if agent { usage::Plan::of(&action) } else { None };
+    // O esquecer do agente apaga o uso pelo registro dele; o do dono não passa por lá.
+    let owner_forgot = match &action {
+        Action::Forget { id, confirm: true, .. } if !agent => Some(id.clone()),
+        _ => None,
+    };
     if let Action::Team { command } = action {
         if agent {
             return Err(Error::UnknownProject);
@@ -927,6 +947,13 @@ async fn execute(
                     let sources = portable::list_claude_sources(&home, &path)?;
                     return Ok(json!({"sources": sources}));
                 }
+                Action::UndoImport { batch } => {
+                    let undone = portable::undo(store, &batch)?;
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                    usage::forget(&state, &check.project, &undone);
+                    return Ok(json!({"undone": true}));
+                }
                 other => other,
             };
             let result = if matches!(other, Action::Brief) {
@@ -941,10 +968,7 @@ async fn execute(
             } else {
                 let changed = matches!(
                     other,
-                    Action::Save { .. }
-                        | Action::Forget { .. }
-                        | Action::Import { .. }
-                        | Action::UndoImport { .. }
+                    Action::Save { .. } | Action::Forget { .. } | Action::Import { .. }
                 );
                 let mut result = perform(store, other, &home)?;
                 if changed {
@@ -961,6 +985,9 @@ async fn execute(
             }
             Ok(result)
         })?;
+        if let Some(id) = owner_forgot {
+            usage::forget(&state, &check.project, &[id]);
+        }
         Ok((result, shown))
     })
     .await
@@ -974,7 +1001,11 @@ async fn execute(
     if current != expected {
         return Err(Error::ScopeChanged);
     }
+    let used = plan.and_then(|plan| usage::executed(&current, plan, &result, &shown));
     recall::record_opening(&st, &current, shown)?;
+    if let Some(event) = used {
+        usage::spawn(&st, event);
+    }
     if !agent {
         result["scope_id"] = json!(current.project);
     }
@@ -1003,6 +1034,7 @@ async fn execute_search(
         && (agent || query_consent.is_some())
         && embedding::enabled_for(&st, &authorized.project);
     let clamped = limit.unwrap_or(10).clamp(1, 30);
+    let searched = agent.then(|| query.clone());
     let candidates = if can_escalate {
         clamped.max(30)
     } else {
@@ -1107,6 +1139,9 @@ async fn execute_search(
     if current != authorized {
         return Err(Error::ScopeChanged);
     }
+    if let Some(query) = searched {
+        usage::spawn(&st, usage::search(&current, &query, &result));
+    }
     if !agent {
         result["scope_id"] = json!(current.project);
     }
@@ -1137,10 +1172,6 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
             let data = preview(markdown, okf_base64, claude_project, home)?;
             let (batch, imported) = portable::import(store, data, &digest, selected)?;
             json!({"batch":batch,"imported":imported})
-        }
-        Action::UndoImport { batch } => {
-            portable::undo(store, &batch)?;
-            json!({"undone":true})
         }
         Action::Read { id } => {
             if let Some(meta) = store.read_meta_doc(&id)? {

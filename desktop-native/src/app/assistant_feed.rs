@@ -87,11 +87,7 @@ pub(super) fn split_cited(text: &str) -> Vec<Block> {
     out
 }
 
-/// "0,50" em português, "0.50" em inglês.
-pub(super) fn money(value: f64) -> String {
-    let text = format!("{value:.2}");
-    if crate::i18n::english() { text } else { text.replace('.', ",") }
-}
+pub(super) use crate::app::settings::page_kit::money;
 
 /// "lendo Slack e Gmail…": as integrações ligadas que a rodada consegue ler.
 pub(super) fn reading_line(integrations: &[Integration]) -> String {

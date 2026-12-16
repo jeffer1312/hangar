@@ -69,8 +69,13 @@ export function Button({ label, onPress, kind = 'plain', disabled, busy, icon, h
   );
 }
 
-/** O interruptor do mock: o polegar estica ao apertar e o trilho acende ligado. */
-export function Toggle({ value, onChange, label, disabled }: { value: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean }) {
+/**
+ * O interruptor do mock: o polegar estica ao apertar e o trilho acende ligado. `large` é o 51×31 da página Memória,
+ * com sombra no polegar e sem o brilho em volta.
+ */
+export function Toggle({ value, onChange, label, disabled, large }: {
+  value: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; large?: boolean;
+}) {
   const p = usePalette();
   const reduced = useReducedMotion();
   const on = useSharedValue(value ? 1 : 0);
@@ -78,24 +83,26 @@ export function Toggle({ value, onChange, label, disabled }: { value: boolean; o
   useEffect(() => { on.value = withTiming(value ? 1 : 0, { duration: reduced ? 0 : 220, easing: EASE_OUT }); }, [value, reduced, on]);
   const off = p.line2;
   const lit = p.acc;
+  const { thumb: size, stretch, travel } = large ? TOGGLE_LARGE : TOGGLE;
   const track = useAnimatedStyle(() => ({ backgroundColor: interpolateColor(on.value, [0, 1], [off, lit]) }));
-  const thumb = useAnimatedStyle(() => ({ width: THUMB + STRETCH * press.value, transform: [{ translateX: on.value * (TRAVEL - STRETCH * press.value) }] }));
+  const thumb = useAnimatedStyle(() => ({ width: size + stretch * press.value, transform: [{ translateX: on.value * (travel - stretch * press.value) }] }));
   const glow = useAnimatedStyle(() => ({ opacity: on.value }));
   return (
     <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: value, disabled: !!disabled }} disabled={disabled}
-      hitSlop={10} onPress={() => { haptic.selection(); onChange(!value); }}
+      hitSlop={large ? 8 : 10} onPress={() => { haptic.selection(); onChange(!value); }}
       onPressIn={() => { if (!reduced) press.value = withTiming(1, { duration: 160, easing: EASE_OUT }); }}
       onPressOut={() => { press.value = withTiming(0, { duration: reduced ? 0 : 160, easing: EASE_OUT }); }}>
-      <View style={[styles.togBox, disabled && styles.disabled]}>
-        <Animated.View style={[styles.togGlow, { backgroundColor: p.accA(0.18), shadowColor: p.acc }, glow]} />
-        <Animated.View style={[styles.tog, track]}><Animated.View style={[styles.thumb, thumb]} /></Animated.View>
+      <View style={[large ? styles.togBoxLarge : styles.togBox, disabled && styles.disabled]}>
+        {large ? null : <Animated.View style={[styles.togGlow, { backgroundColor: p.accA(0.18), shadowColor: p.acc }, glow]} />}
+        <Animated.View style={[large ? styles.togLarge : styles.tog, track]}>
+          <Animated.View style={[large ? styles.thumbLarge : styles.thumb, thumb]} />
+        </Animated.View>
       </View>
     </Pressable>
   );
 }
-const THUMB = 18;
-const STRETCH = 5;
-const TRAVEL = 18;
+const TOGGLE = { thumb: 18, stretch: 5, travel: 18 };
+const TOGGLE_LARGE = { thumb: 27, stretch: 6, travel: 20 };
 
 /** O giro de 12 pt do mock (fio com a ponta acesa); parado com movimento reduzido. */
 export function Spinner({ size = 12 }: { size?: number }) {
@@ -193,14 +200,20 @@ export function Disclosure({ title, initial = false, children }: { title: string
   );
 }
 
-/** "Segure para apagar": a faixa enche em 1,2 s e só então apaga; soltar antes desfaz. Leitor de tela: ativar apaga. */
-export function HoldButton({ label, a11yLabel, onDone, disabled }: { label: string; a11yLabel: string; onDone: () => void; disabled?: boolean }) {
+/**
+ * "Segure para apagar": a faixa enche em 1,2 s e só então apaga; soltar antes desfaz. Leitor de tela: ativar chama
+ * `onConfirm` quando há (pergunta antes, porque segurar não é gesto de quem usa o leitor), senão apaga. `wide` é a
+ * faixa larga da página Memória, já na cor de perigo e com vibração ao concluir.
+ */
+export function HoldButton({ label, a11yLabel, onDone, onConfirm, disabled, wide }: {
+  label: string; a11yLabel?: string; onDone: () => void; onConfirm?: () => void; disabled?: boolean; wide?: boolean;
+}) {
   const p = usePalette();
   const reduced = useReducedMotion();
   const fill = useSharedValue(0);
   const press = useSharedValue(0);
   const fillStyle = useAnimatedStyle(() => (reduced ? { width: '100%', opacity: fill.value } : { width: `${fill.value * 100}%`, opacity: 1 }));
-  const sub = p.sub;
+  const sub = wide ? p.danger : p.sub;
   const hot = p.danger;
   const box = useAnimatedStyle(() => ({ transform: [{ scale: 1 - 0.03 * press.value }] }));
   const ink = useAnimatedStyle(() => ({ color: interpolateColor(press.value, [0, 1], [sub, hot]) }));
@@ -209,16 +222,17 @@ export function HoldButton({ label, a11yLabel, onDone, disabled }: { label: stri
     press.value = withTiming(0, { duration: reduced ? 0 : 160, easing: EASE_OUT });
   };
   return (
-    <Pressable disabled={disabled} delayLongPress={HOLD_MS} accessibilityRole="button" accessibilityLabel={a11yLabel}
-      accessibilityActions={[{ name: 'activate', label }]} onAccessibilityAction={(e) => { if (e.nativeEvent.actionName === 'activate') onDone(); }}
+    <Pressable disabled={disabled} delayLongPress={HOLD_MS} accessibilityRole="button" accessibilityLabel={a11yLabel ?? label}
+      accessibilityActions={[{ name: 'activate', label }]}
+      onAccessibilityAction={(e) => { if (e.nativeEvent.actionName === 'activate') (onConfirm ?? onDone)(); }}
       onPressIn={() => {
         fill.value = withTiming(1, { duration: HOLD_MS, easing: Easing.linear });
-        press.value = withTiming(1, { duration: reduced ? 0 : 160, easing: EASE_OUT });
+        press.value = withTiming(1, { duration: reduced ? 0 : wide ? 150 : 160, easing: EASE_OUT });
       }}
-      onPressOut={release} onLongPress={() => { release(); onDone(); }}>
-      <Animated.View style={[styles.hold, { borderColor: p.line2 }, box]}>
-        <Animated.View style={[styles.holdFill, { backgroundColor: withAlpha(p.danger, 0.28) }, fillStyle]} />
-        <Animated.Text style={[styles.holdText, ink]}>{label}</Animated.Text>
+      onPressOut={release} onLongPress={() => { release(); if (wide) haptic.success(); onDone(); }}>
+      <Animated.View style={[wide ? [styles.holdWide, { backgroundColor: p.s1 }, disabled && styles.disabled] : [styles.hold, { borderColor: p.line2 }], box]}>
+        <Animated.View style={[styles.holdFill, { backgroundColor: withAlpha(p.danger, wide ? 0.25 : 0.28) }, fillStyle]} />
+        <Animated.Text style={[wide ? styles.holdWideText : styles.holdText, ink]}>{label}</Animated.Text>
       </Animated.View>
     </Pressable>
   );
@@ -337,10 +351,14 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.base.radius.sm, borderWidth: 1 },
   btnText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   togBox: { width: 42, height: 24 },
+  togBoxLarge: { width: 51, height: 31 },
   togGlow: { position: 'absolute', top: -3, left: -3, right: -3, bottom: -3, borderRadius: theme.base.radius.full,
     shadowOpacity: 0.55, shadowRadius: 7, shadowOffset: { width: 0, height: 0 } },
   tog: { width: 42, height: 24, borderRadius: theme.base.radius.full },
   thumb: { position: 'absolute', top: 3, left: 3, height: 18, borderRadius: theme.base.radius.full, backgroundColor: '#ffffff' },
+  togLarge: { width: 51, height: 31, borderRadius: theme.base.radius.full },
+  thumbLarge: { position: 'absolute', top: 2, left: 2, height: 27, borderRadius: theme.base.radius.full, backgroundColor: '#ffffff',
+    shadowColor: '#000000', shadowOpacity: 0.3, shadowRadius: 2, shadowOffset: { width: 0, height: 2 } },
   disabled: { opacity: 0.45 },
   saved: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   savedIcon: { width: 12, height: 12 },
@@ -353,6 +371,8 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 32, justifyContent: 'center' },
   holdFill: { position: 'absolute', top: 0, bottom: 0, left: 0 },
   holdText: { fontSize: theme.base.text.xs },
+  holdWide: { overflow: 'hidden', borderRadius: theme.base.radius.md, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  holdWideText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   card: { borderRadius: theme.base.radius.lg, borderWidth: 1,
     shadowColor: '#000', shadowOpacity: 0.35, shadowRadius: 12, shadowOffset: { width: 0, height: 8 } },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingTop: theme.base.space[5], paddingHorizontal: theme.base.space[5] },

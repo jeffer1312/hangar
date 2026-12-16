@@ -856,3 +856,67 @@ fn read_meta_doc_and_tier_graph_ranking_follow_okf_wiki_layout() {
     assert!(hits[0].note.backlinks.iter().any(|b| b.contains("guia-do-gateway")));
     assert!(hits.iter().any(|h| h.note.id == session.id));
 }
+
+#[test]
+fn owner_listing_filters_by_kind_orders_by_reads_and_pages() {
+    use std::collections::BTreeMap;
+
+    use super::{Kind, Order, PAGE_MAX};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let save = |id: &str, kind: Kind| {
+        store
+            .save(Draft {
+                id: Some(id.into()),
+                title: id.into(),
+                body: format!("Corpo de {id}."),
+                kind,
+                ..Default::default()
+            })
+            .unwrap();
+    };
+    save("decisions/fila", Kind::Decision);
+    save("decisions/cache", Kind::Decision);
+    save("notes/porta", Kind::Note);
+    let reads = |ids: &[String]| {
+        assert_eq!(ids.len(), 3, "as leituras chegam para todas as notas filtradas");
+        Ok(BTreeMap::from([("decisions/cache".to_owned(), 5), ("notes/porta".to_owned(), 2)]))
+    };
+    let used = store.list(None, Order::Used, 0, 10, reads).unwrap();
+    let ids: Vec<&str> = used.notes.iter().map(|hit| hit.note.id.as_str()).collect();
+    assert_eq!(ids, ["decisions/cache", "notes/porta", "decisions/fila"]);
+    assert_eq!(used.total, 3);
+
+    let never = store.list(None, Order::Never, 0, 10, reads).unwrap();
+    assert_eq!(never.total, 1);
+    assert_eq!(never.notes[0].note.id, "decisions/fila");
+
+    let unused = |_: &[String]| -> Result<BTreeMap<String, u64>, Error> { panic!("a ordem por data não lê o uso") };
+    let decisions = store.list(Some(Kind::Decision), Order::Recent, 0, 10, unused).unwrap();
+    assert_eq!(decisions.total, 2);
+    assert!(decisions.notes.iter().all(|hit| hit.note.kind == Kind::Decision));
+    assert!(decisions.notes.windows(2).all(|w| w[0].note.updated_at >= w[1].note.updated_at));
+
+    let second = store.list(None, Order::Recent, 2, 2, unused).unwrap();
+    assert_eq!((second.total, second.notes.len()), (3, 1));
+    let empty = store.list(None, Order::Recent, 3, 2, unused).unwrap();
+    assert_eq!((empty.total, empty.notes.len()), (3, 0));
+
+    for n in 0..PAGE_MAX {
+        save(&format!("notes/extra-{n}"), Kind::Note);
+    }
+    let capped = store.list(None, Order::Recent, 0, 1_000, unused).unwrap();
+    assert_eq!((capped.total, capped.notes.len()), (PAGE_MAX + 3, PAGE_MAX));
+}
+
+#[test]
+fn note_path_points_at_the_markdown_and_refuses_bad_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("decisions/rota", 0, "Corpo.")).unwrap();
+    let path = store.note_path("decisions/rota").unwrap();
+    assert_eq!(path, dir.path().join("decisions/rota.md"));
+    assert!(path.is_file());
+    assert!(matches!(store.note_path("../fora"), Err(Error::Invalid)));
+}

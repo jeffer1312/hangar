@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
   API_KEY_FEATURE_PROVIDERS,
@@ -34,6 +34,8 @@ export function ApiKeyPickerRow({
   onBoundChange,
   onBusyChange,
   onReturnFocus,
+  page,
+  leading,
 }: {
   server: Server | null | undefined;
   feature: ApiKeyFeature;
@@ -45,6 +47,9 @@ export function ApiKeyPickerRow({
   onBoundChange?: (bound: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
   onReturnFocus?: () => void;
+  /** Desenho das linhas da página Memória (ver `PickerRow`). */
+  page?: boolean;
+  leading?: ReactNode;
 }) {
   const router = useRouter();
   const [snapshot, setSnapshot] = useState<ApiKeysSnapshot | null>(null);
@@ -246,6 +251,8 @@ export function ApiKeyPickerRow({
           { id: MANAGE_ID, title: m.api_keys_select_manage(), selected: false },
         ]}
         onPick={onPick}
+        page={page}
+        leading={leading}
       />
       {creating ? (
         <ApiKeySheet
