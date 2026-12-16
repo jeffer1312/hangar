@@ -799,7 +799,7 @@ impl Hangar {
             // O nome do grupo numa linha própria, na largura das abas, e as filhas embaixo, uma por linha, rolando quando não
             // cabem: numa linha só, as do fim saíam da janela sem como chegar nelas.
             let room = (f32::from(window.viewport_size().height) - bar_height() - 96.).max(tab_height() * 2.);
-            // A placa de cada aba sobe 6 px acima dela: a folga em cima e entre as abas não a deixa cortada nem por cima da anterior.
+            // A placa de cada aba sobe acima dela: a folga em cima e entre as abas não a deixa cortada nem por cima da anterior.
             let list = div().pt(px(8.)).flex().flex_col().gap(px(10.)).children(tabs);
             let body = div().id("tab-group-window").p(px(6.)).flex().flex_col().gap(px(4.))
                 .child(div().px(px(4.)).max_w(px(tab_width(false))).flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
