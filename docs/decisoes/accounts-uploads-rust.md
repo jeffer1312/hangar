@@ -74,8 +74,9 @@ abertura do app depois de 10 min sem uso (cache só em memória): 15 vezes na co
 (PR #1025, instalada às 05:16). Provável: uma delas foi encerrada no meio da renovação, e a de 06:22 já
 achou o token de renovação inválido (o arquivo anterior foi sobrescrito, sem prova direta).
 
-Correção: o catálogo não abre o Claude com o token a menos de 10 min de vencer (folga maior que a do
-CLI para renovar ao subir) e grava a lista em disco sem prazo. A identidade de `.credentials.json` passa a ser só
+Correção: com uma lista da conta já guardada, o catálogo não abre o Claude com o token a menos de 10 min
+de vencer (folga maior que a do CLI para renovar ao subir); sem lista, abre como antes, porque transferência
+de sessão, resumo e ditado dependem dele. A lista fica em disco sem prazo. A identidade de `.credentials.json` passa a ser só
 `claudeAiOauth` sem os tokens: o CLI regrava `mcpOAuth` no mesmo arquivo, e isso apagava o cache.
 
 ### Renovação do Claude só na margem do CLI (02/12/2026)

@@ -840,9 +840,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Fica de fora o servidor saindo sem runtime. Trava com data mais velha que 20 s conta como abandonada. Ver
   [medição](accounts-uploads-rust.md#matar-o-claude-no-meio-da-renovação-apaga-o-login-15122026).
 - **O catálogo de modelos não abre o Claude com o token de acesso vencido ou a menos de 10 min de vencer**
-  (`dictation/catalog.rs`, com `claude_refresh::token_clear_for_helper`): devolve a última lista da conta ou
-  `dictation_catalog_unavailable`. A lista do CLI do Claude fica em disco (`model-catalog.json`, ao lado de
-  `cotas-cache.json`) e vale até mudar a versão do CLI, a conta ou o `settings.json`, sem prazo. Processo
+  (`dictation/catalog.rs`, com `claude_refresh::token_clear_for_helper`) quando já tem uma lista da conta: devolve
+  essa lista. Sem lista, abre como antes, e o encerramento espera a trava da renovação. Conta com chave de API
+  não passa pela checagem. A lista do CLI do Claude fica em disco (`model-catalog.json`, ao lado de
+  `cotas-cache.json`) e vale até mudar a versão do CLI, a conta, o `settings.json` ou as variáveis
+  `ANTHROPIC_*`/`CLAUDE_CODE_USE_*` da conta, sem prazo; a do motor tem chave própria no cache. Processo
   auxiliar que sobe só para perguntar algo não deve ser quem renova o token. Ver
   [medição](accounts-uploads-rust.md#catálogo-de-modelos-renovava-o-token-e-apagava-o-login-16122026).
 - **O diálogo de confiança do Claude Code derruba três coisas**: a chave do pre-trust usa barra

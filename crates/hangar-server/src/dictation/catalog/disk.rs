@@ -4,7 +4,7 @@ use crate::accounts::catalog::AccountService;
 use std::{collections::BTreeMap, path::PathBuf, time::Instant};
 
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct Saved {
+struct Saved {
     home: PathBuf,
     signature: Vec<Option<Vec<u8>>>,
     models: Vec<serde_json::Value>,
@@ -15,8 +15,7 @@ pub(super) fn durable_count(cache: &BTreeMap<(String, PathBuf), Cached>) -> usiz
     cache.values().filter(|row| row.durable).count()
 }
 
-/// Cópia do que vai para disco, para gravar com a trava do cache já solta.
-pub(super) fn durable_rows(cache: &BTreeMap<(String, PathBuf), Cached>) -> Vec<Saved> {
+fn durable_rows(cache: &BTreeMap<(String, PathBuf), Cached>) -> Vec<Saved> {
     cache
         .iter()
         .filter(|(_, row)| row.durable)
@@ -53,10 +52,14 @@ impl Models {
         });
     }
 
-    pub(super) fn write(&self, rows: Vec<Saved>) {
+    /// Copia e grava sob uma trava só de gravação: duas contas gravando juntas não deixam a cópia mais velha por
+    /// último. A trava do cache fica presa só durante a cópia.
+    pub(super) fn persist(&self) {
         let Some(path) = self.disk.get() else {
             return;
         };
+        let _writing = self.writing.lock().unwrap();
+        let rows = durable_rows(&self.cache.lock().unwrap());
         let written = serde_json::to_vec(&rows)
             .map_err(std::io::Error::other)
             .and_then(|bytes| {

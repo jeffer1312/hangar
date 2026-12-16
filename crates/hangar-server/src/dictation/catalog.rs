@@ -3,7 +3,7 @@ use super::{context, process::Process};
 use crate::accounts::catalog::AccountService;
 use serde_json::{Value, json};
 mod disk;
-use disk::{durable_count, durable_rows};
+use disk::durable_count;
 
 use std::{
     collections::BTreeMap,
@@ -28,6 +28,7 @@ pub struct Models {
     cache: Mutex<BTreeMap<(String, PathBuf), Cached>>,
     gates: Mutex<BTreeMap<(String, PathBuf), Arc<tokio::sync::Mutex<()>>>>,
     disk: std::sync::OnceLock<PathBuf>,
+    writing: Mutex<()>,
     #[cfg(test)]
     codex_endpoint: Option<String>,
 }
@@ -219,9 +220,8 @@ impl Models {
             cache.clear();
         }
         if durable_count(&cache) != before {
-            let rows = durable_rows(&cache);
             drop(cache);
-            self.write(rows);
+            self.persist();
         }
     }
     pub async fn get(
@@ -258,13 +258,26 @@ impl Models {
                 .map_err(|_| "dictation_account_busy")?,
         );
         let provider = context.provider.as_str();
-        let key = (provider.to_owned(), context.home.clone());
+        // A lista do motor e a do CLI da mesma conta não podem se sobrescrever.
+        let key = (
+            if context.engine.is_some() { format!("{provider}-engine") } else { provider.to_owned() },
+            context.home.clone(),
+        );
         let durable = provider == "claude" && context.engine.is_none();
         self.load(service);
         let mut sig = signature(&context.home);
         let account_signature = sig.clone();
         if durable {
             sig.push(claude_cli_signature(service));
+            // A lista sem prazo segue o backend que a conta usa, não só os arquivos dela.
+            let backend: Vec<_> = context
+                .env
+                .iter()
+                .filter(|(name, _)| name.starts_with("ANTHROPIC_") || name.starts_with("CLAUDE_CODE_USE_"))
+                .collect();
+            sig.push(serde_json::to_vec(&backend).ok().map(|bytes| {
+                ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref().to_vec()
+            }));
         }
         if let Some(engine) = &context.engine {
             sig.push(Some(
@@ -290,14 +303,16 @@ impl Models {
         }
         // O CLI renova o token vencido ao subir, e o catálogo o encerra logo depois da resposta: encerrado no meio
         // da renovação, o token novo se perde e a conta desloga. A última lista da conta, mesmo de outra assinatura,
-        // vale mais que arriscar o login; sem nenhuma, o catálogo espera o token novo.
+        // vale mais que arriscar o login. Sem nenhuma, o CLI abre como antes: quem usa o catálogo não pode ficar sem
+        // ele, e o encerramento espera a trava da renovação. Conta com chave de API não depende do token.
+        let api_auth = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|name| context.env.contains_key(*name))
+            || !context.settings["apiKeyHelper"].is_null();
         if durable
+            && !api_auth
             && !crate::accounts::claude_refresh::token_clear_for_helper(&context.home, crate::state::monitor::wall_now())
+            && let Some(row) = stored.filter(|row| row.durable)
         {
-            return stored
-                .filter(|row| row.durable)
-                .map(|row| (row.models, row.raw))
-                .ok_or("dictation_catalog_unavailable");
+            return Ok((row.models, row.raw));
         }
         // Só a consulta real ocupa vaga; o cache continua respondendo com as vagas cheias.
         let _slot = slots.try_acquire().map_err(|_| "dictation_busy")?;
@@ -409,9 +424,8 @@ impl Models {
             },
         );
         if durable {
-            let rows = durable_rows(&cache);
             drop(cache);
-            self.write(rows);
+            self.persist();
         }
         Ok((models, raw))
     }
@@ -1215,13 +1229,17 @@ mod token_tests {
     fn saved(service: &AccountService, context: &context::Context, id: &str) {
         let mut sig = signature(&context.home);
         sig.push(claude_cli_signature(service));
+        let backend: Vec<(&String, &String)> = Vec::new();
+        sig.push(Some(ring::digest::digest(&ring::digest::SHA256, &serde_json::to_vec(&backend).unwrap()).as_ref().to_vec()));
         let path = disk_path(service);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let rows = json!([{"home": context.home, "signature": sig, "models": [{"id": id}], "raw": [{"value": id}]}]);
         std::fs::write(path, rows.to_string()).unwrap();
     }
 
-    // Sem PATH no ambiente da conta o CLI não existe: abrir o Claude daria `dictation_cli_missing`.
+    // Sem PATH no ambiente da conta o CLI não existe: abrir o Claude dá `dictation_cli_missing`. No macOS o
+    // login fica no chaveiro e o arquivo não decide.
+    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn expired_token_keeps_the_last_list_without_opening_the_cli() {
         let root = tempfile::tempdir().unwrap();
@@ -1233,12 +1251,23 @@ mod token_tests {
     }
 
     #[tokio::test]
-    async fn expired_token_without_a_list_answers_unavailable_without_opening_the_cli() {
+    async fn expired_token_without_a_list_still_asks_the_cli() {
         let root = tempfile::tempdir().unwrap();
         let service = service(root.path());
         let context = claude_account(&service, root.path(), EXPIRED_MS);
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, false).await;
-        assert_eq!(answer, Err("dictation_catalog_unavailable"));
+        assert_eq!(answer, Err("dictation_cli_missing"));
+    }
+
+    #[tokio::test]
+    async fn api_key_account_with_a_cleared_login_still_asks_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let mut context = claude_account(&service, root.path(), EXPIRED_MS);
+        saved(&service, &context, "anterior");
+        context.env.insert("ANTHROPIC_API_KEY".into(), "fixture-key".into());
+        let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
+        assert_eq!(answer, Err("dictation_cli_missing"));
     }
 
     #[tokio::test]
@@ -1250,8 +1279,7 @@ mod token_tests {
         let before = Models::default();
         before.load(&service);
         std::fs::remove_file(disk_path(&service)).unwrap();
-        let rows = durable_rows(&before.cache.lock().unwrap());
-        before.write(rows);
+        before.persist();
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, false).await;
         assert_eq!(answer.unwrap().1, vec![json!({"value":"gravado"})]);
     }
