@@ -7,7 +7,7 @@ mod page;
 
 use super::*;
 use super::settings::{PageHeader, SettingsPage, centered_column_width, reveal_here, section_head, segments_where, settings_alert_banner,
-    settings_box};
+    settings_box, settings_hero, settings_hero_live, settings_hero_mark, settings_hero_meta};
 use super::vault::{alert, alert_banner, field_error, muted};
 use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ use std::rc::Rc;
 const FRESH_GLOW: Duration = Duration::from_millis(2600);
 
 /// Logos embutidos (`assets/integrations`): marca fora desta lista cai na inicial do nome.
-const LOGOS: [&str; 12] = ["gmail", "googledrive", "googlecalendar", "notion", "linear", "slack", "figma", "atlassian", "github",
+const LOGOS: [&str; 13] = ["google", "gmail", "googledrive", "googlecalendar", "notion", "linear", "slack", "figma", "atlassian", "github",
     "cloudflare", "sentry", "supabase"];
 
 const READ_SECONDS: u64 = 25;
@@ -72,6 +72,8 @@ pub(crate) struct SetupGuide {
     /// Vídeo curto que mostra a configuração; abre no navegador do sistema.
     #[serde(default)]
     pub video_url: Option<String>,
+    #[serde(default)]
+    pub video_minutes: Option<u32>,
 }
 
 /// Marca do serviço que o servidor manda: o logo embutido (`assets/integrations/<icon>.svg`) e a cor dele.
@@ -104,6 +106,12 @@ pub(crate) struct CatalogPreset {
     pub brand: Option<Brand>,
     #[serde(default)]
     pub hangar_app: Option<HangarApp>,
+    /// Família mostrada num cartão só (o Google), em vez de solta na grade.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Nome do serviço dentro do cartão da família, sem o "(projeto próprio)".
+    #[serde(default)]
+    pub short_name: Option<String>,
     /// Fora da grade de adicionar; serve só para editar a integração já criada com ele.
     #[serde(default)]
     pub hidden: bool,
@@ -240,6 +248,11 @@ impl IntegrationItem {
     /// Token pessoal ainda não salvo: o caminho é a edição, que tipo desconhecido não abre.
     fn offers_token(&self) -> bool {
         self.auth == AuthConfig::Bearer && self.status == IntegrationStatus::AuthRequired && !self.is_unknown()
+    }
+
+    /// Token pessoal: quando ela para, o conserto é pôr ou trocar o token pela edição.
+    fn fixed_by_token(&self) -> bool {
+        self.auth == AuthConfig::Bearer && !self.is_unknown()
     }
 
     /// Parou e pede a pessoa: login vencido, erro, ou login pendente que já falhou uma vez.
@@ -502,7 +515,6 @@ pub(super) struct IntegrationsPage {
     tools_errors: HashMap<String, String>,
     loading_tools: HashSet<String>,
     pending_tools_reload: HashSet<String>,
-    open_tools: HashSet<String>,
     busy: HashSet<String>,
     /// Presets do catálogo cuja integração está sendo criada pelo "Conectar".
     creating: HashSet<String>,
@@ -638,7 +650,6 @@ impl IntegrationsPage {
             tools_errors: HashMap::new(),
             loading_tools: HashSet::new(),
             pending_tools_reload: HashSet::new(),
-            open_tools: HashSet::new(),
             busy: HashSet::new(),
             creating: HashSet::new(),
             testing: HashSet::new(),
@@ -758,15 +769,33 @@ impl IntegrationsPage {
         cx: &mut Context<Self>,
     ) {
         let alive: HashSet<String> = list.iter().map(|it| it.id.clone()).collect();
-        // Invalida cache das seções fechadas e revalida `effective_access` nas seções abertas.
+        // Invalida o cache das outras e revalida `effective_access` na aberta no detalhe.
         self.tools.clear();
         self.tools_errors.retain(|id, _| alive.contains(id));
-        self.open_tools.retain(|id| alive.contains(id));
-        let open_ids: Vec<String> = self.open_tools.iter().cloned().collect();
+        let open = self.selected.clone().filter(|id| alive.contains(id));
         self.items = Some(Ok(list));
         self.settle_pending_logins();
-        for id in open_ids {
+        if let Some(id) = open {
             self.load_tools(&id, window, cx);
+        }
+        self.sync_selection(window, cx);
+    }
+
+    fn item(&self, id: &str) -> Option<&IntegrationItem> {
+        self.items.as_ref()?.as_ref().ok()?.iter().find(|item| item.id == id)
+    }
+
+    /// Uma ação em voo na integração: os controles dela esperam.
+    fn locked(&self, id: &str) -> bool {
+        self.busy.contains(id) || self.testing.contains(id)
+    }
+
+    /// Acerta a escolhida do detalhe quando a lista muda, fora do render, e lê as ferramentas dela.
+    fn sync_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(items)) = self.items.as_ref() else { return };
+        self.selected = mine::current_selection(items, self.selected.as_deref());
+        if let Some(id) = self.selected.clone() {
+            self.ensure_tools(&id, window, cx);
         }
     }
 
@@ -804,6 +833,7 @@ impl IntegrationsPage {
                     Ok(list) => {
                         this.items = Some(Ok(list));
                         this.settle_pending_logins();
+                        this.sync_selection(window, cx);
                     }
                     Err(msg) if this.items.is_none() => this.items = Some(Err(msg)),
                     Err(_) => {}
@@ -868,9 +898,12 @@ impl IntegrationsPage {
 
     fn saved(&mut self, created: bool, item: IntegrationItem, window: &mut Window, cx: &mut Context<Self>) {
         self.saved_with(created, item, true, window, cx);
+        // O achado com o mesmo destino passa a "Já adicionada".
+        self.load_found(false, window, cx);
     }
 
     /// `login`: a criada com OAuth já abre o login; as outras de um mesmo lote ficam em Suas integrações com "Fazer login".
+    /// Não relê os achados: quem grava um lote relê uma vez no fim.
     fn saved_with(&mut self, created: bool, item: IntegrationItem, login: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Invalida leituras de lista anteriores à gravação confirmada.
         self.seq += 1;
@@ -879,11 +912,6 @@ impl IntegrationsPage {
             item.id.clone(),
             Feedback::Info(tr_shared(if created { "integrations_created" } else { "integrations_saved" }, &[])),
         );
-        if created {
-            self.fresh = Some((item.id.clone(), Instant::now()));
-            self.reveal.set(true);
-            self.select(item.id.clone(), window, cx);
-        }
         if let Some(Ok(list)) = self.items.as_mut() {
             if let Some(slot) = list.iter_mut().find(|existing| existing.id == item.id) {
                 *slot = item.clone();
@@ -895,15 +923,27 @@ impl IntegrationsPage {
             self.items = None;
             self.reload_items(true, window, cx);
         }
+        if created {
+            self.fresh = Some((item.id.clone(), Instant::now()));
+            self.reveal.set(true);
+            self.selected = Some(item.id.clone());
+        }
         self.tools_errors.remove(&item.id);
         self.tools.remove(&item.id);
-        self.load_tools(&item.id, window, cx);
+        if tools_listable(&item) {
+            self.load_tools(&item.id, window, cx);
+        }
         if login && should_auto_start_oauth(created, &item) {
             self.start_oauth(item.id.clone(), window, cx);
         }
-        // O achado com o mesmo destino passa a "Já adicionada".
-        self.load_found(false, window, cx);
         cx.notify();
+    }
+
+    /// Abre a edição de `id` com o preset dela, lidos na hora do clique.
+    fn edit_by_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.item(id).cloned() else { return };
+        let preset = self.preset_for(item.preset.as_deref());
+        self.open_form(FormMode::Edit(item, preset), window, cx);
     }
 
     fn patch_field(&mut self, id: String, body: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -939,7 +979,7 @@ impl IntegrationsPage {
                             // Se Atualizar estava em voo e foi invalidado por `this.seq += 1`, dispara leitura substituta.
                             this.reload_items(true, window, cx);
                         }
-                        if this.open_tools.contains(&id) {
+                        if this.selected.as_deref() == Some(id.as_str()) {
                             this.load_tools(&id, window, cx);
                         } else {
                             this.bump_tools_seq(&id);
@@ -1010,7 +1050,6 @@ impl IntegrationsPage {
                         this.tools_errors.remove(&id);
                         this.bump_tools_seq(&id);
                         this.tools.insert(id.clone(), tools);
-                        this.open_tools.insert(id.clone());
                         this.feedback.insert(
                             id.clone(),
                             Feedback::Info(account.map_or_else(|| ok.clone(), |acc| format!("{ok} · {acc}"))),
@@ -1253,9 +1292,10 @@ impl IntegrationsPage {
         );
     }
 
-    fn confirm_remove(&mut self, item: &IntegrationItem, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.item(id).map(|item| item.name.clone()) else { return };
         let page = cx.entity().downgrade();
-        let (id, name) = (item.id.clone(), item.name.clone());
+        let id = id.to_owned();
         let title = tr_shared("integrations_remove_confirm", &[("name", &name)]);
         let remove_label = tr_shared("integrations_remove", &[]);
         chrome::confirm_alert(
@@ -1293,7 +1333,6 @@ impl IntegrationsPage {
                 match result {
                     Ok(_) => {
                         this.seq += 1;
-                        this.open_tools.remove(&id);
                         this.tools.remove(&id);
                         this.tools_errors.remove(&id);
                         this.pending_tools_reload.remove(&id);
@@ -1303,6 +1342,7 @@ impl IntegrationsPage {
                         }
                         if let Some(Ok(list)) = this.items.as_mut() {
                             list.retain(|item| item.id != id);
+                            this.sync_selection(window, cx);
                         } else if this.items.is_none() {
                             // Se Atualizar estava em voo e foi invalidado por `this.seq += 1`, dispara leitura substituta.
                             this.reload_items(true, window, cx);
@@ -2116,7 +2156,6 @@ impl Render for IntegrationForm {
                         )
                     })
                     .when_some(guide.redirect_uri.clone(), |el, uri| {
-                        let copy = uri.clone();
                         el.child(
                             div()
                                 .mt(px(4.))
@@ -2124,35 +2163,7 @@ impl Render for IntegrationForm {
                                 .flex_col()
                                 .gap(px(4.))
                                 .child(muted(tr_shared("integrations_setup_redirect", &[])).text_xs())
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .px_2()
-                                                .py_1()
-                                                .rounded(px(6.))
-                                                .bg(theme::boxed())
-                                                .font_family(theme::MONO)
-                                                .text_xs()
-                                                .whitespace_normal()
-                                                .child(uri),
-                                        )
-                                        .child(
-                                            Button::new("integrations-copy-redirect")
-                                                .outline()
-                                                .xsmall()
-                                                .icon(IconName::Copy)
-                                                .label(tr_shared("integrations_copy", &[]))
-                                                .on_click(move |_, _, cx| {
-                                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                                                }),
-                                        ),
-                                ),
+                                .child(copy_row("integrations-copy-redirect", uri)),
                         )
                     })
                     .when_some(docs_url, |el, url| {
@@ -2734,7 +2745,7 @@ pub(crate) fn found_filter_face(current: Option<&str>) -> Button {
     };
     Button::new("integrations-found-filter")
         .outline()
-        .xsmall()
+        .small()
         .accessibility_label(tr_shared("integrations_found_filter", &[]))
         .child(
             div()
@@ -2793,7 +2804,7 @@ pub(crate) fn found_name_cell(server: &FoundServer) -> Div {
 pub(crate) fn found_add_button(server: &FoundServer) -> Button {
     Button::new(SharedString::from(format!("integrations-found-add-{}", server.suggested_id)))
         .outline()
-        .xsmall()
+        .small()
         .label(tr_shared("integrations_found_add", &[]))
         .accessibility_label(format!("{} · {}", tr_shared("integrations_found_add", &[]), server.name))
 }
@@ -3049,33 +3060,13 @@ fn status_dot(status: IntegrationStatus) -> Hsla {
     }
 }
 
-pub(super) fn status_presentation(status: IntegrationStatus) -> (String, Hsla, Hsla) {
+pub(super) fn status_presentation(status: IntegrationStatus) -> (String, Hsla) {
     match status {
-        IntegrationStatus::Ready => (
-            tr_shared("integrations_status_ready", &[]),
-            theme::success_text(),
-            theme::success().opacity(0.14),
-        ),
-        IntegrationStatus::AuthRequired => (
-            tr_shared("integrations_status_auth_required", &[]),
-            theme::warning_text(),
-            theme::warning().opacity(0.14),
-        ),
-        IntegrationStatus::AuthExpired => (
-            tr_shared("integrations_status_auth_expired", &[]),
-            theme::warning_text(),
-            theme::warning().opacity(0.14),
-        ),
-        IntegrationStatus::Disabled => (
-            tr_shared("integrations_status_disabled", &[]),
-            theme::muted(),
-            theme::inset(),
-        ),
-        IntegrationStatus::Error => (
-            tr_shared("integrations_status_error", &[]),
-            theme::danger_text(),
-            theme::danger().opacity(0.14),
-        ),
+        IntegrationStatus::Ready => (tr_shared("integrations_status_ready", &[]), theme::success_text()),
+        IntegrationStatus::AuthRequired => (tr_shared("integrations_needs_login", &[]), theme::warning_text()),
+        IntegrationStatus::AuthExpired => (tr_shared("integrations_status_auth_expired", &[]), theme::warning_text()),
+        IntegrationStatus::Disabled => (tr_shared("integrations_status_disabled", &[]), theme::muted()),
+        IntegrationStatus::Error => (tr_shared("integrations_status_error", &[]), theme::danger_text()),
     }
 }
 
@@ -3097,10 +3088,7 @@ pub(super) fn policy_label(policy: PermissionPolicy, short: bool) -> String {
 pub(super) fn tool_access_label(access: ToolAccess) -> (String, Hsla) {
     match access {
         ToolAccess::Read => (tr_shared("integrations_tool_access_read", &[]), theme::success_text()),
-        ToolAccess::AllowedAlways => (
-            tr_shared("integrations_tool_access_allowed_always", &[]),
-            theme::accent_text(),
-        ),
+        ToolAccess::AllowedAlways => (tr_shared("integrations_tool_access_allowed_always", &[]), theme::body_text()),
         ToolAccess::AskWrite => (
             tr_shared("integrations_tool_access_ask_write", &[]),
             theme::warning_text(),
@@ -3120,22 +3108,12 @@ pub(super) fn auth_choice_label(choice: AuthKindChoice) -> String {
 
 pub(crate) const SLACK_APP_PRESET: &str = "slack-app";
 pub(crate) const GMAIL_APP_PRESET: &str = "google-gmail-app";
+const GOOGLE_GROUP: &str = "google";
 
 /// O "Conectar" do cartão, sem ação: a página liga o clique e a novidade só o desenha.
 /// Presets da grade de adicionar: os escondidos ficam só para editar as integrações antigas.
 fn addable_presets(presets: &[CatalogPreset]) -> impl Iterator<Item = &CatalogPreset> {
     presets.iter().filter(|preset| !preset.hidden)
-}
-
-/// O aviso do cartão antes de conectar pelo app do Hangar: o que o provedor vai mostrar no login.
-fn preset_warning_key(preset: &CatalogPreset) -> Option<&'static str> {
-    if preset.id == SLACK_APP_PRESET {
-        Some("integrations_slack_app_warning")
-    } else if is_google_hangar_app(Some(&preset.id), preset.auth_kind == PresetAuthKind::OAuthHangarApp) {
-        Some("integrations_google_app_warning")
-    } else {
-        None
-    }
 }
 
 fn preset_connect_button(preset: &CatalogPreset, connected: bool) -> Button {
@@ -3202,15 +3180,6 @@ fn preset_card_view(preset: &CatalogPreset, status: CardStatus, details: bool, a
                     .text_ellipsis()
                     .child(preset.description.clone()),
             )
-            .when_some(preset_warning_key(preset), |el, key| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::warning_text())
-                        .whitespace_normal()
-                        .child(tr_shared(key, &[])),
-                )
-            })
         })
         .child(
             div()
@@ -3255,13 +3224,54 @@ impl CatalogPreset {
             setup_guide: None,
             brand: Some(brand),
             hangar_app: None,
+            group: None,
+            short_name: None,
             hidden: false,
         }
     }
+
+    /// Da família do Google, que mora no cartão próprio em vez da grade.
+    pub(super) fn is_google(&self) -> bool {
+        self.group.as_deref() == Some(GOOGLE_GROUP)
+    }
+
+    /// O nome dentro do cartão da família; servidor sem `short_name` fica com o nome inteiro.
+    pub(super) fn short_label(&self) -> &str {
+        self.short_name.as_deref().unwrap_or(&self.name)
+    }
 }
 
-/// O cartão de `preset` como no catálogo, com o mesmo aviso do cartão real, para as novidades; `decorate` enfeita o
-/// botão.
+/// O texto fixo numa caixa de fonte mono, com o "Copiar" ao lado.
+pub(super) fn copy_row(id: &'static str, text: String) -> Div {
+    let copy = text.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .py_1()
+                .rounded(px(6.))
+                .bg(theme::boxed())
+                .font_family(theme::MONO)
+                .text_xs()
+                .whitespace_normal()
+                .child(text),
+        )
+        .child(
+            Button::new(id)
+                .outline()
+                .xsmall()
+                .icon(IconName::Copy)
+                .label(tr_shared("integrations_copy", &[]))
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+        )
+}
+
+/// O cartão de `preset` como no catálogo, para as novidades; `decorate` enfeita o botão.
 pub(crate) fn demo_card_view(
     preset: &CatalogPreset,
     connected: bool,
@@ -3298,7 +3308,7 @@ fn google_credential_sources(
 ) -> Vec<(String, String)> {
     if preset.url_editable
         || preset.auth_kind != PresetAuthKind::OAuthManualClient
-        || !matches!(preset.id.as_str(), "google-gmail" | "google-drive" | "google-calendar")
+        || !preset.is_google()
     {
         return Vec::new();
     }
@@ -3327,6 +3337,33 @@ fn should_auto_start_oauth(created: bool, item: &IntegrationItem) -> bool {
     created && item.enabled && item.is_oauth()
 }
 
+/// O login (ou o token) de novo resolve: venceu, ou ainda falta sem erro registrado.
+fn login_fixes(item: &IntegrationItem) -> bool {
+    let fixable = item.is_oauth() || item.fixed_by_token();
+    fixable
+        && match item.status {
+            IntegrationStatus::AuthExpired => true,
+            IntegrationStatus::AuthRequired => item.last_error.as_deref().is_none_or(|err| err.trim().is_empty()),
+            _ => false,
+        }
+}
+
+/// Botão com cara de link, na cor de destaque.
+fn link_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    Button::new(id).xsmall().custom(
+        ButtonCustomVariant::new(cx)
+            .color(transparent_black())
+            .foreground(theme::accent_text())
+            .hover(theme::hover())
+            .active(theme::hover()),
+    )
+}
+
+/// Sem login ainda, ou desligada, não há ferramentas a listar.
+fn tools_listable(item: &IntegrationItem) -> bool {
+    !matches!(item.status, IntegrationStatus::AuthRequired | IntegrationStatus::Disabled)
+}
+
 /// Conexão que vem do preset (app do Hangar, nativo ou MCP remoto; o servidor não aceita o serviço nativo sem ele): a
 /// edição só mexe em nome, política, fixar e projetos. Sem isso, editar um Google do app trocaria o login por "Sem
 /// autenticação".
@@ -3344,9 +3381,14 @@ fn is_google_hangar_app(preset: Option<&str>, hangar_app: bool) -> bool {
     hangar_app && is_google_preset(preset)
 }
 
-/// Aviso do Google à espera de login: no app do Hangar, o do "app não verificado" e a saída pelo projeto próprio; no
-/// projeto próprio vencido, o do modo Testing. A mesma regra do Expo (`IntegrationSheets`).
-fn google_hint_key(preset: Option<&str>, hangar_app: bool, status: IntegrationStatus) -> Option<&'static str> {
+/// Aviso à espera de login: no Slack pelo app do Hangar, o do "app não aprovado"; no Google pelo app, o do "app não
+/// verificado" e a saída pelo projeto próprio; no projeto próprio vencido, o do modo Testing. Fica no detalhe, não no
+/// cartão do catálogo. A regra do Google é a mesma do Expo (`IntegrationSheets`).
+fn login_hint_key(preset: Option<&str>, hangar_app: bool, status: IntegrationStatus) -> Option<&'static str> {
+    if preset == Some(SLACK_APP_PRESET) {
+        return matches!(status, IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired)
+            .then_some("integrations_slack_app_warning");
+    }
     if is_google_hangar_app(preset, hangar_app) {
         return matches!(status, IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired)
             .then_some("integrations_google_app_warning");
@@ -4304,7 +4346,7 @@ mod tests {
 
         let preset: CatalogPreset = serde_json::from_value(json!({
             "id": "google-drive", "name": "Google Drive", "auth_kind": "oauth_manual_client",
-            "url": "https://drivemcp.googleapis.com/mcp/v1self"
+            "url": "https://drivemcp.googleapis.com/mcp/v1self", "group": "google"
         })).unwrap();
         let sources = [
             IntegrationItem { can_reuse_google_credentials: true, ..item("gmail-pessoal") },
@@ -4447,11 +4489,6 @@ mod tests {
                 "auth": { "kind": "oauth_hangar_app" },
             })
         );
-        assert_eq!(preset_warning_key(&gmail_app_preset()), Some("integrations_google_app_warning"));
-        let mut manual = gmail_app_preset();
-        manual.id = "google-gmail".into();
-        manual.auth_kind = PresetAuthKind::OAuthManualClient;
-        assert_eq!(preset_warning_key(&manual), None, "o projeto próprio não passa pelo app do Hangar");
     }
 
     #[test]
@@ -4499,13 +4536,14 @@ mod tests {
     }
 
     #[test]
-    fn google_hint_follows_the_same_rule_as_expo() {
+    fn login_hint_follows_the_same_rule_as_expo_for_google() {
         use IntegrationStatus::{AuthExpired, AuthRequired, Ready};
-        assert_eq!(google_hint_key(Some("google-gmail-app"), true, AuthRequired), Some("integrations_google_app_warning"));
-        assert_eq!(google_hint_key(Some("google-gmail-app"), true, Ready), None);
-        assert_eq!(google_hint_key(Some("google-gmail"), false, AuthRequired), None, "os 7 dias só depois de vencer");
-        assert_eq!(google_hint_key(Some("google-gmail"), false, AuthExpired), Some("integrations_google_testing_hint"));
-        assert_eq!(google_hint_key(Some("slack-app"), true, AuthExpired), None);
+        assert_eq!(login_hint_key(Some("google-gmail-app"), true, AuthRequired), Some("integrations_google_app_warning"));
+        assert_eq!(login_hint_key(Some("google-gmail-app"), true, Ready), None);
+        assert_eq!(login_hint_key(Some("google-gmail"), false, AuthRequired), None, "os 7 dias só depois de vencer");
+        assert_eq!(login_hint_key(Some("google-gmail"), false, AuthExpired), Some("integrations_google_testing_hint"));
+        assert_eq!(login_hint_key(Some("slack-app"), true, AuthExpired), Some("integrations_slack_app_warning"));
+        assert_eq!(login_hint_key(Some("slack-app"), true, Ready), None);
     }
 
     #[test]

@@ -25,25 +25,20 @@ import {
 import { MachineSheet, Notice } from '../machines/parts';
 import { InfoNotice } from '../config/InfoNotice';
 import { Segmented } from '../config/Segmented';
-import { Disclosure, Tap, Toggle, usePalette } from '../assistant/AssistantPageParts';
+import { Disclosure, Toggle, usePalette } from '../assistant/AssistantPageParts';
 import {
   ToolSummaryRow,
   integrationStatusLabel,
   integrationTransportSummary,
 } from './IntegrationRows';
-import { IntegrationIcon } from './IntegrationIcon';
-import { ActionButton, Card, Divider, Dot } from './IntegrationPageParts';
+import { IntegrationIcon, integrationStatusColor } from './IntegrationIcon';
+import { ActionButton, Card, Divider, Dot, PolicyOptions } from './IntegrationPageParts';
 import { integrationErrorText } from './errors';
 import { rememberPendingOAuth } from '../../stores/oauthPending';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-const POLICIES: { v: PermissionPolicy; title: () => string; body: () => string }[] = [
-  { v: 'read_only', title: m.integrations_policy_read_only, body: m.integrations_policy_read_only_body },
-  { v: 'read_free_ask_write', title: m.integrations_policy_ask_write_title, body: m.integrations_policy_ask_write_body },
-  { v: 'allow_all', title: m.integrations_policy_allow_all, body: m.integrations_policy_allow_all_body },
-];
 // Ferramentas à vista antes do "Mostrar as outras".
 const TOOLS_SHOWN = 5;
 
@@ -58,11 +53,11 @@ function friendlyError(view: IntegrationView): string | null {
  * Aviso do Google à espera de login: no app do Hangar, o do "app não verificado" e a saída pelo projeto próprio; no
  * projeto próprio vencido, o do modo Testing. A mesma regra do desktop (`google_hint_key`).
  */
-function googleHint(view: IntegrationView): string | null {
+function googleHint(view: IntegrationView, presetGroup: string | null | undefined): string | null {
   if (isGoogleHangarApp(view.preset, view.auth.kind)) {
     return view.status === 'auth_required' || view.status === 'auth_expired' ? m.integrations_google_app_warning() : null;
   }
-  if (view.preset?.startsWith('google-') && view.status === 'auth_expired') return m.integrations_google_testing_hint();
+  if (presetGroup === 'google' && view.status === 'auth_expired') return m.integrations_google_testing_hint();
   return null;
 }
 
@@ -71,6 +66,7 @@ function googleHint(view: IntegrationView): string | null {
 export function IntegrationDetailSheet({
   server,
   integration,
+  presetGroup,
   autoStartOAuth = false,
   onClose,
   onChanged,
@@ -78,6 +74,8 @@ export function IntegrationDetailSheet({
 }: {
   server: Server;
   integration: IntegrationView;
+  /** Família do preset no catálogo (`google`): escolhe o aviso do login. */
+  presetGroup?: string | null;
   autoStartOAuth?: boolean;
   onClose: () => void;
   onChanged: (updated?: IntegrationView) => void;
@@ -183,7 +181,7 @@ export function IntegrationDetailSheet({
   }, [refreshTools]);
 
   const hangarApp = view.auth.kind === 'oauth_hangar_app';
-  const googleNotice = googleHint(view);
+  const googleNotice = googleHint(view, presetGroup);
   const supportsOAuth = supportsIntegrationOAuth(view);
   const unknownKind = isUnknownIntegration(view);
 
@@ -395,6 +393,7 @@ export function IntegrationDetailSheet({
   const parsedProjects = parseLines(projectsText);
   const projectsChanged = parsedProjects.join('\n') !== view.projects.join('\n');
   const toolsShown = allTools ? tools : tools.slice(0, TOOLS_SHOWN);
+  const statusTone = integrationStatusColor(view.status, theme, p.ter);
 
   return (
     <MachineSheet title={view.name} onClose={onClose}>
@@ -403,8 +402,8 @@ export function IntegrationDetailSheet({
           <IntegrationIcon brand={view.brand} name={view.name} local={view.transport.kind === 'local_stdio'} />
           <View style={styles.topTexts}>
             <View style={styles.statusLine}>
-              <Dot color={statusColor(view, theme, p)} />
-              <Text style={[styles.status, { color: statusColor(view, theme, p) }]}>
+              <Dot color={statusTone} />
+              <Text style={[styles.status, { color: statusTone }]}>
                 {needsLogin ? m.integrations_needs_login() : integrationStatusLabel(view.status)}
               </Text>
             </View>
@@ -463,24 +462,7 @@ export function IntegrationDetailSheet({
       <Card>
         <Text style={[styles.blockTitle, { color: p.ink }]} accessibilityRole="header">{m.integrations_can_do_heading()}</Text>
         <Text style={[styles.blockBody, { color: p.sub }]}>{m.integrations_can_do_hint()}</Text>
-        <View style={styles.options} accessibilityRole="radiogroup" accessibilityLabel={m.integrations_can_do_heading()}>
-          {POLICIES.map((opt) => {
-            const on = view.policy === opt.v;
-            return (
-              <Tap key={opt.v} role="radio" checked={on} label={opt.title()} disabled={busy} scale={0.98}
-                onPress={() => { if (!on) { haptic.selection(); changePolicy(opt.v); } }}
-                style={[styles.option, { borderColor: on ? p.accA(0.55) : p.line2, backgroundColor: on ? p.accA(0.1) : 'transparent' }]}>
-                <View style={styles.optionHead}>
-                  <Text style={[styles.optionTitle, { color: p.ink }]}>{opt.title()}</Text>
-                  <View style={[styles.radio, { borderColor: on ? p.acc : p.line2 }]}>
-                    {on ? <View style={[styles.radioDot, { backgroundColor: p.acc }]} /> : null}
-                  </View>
-                </View>
-                <Text style={[styles.optionBody, { color: p.sub }]}>{opt.body()}</Text>
-              </Tap>
-            );
-          })}
-        </View>
+        <PolicyOptions value={view.policy} onChange={changePolicy} disabled={busy} label={m.integrations_can_do_heading()} />
       </Card>
 
       <Card>
@@ -589,14 +571,6 @@ export function IntegrationDetailSheet({
   );
 }
 
-/** Cor do estado: verde conectada, aviso no login, erro no erro e apagada desligada. */
-function statusColor(view: IntegrationView, theme: ReturnType<typeof useUnistyles>['theme'], p: ReturnType<typeof usePalette>): string {
-  if (view.status === 'ready') return theme.tokens.status.success;
-  if (view.status === 'error') return theme.tokens.status.error;
-  if (view.status === 'disabled') return p.ter;
-  return theme.tokens.status.warning;
-}
-
 const styles = StyleSheet.create((theme) => ({
   top: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
   topTexts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
@@ -612,13 +586,6 @@ const styles = StyleSheet.create((theme) => ({
   hint: { ...theme.type.caption },
   raw: { ...theme.type.mono, padding: theme.base.space[2], borderRadius: theme.base.radius.sm, overflow: 'hidden' },
   buttons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[2] },
-  options: { gap: theme.base.space[2] },
-  option: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], gap: theme.base.space[1] },
-  optionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
-  optionTitle: { flex: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
-  optionBody: { ...theme.type.meta },
-  radio: { width: 18, height: 18, borderRadius: theme.base.radius.full, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
-  radioDot: { width: 8, height: 8, borderRadius: theme.base.radius.full },
   table: { borderWidth: 1, borderRadius: theme.base.radius.md, overflow: 'hidden' },
   // A primeira linha traz o fio de cima: sobe 1 para não dobrar com a borda da tabela.
   tableInner: { marginTop: -1 },

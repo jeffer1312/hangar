@@ -1,21 +1,23 @@
 import type { ReactNode } from 'react';
 import { Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { PermissionPolicy } from '@hangar/core';
 import { Spinner, Tap, usePalette } from '../assistant/AssistantPageParts';
 import { withAlpha } from '../config/colors';
 import { haptic } from '../../ui/haptics';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Peças da página de Integrações no desenho de cartões (o mesmo da Memória e da Assistente no celular).
 
 /** Cartão da pilha: superfície do vidro, fio e raio grande. `tone` pinta a borda de aviso ou de erro. */
-export function Card({ children, tone, onLayout, compact = false }: {
-  children: ReactNode; tone?: 'warning' | 'danger'; onLayout?: (e: LayoutChangeEvent) => void; compact?: boolean;
+export function Card({ children, tone, compact = false }: {
+  children: ReactNode; tone?: 'warning' | 'danger'; compact?: boolean;
 }) {
   const p = usePalette();
   const { theme } = useUnistyles();
   const toneColor = tone === 'warning' ? theme.tokens.status.warning : tone === 'danger' ? theme.tokens.status.error : null;
   return (
-    <View onLayout={onLayout} style={[styles.card, compact && styles.compact, {
+    <View style={[styles.card, compact && styles.compact, {
       backgroundColor: toneColor ? withAlpha(toneColor, 0.08) : p.s1,
       borderColor: toneColor ? withAlpha(toneColor, 0.45) : p.line,
     }]}>
@@ -55,6 +57,39 @@ export function ActionButton({ label, a11yLabel, onPress, kind = 'plain', disabl
       {busy ? <Spinner size={12} /> : null}
       <Text style={[styles.btnText, { color }]} numberOfLines={1}>{label}</Text>
     </Tap>
+  );
+}
+
+const POLICIES: { v: PermissionPolicy; title: () => string; body: () => string }[] = [
+  { v: 'read_only', title: m.integrations_policy_read_only, body: m.integrations_policy_read_only_body },
+  { v: 'read_free_ask_write', title: m.integrations_policy_ask_write_title, body: m.integrations_policy_ask_write_body },
+  { v: 'allow_all', title: m.integrations_policy_allow_all, body: m.integrations_policy_allow_all_body },
+];
+
+/** O que a integração pode fazer: um cartão por opção, com o que cada uma deixa. */
+export function PolicyOptions({ value, onChange, disabled, label }: {
+  value: PermissionPolicy; onChange: (policy: PermissionPolicy) => void; disabled?: boolean; label: string;
+}) {
+  const p = usePalette();
+  return (
+    <View style={styles.options} accessibilityRole="radiogroup" accessibilityLabel={label}>
+      {POLICIES.map((opt) => {
+        const on = value === opt.v;
+        return (
+          <Tap key={opt.v} role="radio" checked={on} label={opt.title()} disabled={disabled} scale={0.98}
+            onPress={() => { if (!on) { haptic.selection(); onChange(opt.v); } }}
+            style={[styles.option, { borderColor: on ? p.accA(0.55) : p.line2, backgroundColor: on ? p.accA(0.1) : 'transparent' }]}>
+            <View style={styles.optionHead}>
+              <Text style={[styles.optionTitle, { color: p.ink }]}>{opt.title()}</Text>
+              <View style={[styles.radio, { borderColor: on ? p.acc : p.line2 }]}>
+                {on ? <View style={[styles.radioDot, { backgroundColor: p.acc }]} /> : null}
+              </View>
+            </View>
+            <Text style={[styles.optionBody, { color: p.sub }]}>{opt.body()}</Text>
+          </Tap>
+        );
+      })}
+    </View>
   );
 }
 
@@ -121,4 +156,11 @@ const styles = StyleSheet.create((theme) => ({
   stepBody: { ...theme.type.meta },
   dot: { width: 8, height: 8, borderRadius: theme.base.radius.full },
   divider: { height: 1, alignSelf: 'stretch' },
+  options: { gap: theme.base.space[2] },
+  option: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], gap: theme.base.space[1] },
+  optionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
+  optionTitle: { flex: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  optionBody: { ...theme.type.meta },
+  radio: { width: 18, height: 18, borderRadius: theme.base.radius.full, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  radioDot: { width: 8, height: 8, borderRadius: theme.base.radius.full },
 }));

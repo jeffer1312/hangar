@@ -14,6 +14,7 @@ import {
   formatCommandArgs,
   hangarAppIntegrationInput,
   isGoogleHangarApp,
+  presetIntegrationInput,
   isUnknownIntegration,
   integrationFailureText,
   supportsIntegrationOAuth,
@@ -45,7 +46,6 @@ import {
   googleCardPresets,
   groupIntegrations,
   integrationNeedsAttention,
-  integrationsSummary,
   presetConnection,
   suggestIntegrationId,
   youtubeThumbnailUrl,
@@ -621,6 +621,30 @@ describe('integração pelo app do Hangar', () => {
     expect(hangarAppIntegrationInput({ id: 'slack-app', name: 'Slack', auth_kind: 'oauth_hangar_app', url: 'https://slack.com' }, 'slack-app')).toBeNull();
   });
 
+  it('Google pelo projeto próprio leva o Client ID digitado ou as credenciais de outra integração', () => {
+    const own = { id: 'google-gmail', name: 'Gmail (projeto próprio)', url: 'https://gmailmcp.googleapis.com/mcp/v1self', default_scopes: ['a', 'b'] };
+    const base = {
+      id: 'google-gmail-2',
+      name: 'Gmail (projeto próprio)',
+      preset: 'google-gmail',
+      transport: { kind: 'remote_http', url: own.url, header_names: [] },
+      policy: 'read_free_ask_write',
+      pinned: false,
+      projects: [],
+    };
+    expect(presetIntegrationInput(own, 'google-gmail-2', { clientId: ' 123.apps ', clientSecret: ' GOCSPX ' })).toEqual({
+      ...base,
+      auth: { kind: 'oauth_manual_client', client_id: '123.apps', scopes: ['a', 'b'] },
+      secrets: { oauth_client_secret: 'GOCSPX' },
+    });
+    expect(presetIntegrationInput(own, 'google-gmail-2', { clientId: '123.apps', clientSecret: '  ' })).not.toHaveProperty('secrets');
+    expect(presetIntegrationInput(own, 'google-gmail-2', { reuseFrom: 'google-drive' })).toEqual({
+      ...base,
+      auth: { kind: 'oauth_manual_client', client_id: '', scopes: ['a', 'b'] },
+      reuse_google_credentials_from: 'google-drive',
+    });
+  });
+
   it('Google pelo app do Hangar só quando o login é o do app', () => {
     expect(isGoogleHangarApp('google-gmail-app', 'oauth_hangar_app')).toBe(true);
     expect(isGoogleHangarApp('google-gmail', 'oauth_manual_client')).toBe(false);
@@ -669,7 +693,10 @@ const preset = (id: string, category: string, extra: Partial<IntegrationPreset> 
 
 describe('página de integrações', () => {
   it('agrupa Google primeiro, depois as categorias, e deixa sem título o que não tem rótulo', () => {
-    const presets = [preset('slack-app', 'productivity'), preset('linear', 'dev'), preset('odd', 'future')];
+    const presets = [
+      preset('slack-app', 'productivity'), preset('linear', 'dev'), preset('odd', 'future'),
+      preset('google-gmail-app', 'productivity', { group: 'google' }), preset('google-drive', 'productivity', { group: 'google' }),
+    ];
     const groups = groupIntegrations([
       view('linear'), view('google-gmail-app'), view('custom', { preset: null }), view('slack-app'), view('odd'), view('google-drive'),
     ], presets);
@@ -690,13 +717,12 @@ describe('página de integrações', () => {
     expect(integrationNeedsAttention(view('a', { status: 'auth_required' }))).toBe(false);
     expect(integrationNeedsAttention(view('a', { status: 'auth_required', last_error: 'oauth discovery' }))).toBe(true);
     expect(integrationNeedsAttention(view('a', { status: 'disabled', last_error: 'x' }))).toBe(false);
-    expect(integrationsSummary([view('a'), view('b', { status: 'error' }), view('c', { status: 'auth_required' })]))
-      .toEqual({ connected: 1, attention: 1 });
   });
 
   it('grade do catálogo tira o Google e os escondidos e filtra por busca e categoria', () => {
     const presets = [
-      preset('google-gmail-app', 'productivity'), preset('google-gmail', 'productivity'), preset('slack', 'productivity', { hidden: true }),
+      preset('google-gmail-app', 'productivity', { group: 'google' }), preset('google-gmail', 'productivity', { group: 'google' }),
+      preset('slack', 'productivity', { hidden: true }),
       preset('notion', 'productivity'), preset('linear', 'dev'), preset('figma', 'design'),
     ];
     expect(catalogGridPresets(presets).map((p) => p.id)).toEqual(['notion', 'linear', 'figma']);
@@ -705,11 +731,14 @@ describe('página de integrações', () => {
     expect(catalogCategories(presets)).toEqual(['productivity', 'dev', 'design']);
   });
 
-  it('cartão do Google usa os de um clique e, sem eles, os de projeto próprio', () => {
-    const own = ['google-calendar', 'google-gmail', 'google-drive'].map((id) => preset(id, 'productivity'));
-    const app = ['google-drive-app', 'google-gmail-app'].map((id) => preset(id, 'productivity', { auth_kind: 'oauth_hangar_app' }));
-    expect(googleCardPresets([...own, ...app])).toMatchObject({ mode: 'app', presets: [{ id: 'google-gmail-app' }, { id: 'google-drive-app' }] });
+  it('cartão do Google usa os de um clique e, sem eles, os de projeto próprio, na ordem do catálogo', () => {
+    const own = ['google-gmail', 'google-drive', 'google-calendar'].map((id) => preset(id, 'productivity', { group: 'google', auth_kind: 'oauth_manual_client' }));
+    const app = ['google-gmail-app', 'google-drive-app'].map((id) => preset(id, 'productivity', { group: 'google', auth_kind: 'oauth_hangar_app' }));
+    const hidden = preset('google-calendar-app', 'productivity', { group: 'google', auth_kind: 'oauth_hangar_app', hidden: true });
+    expect(googleCardPresets([...own, ...app, hidden])).toMatchObject({ mode: 'app', presets: [{ id: 'google-gmail-app' }, { id: 'google-drive-app' }] });
     expect(googleCardPresets(own)).toMatchObject({ mode: 'own', presets: [{ id: 'google-gmail' }, { id: 'google-drive' }, { id: 'google-calendar' }] });
+    // Servidor sem `group`: nada de cartão, os serviços ficam na grade.
+    expect(googleCardPresets([preset('google-gmail-app', 'productivity', { auth_kind: 'oauth_hangar_app' })])).toBeNull();
     expect(googleCardPresets([preset('notion', 'productivity')])).toBeNull();
   });
 

@@ -1,9 +1,15 @@
 //! "Suas integrações": a lista agrupada à esquerda e o detalhe da escolhida ao lado (embaixo, sem largura): o que os
 //! agentes podem fazer, as ferramentas, onde vale, fixar e as ações da conta.
 use super::*;
+use crate::app::assistant::{radio_dot, tag};
 
-/// Categorias do catálogo com rótulo na tela, na ordem dos grupos da lista.
-pub(super) const CATEGORIES: [&str; 4] = ["productivity", "dev", "cloud", "design"];
+/// Categorias do catálogo com rótulo na tela, na ordem dos grupos da lista e do filtro, com a chave do rótulo.
+pub(super) const CATEGORIES: [(&str, &str); 4] = [
+    ("productivity", "integrations_category_productivity"),
+    ("dev", "integrations_category_dev"),
+    ("cloud", "integrations_category_cloud"),
+    ("design", "integrations_category_design"),
+];
 /// Ferramentas à mostra antes do "Mostrar as outras".
 const TOOLS_SHOWN: usize = 5;
 /// Largura da lista quando o detalhe fica ao lado.
@@ -28,8 +34,6 @@ impl ListGroup {
 impl IntegrationsPage {
     /// Abre `id` no detalhe; a lista de ferramentas dela é a que se mantém em dia.
     pub(super) fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tools.clear();
-        self.open_tools.insert(id.clone());
         self.selected = Some(id.clone());
         self.ensure_tools(&id, window, cx);
         cx.notify();
@@ -42,14 +46,8 @@ impl IntegrationsPage {
     }
 
     /// Lê as ferramentas da aberta uma vez; sem login ainda, ou desligada, não há o que listar.
-    fn ensure_tools(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let listable = self
-            .items
-            .as_ref()
-            .and_then(|items| items.as_ref().ok())
-            .and_then(|items| items.iter().find(|item| item.id == id))
-            .is_some_and(|item| !matches!(item.status, IntegrationStatus::AuthRequired | IntegrationStatus::Disabled));
-        if listable
+    pub(super) fn ensure_tools(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.item(id).is_some_and(tools_listable)
             && !self.tools.contains_key(id)
             && !self.loading_tools.contains(id)
             && !self.tools_errors.contains_key(id)
@@ -58,22 +56,9 @@ impl IntegrationsPage {
         }
     }
 
-    pub(super) fn render_mine(
-        &mut self,
-        items: &[IntegrationItem],
-        wide: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_mine(&self, items: &[IntegrationItem], wide: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // A escolha é acertada quando a lista chega; aqui só se lê.
         let selected = current_selection(items, self.selected.as_deref());
-        if selected != self.selected {
-            self.open_tools.clear();
-            self.open_tools.extend(selected.clone());
-            self.selected = selected.clone();
-        }
-        if let Some(id) = &selected {
-            self.ensure_tools(id, window, cx);
-        }
         let head = self.mark_section(
             section_head(
                 IconName::Plug,
@@ -167,10 +152,10 @@ impl IntegrationsPage {
     fn render_row(&self, item: &IntegrationItem, on: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = item.id.clone();
         let (sub, sub_color) = match item.status {
-            IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired => {
-                (tr_shared("integrations_needs_login", &[]), theme::warning_text())
+            // O mesmo nome do estado que o detalhe mostra.
+            IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error => {
+                status_presentation(item.status)
             }
-            IntegrationStatus::Error => (tr_shared("integrations_status_error", &[]), theme::danger_text()),
             IntegrationStatus::Disabled => (
                 format!("{} · {}", tr_shared("integrations_status_disabled", &[]), item.account_line()),
                 theme::faint(),
@@ -195,8 +180,10 @@ impl IntegrationsPage {
                 1. - x * x
             }
         });
-        let scroll = self.hangar.upgrade().map(|hangar| hangar.read(cx).settings_ui.scroll.clone());
-        let reveal = fresh.map(|_| self.reveal.clone()).zip(scroll);
+        let reveal = fresh.and_then(|_| {
+            let hangar = self.hangar.upgrade()?;
+            Some((self.reveal.clone(), hangar.read(cx).settings_ui.scroll.clone()))
+        });
         let row = Button::new(SharedString::from(format!("integrations-item-{id}")))
             .role(Role::ListItem)
             .aria_selected(on)
@@ -258,7 +245,7 @@ impl IntegrationsPage {
             Some(Feedback::Pending(text)) if waiting_login => Some(text.clone()),
             _ => None,
         };
-        let google_hint = google_hint_key(item.preset.as_deref(), item.auth == AuthConfig::OAuthHangarApp, item.status)
+        let google_hint = login_hint_key(item.preset.as_deref(), item.auth == AuthConfig::OAuthHangarApp, item.status)
             .map(|key| tr_shared(key, &[]));
         div()
             .id(SharedString::from(format!("integrations-detail-{id}")))
@@ -301,8 +288,8 @@ impl IntegrationsPage {
     /// Logo, nome, estado e conta; o interruptor Ligada/Desligada à direita.
     fn render_detail_top(&self, item: &IntegrationItem, cx: &mut Context<Self>) -> Div {
         let id = item.id.clone();
-        let locked = self.busy.contains(&id) || self.testing.contains(&id);
-        let (status_text, status_fg, _) = status_presentation(item.status);
+        let locked = self.locked(&id);
+        let (status_text, status_fg) = status_presentation(item.status);
         let on = item.enabled;
         let switch = Switch::new(SharedString::from(format!("integrations-enable-{id}")))
             .checked(on)
@@ -358,7 +345,6 @@ impl IntegrationsPage {
     /// A caixa do que parou: o que houve em palavras da pessoa, o erro cru recolhido e os consertos.
     fn render_problem(&self, item: &IntegrationItem, feedback: Option<&Feedback>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = item.id.clone();
-        let locked = self.busy.contains(&id) || self.testing.contains(&id);
         let action_error = match feedback {
             Some(Feedback::Error(err)) => Some(err.clone()),
             _ => None,
@@ -373,105 +359,110 @@ impl IntegrationsPage {
                 .map(|err| div().mt(px(12.)).child(field_error(SharedString::from(format!("integrations-item-err-{id}")), err)))
                 .map(IntoElement::into_any_element);
         }
-        let login = item.is_oauth();
-        let token = !login && item.auth == AuthConfig::Bearer && !item.is_unknown();
-        let title = tr_shared(if login || token { "integrations_error_title" } else { "integrations_status_error" }, &[]);
-        let friendly = action_error.clone().or_else(|| match item.status {
-            IntegrationStatus::AuthExpired => Some(tr_shared("integrations_err_auth_expired", &[])),
-            IntegrationStatus::AuthRequired => Some(tr_shared("integrations_err_auth_required", &[])),
-            _ => None,
-        });
-        // Sem frase amigável, o erro cru é a explicação; com ela, ele fica nos detalhes técnicos.
+        let token = item.fixed_by_token();
+        // Título e frase dizem a mesma coisa: o login venceu, o login ainda falta, ou deu erro.
+        let (title, friendly) = match item.status {
+            IntegrationStatus::AuthExpired if item.is_oauth() || token => {
+                ("integrations_error_title", Some(tr_shared("integrations_err_auth_expired", &[])))
+            }
+            IntegrationStatus::AuthExpired => ("integrations_status_error", Some(tr_shared("integrations_err_auth_expired", &[]))),
+            IntegrationStatus::AuthRequired => ("integrations_err_auth_required", None),
+            _ => ("integrations_status_error", None),
+        };
+        let title = tr_shared(title, &[]);
+        let friendly = action_error.clone().or(friendly);
+        // O erro cru explica quando nada mais explica; no resto, fica nos detalhes técnicos.
         let (message, technical) = match friendly {
             Some(text) => (Some(text), raw),
+            None if item.status == IntegrationStatus::AuthRequired => (None, raw),
             None => (raw, None),
         };
         let tech_open = self.tech_open.contains(&id);
-        let (fill, line, _) = theme::alert_surface(theme::Alert::Warning);
-        let fix = if login {
-            let login_id = id.clone();
-            Some(
-                Button::new(SharedString::from(format!("integrations-problem-login-{id}")))
-                    .primary()
-                    .xsmall()
-                    .disabled(locked || !item.enabled)
-                    .label(tr_shared("integrations_login_again", &[]))
-                    .on_click(cx.listener(move |this, _, window, cx| this.start_oauth(login_id.clone(), window, cx))),
-            )
-        } else {
-            None
-        };
-        let edit = (!item.is_unknown() && !fixed_connection(Some(&item.auth))).then(|| {
-            let (edit_item, edit_preset) = (item.clone(), self.preset_for(item.preset.as_deref()));
+        let fix = self.fix_button("integrations-problem", item, cx);
+        // Com o token como conserto, a edição já é ele.
+        let edit = (!token && !item.is_unknown() && !fixed_connection(Some(&item.auth))).then(|| {
+            let edit_id = id.clone();
             Button::new(SharedString::from(format!("integrations-problem-edit-{id}")))
                 .outline()
                 .xsmall()
-                .disabled(locked)
-                .label(match (&item.transport, token) {
-                    (_, true) => tr_shared("integrations_add_token", &[]),
-                    (Transport::RemoteHttp { .. }, false) => tr_shared("integrations_edit_address", &[]),
+                .disabled(self.locked(&id))
+                .label(match &item.transport {
+                    Transport::RemoteHttp { .. } => tr_shared("integrations_edit_address", &[]),
                     _ => format!("{}…", tr_shared("integrations_edit", &[])),
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_form(FormMode::Edit(edit_item.clone(), edit_preset.clone()), window, cx);
-                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.edit_by_id(&edit_id, window, cx)))
         });
         let tech_id = id.clone();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .text_size(px(13.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+            .children(message.map(|text| div().text_color(theme::muted()).child(text)))
+            .when_some(technical, |el, raw| {
+                el.child(
+                    div().mt(px(4.)).flex().child(
+                        Button::new(SharedString::from(format!("integrations-problem-tech-{id}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(if tech_open { IconName::ChevronDown } else { IconName::ChevronRight })
+                            .label(tr_shared("integrations_error_tech", &[]))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.tech_open.remove(&tech_id) {
+                                    this.tech_open.insert(tech_id.clone());
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .when(tech_open, |el| {
+                    el.child(div().font_family(theme::MONO).text_size(px(11.5)).text_color(theme::muted()).child(raw))
+                })
+            })
+            .when(fix.is_some() || edit.is_some(), |el| {
+                el.child(div().mt(px(8.)).flex().flex_wrap().gap(px(8.)).children(fix).children(edit))
+            });
         Some(
-            div()
+            settings_alert_banner(theme::Alert::Warning, body)
                 .id(SharedString::from(format!("integrations-problem-{id}")))
                 .role(Role::Alert)
                 .mt(px(16.))
-                .px(px(14.))
-                .py(px(12.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(line)
-                .bg(fill)
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .text_size(px(13.))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(title))
-                .children(message.map(|text| div().text_color(theme::muted()).whitespace_normal().child(text)))
-                .when_some(technical, |el, raw| {
-                    el.child(
-                        div().mt(px(4.)).child(
-                            Button::new(SharedString::from(format!("integrations-problem-tech-{id}")))
-                                .ghost()
-                                .xsmall()
-                                .icon(if tech_open { IconName::ChevronDown } else { IconName::ChevronRight })
-                                .label(tr_shared("integrations_error_tech", &[]))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.tech_open.remove(&tech_id) {
-                                        this.tech_open.insert(tech_id.clone());
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .when(tech_open, |el| {
-                        el.child(
-                            div()
-                                .font_family(theme::MONO)
-                                .text_size(px(11.5))
-                                .text_color(theme::faint())
-                                .whitespace_normal()
-                                .child(raw),
-                        )
-                    })
-                })
-                .when(fix.is_some() || edit.is_some(), |el| {
-                    el.child(div().mt(px(8.)).flex().flex_wrap().gap(px(8.)).children(fix).children(edit))
-                })
                 .into_any_element(),
+        )
+    }
+
+    /// O conserto mais provável de uma integração parada: o login de novo ou o token, pela edição.
+    pub(super) fn fix_button(&self, prefix: &str, item: &IntegrationItem, cx: &mut Context<Self>) -> Option<Button> {
+        let id = item.id.clone();
+        let login = item.is_oauth();
+        let (suffix, key, disabled) = if login {
+            ("login", "integrations_login_again", self.locked(&id) || !item.enabled)
+        } else if item.fixed_by_token() {
+            ("token", "integrations_add_token", self.locked(&id))
+        } else {
+            return None;
+        };
+        Some(
+            Button::new(SharedString::from(format!("{prefix}-{suffix}-{id}")))
+                .primary()
+                .xsmall()
+                .disabled(disabled)
+                .label(tr_shared(key, &[]))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if login {
+                        this.start_oauth(id.clone(), window, cx);
+                    } else {
+                        this.edit_by_id(&id, window, cx);
+                    }
+                })),
         )
     }
 
     /// "O que os agentes podem fazer": a política em três cartões de escolha.
     fn render_policy(&self, item: &IntegrationItem, wide: bool, cx: &mut Context<Self>) -> Div {
         let id = item.id.clone();
-        let locked = self.busy.contains(&id) || self.testing.contains(&id);
+        let locked = self.locked(&id);
         let options = [
             (PermissionPolicy::ReadOnly, "integrations_policy_read_only", "integrations_policy_read_only_body"),
             (
@@ -594,23 +585,7 @@ impl IntegrationsPage {
         } else {
             tools.map(|tools| self.render_tools_table(item, tools, cx).into_any_element())
         };
-        let title = div().flex().flex_col().gap(px(3.));
-        div()
-            .mt(px(22.))
-            .flex()
-            .flex_col()
-            .child(
-                title
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text())
-                            .child(tr_shared("integrations_tools_heading", &[])),
-                    )
-                    .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(hint)),
-            )
-            .children(body.map(|body| div().mt(px(10.)).child(body)))
+        block(tr_shared("integrations_tools_heading", &[]), hint, div().children(body))
     }
 
     fn render_tools_table(&self, item: &IntegrationItem, tools: &[ToolSummary], cx: &mut Context<Self>) -> Stateful<Div> {
@@ -625,7 +600,7 @@ impl IntegrationsPage {
             let (kind_text, kind_accent) = if is_read {
                 (tr_shared("integrations_tool_read_only", &[]), false)
             } else {
-                (tr_shared("integrations_tool_write", &[]), true)
+                (tr_shared("integrations_tool_write_short", &[]), true)
             };
             let (access_text, access_color) = tool_access_label(tool.effective_access);
             let access = if is_read {
@@ -634,8 +609,14 @@ impl IntegrationsPage {
                 let allowed = item.allowed_tools.contains(&tool.name);
                 let (page, id, name) = (page.clone(), id.clone(), tool.name.clone());
                 Button::new(SharedString::from(format!("integrations-tool-access-{id}-{}", tool.name)))
-                    .ghost()
                     .xsmall()
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(transparent_black())
+                            .foreground(access_color)
+                            .hover(theme::hover())
+                            .active(theme::hover()),
+                    )
                     .disabled(busy)
                     .label(access_text)
                     .dropdown_caret(true)
@@ -685,23 +666,27 @@ impl IntegrationsPage {
                             div().text_size(px(11.5)).text_color(theme::faint()).truncate().child(desc)
                         })),
                 )
-                .child(div().w(px(130.)).flex_shrink_0().child(tag(kind_text, kind_accent)))
+                .child(div().w(px(130.)).flex_shrink_0().flex().child(tag(kind_text, kind_accent).whitespace_nowrap()))
                 .child(div().w(px(170.)).flex_shrink_0().flex().justify_end().child(access))
         });
-        let more = (hidden > 0).then(|| {
+        // Com mais que as primeiras, um link à esquerda abre todas e depois volta.
+        let more = (tools.len() > TOOLS_SHOWN).then(|| {
             let id = id.clone();
-            Button::new(SharedString::from(format!("integrations-tools-more-{id}")))
-                .ghost()
-                .xsmall()
-                .w_full()
-                .rounded_none()
-                .border_t_1()
-                .border_color(theme::settings_card_border())
-                .label(tr_shared("integrations_tools_show_more", &[("n", &hidden.to_string())]))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tools_all.insert(id.clone());
-                    cx.notify();
-                }))
+            let label = if all {
+                tr_shared("integrations_tools_show_less", &[])
+            } else {
+                tr_shared("integrations_tools_show_more", &[("n", &hidden.to_string())])
+            };
+            div().px(px(8.)).py(px(6.)).border_t_1().border_color(theme::settings_card_border()).flex().child(
+                link_button(SharedString::from(format!("integrations-tools-more-{id}")), cx).label(label).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if !this.tools_all.remove(&id) {
+                            this.tools_all.insert(id.clone());
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
         });
         div()
             .id(SharedString::from(format!("integrations-tools-{id}")))
@@ -720,11 +705,10 @@ impl IntegrationsPage {
     /// agentes".
     fn render_where(&self, item: &IntegrationItem, cx: &mut Context<Self>) -> Div {
         let id = item.id.clone();
-        let locked = self.busy.contains(&id) || self.testing.contains(&id) || item.is_unknown();
+        let locked = self.locked(&id) || item.is_unknown();
         let some = !item.projects.is_empty() || self.where_some.contains(&id);
         let labels = [tr_shared("integrations_projects_all", &[]), tr_shared("integrations_where_some", &[])];
-        let pick_item = item.clone();
-        let pick_preset = self.preset_for(item.preset.as_deref());
+        let pick_id = id.clone();
         let picker = segments_where::<IntegrationsPage>(
             "integrations-where",
             &labels,
@@ -734,24 +718,24 @@ impl IntegrationsPage {
             locked,
             String::new(),
             move |this, n, window, cx| {
-                let id = pick_item.id.clone();
+                let id = pick_id.clone();
+                let saved = this.item(&id).is_some_and(|item| !item.projects.is_empty());
                 if n == 0 {
                     this.where_some.remove(&id);
-                    if !pick_item.projects.is_empty() {
+                    if saved {
                         this.patch_field(id, json!({ "projects": [] }), window, cx);
                     }
                 } else {
-                    this.where_some.insert(id);
-                    if pick_item.projects.is_empty() {
-                        this.open_form(FormMode::Edit(pick_item.clone(), pick_preset.clone()), window, cx);
+                    this.where_some.insert(id.clone());
+                    if !saved {
+                        this.edit_by_id(&id, window, cx);
                     }
                 }
                 cx.notify();
             },
             cx,
         );
-        let edit_item = item.clone();
-        let edit_preset = self.preset_for(item.preset.as_deref());
+        let edit_id = id.clone();
         let projects = some.then(|| {
             div()
                 .mt(px(10.))
@@ -782,15 +766,13 @@ impl IntegrationsPage {
                         .icon(IconName::Pencil)
                         .disabled(locked)
                         .label(format!("{}…", tr_shared("integrations_edit", &[])))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_form(FormMode::Edit(edit_item.clone(), edit_preset.clone()), window, cx);
-                        })),
+                        .on_click(cx.listener(move |this, _, window, cx| this.edit_by_id(&edit_id, window, cx))),
                 )
         });
         let pin_id = id.clone();
         let pin = Switch::new(SharedString::from(format!("integrations-pin-{id}")))
             .checked(item.pinned)
-            .disabled(self.busy.contains(&id) || self.testing.contains(&id))
+            .disabled(self.locked(&id))
             .accessibility_label(tr_shared("integrations_pinned_title", &[]))
             .on_click(cx.listener(move |this, on: &bool, window, cx| this.set_pinned(pin_id.clone(), *on, window, cx)));
         div()
@@ -811,9 +793,8 @@ impl IntegrationsPage {
     /// Testar, Reconectar ou Fazer login, Editar e, afastado deles, Remover.
     fn render_footer(&self, item: &IntegrationItem, cx: &mut Context<Self>) -> Div {
         let id = item.id.clone();
-        let busy = self.busy.contains(&id);
         let testing = self.testing.contains(&id);
-        let locked = busy || testing;
+        let locked = self.locked(&id);
         let unknown = item.is_unknown();
         let test_id = id.clone();
         let test = Button::new(SharedString::from(format!("integrations-test-{id}")))
@@ -823,7 +804,8 @@ impl IntegrationsPage {
             .disabled(locked || !item.enabled)
             .label(tr_shared(if testing { "integrations_testing" } else { "integrations_test_connection" }, &[]))
             .on_click(cx.listener(move |this, _, window, cx| this.test_connection(test_id.clone(), window, cx)));
-        let oauth = item.is_oauth().then(|| {
+        // Parada, o login já está na caixa do problema: não se repete aqui.
+        let oauth = (item.is_oauth() && !item.needs_attention()).then(|| {
             let needs = matches!(
                 item.status,
                 IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error
@@ -843,26 +825,22 @@ impl IntegrationsPage {
         });
         // Token pessoal ainda não salvo: o caminho é a edição, onde fica o campo do token.
         let token = item.offers_token().then(|| {
-            let (token_item, token_preset) = (item.clone(), self.preset_for(item.preset.as_deref()));
+            let token_id = id.clone();
             Button::new(SharedString::from(format!("integrations-token-{id}")))
                 .primary()
                 .small()
                 .disabled(locked)
                 .label(tr_shared("integrations_add_token", &[]))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_form(FormMode::Edit(token_item.clone(), token_preset.clone()), window, cx);
-                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.edit_by_id(&token_id, window, cx)))
         });
-        let (edit_item, edit_preset) = (item.clone(), self.preset_for(item.preset.as_deref()));
+        let edit_id = id.clone();
         let edit = Button::new(SharedString::from(format!("integrations-edit-{id}")))
             .ghost()
             .small()
             .disabled(locked || unknown)
             .label(format!("{}…", tr_shared("integrations_edit", &[])))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_form(FormMode::Edit(edit_item.clone(), edit_preset.clone()), window, cx);
-            }));
-        let remove_item = item.clone();
+            .on_click(cx.listener(move |this, _, window, cx| this.edit_by_id(&edit_id, window, cx)));
+        let remove_id = id.clone();
         let remove = Button::new(SharedString::from(format!("integrations-remove-{id}")))
             .custom(
                 ButtonCustomVariant::new(cx)
@@ -875,7 +853,7 @@ impl IntegrationsPage {
             .disabled(locked)
             .label(format!("{}…", tr_shared("integrations_remove", &[])))
             .accessibility_label(format!("{} · {}", tr_shared("integrations_remove", &[]), item.name))
-            .on_click(cx.listener(move |this, _, window, cx| this.confirm_remove(&remove_item, window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.confirm_remove(&remove_id, window, cx)));
         div()
             .mt(px(22.))
             .pt(px(16.))
@@ -896,21 +874,19 @@ impl IntegrationsPage {
 
 /// A categoria do catálogo que tem rótulo na tela.
 pub(super) fn known_category(category: &str) -> Option<&'static str> {
-    CATEGORIES.into_iter().find(|known| *known == category)
+    CATEGORIES.into_iter().map(|(known, _)| known).find(|known| *known == category)
 }
 
+/// O rótulo da categoria; uma que a tela não conhece fica com o próprio nome.
 pub(super) fn category_label(category: &str) -> String {
-    let key = match category {
-        "productivity" => "integrations_category_productivity",
-        "dev" => "integrations_category_dev",
-        "cloud" => "integrations_category_cloud",
-        _ => "integrations_category_design",
-    };
-    tr_shared(key, &[])
+    CATEGORIES
+        .into_iter()
+        .find(|(known, _)| *known == category)
+        .map_or_else(|| category.to_owned(), |(_, key)| tr_shared(key, &[]))
 }
 
 /// A escolhida que ainda existe; sem ela, a primeira que pede atenção, ou a primeira da lista.
-fn current_selection(items: &[IntegrationItem], selected: Option<&str>) -> Option<String> {
+pub(super) fn current_selection(items: &[IntegrationItem], selected: Option<&str>) -> Option<String> {
     selected
         .filter(|id| items.iter().any(|item| item.id == *id))
         .map(str::to_owned)
@@ -921,24 +897,25 @@ fn current_selection(items: &[IntegrationItem], selected: Option<&str>) -> Optio
 /// A lista em grupos: primeiro as sem grupo, depois o Google e as categorias na ordem de `CATEGORIES`; grupo vazio sai.
 fn list_groups<'a>(items: &'a [IntegrationItem], catalog: &[CatalogPreset]) -> Vec<(Option<ListGroup>, Vec<&'a IntegrationItem>)> {
     let group_of = |item: &IntegrationItem| {
-        if is_google_preset(item.preset.as_deref()) {
+        let preset = catalog.iter().find(|candidate| item.preset.as_deref() == Some(candidate.id.as_str()))?;
+        if preset.is_google() {
             return Some(ListGroup::Google);
         }
-        let preset = item.preset.as_deref()?;
-        catalog
-            .iter()
-            .find(|candidate| candidate.id == preset)
-            .and_then(|candidate| known_category(&candidate.category))
-            .map(ListGroup::Category)
+        known_category(&preset.category).map(ListGroup::Category)
     };
-    std::iter::once(None)
+    let mut groups: Vec<(Option<ListGroup>, Vec<&IntegrationItem>)> = std::iter::once(None)
         .chain(std::iter::once(Some(ListGroup::Google)))
-        .chain(CATEGORIES.map(|category| Some(ListGroup::Category(category))))
-        .filter_map(|group| {
-            let members: Vec<&IntegrationItem> = items.iter().filter(|item| group_of(item) == group).collect();
-            (!members.is_empty()).then_some((group, members))
-        })
-        .collect()
+        .chain(CATEGORIES.map(|(category, _)| Some(ListGroup::Category(category))))
+        .map(|group| (group, Vec::new()))
+        .collect();
+    for item in items {
+        let group = group_of(item);
+        if let Some((_, members)) = groups.iter_mut().find(|(candidate, _)| *candidate == group) {
+            members.push(item);
+        }
+    }
+    groups.retain(|(_, members)| !members.is_empty());
+    groups
 }
 
 /// O logo com a bolinha do estado no canto.
@@ -993,39 +970,6 @@ fn setting_line(title: String, hint: String, control: AnyElement) -> Div {
     )
 }
 
-/// O tipo da ferramenta numa etiqueta; a de escrita leva o destaque.
-fn tag(text: String, accent: bool) -> Div {
-    div()
-        .flex()
-        .child(
-            div()
-                .text_size(px(11.))
-                .px(px(7.))
-                .py(px(1.))
-                .rounded_full()
-                .bg(theme::border())
-                .border_1()
-                .border_color(if accent { theme::accent().opacity(0.4) } else { theme::settings_card_border() })
-                .text_color(if accent { theme::accent_text() } else { theme::muted() })
-                .whitespace_nowrap()
-                .child(text),
-        )
-}
-
-/// A bolinha de escolha dos cartões de política.
-fn radio_dot(on: bool) -> Div {
-    div()
-        .size(px(15.))
-        .flex_shrink_0()
-        .rounded_full()
-        .border(px(1.5))
-        .border_color(if on { theme::accent() } else { theme::border_strong() })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(on, |el| el.child(div().size(px(7.)).rounded_full().bg(theme::accent())))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1066,7 +1010,14 @@ mod tests {
             item("estranho", Some("novo"), IntegrationStatus::Ready, None),
             item("drive", Some("google-drive"), IntegrationStatus::Ready, None),
         ];
-        let catalog = [preset("linear", "dev"), preset("notion", "productivity"), preset("novo", "hardware")];
+        let google = |id: &str| CatalogPreset { group: Some("google".into()), ..preset(id, "productivity") };
+        let catalog = [
+            preset("linear", "dev"),
+            preset("notion", "productivity"),
+            preset("novo", "hardware"),
+            google("google-gmail-app"),
+            google("google-drive"),
+        ];
         let groups: Vec<(Option<ListGroup>, Vec<&str>)> = list_groups(&items, &catalog)
             .into_iter()
             .map(|(group, members)| (group, members.iter().map(|item| item.id.as_str()).collect()))

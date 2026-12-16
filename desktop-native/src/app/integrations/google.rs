@@ -2,7 +2,7 @@
 //! credenciais já salvas) e os serviços a ligar. Cria as marcadas pelo mesmo caminho do formulário desses presets e
 //! abre o login da primeira; as outras ficam em Suas integrações com "Fazer login".
 use super::*;
-use super::catalog::GOOGLE_OWN_PRESETS;
+use super::catalog::google_own_presets;
 
 const ICON_PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>"#;
 
@@ -18,6 +18,7 @@ struct OwnProjectForm {
     sources: Vec<(String, String)>,
     reuse_from: Option<String>,
     video_url: Option<String>,
+    video_minutes: Option<u32>,
     redirect_uri: Option<String>,
     saving: bool,
     error: Option<String>,
@@ -25,15 +26,17 @@ struct OwnProjectForm {
 
 impl IntegrationsPage {
     pub(super) fn open_own_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let presets: Vec<CatalogPreset> = GOOGLE_OWN_PRESETS
-            .iter()
-            .filter_map(|id| self.preset_for(Some(id)))
-            .collect();
+        let presets: Vec<CatalogPreset> = match &self.catalog {
+            Some(Ok(catalog)) => google_own_presets(catalog).cloned().collect(),
+            _ => Vec::new(),
+        };
         let Some(first) = presets.first() else { return };
         let existing = self.items.as_ref().and_then(|r| r.as_ref().ok()).map(Vec::as_slice).unwrap_or(&[]);
         let sources = google_credential_sources(first, existing);
         let guides = presets.iter().filter_map(|preset| preset.setup_guide.as_ref());
-        let video_url = guides.clone().find_map(|guide| guide.video_url.clone()).and_then(|url| safe_authorize_url(&url));
+        let video = guides.clone().find(|guide| guide.video_url.is_some());
+        let video_url = video.and_then(|guide| guide.video_url.clone()).and_then(|url| safe_authorize_url(&url));
+        let video_minutes = video.and_then(|guide| guide.video_minutes);
         let redirect_uri = guides.clone().find_map(|guide| guide.redirect_uri.clone());
         let (api, runtime, page) = (self.api.clone(), self.runtime.clone(), cx.entity().downgrade());
         let form = cx.new(|cx| OwnProjectForm {
@@ -46,6 +49,7 @@ impl IntegrationsPage {
             sources,
             reuse_from: None,
             video_url,
+            video_minutes,
             redirect_uri,
             saving: false,
             error: None,
@@ -132,6 +136,10 @@ impl OwnProjectForm {
                         }
                     }
                 }
+                if !first {
+                    // Os achados relidos uma vez pelo lote inteiro.
+                    let _ = this.page.update(cx, |page, cx| page.load_found(false, window, cx));
+                }
                 if this.error.is_none() {
                     this.client_secret.update(cx, |input, cx| input.set_value("", window, cx));
                     window.close_dialog(cx);
@@ -145,6 +153,7 @@ impl OwnProjectForm {
 impl Render for OwnProjectForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let off = self.saving;
+        let minutes = self.video_minutes;
         let video = self.video_url.clone().map(|url| {
             let accent = theme::accent();
             Button::new("integrations-own-video")
@@ -196,10 +205,12 @@ impl Render for OwnProjectForm {
                                 .gap(px(8.))
                                 .text_size(px(12.))
                                 .child(div().text_color(theme::text()).truncate().child(tr_shared("integrations_own_video_caption", &[])))
-                                .child(div().text_color(theme::muted()).flex_shrink_0().child(format!(
-                                    "{} · YouTube",
-                                    tr_shared("integrations_google_own_video_len", &[])
-                                ))),
+                                .children(minutes.map(|n| {
+                                    div()
+                                        .text_color(theme::muted())
+                                        .flex_shrink_0()
+                                        .child(tr_shared("integrations_google_own_video_len", &[("n", &n.to_string())]))
+                                })),
                         ),
                 )
                 .on_click(move |_, _, cx| cx.open_url(&url))
@@ -294,7 +305,7 @@ impl Render for OwnProjectForm {
         let services = div().flex().flex_wrap().gap(px(16.)).children(self.services.iter().enumerate().map(|(n, (preset, on))| {
             Checkbox::new(SharedString::from(format!("integrations-own-service-{}", preset.id)))
                 .small()
-                .label(service_label(&preset.name).to_owned())
+                .label(preset.short_label().to_owned())
                 .checked(*on)
                 .disabled(off)
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
@@ -305,36 +316,10 @@ impl Render for OwnProjectForm {
                 }))
         }));
         let redirect = self.redirect_uri.clone().map(|uri| {
-            let copy = uri.clone();
             form_field(
                 tr_shared("integrations_setup_redirect", &[]),
                 None,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(6.))
-                            .bg(theme::boxed())
-                            .font_family(theme::MONO)
-                            .text_xs()
-                            .whitespace_normal()
-                            .child(uri),
-                    )
-                    .child(
-                        Button::new("integrations-own-copy-redirect")
-                            .outline()
-                            .xsmall()
-                            .icon(IconName::Copy)
-                            .label(tr_shared("integrations_copy", &[]))
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
-                    )
-                    .into_any_element(),
+                copy_row("integrations-own-copy-redirect", uri).into_any_element(),
             )
         });
         let none_checked = !self.services.iter().any(|(_, on)| *on);
@@ -428,11 +413,6 @@ fn own_project_draft(
         original_auth: None,
         original_policy: None,
     }
-}
-
-/// "Gmail (projeto próprio)" vira "Gmail": o diálogo inteiro já é do projeto próprio.
-fn service_label(name: &str) -> &str {
-    name.split(" (").next().unwrap_or(name).trim()
 }
 
 #[cfg(test)]

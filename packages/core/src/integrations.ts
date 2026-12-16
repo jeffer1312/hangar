@@ -21,6 +21,7 @@ export interface IntegrationSetupGuide {
   redirect_uri?: string | null;
   /** Vídeo curto da configuração, aberto no navegador do sistema. */
   video_url?: string | null;
+  video_minutes?: number | null;
 }
 
 /** Marca do serviço que o servidor manda: logo embutido nos clientes (`icon`) e a cor dele (`#RRGGBB`). */
@@ -45,6 +46,10 @@ export interface IntegrationPreset {
   hangar_app?: { service: string } | null;
   /** Fora da lista de adicionar; vem só para editar a integração já criada com ele. */
   hidden?: boolean;
+  /** Família mostrada num cartão só (ex.: `google`). */
+  group?: string | null;
+  /** Nome do serviço dentro do cartão da família. */
+  short_name?: string | null;
 }
 
 export type IntegrationTransport =
@@ -827,6 +832,32 @@ export function supportsIntegrationOAuth(i: Pick<IntegrationView, 'transport' | 
     || (i.transport.kind === 'remote_http' && (i.auth.kind === 'oauth_dcr' || i.auth.kind === 'oauth_manual_client'));
 }
 
+/**
+ * Criação de um preset com cliente OAuth próprio (Google pelo projeto próprio): o Client ID digitado, com o segredo
+ * opcional, ou o de outra integração do Google já salva.
+ */
+export function presetIntegrationInput(
+  preset: Pick<IntegrationPreset, 'id' | 'name' | 'url' | 'default_scopes'>,
+  id: string,
+  credentials: { clientId: string; clientSecret?: string } | { reuseFrom: string },
+): CreateIntegrationInput {
+  const reuseFrom = 'reuseFrom' in credentials ? credentials.reuseFrom : null;
+  const clientId = 'clientId' in credentials ? credentials.clientId.trim() : '';
+  const clientSecret = 'clientSecret' in credentials ? credentials.clientSecret?.trim() : '';
+  return {
+    id,
+    name: preset.name,
+    preset: preset.id,
+    transport: { kind: 'remote_http', url: preset.url, header_names: [] },
+    auth: { kind: 'oauth_manual_client', client_id: clientId, scopes: preset.default_scopes },
+    policy: 'read_free_ask_write',
+    pinned: false,
+    projects: [],
+    ...(reuseFrom ? { reuse_google_credentials_from: reuseFrom } : {}),
+    ...(clientSecret ? { secrets: { oauth_client_secret: clientSecret } } : {}),
+  };
+}
+
 /** Google pelo app do Hangar, sem verificação: o login passa pelo aviso de "app não verificado". O mesmo que o desktop. */
 export function isGoogleHangarApp(preset: string | null | undefined, authKind: string): boolean {
   return authKind === 'oauth_hangar_app' && !!preset?.startsWith('google-');
@@ -839,23 +870,13 @@ export function isUnknownIntegration(i: Pick<IntegrationView, 'transport' | 'aut
 
 // Página de Integrações: agrupar a lista, faixa de atenção, catálogo, cartão do Google e miniatura do vídeo.
 
-/** Os de um clique pelo app do Hangar e os de projeto próprio, na ordem do cartão do Google. */
-export const GOOGLE_APP_PRESETS = ['google-gmail-app', 'google-drive-app', 'google-calendar-app'] as const;
-export const GOOGLE_OWN_PRESETS = ['google-gmail', 'google-drive', 'google-calendar'] as const;
+type GroupedPreset = Pick<IntegrationPreset, 'id' | 'group' | 'hidden'>;
 
-export const isGooglePreset = (id: string | null | undefined): boolean => !!id?.startsWith('google-');
+const isGoogleFamily = (p: Pick<IntegrationPreset, 'group'>) => p.group === 'google';
 
 /** Login vencido, erro, ou login pendente com falha registrada: entra na faixa de atenção. */
 export function integrationNeedsAttention(i: Pick<IntegrationView, 'status' | 'last_error'>): boolean {
   return i.status === 'auth_expired' || i.status === 'error' || (i.status === 'auth_required' && !!i.last_error);
-}
-
-/** Quantas estão conectadas e quantas pedem atenção, para a linha do topo. */
-export function integrationsSummary(list: readonly Pick<IntegrationView, 'status' | 'last_error'>[]): { connected: number; attention: number } {
-  return {
-    connected: list.filter((i) => i.status === 'ready').length,
-    attention: list.filter(integrationNeedsAttention).length,
-  };
 }
 
 const CATEGORY_LABELS: Record<string, () => string> = {
@@ -882,13 +903,13 @@ export interface IntegrationGroup {
 /** "Suas integrações" agrupadas: Google primeiro, depois as categorias; sem rótulo conhecido vão no fim, sem título. */
 export function groupIntegrations(
   list: readonly IntegrationView[],
-  presets: readonly Pick<IntegrationPreset, 'id' | 'category'>[],
+  presets: readonly Pick<IntegrationPreset, 'id' | 'category' | 'group'>[],
 ): IntegrationGroup[] {
-  const categoryOf = new Map(presets.map((p) => [p.id, p.category]));
+  const categoryOf = new Map(presets.map((p) => [p.id, isGoogleFamily(p) ? 'google' : p.category]));
   const byKey = new Map<string, IntegrationView[]>();
   const loose: IntegrationView[] = [];
   for (const item of list) {
-    const key = isGooglePreset(item.preset) ? 'google' : item.preset ? categoryOf.get(item.preset) : undefined;
+    const key = item.preset ? categoryOf.get(item.preset) : undefined;
     if (key && (key === 'google' || integrationCategoryLabel(key))) {
       const bucket = byKey.get(key);
       if (bucket) bucket.push(item);
@@ -905,10 +926,10 @@ export function groupIntegrations(
   return loose.length ? [...groups, { key: null, label: null, items: loose }] : groups;
 }
 
-const addable = (p: Pick<IntegrationPreset, 'id' | 'hidden'>) => !p.hidden && !isGooglePreset(p.id);
+const addable = (p: GroupedPreset) => !p.hidden && !isGoogleFamily(p);
 
 /** Grade do catálogo: o que dá para adicionar, fora o Google (que tem cartão próprio), pela busca e pela categoria. */
-export function catalogGridPresets<T extends Pick<IntegrationPreset, 'id' | 'name' | 'description' | 'category' | 'hidden'>>(
+export function catalogGridPresets<T extends Pick<IntegrationPreset, 'id' | 'name' | 'description' | 'category' | 'hidden' | 'group'>>(
   presets: readonly T[],
   filter: { query?: string; category?: string | null } = {},
 ): T[] {
@@ -919,31 +940,31 @@ export function catalogGridPresets<T extends Pick<IntegrationPreset, 'id' | 'nam
 }
 
 /** Categorias com rótulo que a grade tem, na ordem fixa: o filtro não oferece categoria vazia. */
-export function catalogCategories(presets: readonly Pick<IntegrationPreset, 'id' | 'category' | 'hidden'>[]): string[] {
+export function catalogCategories(presets: readonly Pick<IntegrationPreset, 'id' | 'category' | 'hidden' | 'group'>[]): string[] {
   const present = new Set(presets.filter(addable).map((p) => p.category));
   return INTEGRATION_CATEGORIES.filter((c) => present.has(c));
 }
 
-function pickPresets<T extends Pick<IntegrationPreset, 'id' | 'hidden'>>(presets: readonly T[], ids: readonly string[]): T[] {
-  return ids.flatMap((id) => presets.filter((p) => p.id === id && !p.hidden).slice(0, 1));
+type GooglePreset = GroupedPreset & Pick<IntegrationPreset, 'auth_kind'>;
+
+/** Os da família Google que o servidor serve, na ordem do catálogo: os de um clique ou os de projeto próprio. */
+function googlePresets<T extends GooglePreset>(presets: readonly T[], app: boolean): T[] {
+  return presets.filter((p) => !p.hidden && isGoogleFamily(p) && (p.auth_kind === 'oauth_hangar_app') === app);
 }
 
 /**
  * Serviços do cartão do Google: os de um clique quando o servidor os serve; sem eles (build sem o segredo do app),
  * os de projeto próprio, que seguem pelo formulário.
  */
-export function googleCardPresets<T extends Pick<IntegrationPreset, 'id' | 'hidden'>>(
-  presets: readonly T[],
-): { mode: 'app' | 'own'; presets: T[] } | null {
-  const app = pickPresets(presets, GOOGLE_APP_PRESETS);
+export function googleCardPresets<T extends GooglePreset>(presets: readonly T[]): { mode: 'app' | 'own'; presets: T[] } | null {
+  const app = googlePresets(presets, true);
   if (app.length) return { mode: 'app', presets: app };
-  const own = pickPresets(presets, GOOGLE_OWN_PRESETS);
+  const own = googlePresets(presets, false);
   return own.length ? { mode: 'own', presets: own } : null;
 }
 
-/** Os de projeto próprio que o servidor serve, na ordem Gmail, Drive, Agenda. */
-export const googleOwnPresets = <T extends Pick<IntegrationPreset, 'id' | 'hidden'>>(presets: readonly T[]): T[] =>
-  pickPresets(presets, GOOGLE_OWN_PRESETS);
+/** Os de projeto próprio que o servidor serve, na ordem do catálogo. */
+export const googleOwnPresets = <T extends GooglePreset>(presets: readonly T[]): T[] => googlePresets(presets, false);
 
 export type PresetConnection =
   | { kind: 'none' }

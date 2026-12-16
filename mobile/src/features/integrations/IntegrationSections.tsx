@@ -1,11 +1,11 @@
-import type { ReactNode } from 'react';
-import { Pressable, ScrollView, Text, View, type LayoutChangeEvent } from 'react-native';
+import { useMemo, useState, type ReactNode } from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   agentMcpAgentName,
   catalogCategories,
+  catalogGridPresets,
   integrationCategoryLabel,
-  integrationNeedsAttention,
   isUnknownIntegration,
   presetConnection,
   type AgentMcpAgent,
@@ -14,6 +14,7 @@ import {
   type IntegrationGroup,
   type IntegrationPreset,
   type IntegrationView,
+  type PresetConnection,
 } from '@hangar/core';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { InfoNotice } from '../config/InfoNotice';
@@ -23,7 +24,7 @@ import { PluginsField } from '../plugins/parts';
 import { TourAnchor } from '../tour/TourAnchor';
 import { Icon, type IconName } from '../../ui/Icon';
 import { FoundAgentServerRow } from './FoundAgentPieces';
-import { IntegrationIcon } from './IntegrationIcon';
+import { IntegrationIcon, integrationStatusColor } from './IntegrationIcon';
 import { integrationTransportSummary } from './IntegrationRows';
 import { ActionButton, Card, Chip, Divider, Dot, SectionHead, StepRow } from './IntegrationPageParts';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -70,10 +71,10 @@ const HOW: { icon: IconName; title: () => string; body: () => string }[] = [
 ];
 
 /** "Como funciona": os três passos e o lado que resume, com o botão que esconde neste aparelho. */
-export function HowItWorks({ onHide, onLayout }: { onHide: () => void; onLayout?: (e: LayoutChangeEvent) => void }) {
+export function HowItWorks({ onHide }: { onHide: () => void }) {
   const p = usePalette();
   return (
-    <Card onLayout={onLayout}>
+    <Card>
       <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">{m.integrations_how()}</Text>
       {HOW.map((step, i) => (
         <StepRow key={step.icon} n={i + 1} title={step.title()} body={step.body()} icon={<Icon name={step.icon} size={15} color={p.acc2} />} />
@@ -111,10 +112,10 @@ export function AttentionBanner({ item, onView, onLogin }: { item: IntegrationVi
 /** Linha de baixo da integração: a conta ou o endereço; o que trava diz o que fazer. */
 function rowSubtitle(item: IntegrationView, theme: ReturnType<typeof useUnistyles>['theme'], p: ReturnType<typeof usePalette>) {
   if (isUnknownIntegration(item)) return { text: m.integrations_unknown_kind(), color: theme.tokens.status.warning };
-  if (item.status === 'error') return { text: m.integrations_status_error(), color: theme.tokens.status.error };
-  if (item.status === 'auth_required' || item.status === 'auth_expired') return { text: m.integrations_needs_login(), color: theme.tokens.status.warning };
-  if (item.status === 'disabled') return { text: m.integrations_status_disabled(), color: p.ter };
-  return { text: integrationTransportSummary(item), color: p.sub };
+  const text = item.status === 'error' ? m.integrations_status_error()
+    : item.status === 'auth_required' || item.status === 'auth_expired' ? m.integrations_needs_login()
+      : item.status === 'disabled' ? m.integrations_status_disabled() : null;
+  return text ? { text, color: integrationStatusColor(item.status, theme, p.ter) } : { text: integrationTransportSummary(item), color: p.sub };
 }
 
 /** "Suas integrações": cartão com os grupos; tocar abre o detalhe. */
@@ -153,13 +154,12 @@ export function MineList({ groups, onOpen, onAdd }: { groups: IntegrationGroup[]
 }
 
 /** Estado e ação de um serviço do catálogo, igual no cartão do Google e na grade. */
-function ServiceStatus({ preset, integrations, busy, onConnect, onOpen, connectKind = 'plain' }: {
-  preset: IntegrationPreset; integrations: readonly IntegrationView[]; busy: boolean;
+function ServiceStatus({ preset, state, busy, onConnect, onOpen, connectKind = 'plain' }: {
+  preset: IntegrationPreset; state: PresetConnection; busy: boolean;
   onConnect: (preset: IntegrationPreset) => void; onOpen: (item: IntegrationView) => void; connectKind?: 'plain' | 'primary';
 }) {
   const p = usePalette();
   const { theme } = useUnistyles();
-  const state = presetConnection(preset.id, integrations);
   if (state.kind === 'none') {
     return (
       <View style={[styles.buttons, styles.end]}>
@@ -202,8 +202,9 @@ function ServiceStatus({ preset, integrations, busy, onConnect, onOpen, connectK
  * Cartão do Google: cada serviço com o próprio Conectar (cada um é um login separado no Google), os três passos do
  * aviso de app não verificado e a saída pelo projeto próprio. Sem os de um clique no servidor, os de projeto próprio.
  */
-export function GoogleCard({ mode, presets, integrations, busyId, ownAvailable, onConnect, onOpen, onOwn }: {
+export function GoogleCard({ mode, presets, integrations, busyId, ownAvailable, ownVideoMinutes, onConnect, onOpen, onOwn }: {
   mode: 'app' | 'own'; presets: IntegrationPreset[]; integrations: readonly IntegrationView[]; busyId: string | null; ownAvailable: boolean;
+  ownVideoMinutes?: number | null;
   onConnect: (preset: IntegrationPreset) => void; onOpen: (item: IntegrationView) => void; onOwn: () => void;
 }) {
   const p = usePalette();
@@ -216,20 +217,22 @@ export function GoogleCard({ mode, presets, integrations, busyId, ownAvailable, 
           <Text style={[styles.meta, { color: p.sub }]}>{mode === 'app' ? m.integrations_google_subtitle() : m.integrations_own_body()}</Text>
         </View>
       </View>
-      {presets.map((preset) => (
-        <View key={preset.id} style={[styles.service, { borderColor: p.line, backgroundColor: p.canvas }]}>
-          <View style={styles.heroTop}>
-            <IntegrationIcon brand={preset.brand} name={preset.name} />
-            <View style={styles.heroTexts}>
-              <Text style={[styles.rowName, { color: p.ink }]}>{preset.name}</Text>
-              {presetConnection(preset.id, integrations).kind === 'none'
-                ? <Text style={[styles.meta, { color: p.sub }]} numberOfLines={2}>{preset.description}</Text> : null}
+      {presets.map((preset) => {
+        const state = presetConnection(preset.id, integrations);
+        const name = preset.short_name || preset.name;
+        return (
+          <View key={preset.id} style={[styles.service, { borderColor: p.line, backgroundColor: p.canvas }]}>
+            <View style={styles.heroTop}>
+              <IntegrationIcon brand={preset.brand} name={name} />
+              <View style={styles.heroTexts}>
+                <Text style={[styles.rowName, { color: p.ink }]}>{name}</Text>
+                {state.kind === 'none' ? <Text style={[styles.meta, { color: p.sub }]} numberOfLines={2}>{preset.description}</Text> : null}
+              </View>
             </View>
+            <ServiceStatus preset={preset} state={state} busy={busyId === preset.id} onConnect={onConnect} onOpen={onOpen} connectKind="primary" />
           </View>
-          <ServiceStatus preset={preset} integrations={integrations} busy={busyId === preset.id} onConnect={onConnect} onOpen={onOpen}
-            connectKind="primary" />
-        </View>
-      ))}
+        );
+      })}
       {mode === 'app' ? (
         <>
           <Divider />
@@ -244,7 +247,9 @@ export function GoogleCard({ mode, presets, integrations, busyId, ownAvailable, 
                 style={styles.linkRow}>
                 <Icon name="CirclePlay" size={15} color={p.acc2} />
                 <Text style={[styles.link, { color: p.acc2 }]}>{m.integrations_google_own_link()}</Text>
-                <Text style={[styles.meta, { color: p.ter }]}>{`· ${m.integrations_google_own_video_len()}`}</Text>
+                {ownVideoMinutes ? (
+                  <Text style={[styles.meta, { color: p.ter }]}>{`· ${m.integrations_google_own_video_len({ n: ownVideoMinutes })}`}</Text>
+                ) : null}
               </Pressable>
             </>
           ) : null}
@@ -254,22 +259,31 @@ export function GoogleCard({ mode, presets, integrations, busyId, ownAvailable, 
   );
 }
 
-/** Busca, filtro por categoria e os cartões dos outros serviços, em uma coluna. */
-export function CatalogSection({ all, shown, integrations, query, onQuery, category, onCategory, busyId, onConnect, onOpen }: {
-  all: readonly IntegrationPreset[]; shown: IntegrationPreset[]; integrations: readonly IntegrationView[];
-  query: string; onQuery: (q: string) => void; category: string | null; onCategory: (c: string | null) => void; busyId: string | null;
+/**
+ * Busca, filtro por categoria e os cartões dos outros serviços, em uma coluna. A busca mora aqui: digitar não redesenha
+ * a página inteira. Sem serviço na grade, não aparece.
+ */
+export function CatalogSection({ presets, integrations, busyId, onConnect, onOpen }: {
+  presets: readonly IntegrationPreset[]; integrations: readonly IntegrationView[]; busyId: string | null;
   onConnect: (preset: IntegrationPreset) => void; onOpen: (item: IntegrationView) => void;
 }) {
   const p = usePalette();
-  const categories = catalogCategories(all);
+  const [query, setQuery] = useState('');
+  const [picked, setPicked] = useState<string | null>(null);
+  const categories = useMemo(() => catalogCategories(presets), [presets]);
+  const hasGrid = useMemo(() => catalogGridPresets(presets).length > 0, [presets]);
+  // Filtro que deixou de existir (catálogo ou leitura nova) volta para "Todos" em vez de esconder tudo.
+  const category = picked && categories.includes(picked) ? picked : null;
+  const shown = useMemo(() => catalogGridPresets(presets, { query, category }), [presets, query, category]);
+  if (!hasGrid) return null;
   return (
     <>
-      <PluginsField icon="Search" value={query} onChangeText={onQuery} placeholder={m.integrations_search_placeholder()} returnKeyType="search" />
+      <PluginsField icon="Search" value={query} onChangeText={setQuery} placeholder={m.integrations_search_placeholder()} returnKeyType="search" />
       {categories.length > 1 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
-          <Chip label={m.integrations_filter_all()} selected={!category} onPress={() => onCategory(null)} />
+          <Chip label={m.integrations_filter_all()} selected={!category} onPress={() => setPicked(null)} />
           {categories.map((c) => (
-            <Chip key={c} label={integrationCategoryLabel(c) ?? c} selected={category === c} onPress={() => onCategory(c)} />
+            <Chip key={c} label={integrationCategoryLabel(c) ?? c} selected={category === c} onPress={() => setPicked(c)} />
           ))}
         </ScrollView>
       ) : null}
@@ -285,7 +299,8 @@ export function CatalogSection({ all, shown, integrations, query, onQuery, categ
                 <Text style={[styles.meta, { color: p.sub }]} numberOfLines={2}>{preset.description}</Text>
               </View>
             </View>
-            <ServiceStatus preset={preset} integrations={integrations} busy={busyId === preset.id} onConnect={onConnect} onOpen={onOpen} />
+            <ServiceStatus preset={preset} state={presetConnection(preset.id, integrations)} busy={busyId === preset.id} onConnect={onConnect}
+              onOpen={onOpen} />
           </Card>
         );
         return preset.id === 'slack-app' ? <TourAnchor key={preset.id} id="settings-integrations-slack">{card}</TourAnchor> : card;
@@ -348,9 +363,6 @@ export function FoundSection({ found, foundError, shown, agents, agent, onAgent,
     </>
   );
 }
-
-/** Integrações que entram na faixa de atenção, na ordem da lista. */
-export const attentionItems = (list: readonly IntegrationView[]) => list.filter(integrationNeedsAttention);
 
 const styles = StyleSheet.create((theme) => ({
   heroTop: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },

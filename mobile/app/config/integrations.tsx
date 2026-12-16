@@ -5,16 +5,12 @@ import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useUnistyles } from 'react-native-unistyles';
 import {
   agentMcpAgents,
-  catalogCategories,
-  catalogGridPresets,
   createIntegration,
   googleCardPresets,
   googleOwnPresets,
   groupIntegrations,
   hangarAppIntegrationInput,
   integrationNeedsAttention,
-  integrationsSummary,
-  isGoogleHangarApp,
   keepSameAgentMcpScan,
   listAgentMcpServers,
   listCatalog,
@@ -86,8 +82,6 @@ export default function IntegrationsScreen() {
   const [presets, setPresets] = useState<IntegrationPreset[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
-  const [category, setCategory] = useState<string | null>(null);
   const [foundAgent, setFoundAgent] = useState<AgentMcpAgent | null>(null);
   const [howShown, setHowShown] = useState(() => !readHowHidden());
   const [ownOpen, setOwnOpen] = useState(false);
@@ -160,7 +154,8 @@ export default function IntegrationsScreen() {
       });
   }, []);
 
-  const load = useCallback((opts?: { silent?: boolean }) => {
+  // `listOnly`: depois de criar, só a lista muda; o catálogo continua o mesmo.
+  const load = useCallback((opts?: { silent?: boolean; listOnly?: boolean }) => {
     const silent = opts?.silent ?? false;
     const now = ++generation.current;
     const current = serverRef.current;
@@ -172,13 +167,13 @@ export default function IntegrationsScreen() {
       setError('');
     }
     loadFound(opts);
-    void Promise.all([listIntegrations(current), listCatalog(current)])
+    void Promise.all([listIntegrations(current), opts?.listOnly ? null : listCatalog(current)])
       .then(([list, catalog]) => {
         if (now !== generation.current || serverKeyRef.current !== currentKey) return;
         hasLoadedRef.current = true;
         setError('');
         setIntegrations(list);
-        setPresets(catalog);
+        if (catalog) setPresets(catalog);
         setSelection((cur) => {
           if (!cur || cur.serverKey !== currentKey) return cur;
           if (list.some((item) => item.id === cur.id)) {
@@ -254,15 +249,12 @@ export default function IntegrationsScreen() {
   const addFound = useCallback((picked: AgentMcpServer) => openEditor({ mode: 'imported', found: picked }), [openEditor]);
 
   const groups = useMemo(() => groupIntegrations(integrations ?? [], presets), [integrations, presets]);
-  const summary = useMemo(() => integrationsSummary(integrations ?? []), [integrations]);
+  const connectedCount = useMemo(() => (integrations ?? []).filter((i) => i.status === 'ready').length, [integrations]);
   const attention = useMemo(() => (integrations ?? []).filter(integrationNeedsAttention), [integrations]);
   const google = useMemo(() => googleCardPresets(presets), [presets]);
   const ownPresets = useMemo(() => googleOwnPresets(presets), [presets]);
-  // Filtro que deixou de existir (catálogo ou leitura nova) volta para "Todos" em vez de esconder tudo.
-  const activeCategory = category && catalogCategories(presets).includes(category) ? category : null;
-  const gridShown = useMemo(() => catalogGridPresets(presets, { query, category: activeCategory }), [presets, query, activeCategory]);
+  const ownVideoMinutes = ownPresets.find((p) => p.setup_guide)?.setup_guide?.video_minutes;
   const hasAddable = useMemo(() => presets.some((p) => !p.hidden), [presets]);
-  const hasGrid = useMemo(() => catalogGridPresets(presets).length > 0, [presets]);
   const foundAgents = useMemo(() => agentMcpAgents(found?.servers ?? []), [found]);
   const activeAgent = foundAgent && foundAgents.includes(foundAgent) ? foundAgent : null;
   const foundShown = useMemo(() => {
@@ -301,8 +293,8 @@ export default function IntegrationsScreen() {
     });
   };
 
-  // Google de um clique: os três passos do cartão já contam o aviso do Google, então cria e vai direto ao login.
-  const connectGoogleApp = async (preset: IntegrationPreset) => {
+  // Um clique pelo app do Hangar: o cartão já conta o aviso do provedor, então cria e vai direto ao login.
+  const connectHangarApp = async (preset: IntegrationPreset) => {
     const current = serverRef.current;
     const key = serverKeyRef.current;
     if (!current || !key || connecting) return;
@@ -318,7 +310,7 @@ export default function IntegrationsScreen() {
       toast.ok(m.integrations_created());
       addCreated([created]);
       setSelection({ serverKey: key, id: created.id, pendingNew: created, autoStartOAuth: true });
-      load();
+      load({ silent: true, listOnly: true });
     } catch (e) {
       if (sameServerScope(key)) toast.erro(integrationErrorText(e));
     } finally {
@@ -328,7 +320,8 @@ export default function IntegrationsScreen() {
 
   const connectPreset = (preset: IntegrationPreset) => {
     haptic.selection();
-    if (isGoogleHangarApp(preset.id, preset.auth_kind)) void connectGoogleApp(preset);
+    // O Slack segue pela folha, que mostra o aviso dele antes de conectar.
+    if (preset.auth_kind === 'oauth_hangar_app' && preset.id !== 'slack-app') void connectHangarApp(preset);
     else openEditor({ mode: 'preset', preset });
   };
 
@@ -366,7 +359,7 @@ export default function IntegrationsScreen() {
       ) : integrations ? (
         <>
           {error ? <Notice text={error} error /> : null}
-          <IntegrationsHero connected={summary.connected} attention={summary.attention} onHow={toggleHow} onAdd={goAdd} />
+          <IntegrationsHero connected={connectedCount} attention={attention.length} onHow={toggleHow} onAdd={goAdd} />
           {howShown ? <HowItWorks onHide={toggleHow} /> : null}
           {attention.map((item) => (
             <AttentionBanner
@@ -391,26 +384,20 @@ export default function IntegrationsScreen() {
                 integrations={integrations}
                 busyId={connecting}
                 ownAvailable={ownPresets.length > 0}
+                ownVideoMinutes={ownVideoMinutes}
                 onConnect={connectPreset}
                 onOpen={(item) => open(item)}
                 onOwn={() => setOwnOpen(true)}
               />
             </TourAnchor>
           ) : null}
-          {hasGrid ? (
-            <CatalogSection
-              all={presets}
-              shown={gridShown}
-              integrations={integrations}
-              query={query}
-              onQuery={setQuery}
-              category={activeCategory}
-              onCategory={setCategory}
-              busyId={connecting}
-              onConnect={connectPreset}
-              onOpen={(item) => open(item)}
-            />
-          ) : null}
+          <CatalogSection
+            presets={presets}
+            integrations={integrations}
+            busyId={connecting}
+            onConnect={connectPreset}
+            onOpen={(item) => open(item)}
+          />
           <CustomFooter onCustom={() => openEditor({ mode: 'custom' })} onRefresh={() => load()} refreshing={loading} />
 
           <FoundSection
@@ -439,7 +426,7 @@ export default function IntegrationsScreen() {
               setOwnOpen(false);
               setSelection({ serverKey, id: created[0].id, pendingNew: created[0], autoStartOAuth: true });
             }
-            load();
+            load({ silent: true, listOnly: true });
           }}
         />
       ) : null}
@@ -448,6 +435,7 @@ export default function IntegrationsScreen() {
         <IntegrationDetailSheet
           server={server}
           integration={selected}
+          presetGroup={presets.find((p) => p.id === selected.preset)?.group}
           autoStartOAuth={activeSelection.autoStartOAuth}
           onClose={() => {
             if (!sameServerScope(activeSelection.serverKey)) return;

@@ -6,7 +6,6 @@ import {
   createIntegration,
   formatCommandArgs,
   hangarAppIntegrationInput,
-  isGoogleHangarApp,
   isUnknownIntegration,
   isValidIntegrationUrl,
   parseCommandArgs,
@@ -35,7 +34,8 @@ import { MachineSheet, Notice } from '../machines/parts';
 import { Segmented } from '../config/Segmented';
 import { useSettingsColors } from '../config/colors';
 import { InfoNotice } from '../config/InfoNotice';
-import { IntegrationPolicyRows, SetupGuideBlock } from './IntegrationRows';
+import { SetupGuideBlock } from './IntegrationRows';
+import { PolicyOptions } from './IntegrationPageParts';
 import { ImportedValueField } from './FoundAgentPieces';
 import { integrationErrorText } from './errors';
 import { Icon } from '../../ui/Icon';
@@ -449,7 +449,6 @@ export function IntegrationEditorSheet({
     return (
       <MachineSheet title={title} onClose={onClose}>
         {preset?.id === 'slack-app' ? <InfoNotice text={m.integrations_slack_app_warning()} /> : null}
-        {preset && isGoogleHangarApp(preset.id, preset.auth_kind) ? <InfoNotice text={m.integrations_google_app_warning()} /> : null}
         <Notice text={apiError} error />
         <MachineGroup>
           <MachineRow
@@ -481,9 +480,7 @@ export function IntegrationEditorSheet({
   const settingsRows = (
     <>
       <MachineHelp>{m.integrations_field_policy()}</MachineHelp>
-      <MachineGroup>
-        <IntegrationPolicyRows value={policy} onChange={setPolicy} disabled={busy} />
-      </MachineGroup>
+      <PolicyOptions value={policy} onChange={setPolicy} disabled={busy} label={m.integrations_field_policy()} />
 
       <MachineGroup>
         <MachineRow

@@ -4,7 +4,7 @@
 //! inteira), uma gravação por vez em cada máquina; a falha aparece na página, nunca some.
 use super::*;
 use super::feed::{logo_image, money};
-use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner};
+use super::super::settings::{SettingsPage, centered_column_width, settings_alert_banner, settings_hero, settings_hero_live, settings_hero_mark, settings_hero_meta};
 use gpui_kit::base::{Button as Press, Switch as SwitchBase};
 use gpui_kit::component::shimmer::ShimmerText;
 use hangar_api::assistant::{Activity, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo, IntegrationState, MAX_INSTRUCTIONS, Overview,
@@ -430,10 +430,17 @@ fn removable_chip(id: SharedString, content: impl IntoElement, label: String, re
             .on_click(remove))
 }
 
+/// A bolinha de escolha dos cartões de opção.
+pub(crate) fn radio_dot(on: bool) -> Div {
+    div().size(px(15.)).flex_shrink_0().rounded_full().border(px(1.5)).border_color(if on { theme::accent() } else { theme::border_strong() })
+        .flex().items_center().justify_center()
+        .when(on, |el| el.child(div().size(px(6.)).rounded_full().bg(theme::accent())))
+}
+
 fn hint(text: String) -> Div { div().mt(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(text) }
 
-/// Uma etiqueta de máquina; a de destaque ("roda aqui") entra com escala 0,9 virando opacidade.
-fn tag(text: String, accent: bool) -> Div {
+/// Uma etiqueta (máquina, tipo de ferramenta); a de destaque leva a cor dela.
+pub(crate) fn tag(text: String, accent: bool) -> Div {
     div().text_size(px(11.)).px(px(7.)).py(px(1.)).rounded_full().bg(s3()).border_1()
         .border_color(if accent { theme::accent().opacity(0.4) } else { theme::border() })
         .text_color(if accent { theme::accent_text() } else { theme::muted() }).child(text)
@@ -1116,19 +1123,12 @@ impl Hangar {
 
     fn render_page_head(&mut self, key: &str, status: &Status, on: bool, running: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let machine = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.label.clone()).unwrap_or_default();
-        let accent = theme::accent();
         let mode = if running { MarkMode::Running } else if on { MarkMode::Idle } else { MarkMode::Still };
-        let mark = div().relative().size(px(60.)).flex_shrink_0().rounded(px(18.)).flex().items_center().justify_center()
-            .bg(accent.opacity(0.12)).border_1().border_color(accent.opacity(0.3))
-            .shadow(vec![BoxShadow { color: accent.opacity(0.45), offset: point(px(0.), px(6.)), blur_radius: px(20.), spread_radius: px(-6.), inset: false }])
+        let mark = settings_hero_mark()
             .when(on && !cx.reduce_motion(), |el| el.child(RingPing))
             .child(div().when(!on, |el| el.opacity(0.35)).child(AssistantMark::new("assistant-page-mark", 34., mode).colors(theme::text(), theme::accent_text())));
         let state = if on { tr("assistant_page_on") } else { tr("assistant_page_off") };
-        let live_color = if on { theme::success() } else { theme::faint() };
-        let live = div().flex().items_center().gap(px(6.)).font_weight(FontWeight::MEDIUM).text_color(live_color)
-            .child(div().size(px(7.)).rounded_full().bg(live_color)
-                .shadow(vec![BoxShadow { color: live_color.opacity(0.25), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }]))
-            .child(state);
+        let live = settings_hero_live(on, state);
         let integrations: Vec<String> = status.integrations.iter().filter(|i| i.status == IntegrationState::Connected && i.used).map(|i| i.name.clone()).collect();
         let next = if running {
             let reading = reading_list(&integrations, self.session_count() as u32);
@@ -1138,7 +1138,7 @@ impl Hangar {
             div().child(next_round(status.next_run_at.as_deref(), Local::now()).unwrap_or_else(|| tr("assistant_no_round"))).into_any_element()
         } else { div().child(tr("assistant_page_off_kept")).into_any_element() };
         let dot = || div().child("·");
-        let meta = div().mt(px(4.)).flex().flex_wrap().items_center().gap(px(8.)).text_size(px(13.)).text_color(theme::muted())
+        let meta = settings_hero_meta()
             .child(live).child(dot()).child(tr("assistant_page_runs_on").replace("{maquina}", &machine)).child(dot()).child(next);
         let busy_master = self.assistant_switching();
         let run_button = press("assistant-page-run", Look::Ghost).disabled(running || !on)
@@ -1159,18 +1159,8 @@ impl Hangar {
                 })
             });
         });
-        let glow = div().absolute().right(px(-40.)).bottom(px(-60.)).size(px(1.)).rounded_full()
-            .shadow(vec![BoxShadow { color: accent.opacity(0.10), offset: point(px(0.), px(0.)), blur_radius: px(140.), spread_radius: px(90.), inset: false }]);
-        div().relative().overflow_hidden().flex().flex_wrap().items_center().gap(px(16.)).px(px(26.)).py(px(24.)).rounded(px(20.))
-            .border_1().border_color(theme::settings_card_border())
-            .bg(linear_gradient(180., linear_color_stop(s2(), 0.), linear_color_stop(theme::settings_card(), 1.)))
-            .child(div().absolute().inset_0().rounded(px(20.)).bg(linear_gradient(135., linear_color_stop(accent.opacity(0.16), 0.), linear_color_stop(transparent_black(), 0.55))))
-            .child(glow)
-            .child(mark)
-            .child(div().relative().flex_1().min_w(px(240.)).flex().flex_col()
-                .child(div().text_size(px(28.)).line_height(relative(1.15)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("assistant_title")))
-                .child(meta))
-            .child(div().relative().ml_auto().flex().items_center().gap(px(8.)).child(run_button).child(open).child(master))
+        settings_hero(mark, tr("assistant_title"), [meta.into_any_element()],
+            [run_button.into_any_element(), open.into_any_element(), master.into_any_element()])
     }
 
     fn render_page_stats(&self, status: &Status, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1341,9 +1331,7 @@ impl Hangar {
             let runs_here = on && m.key == owner_key;
             let tag_in = since_change(SharedString::from(format!("assistant-page-tag-{}", m.key)), runs_here as u64, motion::ASSISTANT_CHIP, window, cx);
             let color = if checked { theme::accent_text() } else { theme::muted() };
-            let radio = div().ml_auto().size(px(15.)).rounded_full().border(px(1.5)).border_color(if checked { theme::accent() } else { theme::border_strong() })
-                .flex().items_center().justify_center()
-                .when(checked, |el| el.child(div().size(px(6.)).rounded_full().bg(theme::accent())));
+            let radio = radio_dot(checked).ml_auto();
             let key = m.key.clone();
             press(SharedString::from(format!("assistant-page-machine-{}", m.key)), Look::Plain)
                 .role(Role::RadioButton).selected(checked).disabled(ready.is_none())

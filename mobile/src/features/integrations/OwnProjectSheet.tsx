@@ -5,9 +5,9 @@ import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   createIntegration,
+  presetIntegrationInput,
   suggestIntegrationId,
   youtubeThumbnailUrl,
-  type CreateIntegrationInput,
   type IntegrationPreset,
   type IntegrationView,
   type Server,
@@ -42,6 +42,7 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
   // Link vindo do servidor (pode ser outra máquina): só página https.
   const videoUrl = guide?.video_url && /^https:\/\//i.test(guide.video_url) ? guide.video_url : null;
   const thumb = youtubeThumbnailUrl(videoUrl);
+  const videoLen = guide?.video_minutes ? m.integrations_google_own_video_len({ n: guide.video_minutes }) : null;
   const redirectUri = guide?.redirect_uri ?? null;
   const reusable = existingIntegrations.filter((item) => item.can_reuse_google_credentials === true);
   const [picked, setPicked] = useState<Set<string>>(() => new Set(presets.map((preset) => preset.id)));
@@ -80,18 +81,7 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
       for (const preset of chosen) {
         const id = suggestIntegrationId(preset.id, used);
         used.add(id);
-        const body: CreateIntegrationInput = {
-          id,
-          name: preset.name,
-          preset: preset.id,
-          transport: { kind: 'remote_http', url: preset.url, header_names: [] },
-          auth: { kind: 'oauth_manual_client', client_id: reuseFrom ? '' : clientId.trim(), scopes: preset.default_scopes },
-          policy: 'read_free_ask_write',
-          pinned: false,
-          projects: [],
-          ...(reuseFrom ? { reuse_google_credentials_from: reuseFrom } : {}),
-          ...(!reuseFrom && clientSecret.trim() ? { secrets: { oauth_client_secret: clientSecret.trim() } } : {}),
-        };
+        const body = presetIntegrationInput(preset, id, reuseFrom ? { reuseFrom } : { clientId, clientSecret });
         created.push(await createIntegration(server, body));
       }
     } catch (e) {
@@ -112,7 +102,7 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
       <Text style={[styles.body, { color: p.sub }]}>{m.integrations_own_body()}</Text>
 
       {videoUrl ? (
-        <Pressable accessibilityRole="button" accessibilityLabel={`${m.integrations_own_video_caption()} · ${m.integrations_google_own_video_len()}`}
+        <Pressable accessibilityRole="button" accessibilityLabel={videoLen ? `${m.integrations_own_video_caption()} · ${videoLen}` : m.integrations_own_video_caption()}
           onPress={openVideo} style={({ pressed }) => [styles.video, { borderColor: p.line, backgroundColor: p.canvas, opacity: pressed ? 0.85 : 1 }]}>
           {thumb && !thumbFailed ? (
             <Image source={{ uri: thumb }} style={styles.thumb} contentFit="cover" onError={() => setThumbFailed(true)} accessible={false} />
@@ -122,7 +112,7 @@ export function OwnProjectSheet({ server, presets, existingIntegrations, onClose
           </View>
           <View style={[styles.caption, { backgroundColor: theme.ink.scrim }]}>
             <Text style={[styles.captionText, { color: theme.ink.onAccent }]} numberOfLines={1}>{m.integrations_own_video_caption()}</Text>
-            <Text style={[styles.captionText, { color: theme.ink.onAccent }]}>{m.integrations_google_own_video_len()}</Text>
+            {videoLen ? <Text style={[styles.captionText, { color: theme.ink.onAccent }]}>{videoLen}</Text> : null}
           </View>
         </Pressable>
       ) : null}

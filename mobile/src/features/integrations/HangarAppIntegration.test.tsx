@@ -232,6 +232,8 @@ const gmailAppPreset: IntegrationPreset = {
   requires_loopback_redirect: true,
   setup_guide: null,
   brand: { icon: 'gmail', color: '#EA4335' },
+  group: 'google',
+  short_name: 'Gmail',
 };
 
 const gmailApp = (extra: Partial<IntegrationView> = {}): IntegrationView => ({
@@ -312,6 +314,7 @@ it('projeto próprio cria os serviços marcados com as credenciais já salvas e 
     ...gmailAppPreset,
     id,
     name,
+    short_name: name,
     auth_kind: 'oauth_manual_client',
     url: `https://${id}.googleapis.test/mcp`,
     default_scopes: [`scope-${id}`],

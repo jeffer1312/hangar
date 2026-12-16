@@ -1364,6 +1364,46 @@ fn reading_column(el: Div, width: f32) -> Div {
     el.w_full().max_w(px(width + 2. * COLUMN_INSET)).px(px(COLUMN_INSET))
 }
 
+/// O topo desenhado de uma página das Configurações (Assistente, Integrações): a marca, o título com o que vem embaixo
+/// dele e as ações à direita, sobre o véu da cor de destaque.
+pub(crate) fn settings_hero(mark: Div, title: String, below: impl IntoIterator<Item = AnyElement>, actions: impl IntoIterator<Item = AnyElement>) -> Div {
+    let accent = theme::accent();
+    let glow = div().absolute().right(px(-40.)).bottom(px(-60.)).size(px(1.)).rounded_full()
+        .shadow(vec![BoxShadow { color: accent.opacity(0.10), offset: point(px(0.), px(0.)), blur_radius: px(140.), spread_radius: px(90.), inset: false }]);
+    div().relative().overflow_hidden().flex().flex_wrap().items_center().gap(px(16.)).px(px(26.)).py(px(24.)).rounded(px(20.))
+        .border_1().border_color(theme::settings_card_border())
+        .bg(linear_gradient(180., linear_color_stop(theme::hover(), 0.), linear_color_stop(theme::settings_card(), 1.)))
+        .child(div().absolute().inset_0().rounded(px(20.)).bg(linear_gradient(135., linear_color_stop(accent.opacity(0.16), 0.), linear_color_stop(transparent_black(), 0.55))))
+        .child(glow)
+        .child(mark)
+        .child(div().relative().flex_1().min_w(px(240.)).flex().flex_col()
+            .child(div().text_size(px(28.)).line_height(relative(1.15)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+            .children(below))
+        .child(div().relative().ml_auto().flex().items_center().gap(px(8.)).children(actions))
+}
+
+/// O quadrado da marca do topo; quem chama põe o desenho dentro.
+pub(crate) fn settings_hero_mark() -> Div {
+    let accent = theme::accent();
+    div().relative().size(px(60.)).flex_shrink_0().rounded(px(18.)).flex().items_center().justify_center()
+        .bg(accent.opacity(0.12)).border_1().border_color(accent.opacity(0.3))
+        .shadow(vec![BoxShadow { color: accent.opacity(0.45), offset: point(px(0.), px(6.)), blur_radius: px(20.), spread_radius: px(-6.), inset: false }])
+}
+
+/// A linha de estado do topo, que vem embaixo do título.
+pub(crate) fn settings_hero_meta() -> Div {
+    div().mt(px(4.)).flex().flex_wrap().items_center().gap(px(8.)).text_size(px(13.)).text_color(theme::muted())
+}
+
+/// O "● ligado" da linha de estado: verde com o anel quando `on`, apagado sem.
+pub(crate) fn settings_hero_live(on: bool, text: impl IntoElement) -> Div {
+    let color = if on { theme::success() } else { theme::faint() };
+    div().flex().items_center().gap(px(6.)).font_weight(FontWeight::MEDIUM).text_color(color)
+        .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color)
+            .shadow(vec![BoxShadow { color: color.opacity(0.25), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }]))
+        .child(text)
+}
+
 pub(crate) fn settings_box() -> Div {
     div().flex().flex_col().rounded(px(12.)).border_1().border_color(theme::settings_card_border()).bg(theme::settings_card()).overflow_hidden()
 }

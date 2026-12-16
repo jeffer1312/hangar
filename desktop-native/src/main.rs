@@ -100,7 +100,7 @@ fn integration_logo(path: &str) -> Option<&'static [u8]> {
     macro_rules! logos { ($($name:literal),*) => {{ $(if path == concat!("integrations/", $name, ".svg") {
         return Some(include_bytes!(concat!("../assets/integrations/", $name, ".svg")));
     })* None }} }
-    logos!("gmail", "googledrive", "googlecalendar", "notion", "linear", "slack", "figma", "atlassian", "github", "cloudflare",
+    logos!("google", "gmail", "googledrive", "googlecalendar", "notion", "linear", "slack", "figma", "atlassian", "github", "cloudflare",
         "sentry", "supabase")
 }
 

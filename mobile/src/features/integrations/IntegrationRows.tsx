@@ -13,7 +13,6 @@ import type {
 } from '@hangar/core';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import { haptic } from '../../ui/haptics';
 import { IntegrationIcon } from './IntegrationIcon';
 import { toast } from '../../ui/Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -79,32 +78,6 @@ export function integrationTransportSummary(integration: IntegrationView): strin
     case 'local_stdio': return integration.transport.command.join(' ');
     case 'builtin': return integration.account_label || m.integrations_transport_builtin();
   }
-}
-
-export function IntegrationPolicyRows({ value, onChange, disabled }: {
-  value: PermissionPolicy;
-  onChange: (p: PermissionPolicy) => void;
-  disabled?: boolean;
-}) {
-  const options: PermissionPolicy[] = ['read_free_ask_write', 'allow_all', 'read_only'];
-  return (
-    <>
-      {options.map((opt) => (
-        <MachineRow
-          key={opt}
-          title={integrationPolicyLabel(opt)}
-          selected={value === opt}
-          disabled={disabled}
-          onPress={() => {
-            if (value !== opt) {
-              haptic.selection();
-              onChange(opt);
-            }
-          }}
-        />
-      ))}
-    </>
-  );
 }
 
 export function ConfiguredIntegrationRow({ integration, onPress }: {
