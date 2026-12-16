@@ -57,7 +57,7 @@ fn banner(f: Frame) -> Stateful<Div> {
     });
     let button = app::login_expiring_button("news-login-expiring-open".into()).w_full().tab_stop(false).selected(f.pressed);
     let lines = vec![app::login_expiring_line(&tr_shared("news_login_expiring_sample_account", &[]), SAMPLE_LEFT)];
-    app::login_expiring_banner("news-login-expiring".into(), lines, div().relative().w_full().child(button).children(pointer))
+    app::login_expiring_banner("news-login-expiring".into(), None, lines, div().relative().w_full().child(button).children(pointer))
 }
 
 pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {

@@ -67,27 +67,51 @@ impl Hangar {
     }
 
     /// A página de Contas mostra a máquina ativa: o aviso de outra a torna ativa antes.
-    fn open_login_accounts(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_login_accounts(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_active_key(key) && let Some(entry) = self.server_entry(key).cloned() { self.activate_server(entry, window, cx); }
         self.open_settings(settings::Page::Accounts, window, cx);
     }
 
+    /// Alça de foco do botão do aviso na lista virtualizada: a mesma no `splice_focusable` e no botão, para o Tab passar por ele.
+    pub(super) fn login_expiring_focus(key: &str, window: &mut Window, cx: &mut App) -> FocusHandle {
+        window.use_keyed_state(SharedString::from(format!("login-expiring-{key}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone()
+    }
+
     /// Aviso de uma máquina, se alguma conta dela estiver com o login vencendo. `compact`: uma linha só, para a barra das abas.
-    pub(super) fn render_login_expiring_notice(&self, key: &str, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// `named`: sem cabeçalho de máquina por perto, o aviso diz de qual máquina é. `focus`: a alça da lista virtualizada.
+    pub(super) fn render_login_expiring_notice(&self, key: &str, compact: bool, named: bool, focus: Option<FocusHandle>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lines = self.login_expiring_lines(key);
         if lines.is_empty() { return None; }
+        let machine = named.then(|| self.keyring_label(key, cx));
         let server = key.to_owned();
         let button = login_expiring_button(SharedString::from(format!("login-expiring-open-{key}")))
+            .when_some(focus, |button, focus| button.track_focus(&focus))
             .on_click(cx.listener(move |this, _, window, cx| this.open_login_accounts(&server, window, cx)));
         let id = SharedString::from(format!("login-expiring-{key}"));
         Some(if compact {
+            let text = machine.into_iter().chain([lines.join(" · ")]).collect::<Vec<_>>().join(" · ");
             div().id(id).flex_shrink_0().flex().items_center().gap_1().max_w(px(420.))
-                .child(div().min_w_0().truncate().text_xs().text_color(theme::warning()).child(lines.join(" · ")))
+                .child(div().min_w_0().truncate().text_xs().text_color(theme::warning()).child(text))
                 .child(button)
                 .into_any_element()
         } else {
-            login_expiring_banner(id, lines, button.w_full()).into_any_element()
+            login_expiring_banner(id, machine, lines, button.w_full()).into_any_element()
         })
+    }
+
+    /// No trilho os avisos não cabem: um botão por máquina, com as frases na dica, que leva às Contas dela.
+    pub(super) fn render_login_expiring_rail(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.login_expiring_keys().into_iter().filter_map(|key| {
+            let lines = self.login_expiring_lines(&key);
+            if lines.is_empty() { return None; }
+            let text = format!("{} · {}", self.keyring_label(&key, cx), lines.join(" · "));
+            let server = key.clone();
+            Some(Button::new(SharedString::from(format!("login-expiring-rail-{key}"))).xsmall().outline().flex_shrink_0()
+                .icon(IconName::TriangleAlert).label(lines.len().to_string())
+                .tooltip(text.clone()).accessibility_label(text)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_login_accounts(&server, window, cx)))
+                .into_any_element())
+        }).collect()
     }
 }
 
@@ -96,11 +120,12 @@ pub(crate) fn login_expiring_button(id: SharedString) -> Button {
     Button::new(id).xsmall().flex_shrink_0().primary().label(tr_shared("login_expiring_action", &[]))
 }
 
-/// O aviso largo da lista de sessões: uma frase por conta e o botão embaixo.
-pub(crate) fn login_expiring_banner(id: SharedString, lines: Vec<String>, button: impl IntoElement) -> Stateful<Div> {
-    let text = lines.join(" · ");
+/// O aviso largo da lista de sessões: a máquina, quando não há cabeçalho dela por perto, uma frase por conta e o botão embaixo.
+pub(crate) fn login_expiring_banner(id: SharedString, machine: Option<String>, lines: Vec<String>, button: impl IntoElement) -> Stateful<Div> {
+    let text = machine.iter().cloned().chain([lines.join(" · ")]).collect::<Vec<_>>().join(" · ");
     div().id(id).flex_shrink_0().mx(px(8.)).my(px(4.)).p_2().rounded(px(8.)).bg(theme::inset()).flex().flex_col().gap_1()
         .role(Role::Group).aria_label(text)
+        .children(machine.map(|machine| div().text_xs().text_color(theme::muted()).truncate().child(machine)))
         .children(lines.into_iter().map(|line| div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).whitespace_normal().child(line)))
         .child(button)
 }

@@ -2533,9 +2533,16 @@ impl RuntimeRegistry {
             };
             record.phase = TransferPhase::Imported; store.save(&record)?;
             if back.is_some() || !raw.is_empty() {
-                let before = back.as_ref().and_then(|_|std::fs::read(&destination).ok());
-                super::super::queue::atomic_write(&destination,&raw).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
-                let written = if back.is_some() { &replaced.insert((before,raw)).1 } else { &raw };
+                // O desfazer fica pronto antes da escrita: ela pode falhar depois de já ter trocado o arquivo.
+                let written = if back.is_some() {
+                    let before = match std::fs::read(&destination) {
+                        Ok(bytes) => Some(bytes),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(_) => return Err(error("session_transfer_source_unreadable")),
+                    };
+                    &replaced.insert((before,raw)).1
+                } else { &raw };
+                super::super::queue::atomic_write(&destination,written).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
                 if std::fs::read(&destination).ok().as_deref() != Some(written.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
             }
             let start = self.prepare_start(name,&next,&current,&sid,None).await.map_err(destination_error)?;

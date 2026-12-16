@@ -3265,6 +3265,11 @@ impl Hangar {
             }
             Payload::Sessions(Err(error)) => {
                 notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
+                // Recusada, a conexão termina sem stream (nem a queda que limparia): o aviso velho ficaria sem quem o atualize.
+                if matches!(error.status, Some(401 | 403 | 410)) {
+                    let key = self.active_key();
+                    self.set_login_expiring(&key, Vec::new(), cx);
+                }
                 self.pending_open = None;
                 self.first_list_arrived(false, window);
                 if self.auth_lost(&error) {
@@ -9290,7 +9295,8 @@ enum SidebarItem {
     Section { label: String, count: Option<usize> },
     ServerHead { id: String, key: String, label: String, count: usize, invite: bool, error: Option<String> },
     KeyringNotice { key: String },
-    LoginExpiringNotice { key: String },
+    /// `named`: sem o cabeçalho da máquina antes (lista mesclada), o aviso diz de qual máquina é.
+    LoginExpiringNotice { key: String, named: bool },
     /// A falha de uma máquina no topo da lista sem agrupar, que não tem o cabeçalho dela.
     MachineError { id: String, label: String, error: String },
     GroupHead { key: String, label: String, count: usize, awaiting: usize },
@@ -9361,7 +9367,7 @@ impl Hangar {
                 error.hash(&mut h);
             }
             SidebarItem::KeyringNotice { key } => { 5u8.hash(&mut h); key.hash(&mut h); }
-            SidebarItem::LoginExpiringNotice { key } => { 13u8.hash(&mut h); key.hash(&mut h); self.login_expiring_lines(key).hash(&mut h); }
+            SidebarItem::LoginExpiringNotice { key, named } => { 13u8.hash(&mut h); key.hash(&mut h); named.hash(&mut h); self.login_expiring_lines(key).hash(&mut h); }
             SidebarItem::MachineError { label, error, .. } => { 12u8.hash(&mut h); label.hash(&mut h); error.hash(&mut h); }
             SidebarItem::GroupHead { .. } => { 6u8.hash(&mut h); }
             SidebarItem::PairHead { label, .. } => { 7u8.hash(&mut h); label.hash(&mut h); }
@@ -9456,6 +9462,7 @@ impl Hangar {
             SidebarItem::GroupHead { key, .. } => Some(Self::group_focus_handle(key, window, cx)),
             SidebarItem::HiddenHead { .. } => Some(Self::group_focus_handle(&format!("{}/sidebar", sidebar::HIDDEN_GROUP), window, cx)),
             SidebarItem::Recent(recent::RecentItem::Entry(entry)) => self.recents.focus.get(&entry.session_id).cloned(),
+            SidebarItem::LoginExpiringNotice { key, .. } => Some(Self::login_expiring_focus(key, window, cx)),
             _ => None,
         }
     }
@@ -9578,7 +9585,7 @@ impl Hangar {
                 items.push((String::new(), format!("keyring/{}", m.key), SidebarItem::KeyringNotice { key: m.key.clone() }));
             }
             for m in machines.iter().filter(|m| self.login_expiring.contains_key(&m.key)) {
-                items.push((String::new(), format!("login-expiring/{}", m.key), SidebarItem::LoginExpiringNotice { key: m.key.clone() }));
+                items.push((String::new(), format!("login-expiring/{}", m.key), SidebarItem::LoginExpiringNotice { key: m.key.clone(), named: multi }));
             }
         }
         let mut hidden = false;
@@ -9606,7 +9613,7 @@ impl Hangar {
                         items.push((String::new(), format!("keyring/{}", m.key), SidebarItem::KeyringNotice { key: m.key.clone() }));
                     }
                     if multi && self.login_expiring.contains_key(&m.key) {
-                        items.push((String::new(), format!("login-expiring/{}", m.key), SidebarItem::LoginExpiringNotice { key: m.key.clone() }));
+                        items.push((String::new(), format!("login-expiring/{}", m.key), SidebarItem::LoginExpiringNotice { key: m.key.clone(), named: false }));
                     }
                     hidden = self.sidebar.is_collapsed(&format!("server:{}", m.key));
                     if !hidden { push_rows(list, m.remote.as_deref(), at, &mut items); }
@@ -9756,7 +9763,10 @@ impl Hangar {
                     this.render_server_header(id, key, label, *count, *invite, error.clone(), cx)
                 }
                 SidebarItem::KeyringNotice { key } => this.render_keyring_notice(key, false, cx).unwrap_or_else(|| div().into_any_element()),
-                SidebarItem::LoginExpiringNotice { key } => this.render_login_expiring_notice(key, false, cx).unwrap_or_else(|| div().into_any_element()),
+                SidebarItem::LoginExpiringNotice { key, named } => {
+                    let focus = Self::login_expiring_focus(key, window, cx);
+                    this.render_login_expiring_notice(key, false, *named, Some(focus), cx).unwrap_or_else(|| div().into_any_element())
+                }
                 // As peças do cabeçalho da máquina: o ponto na cor dela, o nome em caixa alta e a falha em aviso.
                 SidebarItem::MachineError { id, label, error } => div().id(SharedString::from(format!("machine-error-{id}"))).flex_shrink_0().mt(px(4.)).px(px(8.)).py(px(4.)).flex().items_center().gap(px(8.))
                     .role(Role::Group).aria_label(format!("{label} · {error}"))
@@ -9888,7 +9898,7 @@ impl Hangar {
                 .child(div().flex_1().min_w_0().child(text))
                 .child(Button::new("reconnect").xsmall().ghost().label(tr("retry")).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))))
             .children((!multi).then(|| self.render_keyring_notice(&self.active_key(), false, cx)).flatten())
-            .children((!multi).then(|| self.render_login_expiring_notice(&self.active_key(), false, cx)).flatten())
+            .children((!multi).then(|| self.render_login_expiring_notice(&self.active_key(), false, false, None, cx)).flatten())
             // O CTA do rodapé da barra do web, com o recolher ao lado.
             .child(div().flex_shrink_0().px(px(8.)).pt(px(8.)).pb(px(8.)).flex().items_center().gap_2()
                 // Na troca de forma, só enquanto esta camada está à vista (o par do trilho em `render_nav_rail`).
@@ -9985,7 +9995,7 @@ impl Hangar {
                 .child(div().min_w_0().truncate().text_xs().text_color(theme::warning()).child(text))
                 .child(Button::new("reconnect").xsmall().ghost().label(tr("retry")).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))))
             .children(self.keyring_keys().iter().filter_map(|key| self.render_keyring_notice(key, true, cx)).collect::<Vec<_>>())
-            .children(self.login_expiring_keys().iter().filter_map(|key| self.render_login_expiring_notice(key, true, cx)).collect::<Vec<_>>())
+            .children(self.login_expiring_keys().iter().filter_map(|key| self.render_login_expiring_notice(key, true, self.multi_server(), None, cx)).collect::<Vec<_>>())
             .children(self.render_vault_chips(false, cx))
             .children(self.render_integration_chips(false, cx))
             .children(self.render_whatsapp_chips(false, cx)),

@@ -289,6 +289,9 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let mut outbox = hub.whatsapp.get().cloned();
     let review = list.work_review.get().cloned();
     let mut connect = None;
+    // A leitura das credenciais roda fora do laço, uma por vez: disco travado não para a lista.
+    let (login_tx, mut login_rx) = mpsc::unbounded_channel::<Vec<Value>>();
+    let login_reading = Arc::new(AtomicBool::new(false));
     loop {
         bind_outbox(&hub, &mut outbox);
         bind_connect(&hub, &mut connect);
@@ -330,14 +333,19 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         if clients > 0 {
             publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
             if let Some(dirs) = list.env().dirs.as_ref()
-                && last.login_expiring_read.is_none_or(|at| at.elapsed() >= LOGIN_EXPIRING_EVERY) {
+                && last.login_expiring_read.is_none_or(|at| at.elapsed() >= LOGIN_EXPIRING_EVERY)
+                && !login_reading.swap(true, Ordering::AcqRel) {
                 last.login_expiring_read = Some(tokio::time::Instant::now());
                 let (home, claude) = (dirs.home.clone(), dirs.claude.clone());
-                match tokio::task::spawn_blocking(move || super::login_expiring::read(&home, &claude, crate::state::monitor::wall_now())).await {
-                    Ok(Some(accounts)) => publish_login_expiring(&hub.tx, &mut last, json!({"accounts": accounts})),
-                    Ok(None) => {}
-                    Err(_) => diag.report("rust.list_failed", "", "login_expiring_task_failed", "leitura do login das contas caiu"),
-                }
+                let (tx, reading, g) = (login_tx.clone(), login_reading.clone(), diag.clone());
+                tokio::spawn(async move {
+                    match tokio::task::spawn_blocking(move || super::login_expiring::read(&home, &claude, crate::state::monitor::wall_now())).await {
+                        Ok(Some(accounts)) => { let _ = tx.send(accounts); }
+                        Ok(None) => {}
+                        Err(_) => g.report("rust.list_failed", "", "login_expiring_task_failed", "leitura do login das contas caiu"),
+                    }
+                    reading.store(false, Ordering::Release);
+                });
             }
             publish_notice_ignores(&hub.tx, &mut last, list.notice_ignores.read().await, &diag);
             publish_floats(&hub.tx, &mut last, floats.borrow_and_update().clone());
@@ -373,6 +381,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 () = connect_changed(&mut connect) => {
                     if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
+                    continue;
+                }
+                Some(accounts) = login_rx.recv() => {
+                    publish_login_expiring(&hub.tx, &mut last, json!({"accounts": accounts}));
                     continue;
                 }
                 () = list.tags.changed.notified(), if clients > 0 => {

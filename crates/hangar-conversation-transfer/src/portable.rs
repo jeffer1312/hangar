@@ -304,7 +304,9 @@ pub fn claude_history(
             .as_str()
             .filter(|role| matches!(*role, "user" | "assistant"))
             .ok_or_else(|| TransferError::new("session_transfer_invalid_source_schema"))?;
-        let hash = digest(format!("{session}:{index}").as_bytes());
+        // Pela identidade do item, não pela posição: outra seleção da mesma fonte gera o mesmo uuid.
+        let key = item["id"].as_str().map_or_else(|| index.to_string(), str::to_owned);
+        let hash = digest(format!("{session}:{key}").as_bytes());
         let uuid = format!(
             "{}-{}-4{}-8{}-{}",
             &hash[..8],
@@ -555,6 +557,23 @@ mod tests {
         assert_eq!(rows[2]["message"]["model"], "opus");
         assert_eq!(reconstruct_chain(&rows).unwrap().len(), 3);
         assert!(String::from_utf8(bytes).unwrap().contains("azul-42"));
+    }
+
+    #[test]
+    fn claude_history_keeps_an_item_uuid_when_the_selection_changes() {
+        let raw = concat!(
+            "{\"uuid\":\"a\",\"parentUuid\":null,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"primeiro\"}}\n",
+            "{\"uuid\":\"b\",\"parentUuid\":\"a\",\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"segundo\"}]}}\n"
+        );
+        let full = portable_context(raw.as_bytes(), "/archive/source.jsonl", 16000).unwrap();
+        let mut cut = full.clone();
+        cut.items.retain(|item| !item.to_string().contains("primeiro"));
+        let uuid_of = |context: &ImportedContext, text: &str| -> Value {
+            let bytes = claude_history(context, "ida", "/project", "opus", "2026-11-29T10:00:00Z").unwrap();
+            let rows: Vec<Value> = bytes.split(|b| *b == b'\n').filter(|row| !row.is_empty()).map(|row| serde_json::from_slice(row).unwrap()).collect();
+            rows.into_iter().find(|row| row.to_string().contains(text)).unwrap()["uuid"].clone()
+        };
+        assert_eq!(uuid_of(&full, "segundo"), uuid_of(&cut, "segundo"));
     }
 
     #[test]
