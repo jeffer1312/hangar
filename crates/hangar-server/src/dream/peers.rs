@@ -5,10 +5,13 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use hangar_dream::state::Month;
 use reqwest::Method;
 use serde_json::{json, Value};
 
 use super::inventory::SessionRef;
+use super::round::{self, RunSummary};
+use super::{load_config, load_state, this_machine, Paths};
 use crate::routes::AppState;
 
 fn enc(text: &str) -> String {
@@ -71,4 +74,65 @@ pub async fn memory_put(st: &AppState, machine: &str, root: &str, files: &BTreeM
 pub async fn user_put(st: &AppState, machine: &str, content: &str, expect: Option<&str>, from: &str) -> Result<(), String> {
     let body = json!({"content": content, "expect": expect, "from_machine": from});
     st.peers.call(machine, Method::PUT, "/api/dream/user-memory", Some(&body)).await.map(|_| ()).map_err(|e| failed(machine, e))
+}
+
+/// O que a página da memória lê do Sonho numa chamada só: as rodadas e o gasto do mês.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DreamerView {
+    pub runs: Vec<RunSummary>,
+    pub month: MonthSpend,
+}
+
+/// Rodadas guardadas lá desde `since` (segundos Unix), com o mês e o teto de lá.
+pub(crate) async fn runs(st: &AppState, machine: &str, since: i64, now: DateTime<Utc>) -> Result<DreamerView, String> {
+    let value = st.peers.call(machine, Method::GET, &format!("/api/dream/runs?since={since}"), None).await.map_err(|e| failed(machine, e))?.unwrap_or(Value::Null);
+    let runs = serde_json::from_value(value["runs"].clone()).map_err(|e| failed(machine, e))?;
+    let state_month: Month = serde_json::from_value(value["month"].clone()).map_err(|e| failed(machine, e))?;
+    let mut month = MonthSpend::of(&state_month, value["month_cap_usd"].as_f64(), now);
+    // Campo ausente é teto desconhecido, não "sem teto".
+    month.cap_known = value.get("month_cap_usd").is_some();
+    Ok(DreamerView { runs, month })
+}
+
+/// A máquina que sonha, quando é outra; sem escolha, os dados são os daqui.
+fn dreamer(st: &AppState) -> Result<Option<String>, String> {
+    let machine = load_config(st)?.machine;
+    Ok((!machine.is_empty() && machine != this_machine(st)).then_some(machine))
+}
+
+/// Rodadas, mês e teto desta máquina, como a rota `/api/dream/runs` responde.
+pub(crate) async fn local_runs(st: &AppState, since: i64) -> Result<(Vec<RunSummary>, Month, Option<f64>), String> {
+    let private = hangar_memory::settings::read(&st.hangar_dir).map_err(|_| "dream_io".to_string())?.enabled;
+    let paths = Paths::of(st);
+    let runs = tokio::task::spawn_blocking(move || round::run_summaries(&paths, since, private)).await.map_err(|_| "dream_io".to_string())??;
+    Ok((runs, load_state(st)?.month, load_config(st)?.month_cap_usd))
+}
+
+/// As rodadas desde `since` e o mês, lidos na máquina que sonha.
+pub(crate) async fn dreamer_view(st: &AppState, since: i64, now: DateTime<Utc>) -> Result<DreamerView, String> {
+    match dreamer(st)? {
+        Some(machine) => runs(st, &machine, since, now).await,
+        None => {
+            let (runs, month, cap) = local_runs(st, since).await?;
+            Ok(DreamerView { runs, month: MonthSpend::of(&month, cap, now) })
+        }
+    }
+}
+
+/// Gasto do mês no Sonho e o teto, em dólares. `cap_known` falso: a máquina que sonha não disse o teto.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MonthSpend {
+    pub key_usd: f64,
+    pub account_usd: f64,
+    pub cap_usd: Option<f64>,
+    pub cap_known: bool,
+}
+
+impl MonthSpend {
+    /// O estado só zera o mês na próxima rodada: o de um mês passado já não é gasto deste.
+    pub(crate) fn of(month: &Month, cap_usd: Option<f64>, now: DateTime<Utc>) -> Self {
+        let current = month.month == now.format("%Y-%m").to_string();
+        let (key_usd, account_usd) = if current { (month.key_usd, month.account_usd) } else { (0.0, 0.0) };
+        Self { key_usd, account_usd, cap_usd, cap_known: true }
+    }
 }

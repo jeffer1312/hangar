@@ -77,6 +77,79 @@ pub fn spawn(st: &Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
     Some(tokio::spawn(turns(st.list.clone(), telemetry)))
 }
 
+/// Marca do retrato do uso da memória no arquivo do dia UTC, gravada junto com as linhas dele.
+const MEMORY_USE_MARK: &str = "memory_use";
+
+/// Uma tentativa do retrato diário do uso da memória pelos agentes; a volta de hora em hora dos
+/// retratos do servidor a repete até o dia UTC ter a marca.
+pub(crate) async fn memory_use(telemetry: &Arc<Telemetry>, root: &std::path::Path, diag: &crate::diag::DiagClient) {
+    if !telemetry.enabled() {
+        return;
+    }
+    let (telemetry, root) = (telemetry.clone(), root.to_path_buf());
+    let now = chrono::Utc::now();
+    match tokio::task::spawn_blocking(move || memory_use_snapshot(&telemetry, &root, now)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(failure)) => diag.report("telemetry.memory_use", "", failure, "telemetria: retrato do uso da memória não saiu"),
+        Err(_) => diag.report("telemetry.memory_use", "", "telemetry_memory_use_panicked", "telemetria: retrato do uso da memória caiu"),
+    }
+}
+
+/// O dia UTC `D` leva o uso do dia `D-1` no fuso da máquina, já fechado: o arquivo de uso é por dia local, e
+/// assim cada dia sai uma vez só. Antes de o dia local virar, espera. Dia que começou antes da coleta sai vazio,
+/// só com a marca. `Ok(true)` = dia feito; `Err` traz o código do diário. Bloqueante.
+fn memory_use_snapshot(telemetry: &Telemetry, root: &std::path::Path, now: chrono::DateTime<chrono::Utc>) -> Result<bool, &'static str> {
+    use chrono::{Local, NaiveDate};
+    let day = telemetry.today();
+    if telemetry.recorded(&day, MEMORY_USE_MARK) { return Ok(true); }
+    let epoch = telemetry.consent_epoch();
+    let Some(period) = telemetry.collection() else { return Ok(false) };
+    let Ok(utc_day) = NaiveDate::parse_from_str(&day, "%Y-%m-%d") else { return Ok(false) };
+    let Some(closing) = utc_day.pred_opt() else { return Ok(false) };
+    if now.with_timezone(&Local).date_naive() < utc_day { return Ok(false); }
+    // Por data, não pela meia-noite: há fuso em que o horário de verão pula a meia-noite.
+    let counters = if period.since.with_timezone(&Local).date_naive() >= closing { Vec::new() } else {
+        let date = closing.format("%Y-%m-%d").to_string();
+        let days = hangar_memory::usage::daily(root, 3, now.timestamp()).map_err(|_| "telemetry_memory_use_unreadable")?;
+        days.iter().find(|d| d.date == date).map(memory_use_counters).unwrap_or_default()
+    };
+    telemetry.record_day(&day, epoch, MEMORY_USE_MARK, counters).map_err(|_| "telemetry_memory_use_unwritten")
+}
+
+/// Uma linha por provedor × ação × resultado × camada com uso no dia, com a faixa do total e contagem 1. Ação do dono
+/// e importação não saem; projeto, nota e texto nunca entram.
+fn memory_use_counters(day: &hangar_memory::usage::Day) -> Vec<hangar_telemetry::wire::Counter> {
+    use hangar_memory::layer::Layer;
+    use hangar_memory::usage::{Action, OWNER};
+    use hangar_telemetry::events::{MemoryAction, MemoryBand, MemoryLayer, MemoryResult};
+    let mut totals: std::collections::BTreeMap<(Provider, MemoryAction, MemoryResult, MemoryLayer), u64> = Default::default();
+    for count in day.counts.iter().filter(|c| c.provider != OWNER) {
+        let action = match count.action {
+            Action::Search => MemoryAction::Search,
+            Action::Read => MemoryAction::Read,
+            Action::Save => MemoryAction::Save,
+            Action::Forget => MemoryAction::Forget,
+            Action::Recall => MemoryAction::Recall,
+            Action::Brief => MemoryAction::Brief,
+            Action::Import => continue,
+        };
+        let layer = match count.layer {
+            Layer::Project => MemoryLayer::Project,
+            Layer::Personal => MemoryLayer::Personal,
+            Layer::Knowledge => MemoryLayer::Knowledge,
+        };
+        let provider = Provider::parse(&count.provider).unwrap_or(Provider::Other);
+        for (result, n) in [(MemoryResult::Hit, count.hit), (MemoryResult::Empty, count.empty)] {
+            *totals.entry((provider, action, result, layer)).or_default() += u64::from(n);
+        }
+    }
+    totals.into_iter().filter_map(|((provider, action, result, layer), total)| {
+        let band = MemoryBand::of(total)?;
+        let dims = Dims::new().with("provider", provider).with("action", action).with("result", result).with("layer", layer).with("band", band);
+        Some(hangar_telemetry::wire::Counter::new(Event::MemoryUse, dims, None, 1))
+    }).collect()
+}
+
 async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
     use tokio::sync::broadcast::error::RecvError;
     let mut events = crate::push::watch::subscribe();
@@ -1107,5 +1180,127 @@ mod tests {
         assert!(!speed_knows("turno-de-fora"));
         speed_touch("turno-do-dono", Provider::Codex, Surface::Headless, None, "oi");
         assert!(speed_knows("turno-do-dono"), "mensagem do dono põe a sessão no relógio");
+    }
+
+    /// O relógio da telemetria nos testes do `memory_use`: começa em `start` e anda por `set`.
+    fn memory_use_clock(home: &std::path::Path, start: &str) -> (Arc<Telemetry>, Arc<std::sync::atomic::AtomicI64>) {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let at = Arc::new(AtomicI64::new(chrono::DateTime::parse_from_rfc3339(start).unwrap().timestamp()));
+        let now = at.clone();
+        let telemetry = Arc::new(Telemetry::for_test(home, Arc::new(move || chrono::DateTime::from_timestamp(now.load(Ordering::SeqCst), 0).unwrap())));
+        telemetry.set_consent(true).unwrap();
+        (telemetry, at)
+    }
+
+    /// Meio-dia no fuso da máquina: o arquivo de uso é por dia local.
+    fn memory_use_local_noon(date: &str) -> i64 {
+        use chrono::TimeZone;
+        let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap().and_hms_opt(12, 0, 0).unwrap();
+        chrono::Local.from_local_datetime(&day).earliest().unwrap().timestamp()
+    }
+
+    fn memory_use_event(at: i64, provider: &str, action: hangar_memory::usage::Action, result: hangar_memory::usage::Outcome,
+        layer: hangar_memory::layer::Layer, ids: &[&str]) -> hangar_memory::usage::Event {
+        hangar_memory::usage::Event {
+            at, project: "projeto-secreto-do-dono".into(), provider: provider.into(), action, result, layer,
+            note_ids: ids.iter().map(|id| (*id).to_owned()).collect(), hits: u32::try_from(ids.len()).unwrap(),
+            label: Some("senha do banco".into()),
+        }
+    }
+
+    fn memory_use_rows(telemetry: &Telemetry) -> Vec<(Vec<(String, String)>, u64)> {
+        let mut rows: Vec<_> = telemetry.counters().into_iter().filter(|c| c.event == Event::MemoryUse.as_str())
+            .map(|c| (c.dims.into_iter().collect::<Vec<_>>(), c.count)).collect();
+        rows.sort();
+        rows
+    }
+
+    #[test]
+    fn memory_use_day_with_twelve_empty_searches_goes_out_as_one_banded_line() {
+        use hangar_memory::layer::Layer;
+        use hangar_memory::usage::{self, Action, Outcome, OWNER};
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("memory");
+        let (telemetry, clock) = memory_use_clock(home.path(), "2026-11-25T12:00:00Z");
+        let at = memory_use_local_noon("2026-11-27");
+        for _ in 0..12 { usage::record(&root, &memory_use_event(at, "claude", Action::Search, Outcome::Empty, Layer::Project, &[])).unwrap(); }
+        for _ in 0..5 { usage::record(&root, &memory_use_event(at, OWNER, Action::Search, Outcome::Hit, Layer::Personal, &["pessoal:x"])).unwrap(); }
+        usage::record(&root, &memory_use_event(at, "codex", Action::Import, Outcome::Hit, Layer::Project, &["nota-importada"])).unwrap();
+        usage::record(&root, &memory_use_event(at, "meu-motor", Action::Read, Outcome::Hit, Layer::Personal, &["pessoal:regra"])).unwrap();
+
+        let now = "2026-11-28T12:00:00Z";
+        clock.store(chrono::DateTime::parse_from_rfc3339(now).unwrap().timestamp(), std::sync::atomic::Ordering::SeqCst);
+        let now = chrono::DateTime::parse_from_rfc3339(now).unwrap().to_utc();
+        assert_eq!(memory_use_snapshot(&telemetry, &root, now), Ok(true));
+
+        let row = |provider: &str, action: &str, result: &str, layer: &str, band: &str| {
+            let mut dims: Vec<(String, String)> = [("action", action), ("band", band), ("layer", layer), ("provider", provider), ("result", result)]
+                .into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+            dims.sort();
+            (dims, 1)
+        };
+        // O dono (5 buscas) e a importação não saem; provedor fora da lista sai `other`.
+        assert_eq!(memory_use_rows(&telemetry), vec![
+            row("other", "read", "hit", "pessoal", "lt10"),
+            row("claude", "search", "empty", "projeto", "lt100"),
+        ]);
+        assert_eq!(counted(&telemetry, Event::MemoryUse, "band").iter().filter(|(band, _)| band == "lt100").count(), 1);
+
+        assert_eq!(memory_use_snapshot(&telemetry, &root, now), Ok(true));
+        assert_eq!(memory_use_rows(&telemetry).len(), 2, "o mesmo dia não sai duas vezes");
+    }
+
+    #[test]
+    fn memory_use_has_no_free_field() {
+        use hangar_memory::layer::Layer;
+        use hangar_memory::usage::{self, Action, Outcome};
+        use hangar_telemetry::events::{MemoryAction, MemoryBand, MemoryLayer, MemoryResult};
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("memory");
+        let (telemetry, clock) = memory_use_clock(home.path(), "2026-11-25T12:00:00Z");
+        let at = memory_use_local_noon("2026-11-27");
+        for (provider, action, layer) in [("codex", Action::Save, Layer::Knowledge), ("pi", Action::Recall, Layer::Project),
+            ("kimi", Action::Brief, Layer::Project), ("claude", Action::Forget, Layer::Personal)] {
+            usage::record(&root, &memory_use_event(at, provider, action, Outcome::Hit, layer, &["conhecimento:rust/nota-privada"])).unwrap();
+        }
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-28T12:00:00Z").unwrap().to_utc();
+        clock.store(now.timestamp(), std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(memory_use_snapshot(&telemetry, &root, now), Ok(true));
+
+        let counters: Vec<_> = telemetry.counters().into_iter().filter(|c| c.event == Event::MemoryUse.as_str()).collect();
+        assert_eq!(counters.len(), 4);
+        let closed = |key: &str, value: &str| match key {
+            "provider" => Provider::parse(value).is_some(),
+            "action" => MemoryAction::parse(value).is_some(),
+            "result" => MemoryResult::parse(value).is_some(),
+            "layer" => MemoryLayer::parse(value).is_some(),
+            "band" => MemoryBand::parse(value).is_some(),
+            _ => false,
+        };
+        for counter in &counters {
+            assert_eq!(counter.count, 1, "o número exato nunca sai");
+            assert_eq!(counter.dims.len(), 5, "{:?}", counter.dims);
+            assert!(counter.dims.iter().all(|(key, value)| closed(key, value)), "campo fora das listas: {:?}", counter.dims);
+        }
+        let wire = format!("{counters:?}");
+        for private in ["projeto-secreto", "senha", "nota-privada", "rust"] {
+            assert!(!wire.contains(private), "{private} vazou: {wire}");
+        }
+    }
+
+    #[test]
+    fn memory_use_day_that_began_before_the_collection_goes_out_empty() {
+        use hangar_memory::layer::Layer;
+        use hangar_memory::usage::{self, Action, Outcome};
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("memory");
+        // Aceite no fim do dia 27 UTC: no fuso da máquina já é dia 27 ou depois, em qualquer fuso.
+        let (telemetry, clock) = memory_use_clock(home.path(), "2026-11-27T23:00:00Z");
+        let at = memory_use_local_noon("2026-11-27");
+        usage::record(&root, &memory_use_event(at, "claude", Action::Search, Outcome::Empty, Layer::Project, &[])).unwrap();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-28T12:00:00Z").unwrap().to_utc();
+        clock.store(now.timestamp(), std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(memory_use_snapshot(&telemetry, &root, now), Ok(true), "o dia fica feito, só com a marca");
+        assert!(memory_use_rows(&telemetry).is_empty(), "uso de antes do aceite não sai");
     }
 }

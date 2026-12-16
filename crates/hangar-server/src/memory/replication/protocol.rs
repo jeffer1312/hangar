@@ -178,11 +178,18 @@ pub(super) async fn receive(
     }
     let ticket = ticket(&envelope)?;
 
-    let cursor = pair
-        .access(st, generation, move |store, _| {
-            replica::apply(store, &envelope.channel, transfer.batch)
+    let usage_root = st.hangar_dir.join("memory");
+    let (cursor, forgotten) = pair
+        .access(st, generation, move |store, link| {
+            let (cursor, deleted) = replica::apply_reporting(store, &envelope.channel, transfer.batch)?;
+            // A nota excluída na outra máquina não deixa o uso para um ID reaproveitado aqui.
+            let forgotten = hangar_memory::usage::forget_notes(&usage_root, link.local.scope(), &deleted).is_ok();
+            Ok((cursor, forgotten))
         })
         .await?;
+    if !forgotten {
+        super::super::usage::unrecorded(st);
+    }
     st.embeddings.changed();
     key.seal(
         &pair.local,

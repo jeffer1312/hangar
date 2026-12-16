@@ -22,12 +22,7 @@ impl Render for Panel {
                 cx,
             ))
             .child(
-                self.button("team-back", t("memory_beta_back"), cx, |this, _, cx| {
-                    let _ = this.parent.update(cx, |owner, cx| {
-                        owner.team = None;
-                        cx.notify();
-                    });
-                }),
+                self.button("team-back", t("memory_beta_back"), cx, |this, window, cx| this.close(window, cx)),
             );
         let mut page = column()
             .child(header)

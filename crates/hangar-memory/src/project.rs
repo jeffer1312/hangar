@@ -23,6 +23,9 @@ const PROJECTS_REGISTRY: &str = ".hangar-projects.json";
 struct ProjectRecord {
     dir: String,
     label: String,
+    /// Pasta de trabalho do projeto nesta máquina; registro antigo não tem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -30,6 +33,8 @@ pub struct ProjectInfo {
     pub id: String,
     pub label: String,
     pub dir: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// Identifica a pasta ou o projeto Git com uma chave opaca e estável.
@@ -219,16 +224,32 @@ fn write_bindings(memory_root: &Path, bindings: &Bindings) -> Result<(), Error> 
 
 /// Deriva um rótulo legível do projeto (nome da raiz comum do repo Git ou da pasta).
 pub fn label_from_cwd(cwd: &Path) -> String {
-    let base = directory(cwd)
+    label_of(&project_root(cwd))
+}
+
+fn project_root(cwd: &Path) -> PathBuf {
+    directory(cwd)
         .ok()
         .and_then(|canon| git_root(&canon).ok().flatten().or(Some(canon)))
-        .unwrap_or_else(|| cwd.to_path_buf());
+        .unwrap_or_else(|| cwd.to_path_buf())
+}
+
+fn label_of(base: &Path) -> String {
     base.file_name()
         .and_then(|n| n.to_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("projeto")
         .to_owned()
+}
+
+/// Rótulo e pasta do projeto que o cwd indica; a pasta só quando existe e é texto válido.
+fn hint_from_cwd(cwd: &Path) -> (String, Option<String>) {
+    let base = project_root(cwd);
+    // Sem o prefixo \\?\ que o canonicalize põe no Windows.
+    let path = (base.is_dir() && base.to_str().is_some())
+        .then(|| hangar_core::account_env::display_account_path(&base));
+    (label_of(&base), path)
 }
 
 /// Abre o `Store` de um projeto resolvendo sua pasta legível em `<private_root>/<projeto>/`.
@@ -240,8 +261,15 @@ pub fn open_store(
     project_id: &str,
     hint_cwd: Option<&Path>,
 ) -> Result<Store, Error> {
-    let hint_label = hint_cwd.map(label_from_cwd);
-    open_store_with_label(memory_root, project_id, hint_label.as_deref())
+    let private = crate::settings::private_root(memory_root)?;
+    let (hint_label, hint_path) = hint_cwd.map(hint_from_cwd).unzip();
+    let (dir, label) = resolve_project_location(
+        &private,
+        project_id,
+        hint_label.as_deref(),
+        hint_path.flatten().as_deref(),
+    )?;
+    Ok(Store::with_project(&dir, project_id.to_owned(), label))
 }
 
 /// Abre o `Store` de um projeto informando diretamente um rótulo legível (ex.: importação de
@@ -255,7 +283,7 @@ pub fn open_store_with_label(
     hint_label: Option<&str>,
 ) -> Result<Store, Error> {
     let private = crate::settings::private_root(memory_root)?;
-    let (dir, label) = resolve_project_location(&private, project_id, hint_label)?;
+    let (dir, label) = resolve_project_location(&private, project_id, hint_label, None)?;
     Ok(Store::with_project(&dir, project_id.to_owned(), label))
 }
 
@@ -270,8 +298,13 @@ pub fn project_dir(
     hint_cwd: Option<&Path>,
 ) -> Result<PathBuf, Error> {
     let private = crate::settings::private_root(memory_root)?;
-    let hint_label = hint_cwd.map(label_from_cwd);
-    let (dir, _) = resolve_project_location(&private, project_id, hint_label.as_deref())?;
+    let (hint_label, hint_path) = hint_cwd.map(hint_from_cwd).unzip();
+    let (dir, _) = resolve_project_location(
+        &private,
+        project_id,
+        hint_label.as_deref(),
+        hint_path.flatten().as_deref(),
+    )?;
     Ok(dir)
 }
 
@@ -305,6 +338,7 @@ pub fn list_projects(memory_root: &Path) -> Result<Vec<ProjectInfo>, Error> {
     for (id, rec) in &registry {
         by_dir.insert(rec.dir.as_str(), (id.as_str(), rec.label.as_str()));
     }
+    let path_of = |id: &str| registry.get(id).and_then(|rec| rec.path.clone());
     let entries = match fs::read_dir(&private) {
         Ok(entries) => entries,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -346,7 +380,8 @@ pub fn list_projects(memory_root: &Path) -> Result<Vec<ProjectInfo>, Error> {
             continue;
         };
         if seen.insert(id.clone()) {
-            out.push(ProjectInfo { id, label, dir });
+            let path = path_of(&id);
+            out.push(ProjectInfo { id, label, dir, path });
         }
     }
     out.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
@@ -415,7 +450,7 @@ fn write_registry(
 /// listá-la quando ela existir.
 pub(crate) fn register_fixed(private: &Path, id: &str, dir: &str, label: &str) -> Result<(), Error> {
     let mut registry = read_registry(private)?;
-    let record = ProjectRecord { dir: dir.to_owned(), label: label.to_owned() };
+    let record = ProjectRecord { dir: dir.to_owned(), label: label.to_owned(), path: None };
     if registry.get(id) != Some(&record) {
         registry.insert(id.to_owned(), record);
         write_registry(private, &registry)?;
@@ -502,9 +537,23 @@ fn resolve_project_location(
     private: &Path,
     project_id: &str,
     hint_label: Option<&str>,
+    hint_path: Option<&str>,
 ) -> Result<(PathBuf, Option<String>), Error> {
     let mut registry = read_registry(private)?;
     if let Some(existing) = registry.get(project_id).cloned() {
+        // Só troca a pasta gravada quando ela sumiu, para worktrees do mesmo projeto não se alternarem.
+        if let Some(path) = hint_path
+            && existing
+                .path
+                .as_deref()
+                .is_none_or(|old| old != path && !Path::new(old).is_dir())
+        {
+            let mut record = existing.clone();
+            record.path = Some(path.to_owned());
+            registry.insert(project_id.to_owned(), record);
+            // A pasta só aparece na tela; sem gravá-la, a próxima abertura tenta de novo.
+            let _ = write_registry(private, &registry);
+        }
         let dir = private.join(&existing.dir);
         // Se havia uma pasta legada 64-hex e a nova ainda não existe, migra uma única vez.
         let legacy = private.join(project_id);
@@ -533,6 +582,7 @@ fn resolve_project_location(
             ProjectRecord {
                 dir: dir_name.clone(),
                 label: label.clone(),
+                path: hint_path.map(str::to_owned),
             },
         );
         if write_registry(private, &registry).is_ok() {
@@ -565,6 +615,7 @@ fn resolve_project_location(
                 ProjectRecord {
                     dir: project_id.to_owned(),
                     label: raw_label.to_owned(),
+                    path: hint_path.map(str::to_owned),
                 },
             );
             if write_registry(private, &registry).is_ok() {
@@ -580,6 +631,7 @@ fn resolve_project_location(
         ProjectRecord {
             dir: dir_name,
             label: raw_label.to_owned(),
+            path: hint_path.map(str::to_owned),
         },
     );
     // Sem o vínculo gravado, a próxima abertura alocaria outra pasta para o mesmo projeto.

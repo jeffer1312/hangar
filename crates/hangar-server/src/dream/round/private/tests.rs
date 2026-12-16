@@ -1226,8 +1226,10 @@ async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
     };
     let mut saved = State::default();
     saved.projects.entry(project).or_default().last_run_id = Some("r1".into());
-    undo(&app.hangar_dir, generation, &record, &saved).unwrap();
+    let removed = undo(&app.hangar_dir, generation, &record, &saved).unwrap();
     assert!(matches!(personal.get("decisions/sem-emojis"), Err(Error::NotFound)));
+    // O lugar e a nota apagada voltam para quem desfaz apagar o uso dela.
+    assert_eq!(removed, [(Layer::Personal.id().unwrap(), vec![note.id.clone()])]);
 }
 
 #[test]

@@ -99,6 +99,7 @@ pub fn spawn(st: &Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
         Err(_) => st.diag.report("telemetry.unavailable", "", "telemetry_client_failed", "telemetria sem cliente HTTP: nada é enviado"),
     }
     let (snapshot, book, snapshot_diag, snapshot_st) = (telemetry.clone(), st.peers.clone(), diag.clone(), st.clone());
+    let memory_root = st.hangar_dir.join("memory");
     tasks.push(tokio::spawn(async move {
         let mut done: Option<(String, u64)> = None;
         loop {
@@ -118,6 +119,8 @@ pub fn spawn(st: &Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
                     Err(_) => task_failed(&snapshot_diag),
                 }
             }
+            // O uso da memória tem marca própria no dia e tenta na mesma volta, até ela sair.
+            crate::telemetry_hooks::memory_use(&snapshot, &memory_root, &snapshot_diag).await;
             tokio::time::sleep(SNAPSHOT_EVERY).await;
         }
     }));

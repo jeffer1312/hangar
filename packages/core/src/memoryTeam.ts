@@ -1,5 +1,7 @@
+import { apiFetchForServer } from './api';
 import * as m from './paraglide/messages';
 import type { MemoryNote } from './privateMemory';
+import type { Server } from './servers';
 
 export type TeamRole = 'admin' | 'reader' | 'publisher';
 export type TeamAccount = { account: string; role: TeamRole };
@@ -67,6 +69,20 @@ export function teamDraft(note?: Pick<MemoryNote, 'title' | 'body'> | null): Tea
   return {title:note?.title ?? '', body:note?.body ?? '', rationale:'', applies_to:'', id:null, expected_revision:0};
 }
 
+/** O servidor recusa publicar sem título, decisão e justificativa. */
+export function draftReady(draft: Pick<TeamDraft, 'title' | 'body' | 'rationale'>): boolean {
+  return !!(draft.title.trim() && draft.body.trim() && draft.rationale.trim());
+}
+
+/** Texto do erro de uma ação da equipe, pelo código do servidor. */
+export function teamFailure(error: unknown): string {
+  const { code, status } = (error as { code?: string; status?: number } | null) ?? {};
+  if (code === 'memory_invalid') return m.memory_team_invalid();
+  if (code === 'memory_conflict' || code === 'memory_scope_changed' || status === 409) return m.memory_team_conflict();
+  if (code === 'memory_unknown_project' || status === 401 || status === 403) return m.memory_team_denied();
+  return m.memory_team_failure();
+}
+
 export function reviseDecision(item: TeamDecision): TeamDraft {
   const { id, revision:expected_revision, title, body, rationale, applies_to } = item;
   return { id, expected_revision, title, body, rationale, applies_to };
@@ -98,4 +114,41 @@ export function mayKeepRevision(draft: TeamDraft, previous: TeamRegistry | null,
   // A resposta de prévia pode trazer só a primeira página do registro.
   const checked = current.preview?.draft;
   return !!(preview && checked && checked.id === draft.id && checked.expected_revision === draft.expected_revision);
+}
+
+/** Rascunho guardado de um projeto; `source` = agente que escreveu a nota, `null` = o dono preparou. */
+export interface TeamDraftEntry { project: string; label: string; binding: TeamBinding | null; draft: TeamDraft; source: string | null }
+export interface TeamPublished {
+  project: string;
+  label: string;
+  org: string;
+  org_name: string;
+  name: string;
+  /** `false` = o vínculo não respondeu a tempo; `decisions` vem vazio. */
+  online: boolean;
+  decisions: TeamDecision[];
+  next_before: number | null;
+}
+
+/**
+ * Vínculo para agir numa decisão publicada: a lista não traz o projeto do cartão, então vem da consulta de status,
+ * e só vale se ainda é a equipe que a lista mostrou.
+ */
+export function publishedBinding(item: Pick<TeamPublished, 'org' | 'name'>, status: Pick<TeamStatus, 'binding'>): TeamBinding | null {
+  const { binding } = status;
+  return binding && binding.org === item.org && binding.name === item.name ? binding : null;
+}
+
+/** Equipe pela página do dono, por id local do projeto e sem sessão. Só o aparelho do dono. */
+export function memoryTeamOwner(server: Server) {
+  const post = <T>(body: object) =>
+    apiFetchForServer<T>(server, '/api/memory/team', { method: 'POST', body: JSON.stringify(body) }, 90_000);
+  return {
+    run: async (project: string, request: TeamRequest, binding: TeamBinding | null) =>
+      checkedTeamStatus(await post<TeamStatus>({ project, command: teamCommand(request, binding) })),
+    drafts: () => post<{ drafts: TeamDraftEntry[]; unreadable: string[] }>({ command: 'drafts' }),
+    /** `before`: página seguinte de cada vínculo, pelo id local do projeto. */
+    published: (query = '', before: Record<string, number> = {}) =>
+      post<{ items: TeamPublished[] }>({ command: { op: 'published', query, before } }),
+  };
 }

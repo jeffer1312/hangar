@@ -12,11 +12,11 @@ import { useSettingsColors } from '../config/colors';
 /** Linha de estado do sonho sob a descrição; `active` = o projeto que está sonhando agora. */
 export type RowStatus = { text: string; active?: boolean };
 
-function Texts({ title, description, error, status }: { title: string; description?: string; error?: string; status?: RowStatus }) {
+function Texts({ title, description, error, status, page }: { title: string; description?: string; error?: string; status?: RowStatus; page?: boolean }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   return <View style={styles.texts}>
-    <Text style={[styles.label, { color: c.text }]}>{title}</Text>
+    <Text style={[page ? styles.pageLabel : styles.label, { color: c.text }]}>{title}</Text>
     {description ? <Text style={[styles.description, { color: c.muted }]}>{description}</Text> : null}
     {status ? <View style={styles.status}>
       {status.active ? <Pulse size={7} /> : null}
@@ -57,18 +57,24 @@ export function SwitchRow({ title, description, value, disabled, onChange }: {
 
 /** `subtitle` só aparece no menu do iOS; o Android mostra o título. */
 export type PickerOption = { id: string; title: string; subtitle?: string; selected?: boolean; disabled?: boolean };
-/** Menu nativo preso à linha, como o seletor de servidor das Configurações. */
-export function PickerRow({ title, value, description, error, options, disabled, onPick }: {
+/**
+ * Menu nativo preso à linha, como o seletor de servidor das Configurações. `page`: no desenho das linhas da página Memória
+ * (texto menor, seta de abrir, sem divisória própria, que o grupo dela já desenha) e com `leading` no lugar do ícone.
+ */
+export function PickerRow({ title, value, description, error, options, disabled, onPick, page, leading }: {
   title: string; value: string; description?: string; error?: string; options: PickerOption[]; disabled?: boolean; onPick: (id: string) => void;
+  page?: boolean; leading?: ReactNode;
 }) {
   const c = useSettingsColors();
   return <MenuView title={title} actions={options.map((o) => ({ id: o.id, title: o.title, subtitle: o.subtitle, state: o.selected ? 'on' as const : 'off' as const, attributes: { disabled: !!o.disabled } }))}
     onPressAction={({ nativeEvent }) => { if (!disabled) onPick(nativeEvent.event); }}>
     <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityValue={{ text: value }} accessibilityHint={hintOf(description, error)}
-      accessibilityState={{ disabled }} disabled={disabled} style={[styles.row, { borderTopColor: c.border, opacity: disabled ? 0.5 : 1 }]}>
-      <Texts title={title} description={description} error={error} />
-      <Text style={[styles.value, { color: c.muted }]} numberOfLines={1}>{value}</Text>
-      <Icon name="ChevronsUpDown" size={15} color={c.faint} />
+      accessibilityState={{ disabled }} disabled={disabled}
+      style={[page ? styles.pageRow : styles.row, { borderTopColor: c.border, opacity: disabled ? 0.5 : 1 }]}>
+      {leading}
+      <Texts title={title} description={description} error={error} page={page} />
+      <Text style={[page ? styles.pageValue : styles.value, { color: c.muted }]} numberOfLines={1}>{value}</Text>
+      <Icon name={page ? 'ChevronRight' : 'ChevronsUpDown'} size={page ? 17 : 15} color={c.faint} />
     </Pressable>
   </MenuView>;
 }
@@ -145,6 +151,9 @@ const styles = StyleSheet.create((theme) => ({
   row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3], gap: theme.base.space[3], borderTopWidth: 1 },
   texts: { flex: 1, minWidth: 0, gap: theme.base.space[1] },
   label: { fontSize: theme.base.text.base },
+  pageLabel: { fontSize: theme.base.text.sm },
+  pageRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[3], gap: theme.base.space[3] },
+  pageValue: { fontSize: theme.base.text.sm, maxWidth: '45%', flexShrink: 1, textAlign: 'right' },
   description: { fontSize: theme.base.text.xs, lineHeight: 19 },
   value: { fontSize: theme.base.text.sm, maxWidth: '45%', flexShrink: 1, textAlign: 'right' },
   input: { minWidth: 80, maxWidth: '45%', minHeight: 44, fontSize: theme.base.text.base, textAlign: 'right', paddingVertical: theme.base.space[2] },

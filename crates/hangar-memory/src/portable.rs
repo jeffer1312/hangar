@@ -506,11 +506,12 @@ fn same(note: &crate::store::Note, entry: &Entry, body: &str) -> bool {
     note.kind == entry.kind && note.title == entry.title && note.body == body
 }
 
-/// Desfaz o lote inteiro apenas se nenhuma nota tiver sido editada.
+/// Desfaz o lote inteiro apenas se nenhuma nota tiver sido editada. Devolve os IDs do lote, que
+/// saem do store: quem desfaz apaga o uso delas.
 ///
 /// # Errors
 /// Retorna conflito se as revisões divergirem.
-pub fn undo(store: &Store, batch: &str) -> Result<(), Error> {
+pub fn undo(store: &Store, batch: &str) -> Result<Vec<String>, Error> {
     if batch.len() != 32 || !batch.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::Invalid);
     }
@@ -525,7 +526,8 @@ pub fn undo(store: &Store, batch: &str) -> Result<(), Error> {
     }
     let versions: Vec<(String, u64)> =
         serde_json::from_slice(&fs::read(file)?).map_err(|_| Error::Unavailable)?;
-    store.undo_import(batch, &versions)
+    store.undo_import(batch, &versions)?;
+    Ok(versions.into_iter().map(|(id, _)| id).collect())
 }
 
 /// Exporta as notas vigentes em Markdown no formato OKF v0.2.
