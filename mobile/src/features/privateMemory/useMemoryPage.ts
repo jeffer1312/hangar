@@ -1,0 +1,109 @@
+import { useCallback, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import {
+  errorText, getDreamRuns, memoryActivity, memoryPlaces, memorySettings, memoryStats, type DreamRunSummary, type MemoryActivity,
+  type MemoryConfig, type MemoryConfigChange, type MemoryPlaces, type MemoryStats, type Server,
+} from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { useServers } from '../../stores/servers';
+import { toast } from '../../ui/Toast';
+
+/** Estado de cada bloco: `off` = memória desligada, nada a ler. */
+export type Load<T> = { kind: 'loading' } | { kind: 'off' } | { kind: 'error'; text: string } | { kind: 'ok'; data: T };
+
+const statusOf = (e: unknown) => (e as { status?: number } | null)?.status;
+// Servidor de antes da página nova não tem as rotas: o texto diz para atualizar, não "falhou".
+const failure = (e: unknown) => (statusOf(e) === 404 || statusOf(e) === 405 ? m.memory_beta_old() : errorText(e));
+
+/** O servidor ativo do app, quando a página pode falar com ele como dono. */
+export function useMemoryServer(): Server | null {
+  const server = useServers((s) => s.active());
+  return server && !server.invite && !server.disabled && !server.removed && !server.ephemeral ? server : null;
+}
+
+/**
+ * Ajustes, lugares, números da semana e atividade da memória no servidor ativo. Cada bloco carrega e falha por conta própria;
+ * resposta de uma leitura que já não é a última não entra.
+ */
+export function useMemoryPage(server: Server | null) {
+  const [config, setConfig] = useState<Load<MemoryConfig>>({ kind: 'loading' });
+  const [places, setPlaces] = useState<Load<MemoryPlaces>>({ kind: 'loading' });
+  const [stats, setStats] = useState<Load<MemoryStats>>({ kind: 'loading' });
+  const [activity, setActivity] = useState<Load<MemoryActivity>>({ kind: 'loading' });
+  const [busy, setBusy] = useState(false);
+  const seq = useRef(0);
+  // Os blocos de dados têm contagem própria: gravar um ajuste não descarta a leitura deles em curso.
+  const dataSeq = useRef(0);
+
+  const loadData = useCallback((target: Server) => {
+    const id = ++dataSeq.current;
+    const live = () => id === dataSeq.current;
+    const read = <T,>(run: () => Promise<T>, set: (l: Load<T>) => void) => {
+      set({ kind: 'loading' });
+      run().then((data) => { if (live()) set({ kind: 'ok', data }); }, (e: unknown) => { if (live()) set({ kind: 'error', text: failure(e) }); });
+    };
+    read(() => memoryPlaces(target), setPlaces);
+    read(() => memoryStats(target), setStats);
+    read(() => memoryActivity(target), setActivity);
+  }, []);
+
+  const apply = useCallback((target: Server, next: MemoryConfig) => {
+    setConfig({ kind: 'ok', data: next });
+    if (next.enabled) loadData(target);
+    else { ++dataSeq.current; setPlaces({ kind: 'off' }); setStats({ kind: 'off' }); setActivity({ kind: 'off' }); }
+  }, [loadData]);
+
+  const load = useCallback(async () => {
+    if (!server) return;
+    const id = ++seq.current;
+    try {
+      const next = await memorySettings(server);
+      if (id === seq.current) apply(server, next);
+    } catch (e) {
+      if (id === seq.current) setConfig({ kind: 'error', text: failure(e) });
+    }
+  }, [server, apply]);
+
+  useFocusEffect(useCallback(() => {
+    void load();
+    return () => { ++seq.current; ++dataSeq.current; };
+  }, [load]));
+
+  /** Grava um ajuste e mostra o que o servidor devolveu; a falha volta por toast com o motivo. */
+  const change = useCallback(async (patch: MemoryConfigChange): Promise<boolean> => {
+    if (!server) return false;
+    const id = ++seq.current;
+    setBusy(true);
+    try {
+      const next = await memorySettings(server, patch);
+      if (id !== seq.current) return false;
+      // Só ligar ou desligar muda o que os outros blocos mostram.
+      if (config.kind === 'ok' && config.data.enabled === next.enabled) setConfig({ kind: 'ok', data: next });
+      else apply(server, next);
+      return true;
+    } catch (e) {
+      if (id === seq.current) toast.erro(failure(e));
+      return false;
+    } finally {
+      if (id === seq.current) setBusy(false);
+    }
+  }, [server, config, apply]);
+
+  const reloadData = useCallback(() => { if (server) loadData(server); }, [server, loadData]);
+
+  return { config, places, stats, activity, busy, load, change, reloadData };
+}
+
+/** Rodadas do sonho das duas últimas semanas, na máquina que sonha; `null` enquanto não há resposta ou se ela falhou. */
+export function useDreamRuns(dreamer: Server | null) {
+  const [runs, setRuns] = useState<DreamRunSummary[] | null>(null);
+  const seq = useRef(0);
+  const load = useCallback(() => {
+    if (!dreamer) return;
+    const id = ++seq.current;
+    getDreamRuns(dreamer, Date.now() / 1000 - 14 * 86_400)
+      .then((data) => { if (id === seq.current) setRuns(data.runs); }, () => { if (id === seq.current) setRuns(null); });
+  }, [dreamer]);
+  useFocusEffect(useCallback(() => { load(); return () => { ++seq.current; }; }, [load]));
+  return { runs, reload: load };
+}

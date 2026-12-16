@@ -23,6 +23,7 @@ export function Pagina<T>({
   refreshControl,
   list,
   onScroll,
+  footer,
 }: {
   children: ReactNode;
   scrollRef?: RefObject<ScrollView | null>;
@@ -32,6 +33,8 @@ export function Pagina<T>({
   list?: Pick<FlatListProps<T>, 'data' | 'renderItem' | 'keyExtractor'>;
   /** Para a tela que só anima o que está à vista. */
   onScroll?: ScrollViewProps['onScroll'];
+  /** Com `list`: o que vem depois da lista (Mostrar mais, ajustes do fim). */
+  footer?: ReactElement;
 }) {
   const cabecalho = useHeaderHeight();
   return (
@@ -39,6 +42,7 @@ export function Pagina<T>({
       {list ? <FlatList
         {...list}
         ListHeaderComponent={<View style={styles.listHeader}>{children}</View>}
+        ListFooterComponent={footer}
         refreshControl={refreshControl}
         style={IOS ? undefined : { marginTop: cabecalho }}
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
