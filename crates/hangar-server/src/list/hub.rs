@@ -1724,24 +1724,33 @@ mod tests {
         assert!(!drain(guest_rx).await.iter().any(is_assistant));
     }
 
-    /// Banco que não abre: a lista só tenta de novo passado o prazo, e então publica. O relógio parado só dá a
-    /// base; cada volta recebe o instante dela.
+    /// Sem banco a lista publica zero e não o cria. Banco que existe e não abre: a lista só tenta de novo passado o
+    /// prazo, e então publica. O relógio parado só dá a base; cada volta recebe o instante dela.
     #[tokio::test(start_paused = true)]
     async fn a_failed_assistant_read_waits_before_opening_the_store_again() {
         let tmp = tempfile::tempdir().unwrap();
-        // Um arquivo no lugar da pasta do Hangar: a pasta do banco não se cria.
         let dir = tmp.path().join("hangar");
-        std::fs::write(&dir, b"").unwrap();
+        let store = hangar_assistant::store_path(&dir);
         let feed = assistant_feed(&dir);
         let (tx, _rx) = watch::channel(Arc::new(Published::default()));
         let (mut last, diag, t0) = (Last::default(), DiagClient::new(), tokio::time::Instant::now());
+        let published = |changed: bool| {
+            let frame = format!("event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"running\":false}}");
+            tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(frame.as_bytes()))
+        };
         publish_assistant(&tx, &mut last, Some(&feed), false, t0, &diag).await;
-        assert!(tx.borrow().assistant.is_none(), "leitura com falha não publica");
-        std::fs::remove_file(&dir).unwrap();
+        assert!(published(false), "sem banco publica zero");
+        assert!(!store.exists(), "e não cria o banco só para contar");
+        // Uma pasta no lugar do arquivo do banco: ele existe e não abre.
+        std::fs::create_dir_all(&store).unwrap();
+        publish_assistant(&tx, &mut last, Some(&feed), true, t0, &diag).await;
+        assert!(published(false), "leitura com falha mantém o último publicado");
+        std::fs::remove_dir(&store).unwrap();
         publish_assistant(&tx, &mut last, Some(&feed), true, t0 + Duration::from_secs(59), &diag).await;
-        assert!(tx.borrow().assistant.is_none(), "antes do prazo nem tenta abrir, mesmo com o banco já bom");
+        assert!(published(false), "antes do prazo nem tenta abrir");
+        // Com o banco criado de verdade, a próxima leitura não cai no atalho de banco ausente.
+        hangar_assistant::Store::open(&store).unwrap();
         publish_assistant(&tx, &mut last, Some(&feed), true, t0 + Duration::from_secs(60), &diag).await;
-        assert!(tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(b"event: assistant\r\ndata: {\"messages_changed\":true,\"open_cards\":0,\"running\":false}")),
-            "passado o prazo, abre e publica");
+        assert!(published(true), "passado o prazo, abre e publica");
     }
 }
