@@ -907,7 +907,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   arquivo (`remote_read`), marcado antes da chamada porque até o erro é texto de terceiros, e em toda rodada agendada, a chamada vira cartão de ação do app `Hangar` (com maiúscula, que nenhum id de
   integração usa), e o Aprovar roda a tool como o Assistente, só se ela for uma das que agem. A ação direta conta como
   gravação da rodada antes de rodar: a rodada que bate no limite depois dela não repete na outra conta. Texto de integração de rodadas anteriores que está na conversa
-  do pedido é risco aceito. O anexo
+  do pedido é risco aceito. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
+  regras e não liberam o que elas proíbem: quem segura as ações é o servidor. Integração em `Settings::excluded_integrations` some
+  da lista da rodada, recusa chamada e não conta para o liga-sozinho. O `PUT /settings` grava só os campos que vieram; o ausente
+  fica como está. A rodada guarda as ações diretas (`Round::actions`) e o gasto informado pelo `claude -p` (`Round::cost_usd`),
+  e `GET /api/assistant/overview` monta deles os sete dias e a atividade de Configurações › Assistente. O anexo
   do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`) e segue a retenção
   dos anexos das sessões: o antigo expira e a conversa fica com o nome dele. Só imagem chega ao
   modelo, como turno `--input-format stream-json`, até 5 por rodada (as da mensagem mais nova primeiro; a cortada não
@@ -920,8 +924,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   sozinha e ficou sem nenhuma (nunca teve login, sem leitura, desligada) se desliga com aviso, sem marcar `configured`,
   na troca de integração e a cada 15 min; a conferência que leu antes de uma troca de integração não grava o desligar.
   Login OAuth vencido é incerteza: não desliga; a pronta cuja última chamada falhou se reconfere por uma descoberta.
-  Fica atrás de "Assistente (Beta)": fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
-  dão 409 `assistant_disabled`. [Medição](#assistente-proativo-15122026).
+  Fica atrás de `Settings::beta`: fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
+  dão 409 `assistant_disabled`. A pessoa não vê o Beta: o interruptor único de Configurações › Assistente liga o Beta e o
+  Assistente juntos na máquina escolhida e desliga em todas as máquinas ligadas. [Medição](#assistente-proativo-15122026).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag

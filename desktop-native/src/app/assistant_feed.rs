@@ -323,7 +323,7 @@ mod tests {
     }
 
     fn app(id: &str, logo: IntegrationLogo, status: IntegrationState, readable: bool) -> Integration {
-        Integration { id: id.into(), name: id.into(), logo: Some(logo), status, readable }
+        Integration { id: id.into(), name: id.into(), logo: Some(logo), status, readable, used: true }
     }
 
     #[test]

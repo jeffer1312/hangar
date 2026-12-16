@@ -26,13 +26,14 @@ pub(crate) use guide::{group_heading as news_group_heading, kind_icon as news_ki
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
-    General, Appearance, Sessions, Beta, Updates, Manual, Diary, About,
+    General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
     Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
 }
 
 impl Page {
     // Sessões fica no geral: a configuração vale para todas as máquinas, sem seletor.
-    const DEVICE: [Page; 7] = [Page::General, Page::Appearance, Page::Sessions, Page::Beta, Page::Updates, Page::Manual, Page::About];
+    // O Assistente também: o interruptor dele vale para todas as máquinas.
+    const DEVICE: [Page; 8] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
     const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::Memory, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
@@ -42,7 +43,7 @@ impl Page {
 
     pub(super) fn key(self) -> &'static str {
         match self {
-            Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
+            Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Assistant => "assistant", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
             Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
             Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced",
@@ -51,7 +52,7 @@ impl Page {
 
     fn icon(self) -> IconName {
         match self {
-            Page::General => IconName::Globe, Page::Appearance => IconName::Palette, Page::Sessions => IconName::EyeOff, Page::Beta => IconName::FlaskConical, Page::Diary => IconName::FileText,
+            Page::General => IconName::Globe, Page::Appearance => IconName::Palette, Page::Sessions => IconName::EyeOff, Page::Assistant => IconName::Bot, Page::Beta => IconName::FlaskConical, Page::Diary => IconName::FileText,
             Page::Updates => IconName::Sparkles, Page::Manual => IconName::BookOpen,
             Page::About => IconName::Info, Page::Servers => IconName::Server, Page::Sync => IconName::RefreshCw, Page::Guests => IconName::UserPlus, Page::Connect => IconName::Globe, Page::Webhooks => IconName::Link, Page::Company => IconName::Users, Page::Devices => IconName::Smartphone, Page::SharedConfig => IconName::Layers,
             Page::Accounts => IconName::User, Page::LimitSwitch => IconName::RefreshCw, Page::Status => IconName::Gauge, Page::Plugins => IconName::Package, Page::ResourceCatalog => IconName::Plug, Page::Scheduled => IconName::Clock, Page::Memory => IconName::Moon, Page::ApiKeys => IconName::Key, Page::Vault => IconName::KeyRound, Page::Integrations => IconName::Plug, Page::WhatsApp => IconName::MessageCircle, Page::Orchestration => IconName::Users, Page::Harnesses => IconName::Activity,
@@ -122,7 +123,9 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
         ("settings_tray", Some("settings_tray_desc")), ("settings_chrome_autofill", Some("settings_chrome_autofill_desc")),
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
-    (Page::Beta, &[("memory_beta_title", Some("memory_beta_intro")), ("settings_central_beta", Some("settings_central_beta_hint")), ("settings_assistant_beta", Some("settings_assistant_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Beta, &[("memory_beta_title", Some("memory_beta_intro")), ("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Assistant, &[("assistant_page_instructions_title", Some("assistant_page_instructions_sub")), ("assistant_page_where_title", Some("assistant_page_where_sub")),
+        ("assistant_page_apps_title", None), ("assistant_page_when_title", None), ("assistant_page_model_title", None), ("assistant_page_activity_title", None)]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),
     (Page::Diary, &[("settings_diary_rules", Some("settings_diary_rule_private")), ("settings_diary_download", Some("settings_diary_rule_local")),
         ("settings_diary_recent", None)]),
@@ -1096,6 +1099,7 @@ impl Hangar {
             Page::Appearance => self.render_appearance(wide, cx),
             Page::General => self.render_general(cx),
             Page::Sessions => self.render_sessions_settings(window, cx),
+            Page::Assistant => self.render_assistant_page(window, cx),
             Page::Beta => self.render_beta(window, cx),
             Page::Diary => self.render_diary(cx),
             Page::About => self.render_about(cx),
@@ -1130,14 +1134,20 @@ impl Hangar {
         // Manual, a de leitura; o resto, a confortável.
         let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Webhooks)
             || (page == Page::Harnesses && self.harness.detail_open());
-        let column = move || match article { Some(width) => reading_column(div(), width), None if grid => wide_column(div()), None => page_column(div()) };
+        let centered = page == Page::Assistant;
+        let column = move || match article {
+            Some(width) => reading_column(div(), width),
+            None if grid => wide_column(div()),
+            None if centered => centered_column(div()),
+            None => page_column(div()),
+        };
         let SettingsPage { header, body, footer, sidebar } = view;
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
-        let header = div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
-            .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header));
+        let header = header.map(|header| div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+            .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header)));
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
-            .child(motion::fade_quick(column().pt(px(20.)).pb(px(36.)), body_in).child(body));
+            .child(motion::fade_quick(column().map(|el| if centered { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
         let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
@@ -1150,7 +1160,7 @@ impl Hangar {
         // O conteúdo é o painel irmão da navegação: a mesma superfície, e na caixa solta o mesmo canto, borda e sombra.
         let panel = div().flex_1().min_w_0().h_full().flex().flex_col().bg(theme::settings_panel())
             .when(floating, |el| el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
-            .child(header).child(middle).children(footer);
+            .children(header).child(middle).children(footer);
         div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
     }
 
@@ -1327,6 +1337,13 @@ pub(crate) fn wide_column(el: Div) -> Div {
     el.w_full().max_w(px(WIDE_WIDTH)).px(px(COLUMN_INSET))
 }
 
+/// Teto da página do Assistente, centralizada no painel (o desenho aprovado dela).
+const CENTERED_WIDTH: f32 = 1040.;
+
+fn centered_column(el: Div) -> Div {
+    el.w_full().max_w(px(CENTERED_WIDTH + 72.)).mx_auto().px(px(36.))
+}
+
 /// A coluna do artigo do Manual: texto do começo ao fim, na largura de leitura.
 fn reading_column(el: Div, width: f32) -> Div {
     el.w_full().max_w(px(width + 2. * COLUMN_INSET)).px(px(COLUMN_INSET))
@@ -1353,7 +1370,8 @@ pub(super) fn section_head(icon: IconName, title: impl IntoElement, subtitle: Op
 /// Uma página das Configurações em três faixas: o cabeçalho fixo, o corpo que rola e, com rascunho, o rodapé fixo do
 /// Salvar. `render_settings` monta as três no painel; a página só diz o que vai em cada uma.
 pub(crate) struct SettingsPage {
-    header: PageHeader,
+    /// Sem cabeçalho fixo, a página abre com o topo dela no corpo (o Assistente).
+    header: Option<PageHeader>,
     body: AnyElement,
     footer: Option<AnyElement>,
     sidebar: Option<AnyElement>,
@@ -1361,7 +1379,12 @@ pub(crate) struct SettingsPage {
 
 impl SettingsPage {
     pub(crate) fn new(header: PageHeader, body: impl IntoElement) -> Self {
-        Self { header, body: body.into_any_element(), footer: None, sidebar: None }
+        Self { header: Some(header), body: body.into_any_element(), footer: None, sidebar: None }
+    }
+
+    /// Só o corpo, sem a faixa fixa do título: a página desenha o topo dela, centralizado.
+    pub(crate) fn bare(body: impl IntoElement) -> Self {
+        Self { header: None, body: body.into_any_element(), footer: None, sidebar: None }
     }
 
     /// A lista de máquinas do Status rola independente do corpo.

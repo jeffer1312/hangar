@@ -65,6 +65,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   corpo nem define largura. Coluna encostada à esquerda: 960 px (`page_column`), 1240 px nas grades
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
+  Exceção única: Configurações › Assistente segue o desenho aprovado pelo dono, sem cabeçalho fixo
+  (`SettingsPage::bare`, o topo dela mora no corpo) e centralizada em 1040 px (`centered_column`).
   [Decisão](#configurações-do-nativo-painel-de-vidro-unificado-29112026).
 - **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
   `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas

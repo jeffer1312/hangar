@@ -77,7 +77,9 @@ impl Probe for Machine {
                 tracing::warn!(code = "assistant_registry_unreadable", %reason, "registro de integrações ilegível; o Assistente não liga nem desliga sozinho agora");
                 reason
             })?;
-            let usable = configs.iter().filter(|c| c.enabled && c.projects.is_empty());
+            // A que o dono tirou do Assistente não conta para ele ligar nem ficar ligado.
+            let excluded = super::with_store(&self.st, |store| Ok(store.settings()?.excluded_integrations)).await.map_err(|error| error.message)?;
+            let usable = configs.iter().filter(|c| c.enabled && c.projects.is_empty() && !excluded.contains(&c.id));
             let answers = join_all(usable.map(|config| checked::assistant_reads(&self.st, config, true))).await;
             let mut unsure = None;
             for (_, reads) in answers {

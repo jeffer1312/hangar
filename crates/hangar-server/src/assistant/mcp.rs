@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use hangar_api::assistant::{CardBody, Message, MessageKind, RoundTrigger};
+use hangar_api::assistant::{CardBody, Message, MessageKind, RoundCall, RoundTrigger};
 use hangar_integrations::{
     DiscoveredTool, IntegrationConfig, MAX_ARGUMENTS_PREVIEW_CHARS, ToolAccess, classify_tool_access, format_arguments_preview,
 };
@@ -226,7 +226,7 @@ impl Handler {
             "integrations_list" => {
                 // Nomes e estado vêm do servidor da integração: texto de terceiros no contexto.
                 round.mark_integration_read();
-                integrations_list(st).await.map(dict)
+                integrations_list(st, &self.excluded().await).await.map(dict)
             }
             "integration_tools" => {
                 let a: IntegrationArgs = parse(raw)?;
@@ -317,7 +317,7 @@ impl Handler {
             Kind::External => round.mark_integration_read(),
             Kind::Act if round.trigger != RoundTrigger::Owner || round.read_integrations() => return self.propose_hangar(round, name, raw).await,
             // Conta como gravação antes de agir: a rodada que bate no limite no meio não repete a ação noutra conta.
-            Kind::Act => { self.st.assistant.write_committed(&round.id, || Ok(()))?; }
+            Kind::Act => self.st.assistant.record_action(&round.id, RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()) }),
             Kind::Read => {}
         }
         Ok(self.tools.call_as_assistant(name, raw).await)
@@ -334,6 +334,9 @@ impl Handler {
     async fn usable(&self, id: &str) -> Result<(IntegrationConfig, Vec<DiscoveredTool>), String> {
         let st = &*self.st;
         let config = checked::load_integration(st, id)?;
+        if self.excluded().await.contains(&config.id) {
+            return Err(format!("assistant_integration_excluded: o dono tirou a integração '{}' do Assistente", config.id));
+        }
         if !config.enabled {
             return Err(format!("integration_disabled: integração '{}' está desabilitada", config.id));
         }
@@ -348,6 +351,16 @@ impl Handler {
             }
         };
         Ok((config, tools))
+    }
+
+    /// As integrações que o dono tirou do Assistente (`Settings::excluded_integrations`).
+    async fn excluded(&self) -> Vec<String> {
+        let st = self.st.clone();
+        let read = off_thread(move || st.assistant.store(&st.hangar_dir).map_err(store_error)?.settings().map_err(store_error)).await;
+        read.map(|settings| settings.excluded_integrations).unwrap_or_else(|error| {
+            tracing::warn!(code = "assistant_settings_unreadable", %error, "configuração do Assistente ilegível; nenhuma integração fica de fora");
+            Vec::new()
+        })
     }
 
     async fn write(&self, round: &ActiveRound, text: String, card: Option<CardBody>, notify: bool, summary: bool) -> Result<Message, String> {
@@ -383,10 +396,10 @@ fn action_card(integration: String, tool: String, config_fingerprint: String, ar
     Ok(CardBody::Action { integration, tool, preview: format_arguments_preview(&arguments), arguments, config_fingerprint })
 }
 
-async fn integrations_list(st: &AppState) -> Result<Value, String> {
+async fn integrations_list(st: &AppState, excluded: &[String]) -> Result<Value, String> {
     let configs = st.integrations.registry.list().map_err(checked::map_registry_error)?;
     let mut out = Vec::new();
-    for cfg in configs.into_iter().filter(|cfg| cfg.enabled) {
+    for cfg in configs.into_iter().filter(|cfg| cfg.enabled && !excluded.contains(&cfg.id)) {
         if !cfg.projects.is_empty() {
             out.push(json!({"id": cfg.id, "name": cfg.name, "available": false, "reason": RESTRICTED}));
             continue;

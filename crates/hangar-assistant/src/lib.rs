@@ -3,6 +3,7 @@
 
 mod dispatcher;
 mod error;
+mod overview;
 pub mod prompt;
 mod schedule;
 mod store;
@@ -12,7 +13,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 pub use dispatcher::{DispatchHandle, Dispatcher, Host, HostFuture};
 pub use error::Error;
 pub use schedule::{Next, next_round};
-pub use store::{Store, store_path, validate_card};
+pub use overview::overview;
+pub use store::{RoundOutcome, Store, store_path, validate_card};
 
 /// Um instante como o Assistente grava: RFC 3339 em UTC, até o segundo.
 #[must_use]

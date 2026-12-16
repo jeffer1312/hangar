@@ -65,9 +65,6 @@ vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}), mkMu
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../machines/parts', () => ({ Notice: ({ text }: { text: string }) => (text ? createElement('p', { role: 'alert' }, text) : null) }));
-vi.mock('../create/SettingRow', () => ({ SettingRow: ({ label, actions, onAction }: { label: string; actions?: { id: string; title: string }[]; onAction?: (id: string) => void }) =>
-  actions ? createElement('div', null, ...actions.map((a) => createElement('button', { key: a.id, 'aria-label': `${label}: ${a.title}`, onClick: () => onAction?.(a.id) })))
-    : null }));
 vi.mock('../scheduledTasks/TaskRow', () => ({ taskWeekdays: () => ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'] }));
 vi.mock('../../stores/sessions', () => ({ useSessions: { getState: () => ({ retain: () => () => {} }) } }));
 vi.mock('../../stores/servers', async () => {
@@ -319,75 +316,10 @@ it('trocar a máquina ativa não recomeça a busca nem desmonta a conversa', asy
   expect(host.textContent).toContain(m.assistant_task_tag());
 });
 
-it('salvar as configurações relê o estado da máquina', async () => {
-  routes['PUT /api/assistant/settings'] = (init) => json({ ...settings, ...JSON.parse(String(init?.body)) });
+it('Configurações abre a página do Assistente nas Configurações', async () => {
   await mount(); await opened();
   await act(async () => button(m.assistant_settings())!.click());
-  const reads = calls('/api/assistant').length;
-  await act(async () => button(m.assistant_settings_save())!.click());
-  await until(() => expect(calls('/api/assistant').length).toBeGreaterThan(reads));
-});
-
-it('trocar para uma máquina fora do Beta liga o Beta dela, desliga a dona e liga a escolhida', async () => {
-  const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'owner' };
-  useServers.setState({ servers: [casa, note], activeId: 'casa' });
-  let noteStatus = { ...status, machine: 'notebook-jefferson', settings: { ...settings, enabled: false, beta: false, enabled_at: null } };
-  routes['GET note.test/api/assistant'] = () => json(noteStatus);
-  routes['PUT note.test/api/assistant/beta'] = (init) => {
-    noteStatus = { ...noteStatus, settings: { ...noteStatus.settings, beta: JSON.parse(String(init?.body)).beta } };
-    return json(noteStatus);
-  };
-  routes['PUT casa.test/api/assistant/settings'] = (init) => {
-    status = { ...status, settings: { ...status.settings, ...JSON.parse(String(init?.body)) } };
-    return json(status.settings);
-  };
-  routes['PUT note.test/api/assistant/settings'] = (init) => {
-    noteStatus = { ...noteStatus, settings: { ...noteStatus.settings, ...JSON.parse(String(init?.body)), enabled_at: at } };
-    return json(noteStatus.settings);
-  };
-  await mount(); await opened();
-  await act(async () => button(m.assistant_settings())!.click());
-  await until(() => expect(button(`${m.assistant_settings_machine()}: notebook-jefferson`)).toBeTruthy());
-  await act(async () => button(`${m.assistant_settings_machine()}: notebook-jefferson`)!.click());
-  await act(async () => button(m.assistant_settings_save())!.click());
-  await until(() => expect(host.textContent).toContain('notebook-jefferson'));
-  expect(status.settings.enabled).toBe(false);
-  expect([noteStatus.settings.beta, noteStatus.settings.enabled]).toEqual([true, true]);
-  await opened();
-});
-
-it('a máquina escolhida recusar religa a dona e o erro fica nas configurações', async () => {
-  const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'owner' };
-  useServers.setState({ servers: [casa, note], activeId: 'casa' });
-  routes['GET note.test/api/assistant'] = () => json({ ...status, machine: 'notebook-jefferson', settings: { ...settings, enabled: false, enabled_at: null } });
-  const casaPuts: { enabled: boolean }[] = [];
-  routes['PUT casa.test/api/assistant/settings'] = (init) => {
-    casaPuts.push(JSON.parse(String(init?.body)));
-    return json({ ...settings, ...casaPuts.at(-1) });
-  };
-  routes['PUT note.test/api/assistant/settings'] = () => json({ detail: { code: 'boom', msg: 'Falhou no notebook.' } }, 500);
-  await mount(); await opened();
-  await act(async () => button(m.assistant_settings())!.click());
-  await until(() => expect(button(`${m.assistant_settings_machine()}: notebook-jefferson`)).toBeTruthy());
-  await act(async () => button(`${m.assistant_settings_machine()}: notebook-jefferson`)!.click());
-  await act(async () => button(m.assistant_settings_save())!.click());
-  await until(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
-  expect(casaPuts.map((x) => x.enabled)).toEqual([false, true]);
-  expect(button(m.assistant_settings_save())).toBeTruthy();
-});
-
-it('desligado pelas configurações, religar abre a conversa e não as configurações', async () => {
-  routes['PUT /api/assistant/settings'] = (init) => {
-    const body = JSON.parse(String(init?.body));
-    status = { ...status, settings: { ...status.settings, enabled: !status.settings.enabled } };
-    return json({ ...settings, ...body, enabled: status.settings.enabled });
-  };
-  await mount(); await opened();
-  await act(async () => button(m.assistant_settings())!.click());
-  await act(async () => button(m.assistant_settings_save())!.click());
-  await until(() => expect(button(m.assistant_turn_on())).toBeTruthy());
-  await act(async () => button(m.assistant_turn_on())!.click());
-  await opened();
+  expect(h.push).toHaveBeenCalledWith('/config/assistant');
 });
 
 it('Iniciar sem o cartão na memória (rota restaurada) volta ao Assistente', async () => {

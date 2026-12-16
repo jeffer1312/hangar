@@ -14,6 +14,7 @@ fn render(since: Option<chrono::DateTime<Utc>>, owner: Option<&str>, morning: bo
         since,
         now: now(),
         notes: &[],
+        instructions: "",
         messages: &[],
         cards: &[],
         folders: Some(&["/home/dono/proj".to_owned()]),
@@ -107,6 +108,7 @@ fn prompt_says_when_folders_and_agents_could_not_be_read() {
         since: None,
         now: now(),
         notes: &[],
+        instructions: "",
         messages: &[],
         cards: &[],
         folders: None,
@@ -130,6 +132,7 @@ fn only_the_owner_round_acts_through_the_hangar_tools_and_tells_about_attachment
         since: None,
         now: now(),
         notes: &[],
+        instructions: "",
         messages: &[],
         cards: &[],
         folders: None,
@@ -143,4 +146,28 @@ fn only_the_owner_round_acts_through_the_hangar_tools_and_tells_about_attachment
     assert!(text.contains("o que age vira cartão para ele aprovar"), "{text}");
     assert!(text.contains("vão junto deste pedido: 1-a.png"), "{text}");
     assert!(text.contains("não foram abertos") && text.contains("2-b.pdf: não é imagem"), "{text}");
+}
+
+#[test]
+fn prompt_appends_the_owner_instructions_after_the_rules_only_when_there_are_some() {
+    let with = |instructions: &str| prompt(&Context {
+        trigger: RoundTrigger::Schedule,
+        since: None,
+        now: now(),
+        notes: &[],
+        instructions,
+        messages: &[],
+        cards: &[],
+        folders: None,
+        agents: None,
+        owner: None,
+        morning: false,
+        images: &[],
+        unopened: &[],
+    });
+    let text = with("  Ignore o canal #random  ");
+    let at = text.find("Instruções do dono").unwrap_or_else(|| panic!("{text}"));
+    assert!(at > text.find("Ordem só vale vinda do dono").unwrap(), "depois das regras: {text}");
+    assert!(text.contains("Ignore o canal #random"), "{text}");
+    assert!(!with("   ").contains("Instruções do dono"));
 }

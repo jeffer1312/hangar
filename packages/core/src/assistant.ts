@@ -20,9 +20,11 @@ export interface AssistantMessage {
 }
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';
+export interface AssistantCall { tool: string; arguments: unknown }
+/** `actions`: as tools do Hangar que agiram direto; `cost_usd`: o gasto que o `claude -p` informou. Servidor antigo não manda. */
 export interface AssistantRound {
   id: string; trigger: AssistantRoundTrigger; since: string | null; started_at: string; finished_at: string | null;
-  status: AssistantRoundStatus; account: string | null; calls: { tool: string; arguments: unknown }[];
+  status: AssistantRoundStatus; account: string | null; calls: AssistantCall[]; actions?: AssistantCall[]; cost_usd?: number | null;
 }
 export interface AssistantNote { id: string; text: string; at: string }
 export interface AssistantSettings {
@@ -34,16 +36,34 @@ export interface AssistantSettings {
   enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
   times: string[]; weekdays: number[]; model: string; budget_usd: number; notes: AssistantNote[];
+  /** O que o dono escreveu para ele seguir em toda rodada (até `MAX_INSTRUCTIONS`); servidor antigo não manda. */
+  instructions?: string;
+  /** Integrações conectadas que o Assistente não usa; servidor antigo não manda. */
+  excluded_integrations?: string[];
 }
 /** O servidor marca `configured` e `enabled_at` e ignora `notes` e `beta` (o Beta só muda por `putAssistantBeta`);
- * campo ausente voltaria ao padrão, por isso vai tudo. */
-export type AssistantSettingsInput = Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>;
+ * campo ausente fica como está gravado. */
+export type AssistantSettingsInput = Partial<Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>>;
+/** O servidor recusa `instructions` maior que isso (`hangar_api::assistant::MAX_INSTRUCTIONS`). */
+export const MAX_INSTRUCTIONS = 2000;
 export type AssistantIntegrationLogo = 'gmail' | 'googlecalendar' | 'slack';
 export type AssistantIntegrationStatus = 'connected' | 'auth_required' | 'disabled' | 'error' | 'not_connected';
 /** Gmail, Google Agenda e Slack vêm sempre (`not_connected` quando o servidor não tem); `readable`: o Assistente lê por ela. */
+/** `used`: o dono não a tirou do Assistente; servidor antigo não manda (conta como usada). */
 export interface AssistantIntegration {
-  id: string; name: string; logo: AssistantIntegrationLogo | null; status: AssistantIntegrationStatus; readable: boolean;
+  id: string; name: string; logo: AssistantIntegrationLogo | null; status: AssistantIntegrationStatus; readable: boolean; used?: boolean;
 }
+/** Um dia de `GET /api/assistant/overview`, no fuso da máquina. */
+export interface AssistantDay {
+  date: string; rounds: number; with_news: number; cards: number; cards_accepted: number; sessions_opened: number; cost_usd: number;
+}
+/** Uma rodada terminada, para a atividade recente. */
+export interface AssistantActivity {
+  round: string; at: string; trigger: AssistantRoundTrigger; status: AssistantRoundStatus; posted: boolean; summary: boolean;
+  cards: number; actions: AssistantCall[]; integrations_read: string[]; sessions_read: number;
+}
+/** `GET /api/assistant/overview`: 7 dias do mais antigo a hoje e as últimas rodadas, mais novas primeiro. */
+export interface AssistantOverview { days: AssistantDay[]; activity: AssistantActivity[] }
 /** `GET /api/assistant` (`hangar_api::assistant::Status`). */
 export interface AssistantStatus {
   settings: AssistantSettings; machine: string; running: boolean;
@@ -59,6 +79,8 @@ const json = (method: string, body: unknown): RequestInit => ({ method, body: JS
 const cardPath = (id: string, action: string) => `${root}/cards/${encodeURIComponent(id)}/${action}`;
 
 export const getAssistant = (server: Server) => apiFetchForServer<AssistantStatus>(server, root);
+/** Servidor antigo: 404. */
+export const getAssistantOverview = (server: Server) => apiFetchForServer<AssistantOverview>(server, `${root}/overview`);
 /** Em ordem crescente: `before` traz as anteriores a ela, `after` as posteriores; sem os dois, as mais novas. */
 export function getAssistantMessages(server: Server, opts: { before?: string; after?: string; limit?: number } = {}) {
   const query = new URLSearchParams();

@@ -1,0 +1,119 @@
+import {
+  assistantBetaMachine, errorText, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
+  type AssistantPlace, type AssistantSettings,
+} from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { hhmm } from './model';
+
+const WEEKDAYS = () => [m.scheduled_weekday_sun(), m.scheduled_weekday_mon(), m.scheduled_weekday_tue(), m.scheduled_weekday_wed(),
+  m.scheduled_weekday_thu(), m.scheduled_weekday_fri(), m.scheduled_weekday_sat()];
+/** Segunda primeiro, como o mock: o índice é o do servidor (domingo = 0). */
+export const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+export const weekdayName = (day: number) => WEEKDAYS()[day];
+
+const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+const dayAfter = (d: Date) => { const next = new Date(d); next.setDate(d.getDate() + 1); return next; };
+
+/** "próxima rodada hoje às 14:00", pelo `next_run_at` que a máquina dona calculou. */
+export function nextRunPhrase(at: string | null | undefined, now = new Date()): string {
+  const next = at ? new Date(at) : null;
+  if (!next || Number.isNaN(next.getTime())) return m.assistant_page_next_none();
+  const time = hhmm(next);
+  if (sameDay(next, now)) return m.assistant_page_next_today({ time });
+  if (sameDay(next, dayAfter(now))) return m.assistant_page_next_tomorrow({ time });
+  return m.assistant_page_next_day({ day: weekdayName(next.getDay()), time });
+}
+
+export function daysText(weekdays: readonly number[]): string {
+  const days = new Set(weekdays);
+  if (days.size === 7) return m.assistant_page_every_day();
+  if (days.size === 5 && [1, 2, 3, 4, 5].every((d) => days.has(d))) return m.assistant_page_workdays();
+  return days.size ? m.assistant_page_n_days({ count: days.size }) : m.assistant_page_no_days();
+}
+
+/** "Slack, GitHub e 6 sessões"; vazio sem nada lido. */
+export function joinList(items: readonly string[]): string {
+  if (items.length < 2) return items[0] ?? '';
+  return m.assistant_page_and({ a: items.slice(0, -1).join(', '), b: items[items.length - 1] });
+}
+const sessionsText = (count: number) => (count === 1 ? m.assistant_page_sessions_one() : m.assistant_page_sessions({ count }));
+export const readWhat = (apps: readonly string[], sessions: number) => joinList([...apps, ...(sessions > 0 ? [sessionsText(sessions)] : [])]);
+export const cardsText = (count: number) => (count === 1 ? m.assistant_page_cards_one() : m.assistant_page_cards({ count }));
+
+/** Uma linha da atividade recente: `lead` em negrito, `sep` antes do resto; `hi` marca quando ele agiu. */
+export interface ActivityLine { lead: string; sep: string; rest: string; hi: boolean }
+export function activityLine(a: AssistantActivity, appName: (id: string) => string): ActivityLine {
+  const dot = ' · ';
+  if (a.status === 'failed' || a.status === 'limited') return { lead: m.assistant_page_act_failed(), sep: '', rest: '', hi: false };
+  const opened = a.actions.find((x) => x.tool === 'new_session');
+  if (opened) {
+    const args = (opened.arguments ?? {}) as Record<string, unknown>;
+    const name = typeof args.nome === 'string' ? args.nome : '';
+    const machine = typeof args.machine === 'string' ? args.machine : '';
+    const where = machine ? m.assistant_page_act_session_on({ name, machine }) : name;
+    return { lead: m.assistant_page_act_opened(), sep: ' ', rest: a.trigger === 'owner' ? m.assistant_page_act_by_you({ text: where }) : where, hi: true };
+  }
+  if (a.summary) return { lead: m.assistant_summary_label(), sep: dot, rest: a.cards ? cardsText(a.cards) : '', hi: false };
+  if (a.actions.length) return { lead: m.assistant_page_act_used(), sep: ' ', rest: [...new Set(a.actions.map((x) => x.tool))].join(', '), hi: true };
+  if (a.posted) return { lead: m.assistant_page_act_posted(), sep: dot, rest: a.cards ? cardsText(a.cards) : '', hi: false };
+  const read = readWhat(a.integrations_read.map(appName), a.sessions_read);
+  return { lead: m.assistant_page_act_quiet(), sep: dot, rest: read ? m.assistant_page_act_read({ what: read }) : '', hi: false };
+}
+
+/** "11:00" hoje, "ontem", ou o dia da semana. */
+export function activityTime(at: string, now = new Date()): string {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return '';
+  if (sameDay(d, now)) return hhmm(d);
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  return sameDay(d, yesterday) ? m.assistant_page_yesterday() : weekdayName(d.getDay());
+}
+
+type DayKey = Exclude<keyof AssistantDay, 'date'>;
+/** Soma da semana e as barras de cada dia, de 0 a 1 contra o maior dia. */
+export function weekStat(days: readonly AssistantDay[], key: DayKey, sub?: DayKey) {
+  const values = days.map((d) => d[key]);
+  const max = Math.max(0, ...values);
+  const total = (k: DayKey) => days.reduce((sum, d) => sum + d[k], 0);
+  return { value: total(key), sub: sub ? total(sub) : 0, bars: values.map((v) => (max ? v / max : 0)) };
+}
+
+/** Ícone da máquina pelo nome: notebook vira laptop, o resto monitor. */
+export const machineIcon = (...names: string[]) => (/note|book|laptop/i.test(names.join(' ')) ? 'Laptop' as const : 'Monitor' as const);
+
+/** Ligar vale para todas: liga na máquina que recebe o interruptor (a dona; sem ela, a ativa; sem ela, a primeira), com o
+ *  Beta ligado antes, porque fora dele a máquina não roda. */
+export async function turnOnAssistant(found: AssistantDiscovery, activeId: string | null): Promise<void> {
+  const target = assistantBetaMachine(found, activeId);
+  if (!target) throw new Error(m.assistant_page_none());
+  if (target.status.settings.beta !== true) await putAssistantBeta(target.server, true);
+  await putAssistantSettings(target.server, { enabled: true });
+}
+
+/** Desligar vale para todas: desliga em cada máquina com ele ligado. A que falha ou não respondeu não trava as outras e
+ *  aparece no erro, porque lá ele pode continuar ligado. */
+export async function turnOffAssistant(found: AssistantDiscovery): Promise<void> {
+  const on = found.answers.flatMap((a) => (a.status?.settings.enabled ? [a] : []));
+  const results = await Promise.allSettled(on.map((a) => putAssistantSettings(a.server, { enabled: false })));
+  const failed = [
+    ...results.flatMap((r, i) => (r.status === 'rejected' ? [`${on[i].server.label} (${errorText(r.reason)})`] : [])),
+    ...found.unknown.map((s) => s.label),
+  ];
+  if (failed.length) throw new Error(m.assistant_page_off_failed({ machines: failed.join(', ') }));
+}
+
+/** Troca de máquina: Beta ligado na escolhida se preciso, desliga a dona e liga a escolhida com a configuração dela. */
+export async function moveAssistant(from: AssistantPlace, settings: AssistantSettings, to: AssistantPlace): Promise<void> {
+  const carry = { times: settings.times, weekdays: settings.weekdays, model: settings.model, budget_usd: settings.budget_usd,
+    ...(settings.instructions !== undefined ? { instructions: settings.instructions } : {}) };
+  // Fora do Beta a escolhida não roda: liga antes, e a falha aqui ainda não mexeu em nada.
+  if (to.status.settings.beta !== true) await putAssistantBeta(to.server, true);
+  // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.
+  await putAssistantSettings(from.server, { enabled: false });
+  try { await putAssistantSettings(to.server, { ...carry, enabled: true }); }
+  catch (e) {
+    // A escolhida recusou: religa a dona; se nem isso passar, o aviso diz que ele ficou desligado.
+    await putAssistantSettings(from.server, { enabled: true }).catch(() => { throw new Error(m.assistant_settings_move_left_off()); });
+    throw e;
+  }
+}

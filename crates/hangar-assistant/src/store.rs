@@ -7,9 +7,21 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use hangar_api::assistant::{
-    Card, CardBody, CardState, MAX_ATTACHMENTS, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
+    Card, CardBody, CardState, MAX_ATTACHMENTS, MAX_INSTRUCTIONS, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
     RoundTrigger, Settings,
 };
+
+/// O que só o fim da rodada sabe: as tools do Hangar que agiram direto e o gasto informado pelo `claude -p`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoundOutcome {
+    pub actions: Vec<RoundCall>,
+    pub cost_usd: Option<f64>,
+}
+
+/// Integrações que o dono pode tirar do Assistente.
+const EXCLUDED_MAX: usize = 64;
+/// Mensagens lidas para os números da semana: mais que isso em 7 dias, as mais velhas ficam de fora.
+const OVERVIEW_MESSAGES_MAX: i64 = 5000;
 use hangar_scheduled_tasks::{Schedule, next_run};
 
 use crate::{Error, stamp};
@@ -331,6 +343,8 @@ impl Store {
             status: RoundStatus::Running,
             account: None,
             calls: Vec::new(),
+            actions: Vec::new(),
+            cost_usd: None,
             last_owner_message: None,
         };
         self.transaction(|tx| {
@@ -356,11 +370,30 @@ impl Store {
         id: &str,
         status: RoundStatus,
         account: Option<&str>,
-        mut calls: Vec<RoundCall>,
+        calls: Vec<RoundCall>,
         now: DateTime<Utc>,
     ) -> Result<Round, Error> {
+        self.finish_round_with(id, status, account, calls, RoundOutcome::default(), now)
+    }
+
+    /// `finish_round` com o que só o fim da rodada sabe (`RoundOutcome`).
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos de `finish_round`.
+    pub fn finish_round_with(
+        &self,
+        id: &str,
+        status: RoundStatus,
+        account: Option<&str>,
+        mut calls: Vec<RoundCall>,
+        outcome: RoundOutcome,
+        now: DateTime<Utc>,
+    ) -> Result<Round, Error> {
+        let RoundOutcome { mut actions, cost_usd } = outcome;
         calls.truncate(CALLS_MAX);
-        for call in &mut calls {
+        actions.truncate(CALLS_MAX);
+        for call in calls.iter_mut().chain(actions.iter_mut()) {
             let raw = call.arguments.to_string();
             if raw.len() > CALL_ARGUMENTS_MAX {
                 let mut end = CALL_ARGUMENTS_MAX;
@@ -386,6 +419,8 @@ impl Store {
             round.finished_at = Some(stamp(now));
             round.account = account.map(str::to_owned);
             round.calls = calls;
+            round.actions = actions;
+            round.cost_usd = cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0);
             write_round(tx, &round)?;
             if round.trigger == RoundTrigger::Owner
                 && status == RoundStatus::Done
@@ -395,6 +430,39 @@ impl Store {
             }
             Ok(round)
         })
+    }
+
+    /// As rodadas que começaram desde `since`, da mais velha para a mais nova.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn rounds_since(&self, since: DateTime<Utc>) -> Result<Vec<Round>, Error> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare("SELECT body FROM rounds WHERE started >= ?1 ORDER BY seq")?;
+        let rows = statement.query_map([since.timestamp()], |row| row.get::<_, String>(0))?;
+        rows.map(|body| parse(&body?)).collect()
+    }
+
+    /// As mensagens gravadas desde `since`, da mais velha para a mais nova, até `OVERVIEW_MESSAGES_MAX`.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn messages_since(&self, since: DateTime<Utc>) -> Result<Vec<Message>, Error> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare("SELECT body FROM messages ORDER BY seq DESC LIMIT ?1")?;
+        let rows = statement.query_map([OVERVIEW_MESSAGES_MAX], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for body in rows {
+            let message: Message = parse(&body?)?;
+            if crate::parse_stamp(&message.at).is_some_and(|at| at < since) {
+                break;
+            }
+            out.push(message);
+        }
+        out.reverse();
+        Ok(out)
     }
 
     /// Grava na rodada a última mensagem do dono que entrou no pedido dela (`Round::last_owner_message`).
@@ -774,6 +842,15 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
             weekdays: settings.weekdays.clone(),
         };
         next_run(&schedule, now, &Utc).map_err(|error| Error::invalid(error.message))?;
+    }
+    settings.instructions = settings.instructions.trim().to_owned();
+    if settings.instructions.chars().count() > MAX_INSTRUCTIONS || settings.instructions.contains('\0') {
+        return Err(Error::invalid(format!("As instruções cabem em até {MAX_INSTRUCTIONS} caracteres.")));
+    }
+    settings.excluded_integrations.sort();
+    settings.excluded_integrations.dedup();
+    if settings.excluded_integrations.len() > EXCLUDED_MAX || settings.excluded_integrations.iter().any(|id| !short(id, 128)) {
+        return Err(Error::invalid("Lista de integrações fora do Assistente inválida."));
     }
     let model_ok = !settings.model.is_empty()
         && settings.model.len() <= 64

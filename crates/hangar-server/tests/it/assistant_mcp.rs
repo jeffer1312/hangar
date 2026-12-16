@@ -368,3 +368,21 @@ async fn assistant_approving_a_hangar_card_runs_the_tool() {
     assert!(body["error"].as_str().unwrap_or_default().contains("fantasma"), "o motivo é o da tool: {body}");
     scene.shutdown().await;
 }
+
+/// A integração que o dono tirou do Assistente não aparece na lista da rodada nem atende chamada.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_skips_integrations_the_owner_excluded() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    store.save_settings(hangar_api::assistant::Settings { excluded_integrations: vec!["gh".into()], ..store.settings().unwrap() }, now).unwrap();
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let listed = success(&round.call("integrations_list", json!({})).await);
+    assert!(listed["integrations"].as_array().unwrap().iter().all(|i| i["id"] != "gh"), "{listed}");
+    let refused = round.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await;
+    assert!(failure(&refused).starts_with("assistant_integration_excluded:"), "{refused}");
+    assert!(scene.upstream_calls().is_empty());
+    scene.shutdown().await;
+}

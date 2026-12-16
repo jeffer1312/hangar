@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use hangar_api::assistant::RoundTrigger;
+use hangar_api::assistant::{RoundCall, RoundTrigger};
 use hangar_assistant::{DispatchHandle, Error, Store, store_path};
 use hangar_integrations::{IntegrationConfig, config_fingerprint};
 use subtle::ConstantTimeEq;
@@ -81,7 +81,7 @@ impl ActiveRound {
 }
 
 /// O que a rodada gravou pelo MCP: o fim dela decide entre a linha `quiet` e o push.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RoundWrites {
     /// Gravações aceitas: mensagens, cartões e notas.
     pub messages: usize,
@@ -89,6 +89,8 @@ pub struct RoundWrites {
     pub notify: Option<(String, String)>,
     /// As `integration_call` que falharam: (integração, motivo curto), uma por integração, a última vale.
     pub read_failures: Vec<(String, String)>,
+    /// As tools do Hangar que agiram direto (`Round::actions`).
+    pub actions: Vec<RoundCall>,
 }
 
 struct Grant {
@@ -215,22 +217,15 @@ impl Assistant {
         Ok(out)
     }
 
-    /// Grava o efeito que já aconteceu fora da rodada (a sessão aberta): entra mesmo com a rodada já fechada, porque
-    /// a sessão existe e o cartão é o caminho do dono até ela; com a rodada aberta, conta como gravação dela.
-    ///
-    /// # Errors
-    ///
-    /// O erro da própria gravação.
-    pub fn write_committed<T>(&self, round_id: &str, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let slot = self.slot(round_id);
-        let mut guard = slot.as_deref().map(lock);
-        let out = write()?;
-        if let Some(writes) = guard.as_mut().and_then(|g| g.as_mut()) {
+    /// Uma tool do Hangar agiu direto: conta como gravação (a rodada que bate no limite depois dela não repete a ação noutra
+    /// conta) e entra no registro da rodada.
+    pub(crate) fn record_action(&self, round_id: &str, call: RoundCall) {
+        let Some(slot) = self.slot(round_id) else { return };
+        if let Some(writes) = lock(&slot).as_mut() {
             writes.messages += 1;
+            writes.actions.push(call);
         }
-        drop(guard);
         self.mark_changed();
-        Ok(out)
     }
 
     /// Uma `integration_call` da rodada falhou: o fim dela diz o que não leu no lugar do "Nada novo.".
@@ -273,16 +268,6 @@ mod tests {
         assert_eq!(seen.as_deref(), Some("r2"));
         assert_eq!(assistant.end_round("r1").map(|writes| writes.messages), Some(1));
         assert_eq!(assistant.write("r1", |_| Ok(())), Err(ROUND_CLOSED.to_owned()), "depois do fim nada entra");
-    }
-
-    /// O efeito já feito grava com a rodada fechada; com ela aberta, conta nela.
-    #[test]
-    fn committed_writes_land_after_the_round_ends() {
-        let assistant = Assistant::default();
-        assistant.begin_round("r1", RoundTrigger::Owner);
-        assistant.write_committed("r1", || Ok(())).unwrap();
-        assert_eq!(assistant.end_round("r1").map(|writes| writes.messages), Some(1));
-        assert_eq!(assistant.write_committed("r1", || Ok(7)), Ok(7), "rodada fechada não barra o que já aconteceu");
     }
 
     /// O fim da rodada que chega no meio de uma gravação espera por ela e a conta; a seguinte encontra a rodada fechada.

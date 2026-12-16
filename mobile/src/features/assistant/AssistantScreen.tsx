@@ -20,7 +20,6 @@ import { Notice } from '../machines/parts';
 import { taskWeekdays } from '../scheduledTasks/TaskRow';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import { AssistantSettingsView } from './AssistantSettings';
 import { AppsCard } from './AssistantApps';
 import { AssistantComposer, assistantDraftFiles, releaseAssistantDraftFiles } from './AssistantComposer';
 import { AssistantIntro, introSeen } from './AssistantIntro';
@@ -95,7 +94,6 @@ export function AssistantScreen() {
     const server = last && (!wanted || wanted === last.server.id) ? servers.find((s) => s.id === last.server.id) : undefined;
     return last && server ? { kind: 'on', server, status: last.status } : { kind: 'loading' };
   });
-  const [view, setView] = useState<'chat' | 'settings'>('chat');
   const [intro, setIntro] = useState(false);
   // A dona achada (ou nenhuma, desligado) vai já para a última vista; carregando e erro não mudam a última.
   const setPhase = useCallback((next: Phase) => {
@@ -167,8 +165,6 @@ export function AssistantScreen() {
       void discover(kind === 'on' || kind === 'off');
     }
   }, [focused, discover]);
-  // Desligado, religar abre a conversa, não as configurações de antes.
-  useEffect(() => { if (phase.kind === 'off') setView('chat'); }, [phase.kind]);
 
   // A abertura aparece uma vez: ao ligar pela primeira vez, ou na primeira visita depois que ele ligou sozinho.
   const canIntro = phase.kind === 'on' || phase.kind === 'off';
@@ -183,14 +179,11 @@ export function AssistantScreen() {
   return (
     <Screen>
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
-        <Header phase={phase} names={names} settings={view === 'settings'} onBack={view === 'settings' ? () => setView('chat') : close}
-          onSettings={() => setView('settings')} onStatus={(status) => on && setPhase({ ...on, status })} />
+        <Header phase={phase} names={names} onBack={close}
+          onSettings={() => router.push('/config/assistant' as never)} onStatus={(status) => on && setPhase({ ...on, status })} />
         {phase.kind === 'loading' ? <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
-          : view === 'settings' ? <AssistantSettingsView server={phase.server} status={phase.status}
-            onSaved={(status) => { if (status.settings.enabled) setPhase({ ...phase, status }); else void discover(); }}
-            onMoved={() => { setView('chat'); void discover(); }} />
           : <Chat key={phase.server.id} server={phase.server} status={phase.status} names={names}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
@@ -202,8 +195,8 @@ export function AssistantScreen() {
   );
 }
 
-function Header({ phase, names, settings, onBack, onSettings, onStatus }: {
-  phase: Phase; names: readonly string[]; settings: boolean; onBack: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
+function Header({ phase, names, onBack, onSettings, onStatus }: {
+  phase: Phase; names: readonly string[]; onBack: () => void; onSettings: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const { theme } = useUnistyles();
   const focused = useIsFocused();
@@ -226,17 +219,17 @@ function Header({ phase, names, settings, onBack, onSettings, onStatus }: {
         <Pressable onPress={onBack} hitSlop={8} style={styles.back} accessibilityRole="button" accessibilityLabel={m.comum_voltar()}>
           <Icon name="ChevronLeft" size={26} color={theme.tokens.accent.base} />
         </Pressable>
-        {!settings ? <View style={styles.avatar}>
+        <View style={styles.avatar}>
           {/* Parada é a marca simples; trabalhando ou com cartão esperando, o radar gira. */}
           <AssistantMark size={36} color={theme.tokens.text.primary} running={!!on?.status.running || openCards > 0} active={focused} pulse={openCards}
             breathe={false} />
-        </View> : null}
+        </View>
         <View style={styles.headerTexts}>
-          <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{settings ? m.assistant_settings() : m.assistant_title()}</Text>
-          {line && !settings ? <Text style={styles.subtitle} numberOfLines={2}>{line}</Text> : null}
+          <Text style={styles.title} accessibilityRole="header" numberOfLines={1}>{m.assistant_title()}</Text>
+          {line ? <Text style={styles.subtitle} numberOfLines={2}>{line}</Text> : null}
         </View>
       </View>
-      {on && !settings ? <View style={styles.headerActions}>
+      {on ? <View style={styles.headerActions}>
         <Pill label={m.assistant_run_now()} icon="RotateCw" onPress={() => void run()} disabled={running || on.status.running} />
         <Pill label={m.assistant_settings()} icon="Settings" onPress={onSettings} />
       </View> : null}

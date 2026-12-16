@@ -102,6 +102,12 @@ pub struct Round {
     /// Só a ferramenta e os argumentos de cada chamada, nunca o que voltou.
     #[serde(default)]
     pub calls: Vec<RoundCall>,
+    /// As tools do Hangar que agiram direto nesta rodada (as que viraram cartão não entram).
+    #[serde(default)]
+    pub actions: Vec<RoundCall>,
+    /// O gasto da rodada que o `claude -p` informou no fim.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
     /// Rodada do dono: a última mensagem dele que estava no pedido ao começar. Terminada `done`, o que veio até ela
     /// está respondido e os anexos não voltam na rodada seguinte.
     #[serde(default)]
@@ -152,7 +158,14 @@ pub struct Settings {
     pub budget_usd: f64,
     /// Só leitura para o app: o `PUT` da configuração ignora este campo; apagar é `DELETE /notes/{id}`.
     pub notes: Vec<Note>,
+    /// O que o dono escreveu para o Assistente seguir, depois das regras do Hangar, em toda rodada.
+    pub instructions: String,
+    /// Ids das integrações conectadas que o Assistente não usa (Configurações › Assistente › "Ele usa").
+    pub excluded_integrations: Vec<String>,
 }
+
+/// Teto do texto de `Settings::instructions`.
+pub const MAX_INSTRUCTIONS: usize = 2000;
 
 /// Uma integração na tela do Assistente (`GET /api/assistant`). Gmail, Google Agenda e Slack aparecem sempre;
 /// a que não existe no servidor vem `not_connected`.
@@ -166,7 +179,12 @@ pub struct Integration {
     /// Tem ferramenta só de leitura entre as já descobertas: o Assistente consegue ler por ela.
     #[serde(default)]
     pub readable: bool,
+    /// O dono não a tirou do Assistente (`Settings::excluded_integrations`).
+    #[serde(default = "yes")]
+    pub used: bool,
 }
+
+const fn yes() -> bool { true }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -221,6 +239,58 @@ pub struct Status {
     pub integrations: Vec<Integration>,
 }
 
+/// `GET /api/assistant/overview`: os números dos últimos 7 dias e as últimas rodadas, para Configurações › Assistente.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overview {
+    /// Sete dias, do mais antigo a hoje, no fuso da máquina.
+    pub days: Vec<Day>,
+    /// As rodadas terminadas mais novas primeiro, até 8.
+    pub activity: Vec<Activity>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Day {
+    /// `AAAA-MM-DD` no fuso da máquina.
+    pub date: String,
+    pub rounds: u32,
+    /// Rodadas que deixaram mensagem ou cartão (não "nada novo").
+    pub with_news: u32,
+    pub cards: u32,
+    /// Cartões aprovados ou iniciados pelo dono.
+    pub cards_accepted: u32,
+    /// `new_session` que agiu direto.
+    pub sessions_opened: u32,
+    pub cost_usd: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    pub round: String,
+    /// Fim da rodada (UTC, RFC 3339).
+    pub at: String,
+    pub trigger: RoundTrigger,
+    pub status: RoundStatus,
+    /// Postou mensagem ao dono.
+    #[serde(default)]
+    pub posted: bool,
+    /// Foi o resumo da manhã.
+    #[serde(default)]
+    pub summary: bool,
+    #[serde(default)]
+    pub cards: u32,
+    /// As tools do Hangar que agiram direto (`Round::actions`).
+    #[serde(default)]
+    pub actions: Vec<RoundCall>,
+    /// Ids das integrações que a rodada leu.
+    #[serde(default)]
+    pub integrations_read: Vec<String>,
+    /// Quantas sessões ela leu (`sessions`, `session_read`).
+    #[serde(default)]
+    pub sessions_read: u32,
+}
+
 /// O evento `assistant` do SSE da lista; só o dono recebe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListEvent {
@@ -245,6 +315,8 @@ impl Default for Settings {
             model: "sonnet".into(),
             budget_usd: 0.5,
             notes: Vec::new(),
+            instructions: String::new(),
+            excluded_integrations: Vec::new(),
         }
     }
 }

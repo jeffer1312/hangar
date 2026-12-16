@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 use hangar_api::assistant::{MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
-use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store, parse_stamp};
+use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store, parse_stamp};
 use hangar_dream::run::ModelError;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -183,8 +183,9 @@ pub async fn run_round(
     st.assistant.mark_changed();
     let _grant = EndRound { assistant: &st.assistant, round_id: &round.id };
     let calls = Mutex::new(Vec::new());
+    let cost = Mutex::new(None);
     let mut account = None;
-    let run = Run { store: &store, round: &round, token: &token, calls: &calls, stop: &stop, now };
+    let run = Run { store: &store, round: &round, token: &token, calls: &calls, cost: &cost, stop: &stop, now };
     let outcome = attempt(st, executor, &run, &mut account).await;
     let stopped = matches!(outcome, Outcome::Stopped);
     let writes = st.assistant.end_round(&round.id).unwrap_or_default();
@@ -201,6 +202,7 @@ pub async fn run_round(
         }
     };
     let calls = calls.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let recorded = RoundOutcome { actions: writes.actions.clone(), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
     let account = account.map(|a: Option<String>| a.unwrap_or_else(|| "padrão".to_owned()));
     let round_id = round.id.clone();
     let finished = blocking(move || {
@@ -209,7 +211,7 @@ pub async fn run_round(
         {
             tracing::warn!(code = error.code, detail = ?error.detail, "mensagem do fim da rodada do Assistente não gravada");
         }
-        let finished = store.finish_round(&round_id, status, account.as_deref(), calls, end);
+        let finished = store.finish_round_with(&round_id, status, account.as_deref(), calls, recorded, end);
         if let Err(error) = &finished {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round_id, "fim da rodada do Assistente não gravado");
             // Sem isso ela ficaria `running` até a próxima subida.
@@ -246,13 +248,15 @@ struct Run<'a> {
     round: &'a Round,
     token: &'a str,
     calls: &'a Mutex<Vec<RoundCall>>,
+    /// O gasto somado das tentativas, pela linha `result` de cada `claude -p`.
+    cost: &'a Mutex<Option<f64>>,
     stop: &'a watch::Receiver<u64>,
     now: DateTime<Utc>,
 }
 
 /// Roda na conta da vez e, no limite, uma segunda vez noutra. `account` fica com a última usada.
 async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account: &mut Option<Option<String>>) -> Outcome {
-    let Run { store, round, token, calls, stop, now } = *run;
+    let Run { store, round, token, calls, cost, stop, now } = *run;
     let store = store.clone();
     let by_owner = round.trigger == RoundTrigger::Owner;
     // `last_summary`, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
@@ -322,6 +326,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         since,
         now: local_now,
         notes: &settings.notes,
+        instructions: &settings.instructions,
         messages: &messages,
         cards: &cards,
         folders: machine.folders.as_deref(),
@@ -343,6 +348,10 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         let found = tool_calls(line);
         if !found.is_empty() {
             calls.lock().unwrap_or_else(PoisonError::into_inner).extend(found);
+        }
+        if let Some(spent) = result_cost(line) {
+            let mut total = cost.lock().unwrap_or_else(PoisonError::into_inner);
+            *total = Some(total.unwrap_or_default() + spent);
         }
     };
     // Montado uma vez: as tentativas em outra conta levam a mesma linha.
@@ -405,6 +414,14 @@ fn classify(result: Result<Output, Failure>, budget_usd: f64) -> Outcome {
             Err(ModelError::Timeout { .. } | ModelError::Stopped { .. }) => Outcome::Failed("foi interrompida.".into()),
         },
     }
+}
+
+/// O `total_cost_usd` da linha final do `claude -p`.
+fn result_cost(line: &str) -> Option<f64> {
+    if !line.starts_with("{\"type\":\"result\"") {
+        return None;
+    }
+    serde_json::from_str::<Value>(line).ok()?["total_cost_usd"].as_f64()
 }
 
 /// Só a ferramenta e os argumentos das chamadas do modelo, nunca o que as ferramentas devolveram.

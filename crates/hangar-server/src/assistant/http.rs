@@ -130,11 +130,29 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             with_store(st, move |store| Ok(json!(store.round(&id)?))).await
         }
         ("PUT", ["settings"]) => {
-            // Campo ausente volta ao padrão; `beta` (do `PUT /beta`) e `notes` são ignorados.
-            let settings: Settings = body(req).await?;
+            // Campo ausente fica como está gravado: o cliente manda só o que mudou, e o antigo não apaga o que não conhece.
+            // `beta` (do `PUT /beta`) e `notes` são ignorados.
+            let patch: serde_json::Map<String, Value> = body(req).await?;
             let state = st.clone();
-            let saved = with_store(st, move |store| super::enable::save(&state, store, settings, Utc::now())).await?;
+            let saved = with_store(st, move |store| {
+                let mut merged = serde_json::to_value(store.settings()?).map_err(|e| Error::invalid(e.to_string()))?;
+                if let Some(current) = merged.as_object_mut() {
+                    current.extend(patch);
+                }
+                let settings: Settings = serde_json::from_value(merged).map_err(|e| Error::invalid(format!("Configuração inválida: {e}")))?;
+                super::enable::save(&state, store, settings, Utc::now())
+            })
+            .await?;
             Ok(json!(saved))
+        }
+        ("GET", ["overview"]) => {
+            let now = Utc::now();
+            with_store(st, move |store| {
+                let since = now - chrono::Duration::days(8);
+                let (rounds, messages) = (store.rounds_since(since)?, store.messages_since(since)?);
+                Ok(json!(hangar_assistant::overview(&rounds, &messages, now.with_timezone(&super::round::local_zone()))))
+            })
+            .await
         }
         ("PUT", ["beta"]) => {
             #[derive(Deserialize)]
@@ -178,8 +196,11 @@ async fn status(st: &Arc<AppState>) -> Result<Value, Error> {
         let next_run_at = next_run_at(store, &settings, Utc::now())?;
         Ok((settings, running, next_run_at))
     });
-    let (read, integrations) = tokio::join!(read, integrations(st));
+    let (read, mut integrations) = tokio::join!(read, integrations(st));
     let (settings, running, next_run_at) = read?;
+    for integration in &mut integrations {
+        integration.used = !settings.excluded_integrations.contains(&integration.id);
+    }
     Ok(json!(Status { settings, machine: crate::dream::this_machine(st), running, next_run_at, integrations }))
 }
 
@@ -206,7 +227,7 @@ const FEATURED: [(&str, &str, IntegrationLogo); 3] = [
 
 fn featured(status: IntegrationState) -> Vec<Integration> {
     FEATURED.iter().map(|(id, name, logo)| Integration {
-        id: (*id).to_owned(), name: (*name).to_owned(), logo: Some(*logo), status, readable: false,
+        id: (*id).to_owned(), name: (*name).to_owned(), logo: Some(*logo), status, readable: false, used: true,
     }).collect()
 }
 
@@ -238,7 +259,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
             Ok(IntegrationStatus::Disabled) => IntegrationState::Disabled,
             Ok(IntegrationStatus::Error) | Err(_) => IntegrationState::Error,
         };
-        Integration { id: config.id, name: config.name, logo, status, readable: reads == Ok(true) }
+        Integration { id: config.id, name: config.name, logo, status, readable: reads == Ok(true), used: true }
     });
     let mut rest = futures_util::future::join_all(rows).await;
     let mut out = Vec::with_capacity(rest.len() + FEATURED.len());

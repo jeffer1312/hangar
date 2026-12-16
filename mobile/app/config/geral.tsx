@@ -4,7 +4,6 @@ import { PageHeader } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
 import { SettingsRow } from '../../src/features/config/SettingsRow';
 import { DeliveryModeRow } from '../../src/features/config/DeliveryModeRow';
-import { AssistantBetaRow } from '../../src/features/assistant/AssistantBetaRow';
 import { Segmented, type Option } from '../../src/features/config/Segmented';
 import { useAparencia, type Idioma } from '../../src/stores/aparencia';
 import { toast } from '../../src/ui/Toast';
@@ -57,9 +56,6 @@ export default function Geral() {
       </SectionCard>
       <SectionCard icon="MessageSquare" title={m.native_settings_conversation_group()}>
         <DeliveryModeRow />
-      </SectionCard>
-      <SectionCard icon="FlaskConical" title={m.native_settings_page_beta()}>
-        <AssistantBetaRow />
       </SectionCard>
     </Pagina>
   );
