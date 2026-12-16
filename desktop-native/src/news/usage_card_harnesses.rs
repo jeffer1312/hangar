@@ -1,4 +1,4 @@
-//! `contas-por-harness`: o cartão de contas agrupa por agente com ícones, chips de filtro e barras compactas.
+//! `usage-card-by-harness`: o cartão de contas agrupa por agente com ícones, chips de filtro e barras compactas.
 
 use std::time::Instant;
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -118,7 +118,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let compact = width < px(COMPACT_BELOW);
     let rows = sample_rows();
     if compact {
-        // No cartão secundário de 160 px do "Atualizar?", chips curtos e linha empilhada cabem sem estourar.
+        // No cartão secundário estreito do diálogo "Atualizar?", chips curtos e linha empilhada cabem sem estourar.
         let chips = div().flex().items_center().gap(px(3.))
             .child(compact_chip(None, "4", step == FilterStep::All))
             .child(compact_chip(Some("claude"), "2", step == FilterStep::Claude))
@@ -174,14 +174,14 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
             .child(chips))
         .when(show_claude, |el| el.child(div().flex().flex_col().gap(px(3.))
             .child(app::usage_group_header("claude", "Claude".into(), 1, 2))
-            .child(app::usage_account_row_view(&rows[0], 1.))
-            .child(app::usage_account_row_view(&rows[1], 1.))))
+            .child(app::usage_account_row_view(&rows[0], 1., false))
+            .child(app::usage_account_row_view(&rows[1], 1., false))))
         .when(show_codex, |el| el.child(div().flex().flex_col().gap(px(3.))
             .child(app::usage_group_header("codex", "Codex".into(), 1, 1))
-            .child(app::usage_account_row_view(&rows[2], 1.))))
+            .child(app::usage_account_row_view(&rows[2], 1., false))))
         .when(show_agy, |el| el.child(div().flex().flex_col().gap(px(3.))
             .child(app::usage_group_header("antigravity", "Antigravity".into(), 1, 1))
-            .child(app::usage_account_row_view(&rows[3], 1.))))
+            .child(app::usage_account_row_view(&rows[3], 1., false))))
         .child(div().pt(px(5.)).border_t_1().border_color(theme::border()).flex().items_center().justify_end()
             .child(div().text_size(px(11.)).text_color(theme::faint()).child(app::usage_footer_summary(3, 4))));
 

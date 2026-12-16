@@ -238,7 +238,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "api-keys" => Some(api_keys::render),
         "aviso-login-vencendo" => Some(login_expiring::render),
         "assistente" => Some(assistant::render),
-        "contas-por-harness" => Some(usage_card_harnesses::render),
+        "usage-card-by-harness" => Some(usage_card_harnesses::render),
         _ => None,
     }
 }

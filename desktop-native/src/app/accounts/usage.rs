@@ -67,11 +67,11 @@ fn effective_quota(c: &Credential, proxy: bool) -> Option<&Quota> {
     if proxy && c.kind == "codex" { c.cliproxy_quota.as_ref() } else { c.quota.as_ref() }
 }
 
-/// Maior uso nas janelas gerais ainda ativas da cota: exclui janelas por modelo e janelas cujo reset já passou.
-fn active_quota_max_pct(quota: Option<&Quota>, current_ts: f64) -> Option<f64> {
+/// Maior uso nas janelas gerais da cota (alinhado ao servidor: exclui janelas por modelo).
+fn general_quota_max_pct(quota: Option<&Quota>) -> Option<f64> {
     let quota = quota.filter(|q| q.state == "lida")?;
     quota.windows.iter()
-        .filter(|w| !w.por_modelo && w.pct.is_finite() && w.reset_at.is_none_or(|at| at.is_finite() && at > current_ts))
+        .filter(|w| !w.por_modelo && w.pct.is_finite())
         .map(|w| w.pct)
         .reduce(f64::max)
 }
@@ -132,6 +132,7 @@ struct UsageActionCtx<'a> {
     idle: bool,
     transfer: Option<(super::sidebar::Target, String, String)>,
     fill: f32,
+    stacked: bool,
 }
 
 impl Hangar {
@@ -288,7 +289,7 @@ impl Hangar {
         let target = c.id.strip_prefix("claude:").map(str::to_owned)
             .filter(|_| action.movable && action.idle && c.kind == "claude" && !view.in_use && pct.is_none_or(|p| p < 99.));
         let chatgpt = action.proxy && matches!(c.kind.as_str(), "codex" | "cliproxy");
-        let row = usage_account_row_view(view, action.fill);
+        let row = usage_account_row_view(view, action.fill, action.stacked);
         if chatgpt && action.movable && !view.in_use {
             let account = self.session_engine().filter(|e| e.cliproxy_error.is_none()).and_then(|e|
                 e.cliproxy_accounts.as_ref()?.iter().find(|a| a.credential_id == c.id
@@ -359,7 +360,8 @@ impl Hangar {
         let transfer = session.and_then(super::sidebar::transfer_source).zip(self.selected_target())
             .filter(|(_, target)| !self.accounts.card_top && !self.sidebar.moving.contains_key(target))
             .map(|((life, jsonl), target)| (target, life.to_owned(), jsonl.to_owned()));
-        let action_ctx = UsageActionCtx { session, proxy, movable, idle, transfer, fill };
+        let stacked = window.viewport_size().width < px(440.);
+        let action_ctx = UsageActionCtx { session, proxy, movable, idle, transfer, fill, stacked };
 
         let mut filter_bar: Option<Div> = None;
         let mut footer_summary: Option<String> = None;
@@ -390,7 +392,7 @@ impl Hangar {
                     for (group_key, items) in groups {
                         let group_total = items.len();
                         let pcts: Vec<Option<f64>> = items.iter()
-                            .map(|c| active_quota_max_pct(effective_quota(c, proxy), current_ts))
+                            .map(|c| general_quota_max_pct(effective_quota(c, proxy)))
                             .collect();
                         let group_free = items.iter().zip(&pcts)
                             .filter(|(c, pct)| account_available(c, effective_quota(c, proxy), **pct))
@@ -535,7 +537,8 @@ fn pill_badge(label: String, bg: Hsla, fg: Hsla, bold: bool) -> Div {
 }
 
 /// Uma linha do cartão de contas: selo do harness, identificação em duas linhas (evitando cortar email) e barras compactas.
-pub(crate) fn usage_account_row_view(row: &UsageRowView, fill: f32) -> Div {
+/// Em janelas estreitas (`stacked`), empilha as barras abaixo da identificação para manter nome e email visíveis.
+pub(crate) fn usage_account_row_view(row: &UsageRowView, fill: f32, stacked: bool) -> Div {
     let has_alias = row.email.is_some();
     let (plan_bg, plan_fg) = theme::pill("");
     let (in_use_bg, in_use_fg) = theme::pill("working");
@@ -579,15 +582,27 @@ pub(crate) fn usage_account_row_view(row: &UsageRowView, fill: f32) -> Div {
         UsageQuotaView::Nothing => div(),
     };
 
-    div().w_full().flex().items_center().gap(px(10.)).px(px(9.)).py(px(7.)).rounded(px(9.)).border_1()
-        .border_color(if row.in_use { theme::accent().alpha(0.36) } else { transparent_black() })
-        .when(row.in_use, |el| el.bg(theme::accent_dim()))
-        .when(row.exhausted, |el| el.opacity(0.62))
+    let identity = div().flex().items_center().gap(px(10.)).min_w_0()
+        .when(!stacked, |el| el.flex_1())
         .child(chrome::provider_glyph(&row.provider, 26.))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(title_line)
-            .children(meta_line))
-        .child(div().w(px(222.)).flex_shrink_0().child(meters))
+            .children(meta_line));
+
+    let base = div().w_full().px(px(9.)).py(px(7.)).rounded(px(9.)).border_1()
+        .border_color(if row.in_use { theme::accent().alpha(0.36) } else { transparent_black() })
+        .when(row.in_use, |el| el.bg(theme::accent_dim()))
+        .when(row.exhausted, |el| el.opacity(0.62));
+
+    if stacked {
+        base.flex().flex_col().gap(px(6.))
+            .child(identity)
+            .child(div().w_full().child(meters))
+    } else {
+        base.flex().items_center().gap(px(10.))
+            .child(identity)
+            .child(div().w(px(222.)).flex_shrink_0().child(meters))
+    }
 }
 
 /// Reset compacto para caber na mesma linha da barra (`↺ 13m`, `↺ 22h`, `↺ 3d`, ou `—`).
@@ -731,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn active_quota_ignores_per_model_and_expired_windows() {
+    fn general_quota_ignores_per_model_windows() {
         let now = 1_700_000_000.;
         let cred: Credential = serde_json::from_value(json!({
             "id": "antigravity:default",
@@ -740,13 +755,13 @@ mod tests {
             "cota": {
                 "estado": "lida",
                 "janelas": [
-                    {"rotulo": "5h", "pct": 100.0, "reset_ts": now - 60.0, "por_modelo": false},
-                    {"rotulo": "7d", "pct": 12.0, "reset_ts": now + 3600.0, "por_modelo": false},
+                    {"rotulo": "5h", "pct": 4.0, "reset_ts": now + 3600.0, "por_modelo": false},
+                    {"rotulo": "7d", "pct": 12.0, "reset_ts": now + 86400.0, "por_modelo": false},
                     {"rotulo": "Claude/GPT 5h", "pct": 100.0, "reset_ts": now + 3600.0, "por_modelo": true}
                 ]
             }
         })).unwrap();
-        let pct = super::active_quota_max_pct(super::effective_quota(&cred, false), now);
+        let pct = super::general_quota_max_pct(super::effective_quota(&cred, false));
         assert_eq!(pct, Some(12.0));
         assert!(super::account_available(&cred, super::effective_quota(&cred, false), pct));
     }
