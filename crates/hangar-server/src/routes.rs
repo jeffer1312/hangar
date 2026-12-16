@@ -996,12 +996,14 @@ async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middl
     access_line(st, &method, &path, &correlation, response, started.elapsed()).await
 }
 
-/// Corpo declarado acima do teto: a recusa tem o formato que a rota dava (anexo e transcrição em JSON,
-/// o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por até 2 s: fechar com
+/// Corpo declarado acima do teto: a recusa tem o formato que a rota dava (anexo, o do Assistente também, e
+/// transcrição em JSON, o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por até 2 s: fechar com
 /// dados ainda chegando vira RST, e o cliente perde a resposta.
 fn declared_too_large(req: Request) -> Response {
+    let path = req.uri().path();
     let file = *req.method() == Method::POST
-        && crate::uploads::http::tail(req.uri().path()).is_some_and(|(_, tail)| matches!(tail, "upload" | "transcribe"));
+        && (crate::uploads::http::tail(path).is_some_and(|(_, tail)| matches!(tail, "upload" | "transcribe"))
+            || matches!(path, "/api/assistant/uploads" | "/api/assistant/uploads/"));
     let mut response = if file {
         crate::uploads::http::failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
     } else {

@@ -607,6 +607,11 @@ impl Hangar {
                         }
                     }
                     Err(error) => {
+                        // Recusa certa (anexo podado do cofre, por exemplo): o nome que subiu não serve mais, e o próximo
+                        // envio sobe os arquivos de novo, como o app faz.
+                        if !error.uncertain && error.status.is_some_and(|s| (400..500).contains(&s)) {
+                            this.forget_assistant_uploads(&ids);
+                        }
                         if error.uncertain { this.confirm_assistant_message(confirm, Sent { text, files, ids, known, owner }, window, cx); }
                         else { this.restore_assistant_text(text, window, cx); }
                         this.assistant.notice = Some(Self::assistant_failure(&error));
@@ -632,6 +637,16 @@ impl Hangar {
                     this.drop_assistant_attachments(&sent.ids, window, cx);
                 } else { this.restore_assistant_text(sent.text, window, cx); }
             });
+    }
+
+    /// Os anexos do lote voltam a esperar o envio, sem o nome que já tinham no cofre.
+    fn forget_assistant_uploads(&mut self, ids: &[u64]) {
+        let Some(list) = self.attachments.get_mut(&assistant_key()) else { return };
+        for attachment in list.iter_mut().filter(|a| ids.contains(&a.id)) {
+            if let Some(upload) = attachment.upload.take() { upload.task.abort(); }
+            attachment.state = AttachState::Waiting;
+            attachment.sent = None;
+        }
     }
 
     /// O texto que não saiu volta ao campo, se nada foi escrito nele desde o Enter.

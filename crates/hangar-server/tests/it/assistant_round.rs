@@ -373,6 +373,29 @@ async fn assistant_owner_round_takes_the_owner_images_along() {
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "rodada agendada não leva anexo");
 }
 
+/// Passando de 5 imagens, as da mensagem mais nova vão e a cortada é uma das antigas, dita ao modelo como não aberta.
+#[tokio::test]
+async fn assistant_owner_round_keeps_the_newest_images_when_over_the_cap() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    let old: Vec<String> = (1..=5).map(|n| format!("{n}-velha.png")).collect();
+    for name in old.iter().map(String::as_str).chain(["6-nova.png"]) {
+        std::fs::write(folder.join(name), b"png").unwrap();
+    }
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    store.add_owner_message("olha estas", old, now()).unwrap();
+    store.add_owner_message("e esta", vec!["6-nova.png".to_owned()], now()).unwrap();
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    let (images, prompt) = sees.seen.lock().unwrap().clone().expect("a rodada rodou");
+    assert_eq!(images, 5, "{prompt}");
+    assert!(prompt.contains("vão junto deste pedido: 6-nova.png"), "a da última mensagem vai: {prompt}");
+    assert!(prompt.contains("5-velha.png: só 5 imagens seguem por rodada"), "a cortada é da mensagem mais antiga: {prompt}");
+}
+
 /// O dono manda a imagem, uma rodada agendada escreve no meio e só então roda a dele: a imagem ainda vai. A que uma
 /// rodada do dono já respondeu não volta na seguinte.
 #[tokio::test]

@@ -394,7 +394,11 @@ fn store_owner_message_keeps_attachments_and_may_have_no_text() {
     assert_eq!(store.messages(None, 1).unwrap()[0].attachments, ["1-a.png"]);
     assert!(store.add_owner_message(" ", Vec::new(), at("2026-12-15T12:00:00Z")).is_err(), "sem texto e sem anexo");
     let many = (0..11).map(|n| format!("{n}.png")).collect();
-    assert!(store.add_owner_message("oi", many, at("2026-12-15T12:00:00Z")).is_err());
+    let error = store.add_owner_message("oi", many, at("2026-12-15T12:00:00Z")).unwrap_err();
+    assert!(error.message.contains("anexos"), "{}", error.message);
+    let error = store.add_owner_message("oi", vec!["a\nb.png".into()], at("2026-12-15T12:00:00Z")).unwrap_err();
+    assert_eq!(error.code, "assistant_invalid");
+    assert!(error.message.contains("Nome de anexo inválido"), "o nome ruim não se passa por anexos demais: {}", error.message);
 }
 
 /// Só a rodada do dono terminada `done` responde: a que falhou ou ficou no limite não, nem a rodada em curso.

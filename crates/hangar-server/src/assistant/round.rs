@@ -280,7 +280,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             // A mensagem já respondida não autoriza outra sessão: um despertar repetido não reabre o mesmo pedido.
             let owner_request = last.filter(|m| answered.as_deref() != Some(m.id.as_str())).map(|m| m.text.clone());
             let (pending, left_out) = store.owner_attachments_after(answered.as_deref(), MESSAGES_IN_PROMPT)?;
-            (pending.into_iter().flat_map(|m| m.attachments).collect::<Vec<String>>(), left_out, owner_request)
+            // Da mensagem mais nova para a mais velha: passando do teto de imagens, quem fica de fora é a mais antiga.
+            (pending.into_iter().rev().flat_map(|m| m.attachments).collect::<Vec<String>>(), left_out, owner_request)
         } else {
             (Vec::new(), 0, None)
         };
@@ -460,7 +461,8 @@ fn load_attachments(vault: &crate::uploads::store::UploadStore, names: &[String]
             continue;
         };
         if out.images.len() >= IMAGES_MAX {
-            out.unopened.push(format!("{name}: só {IMAGES_MAX} imagens seguem por rodada"));
+            // A marca passa dela ao fim da rodada: o modelo precisa avisar o dono, que ela não volta.
+            out.unopened.push(format!("{name}: só {IMAGES_MAX} imagens seguem por rodada, e esta não volta; peça que ele a mande de novo"));
             continue;
         }
         let opened = vault.open(super::UPLOADS_PROJECT, super::UPLOADS_FOLDER, name).map_err(ImageSkip::Unreadable);

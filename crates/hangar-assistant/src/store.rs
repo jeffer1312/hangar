@@ -127,17 +127,20 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// `assistant_invalid` para texto fora dos limites ou anexos demais.
+    /// `assistant_invalid` para texto fora dos limites, anexos demais ou nome de anexo inválido.
     pub fn add_owner_message(
         &self,
         text: &str,
         attachments: Vec<String>,
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
-        if attachments.len() > MAX_ATTACHMENTS || !attachments.iter().all(|name| short(name, 255)) {
+        if attachments.len() > MAX_ATTACHMENTS {
             return Err(Error::invalid(format!(
                 "A mensagem leva até {MAX_ATTACHMENTS} anexos."
             )));
+        }
+        if let Some(name) = attachments.iter().find(|name| !short(name, 255)) {
+            return Err(Error::invalid(format!("Nome de anexo inválido: '{name}'.")));
         }
         let mut message = new_message(MessageKind::Owner, text, None, None, false, now);
         message.attachments = attachments;

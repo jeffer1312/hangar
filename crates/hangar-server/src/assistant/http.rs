@@ -12,8 +12,8 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    Card, CardBody, CardState, Integration, IntegrationLogo, IntegrationState, RoundStatus, RoundTrigger, Settings,
-    Status,
+    Card, CardBody, CardState, Integration, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, RoundStatus, RoundTrigger,
+    Settings, Status,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
 use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, Transport, brand_for, config_fingerprint};
@@ -477,6 +477,11 @@ async fn check_attachments(st: &Arc<AppState>, names: &[String]) -> Result<(), E
     if names.is_empty() {
         return Ok(());
     }
+    // Antes de abrir arquivo do cofre: lista enorme ou Assistente desligado não custam uma leitura por nome.
+    if names.len() > MAX_ATTACHMENTS {
+        return Err(Error::invalid(format!("A mensagem leva até {MAX_ATTACHMENTS} anexos.")));
+    }
+    with_store(st, |store| active(store)).await?;
     let (st, names) = (st.clone(), names.to_vec());
     super::blocking(move || {
         let store = super::uploads(&st).map_err(|_| Error::unavailable())?;

@@ -570,6 +570,41 @@ async fn assistant_routes_keep_owner_attachments_in_the_assistant_vault() {
     scene.shutdown().await;
 }
 
+/// Anexos demais ou Assistente desligado recusam antes de abrir qualquer arquivo do cofre.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_messages_refuse_attachments_before_opening_the_vault() {
+    let scene = Scene::new().await;
+    let (status, body) = scene.call(Method::POST, "/api/assistant/messages", Some(json!({"text": "oi", "attachments": ["nao-enviado.png"]}))).await;
+    assert_eq!((status, code(&body)), (409, &json!("assistant_disabled")), "desligado não confere o cofre: {body}");
+    turn_on(&scene).await;
+    let many: Vec<String> = (0..11).map(|n| format!("{n}.png")).collect();
+    let (status, body) = scene.call(Method::POST, "/api/assistant/messages", Some(json!({"text": "oi", "attachments": many}))).await;
+    assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "{body}");
+    scene.shutdown().await;
+}
+
+/// Corpo declarado acima do teto no anexo do Assistente: a mesma recusa em JSON do anexo de sessão.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_upload_over_the_cap_answers_the_upload_json() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let scene = Scene::new().await;
+    let mut stream = TcpStream::connect(scene.addr).await.unwrap();
+    stream.write_all(format!("POST /api/assistant/uploads HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {OWNER}\r\nContent-Length: 104857601\r\n\r\nx").as_bytes())
+        .await.unwrap();
+    let mut seen = Vec::new();
+    let mut chunk = [0u8; 1024];
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !String::from_utf8_lossy(&seen).contains("erro_arquivo_grande") {
+            let n = stream.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "a conexão fechou antes da resposta: {}", String::from_utf8_lossy(&seen));
+            seen.extend_from_slice(&chunk[..n]);
+        }
+    }).await.expect("a recusa não chegou");
+    let text = String::from_utf8_lossy(&seen).to_lowercase();
+    assert!(text.starts_with("http/1.1 413") && text.contains("content-type: application/json"), "{text}");
+    scene.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_routes_start_records_the_session_the_client_opened() {
     let scene = Scene::new().await;

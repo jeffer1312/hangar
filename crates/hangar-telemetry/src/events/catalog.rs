@@ -644,4 +644,5 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/assistant/rounds/{}", "assistant.rounds.item"), ("/api/assistant/notes/{}", "assistant.notes.item"),
     ("/api/assistant/cards/{}/approve", "assistant.cards.approve"), ("/api/assistant/cards/{}/hide", "assistant.cards.hide"),
     ("/api/assistant/cards/{}/start", "assistant.cards.start"),
+    ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"),
 ];
