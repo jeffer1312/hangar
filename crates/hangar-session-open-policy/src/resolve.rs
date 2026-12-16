@@ -7,7 +7,7 @@ use hangar_core::{
     account_env::{resolve_account_path, valid_omp_profile},
     fs::without_verbatim,
 };
-use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_priority};
+use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_row_priority};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -656,7 +656,7 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
         let path = row["id"].as_str()?.strip_prefix("claude:")?;
         let usage = quota_usage(Some(row), spent_mark(path), now);
         // A marca de limite gasto já pôs o uso em 100%; a leitura, que ainda não a viu, não decide.
-        let priority = usage.map(|usage| (usage < QUOTA_LIMIT).then(|| claude_priority(row["janelas"].as_array()?, now)).flatten()
+        let priority = usage.map(|usage| (usage < QUOTA_LIMIT).then(|| claude_row_priority(row, now)).flatten()
             .unwrap_or_else(|| Priority::from_usage(usage)));
         Some(QuotaAccount { id: row["id"].as_str()?.to_owned(), label: label(Some(row), path), usage,
             read: read(Some(row)), active: row["ativa"] == true, choice: path.to_owned(), priority })

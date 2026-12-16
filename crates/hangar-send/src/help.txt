@@ -64,9 +64,9 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  salvo, a permissão vem desta sessão. --inherit: a permissão vem
                                  desta sessão mesmo com padrão salvo (plan herda o modo de base).
                                  O resto omitido HERDA desta sessão: a conta (a Claude vai para a
-                                 de mais folga por hora até o reset semanal, como --conta auto;
-                                 com 95% ou mais de uso, sai para outra com folga) e o sem terminal
-                                 (claude/codex). Flag explícita vence.
+                                 de mais folga por hora até o reset semanal, a Pro só sem outra,
+                                 como --conta auto; com 95% ou mais de uso, sai para outra com
+                                 folga) e o sem terminal (claude/codex). Flag explícita vence.
   hangar-send --new <servidor>::<nome> [cwd]  idem, NOUTRO servidor (peers.json), com as mesmas
                                  flags. cwd, --conta e --conta auto são resolvidos LÁ (cwd default
                                  = home de lá; --conta pelo nome da conta de lá). Abre solta; para
@@ -101,7 +101,8 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  --profile <nome> (só --provider omp) nasce num perfil do omp:
                                  login, sessões e config em ~/.omp/profiles/<nome>/agent.
                                  --conta auto deixa a cota escolher: abaixo de 95%, a conta Claude
-                                 com mais folga por hora até o reset semanal.
+                                 com mais folga por hora até o reset semanal (a Pro só quando
+                                 não há outra).
                                  --model <id> abre no modelo escolhido — vale pra claude, codex,
                                  pi e kimi. --effort <nivel> abre nesse esforço (claude/codex;
                                  no pi vira --thinking, que aceita também off/minimal; kimi não
@@ -235,7 +236,7 @@ do ~/.claude e credenciais + transcritos separados. `hangar-conta --list` mostra
 `hangar-send --new <nome> <cwd> --conta 200-01` abre a sessão já logada naquela conta — o consumo vai
 pra assinatura DELA, não pra conta padrão. Sem o flag, a conta Claude vem da cota, como no --conta auto.
 `--conta auto` pergunta ao backend (GET /api/cotas/sugestao) qual conta tem mais folga por hora
-até o reset semanal e nasce nela; sem nenhuma conta com leitura de cota o script para com erro, nunca cai calado na padrão.
+até o reset semanal (a Pro só quando não há outra abaixo de 95%) e nasce nela; sem nenhuma conta com leitura de cota o script para com erro, nunca cai calado na padrão.
 
 Remetente é detectado pelo sidecar no modo sem terminal ou pelo tmux e prefixado como "[de: X]",
 pra sessão destino saber a origem e pra onde responder.

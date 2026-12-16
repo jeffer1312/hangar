@@ -256,6 +256,8 @@ pub(in crate::app) struct QuotaLine {
     #[serde(rename = "motivo")] reason: Option<String>,
     /// Desligada da troca automática: nunca é destino de troca.
     #[serde(default)] limit_switch_off: bool,
+    /// O plano da credencial Claude (`pro`, `max`).
+    #[serde(rename = "plano", default)] plan: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -297,7 +299,8 @@ const QUOTA_LIMIT: f64 = hangar_quota_priority::QUOTA_LIMIT;
 /// O uso pelas janelas gerais e a ordem do servidor (`hangar_quota_priority`) sobre as janelas desta tela.
 fn quota_rank(quota: &QuotaLine, now: f64) -> Option<(f64, hangar_quota_priority::Priority)> {
     let windows = quota.priority_windows();
-    Some((hangar_quota_priority::usage(&windows, now)?, hangar_quota_priority::priority(&windows, now)?))
+    let priority = hangar_quota_priority::priority(&windows, now)?.for_plan(quota.plan.as_deref());
+    Some((hangar_quota_priority::usage(&windows, now)?, priority))
 }
 
 /// A regra do servidor ao abrir (`quota_verdict`), para a tela mostrar a conta em que a sessão vai nascer: a escolhida
@@ -1895,6 +1898,10 @@ mod tests {
         let expired: QuotaLine = serde_json::from_value(serde_json::json!({"id": "claude:/a", "estado": "expirada",
             "janelas": [{"rotulo": "5h", "pct": 100.0}]})).unwrap();
         assert_eq!(switch(Some("/a"), &[("/a", true, Some(&expired)), ("/c", false, Some(&free))]), Some("/c".into()));
+        // A Pro com mais folga fica atrás de uma maior abaixo do limite, como no servidor.
+        let pro: QuotaLine = serde_json::from_value(serde_json::json!({"id": "claude:/p", "estado": "lida", "plano": "pro",
+            "janelas": [{"rotulo": "5h", "pct": 0.0}, {"rotulo": "7d", "pct": 10.0}]})).unwrap();
+        assert_eq!(switch(Some("/a"), &[("/a", true, Some(&full)), ("/p", false, Some(&pro)), ("/b", false, Some(&busy))]), Some("/b".into()));
         // Mas não serve de destino.
         let expired_low: QuotaLine = serde_json::from_value(serde_json::json!({"id": "claude:/b", "estado": "expirada",
             "janelas": [{"rotulo": "7d", "pct": 10.0}]})).unwrap();

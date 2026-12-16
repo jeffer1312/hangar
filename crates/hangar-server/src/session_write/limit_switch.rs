@@ -631,9 +631,9 @@ impl Switcher {
                     });
                     let spent = self.spent.blocks(&cred_id, row, now);
                     let max_pct = row.and_then(quota_max_pct);
-                    // Só a conta Claude troca pela folga por hora até o reset; as outras seguem pelo uso.
+                    // Só a conta Claude troca pela folga por hora até o reset (a Pro por último); as outras seguem pelo uso.
                     let priority = row.filter(|row| acc.harness == hangar_limit_switch::Harness::Claude && row["estado"] == "lida")
-                        .and_then(|row| hangar_quota_priority::claude_priority(row["janelas"].as_array()?, now));
+                        .and_then(|row| hangar_quota_priority::claude_row_priority(row, now));
                     hangar_limit_switch::Candidate {
                         credential_id: cred_id,
                         harness: acc.harness,

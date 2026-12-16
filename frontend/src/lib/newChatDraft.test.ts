@@ -212,7 +212,7 @@ describe('NewChatDraft.switchFromExhausted', () => {
   const conta = (path: string, pct: number, ativa = false) => ({
     id: `claude:${path}`, label: path, provedor: 'claude' as const, ativa, estado: 'lida' as const,
     janelas: [{ rotulo: '5h', pct, nivel: 'normal' as const, resetTs: null, porModelo: false }],
-    velha: false, idade_s: 1, motivo: null, loginVenceDias: null,
+    velha: false, idade_s: 1, motivo: null, loginVenceDias: null, plano: null,
   });
   beforeEach(() => {
     core.listClaudeConfigs.mockResolvedValue([

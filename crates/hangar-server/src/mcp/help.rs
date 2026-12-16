@@ -26,7 +26,7 @@ const ENTRIES: &[HelpEntry] = &[
   - A resposta devolve `placement` (`server`, `reason`, `text`) e `target`: use `target` (não `nome`) em `send`, `close_session` e `interrupt`. Se vier `placement_ask`, mostre a sugestão ao usuário e chame novamente com a `machine` escolhida.
 - **Herança nesta máquina:**
   - `model`, `effort` e `permissao` omitidos seguem o padrão salvo no servidor; sem padrão salvo, `permissao` herda de quem chama (`plan` herda o modo base). Passe `inherit: true` para forçar a herança do modo mesmo com padrão salvo, ou `inherit: false` para não herdar nada.
-  - `conta` (claude/pi/omp; Claude escolhe a de mais folga por hora até o reset semanal) e `headless` (claude/codex/antigravity) herdam quando omitidos; parâmetro explícito vence (`headless: false` força terminal).
+  - `conta` (claude/pi/omp; Claude escolhe a de mais folga por hora até o reset semanal, a Pro só sem outra) e `headless` (claude/codex/antigravity) herdam quando omitidos; parâmetro explícito vence (`headless: false` força terminal).
   - **Cota >= 95%:** conta herdada ou passada em `conta`/`codex_account` com >= 95% de uso troca automaticamente para outra com folga, salvo `forcar_conta: true` (que exige `conta`/`codex_account` explícitos). Confira `config_dir` e `account_source` (`inherited`, `explicit` ou `quota`) na resposta. Para preparar conta nova, use `hangar-send --new --conta <nome>`.
 - **Opções específicas:**
   - `jev`: ativa a chave do Jev no ambiente (exigida por `browser_goal` e `browser_check`).

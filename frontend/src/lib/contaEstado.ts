@@ -107,6 +107,8 @@ export interface CotaConta {
   motivo?: string | null;
   /** Só Claude: vencimento do refresh token (epoch em segundos). */
   refresh_expires_at?: number | null;
+  /** Só Claude: o plano da credencial (`pro`, `max`). */
+  plano?: string | null;
 }
 
 export async function listarCotas(alvo: Server | null): Promise<CotaConta[]> {
