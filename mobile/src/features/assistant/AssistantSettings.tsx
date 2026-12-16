@@ -1,19 +1,25 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScrollView } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { deleteAssistantNote, errorText, getAssistant, parseAssistantTimes, putAssistantSettings, type AssistantStatus, type Server } from '@hangar/core';
+import {
+  deleteAssistantNote, discoverAssistant, errorText, getAssistant, parseAssistantTimes, putAssistantSettings, type AssistantPlace, type AssistantStatus,
+  type Server,
+} from '@hangar/core';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
 import { SettingRow } from '../create/SettingRow';
 import { WeekdayChips } from '../scheduledTasks/WeekdayChips';
 import { haptic } from '../../ui/haptics';
+import { useServers } from '../../stores/servers';
 import { formatBudget } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const MODELS = ['sonnet', 'opus', 'haiku'];
 
 /** Configurações do Assistente: ligado, horários, dias, modelo, teto por rodada, máquina e as notas apagáveis. */
-export function AssistantSettingsView({ server, status, onSaved }: { server: Server; status: AssistantStatus; onSaved: (status: AssistantStatus) => void }) {
+export function AssistantSettingsView({ server, status, onSaved, onMoved }: {
+  server: Server; status: AssistantStatus; onSaved: (status: AssistantStatus) => void; onMoved: () => void;
+}) {
   const s = status.settings;
   const [enabled, setEnabled] = useState(s.enabled);
   const [times, setTimes] = useState(s.times.join(', '));
@@ -24,6 +30,21 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
+  const servers = useServers((x) => x.servers);
+  const [machine, setMachine] = useState(server.id);
+  const [places, setPlaces] = useState<AssistantPlace[]>(() => [{ server, status }]);
+  // Só máquina com o Beta: ligado numa fora dele o Assistente não roda e some de todas as telas.
+  useEffect(() => {
+    let live = true;
+    void discoverAssistant(servers).then((found) => {
+      if (!live) return;
+      const others = found.answers.flatMap((a) => (a.status?.settings.beta === true && a.server.id !== server.id ? [{ server: a.server, status: a.status }] : []));
+      setPlaces((current) => [current[0], ...others]);
+    });
+    return () => { live = false; };
+  }, [servers, server.id]);
+  const target = places.find((p) => p.server.id === machine) ?? places[0];
+  const moving = enabled && target.server.id !== server.id;
 
   const save = async () => {
     const parsedTimes = parseAssistantTimes(times);
@@ -31,8 +52,20 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
     if (!parsedTimes) { setError(m.assistant_settings_times_invalid()); return; }
     if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) { setError(m.assistant_settings_budget_invalid()); return; }
     setBusy(true); setError(''); setSaved('');
+    const input = { enabled, times: parsedTimes, weekdays: [...days].sort(), model, budget_usd: parsedBudget };
+    if (moving) {
+      try {
+        // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.
+        await putAssistantSettings(server, { ...input, enabled: false });
+        await putAssistantSettings(target.server, input);
+        haptic.success();
+      } catch (e) { haptic.error(); setError(errorText(e)); }
+      // Mesmo na falha a dona pode ter mudado (ou desligado): a tela relê onde ele está.
+      finally { setBusy(false); onMoved(); }
+      return;
+    }
     try {
-      const settings = await putAssistantSettings(server, { enabled, times: parsedTimes, weekdays: [...days].sort(), model, budget_usd: parsedBudget });
+      const settings = await putAssistantSettings(server, input);
       haptic.success(); setSaved(m.assistant_settings_saved());
       // A próxima rodada e o resto do estado saem da máquina, que recalculou com a configuração nova.
       let fresh: AssistantStatus;
@@ -56,8 +89,13 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
   return <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
     <MachineGroup>
       <MachineRow title={m.assistant_settings_enabled()} checked={enabled} disabled={busy} onPress={() => { haptic.selection(); setEnabled((v) => !v); }} />
-      <MachineRow title={m.assistant_settings_machine()} value={status.machine} />
     </MachineGroup>
+    <MachineGroup>
+      <SettingRow icon="Server" label={m.assistant_settings_machine()} value={placeName(target)} disabled={busy || !enabled}
+        actions={places.map((p) => ({ id: p.server.id, title: placeName(p), state: p.server.id === machine ? 'on' as const : 'off' as const }))}
+        onAction={(id) => { haptic.selection(); setMachine(id); }} />
+    </MachineGroup>
+    <MachineHelp>{m.assistant_settings_machine_hint()}</MachineHelp>
     <MachineGroup>
       <MachineField label={m.assistant_settings_times()} value={times} onChangeText={setTimes} placeholder="08:00, 14:00" editable={!busy} />
     </MachineGroup>
@@ -79,6 +117,8 @@ export function AssistantSettingsView({ server, status, onSaved }: { server: Ser
     <MachineGroup><MachineRow title={m.assistant_settings_save()} action disabled={busy} onPress={() => void save()} /></MachineGroup>
   </ScrollView>;
 }
+
+const placeName = (p: AssistantPlace) => p.status.machine || p.server.label;
 
 const styles = StyleSheet.create((theme) => ({
   page: { padding: theme.base.space[3], gap: theme.base.space[3], paddingBottom: theme.base.space[8] },
