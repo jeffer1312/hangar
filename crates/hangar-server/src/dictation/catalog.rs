@@ -55,16 +55,30 @@ fn signed(sig: &[Option<Vec<u8>>], file: &str) -> Option<Option<Vec<u8>>> {
     SIGNED_FILES.iter().position(|signed| *signed == file).and_then(|slot| sig.get(slot).cloned())
 }
 
-/// A lista guardada serve ao token perto de vencer só se vier da mesma conta conhecida e da mesma fonte
-/// (`settings.json` e as variáveis de backend, a última parte da assinatura do Claude); a versão do CLI pode mudar.
+/// A lista guardada serve ao token perto de vencer só se vier da mesma conta conhecida e do mesmo backend (a
+/// última parte da assinatura do Claude); a versão do CLI e o resto do `settings.json` podem mudar.
 fn same_source(saved: &[Option<Vec<u8>>], now: &[Option<Vec<u8>>]) -> bool {
     let unknown = Some(ring::digest::digest(&ring::digest::SHA256, b"null").as_ref().to_vec());
     let account = signed(now, ".claude.json").flatten();
-    account.is_some()
-        && account != unknown
-        && signed(saved, ".claude.json").flatten() == account
-        && signed(saved, "settings.json") == signed(now, "settings.json")
-        && saved.last() == now.last()
+    account.is_some() && account != unknown && signed(saved, ".claude.json").flatten() == account && saved.last() == now.last()
+}
+
+/// O backend que a conta usa: variáveis da conta e do `env` do `settings.json` que o escolhem, e o `apiKeyHelper`.
+fn backend_digest(context: &context::Context) -> Option<Vec<u8>> {
+    let chooses = |name: &str| name.starts_with("ANTHROPIC_") || name.starts_with("CLAUDE_CODE_USE_");
+    let settings: Value = std::fs::read(context.home.join("settings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null);
+    let settings_env: BTreeMap<&String, &Value> = settings["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| chooses(name))
+        .collect();
+    let env: BTreeMap<&String, &String> = context.env.iter().filter(|(name, _)| chooses(name)).collect();
+    let source = json!({"env": env, "settings_env": settings_env, "api_key_helper": settings["apiKeyHelper"]});
+    Some(ring::digest::digest(&ring::digest::SHA256, source.to_string().as_bytes()).as_ref().to_vec())
 }
 
 /// Identidade da conta, não o arquivo inteiro: a renovação de token reescreve `auth.json` e
@@ -284,14 +298,7 @@ impl Models {
         if durable {
             sig.push(claude_cli_signature(service));
             // A lista sem prazo segue o backend que a conta usa, não só os arquivos dela.
-            let backend: Vec<_> = context
-                .env
-                .iter()
-                .filter(|(name, _)| name.starts_with("ANTHROPIC_") || name.starts_with("CLAUDE_CODE_USE_"))
-                .collect();
-            sig.push(serde_json::to_vec(&backend).ok().map(|bytes| {
-                ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref().to_vec()
-            }));
+            sig.push(backend_digest(context));
         }
         if let Some(engine) = &context.engine {
             sig.push(Some(
@@ -1251,8 +1258,7 @@ mod token_tests {
     fn saved(service: &AccountService, context: &context::Context, id: &str) {
         let mut sig = signature(&context.home);
         sig.push(claude_cli_signature(service));
-        let backend: Vec<(&String, &String)> = Vec::new();
-        sig.push(Some(ring::digest::digest(&ring::digest::SHA256, &serde_json::to_vec(&backend).unwrap()).as_ref().to_vec()));
+        sig.push(backend_digest(context));
         let path = disk_path(service);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let rows = json!([{"home": context.home, "signature": sig, "models": [{"id": id}], "raw": [{"value": id}]}]);
@@ -1313,6 +1319,18 @@ mod token_tests {
         std::fs::write(context.home.join("settings.json"), json!({"env":{"ANTHROPIC_BASE_URL":"http://proxy"}}).to_string()).unwrap();
         let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
         assert_eq!(answer, Err("dictation_cli_missing"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn expired_token_keeps_the_list_when_settings_change_without_touching_the_backend() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let context = claude_account(&service, root.path(), EXPIRED_MS);
+        saved(&service, &context, "anterior");
+        std::fs::write(context.home.join("settings.json"), json!({"permissions":{"allow":["Bash(ls)"]}}).to_string()).unwrap();
+        let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
+        assert_eq!(answer.unwrap().0, vec![json!({"id":"anterior"})]);
     }
 
     #[tokio::test]

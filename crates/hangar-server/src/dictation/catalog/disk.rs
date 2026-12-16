@@ -75,8 +75,12 @@ impl Models {
             });
         if let Err(error) = written {
             // Sem a lista nova no disco, a velha não pode voltar no próximo reinício.
-            let removed = std::fs::remove_file(path);
-            tracing::warn!(code = "model_catalog_write_failed", %error, removed = removed.is_ok(), "catálogo de modelos não gravado; a próxima subida do servidor consulta o CLI de novo");
+            match std::fs::remove_file(path) {
+                Err(removal) if removal.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!(code = "model_catalog_write_failed", %error, %removal, "catálogo de modelos não gravado nem apagado; o próximo reinício traz a lista anterior");
+                }
+                _ => tracing::warn!(code = "model_catalog_write_failed", %error, "catálogo de modelos não gravado; a próxima subida do servidor consulta o CLI de novo"),
+            }
         }
     }
 }
