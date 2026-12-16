@@ -1240,6 +1240,10 @@ async fn a_terminal_session_goes_headless_on_the_same_conversation_and_mode() {
     fx.transcript();
     let key = "34".repeat(16);
     terminal_with_spec(&fx,&key);
+    // Na fotografia do restore: sem sair dela antes do pane fechar, o tique seguinte a daria por caída.
+    std::fs::write(fx.home.join(".hangar").join(hangar_server::session_open::restore::FILE),
+        format!(r#"{{"sessions":{{"{key}":{{"name":"s1","provider":"claude","conversation":"{SID}"}}}}}}"#)).unwrap();
+    assert!(hangar_server::session_open::restore::read(&fx.home).sessions.contains_key(&key));
     let old_agent = fx.agent().unwrap();
     let registry = headless_registry(&fx).await;
     let reopened = registry.reopen_claude_session("s1",mode_switch(false),None).await.expect("é sessão Claude daqui");
@@ -1249,6 +1253,7 @@ async fn a_terminal_session_goes_headless_on_the_same_conversation_and_mode() {
     let meta:Value = serde_json::from_slice(&std::fs::read(fx.sidecar_path("s1")).unwrap()).unwrap();
     assert_eq!((meta["headless"].as_bool(),meta["session_id"].as_str(),meta["permission_mode"].as_str(),meta["key"].as_str()),
         (Some(true),Some(SID),Some("acceptEdits"),Some(key.as_str())));
+    assert!(!hangar_server::session_open::restore::read(&fx.home).sessions.contains_key(&key),"fora da fotografia");
     registry.close_with_kill(&key,generation(&fx,&key)).await.unwrap();
 }
 
