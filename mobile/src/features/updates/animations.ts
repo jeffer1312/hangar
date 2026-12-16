@@ -76,10 +76,13 @@ import { AgentMcpsAnimation } from './AgentMcpsAnimation';
 import { NewFolderRootAnimation } from './NewFolderRootAnimation';
 import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
 import { ApiKeysAnimation } from './ApiKeysAnimation';
+import { LoginExpiringAnimation } from './LoginExpiringAnimation';
+import { AssistantAnimation } from './AssistantAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
   'api-keys': ApiKeysAnimation,
+  assistente: AssistantAnimation,
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
@@ -160,6 +163,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'slack-um-clique': SlackAppAnimation,
   'nova-pasta-raiz': NewFolderRootAnimation,
   'pergunta-na-pilula': PendingQuestionPillAnimation,
+  'aviso-login-vencendo': LoginExpiringAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

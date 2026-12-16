@@ -307,7 +307,7 @@ pub(super) enum AccountsReply {
     ProxyUpdate(proxy_update::UpdateReply),
 }
 
-fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.) }
+pub(super) fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.) }
 
 /// "1 min", "12 min", "3 h", "2 d": um minuto é o piso, como no web.
 fn age(seconds: f64) -> String {

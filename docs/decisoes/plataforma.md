@@ -138,7 +138,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Kimi`), transferindo na mesma sessão com dossiê sem ferramentas e consultando a cota do Antigravity
   da conta padrão sob demanda via `refresh_agy_accounts` antes de decidir. Login recusado
   segue o mesmo vigia: com login no disco reabre uma vez na mesma conta; recusou de novo ou o login
-  sumiu, vai à conta logada de mais folga; sem nenhuma, avisa `limit_switch_login_lost`. Não há lançador
+  sumiu, vai à conta logada de mais folga do mesmo agente; sem nenhuma, avisa `limit_switch_login_lost`.
+  Login recusado nunca troca de agente, mesmo com `allow_cross_harness` ligado: o `/login` resolve, e
+  outro agente levaria a conversa para longe da original. No diário, a troca de conta é `switched`
+  (`login_switched` no login) e a ida a outro agente no limite é `transferred`
+  ([motivo](#login-recusado-não-troca-de-agente-15122026)). Não há lançador
   Python. Decisões e medições em
   [plataforma.md](#abertura-de-sessão-única-no-rust) e
   [harnesses.md](harnesses.md#troca-automática-e-transferência-universal-entre-os-quatro-harnesses-02122026).
@@ -274,6 +278,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   queda de energia ou do sistema logo depois do envio pode reenviar a mensagem, duplicada; queda só do
   processo não perde nada. Evidência em
   [plataforma.md](#lote-de-despacho-da-fila-sem-fsync-11122026).
+- **Sessão com terminal que some sem fechamento pelo Hangar fica na lista para reabrir.** Vira registro em
+  `fallen-sessions.json` (linha `dead`) com a causa do journal quando há e `terminal_died` quando não há,
+  inclusive sem unidade do pane. Só não entra a que o Hangar fechou (`restore::forget`) e a que a pessoa
+  encerrou no próprio agente: o `session.end` do Claude com `prompt_input_exit`, que o plugin manda ao
+  servidor, preso à chave da vida (atravessa o `/clear`). Agente sem esse aviso (Codex, Pi, omp, Kimi, Antigravity) fica na lista e se dispensa. O órfão
+  do psmux não é trocado pela morte comum do pane, e o nome que um órfão segura fica só com a busca dos
+  órfãos. Quem mata o terminal de propósito sem reabrir chama `forget` (exclusão da conta, convidado sem dono,
+  o sono e a troca para sem terminal, antes de fechar o pane). Só a queda com a linha do journal vai à
+  telemetria como erro de saúde; a sem linha só conta. Evidência em
+  [plataforma.md](#sessão-sumida-sem-fechamento-vira-caída-15122026).
 
 ### Grupos, filhas e orquestração
 
@@ -537,6 +551,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
   [Medição](accounts-uploads-rust.md#renovação-do-claude-só-na-margem-do-cli-02122026).
+- **Login Claude que vence em até 12 h aparece numa faixa por servidor, no nativo e no Expo.** O servidor
+  relê a credencial das contas no máximo uma vez por minuto e publica o evento `login_expiring`
+  (`{accounts:[{label, expires_at}]}`, só na lista do dono, `list/login_expiring.rs`); a faixa leva à tela
+  de Contas e some quando o login é refeito. O login apagado pelo CLI na recusa conta como vencido na hora da
+  regravação, e o vencido há mais de 24 h sai (conta largada). No macOS a credencial mora no Keychain: lá a faixa
+  não aparece. [Motivo](#login-recusado-não-troca-de-agente-15122026).
 - **Redefinição guardada do Codex só vale com a janela de 7 dias em 100%.** O backend relê a cota
   antes de consumir, usa UUID idempotente por tentativa e força nova leitura após resultado definitivo.
 - **Uma configuração do Jev para navegador, orquestração, voz, Computer Use e escolha de envio.** `jev_api_key`,
@@ -794,7 +814,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nome, pane ambíguo não resolve, nada resolvido é erro (nunca `cli`). O bearer do dono é conferido
   antes do servidor MCP e nunca entra no ambiente do pane: Claude via `headersHelper`, Codex via
   `http_headers`. Tool mapeia 1:1 numa rota que já existe, chamada dentro do processo; o CLI continua
-  como fallback e resolve identidade sozinho. O Python não tem rota `/mcp`.
+  como fallback e resolve identidade sozinho. O Python não tem rota `/mcp`. Exceção: o `/mcp/assistant/`
+  é um MCP à parte, só da rodada do Assistente: entra pelo token da rodada, não tem CLI de reserva e as
+  ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota.
 - **Plugins do Claude são do Rust (`hangar-plugins`), pela CLI oficial na pasta principal.** Vale
   para todas as contas da máquina: ligar e remover gravam no `~/.claude/settings.json` (remover
   grava `false`, porque o espelho não apaga nas contas), e toda subida de processo Claude em conta
@@ -852,8 +874,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Contrato e prova](#busca-por-significado-na-memória-privada-13122026).
 - **A memória privada do Hangar começa desligada por servidor.** Só o dono seleciona a
   configuração e confirma exclusões. Toda operação resolve a vida e o projeto atuais. Uma
-  conversa exposta a convidado fica fora da memória. A que recebeu memória privada fica fora
-  do compartilhamento, inclusive se reaberta. A revisão do Sonho na beta usa somente o acervo
+  sessão que um convidado cria ou assume para ele fica fora da memória do dono, e ele não leva
+  para ela conversa que já recebeu memória. Compartilhar, parear ou
+  mudar de máquina uma sessão do dono não muda a memória dela: o dono pareia qualquer conversa
+  com quem quiser e ela segue igual ([motivo](#compartilhar-conversa-que-recebeu-memória-15122026)). A revisão do Sonho na beta usa somente o acervo
   local de projetos habilitados, em vez do destino Claude descrito a seguir.
   [Contrato e provas](#memória-privada-do-hangar-13122026).
 - **O sonho da memória é do Rust (`hangar-dream` + `dream/` no servidor); uma máquina sonha por
@@ -865,6 +889,41 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O registro de cada chamada guarda os passos do modelo, nunca o que as ferramentas devolvem; o
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
   [Medição](#sonho-da-memória-13112026).
+- **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada num `claude -p` enxuto
+  e só lê as integrações.** A rodada sai sem o perfil do usuário (`--setting-sources "" --strict-mcp-config
+  --tools ""`; sem `--safe-mode`, que tira todo MCP) e sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e
+  `TMUX*` no ambiente. Fala com o servidor só pelo `/mcp/assistant/`, com um token que vale durante a
+  rodada, num arquivo de `--mcp-config` 0600 apagado ao fim e em cabeçalho `Authorization` fixo; nunca
+  `headersHelper`, que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
+  Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
+  montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
+  configuração, a política e a ferramenta. `assistant_remember` e `assistant_open_session` só em rodada pedida pelo dono; a
+  sessão abre nesta máquina pelo mesmo caminho da tela (`session_open::server::open_owned`) e fica num cartão de tarefa já iniciado. O
+  primeiro pedido da sessão é o texto da última mensagem do dono ainda não respondida, como ele escreveu, nunca um texto
+  do modelo: o modelo escolhe só título, pasta e agente (Claude ou Codex; o Pi, sem modo que pergunte, e o Antigravity, que
+  sem terminal não confirma que pergunta, ficam no cartão). A sessão nasce sempre num modo explícito que pede aprovação ao dono, nunca no padrão da conta: Claude em
+  `manual`, Codex sem terminal em `Ask for approval` (com terminal, ele recusa modo pedido). O servidor confere o cartão antes de abrir, abre uma sessão por rodada, só em pasta
+  recente desta máquina, e recusa a abertura depois de qualquer contato com integração na mesma rodada (`integrations_list`,
+  `integration_tools`, `integration_call` ou `assistant_propose_action`, marcado antes da descoberta, porque até o erro
+  dela é texto de terceiros): aí o pedido vira cartão que o dono inicia. Essa trava cobre só o que a rodada atual leu: texto
+  de integração de rodadas anteriores que está na conversa do pedido é risco aceito, porque o primeiro pedido da sessão é o
+  texto do próprio dono, a pasta tem de ser recente e a sessão pede aprovação. A resposta incerta da abertura mantém a reserva
+  da rodada. Aberta a sessão, o cartão se grava numa tarefa própria e mesmo com a rodada já parada
+  (`Assistant::write_committed`), e o que não se grava não vira erro, para o modelo não abrir outra. O anexo
+  do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`) e segue a retenção
+  dos anexos das sessões: o antigo expira e a conversa fica com o nome dele. Só imagem chega ao
+  modelo, como turno `--input-format stream-json`, até 5 por rodada (as da mensagem mais nova primeiro; a cortada não
+  volta e o modelo avisa o dono) e 5 MB cada, das mensagens do dono depois da última
+  que uma rodada dele terminada `done` tinha no pedido (`Round::last_owner_message`), lidas do banco e não da janela do
+  texto. Essa marca fica na tabela `marks`, fora das rodadas apagadas com o tempo. Das rodadas
+  fica só `{tool, arguments}` de cada chamada, nunca o que voltou, e por 30 dias. Um push por rodada, no
+  fim. Roda numa máquina só: com duas ligadas, vence a que ligou primeiro e a outra se desliga com aviso.
+  Liga sozinho só com integração de login válido e ferramenta de leitura (`checked::assistant_reads`); a que ligou
+  sozinha e ficou sem nenhuma (nunca teve login, sem leitura, desligada) se desliga com aviso, sem marcar `configured`,
+  na troca de integração e a cada 15 min; a conferência que leu antes de uma troca de integração não grava o desligar.
+  Login OAuth vencido é incerteza: não desliga; a pronta cuja última chamada falhou se reconfere por uma descoberta.
+  Fica atrás de "Assistente (Beta)": fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
+  dão 409 `assistant_disabled`. [Medição](#assistente-proativo-15122026).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -975,10 +1034,80 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
-- **O worker de narração da ferramenta de vídeo é o único Python fora das ferramentas de git e CI.**
-  `site/tools/video/colab/omnivoice_job.py` roda só numa VM do Google Colab, mandado pela
-  `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
+- **A síntese de voz dos vídeos no Colab é o único uso de Python fora das ferramentas de git e CI.**
+  `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
+  de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+
+## Login recusado não troca de agente (15/12/2026)
+
+**Medição.** Em 15/12/2026 a conta Claude "Felizardo 2" perdeu o login de verdade: a renovação venceu às
+12:26 (`login_vence`), o acesso acabou por volta de 18:03 e o CLI apagou os tokens ("Login reached its
+time limit · Please run /login", `authentication_failed`; diário `rust.claude_auth_failed`). Três sessões
+caíram na chamada seguinte. Sem login no disco, `recover_login` não reabre na mesma conta e chama o
+mesmo `move_away` do limite; nenhuma outra conta Claude servia (uma em 100%, as demais sem login) e, sem
+`~/.hangar/limit-switch.json`, `allow_cross_harness` vale `true`: as três conversas foram transferidas ao
+Codex. A regra do login recusado (05/11) foi escrita só para contas Claude, e a troca entre agentes
+(02/12) a estendeu sem decisão. O diário ainda gravou `login_switched` ("reabriu na conta logada de mais
+folga") para uma ida ao Codex.
+
+**Decisão.** O login recusado força `allow_cross_harness = false` antes do `move_away`: sem outra conta
+logada com folga no mesmo agente, a sessão para com `limit_switch_login_lost`, que pede o `/login`. A ida
+a outro agente no limite grava `transferred` no diário, separada de `switched`. Para a pessoa refazer o
+login antes da queda, a lista do dono traz o evento `login_expiring` com as contas cuja renovação vence em
+até 12 h (prazo escolhido pelo dono), e nativo e Expo mostram a faixa. O aviso não é "condição que some
+sozinha": só o `/login` o resolve.
+## Sessão sumida sem fechamento vira caída (15/12/2026)
+
+A sessão `hangar-assistente-proativo`, parada no limite semanal, sumiu quando o `hangar-server` caiu
+(`hangar_server.caiu`, 16:09:08) e voltou (16:09:50): o laço do restore gravou `sessao.sumiu
+session_gone_without_close` e o Reabrir respondeu 404 `session_not_fallen`, porque só entrava no registro a
+unidade com `Failed with result` no journal, e não havia essa linha. A regra antiga tratava toda sumida sem
+essa linha como a pessoa saindo. Agora a sumida sem `forget` sempre entra, e o sinal da saída pela pessoa é o
+`session.end` do plugin do Claude: medido no Claude Code 2.1.347 com um hook `SessionEnd`, `/exit` manda
+`reason: "prompt_input_exit"`; `tmux kill-session` (SIGHUP) e `kill -TERM` mandam `other`. O transcript não
+serve: nenhum transcript desta máquina tem o `/exit` gravado. O código de saída do pane também não: o
+comando é `exec claude …` sem `remain-on-exit`, e ele some com a sessão. A marca vale 5 min e sai com
+qualquer estado seguinte do plugin; servidor reiniciado entre a saída e a leitura perde a marca, e a sessão
+fica na lista para dispensar. A marca é da chave da sessão, não da conversa: o `/clear` e o `/resume` trocam a
+conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
+saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
+(com o pid que o Reabrir encerra) não é trocado pela morte comum.
+
+## Assistente proativo (15/12/2026)
+
+Plano em `docs/superpowers/plans/2026-12-15-assistente-proativo.md`. O Assistente lê as integrações
+conectadas nos horários (resumo às 08:00, checagens às 11:00, 14:00, 17:00 e 20:00, de segunda a sexta) e
+quando o dono escreve, e avisa só o que precisa dele.
+
+Custo de abrir uma conversa: o 1º turno de uma conversa nova do Claude Code nesta máquina tem ~77 mil
+tokens de entrada (~97 mil no repositório hangar). Fonte: o `usage` do 1º turno dos transcripts Opus dos
+últimos 3 dias. Por isso foram descartadas a sessão fixa (a sessão sem terminal sempre carrega o perfil
+inteiro, `runtime/claude_launch.rs`, e o contexto cresce a cada rodada) e a conversa nova por rodada
+(~80 a 100 mil tokens só para abrir, cinco vezes por dia). Cada rodada é um `claude -p` enxuto.
+
+Medido no claude 2.1.347 (6 chamadas Haiku, ~US$ 0,02):
+
+- MCP http por arquivo de `--mcp-config` com cabeçalho `Authorization` fixo conecta e responde.
+- `--safe-mode` remove todo MCP (`init` com `mcp_servers: []`); por isso saiu das flags.
+- Sem `--allowedTools mcp__assistant` a chamada à ferramenta é negada.
+- Cabeçalho fixo, e não `headersHelper`: o `hangar-mcp-headers` manda a identidade do pane do ambiente,
+  e o servidor tomaria a rodada por uma sessão viva.
+- Flags finais: `--setting-sources "" --strict-mcp-config --mcp-config <arquivo 0600> --tools ""
+  --no-session-persistence --allowedTools mcp__assistant`.
+
+Rodada enxuta (Haiku, 1º turno): **3.879** tokens de entrada contra **41.346** da mesma chamada sem
+`--setting-sources ""`. A diferença são os 21 hooks, 323 skills, 63 agentes e 14 plugins do usuário e o
+CLAUDE.md.
+
+Decisões da revisão do plano: um push por rodada, no fim, e não um por mensagem, o que segura avisos em
+excesso, inclusive os provocados por uma mensagem maliciosa; o registro da rodada guarda só a ferramenta e
+os argumentos, nunca o conteúdo de terceiros (a regra do Sonho); `assistant_remember` só em rodada pedida
+pelo dono, com as notas visíveis e apagáveis, para uma mensagem do Slack não gravar ordem permanente. As
+ferramentas da rodada ficam num MCP à parte em vez de rotas: o token só existe durante a rodada, então não
+há CLI de reserva, e a escrita vai ao store do `hangar-assistant`. Peer que não responde não segura o
+liga-sozinho; se ele voltar ligado, a conferência entre máquinas (a cada 15 min e ao ligar) desliga a que
+ligou depois. O Beta segura tudo até o Slack testado e o Google com um clique.
 
 ## Worker Python da narração no Colab (14/12/2026)
 
@@ -5672,7 +5801,8 @@ defeitos achados nele (todos consertados no Rust, decisão do usuário) estão n
   `terminal_died` para o resto), com Reabrir (`POST /api/sessions/{name}/reopen`, pelo spec, como o
   restore) e Dispensar (`POST /api/sessions/{name}/dismiss`, que só age se o nome ainda está caído: a
   linha velha no app não fecha a sessão que acabou de reabrir). `/exit` e kill pedido não deixam `Failed with result`: é a pessoa
-  saindo, sem linha (decisão do usuário). Sem journal (Windows/psmux) não há registro pela queda; lá a
+  saindo, sem linha (decisão do usuário; substituída em
+  [15/12/2026](#sessão-sumida-sem-fechamento-vira-caída-15122026)). Sem journal (Windows/psmux) não há registro pela queda; lá a
   linha vem do servidor do psmux vivo que perdeu a ficha em `~/.psmux` (`<nome>.port`): o `ls` não o vê, e
   ele seguia com o agente e segurando o nome. A busca roda a cada tique do restore (`session_open/orphans.rs`,
   processo com mais de 60 s). O nome conta como ocupado, mas a linha só é acionável se a própria instância
@@ -7665,9 +7795,27 @@ A revisão encontrou exposição pelo Arquivo e pela Busca após mudança de vid
 passou a acompanhar a chave e o identificador da conversa, inclusive o UUID nos nomes
 datados de Pi e omp. A entrega de conteúdo e a concessão de acesso usam a mesma trava.
 Enquanto a mudança de máquina não propaga essa restrição, a saída de uma conversa
-que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo.
+que recebeu memória privada fica bloqueada, inclusive se o pacote levar somente o resumo
+(superado: [compartilhar conversa que recebeu memória](#compartilhar-conversa-que-recebeu-memória-15122026)).
 A proteção vale nas rotas do Hangar. Quem executa comandos com a conta do dono ainda tem
 as permissões dessa conta no sistema de arquivos.
+
+## Compartilhar conversa que recebeu memória (15/12/2026)
+
+A trava de 13/12 recusava convite, par de colega e mudança de máquina para qualquer conversa que
+já tivesse recebido memória privada. Como toda conversa nova recebe o resumo das notas na partida,
+na prática nenhuma conversa podia ser compartilhada: o convite ao colega e o "Enviar convite" da
+tela de par devolviam `memory_private_history`. O Hangar existe para o dono parear qualquer
+sessão com quem quiser, então a recusa saiu, e com ela o corte que tirava a memória da conversa
+compartilhada: a sessão pareada ficava sem as notas justo enquanto trabalhava. Quem o dono convida
+vê o que a conversa recebe, por escolha dele. Continua fora da memória só a sessão que o convidado
+cria para si. A mudança de máquina não precisa de trava porque a memória já se replica entre as
+máquinas do dono; a conversa que chega entra marcada como tendo recebido memória, para o
+convidado de lá não a levar. As ferramentas, o resumo e a captura deixam de recusar a sessão com convite
+ativo. Isso vale também para o convidado que vê todas as sessões do dono, e quem escreve na
+sessão pode pedir ao agente as ferramentas de memória (ler e gravar notas): o dono só convida
+quem pode alcançar a memória dele. Marcas `excluded` gravadas antes desta mudança continuam valendo: a conversa marcada só
+volta à memória se a marca for apagada.
 
 ## Camadas da memória privada (15/12/2026)
 

@@ -127,6 +127,7 @@ impl RuntimeRegistry {
 /// `kill-session` confirmado e o shell `term-<nome>` só com a nossa marca; ausente não mata nada.
 async fn kill_pane(mux:&MuxProcess,name:&str,present:bool) -> Result<(),RuntimeError> {
     if present {
+        crate::accounts::refresh_guard::settle().await;
         match mux.kill_session(name).await {
             Some(true)=>{},
             Some(false)=>return Err(unconfirmed("a sessão continua de pé depois do kill-session; nada foi apagado")),

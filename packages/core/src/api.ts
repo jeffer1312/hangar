@@ -139,8 +139,13 @@ export function uploadUrl(name: string, filename: string, download = false, serv
 }
 
 export function uploadUrlNative(name: string, filename: string, server?: Server, width?: number): string {
+  return uploadUrlNativeAt(`/api/sessions/${encodeURIComponent(name)}`, filename, server, width);
+}
+
+/** Par nativo de um anexo do cofre: `owner` é a rota de quem o guarda (`/api/sessions/<nome>` ou `/api/assistant`). */
+export function uploadUrlNativeAt(owner: string, filename: string, server?: Server, width?: number): string {
   const base = server ? baseOf(server) : apiEnv().getBaseUrl();
-  return `${base}/api/sessions/${encodeURIComponent(name)}/uploads/${encodeURIComponent(filename)}${width ? `?w=${width}` : ''}`;
+  return `${base}${owner}/uploads/${encodeURIComponent(filename)}${width ? `?w=${width}` : ''}`;
 }
 
 // Par nativo do transcriptImageUrl: o token vai no header (fileAuthHeader), nunca na URL.
@@ -828,7 +833,7 @@ export async function uploadFileForServer(
   // Ditado: mesmo motivo do `audioOnly` do `uploadFile`.
   opts?: { audioOnly?: boolean },
 ): Promise<{ path: string }> {
-  return postUpload(s, name, file, opts?.audioOnly ? '?audio_only=1' : '', file);
+  return postUpload<DiskUpload>(s, `/api/sessions/${encodeURIComponent(name)}/upload${opts?.audioOnly ? '?audio_only=1' : ''}`, file, file);
 }
 
 export type DiskUpload = { path: string; media?: 'pending'; media_id?: string };
@@ -842,7 +847,7 @@ export function uploadFromDiskForServer(
   file: { name: string; type: string; size?: number },
   send: typeof fetch,
 ): Promise<DiskUpload> {
-  return postUpload(s, name, file, '?media=later', undefined, send);
+  return postUpload<DiskUpload>(s, `/api/sessions/${encodeURIComponent(name)}/upload?media=later`, file, undefined, send);
 }
 
 // Sem teto, uma foto grande num link ruim (tablet em relay) deixava o composer preso em "enviando…"
@@ -851,15 +856,16 @@ export function uploadTimeoutMs(size: number | undefined): number {
   return Math.max(180_000, Math.ceil((size ?? 0) / 50_000) * 1000);
 }
 
-async function postUpload(
+/** Sobe o arquivo cru em `path` (o upload da sessão ou o do Assistente), com o nome no `X-Filename`. `send`: o envio
+ *  nativo que lê o arquivo do disco. */
+export async function postUpload<T>(
   s: Server,
-  name: string,
+  path: string,
   file: { name: string; type: string; size?: number },
-  query: string,
   body: RequestInit['body'],
   send?: typeof fetch,
-): Promise<DiskUpload> {
-  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/upload${query}`, {
+): Promise<T> {
+  const res = await apiFetchRes(path, {
     method: 'POST',
     headers: {
       'Content-Type': file.type || 'application/octet-stream',
@@ -869,7 +875,7 @@ async function postUpload(
     signal: AbortSignal.timeout(uploadTimeoutMs(file.size)),
   }, s, false, 'network', send);
   if (!res.ok) throw new Error(`${res.status}: ${await errorDetail(res)}`);
-  return res.json() as Promise<DiskUpload>;
+  return res.json() as Promise<T>;
 }
 
 // Teto do tempo SEM resposta do servidor. `pending` renova: a fila de vídeos no servidor é finita, e

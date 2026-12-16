@@ -1,5 +1,5 @@
 //! Subprocesso isolado: conserva a árvore até terminar e limita a saída sem registrá-la.
-use crate::terminal_process::{CommandTree, OwnedTree};
+use crate::terminal_process::CommandTree;
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -114,7 +114,7 @@ impl Process {
     }
     pub async fn stop(&mut self) -> Option<std::process::ExitStatus> {
         if let Some(tree) = self.tree.as_mut() {
-            crate::terminal_process::finish(tree).await;
+            crate::accounts::refresh_guard::finish(tree).await;
         }
         let status = if let Some(child) = self.child.as_mut() {
             child.wait().await.ok()
@@ -132,18 +132,24 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.stderr.abort();
-        if let (Some(mut child), Some(mut tree)) = (self.child.take(), self.tree.take()) {
-            let _ = tree.terminate();
-            let _ = child.start_kill();
+        if let (Some(mut child), Some(tree)) = (self.child.take(), self.tree.take()) {
             let directory = self.directory.take();
             let account_guard = self.account_guard.take();
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    crate::terminal_process::finish(&mut tree).await;
-                    let _ = child.wait().await;
-                    drop(account_guard);
-                    release(directory);
-                });
+            // O término vai para a tarefa: matar aqui pegaria o Claude no meio da renovação do token.
+            let armed = crate::accounts::refresh_guard::arm(tree);
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    runtime.spawn(async move {
+                        crate::accounts::refresh_guard::finish_armed(armed).await;
+                        let _ = child.wait().await;
+                        drop(account_guard);
+                        release(directory);
+                    });
+                }
+                Err(_) => {
+                    drop(armed);
+                    let _ = child.start_kill();
+                }
             }
         }
     }

@@ -12,7 +12,7 @@ use axum::Router;
 use axum::http::HeaderMap;
 use hangar_integrations::{
     ApprovalError, ApprovalResolution, ClientError, DiscoveredTool, IntegrationConfig,
-    IntegrationStatus, MAX_REASON_CHARS, OpenApprovalRequest, RegistryError, SecretKeyError,
+    IntegrationStatus, MAX_REASON_CHARS, McpCallOutput, OpenApprovalRequest, RegistryError, SecretKeyError,
     SecretStoreError, ToolAccess, ToolsCache, classify_tool_access, compute_status,
     config_fingerprint, format_arguments_preview, format_origin, guard::wrap_external_result,
     truncate_preview_chars,
@@ -204,39 +204,168 @@ async fn ensure_project_allowed(
     st: &AppState,
     config: &IntegrationConfig,
     target_session: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), SendError> {
     if config.projects.is_empty() {
         return Ok(());
     }
     let Some(session_name) = target_session.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Err(format!(
+        return Err(SendError::Stale(format!(
             "integration_project_denied: a integração '{}' é restrita por projeto e exige uma sessão elegível",
             config.id
-        ));
+        )));
     };
     let paths = resolve_session_paths(st, session_name).await?;
     if paths_match_projects(&paths, &config.projects) {
         Ok(())
     } else {
-        Err(format!(
+        Err(SendError::Stale(format!(
             "integration_project_denied: a sessão '{session_name}' não pertence aos projetos permitidos pela integração '{}'",
             config.id
-        ))
+        )))
     }
 }
 
-fn load_integration(st: &AppState, id: &str) -> Result<IntegrationConfig, String> {
+pub(crate) fn load_integration(st: &AppState, id: &str) -> Result<IntegrationConfig, SendError> {
     match st.integrations.registry.get(id) {
         Ok(Some(cfg)) => Ok(cfg),
-        Ok(None) => Err(format!(
+        Ok(None) => Err(SendError::Stale(format!(
             "integration_not_found: integração '{id}' não encontrada"
-        )),
-        Err(err) => Err(map_registry_error(err)),
+        ))),
+        Err(err @ (RegistryError::Io(_) | RegistryError::Corrupted(_))) => {
+            Err(SendError::Unavailable(map_registry_error(err)))
+        }
+        Err(err @ RegistryError::NotFound(_)) => Err(SendError::Stale(map_registry_error(err))),
+        Err(err) => Err(SendError::Other(map_registry_error(err))),
     }
+}
+
+/// Por que uma chamada não foi admitida ou enviada. O Aprovar do cartão do Assistente responde diferente a cada
+/// uma; para os outros chamadores vale só o texto (`String::from`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SendError {
+    /// A integração não aceita mais a chamada como foi admitida: removida, desligada, destino ou autenticação
+    /// trocados, restrita a projeto ou em Somente leitura. Nada saiu.
+    Stale(String),
+    /// O registro de integrações não se leu. Nada saiu.
+    Unavailable(String),
+    /// O resto (autenticação, compartilhamento, rede, recusa do servidor externo).
+    Other(String),
+}
+
+impl SendError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Stale(reason) | Self::Unavailable(reason) | Self::Other(reason) => reason,
+        }
+    }
+}
+
+impl From<String> for SendError {
+    fn from(reason: String) -> Self {
+        Self::Other(reason)
+    }
+}
+
+impl From<SendError> for String {
+    fn from(error: SendError) -> Self {
+        match error {
+            SendError::Stale(reason) | SendError::Unavailable(reason) | SendError::Other(reason) => reason,
+        }
+    }
+}
+
+/// A recusa da escrita direta pelo Assistente: a escrita dele vira cartão.
+pub(crate) fn assistant_read_only(tool: &str, integration: &str) -> String {
+    format!(
+        "assistant_read_only: a ferramenta '{tool}' da integração '{integration}' pode alterar dados; proponha com assistant_propose_action"
+    )
+}
+
+/// O estado de uma integração para as listas: o de `compute_status`, e `Error` para a pronta cuja última chamada falhou.
+pub(crate) async fn integration_status(st: &AppState, config: &IntegrationConfig) -> Result<IntegrationStatus, String> {
+    let secrets = st.integrations.secrets.get(&config.id).await.map_err(map_secret_store_error)?;
+    let status = compute_status(config, secrets.as_ref());
+    Ok(if status == IntegrationStatus::Ready && st.integrations.last_errors_snapshot().contains_key(&config.id) {
+        IntegrationStatus::Error
+    } else {
+        status
+    })
+}
+
+/// A ferramenta só lê, pela política única (`classify_tool_access`): chama sem aprovação.
+pub(crate) fn is_read_tool(config: &IntegrationConfig, tool: &DiscoveredTool) -> bool {
+    classify_tool_access(config.policy, &config.allowed_tools, tool.read_only_hint, &tool.name) == ToolAccess::Read
+}
+
+/// Há ferramenta só de leitura entre as já descobertas; `None` = ferramentas ainda não descobertas (nada é descoberto aqui).
+pub(crate) fn has_read_tool(st: &AppState, config: &IntegrationConfig) -> Option<bool> {
+    st.integrations.tools_cache.get(&config.id).map(|tools| tools.iter().any(|tool| is_read_tool(config, tool)))
+}
+
+/// Se a rodada do Assistente lê esta integração: o estado do login e `reads`. `reads` é `Ok(true)` só para a
+/// ligada, fora de projeto, pronta (`Ready`) e com ferramenta só de leitura; `Err` quando não deu para saber
+/// (cofre ilegível, última chamada falhou, ferramentas ilegíveis) e quando o login que já valeu venceu (`AuthExpired`). As ferramentas vêm do cache e, sem ele, da descoberta,
+/// que o preenche: é o que a rodada faz (`discover_tools_checked`), então o ✓ da tela e o liga-sozinho dizem o mesmo
+/// que ela. Só a pronta sem cache fala com o servidor da integração.
+/// `discover` falso fica no cache: o `GET /api/assistant` (também chamado pelos peers) não espera o servidor da integração.
+pub(crate) async fn assistant_reads(st: &AppState, config: &IntegrationConfig, discover: bool) -> (Result<IntegrationStatus, String>, Result<bool, String>) {
+    let status = integration_status(st, config).await;
+    if let Err(reason) = &status {
+        tracing::warn!(code = "assistant_integration_secrets_unreadable", integration = %config.id, "{reason}");
+    }
+    if !config.enabled || !config.projects.is_empty() {
+        return (status, Ok(false));
+    }
+    let reads = match &status {
+        // As ferramentas ficam descobertas depois que o login cai: sem login válido, a rodada não lê nada.
+        Ok(IntegrationStatus::Ready) => match has_read_tool(st, config) {
+            Some(readable) => Ok(readable),
+            None if !discover => Ok(false),
+            None => match st.integrations.clients.list_tools(&config.id).await {
+                Ok(tools) => Ok(tools.iter().any(|tool| is_read_tool(config, tool))),
+                Err(error) => {
+                    tracing::warn!(code = "assistant_tools_unreadable", integration = %config.id, ?error, "ferramentas da integração ilegíveis");
+                    Err(format!("ferramentas de {} ilegíveis", config.id))
+                }
+            },
+        },
+        // A pronta cuja última chamada falhou pode voltar sozinha: com `discover`, uma descoberta confere. Sem ela, o erro
+        // guardado (que não expira) prenderia o liga-sozinho até alguém testar a integração de novo. A descoberta que
+        // passa não apaga o erro: ele pode ser de uma ferramenta que segue quebrada, e o estado mostrado ficaria indo e voltando.
+        Ok(IntegrationStatus::Error) if discover => match st.integrations.clients.list_tools(&config.id).await {
+            Ok(tools) => {
+                still_failing(&config.id, false);
+                Ok(tools.iter().any(|tool| is_read_tool(config, tool)))
+            }
+            Err(error) => {
+                if still_failing(&config.id, true) {
+                    tracing::warn!(code = "assistant_integration_still_failing", integration = %config.id, ?error, "a integração segue falhando");
+                } else {
+                    tracing::debug!(integration = %config.id, ?error, "a integração segue falhando");
+                }
+                Err(format!("a última chamada de {} falhou", config.id))
+            }
+        },
+        Ok(IntegrationStatus::Error) => Err(format!("a última chamada de {} falhou", config.id)),
+        // Já conectada e o login venceu (token que expira de madrugada): o desliga-sozinho não a toma por nunca
+        // conectada, e a rodada diz que o login venceu. Sem login nenhum (`AuthRequired`) segue `Ok(false)`.
+        Ok(IntegrationStatus::AuthExpired) => Err(format!("o login de {} venceu", config.id)),
+        Ok(_) => Ok(false),
+        Err(reason) => Err(reason.clone()),
+    };
+    (status, reads)
+}
+
+/// Marca se a descoberta da integração com erro guardado segue falhando; `true` = a falha é nova. A conferência do
+/// liga-sozinho repete a cada poucos minutos: o aviso sai uma vez por sequência de falhas, não a cada volta.
+fn still_failing(id: &str, failing: bool) -> bool {
+    static FAILING: std::sync::LazyLock<Mutex<HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+    let mut set = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
+    if failing { set.insert(id.to_owned()) } else { set.remove(id) }
 }
 
 /// Garante que integrações marcadas como expiradas localmente não sejam chamadas sem reconexão.
-async fn check_local_auth_state(st: &AppState, config: &IntegrationConfig) -> Result<(), String> {
+pub(crate) async fn check_local_auth_state(st: &AppState, config: &IntegrationConfig) -> Result<(), String> {
     let secrets = st
         .integrations
         .secrets
@@ -325,7 +454,7 @@ pub(super) async fn integrations_list(
     Ok(json!({ "integrations": out }))
 }
 
-async fn discover_tools_checked(
+pub(crate) async fn discover_tools_checked(
     st: &AppState,
     api: &Router,
     integration_id: &str,
@@ -586,7 +715,7 @@ impl Drop for CancelWarningGuard<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_checked_call(
+pub(crate) async fn execute_checked_call(
     st: &AppState,
     api: &Router,
     server_id: &str,
@@ -640,6 +769,11 @@ async fn execute_checked_call(
         discovered.read_only_hint,
         &discovered.name,
     );
+    // O Assistente só lê; a escrita dele vira cartão para o dono aprovar. O `/mcp/assistant/` já recusa antes; esta
+    // segunda conferência fica para quem chegar aqui por outro caminho.
+    if origin == Origin::Assistant && access != ToolAccess::Read {
+        return Err(assistant_read_only(&discovered.name, &config.id));
+    }
 
     let mut waited_for_approval = false;
     match access {
@@ -752,6 +886,47 @@ async fn execute_checked_call(
         }
     }
 
+    let integration_id = config.id.clone();
+    let output = admit_and_send(
+        st,
+        api,
+        target_session,
+        config,
+        &discovered,
+        args_value,
+        expected_config_fp,
+        waited_for_approval,
+        from_pinned_alias,
+        external_started,
+    )
+    .await?;
+    let wrapped = wrap_external_result(&integration_id, &output.text);
+    if output.is_error {
+        Ok(CallToolResult::error(vec![ContentBlock::text(wrapped)]))
+    } else {
+        Ok(CallToolResult::success(vec![ContentBlock::text(wrapped)]))
+    }
+}
+
+/// Admissão e envio de uma chamada cuja aprovação já foi decidida (`approved`): revalida o que pode ter
+/// mudado desde a leitura (compartilhamento, `enabled`, fixação, destino, projeto e política) e repete a
+/// conferência presa à trava da integração, logo antes do envio. Chamam a `integration_call`, depois do
+/// pedido de aprovação, e o Aprovar do cartão do Assistente, em que o clique do dono é a aprovação.
+/// `external_started` vira `true` quando o pedido sai para o servidor externo: erro depois disso tem efeito
+/// remoto desconhecido.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_and_send(
+    st: &AppState,
+    api: &Router,
+    target_session: Option<&str>,
+    mut config: IntegrationConfig,
+    tool: &DiscoveredTool,
+    args_value: Value,
+    expected_config_fp: [u8; 32],
+    approved: bool,
+    from_pinned_alias: bool,
+    external_started: Arc<AtomicBool>,
+) -> Result<McpCallOutput, SendError> {
     check_local_auth_state(st, &config).await?;
 
     // Revalidação obrigatória na admissão de todo envio (com ou sem cartão): impede TOCTOU de
@@ -761,42 +936,42 @@ async fn execute_checked_call(
     }
     config = load_integration(st, &config.id)?;
     if !config.enabled {
-        return Err(format!(
+        return Err(SendError::Stale(format!(
             "integration_disabled: integração '{}' está desabilitada",
             config.id
-        ));
+        )));
     }
     if from_pinned_alias && !config.pinned {
-        return Err(format!(
+        return Err(SendError::Other(format!(
             "integration_unpinned: integração '{}' foi desafixada; use integration_call",
             config.id
-        ));
+        )));
     }
     if config_fingerprint(&config) != expected_config_fp {
-        return Err(format!(
+        return Err(SendError::Stale(format!(
             "integration_config_changed: o destino ou autenticação da integração '{}' mudou; tente novamente",
             config.id
-        ));
+        )));
     }
     ensure_project_allowed(st, &config, target_session).await?;
     let admitted_access = classify_tool_access(
         config.policy,
         &config.allowed_tools,
-        discovered.read_only_hint,
-        &discovered.name,
+        tool.read_only_hint,
+        &tool.name,
     );
     match admitted_access {
         ToolAccess::Blocked => {
-            return Err(format!(
+            return Err(SendError::Stale(format!(
                 "integration_read_only: a integração '{}' está em modo somente leitura e bloqueia a ferramenta '{}'",
-                config.id, discovered.name
-            ));
+                config.id, tool.name
+            )));
         }
-        ToolAccess::AskWrite if !waited_for_approval => {
-            return Err(format!(
+        ToolAccess::AskWrite if !approved => {
+            return Err(SendError::Other(format!(
                 "integration_approval_required: a permissão de '{}' na integração '{}' mudou e exige nova aprovação",
-                discovered.name, config.id
-            ));
+                tool.name, config.id
+            )));
         }
         ToolAccess::Read | ToolAccess::AllowedAlways | ToolAccess::AskWrite => {}
     }
@@ -804,20 +979,20 @@ async fn execute_checked_call(
     let mut cancel_guard = CancelWarningGuard {
         st,
         integration_id: config.id.clone(),
-        tool: discovered.name.clone(),
+        tool: tool.name.clone(),
         started: external_started.clone(),
         armed: true,
     };
-    let guard_rejection = Arc::new(std::sync::Mutex::new(None::<String>));
+    let guard_rejection = Arc::new(std::sync::Mutex::new(None::<SendError>));
     let guard_rejection_cb = Arc::clone(&guard_rejection);
     let guard_id = config.id.clone();
-    let guard_tool = discovered.clone();
+    let guard_tool = tool.clone();
     let call_result = st
         .integrations
         .clients
         .call_tool_guarded(
             &config.id,
-            &discovered.name,
+            &tool.name,
             args_value,
             Some(expected_config_fp),
             Some(external_started),
@@ -826,7 +1001,7 @@ async fn execute_checked_call(
                 let guard_id = guard_id.clone();
                 let guard_tool = guard_tool.clone();
                 async move {
-                    let check: Result<tokio::sync::OwnedMutexGuard<()>, String> = async {
+                    let check: Result<tokio::sync::OwnedMutexGuard<()>, SendError> = async {
                         // Sincroniza a admissão com mutações administrativas (`PATCH`/`DELETE`/`AllowAlways`)
                         // mantendo a trava até a requisição entrar na fila do transporte.
                         let admin_guard = st.integrations.lock_integration(&guard_id).await;
@@ -845,22 +1020,22 @@ async fn execute_checked_call(
                         }
                         let fresh = load_integration(st, &guard_id)?;
                         if !fresh.enabled {
-                            return Err(format!(
+                            return Err(SendError::Stale(format!(
                                 "integration_disabled: integração '{}' está desabilitada",
                                 fresh.id
-                            ));
+                            )));
                         }
                         if from_pinned_alias && !fresh.pinned {
-                            return Err(format!(
+                            return Err(SendError::Other(format!(
                                 "integration_unpinned: integração '{}' foi desafixada; use integration_call",
                                 fresh.id
-                            ));
+                            )));
                         }
                         if config_fingerprint(&fresh) != expected_config_fp {
-                            return Err(format!(
+                            return Err(SendError::Stale(format!(
                                 "integration_config_changed: o destino ou autenticação da integração '{}' mudou; tente novamente",
                                 fresh.id
-                            ));
+                            )));
                         }
                         match classify_tool_access(
                             fresh.policy,
@@ -868,14 +1043,14 @@ async fn execute_checked_call(
                             guard_tool.read_only_hint,
                             &guard_tool.name,
                         ) {
-                            ToolAccess::Blocked => Err(format!(
+                            ToolAccess::Blocked => Err(SendError::Stale(format!(
                                 "integration_read_only: a ferramenta '{}' da integração '{}' exige escrita e a política atual é somente leitura",
                                 guard_tool.name, fresh.id
-                            )),
-                            ToolAccess::AskWrite if !waited_for_approval => Err(format!(
+                            ))),
+                            ToolAccess::AskWrite if !approved => Err(SendError::Other(format!(
                                 "integration_approval_required: a permissão de '{}' na integração '{}' mudou e exige nova aprovação",
                                 guard_tool.name, fresh.id
-                            )),
+                            ))),
                             ToolAccess::Read | ToolAccess::AllowedAlways | ToolAccess::AskWrite => {
                                 Ok(admin_guard)
                             }
@@ -884,9 +1059,10 @@ async fn execute_checked_call(
                     .await;
                     match check {
                         Ok(admin_guard) => Ok(admin_guard),
-                        Err(msg) => {
+                        Err(error) => {
+                            let msg = error.message().to_owned();
                             *guard_rejection.lock().unwrap_or_else(PoisonError::into_inner) =
-                                Some(msg.clone());
+                                Some(error);
                             Err(ClientError::Protocol(msg))
                         }
                     }
@@ -910,7 +1086,7 @@ async fn execute_checked_call(
                 shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS)
                     .await?;
             }
-            return Err(map_client_error(st, &config.id, err));
+            return Err(SendError::Other(map_client_error(st, &config.id, err)));
         }
     };
     st.integrations.clear_error(&config.id);
@@ -920,12 +1096,7 @@ async fn execute_checked_call(
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
     }
 
-    let wrapped = wrap_external_result(&config.id, &output.text);
-    if output.is_error {
-        Ok(CallToolResult::error(vec![ContentBlock::text(wrapped)]))
-    } else {
-        Ok(CallToolResult::success(vec![ContentBlock::text(wrapped)]))
-    }
+    Ok(output)
 }
 
 pub(super) async fn list_pinned_tools(
@@ -1226,7 +1397,7 @@ async fn resolve_approval_session_key(
     truncate_preview_chars(&format!("session:{}", caller_name.replace('\0', "")), 256)
 }
 
-fn map_registry_error(err: RegistryError) -> String {
+pub(crate) fn map_registry_error(err: RegistryError) -> String {
     match err {
         RegistryError::Validation(v) => format!("integration_invalid: {v}"),
         RegistryError::AlreadyExists(id) => {
@@ -1244,7 +1415,7 @@ fn map_registry_error(err: RegistryError) -> String {
     }
 }
 
-fn map_secret_store_error(err: SecretStoreError) -> String {
+pub(crate) fn map_secret_store_error(err: SecretStoreError) -> String {
     match err {
         SecretStoreError::InvalidId => {
             "integration_invalid: identificador de integração inválido".into()

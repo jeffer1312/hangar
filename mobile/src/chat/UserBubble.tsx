@@ -2,8 +2,8 @@ import { memo, useMemo, useState, type ReactNode, type Ref } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InlineText } from './InlineText';
-import { ImageThumb, type MediaItem } from './ImageThumb';
-import { FileCard } from './FileCard';
+import type { MediaItem } from './ImageThumb';
+import { AttachmentGallery, uploadedMedia } from './AttachmentGallery';
 import { fileKind, hasContextRefs, parseImageMessage, parsePeerMessage, parseRealtimeDelegation, transcriptImageUrlNative, uploadUrlNative, userMessageFiles, fileAuthHeader, type QuoteRef } from '@hangar/core';
 import { ContextRefView } from './ContextRefView';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -11,7 +11,6 @@ import { BubbleActions } from './BubbleActions';
 import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
 import { useRouteBase } from '../net/routeBase';
-import { thumbWidthFor } from './thumbs';
 
 // Bolha do usuário: pequena, à direita, no fundo superficie(0.8) — o mesmo degrau da bolha do nativo,
 // e por isso acompanha Transparência e Solidez. Se parseImageMessage(text) não nulo → legenda +
@@ -60,16 +59,9 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
   useRouteBase(server);
   const videos = attached?.videos ?? [];
   const otherFiles = parsed?.files.filter((f) => fileKind(f) !== 'video') ?? [];
+  const uploadUrl = (fn: string, width?: number) => uploadUrlNative(sessionName!, fn, server ?? undefined, width);
   const galeria: MediaItem[] = hasImages && server ? [
-    ...videos.map((fn): MediaItem => ({ uri: uploadUrlNative(sessionName!, fn, server), headers: fileAuthHeader(server), name: fn, kind: 'video' })),
-    ...filenames.map((fn): MediaItem => {
-      const width = thumbWidthFor(fn);
-      return {
-        uri: uploadUrlNative(sessionName!, fn, server),
-        thumbUri: width ? uploadUrlNative(sessionName!, fn, server, width) : undefined,
-        headers: fileAuthHeader(server), name: fn, kind: 'image',
-      };
-    }),
+    ...uploadedMedia(videos, filenames, uploadUrl, fileAuthHeader(server)),
     ...(doTerminal ? Array.from({ length: imageCount }, (_, i): MediaItem => ({
       uri: transcriptImageUrlNative(sessionName!, eventId!, i, server), headers: fileAuthHeader(server), name: m.anexos_imagem_enviada(), kind: 'image',
     })) : []),
@@ -126,28 +118,20 @@ export const UserBubble = memo(function UserBubble({ text, sessionName, serverId
       {caption ? <InlineText {...linkProps} style={[styles.txt, { color: theme.tokens.text.primary }]}>{caption}</InlineText> : null}
       <Text style={[styles.txt, { color: theme.tokens.status.error }]} accessibilityRole="alert">{m.chat_servidor_removido()}</Text>
     </>, caption || body);
-    // Anexo que não é foto (`📎 arquivo:`): o card de download, embaixo das miniaturas.
-    const cards = otherFiles.map((f) => (
-      <FileCard key={f} uri={uploadUrlNative(sessionName!, f, server)} headers={authHeaders} name={f} />
-    ));
     // galeria vazia = foto única absorvida como anexo real: mostra só a legenda, ou o texto original
-    if (galeria.length === 0 && cards.length === 0) {
+    if (galeria.length === 0 && otherFiles.length === 0) {
       const display = caption || body;
       return bolha(renderCaption(display), display);
     }
     return bolha(
       <>
         {caption ? renderCaption(caption) : null}
-        {galeria.length ? <View style={styles.thumbs}>
-          {/* A URI muda com a rota (LAN ↔ Tailscale); como chave, remontaria a miniatura e fecharia o visor. */}
-          {galeria.map((_, i) => <ImageThumb key={i} items={galeria} index={i} style={styles.thumb}
-            galleryKey={eventId ? `${eventId}#${i}` : undefined} />)}
-        </View> : null}
-        {cards}
+        {/* Anexo que não é foto (`📎 arquivo:`): o card de download, embaixo das miniaturas. */}
+        <AttachmentGallery media={galeria} files={otherFiles} url={uploadUrl} headers={authHeaders} galleryKey={eventId} />
       </>,
       caption || body,
       false,
-      cards.length > 0,
+      otherFiles.length > 0,
     );
   }
 
@@ -179,15 +163,4 @@ const styles = StyleSheet.create((theme) => ({
   voiceLabel: { fontWeight: theme.base.weight.semibold, fontSize: theme.base.text.sm },
   peerChip: { alignSelf: 'flex-start', borderWidth: 1, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5] },
   detailsButton: { minHeight: 44, justifyContent: 'center' },
-  thumbs: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: theme.base.space[2],
-  },
-  thumb: {
-    width: 96,
-    height: 96,
-    borderRadius: theme.base.radius.md,
-    backgroundColor: superficie(theme, 0.8),
-  },
 }));

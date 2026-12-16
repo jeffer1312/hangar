@@ -1190,6 +1190,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-assistant"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "hangar-api",
+ "hangar-core",
+ "hangar-scheduled-tasks",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-auth"
 version = "0.1.0"
 dependencies = [
@@ -2414,6 +2431,7 @@ dependencies = [
  "hangar-antigravity",
  "hangar-api",
  "hangar-archive-resume",
+ "hangar-assistant",
  "hangar-auth",
  "hangar-auto-continue",
  "hangar-bench",

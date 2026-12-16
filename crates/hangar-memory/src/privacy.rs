@@ -1,4 +1,4 @@
-//! A mesma vida não pode receber memória privada e ser publicada para terceiros.
+//! A sessão do convidado fica fora da memória privada do dono.
 use std::path::Path;
 
 use hangar_core::fs::{atomic_write, lock_file};
@@ -191,20 +191,6 @@ pub fn excluded(home: &Path, identity: Identity<'_>) -> bool {
         .unwrap_or(true)
 }
 
-/// A origem já está parada. A trava espera uma entrega de contexto iniciada antes da parada.
-///
-/// # Errors
-/// Recusa a transferência se houver memória privada ou não for possível conferir a identidade.
-pub fn check_transfer(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
-    locked(home, || {
-        let ids = targets(home, identity, false)?;
-        if marked(home, "disclosed", &ids)? {
-            return Err(Error::Conflict);
-        }
-        Ok(())
-    })
-}
-
 /// Chamar sob a trava de acesso, antes de devolver uma nota ao agente.
 ///
 /// # Errors
@@ -217,21 +203,27 @@ pub fn disclose(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
     mark(home, "disclosed", &ids)
 }
 
-/// Registra a exclusão de uma conversa já sob a trava de acesso.
+/// A conversa que chega de outra máquina do dono pode ter recebido memória lá: entra marcada.
 ///
 /// # Errors
-/// Uma conversa com conteúdo privado nunca admite convidados.
-pub fn exclude_locked(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
-    let ids = targets(home, identity, true)?;
-    if marked(home, "disclosed", &ids)? {
-        return Err(Error::Conflict);
-    }
-    mark(home, "excluded", &ids)
+/// Recusa sem identidade verificável ou sem gravar a marca.
+pub fn mark_disclosed(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
+    std::fs::create_dir_all(home.join("memory"))?;
+    locked(home, || mark(home, "disclosed", &targets(home, identity, true)?))
 }
 
-/// Uma conversa que recebeu dados privados não admite convidados.
-pub fn share(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
-    locked(home, || exclude_locked(home, identity))
+/// A sessão do convidado não recebe a memória privada do dono, e ele não leva conversa que já a recebeu.
+///
+/// # Errors
+/// Recusa uma conversa que recebeu memória privada ou sem identidade verificável.
+pub fn exclude_guest_session(home: &Path, identity: Identity<'_>) -> Result<(), Error> {
+    locked(home, || {
+        let ids = targets(home, identity, true)?;
+        if marked(home, "disclosed", &ids)? {
+            return Err(Error::Conflict);
+        }
+        mark(home, "excluded", &ids)
+    })
 }
 
 #[cfg(test)]
@@ -260,18 +252,18 @@ mod tests {
         settings::set(dir, true).unwrap();
         let first = identity("alpha", "t:5", Some("alpha-key"), Some("sid1"));
         disclose(dir, first).unwrap();
-        assert!(share(dir, identity("beta", "t:5", Some("beta-key"), Some("sid2"))).is_ok());
-        assert!(share(dir, identity("alpha", "k:alpha-key", None, None)).is_err());
+        assert!(exclude_guest_session(dir, identity("beta", "t:5", Some("beta-key"), Some("sid2"))).is_ok());
+        assert!(exclude_guest_session(dir, identity("alpha", "k:alpha-key", None, None)).is_err());
         assert!(private_conversation(dir, "sid1"));
         bind(dir, identity("new", "k:other", None, Some("sid1"))).unwrap();
         settings::set(dir, false).unwrap();
         assert!(matches!(
-            share(dir, identity("new", "k:other", None, None)),
+            exclude_guest_session(dir, identity("new", "k:other", None, None)),
             Err(Error::Conflict)
         ));
         let next = identity("alpha", "t:5", Some("clean"), Some("sid3"));
         bind(dir, next).unwrap();
-        assert!(share(dir, next).is_ok());
+        assert!(exclude_guest_session(dir, next).is_ok());
         assert!(!private_conversation(dir, "sid3"));
     }
 
@@ -280,11 +272,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let original = identity("chat", "t:5", Some("first"), Some("sid"));
-        share(dir, original).unwrap();
+        exclude_guest_session(dir, original).unwrap();
         assert!(!dir.join("memory").exists());
         settings::set(dir, true).unwrap();
         bind(dir, original).unwrap();
-        share(dir, Identity::life("chat", "t:5")).unwrap();
+        exclude_guest_session(dir, Identity::life("chat", "t:5")).unwrap();
         let resumed = identity("again", "k:fresh", Some("fresh"), Some("sid"));
         assert!(excluded(dir, resumed));
         assert!(disclose(dir, resumed).is_err());
@@ -303,17 +295,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let session = |life| Identity::life("test", life);
-        share(home, session("k:old")).unwrap();
+        exclude_guest_session(home, session("k:old")).unwrap();
         assert!(!home.join("memory").exists());
         settings::set(home, true).unwrap();
-        share(home, session("k:shared")).unwrap();
+        exclude_guest_session(home, session("k:shared")).unwrap();
         assert!(summary::excluded(home, "k:shared"));
         assert!(disclose(home, session("k:shared")).is_err());
         disclose(home, session("k:private")).unwrap();
-        assert!(share(home, session("k:private")).is_err());
+        assert!(exclude_guest_session(home, session("k:private")).is_err());
         settings::set(home, false).unwrap();
-        assert!(share(home, session("k:private")).is_err());
-        share(home, session("k:new")).unwrap();
+        assert!(exclude_guest_session(home, session("k:private")).is_err());
+        exclude_guest_session(home, session("k:new")).unwrap();
     }
 
     #[test]
@@ -326,7 +318,19 @@ mod tests {
         disclose(dir, identity("chat", "t:19", None, Some(&stem))).unwrap();
         assert!(private_conversation(dir, sid));
         assert!(matches!(
-            share(dir, Identity::life("chat", "t:19")),
+            exclude_guest_session(dir, Identity::life("chat", "t:19")),
+            Err(Error::Conflict)
+        ));
+    }
+
+    #[test]
+    fn a_conversation_moved_in_is_kept_from_guests_even_without_memory_here() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        mark_disclosed(dir, identity("chat", "", Some("moved-key"), Some("sid9"))).unwrap();
+        assert!(private_conversation(dir, "sid9"));
+        assert!(matches!(
+            exclude_guest_session(dir, Identity::life("chat", "k:moved-key")),
             Err(Error::Conflict)
         ));
     }

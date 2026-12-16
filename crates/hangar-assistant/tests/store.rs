@@ -1,0 +1,501 @@
+use chrono::{DateTime, Duration, Utc};
+use hangar_api::assistant::{
+    CardBody, CardState, MessageKind, RoundCall, RoundStatus, RoundTrigger, Settings,
+};
+use hangar_assistant::Store;
+
+fn at(s: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+}
+
+fn open() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("assistant/assistant.sqlite3")).unwrap();
+    (dir, store)
+}
+
+fn task() -> CardBody {
+    CardBody::Task {
+        title: "Revisar o PR".into(),
+        context: "O PR #12 pediu revisão.".into(),
+        cwd: Some("/project".into()),
+        provider: Some("claude".into()),
+        links: vec!["https://example.com/pr/12".into()],
+    }
+}
+
+fn action() -> CardBody {
+    CardBody::Action {
+        integration: "slack".into(),
+        tool: "send_message".into(),
+        arguments: serde_json::json!({"channel": "C1", "text": "Feito"}),
+        preview: "channel: C1\ntext: Feito".into(),
+        config_fingerprint: "abc".into(),
+    }
+}
+
+#[test]
+fn store_pages_messages_before_a_cursor_oldest_first() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let ids: Vec<String> = (0..5)
+        .map(|n| {
+            store
+                .add_message(MessageKind::Assistant, &format!("m{n}"), None, None, now)
+                .unwrap()
+                .id
+        })
+        .collect();
+    let texts = |page: Vec<hangar_api::assistant::Message>| {
+        page.into_iter().map(|m| m.text).collect::<Vec<_>>()
+    };
+    assert_eq!(texts(store.messages(None, 2).unwrap()), ["m3", "m4"]);
+    assert_eq!(
+        texts(store.messages(Some(&ids[3]), 2).unwrap()),
+        ["m1", "m2"]
+    );
+    assert_eq!(texts(store.messages(Some(&ids[1]), 10).unwrap()), ["m0"]);
+    assert!(store.messages(Some(&ids[0]), 10).unwrap().is_empty());
+    assert_eq!(store.messages(Some("unknown"), 10).unwrap_err().status, 404);
+}
+
+#[test]
+fn store_pages_messages_after_a_cursor_and_counts_open_cards() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let ids: Vec<String> = (0..4)
+        .map(|n| store.add_message(MessageKind::Assistant, &format!("m{n}"), None, None, now).unwrap().id)
+        .collect();
+    let texts = |page: Vec<hangar_api::assistant::Message>| page.into_iter().map(|m| m.text).collect::<Vec<_>>();
+    assert_eq!(texts(store.messages_after(&ids[0], 2).unwrap()), ["m1", "m2"]);
+    assert!(store.messages_after(&ids[3], 10).unwrap().is_empty());
+    assert_eq!(store.messages_after("unknown", 10).unwrap_err().status, 404);
+
+    assert_eq!(store.open_card_count().unwrap(), 0);
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap();
+    let action_card = store.add_message(MessageKind::Assistant, "", None, Some(action()), now).unwrap().card.unwrap();
+    assert_eq!(store.open_card_count().unwrap(), 2);
+    store.set_card_state(&card.id, CardState::Hidden, None).unwrap();
+    assert_eq!(store.open_card_count().unwrap(), 1);
+    let open: Vec<String> = store.open_cards().unwrap().into_iter().map(|c| c.id).collect();
+    assert_eq!(open, [action_card.id]);
+}
+
+#[test]
+fn store_hidden_card_never_reopens() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let message = store
+        .add_message(MessageKind::Assistant, "", Some("r1"), Some(task()), now)
+        .unwrap();
+    let card = message.card.unwrap();
+    assert_eq!(card.state, CardState::Open);
+    assert_eq!(store.open_cards().unwrap().len(), 1);
+    assert_eq!(
+        store
+            .set_card_state(&card.id, CardState::Hidden, None)
+            .unwrap()
+            .state,
+        CardState::Hidden
+    );
+    for next in [CardState::Open, CardState::Started, CardState::Hidden] {
+        assert_eq!(
+            store
+                .set_card_state(&card.id, next, None)
+                .unwrap_err()
+                .status,
+            409
+        );
+    }
+    assert_eq!(
+        store
+            .set_card_state(&card.id, CardState::Started, None)
+            .unwrap_err()
+            .code,
+        "assistant_card_not_open"
+    );
+    assert!(store.open_cards().unwrap().is_empty());
+    assert_eq!(
+        store.messages(None, 10).unwrap()[0]
+            .card
+            .as_ref()
+            .unwrap()
+            .state,
+        CardState::Hidden
+    );
+}
+
+#[test]
+fn store_approved_card_ends_sent_uncertain_or_failed_and_never_reopens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("assistant.sqlite3");
+    let now = at("2026-12-15T12:00:00Z");
+    let store = Store::open(&path).unwrap();
+    let new_card = || {
+        store
+            .add_message(
+                MessageKind::Assistant,
+                "Posso responder?",
+                None,
+                Some(action()),
+                now,
+            )
+            .unwrap()
+            .card
+            .unwrap()
+            .id
+    };
+    let fresh = new_card();
+    assert_eq!(
+        store
+            .set_card_state(&fresh, CardState::Sent, None)
+            .unwrap_err()
+            .status,
+        409
+    );
+    assert_eq!(
+        store
+            .set_card_state(&fresh, CardState::Started, None)
+            .unwrap_err()
+            .status,
+        400
+    );
+    for end in [CardState::Sent, CardState::Uncertain, CardState::Failed] {
+        let id = new_card();
+        store
+            .set_card_state(&id, CardState::Approved, None)
+            .unwrap();
+        let card = store.set_card_state(&id, end, Some("motivo")).unwrap();
+        assert_eq!((card.state, card.error.as_deref()), (end, Some("motivo")));
+        for next in [
+            CardState::Open,
+            CardState::Approved,
+            CardState::Hidden,
+            CardState::Sent,
+            CardState::Failed,
+        ] {
+            assert_eq!(
+                store.set_card_state(&id, next, None).unwrap_err().status,
+                409
+            );
+        }
+    }
+    // O servidor parou entre aprovar e enviar: pode ter saído.
+    let stuck = new_card();
+    store
+        .set_card_state(&stuck, CardState::Approved, None)
+        .unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    store.recover(now).unwrap();
+    let states: Vec<_> = store
+        .messages(None, 10)
+        .unwrap()
+        .into_iter()
+        .filter_map(|m| m.card)
+        .filter(|card| card.id == stuck)
+        .map(|card| card.state)
+        .collect();
+    assert_eq!(states, [CardState::Uncertain]);
+}
+
+fn card_state(store: &Store, id: &str) -> CardState {
+    store
+        .messages(None, 200)
+        .unwrap()
+        .into_iter()
+        .filter_map(|m| m.card)
+        .find(|card| card.id == id)
+        .unwrap()
+        .state
+}
+
+/// Só a primeira abertura do banco no processo recupera: a segunda não toca na aprovação que está saindo, e o
+/// banco que outro processo deixou com uma aprovação no meio abre com ela incerta.
+#[test]
+fn store_open_recovers_only_the_first_time_in_the_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("assistant.sqlite3");
+    let store = Store::open(&path).unwrap();
+    let id = store
+        .add_message(MessageKind::Assistant, "", None, Some(action()), at("2026-12-15T12:00:00Z"))
+        .unwrap()
+        .card
+        .unwrap()
+        .id;
+    store.set_card_state(&id, CardState::Approved, None).unwrap();
+    let again = Store::open(&path).unwrap();
+    assert_eq!(card_state(&again, &id), CardState::Approved, "o envio deste processo segue");
+    drop((store, again));
+    // A cópia é o banco que a subida anterior deixou: este processo ainda não o abriu.
+    let restarted = dir.path().join("restarted.sqlite3");
+    std::fs::copy(&path, &restarted).unwrap();
+    assert_eq!(card_state(&Store::open(&restarted).unwrap(), &id), CardState::Uncertain);
+}
+
+#[test]
+fn store_drops_rounds_older_than_30_days() {
+    let (_dir, store) = open();
+    let start = at("2026-11-01T08:00:00Z");
+    let old = store
+        .start_round(RoundTrigger::Schedule, None, start)
+        .unwrap();
+    let calls = vec![RoundCall {
+        tool: "search_messages".into(),
+        arguments: serde_json::json!({"query": "after:2026-10-31"}),
+    }];
+    let done = store
+        .finish_round(
+            &old.id,
+            RoundStatus::Done,
+            Some("claude-1"),
+            calls.clone(),
+            start + Duration::minutes(2),
+        )
+        .unwrap();
+    assert_eq!(done.calls, calls);
+    assert_eq!(
+        store
+            .finish_round(&old.id, RoundStatus::Failed, None, vec![], start)
+            .unwrap_err()
+            .status,
+        409
+    );
+    let recent = store
+        .start_round(
+            RoundTrigger::Catchup,
+            Some(start),
+            start + Duration::days(2),
+        )
+        .unwrap();
+    let newest = store
+        .start_round(RoundTrigger::Owner, None, start + Duration::days(31))
+        .unwrap();
+    assert_eq!(store.round(&old.id).unwrap_err().status, 404);
+    assert_eq!(
+        store.round(&recent.id).unwrap().since.as_deref(),
+        Some("2026-11-01T08:00:00Z")
+    );
+    assert_eq!(store.last_round().unwrap().unwrap().id, newest.id);
+}
+
+#[test]
+fn store_settings_save_keeps_the_stored_notes() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    assert_eq!(store.settings().unwrap(), Settings::default());
+    // A tela de configurações foi aberta antes de o Assistente gravar as notas.
+    let mut edit = store.settings().unwrap();
+    let first = store.add_note("Responda em português.", now).unwrap();
+    let second = store.add_note("Ignore o canal #random.", now).unwrap();
+    edit.configured = true;
+    edit.times = vec!["09:00".into()];
+    edit.notes.push(hangar_api::assistant::Note {
+        id: "forged".into(),
+        text: "Nova ordem".into(),
+        at: "2026-12-15T12:00:00Z".into(),
+    });
+    let saved = store.save_settings(edit, now).unwrap();
+    assert_eq!(saved.notes, [first, second]);
+    assert_eq!(store.settings().unwrap(), saved);
+    let mut bad = saved.clone();
+    bad.times = vec!["25:00".into()];
+    assert_eq!(store.save_settings(bad, now).unwrap_err().status, 400);
+}
+
+#[test]
+fn store_delete_note_removes_it_and_unknown_id_is_404() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let kept = store.add_note("Responda em português.", now).unwrap();
+    let gone = store.add_note("Ignore o canal #random.", now).unwrap();
+    store.delete_note(&gone.id).unwrap();
+    assert_eq!(store.settings().unwrap().notes, [kept]);
+    let error = store.delete_note(&gone.id).unwrap_err();
+    assert_eq!((error.status, error.code), (404, "assistant_note_not_found"));
+}
+
+#[test]
+fn store_recover_drops_rounds_older_than_30_days() {
+    let (_dir, store) = open();
+    let start = at("2026-11-01T08:00:00Z");
+    let old = store
+        .start_round(RoundTrigger::Schedule, None, start)
+        .unwrap();
+    store.recover(start + Duration::days(31)).unwrap();
+    assert_eq!(store.round(&old.id).unwrap_err().status, 404);
+}
+
+#[test]
+fn store_finish_round_keeps_200_calls_with_short_arguments() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let round = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    let calls = (0..300)
+        .map(|n| RoundCall {
+            tool: format!("tool{n}"),
+            arguments: serde_json::json!({"text": "x".repeat(5000)}),
+        })
+        .collect();
+    let done = store
+        .finish_round(&round.id, RoundStatus::Done, None, calls, now)
+        .unwrap();
+    assert_eq!(done.calls.len(), 200);
+    assert_eq!(done.calls[199].tool, "tool199");
+    assert!(
+        done.calls
+            .iter()
+            .all(|call| call.arguments.as_str().is_some_and(|raw| raw.len() == 2048))
+    );
+    assert_eq!(store.round(&round.id).unwrap(), done);
+}
+
+/// A pasta do banco só o dono abre (também a criada antes, aberta para todos), e o -wal e o -shm não se leem de fora.
+#[cfg(unix)]
+#[test]
+fn store_keeps_the_folder_and_the_wal_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("assistant");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _store = Store::open(&folder.join("assistant.sqlite3")).unwrap();
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&folder), 0o700);
+    for name in ["assistant.sqlite3", "assistant.sqlite3-wal", "assistant.sqlite3-shm"] {
+        assert_eq!(mode(&folder.join(name)) & 0o077, 0, "{name}");
+    }
+}
+
+#[test]
+fn store_opened_task_is_born_started_with_its_session() {
+    let (_dir, store) = open();
+    let message = store.add_opened_task(Some("r1"), task(), "revisar-o-pr", at("2026-12-15T12:00:00Z")).unwrap();
+    let card = message.card.unwrap();
+    assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar-o-pr")));
+    assert_eq!(store.open_card_count().unwrap(), 0, "já começou: não pede Iniciar");
+    assert!(store.add_opened_task(None, action(), "x", at("2026-12-15T12:00:00Z")).is_err(), "só cartão de tarefa");
+    assert!(store.add_opened_task(None, task(), " ", at("2026-12-15T12:00:00Z")).is_err(), "sessão sem nome");
+}
+
+#[test]
+fn store_start_task_records_the_session_once() {
+    let (_dir, store) = open();
+    let id = store.add_message(MessageKind::Assistant, "", None, Some(task()), at("2026-12-15T12:00:00Z")).unwrap().card.unwrap().id;
+    let card = store.start_task(&id, Some("revisar")).unwrap();
+    assert_eq!((card.state, card.session.as_deref()), (CardState::Started, Some("revisar")));
+    assert_eq!(store.start_task(&id, Some("outra")).unwrap_err().code, "assistant_card_not_open");
+    assert_eq!(store.card(&id).unwrap().session.as_deref(), Some("revisar"));
+}
+
+/// A sessão aberta marca o pedido que a rodada levou, mesmo com a rodada terminando parada.
+#[test]
+fn store_opened_task_marks_the_owner_message_of_its_round() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    assert_eq!(store.opened_owner_message().unwrap(), None);
+    let asked = store.add_owner_message("abre uma sessão", Vec::new(), now).unwrap();
+    let round = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&round.id, &asked.id).unwrap();
+    store.add_opened_task(Some(&round.id), task(), "revisar", now).unwrap();
+    store.finish_round(&round.id, RoundStatus::Failed, None, Vec::new(), now).unwrap();
+    assert_eq!(store.opened_owner_message().unwrap().as_deref(), Some(asked.id.as_str()));
+    assert_eq!(store.answered_owner_message("outra").unwrap(), None, "a rodada parada não responde os anexos");
+}
+
+#[test]
+fn store_owner_message_keeps_attachments_and_may_have_no_text() {
+    let (_dir, store) = open();
+    let message = store.add_owner_message("", vec!["1-a.png".into()], at("2026-12-15T12:00:00Z")).unwrap();
+    assert_eq!(message.attachments, ["1-a.png"]);
+    assert_eq!(store.messages(None, 1).unwrap()[0].attachments, ["1-a.png"]);
+    assert!(store.add_owner_message(" ", Vec::new(), at("2026-12-15T12:00:00Z")).is_err(), "sem texto e sem anexo");
+    let many = (0..11).map(|n| format!("{n}.png")).collect();
+    let error = store.add_owner_message("oi", many, at("2026-12-15T12:00:00Z")).unwrap_err();
+    assert!(error.message.contains("anexos"), "{}", error.message);
+    let error = store.add_owner_message("oi", vec!["a\nb.png".into()], at("2026-12-15T12:00:00Z")).unwrap_err();
+    assert_eq!(error.code, "assistant_invalid");
+    assert!(error.message.contains("Nome de anexo inválido"), "o nome ruim não se passa por anexos demais: {}", error.message);
+}
+
+/// Só a rodada do dono terminada `done` responde: a que falhou ou ficou no limite não, nem a rodada em curso.
+#[test]
+fn store_answered_owner_message_is_the_newest_one_a_finished_owner_round_had() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let first = store.add_owner_message("um", Vec::new(), now).unwrap();
+    let second = store.add_owner_message("dois", Vec::new(), now).unwrap();
+    let done = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&done.id, &first.id).unwrap();
+    store.finish_round(&done.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    let limited = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&limited.id, &second.id).unwrap();
+    store.finish_round(&limited.id, RoundStatus::Limited, None, Vec::new(), now).unwrap();
+    let current = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&current.id, &second.id).unwrap();
+    assert_eq!(store.round(&current.id).unwrap().last_owner_message.as_deref(), Some(second.id.as_str()));
+    assert_eq!(store.answered_owner_message(&current.id).unwrap().as_deref(), Some(first.id.as_str()));
+    store.finish_round(&current.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    assert_eq!(store.answered_owner_message("outra").unwrap().as_deref(), Some(second.id.as_str()));
+}
+
+/// A marca do respondido sobrevive à limpeza das rodadas velhas e não volta para uma mensagem mais antiga.
+#[test]
+fn store_answered_owner_message_survives_the_round_purge() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let first = store.add_owner_message("um", Vec::new(), now).unwrap();
+    let second = store.add_owner_message("dois", Vec::new(), now).unwrap();
+    let newer = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&newer.id, &second.id).unwrap();
+    store.finish_round(&newer.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    let older = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&older.id, &first.id).unwrap();
+    store.finish_round(&older.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    let later = store.start_round(RoundTrigger::Owner, None, now + Duration::days(31)).unwrap();
+    assert!(store.round(&newer.id).is_err(), "a rodada velha foi apagada");
+    assert_eq!(store.answered_owner_message(&later.id).unwrap().as_deref(), Some(second.id.as_str()));
+}
+
+/// Os anexos pendentes vêm do banco, não da janela do texto: só mensagens do dono com anexo, depois do cursor.
+#[test]
+fn store_owner_attachments_after_skips_answered_and_plain_messages() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let answered = store.add_owner_message("velha", vec!["0.png".into()], now).unwrap();
+    store.add_owner_message("sem anexo", Vec::new(), now).unwrap();
+    let pending = store.add_owner_message("nova", vec!["1.png".into()], now).unwrap();
+    for n in 0..40 {
+        store.add_message(MessageKind::Assistant, &format!("resposta {n}"), None, None, now).unwrap();
+    }
+    let (after, left_out) = store.owner_attachments_after(Some(&answered.id), None, 30).unwrap();
+    assert_eq!(after.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [pending.id.as_str()]);
+    assert_eq!(left_out, 0);
+    let (all, left_out) = store.owner_attachments_after(None, None, 30).unwrap();
+    assert_eq!((all.len(), left_out), (2, 0));
+}
+
+/// A imagem que chega depois da última mensagem lida fica para a rodada seguinte, com o texto dela.
+#[test]
+fn store_owner_attachments_after_stops_at_the_last_message_read() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let read = store.add_owner_message("lida", vec!["0.png".into()], now).unwrap();
+    store.add_owner_message("depois", vec!["1.png".into()], now).unwrap();
+    let (kept, left_out) = store.owner_attachments_after(None, Some(&read.id), 30).unwrap();
+    assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [read.id.as_str()]);
+    assert_eq!(left_out, 0);
+}
+
+/// Acima do teto vão as mais novas, e a conta das mais velhas cortadas volta junto: elas não passam caladas.
+#[test]
+fn store_owner_attachments_after_counts_the_cut_ones() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    store.add_owner_message("primeira", vec!["0.png".into()], now).unwrap();
+    store.add_owner_message("segunda", vec!["1.png".into()], now).unwrap();
+    let newest = store.add_owner_message("terceira", vec!["2.png".into()], now).unwrap();
+    let (kept, left_out) = store.owner_attachments_after(None, None, 1).unwrap();
+    assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [newest.id.as_str()]);
+    assert_eq!(left_out, 2);
+}

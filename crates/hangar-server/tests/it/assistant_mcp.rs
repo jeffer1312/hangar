@@ -1,0 +1,393 @@
+//! `/mcp/assistant/`: token da rodada, só leitura nas integrações, cartões conferidos e notas do dono.
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use hangar_api::assistant::{CardBody, RoundTrigger};
+use hangar_integrations::{
+    AuthConfig, IntegrationConfig, MemoryKeyStore, PermissionPolicy, Transport, config_fingerprint,
+    format_arguments_preview,
+};
+use hangar_server::integrations::IntegrationsService;
+use hangar_server::routes::{AppState, router};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::fake::{OWNER, client, config};
+
+/// O MCP de fora: uma ferramenta de leitura e uma de escrita com schema fechado; guarda o que foi chamado.
+#[derive(Clone, Default)]
+struct Upstream {
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl ServerHandler for Upstream {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        let schema = |value: Value| Arc::new(value.as_object().unwrap().clone());
+        let strict = json!({"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"],
+            "additionalProperties": false});
+        Ok(ListToolsResult::with_all_items(vec![
+            Tool::new("read_issues", "Lê issues", schema(json!({"type": "object"})))
+                .with_annotations(ToolAnnotations::new().read_only(true)),
+            Tool::new("create_issue", "Cria issue", schema(strict)).with_annotations(ToolAnnotations::new().read_only(false)),
+        ]))
+    }
+
+    async fn call_tool(&self, request: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        self.calls.lock().unwrap().push(request.name.to_string());
+        Ok(CallToolResponse::Complete(CallToolResult::success(vec![ContentBlock::text("issue 1")])))
+    }
+}
+
+struct Scene {
+    _dir: TempDir,
+    addr: SocketAddr,
+    state: Arc<AppState>,
+    upstream: Upstream,
+    upstream_url: String,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Scene {
+    async fn new() -> Self {
+        let upstream = Upstream::default();
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_url = format!("http://{}/mcp", upstream_listener.local_addr().unwrap());
+        let handler = upstream.clone();
+        let service = StreamableHttpService::new(move || Ok(handler.clone()), LocalSessionManager::default().into(),
+            StreamableHttpServerConfig::default());
+        let upstream_task = tokio::spawn(async move {
+            axum::serve(upstream_listener, Router::new().nest_service("/mcp", service)).await.unwrap();
+        });
+
+        let dir = crate::physical_tempdir();
+        let root = dir.path().to_path_buf();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut cfg = config("127.0.0.1");
+        cfg.listen = addr;
+        let mut state = AppState::new(cfg);
+        state.hangar_dir = root.clone();
+        state.devices = Arc::new(hangar_server::devices::Registry::new(root.join("devices.json")));
+        state.connect_devices = Arc::new(hangar_server::connect::devices::Store::new(root.join("connect"), None));
+        state.integrations = Arc::new(IntegrationsService::with_key_store(&root, Arc::new(MemoryKeyStore::new())));
+        let state = Arc::new(state);
+        let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let server_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { _dir: dir, addr, state, upstream, upstream_url, tasks: vec![upstream_task, server_task] }
+    }
+
+    fn register(&self, id: &str, policy: PermissionPolicy, projects: &[&str]) -> IntegrationConfig {
+        self.state.integrations.registry.create(IntegrationConfig {
+            id: id.into(),
+            name: format!("Integração {id}"),
+            preset: None,
+            enabled: true,
+            transport: Transport::RemoteHttp { url: self.upstream_url.clone(), header_names: Vec::new() },
+            auth: AuthConfig::None,
+            policy,
+            pinned: false,
+            projects: projects.iter().map(|p| (*p).to_owned()).collect(),
+            allowed_tools: BTreeSet::new(),
+            account_label: None,
+            created_at: 1.0,
+            updated_at: 1.0,
+        }).unwrap()
+    }
+
+    fn upstream_calls(&self) -> Vec<String> {
+        self.upstream.calls.lock().unwrap().clone()
+    }
+
+    async fn shutdown(self) {
+        for task in &self.tasks { task.abort(); }
+        self.state.integrations.shutdown().await;
+    }
+}
+
+/// Um cliente MCP da rodada, com o token dela no `Authorization`, como o `--mcp-config` manda.
+struct RoundClient {
+    addr: SocketAddr,
+    token: String,
+    session: Option<String>,
+    next: u64,
+}
+
+impl RoundClient {
+    fn post(&self, body: &Value) -> reqwest::RequestBuilder {
+        let mut req = client().post(format!("http://{}/mcp/assistant/", self.addr)).bearer_auth(&self.token)
+            .header("accept", "application/json, text/event-stream").header("content-type", "application/json")
+            .header("mcp-protocol-version", "2025-06-18");
+        if let Some(session) = &self.session { req = req.header("mcp-session-id", session); }
+        req.body(body.to_string())
+    }
+
+    fn initialize() -> Value {
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": "assistant-round", "version": "0"}}})
+    }
+
+    async fn open(addr: SocketAddr, token: &str) -> Self {
+        let mut round = Self { addr, token: token.to_owned(), session: None, next: 0 };
+        let init = round.post(&Self::initialize()).send().await.unwrap();
+        assert_eq!(init.status(), 200, "a rodada aberta conecta");
+        round.session = init.headers().get("mcp-session-id").map(|v| v.to_str().unwrap().to_owned());
+        let ready = round.post(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).send().await.unwrap();
+        assert_eq!(ready.status(), 202);
+        round
+    }
+
+    async fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments})).await
+    }
+
+    async fn tools(&mut self) -> Vec<String> {
+        let listed = self.request("tools/list", json!({})).await;
+        listed["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let tool = method;
+        self.next += 1;
+        let id = self.next;
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let text = self.post(&body).send().await.unwrap().text().await.unwrap();
+        let answer = text.lines().filter_map(|l| l.strip_prefix("data:"))
+            .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+            .chain(serde_json::from_str::<Value>(&text).ok())
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("sem resposta de {tool}: {text}"));
+        answer["result"].clone()
+    }
+}
+
+fn failure(result: &Value) -> String {
+    assert_eq!(result["isError"], true, "esperava recusa: {result}");
+    result["content"][0]["text"].as_str().unwrap_or_default().to_owned()
+}
+
+fn success(result: &Value) -> Value {
+    assert_ne!(result["isError"], true, "esperava sucesso: {result}");
+    result["structuredContent"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_refuses_missing_owner_and_closed_round_tokens() {
+    let scene = Scene::new().await;
+    let token = scene.state.assistant.begin_round("r1", RoundTrigger::Schedule);
+    assert_eq!(token.len(), 64, "32 bytes aleatórios em hex");
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    success(&round.call("integrations_list", json!({})).await);
+
+    let status = |bearer: Option<&str>| {
+        let mut req = client().post(format!("http://{}/mcp/assistant/", scene.addr))
+            .header("accept", "application/json, text/event-stream").header("content-type", "application/json")
+            .body(RoundClient::initialize().to_string());
+        if let Some(bearer) = bearer { req = req.bearer_auth(bearer); }
+        async move { req.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(status(None).await, 401, "sem token");
+    assert_eq!(status(Some(OWNER)).await, 401, "o bearer do dono não abre o MCP da rodada");
+
+    assert!(scene.state.assistant.end_round("r1").is_some());
+    assert_eq!(status(Some(token.as_str())).await, 401, "token de rodada encerrada");
+    let call = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "integrations_list", "arguments": {}}});
+    assert_eq!(round.post(&call).send().await.unwrap().status(), 401, "a sessão MCP aberta também perde o acesso");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_reads_and_refuses_writes_and_project_restricted_integrations() {
+    let scene = Scene::new().await;
+    // Política que libera escrita: mesmo assim a rodada não escreve.
+    scene.register("gh", PermissionPolicy::AllowAll, &[]);
+    scene.register("proj", PermissionPolicy::AllowAll, &["/srv/projeto"]);
+    let token = scene.state.assistant.begin_round("r1", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+
+    let list = success(&round.call("integrations_list", json!({})).await);
+    let by_id = |id: &str| list["integrations"].as_array().unwrap().iter().find(|i| i["id"] == id).cloned().unwrap();
+    assert_eq!(by_id("gh")["available"], true);
+    assert_eq!(by_id("proj")["available"], false);
+    assert!(by_id("proj")["reason"].as_str().unwrap().contains("projeto"), "{list}");
+
+    let tools = success(&round.call("integration_tools", json!({"integration": "gh"})).await);
+    let access = |name: &str| tools["tools"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap()["access"].clone();
+    assert_eq!(access("read_issues"), "read");
+    assert_eq!(access("create_issue"), "propose");
+
+    let write = round.call("integration_call", json!({"integration": "gh", "tool": "create_issue", "arguments": {"title": "x"}})).await;
+    assert!(failure(&write).starts_with("assistant_read_only:"), "{write}");
+    assert!(scene.upstream_calls().is_empty(), "a escrita não chegou ao servidor de fora");
+
+    let read = round.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await;
+    assert_ne!(read["isError"], true, "{read}");
+    assert_eq!(scene.upstream_calls(), ["read_issues"]);
+
+    let restricted = round.call("integration_tools", json!({"integration": "proj"})).await;
+    assert!(failure(&restricted).starts_with("assistant_project_restricted:"), "{restricted}");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_proposes_only_writes_allowed_by_policy_and_schema() {
+    let scene = Scene::new().await;
+    let gh = scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    scene.register("ro", PermissionPolicy::ReadOnly, &[]);
+    let token = scene.state.assistant.begin_round("r1", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let propose = |integration: &str, tool: &str, arguments: Value| {
+        json!({"integration": integration, "tool": tool, "arguments": arguments})
+    };
+
+    let read_only = round.call("assistant_propose_action", propose("ro", "create_issue", json!({"title": "t"}))).await;
+    assert!(failure(&read_only).starts_with("integration_read_only:"), "{read_only}");
+    for bad in [json!({}), json!({"title": 3}), json!({"title": "t", "extra": 1})] {
+        let refused = round.call("assistant_propose_action", propose("gh", "create_issue", bad.clone())).await;
+        assert!(failure(&refused).starts_with("assistant_invalid_arguments:"), "{bad}: {refused}");
+    }
+    let reading = round.call("assistant_propose_action", propose("gh", "read_issues", json!({}))).await;
+    assert!(failure(&reading).starts_with("assistant_not_proposable:"), "{reading}");
+
+    let arguments = json!({"title": "Corrigir login"});
+    let card_id = success(&round.call("assistant_propose_action", propose("gh", "create_issue", arguments.clone())).await)["card_id"]
+        .as_str().unwrap().to_owned();
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let cards = store.open_cards().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].id, card_id);
+    let fingerprint: String = config_fingerprint(&gh).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(cards[0].body, CardBody::Action {
+        integration: "gh".into(),
+        tool: "create_issue".into(),
+        preview: format_arguments_preview(&arguments),
+        config_fingerprint: fingerprint,
+        arguments,
+    });
+    assert!(scene.upstream_calls().is_empty(), "propor não envia nada");
+    let writes = scene.state.assistant.end_round("r1").unwrap();
+    assert_eq!((writes.messages, writes.notify), (1, None));
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_remembers_only_when_the_owner_asked() {
+    let scene = Scene::new().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let refused = round.call("assistant_remember", json!({"note": "Prefiro avisos curtos"})).await;
+    assert!(failure(&refused).starts_with("assistant_remember_owner_only:"), "{refused}");
+    assert!(store.settings().unwrap().notes.is_empty());
+    let posted = success(&round.call("assistant_post", json!({"text": "PR aprovado", "notify": true})).await);
+    let writes = scene.state.assistant.end_round("agenda").unwrap();
+    assert_eq!(writes.notify, Some((posted["message_id"].as_str().unwrap().to_owned(), "PR aprovado".to_owned())));
+
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    success(&round.call("assistant_remember", json!({"note": "Prefiro avisos curtos"})).await);
+    let notes = store.settings().unwrap().notes;
+    assert_eq!(notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Prefiro avisos curtos"]);
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1, "a nota conta: a rodada não vira \"Nada novo.\"");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_opens_sessions_only_in_rounds_the_owner_started() {
+    let scene = Scene::new().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let open = |cwd: &str, provider: &str| json!({"title": "Revisar o PR", "cwd": cwd, "provider": provider});
+
+    let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    assert!(!round.tools().await.iter().any(|t| t == "assistant_open_session"), "rodada agendada só sugere");
+    let refused = round.call("assistant_open_session", open("/tmp", "claude")).await;
+    assert!(failure(&refused).starts_with("assistant_open_session_owner_only:"), "{refused}");
+    scene.state.assistant.end_round("agenda");
+
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    scene.state.assistant.set_owner_request("dono", "Revise o PR 12");
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    assert!(round.tools().await.iter().any(|t| t == "assistant_open_session"));
+    let unknown = round.call("assistant_open_session", open("/tmp", "vim")).await;
+    assert!(failure(&unknown).starts_with("assistant_invalid_arguments:"), "{unknown}");
+    let missing = scene._dir.path().join("nao-existe");
+    let refused = round.call("assistant_open_session", open(missing.to_str().unwrap(), "claude")).await;
+    failure(&refused);
+    assert!(store.messages(None, 10).unwrap().is_empty(), "a recusa da rota não grava cartão");
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 0);
+    scene.shutdown().await;
+}
+
+/// O pedido de abrir sessão se confere antes de abrir: texto do dono para virar o pedido, cartão nos limites e pasta
+/// entre as recentes. Depois de ler integração (lista, ferramentas ou chamada: conteúdo de terceiros no contexto), a
+/// rodada do dono não abre mais sessão e vai de cartão.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_refuses_sessions_outside_recent_folders_and_after_integration_reads() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    // Pasta que existe e nenhuma sessão usou.
+    let unused = scene._dir.path().to_str().unwrap().to_owned();
+    let open = |title: &str| json!({"title": title, "cwd": unused, "provider": "claude"});
+
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+    let silent = round.call("assistant_open_session", open("Revisar o PR")).await;
+    assert!(failure(&silent).starts_with("assistant_open_session_no_owner_text:"), "o pedido é do dono, não do modelo: {silent}");
+    scene.state.assistant.set_owner_request("dono", "Revise o PR 12");
+    let long = round.call("assistant_open_session", open(&"t".repeat(201))).await;
+    assert!(failure(&long).starts_with("assistant_invalid:"), "o cartão fora do limite recusa antes de abrir: {long}");
+    let unknown = round.call("assistant_open_session", open("Revisar o PR")).await;
+    let text = failure(&unknown);
+    assert!(text.starts_with("assistant_open_session_unknown_folder:") && text.contains("assistant_suggest_task"), "{unknown}");
+
+    let read = round.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await;
+    assert_ne!(read["isError"], true, "{read}");
+    let after = round.call("assistant_open_session", open("Revisar o PR")).await;
+    let text = failure(&after);
+    assert!(text.starts_with("assistant_open_session_after_integration_read:") && text.contains("assistant_suggest_task"), "{after}");
+    let card = success(&round.call("assistant_suggest_task", json!({"title": "Revisar o PR", "context": "Revise o PR 12"})).await);
+    assert!(card["card_id"].is_string(), "o cartão segue valendo depois da leitura: {card}");
+
+    assert_eq!(store.messages(None, 10).unwrap().len(), 1, "as recusas não gravam cartão");
+    assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1);
+
+    // Nomes e descrições também vêm de fora: listar já basta para a rodada ir de cartão.
+    for (name, arguments) in [("integrations_list", json!({})), ("integration_tools", json!({"integration": "gh"}))] {
+        let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
+        scene.state.assistant.set_owner_request(name, "Revise o PR 12");
+        let mut round = RoundClient::open(scene.addr, &token).await;
+        let listed = round.call(name, arguments).await;
+        assert_ne!(listed["isError"], true, "{listed}");
+        let after = round.call("assistant_open_session", open("Revisar o PR")).await;
+        assert!(failure(&after).starts_with("assistant_open_session_after_integration_read:"), "{name}: {after}");
+        scene.state.assistant.end_round(name);
+    }
+
+    // O erro da descoberta e o do schema também trazem texto da integração: a chamada que falha já conta.
+    for (name, tool) in [("integration_call", "nao-existe"), ("assistant_propose_action", "nao-existe")] {
+        let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
+        scene.state.assistant.set_owner_request(name, "Revise o PR 12");
+        let mut round = RoundClient::open(scene.addr, &token).await;
+        failure(&round.call(name, json!({"integration": "gh", "tool": tool, "arguments": {}})).await);
+        let after = round.call("assistant_open_session", open("Revisar o PR")).await;
+        assert!(failure(&after).starts_with("assistant_open_session_after_integration_read:"), "{name}: {after}");
+        scene.state.assistant.end_round(name);
+    }
+    scene.shutdown().await;
+}

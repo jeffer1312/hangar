@@ -26,6 +26,7 @@ vi.mock('./SlackAppAnimation', () => ({ SlackAppAnimation: () => null }));
 vi.mock('./VisualScreensAnimation', () => ({ VisualScreensAnimation: () => null }));
 vi.mock('./VisualPageAnimation', () => ({ VisualPageAnimation: () => null }));
 vi.mock('./VisualCardDismissAnimation', () => ({ VisualCardDismissAnimation: () => null }));
+vi.mock('./LoginExpiringAnimation', () => ({ LoginExpiringAnimation: () => null }));
 vi.mock('./MachineMoveAnimation', () => ({ MachineMoveAnimation: () => null }));
 vi.mock('./MachineRailAnimation', () => ({ MachineRailAnimation: () => null }));
 vi.mock('./AgentMcpsAnimation', () => ({ AgentMcpsAnimation: () => null }));
@@ -38,6 +39,7 @@ vi.mock('./SessionDescriptionAnimation', () => ({ SessionDescriptionAnimation: (
 vi.mock('./PendingQuestionPillAnimation', () => ({ PendingQuestionPillAnimation: () => null }));
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
 vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
+vi.mock('./AssistantAnimation', () => ({ AssistantAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));

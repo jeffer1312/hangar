@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
-import type { AccountSession, EventSourceLike, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
+import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import type { AccountSession, EventSourceLike, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent, LoginExpiringEvent } from '@hangar/core';
 import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
 import { useServers } from './servers';
@@ -8,6 +8,7 @@ import { checkPeer } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
+import { applyAssistantEvent } from '../features/assistant/model';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { appStartedAt } from '../net/appStart';
 import { holdDiagUploads } from '../net/diagHold';
@@ -35,6 +36,8 @@ export interface SessionsState {
   integrationApprovals: Record<string, IntegrationApprovalEvent>;
   /** Último evento `whatsapp_outbox` de cada servidor (rascunhos pendentes); como o cofre, vale só com o balde sem erro. */
   whatsappOutbox: Record<string, WhatsAppOutboxEvent>;
+  /** Último evento `login_expiring` de cada servidor: contas Claude com login vencendo; lista vazia = sem aviso. */
+  loginExpiring: Record<string, LoginExpiringEvent>;
   /** Etiquetas de máquina e contas de cada servidor (evento `tags`); o valor de cada servidor só muda quando a etiqueta dele muda. */
   tags: Record<string, TagsEvent>;
   /** Chaves de aviso da CLI do Claude ignoradas em cada servidor (evento `notice_ignores`). */
@@ -60,6 +63,7 @@ const streams = new Map<string, ReturnType<typeof openSessionsStream>>();
 const vaultRaw = new Map<string, string>();
 const integrationApprovalsRaw = new Map<string, string>();
 const whatsappOutboxRaw = new Map<string, string>();
+const loginExpiringRaw = new Map<string, string>();
 const workReviewsRaw = new Map<string, string>();
 // Último host do Connect que cada máquina anunciou: só a troca dispara a leitura de novo.
 const connectHosts = new Map<string, string | null>();
@@ -68,7 +72,7 @@ let connectReadSeq = 0;
 const connectReads = new Map<string, number>();
 const VAULT_STATES = new Set(['open', 'locked', 'absent', 'offline', 'key_lost']);
 /** Campos guardados por máquina a partir de um evento da lista. */
-type KeyedField = 'vault' | 'integrationApprovals' | 'whatsappOutbox';
+type KeyedField = 'vault' | 'integrationApprovals' | 'whatsappOutbox' | 'loginExpiring';
 type KeyedEvent<K extends KeyedField> = SessionsState[K] extends Record<string, infer E> ? E : never;
 
 /** Evento `vault` torto devolve `null`; cartão sem id, interação ou tipo conhecido sai da lista. */
@@ -1054,6 +1058,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     listenKeyed('integrations_approvals', integrationApprovalsRaw, parseIntegrationApprovalEvent, 'integrationApprovals');
     // Rascunhos de WhatsApp pendentes.
     listenKeyed('whatsapp_outbox', whatsappOutboxRaw, parseWhatsAppOutboxEvent, 'whatsappOutbox');
+    // Logins Claude vencendo: relido no servidor a cada minuto, chega só quando muda.
+    listenKeyed('login_expiring', loginExpiringRaw, parseLoginExpiringEvent, 'loginExpiring');
     // Etiquetas da máquina e das contas: chegam na conexão e a cada troca. Repetido ou torto mantém as últimas.
     es.addEventListener('tags', (e) => {
       if (!active()) return;
@@ -1110,6 +1116,12 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (!event) return;
       workReviewsRaw.set(s.id, data);
       setWorkReviewSummaries(s.id, event.reviews);
+    });
+    // Assistente da máquina: cartões abertos e aviso de conversa nova.
+    es.addEventListener('assistant', (e) => {
+      if (!active()) return;
+      answered();
+      applyAssistantEvent(s.id, e.data);
     });
     es.onerror = (event) => {
       if (!active()) return;
@@ -1189,12 +1201,14 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       vaultRaw.delete(s.id);
       integrationApprovalsRaw.delete(s.id);
       whatsappOutboxRaw.delete(s.id);
+      loginExpiringRaw.delete(s.id);
       connectHosts.delete(s.id);
       connectReads.delete(s.id);
       const { [s.id]: _dropped, ...vault } = get().vault;
       const { [s.id]: _droppedApproval, ...integrationApprovals } = get().integrationApprovals;
       const { [s.id]: _droppedDrafts, ...whatsappOutbox } = get().whatsappOutbox;
-      set({ vault, integrationApprovals, whatsappOutbox });
+      const { [s.id]: _droppedLogins, ...loginExpiring } = get().loginExpiring;
+      set({ vault, integrationApprovals, whatsappOutbox, loginExpiring });
     } else if (serversCache.find((next) => next.id === s.id)?.inviteEnded) {
       disconnect(s.id);
       slots.delete(s.id);
@@ -1260,10 +1274,11 @@ function stop(set: (p: Partial<SessionsState>) => void) {
   vaultRaw.clear();
   integrationApprovalsRaw.clear();
   whatsappOutboxRaw.clear();
+  loginExpiringRaw.clear();
   workReviewsRaw.clear();
   clearWorkReviewSummaries();
   clearKeptRowSummaries();
-  set({ vault: {}, integrationApprovals: {}, whatsappOutbox: {} });
+  set({ vault: {}, integrationApprovals: {}, whatsappOutbox: {}, loginExpiring: {} });
   for (const [id, status] of refused) slots.set(id, { sessions: null, error: refusedError(status) });
   // hidden mantém? Não — limpa ao parar para próximo retain começar limpo
   hidden = new Map<string, string | null>();
@@ -1279,6 +1294,7 @@ export const useSessions = create<SessionsState>((set, get) => {
   vault: {},
   integrationApprovals: {},
   whatsappOutbox: {},
+  loginExpiring: {},
   tags: {},
   noticeIgnores: {},
   loading: initial.loading,
@@ -1403,6 +1419,7 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   vaultRaw.clear();
   integrationApprovalsRaw.clear();
   whatsappOutboxRaw.clear();
+  loginExpiringRaw.clear();
   workReviewsRaw.clear();
   connectHosts.clear();
   connectReads.clear();
@@ -1434,5 +1451,5 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   definirArmazem(null);
   configureCooldown();
   const initial = initialBootState();
-  useSessions.setState({ rows: initial.rows, byServer: initial.byServer, byServerRecord: initial.byServerRecord, vault: {}, integrationApprovals: {}, whatsappOutbox: {}, tags: {}, noticeIgnores: {}, loading: initial.loading, servers: [] });
+  useSessions.setState({ rows: initial.rows, byServer: initial.byServer, byServerRecord: initial.byServerRecord, vault: {}, integrationApprovals: {}, whatsappOutbox: {}, loginExpiring: {}, tags: {}, noticeIgnores: {}, loading: initial.loading, servers: [] });
 }

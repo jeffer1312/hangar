@@ -40,6 +40,27 @@ nova nasce 0700. Só depois da cópia e de cada pasta criada gravadas no disco a
 `account_transcripts_merge_failed` e mantém a conta. `keep_transcripts=0` volta a
 apagar tudo; ausente vale guardar, para cliente antigo não perder conversa.
 
+### Matar o Claude no meio da renovação apaga o login (15/12/2026)
+
+Queda real numa máquina Windows: token de acesso a ~65 s do vencimento, três Claude subindo na mesma conta e um
+auxiliar morto pelo prazo; o servidor revogou o token antigo (401 "revoked"), o novo nunca chegou ao
+`.credentials.json` e o CLI apagou a credencial.
+
+Reprodução numa VM Windows com Claude Code 2.1.347, `expiresAt` encurtado para 2 min:
+
+- A trava de renovação é a pasta `.oauth_refresh.lock` na pasta da conta, com `.oauth_refresh.lock.owner` em
+  JSON (`pid`, `procStart`, `parentPid`). Aparece ~210-310 ms depois da partida e some no instante em que o
+  token novo é gravado, ~400-600 ms depois. `claude mcp list` pega a mesma trava.
+- Três `claude -p` juntos (comuns ou com o ambiente dos auxiliares), nada morto: uma renovação, login vivo.
+- Um de dois `claude -p` morto à força depois de a trava sumir: login vivo nas 5 repetições.
+- Morto à força 100 ms ou 500 ms depois de a trava aparecer: o outro esperou a trava largada ~8 s, recebeu
+  "OAuth session expired and could not be refreshed" e o CLI apagou a credencial. Morto aos 300 ms do início,
+  antes do pedido ao servidor: login vivo.
+
+No Windows todo término do Hangar é à força (`TerminateJobObject`, `taskkill /F`), por isso a queda aparecia
+lá. Correção: `accounts/refresh_guard.rs` espera a trava antes de qualquer término de Claude (regra em
+harnesses.md). Corrida que fica: o Claude pega a trava entre a espera e o término (milissegundos).
+
 ### Renovação do Claude só na margem do CLI (02/12/2026)
 
 Medido no binário do Claude Code 2.1.334: o CLI só renova o `accessToken` quando faltam 5 minutos

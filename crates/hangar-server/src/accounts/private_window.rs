@@ -134,6 +134,8 @@ impl PrivateWindows {
     /// Só a releitura prova: o psmux responde 0 ao `kill-session` com a sessão viva, e a janela que não caiu
     /// recebe o pedido de novo. No psmux o `=` não vale no `kill-session` e o nome cru já é exato.
     pub async fn kill(&self, name: &str) -> Result<(), &'static str> {
+        // A janela de renovação roda um Claude que pode estar trocando o token.
+        super::refresh_guard::settle().await;
         let mut result = Err("window_still_open");
         for attempt in 0..KILL_TRIES {
             if attempt > 0 { tokio::time::sleep(KILL_PAUSE).await; }

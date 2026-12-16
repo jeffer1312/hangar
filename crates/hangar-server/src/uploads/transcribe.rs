@@ -115,7 +115,7 @@ async fn transcribe(st: &AppState, name: &str, req: Request, guest: bool) -> Res
                 Err(_) => return http::failure(400, "erro_upload_interrompido", "o envio do áudio foi interrompido"),
             };
             let body = futures_util::stream::iter([Ok::<_, std::io::Error>(data.clone())]);
-            let path = match timed(Step::Store, http::publish(st, &store, &project, &facts, filename.as_deref().unwrap_or(""), Some(data.len() as u64), body)).await {
+            let path = match timed(Step::Store, http::publish(st, &store, &project, &facts.session, facts.retention, filename.as_deref().unwrap_or(""), Some(data.len() as u64), body)).await {
                 Ok(path) => path,
                 Err(response) => return response,
             };

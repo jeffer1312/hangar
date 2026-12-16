@@ -112,6 +112,10 @@ pub(super) fn current_source(current:&Current,env:&crate::accounts::environment:
     }
 }
 
+fn codex_home_of(current: &Current) -> Option<&str> {
+    match &current.life { Life::Codex { meta, .. } => meta["codex_home"].as_str(), _ => None }
+}
+
 #[allow(dead_code)] // consumido por transfer_for_limit_switch (Task 4)
 pub(super) fn source_life_for_current(current: &Current) -> String {
     match &current.life {
@@ -336,6 +340,7 @@ fn compose_source_bytes(
     lifecycle_id: &str,
     codex_home: Option<&str>,
     claude_config_dir: Option<&str>,
+    only_new: bool,
 ) -> Result<SourceCapture, TransferError> {
     use crate::session_open::AgentProvider as P;
     use hangar_conversation_transfer::SourceProvider as SP;
@@ -371,12 +376,6 @@ fn compose_source_bytes(
         P::Codex => {
             if let Some(previous) = previous {
                 let raw = std::fs::read(source).map_err(|_| error("session_transfer_source_unreadable"))?;
-                let (mut rows, marker) =
-                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
-                        home,
-                        &previous.id,
-                    )
-                    .map_err(|_| error("session_transfer_history_invalid"))?;
                 let owner = codex_home
                     .or_else(|| {
                         previous
@@ -407,6 +406,15 @@ fn compose_source_bytes(
                         Err(err) => return Err(err),
                     }
                 };
+                if only_new {
+                    return only_new_rows(Some(raw), &new_rows);
+                }
+                let (mut rows, marker) =
+                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
+                        home,
+                        &previous.id,
+                    )
+                    .map_err(|_| error("session_transfer_history_invalid"))?;
                 if !new_rows.is_empty() {
                     rows.push(marker);
                     rows.extend(new_rows);
@@ -434,12 +442,6 @@ fn compose_source_bytes(
             };
             let raw = read_optional_source(source)?;
             if let Some(previous) = previous {
-                let (mut rows, marker) =
-                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
-                        home,
-                        &previous.id,
-                    )
-                    .map_err(|_| error("session_transfer_history_invalid"))?;
                 let new_rows = match raw.as_deref().filter(|b| !b.is_empty()) {
                     None => Vec::new(),
                     Some(bytes) => match hangar_conversation_transfer::normalize_source(sp, bytes, sid, cwd) {
@@ -456,6 +458,15 @@ fn compose_source_bytes(
                         Err(err) => return Err(err),
                     },
                 };
+                if only_new {
+                    return only_new_rows(raw, &new_rows);
+                }
+                let (mut rows, marker) =
+                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
+                        home,
+                        &previous.id,
+                    )
+                    .map_err(|_| error("session_transfer_history_invalid"))?;
                 if !new_rows.is_empty() {
                     rows.push(marker);
                     rows.extend(new_rows);
@@ -474,6 +485,53 @@ fn compose_source_bytes(
         }
         _ => Err(error("session_transfer_unsupported_provider")),
     }
+}
+
+fn only_new_rows(raw: Option<Vec<u8>>, rows: &[String]) -> Result<SourceCapture, TransferError> {
+    if rows.is_empty() {
+        return Ok(SourceCapture::Empty);
+    }
+    let normalized = hangar_conversation_transfer::compose_snapshot(rows)?;
+    Ok(SourceCapture::Normalized { raw, normalized })
+}
+
+/// A conversa Claude de onde a sessão saiu, quando a ida está registrada e o arquivo dela ainda existe.
+fn claude_origin(previous: &TransferRecord, key: &str) -> Option<(String, PathBuf, String)> {
+    let meta = &previous.origin_meta;
+    if meta["provider"] != "claude" || meta["key"] != key {
+        return None;
+    }
+    let sid = meta["session_id"].as_str().filter(|sid| !sid.is_empty())?;
+    let jsonl = PathBuf::from(meta["jsonl"].as_str()?);
+    jsonl.is_file().then(|| (sid.to_owned(), jsonl, previous.id.clone()))
+}
+
+/// Encadeia os turnos do outro agente depois da última mensagem da conversa original: o `--resume` segue a folha.
+fn append_to_original(mut out: Vec<u8>, rows: &[u8], sid: &str) -> Result<Vec<u8>, TransferError> {
+    // O erro de API que parou a conversa fica num galho: os turnos novos seguem a última mensagem de verdade.
+    let mut parent = String::from_utf8_lossy(&out).lines().rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| crate::session_write::limit_switch::is_main_line(line) && line["isApiErrorMessage"] != true)
+        .map_or(Value::Null, |line| line["uuid"].clone());
+    // Uma volta que falhou sem desfazer já deixou estes turnos: os uuids vêm da ida e não entram de novo.
+    let present: std::collections::HashSet<String> = String::from_utf8_lossy(&out).lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok()?["uuid"].as_str().map(str::to_owned)).collect();
+    if !out.is_empty() && !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    for line in rows.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+        let mut row: Value = serde_json::from_slice(line)?;
+        // O já gravado fica onde está; o novo segue a última mensagem do arquivo, como na primeira gravação.
+        if row["uuid"].as_str().is_some_and(|uuid| present.contains(uuid)) {
+            continue;
+        }
+        row["parentUuid"] = parent;
+        row["sessionId"] = json!(sid);
+        parent = row["uuid"].clone();
+        serde_json::to_writer(&mut out, &row)?;
+        out.push(b'\n');
+    }
+    Ok(out)
 }
 
 pub(super) fn source_root_and_original(current: &Current, origin_meta: &Value) -> (i64, Value) {
@@ -2171,10 +2229,7 @@ impl RuntimeRegistry {
     async fn capture_transfer_source(&self, store:&Store, record:&mut TransferRecord, source:&Path, current:&Current) -> Result<bool,TransferError> {
         let env = self.codex_environment();
         let source_provider_str = current.spec.provider.name();
-        let codex_home = match &current.life {
-            Life::Codex { meta, .. } => meta["codex_home"].as_str(),
-            _ => None,
-        };
+        let codex_home = codex_home_of(current);
         let claude_config_dir = current
             .spec
             .account
@@ -2193,6 +2248,7 @@ impl RuntimeRegistry {
             &lifecycle_id,
             codex_home,
             Some(claude_config_dir.as_str()),
+            false,
         )?;
         let path = match prepared {
             SourceCapture::Empty => return Ok(false),
@@ -2266,6 +2322,23 @@ impl RuntimeRegistry {
         src.selected_uuids = context.selected_uuids.iter().cloned().collect();
         store.save(record)?;
         Ok(Some(context))
+    }
+
+    /// Na volta à conversa Claude de antes, só os turnos do outro agente depois do corte da ida.
+    async fn turns_after_cut(&self, store: &Store, record: &TransferRecord, source: &Path, current: &Current)
+        -> Result<Option<hangar_conversation_transfer::ImportedContext>, TransferError> {
+        let env = self.codex_environment();
+        let codex_home = codex_home_of(current);
+        let SourceCapture::Normalized { normalized, .. } = compose_source_bytes(store, &env.home, &record.name, current.spec.provider, source,
+            &current.sid, &current.spec.cwd, &source_life_for_current(current), codex_home, None, true)? else { return Ok(None) };
+        let path = store.base().join(format!("{}.origin.jsonl", record.id));
+        super::super::queue::atomic_write(&path, &normalized).map_err(|_| error("session_transfer_source_unreadable"))?;
+        let header = crate::session_open::baton::collect_dossier_header(&current.spec.cwd, current.spec.provider.name(), &source.to_string_lossy());
+        let context = hangar_conversation_transfer::portable_dossier_snapshot(&path, &header, hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET);
+        // O registro da volta não aponta para o recorte: ele não fica na pasta.
+        if let Err(e) = std::fs::remove_file(&path) { tracing::warn!(transfer=%record.id,kind=?e.kind(),"recorte da volta ao Claude não foi apagado"); }
+        let context = context?;
+        Ok((context.items.len() > 1 || context.omitted_images > 0).then_some(context))
     }
 
     async fn restore_antigravity_transfer(&self,store:&Store,record:&TransferRecord,private:&Value,spec:&SessionSpec) -> Result<(),TransferError> {
@@ -2385,6 +2458,13 @@ impl RuntimeRegistry {
         self.transfer_queue_empty_for(name,&current.spec.key,handoff).await?;
         let env = self.codex_environment();
         let id = crate::session_open::open::new_session_id();
+        // Volta de uma ida registrada: retoma a conversa Claude de antes em vez de abrir outra a partir do resumo.
+        let back = if current.spec.provider == crate::session_open::AgentProvider::Claude { None } else {
+            let codex_home = codex_home_of(&current);
+            find_previous_transfer(store,name,current.spec.provider,&source,&current.sid,&source_life_for_current(&current),codex_home)?
+                .and_then(|previous|claude_origin(&previous,&current.spec.key))
+        };
+        let sid = back.as_ref().map_or_else(||id.clone(),|(sid,_,_)|sid.clone());
         let (claude_mode, prev_non_plan) = map_to_claude_permission(canonical);
         let mut next = current.spec.clone();
         next.provider = crate::session_open::AgentProvider::Claude;
@@ -2393,7 +2473,7 @@ impl RuntimeRegistry {
         next.account_source = crate::session_open::AccountSource::Explicit;
         next.model = request.model.clone(); next.effort = request.effort.clone(); next.service_tier = None;
         next.permission_mode = Some(claude_mode);
-        next.conversation = Some(id.clone()); next.subagent_model = None; next.customizations = None; next.code_mode = false;
+        next.conversation = Some(sid.clone()); next.subagent_model = None; next.customizations = None; next.code_mode = false;
         let (checked_env,mut checked,handle) = (env.clone(),next,tokio::runtime::Handle::current());
         let (next,mut warnings) = tokio::task::spawn_blocking(move || preflight(&checked_env,&mut checked,None,handle,false).map(|warnings|(checked,warnings)))
             .await.map_err(|_|error("session_transfer_native_unavailable"))?.map_err(destination_error)?;
@@ -2401,12 +2481,12 @@ impl RuntimeRegistry {
         warnings.extend(reconcile_account(&env,next.account.config_dir(),&next.cwd).await.map_err(destination_error)?);
         let fresh = self.transfer_current(name).await.map_err(transfer_error)?;
         if !unchanged_source(&current,&fresh,&env) {return Err(error("session_transfer_source_changed"));}
-        let destination = super::super::claude_launch::transcript(&env,&next,&id);
-        if destination.exists() { return Err(error("session_transfer_source_changed")); }
+        let destination = super::super::claude_launch::transcript(&env,&next,&sid);
+        if back.is_none() && destination.exists() { return Err(error("session_transfer_source_changed")); }
         let origin = origin_metadata(name, &current, &source, &env);
         let mut record = TransferRecord {id:id.clone(),name:name.into(),source_life:request.source_life.clone(),phase:TransferPhase::Preparing,source:None,
             origin_meta:origin,
-            destination_meta:Some(json!({"name":name,"provider":"claude","cwd":next.cwd,"key":next.key,"jsonl":destination,"session_id":id,
+            destination_meta:Some(json!({"name":name,"provider":"claude","cwd":next.cwd,"key":next.key,"jsonl":destination,"session_id":sid,
                 "config_dir":path,"headless":next.surface == Surface::Headless,"model":next.model,"effort":next.effort,"lifecycle_id":format!("k:{}",next.key),"transfer_id":id})),
             boundary:None,error_code:None,inline_pending:None};
         let (root, original) = source_root_and_original(&current, &record.origin_meta);
@@ -2421,6 +2501,8 @@ impl RuntimeRegistry {
         if let Some(prev) = prev_non_plan {
             current.previous_non_plan = Some(prev.to_owned());
         }
+        // O destino de antes da volta e o que foi gravado: a falha desfaz só o que esta troca escreveu.
+        let mut replaced:Option<(Option<Vec<u8>>,Vec<u8>)> = None;
         let outcome = async {
             self.stop_claude(name,&current,next.surface).await.map_err(|_|error("session_transfer_source_not_stopped"))?;
             private["source_stopped"] = json!(true); store.write_runtime(&id,&private)?;
@@ -2429,23 +2511,57 @@ impl RuntimeRegistry {
                 let since = match &current.life { Life::Terminal { target } => target.created - 900.0, _ => 0.0 };
                 self.restamp_asleep(&current.spec.key, since, true).await.map_err(|_| error("session_transfer_queue_unavailable"))?;
             }
-            let context = self.prepare_portable_context(store, &mut record, &source, &current).await?;
+            let context = if back.is_some() { self.turns_after_cut(store, &record, &source, &current).await? }
+                else { self.prepare_portable_context(store, &mut record, &source, &current).await? };
             let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
             if omitted_images > 0 && let Some(meta) = record.destination_meta.as_mut() {meta["images_omitted"] = json!(true);}
-            if let Some(context) = &context {
-                let raw = hangar_conversation_transfer::claude_history(context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?;
-                record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:raw.len() as u64,
-                    imported_item_ids:Vec::new(),prefix_digest:Some(digest(&raw))});
-                record.phase = TransferPhase::Imported; store.save(&record)?;
-                super::super::queue::atomic_write(&destination,&raw).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
-                if std::fs::read(&destination).ok().as_deref() != Some(raw.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
-            } else {
-                record.phase = TransferPhase::Imported; store.save(&record)?;
+            // Na volta, os uuids vêm da ida: outra ida gera outros, e repetir esta volta não duplica os turnos.
+            let rows_key = back.as_ref().map_or(&id,|(_,_,outbound_id)|outbound_id);
+            let rows = match &context {
+                Some(context) => hangar_conversation_transfer::claude_history(context,rows_key,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?,
+                None => Vec::new(),
+            };
+            // Na volta, o destino que já existe é lido antes de montar: pode ser a base, e o desfazer volta a ele.
+            let before = match &back {
+                Some(_) => match std::fs::read(&destination) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => return Err(error("session_transfer_source_unreadable")),
+                },
+                None => None,
+            };
+            let raw = match &back {
+                Some((_,original,_)) => {
+                    let original = std::fs::read(original).map_err(|_|error("session_transfer_source_unreadable"))?;
+                    // Uma volta anterior que falhou sem desfazer deixou turnos no destino: ele é a base e eles não se repetem.
+                    let base = match &before { Some(before) if before.starts_with(&original) => before.clone(), _ => original };
+                    append_to_original(base,&rows,&sid)?
+                }
+                None => {
+                    if !rows.is_empty() {
+                        record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:rows.len() as u64,
+                            imported_item_ids:Vec::new(),prefix_digest:Some(digest(&rows))});
+                    }
+                    rows
+                }
+            };
+            record.phase = TransferPhase::Imported; store.save(&record)?;
+            if back.is_some() || !raw.is_empty() {
+                // O desfazer fica pronto antes da escrita: ela pode falhar depois de já ter trocado o arquivo.
+                let written = if back.is_some() {
+                    // A conta de destino só pode ter a original ou uma cópia antiga dela: turnos que só ela tem não se perdem.
+                    if before.as_ref().is_some_and(|before| !raw.starts_with(before)) {
+                        return Err(error("session_transfer_destination_diverged"));
+                    }
+                    &replaced.insert((before,raw)).1
+                } else { &raw };
+                super::super::queue::atomic_write(&destination,written).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
+                if std::fs::read(&destination).ok().as_deref() != Some(written.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
             }
-            let start = self.prepare_start(name,&next,&current,&id,None).await.map_err(destination_error)?;
+            let start = self.prepare_start(name,&next,&current,&sid,None).await.map_err(destination_error)?;
             record.phase = TransferPhase::Publishing; store.save(&record)?;
             crate::session_open::record::write(&env.home,&next).map_err(|_|error("session_transfer_publish_failed"))?;
-            self.start_claude(name,&next,start,&id).await.map_err(destination_error)?;
+            self.start_claude(name,&next,start,&sid).await.map_err(destination_error)?;
             if current.spec.provider == crate::session_open::AgentProvider::Antigravity {
                 self.finish_leave_headless(name,&current.spec.key).await;
             }
@@ -2454,7 +2570,16 @@ impl RuntimeRegistry {
         }.await;
         if let Err(cause) = outcome {
             record.error_code = Some(cause.code.clone());
-            self.restore_transfer_record(store,&mut record).await?;
+            let restored = self.restore_transfer_record(store,&mut record).await;
+            // Só com o destino parado: o que ele acrescentou ao que a troca gravou também sai.
+            if replaced.is_some() && restored.is_err() {
+                tracing::warn!(transfer=%id,"volta ao Claude falhou sem confirmar o destino parado; a conversa original fica como está");
+            } else if let Some((before,written)) = &replaced
+                && std::fs::read(&destination).is_ok_and(|raw|raw.starts_with(written)) {
+                let undone = match before { Some(raw)=>super::super::queue::atomic_write(&destination,raw), None=>std::fs::remove_file(&destination) };
+                if let Err(e) = undone { tracing::warn!(transfer=%id,kind=?e.kind(),"volta ao Claude falhou e a conversa original não voltou ao que era"); }
+            }
+            restored?;
             return Err(cause);
         }
         outcome
@@ -3140,6 +3265,7 @@ esac
             "k:codex-key",
             Some(&codex_home.to_string_lossy()),
             None,
+            false,
         )
         .unwrap() else {
             panic!("snapshot encadeado saindo do Codex");
@@ -3152,6 +3278,60 @@ esac
         assert!(text.contains("Feito no Codex"), "deve incluir resposta nova do Codex: {text}");
         assert!(!text.contains("COPIA_INJETADA_NO_PREFIXO"), "não pode duplicar prefixo importado: {text}");
         assert!(!text.contains("COPIA_IMPORTADA_ITEM_ID"), "não pode duplicar imported_item_ids: {text}");
+
+        // Na volta à conversa Claude de antes, só os turnos depois do corte: o resto ela já tem.
+        let SourceCapture::Normalized { normalized, .. } = compose_source_bytes(
+            &store, home, "sess-chain", crate::session_open::AgentProvider::Codex, &rollout,
+            "11111111-1111-4111-8111-111111111111", "/tmp/repo", "k:codex-key", Some(&codex_home.to_string_lossy()), None, true,
+        )
+        .unwrap() else {
+            panic!("turnos novos do Codex");
+        };
+        let text = String::from_utf8(normalized).unwrap();
+        assert!(text.contains("Novo passo no Codex") && text.contains("Feito no Codex"), "{text}");
+        assert!(!text.contains("Pedido original no Claude"), "a original não volta duplicada: {text}");
+        assert!(!text.contains("hangar_handoff"), "{text}");
+        assert!(!text.contains("COPIA_IMPORTADA_ITEM_ID"), "{text}");
+    }
+
+    #[test]
+    fn the_way_back_resumes_the_claude_conversation_the_session_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("orig.jsonl");
+        std::fs::write(&jsonl, "{}\n").unwrap();
+        let record = |provider: &str, key: &str| TransferRecord {
+            id: "01234567-89ab-4cde-8fab-0123456789ab".into(), name: "s".into(), source_life: "k:k".into(), phase: TransferPhase::Complete,
+            source: None, origin_meta: json!({"provider":provider,"key":key,"session_id":"sid-orig","jsonl":jsonl}),
+            destination_meta: Some(json!({"provider":"codex"})), boundary: None, error_code: None, inline_pending: None,
+        };
+        assert_eq!(claude_origin(&record("claude", "k"), "k"), Some(("sid-orig".to_owned(), jsonl.clone(), "01234567-89ab-4cde-8fab-0123456789ab".to_owned())));
+        assert_eq!(claude_origin(&record("claude", "outra"), "k"), None, "outra sessão com o mesmo nome");
+        assert_eq!(claude_origin(&record("antigravity", "k"), "k"), None, "a ida não saiu do Claude");
+        std::fs::remove_file(&jsonl).unwrap();
+        assert_eq!(claude_origin(&record("claude", "k"), "k"), None, "sem o arquivo, conversa nova pelo resumo");
+    }
+
+    #[test]
+    fn the_other_agent_turns_hang_after_the_last_message_of_the_original() {
+        let original = format!("{}\n{}\n{}\n{}\n",
+            json!({"uuid":"u1","parentUuid":null,"type":"user","sessionId":"sid","message":{"role":"user","content":"oi"}}),
+            json!({"uuid":"a1","parentUuid":"u1","type":"assistant","sessionId":"sid","message":{"role":"assistant","content":"olá"}}),
+            json!({"uuid":"e1","parentUuid":"a1","type":"assistant","isApiErrorMessage":true,"sessionId":"sid","message":{"role":"assistant","content":"Please run /login"}}),
+            json!({"type":"last-prompt","sessionId":"sid"}));
+        let rows = format!("{}\n{}\n",
+            json!({"uuid":"n1","parentUuid":null,"type":"user","sessionId":"troca"}),
+            json!({"uuid":"n2","parentUuid":"n1","type":"assistant","sessionId":"troca"}));
+        let out = append_to_original(original.as_bytes().to_vec(), rows.as_bytes(), "sid").unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with(&original), "a original fica intacta");
+        let added: Vec<Value> = out[original.len()..].lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(added.len(), 2);
+        assert_eq!(added[0]["parentUuid"], "a1");
+        assert_eq!(added[1]["parentUuid"], "n1");
+        assert!(added.iter().all(|row| row["sessionId"] == "sid"));
+        assert_eq!(append_to_original(original.as_bytes().to_vec(), b"", "sid").unwrap(), original.as_bytes(), "sem turno novo, a original como está");
+        let again = append_to_original(out.clone().into_bytes(), rows.as_bytes(), "sid").unwrap();
+        assert_eq!(again, out.as_bytes(), "repetir a volta não duplica os turnos");
     }
 
     #[test]
@@ -3220,6 +3400,7 @@ esac
             "k:agy1",
             None,
             None,
+            false,
         )
         .unwrap() else {
             panic!("snapshot encadeado saindo do Antigravity");
@@ -3276,6 +3457,7 @@ esac
             &format!("k:{kimi_key}:g:1"),
             None,
             None,
+            false,
         )
         .unwrap() else {
             panic!("snapshot encadeado saindo do Kimi");
@@ -3431,13 +3613,13 @@ api_key = "sk-test-123"
         for provider in [P::Claude, P::Codex, P::Antigravity, P::Kimi] {
             let missing = home.join(format!("missing-{}.jsonl", provider.name()));
             assert_eq!(
-                compose_source_bytes(&store, home, "nova", provider, &missing, "sid-1", "/w", "k:1", None, None).unwrap(),
+                compose_source_bytes(&store, home, "nova", provider, &missing, "sid-1", "/w", "k:1", None, None, false).unwrap(),
                 SourceCapture::Empty,
                 "{}: arquivo ausente em sessão nova deve capturar como vazio",
                 provider.name()
             );
             assert_eq!(
-                compose_source_bytes(&store, home, "nova", provider, Path::new(""), "sid-1", "/w", "k:1", None, None).unwrap(),
+                compose_source_bytes(&store, home, "nova", provider, Path::new(""), "sid-1", "/w", "k:1", None, None, false).unwrap(),
                 SourceCapture::Empty,
                 "{}: caminho vazio (sessão em abertura) deve capturar como vazio",
                 provider.name()
@@ -3445,7 +3627,7 @@ api_key = "sk-test-123"
             let zero = home.join(format!("zero-{}.jsonl", provider.name()));
             std::fs::write(&zero, b"").unwrap();
             assert_eq!(
-                compose_source_bytes(&store, home, "nova", provider, &zero, "sid-1", "/w", "k:1", None, None).unwrap(),
+                compose_source_bytes(&store, home, "nova", provider, &zero, "sid-1", "/w", "k:1", None, None, false).unwrap(),
                 SourceCapture::Empty,
                 "{}: arquivo de 0 bytes deve capturar como vazio",
                 provider.name()
@@ -3453,7 +3635,7 @@ api_key = "sk-test-123"
             let corrupt = home.join(format!("corrupt-{}.jsonl", provider.name()));
             std::fs::write(&corrupt, b"{json-quebrado\n").unwrap();
             assert_eq!(
-                compose_source_bytes(&store, home, "nova", provider, &corrupt, "sid-1", "/w", "k:1", None, None)
+                compose_source_bytes(&store, home, "nova", provider, &corrupt, "sid-1", "/w", "k:1", None, None, false)
                     .unwrap_err()
                     .code,
                 "session_transfer_invalid_source_json",
@@ -3463,7 +3645,7 @@ api_key = "sk-test-123"
             let partial = home.join(format!("partial-{}.jsonl", provider.name()));
             std::fs::write(&partial, b"{\"type\":\"system\"}").unwrap();
             assert_eq!(
-                compose_source_bytes(&store, home, "nova", provider, &partial, "sid-1", "/w", "k:1", None, None)
+                compose_source_bytes(&store, home, "nova", provider, &partial, "sid-1", "/w", "k:1", None, None, false)
                     .unwrap_err()
                     .code,
                 "session_transfer_source_partial_line",
@@ -3476,7 +3658,7 @@ api_key = "sk-test-123"
         let codex_meta = home.join("codex-meta.jsonl");
         std::fs::write(&codex_meta, format!("{}\n", json!({"type":"session_meta","payload":{"id":"t1","cwd":"/w"}}))).unwrap();
         assert_eq!(
-            compose_source_bytes(&store, home, "nova", P::Codex, &codex_meta, "t1", "/w", "k:1", None, None).unwrap(),
+            compose_source_bytes(&store, home, "nova", P::Codex, &codex_meta, "t1", "/w", "k:1", None, None, false).unwrap(),
             SourceCapture::Empty
         );
 
@@ -3488,7 +3670,7 @@ api_key = "sk-test-123"
         )
         .unwrap();
         assert_eq!(
-            compose_source_bytes(&store, home, "nova", P::Claude, &claude_meta, "s1", "/w", "k:1", None, None).unwrap(),
+            compose_source_bytes(&store, home, "nova", P::Claude, &claude_meta, "s1", "/w", "k:1", None, None, false).unwrap(),
             SourceCapture::Empty
         );
     }
@@ -3538,7 +3720,8 @@ api_key = "sk-test-123"
         }).unwrap();
         let missing_agy = home.join("not-created-yet.jsonl");
         let SourceCapture::Normalized { raw, normalized } = compose_source_bytes(
-            &store, home, "sess-chain-empty", P::Antigravity, &missing_agy, "conv-1", "/w", "k:agy2", None, None
+            &store, home, "sess-chain-empty", P::Antigravity, &missing_agy, "conv-1", "/w", "k:agy2", None, None,
+            false,
         ).unwrap() else {
             panic!("transferência encadeada antes do 1º turno deve preservar a origem anterior");
         };

@@ -358,6 +358,11 @@ pub(super) struct Opened { pub(super) session: SessionInfo, notes: Vec<String>, 
 /// `server`: chave da máquina da sessão continuada; o diálogo fica travado nela (o resumo é arquivo de lá).
 pub(in crate::app) struct Baton { pub(in crate::app) name: String, pub(in crate::app) cwd: Option<String>, pub(in crate::app) server: String }
 
+/// O Iniciar de um cartão do Assistente: a máquina dona e o cartão (marcado como iniciado só depois que a sessão nasce) e o
+/// pedido, que vai inteiro como primeira mensagem.
+#[derive(Clone)]
+pub(in crate::app) struct AssistantTask { pub(in crate::app) server: String, pub(in crate::app) card: String, pub(in crate::app) prompt: String }
+
 /// Nome de quem continua: `pm18368-t24` → `pm18368-t24b`, e a próxima letra livre. Letra, não `-2`: o `-2` é o desempate de
 /// duas sessões na mesma pasta.
 fn successor(origin: &str, taken: &HashSet<String>) -> String {
@@ -669,6 +674,8 @@ pub(in crate::app) struct NewSession {
     baton_by_model: bool,
     baton_open: bool,
     baton_preview: Remote<Option<Entity<TextViewState>>>,
+    /// Aberto pelo Iniciar de um cartão do Assistente.
+    assistant: Option<AssistantTask>,
     /// O nome que a tela pôs no campo: mantido, a criação leva o nome da reserva.
     suggested_name: String,
     prewarm: prewarm::Reserve,
@@ -772,7 +779,7 @@ impl NewSession {
             spreads: Default::default(),
             archive: Remote::default(), want_resume: false, conversation: String::new(), before: None, preview: Remote::default(),
             preview_scroll: ScrollHandle::new(), resuming: false, baton, baton_by_model: false, baton_open: false,
-            baton_preview: Remote::default(), suggested_name: String::new(), prewarm, tags: HashMap::new(),
+            baton_preview: Remote::default(), assistant: None, suggested_name: String::new(), prewarm, tags: HashMap::new(),
             room: Rc::new(Cell::new([0.; 5])), recents_fit: true, placement: None, placement_seq: 0, machine_touched: false,
             rule_offer: None, rule_seq: 0, born_on: None, wish: None,
             _subscriptions: subscriptions,
@@ -1594,7 +1601,8 @@ impl NewSession {
             },
         };
         // A reserva deste mesmo pedido vai no POST (pronta ou ainda subindo no servidor); sem nome digitado pela pessoa, o nome é o dela. A reserva é desta máquina.
-        let prewarm_want = self.prewarm_want(cx).filter(|_| there.is_none());
+        // A reserva nasce sem o pedido do Assistente: ele vai no POST, e a sessão não adota reserva.
+        let prewarm_want = self.prewarm_want(cx).filter(|_| there.is_none() && self.assistant.is_none());
         let reserve = prewarm_want.as_ref().and_then(|want| self.prewarm.adoptable(want));
         let inflight_client = if reserve.is_none() {
             prewarm_want.as_ref().and_then(|want| self.prewarm.inflight_client(want))
@@ -1612,6 +1620,7 @@ impl NewSession {
         let branch_is_name = self.compact && self.new_branch && typed_empty && self.baton.is_none();
         let text = |s: &str| if s.is_empty() { Value::Null } else { json!(s) };
         let mut body = self.open_body(&name, &cwd, &wanted, cx);
+        if let Some(task) = &self.assistant { body["initial_prompt"] = json!(task.prompt); }
         let baton = self.baton.as_ref().map(|b| b.name.clone());
         let jev = self.jev_choice().filter(|_| baton.is_none());
         if baton.is_some() {
@@ -2205,6 +2214,18 @@ impl NewSession {
             .when(signed_out, |el| el.child(alert("create-agy-signed-out", self.agy_needs_login())))
     }
 
+    /// O pedido do cartão do Assistente, inteiro e marcado como vindo dele, com conteúdo de terceiros.
+    fn render_assistant_request(&self) -> Option<Div> {
+        let task = self.assistant.as_ref()?;
+        Some(div().flex().flex_col().gap(px(6.))
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD)
+                .child(chrome::small_icon(IconName::Sparkles, 13., theme::accent())).child(tr("assistant_request_title")))
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted())
+                .child(chrome::small_icon(IconName::TriangleAlert, 13., theme::warning())).child(div().whitespace_normal().child(tr("assistant_request_third_party"))))
+            .child(div().id("create-assistant-request").max_h(px(220.)).overflow_y_scroll().p(px(10.)).rounded(px(8.)).border_1()
+                .border_color(theme::border()).bg(theme::inset()).text_sm().whitespace_normal().child(task.prompt.clone())))
+    }
+
     fn render_form(&self, path: &str, cx: &mut Context<Self>) -> Div {
         let checking = self.sessions.loading;
         let ready = self.provider_ready();
@@ -2292,6 +2313,7 @@ impl NewSession {
             ("create_group_agent", agent.into_iter().flatten().collect())].into_iter().filter_map(|(title, fields)| group(title, fields));
         let fields = div().flex().flex_col().gap(px(20.)).pb(px(8.))
             .child(head)
+            .children(self.render_assistant_request())
             .when(!checking, |el| el.children(groups.map(|g| g.pt(px(20.)).border_t_1().border_color(theme::border()))));
         let can = self.can_create(cx);
         let seconds = self.started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
@@ -3773,12 +3795,33 @@ impl Hangar {
 
     /// Com `baton`, o mesmo diálogo cria a sessão que continua aquela (o "Continuar em outra conta" do menu da sessão).
     pub(super) fn open_new_session(&mut self, baton: Option<Baton>, window: &mut Window, cx: &mut Context<Self>) {
-        let api = match &baton {
-            Some(baton) => self.machine_api(&baton.server),
+        self.open_new_session_on(baton.as_ref().map(|b| b.server.clone()), baton, window, cx);
+    }
+
+    /// Iniciar de um cartão do Assistente: o diálogo na máquina dona, com pasta, agente e o pedido já postos.
+    pub(super) fn open_assistant_task(&mut self, task: AssistantTask, cwd: Option<String>, provider: Option<&'static str>,
+        window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.new_session.as_ref().map(|d| d.entity_id());
+        self.open_new_session_on(Some(task.server.clone()), None, window, cx);
+        let Some(dialog) = self.new_session.clone().filter(|d| Some(d.entity_id()) != before) else { return };
+        dialog.update(cx, |d, cx| {
+            d.assistant = Some(task);
+            // A pasta do cartão é desta máquina: a sugestão do balanceamento não a leva para outra.
+            d.machine_touched = true;
+            if let Some(provider) = provider { d.set_provider(provider, window, cx); }
+            if let Some(cwd) = cwd.filter(|c| !c.is_empty()) { d.pick(cwd, window, cx); }
+            cx.notify();
+        });
+    }
+
+    /// `server`: a máquina do diálogo; sem ela, a ativa.
+    fn open_new_session_on(&mut self, server: Option<String>, baton: Option<Baton>, window: &mut Window, cx: &mut Context<Self>) {
+        let api = match &server {
+            Some(server) => self.machine_api(server),
             None => self.api.clone(),
         };
         let Some(api) = api else {
-            if let Some(baton) = &baton { window.push_notification(Notification::error(self.machine_error(&baton.server)), cx); }
+            if let Some(server) = &server { window.push_notification(Notification::error(self.machine_error(server)), cx); }
             return;
         };
         let link = self.new_session_link(api, self.server_choices());
@@ -3847,6 +3890,11 @@ impl Hangar {
         // que chega primeiro não fechá-la.
         let server = entity.read(cx).born_on.clone().unwrap_or_else(|| entity.read(cx).link.api.identity());
         let target = super::servers::norm(&server);
+        // O "Abrir sessão" do cartão procura na máquina dona: nascida em outra, o cartão fica sem o nome.
+        if let Some(task) = entity.read(cx).assistant.clone() {
+            let here = (target == super::servers::norm(&task.server)).then(|| session.name.clone());
+            self.assistant_task_started(&task.server, task.card, here, cx);
+        }
         if let Some(list) = self.remote.get_mut(&target).filter(|l| l.loaded && !l.sessions.iter().any(|s| s.name == session.name)) {
             list.sessions.push(session.clone());
         }

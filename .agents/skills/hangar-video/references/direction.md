@@ -10,6 +10,8 @@ Confirme o uso em `docs/USAGE.md` e no código. Se houver acesso autorizado à t
 
 ## Assinatura da série
 
+Use a [Lia natural](production.md#voz-e-trilha) também nas apresentações. Dê energia à fala com perguntas e frases curtas, destaque o resultado e deixe a trilha instrumental aparecer nas pausas. Evite a entonação de anúncio. Preserve o tom e a velocidade da voz aprovada.
+
 Use Inter, branco, petróleo `#042E32`, menta `#87F6CA` e verde `#00765D` para o destaque sobre branco. Preserve as cores da gravação. Use o arco duplo do Hangar e encerre com `hangar.dev.br`. O [modelo executável](../../../../site/tools/video/templates/film.jsx) define a referência de tipografia, ritmo, transição, legenda e encerramento.
 
 A ação dita o movimento. Na primeira visão mostre onde a pessoa está. Aproxime no clique, sustente até a resposta aparecer e dê espaço para ler. No vertical, refaça o recorte do elemento em vez de espremer uma janela larga. Se a mesma ação não couber, separe em dois planos. Evite uma sequência inteira de títulos com a mesma animação. Preserve margem para controles das redes sociais.
