@@ -46,9 +46,29 @@ test('só o render com perfil pessoal assume a Lia, sem substituir escolhas expl
   assert.throws(() => narrator('render', { style: 'calmo' }, home), /style/);
 });
 
+test('erro de leitura dos dois arquivos não expõe a transcrição no terminal', t => {
+  const { home, dir, enable } = fixture(t);
+  for (const [base, name] of [[home, 'voz-padrao.json'], [dir, 'perfil.json']]) {
+    enable();
+    writeFileSync(join(base, name), '{"prompt_text":"fala-reservada",}');
+    assert.throws(() => loadLia({ home }), error =>
+      error.message.includes(name) && !error.stack.includes('fala-reservada') && !error.cause);
+  }
+});
+
 test('perfil inválido interrompe a seleção sem trocar de voz ou acessar o Colab', t => {
   const { home, dir, profile, save, enable, wav } = fixture(t);
   enable();
+  for (const key of ['inference_timesteps', 'max_len']) {
+    const previous = profile.opcoes[key];
+    for (const value of [0, -1]) {
+      profile.opcoes[key] = value;
+      save();
+      assert.throws(() => narrator('render', {}, home), /perfil.json/);
+    }
+    profile.opcoes[key] = previous;
+  }
+  save();
   writeFileSync(join(dir, 'voz.wav'), wav.subarray(0, -1));
   assert.throws(() => narrator('render', {}, home), /WAV/);
   writeFileSync(join(dir, 'voz.wav'), wav.fill(0, 44));

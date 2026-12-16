@@ -34,22 +34,29 @@ function validReference(wav) {
   return false;
 }
 
-export function loadLia({ home = dirname(colabHome()), required = true } = {}) {
-  let config;
+function readVoiceFile(path, label, required = true) {
   try {
-    config = JSON.parse(readFileSync(join(home, setting), 'utf8'));
+    const data = JSON.parse(readFileSync(path, 'utf8'));
+    if (data && typeof data === 'object' && !Array.isArray(data)) return data;
   } catch (error) {
     if (error.code === 'ENOENT' && !required) return;
-    throw new Error(`Não foi possível ler ${join(home, setting)}. Confira o perfil local da Lia.`, { cause: error });
+    // O erro original do JSON pode incluir a transcrição privada.
+    if (!(error instanceof SyntaxError)) throw new Error(`Não foi possível ler ${label} da Lia.`);
   }
+  throw new Error(`Arquivo inválido na configuração da Lia: ${label}.`);
+}
+
+export function loadLia({ home = dirname(colabHome()), required = true } = {}) {
+  const config = readVoiceFile(join(home, setting), setting, required);
+  if (!config) return;
   const path = localFile(home, config.perfil);
-  const profile = JSON.parse(readFileSync(path, 'utf8'));
+  const profile = readVoiceFile(path, 'perfil.json');
   const opts = profile.opcoes;
   if (config.nome !== 'Lia natural' || profile.nome !== config.nome || profile.motor !== 'VoxCPM2' ||
       profile.modelo !== 'openbmb/VoxCPM2' || profile.pacote !== 'voxcpm==2.0.3' ||
-      !/^[0-9a-f]{40}$/.test(profile.revisao) || !opts?.prompt_text?.trim() ||
+      !/^[0-9a-f]{40}$/.test(profile.revisao) || typeof opts?.prompt_text !== 'string' || !opts.prompt_text.trim() ||
       opts.reference_wav_path !== opts.prompt_wav_path || opts.normalize !== false || opts.denoise !== false ||
-      !Number.isFinite(opts.cfg_value) || !Number.isSafeInteger(opts.inference_timesteps) || !Number.isSafeInteger(opts.max_len)) {
+      !Number.isFinite(opts.cfg_value) || ![opts.inference_timesteps, opts.max_len].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new Error('Perfil incompatível com a Lia natural (VoxCPM2). Confira perfil.json.');
   }
   const reference = readFileSync(localFile(dirname(path), opts.reference_wav_path));
