@@ -330,6 +330,8 @@ const PendingRow = memo(function PendingRow({ pending: p, cards, handlers }: {
   const status = pendingStatus(p);
   // Em andamento, resolvida ou dispensada não pede nada: o título é só texto.
   const linked = p.state === 'open' || p.state === 'snoozed';
+  // Fecha ao sair: a pendência que reabre não volta com o cartão já aberto.
+  if (!linked && open) setOpen(false);
   return <View style={styles.linkWrap}>
     <View style={styles.linkRow}>
       <View style={[styles.bullet, { backgroundColor: theme.tokens.text.muted }]} />

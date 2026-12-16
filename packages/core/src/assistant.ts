@@ -131,11 +131,16 @@ export function getAssistantMessages(server: Server, opts: { before?: string; af
   const qs = query.toString();
   return apiFetchForServer<{ messages: AssistantMessage[]; pendings?: AssistantPending[] }>(server, `${root}/messages${qs ? `?${qs}` : ''}`);
 }
-/** As pendências pedidas pelo id (as que não existem ficam de fora); sem ids o servidor responde 400. Servidor antigo: 404. */
-export function getAssistantPendings(server: Server, ids?: readonly string[]) {
-  const qs = ids?.length ? `?ids=${ids.map(encodeURIComponent).join(',')}` : '';
-  return apiFetchForServer<{ pendings: AssistantPending[] }>(server, `${root}/pendings${qs}`);
+/** As pendências pedidas pelo id (as que não existem ficam de fora); sem ids o servidor responde 400. Servidor antigo: 404.
+ * Lê em lotes de `PENDINGS_PER_READ`: o servidor recusa pedido com ids demais. */
+export async function getAssistantPendings(server: Server, ids?: readonly string[]): Promise<{ pendings: AssistantPending[] }> {
+  const read = (part?: readonly string[]) => apiFetchForServer<{ pendings: AssistantPending[] }>(server,
+    `${root}/pendings${part?.length ? `?ids=${part.map(encodeURIComponent).join(',')}` : ''}`);
+  if (!ids || ids.length <= PENDINGS_PER_READ) return read(ids);
+  const parts = Array.from({ length: Math.ceil(ids.length / PENDINGS_PER_READ) }, (_, i) => ids.slice(i * PENDINGS_PER_READ, (i + 1) * PENDINGS_PER_READ));
+  return { pendings: (await Promise.all(parts.map(read))).flatMap((r) => r.pendings) };
 }
+export const PENDINGS_PER_READ = 200;
 const pendingPath = (id: string, action: string) => `${root}/pendings/${encodeURIComponent(id)}/${action}`;
 /** "Já resolvi". */
 export const resolveAssistantPending = (server: Server, id: string) =>

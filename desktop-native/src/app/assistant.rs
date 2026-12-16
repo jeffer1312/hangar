@@ -576,7 +576,8 @@ impl Hangar {
     fn take_message_pendings(&mut self, pendings: Option<Result<Vec<Pending>, String>>) {
         match pendings {
             Some(Ok(list)) => self.absorb_pendings(list),
-            Some(Err(error)) => self.assistant.notice = Some(error),
+            // Não apaga um aviso que já estava na tela.
+            Some(Err(error)) => { self.assistant.notice.get_or_insert(error); }
             None => {}
         }
     }

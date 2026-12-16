@@ -297,7 +297,9 @@ impl Store {
 
     /// O aviso que o vencimento de um adiamento dá a quem mostra as pendências.
     pub fn on_pendings_expired(&self, notify: impl Fn() + Send + Sync + 'static) {
-        let _ = self.expired.set(Box::new(notify));
+        if self.expired.set(Box::new(notify)).is_err() {
+            tracing::warn!(code = "assistant_pending_notify_twice", "aviso de vencimento das pendências já registrado; o novo fica de fora");
+        }
     }
 
     /// O próximo fim de adiamento, para acordar nele mesmo sem leitura.
@@ -311,7 +313,12 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
-        Ok(next.as_deref().and_then(parse_stamp))
+        let Some(next) = next else { return Ok(None) };
+        let at = parse_stamp(&next);
+        if at.is_none() {
+            tracing::warn!(code = "assistant_snooze_unreadable", snooze_until = %next, "fim de adiamento ilegível; ele não acorda sozinho");
+        }
+        Ok(at)
     }
 
     /// Sobe a cada gravação de pendência (`ListEvent::pendings_rev`).
@@ -321,9 +328,14 @@ impl Store {
     /// `assistant_unavailable` quando o banco falha.
     pub fn pendings_rev(&self) -> Result<u64, Error> {
         let connection = self.lock()?;
-        let rev: Option<i64> =
-            connection.query_row("SELECT CAST(value AS INTEGER) FROM marks WHERE name = ?1", [REV_MARK], |row| row.get(0)).optional()?;
-        Ok(rev.and_then(|rev| u64::try_from(rev).ok()).unwrap_or_default())
+        let rev: Option<String> =
+            connection.query_row("SELECT value FROM marks WHERE name = ?1", [REV_MARK], |row| row.get(0)).optional()?;
+        match rev {
+            None => Ok(0),
+            Some(rev) => rev
+                .parse()
+                .map_err(|_| Error { detail: Some(format!("marca {REV_MARK} ilegível: '{rev}'")), ..Error::unavailable() }),
+        }
     }
 
     fn change_pending(&self, id: &str, change: impl FnOnce(&mut Pending) -> Result<(), Error>) -> Result<Pending, Error> {

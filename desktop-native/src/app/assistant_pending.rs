@@ -5,6 +5,8 @@ use super::*;
 use gpui_kit::base::Button as Press;
 use hangar_api::assistant::{Filtered, FilteredReason, Integration, Pending, PendingKind, PendingState, editable_field, source_name};
 
+/// Ids por `GET pendings`.
+const PENDINGS_PER_READ: usize = 200;
 /// A ordem dos grupos do resumo.
 const KINDS: [PendingKind; 3] = [PendingKind::Waiting, PendingKind::Promised, PendingKind::Hangar];
 
@@ -375,19 +377,26 @@ impl Hangar {
         if ids.is_empty() { return; }
         self.assistant.pendings_seq += 1;
         let seq = self.assistant.pendings_seq;
-        let query = ids.join(",");
-        run_no_window(&self.runtime, async move { api.server_read(&["assistant", "pendings"], &[("ids", &query)], TIMEOUT).await }, cx,
-            move |this: &mut Self, result, cx| {
-                if this.assistant.pendings_seq != seq { return; }
-                match result.map(|value| parse_pendings(&value)) {
-                    Ok(Ok(list)) => this.absorb_pendings(list),
-                    // Servidor sem pendências: nada a reler.
-                    Err(error) if error.status == Some(404) => {}
-                    Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error)),
-                    Ok(Err(error)) => this.assistant.notice = Some(error),
-                }
-                cx.notify();
+        // Em lotes: a URL não cresce sem fim e o servidor recusa pedido grande demais.
+        let queries: Vec<String> = ids.chunks(PENDINGS_PER_READ).map(|chunk| chunk.join(",")).collect();
+        run_no_window(&self.runtime, async move {
+            let reads = queries.iter().map(|query| {
+                let api = &api;
+                async move { api.server_read(&["assistant", "pendings"], &[("ids", query.as_str())], TIMEOUT).await }
             });
+            futures::future::join_all(reads).await.into_iter().collect::<Result<Vec<Value>, Failure>>()
+        }, cx, move |this: &mut Self, result, cx| {
+            if this.assistant.pendings_seq != seq { return; }
+            let parsed = result.map(|values| values.iter().map(parse_pendings).collect::<Result<Vec<_>, _>>());
+            match parsed {
+                Ok(Ok(lists)) => this.absorb_pendings(lists.into_iter().flatten().collect()),
+                // Servidor anterior às pendências, sem a rota: nada a reler.
+                Err(error) if error.status == Some(404) && error.code.is_none() => {}
+                Err(error) => this.assistant.notice = Some(Self::assistant_failure(&error)),
+                Ok(Err(error)) => this.assistant.notice = Some(error),
+            }
+            cx.notify();
+        });
     }
 
     /// Já resolvi, Não é prioridade, Não me avise disso e Lembrar amanhã: a resposta é a pendência como ficou.
@@ -458,7 +467,10 @@ impl Hangar {
 pub(super) fn parse_pendings(value: &Value) -> Result<Vec<Pending>, String> {
     match value.get("pendings") {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(list) => Vec::<Pending>::deserialize(list).map_err(|_| tr("invalid_response")),
+        Some(list) => Vec::<Pending>::deserialize(list).map_err(|error| {
+            crate::log_line(&format!("assistant: pendings unreadable: {error}"));
+            tr("invalid_response")
+        }),
     }
 }
 

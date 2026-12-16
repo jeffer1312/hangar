@@ -515,8 +515,6 @@ impl Answer {
     }
 }
 
-/// O que o `config_fingerprint` não cobre também se confere: ligada, sem restrição de projeto (o Assistente
-/// não roda dentro de um), a ferramenta ainda existe e a política ainda deixa escrever. Nada sai daqui.
 /// O `input_schema` da ferramenta do cartão de ação aberto, pela mesma admissão do Aprovar (`assistant_card_stale` ou
 /// `assistant_unavailable` quando não dá). Cartão de tarefa, já usado ou do Hangar: `None`, e o banco decide.
 async fn edit_schema(routes: &Routes, id: &str) -> Result<Option<Value>, Error> {
@@ -533,6 +531,8 @@ async fn edit_schema(routes: &Routes, id: &str) -> Result<Option<Value>, Error> 
     }
 }
 
+/// O que o `config_fingerprint` não cobre também se confere: ligada, sem restrição de projeto (o Assistente
+/// não roda dentro de um), a ferramenta ainda existe e a política ainda deixa escrever. Nada sai daqui.
 async fn admission(st: &AppState, api: &Router, integration: &str, tool: &str, proposed: &str)
     -> Result<(IntegrationConfig, DiscoveredTool, [u8; 32]), Error> {
     let stale = |what: &str| Error::new(409, "assistant_card_stale", format!("{what} depois da proposta; nada foi enviado"));

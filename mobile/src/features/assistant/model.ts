@@ -82,7 +82,8 @@ export function forgetAssistantServers(ids: readonly string[]): void {
 
 const NO_PENDINGS: Readonly<Record<string, AssistantPending>> = {};
 export const useAssistantPendings = (serverId: string) => useAssistantSnapshot((s) => s.pendings[serverId] ?? NO_PENDINGS);
-/** Junta as pendências lidas às guardadas; a que não mudou fica com o mesmo objeto, para a linha não redesenhar. */
+/** Junta as pendências lidas às guardadas; a que não mudou fica com o mesmo objeto, para a linha não redesenhar, e a leitura
+ * mais velha que a guardada não desfaz uma ação recente (`updated_at` é RFC 3339 em UTC: a ordem das strings é a do tempo). */
 export function mergeAssistantPendings(serverId: string, list: readonly AssistantPending[] | undefined): void {
   if (!list?.length) return;
   useAssistantSnapshot.setState((s) => {
@@ -90,7 +91,7 @@ export function mergeAssistantPendings(serverId: string, list: readonly Assistan
     let next: Record<string, AssistantPending> | null = null;
     for (const p of list) {
       const old = current[p.id];
-      if (old && old.updated_at === p.updated_at && old.state === p.state) continue;
+      if (old && (old.updated_at > p.updated_at || (old.updated_at === p.updated_at && old.state === p.state))) continue;
       (next ??= { ...current })[p.id] = p;
     }
     return next ? { pendings: { ...s.pendings, [serverId]: next } } : s;

@@ -1,5 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
-import { applyAssistantEvent, ownerOpenCards, useAssistantLive } from './model';
+import type { AssistantPending } from '@hangar/core';
+import { applyAssistantEvent, mergeAssistantPendings, ownerOpenCards, useAssistantLive, useAssistantSnapshot } from './model';
 
 beforeEach(() => useAssistantLive.setState({ byServer: {} }));
 
@@ -22,4 +23,18 @@ it('a contagem do botão é só a da dona, não a soma das máquinas', () => {
   expect(ownerOpenCards(byServer, 'casa')).toBe(1);
   expect(ownerOpenCards(byServer, 'vps')).toBe(0);
   expect(ownerOpenCards(byServer, null)).toBe(0);
+});
+
+it('a leitura atrasada não desfaz a pendência gravada depois; a igual mantém o mesmo objeto', () => {
+  useAssistantSnapshot.setState({ pendings: {} });
+  const base = { id: 'p1', state: 'open', updated_at: '2026-12-16T10:00:00Z' } as AssistantPending;
+  const resolved = { ...base, state: 'resolved', updated_at: '2026-12-16T10:05:00Z' } as AssistantPending;
+  mergeAssistantPendings('casa', [resolved]);
+  mergeAssistantPendings('casa', [base]);
+  expect(useAssistantSnapshot.getState().pendings.casa.p1).toBe(resolved);
+  mergeAssistantPendings('casa', [{ ...resolved }]);
+  expect(useAssistantSnapshot.getState().pendings.casa.p1).toBe(resolved);
+  const reopened = { ...resolved, state: 'open', updated_at: '2026-12-16T11:00:00Z' } as AssistantPending;
+  mergeAssistantPendings('casa', [reopened]);
+  expect(useAssistantSnapshot.getState().pendings.casa.p1).toBe(reopened);
 });

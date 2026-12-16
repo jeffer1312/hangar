@@ -367,12 +367,18 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   // As pendências das mensagens carregadas no estado de agora; a dispensada não volta, e fica de fora.
   const pendingsRef = useRef(pendings);
   pendingsRef.current = pendings;
+  // O erro que esta releitura pôs no aviso: a próxima que der certo tira só ele, não o de uma leitura da conversa.
+  const pendingsError = useRef('');
   const refreshPendings = useCallback(async () => {
     const ids = [...new Set((messagesRef.current ?? []).flatMap((x) => x.pendings ?? []))]
       .filter((id) => pendingsRef.current[id]?.state !== 'dismissed');
     if (!ids.length) return;
-    try { mergeAssistantPendings(server.id, (await getAssistantPendings(server, ids)).pendings); }
-    catch (e) { setLoadError(errorText(e)); }
+    try {
+      mergeAssistantPendings(server.id, (await getAssistantPendings(server, ids)).pendings);
+      const failed = pendingsError.current;
+      pendingsError.current = '';
+      if (failed) setLoadError((current) => (current === failed ? '' : current));
+    } catch (e) { pendingsError.current = errorText(e); setLoadError(pendingsError.current); }
   }, [server]);
   // Evento da lista: conversa nova traz só o que veio depois; a contagem de cartões mudou, algum cartão já carregado
   // mudou de estado e a página mais nova volta inteira. O status só é relido quando pode ter mudado.

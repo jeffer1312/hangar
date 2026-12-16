@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import {
-  assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, parseAssistantTimes, pickOwner,
+  assistantBetaMachine, assistantUploadUrlNative, cardLinkIds, discoverAssistant, featuredApps, getAssistantPendings, parseAssistantTimes, pickOwner,
   postAssistantMessage, putAssistantBeta, readsApp, splitCardLinks, startAssistantCard, uploadAssistantFile, type AssistantIntegration,
   type AssistantStatus,
 } from './assistant';
@@ -171,4 +171,17 @@ it('Iniciar com a sessão aberta grava o nome; sem ela, vai sem corpo', async ()
   expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe('/api/assistant/cards/c1/start');
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ session: 'revisar-pr' });
   expect(fetch.mock.calls[1][1]?.body).toBeUndefined();
+});
+
+it('as pendências pedidas por id vêm em lotes de 200, juntas na ordem', async () => {
+  const asked: string[][] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const ids = new URL(String(input), 'https://casa.test').searchParams.get('ids')!.split(',');
+    asked.push(ids);
+    return new Response(JSON.stringify({ pendings: ids.map((id) => ({ id })) }), { status: 200 });
+  });
+  const ids = Array.from({ length: 450 }, (_, i) => `p${i}`);
+  const { pendings } = await getAssistantPendings(server('casa'), ids);
+  expect(asked.map((a) => a.length)).toEqual([200, 200, 50]);
+  expect(pendings.map((p) => p.id)).toEqual(ids);
 });

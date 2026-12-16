@@ -588,7 +588,7 @@ async fn wake_snoozed(st: Arc<AppState>, store: Arc<Store>) {
             Ok(next) => next.map_or(SNOOZE_WAIT_MAX, |at| (at - Utc::now()).to_std().unwrap_or_default().min(SNOOZE_WAIT_MAX)),
             Err(error) => {
                 tracing::warn!(code = "assistant_snooze_wake_failed", detail = ?error.detail, "próximo fim de adiamento ilegível; tenta de novo depois");
-                SNOOZE_WAIT_MAX
+                SNOOZE_RETRY
             }
         };
         tokio::select! {

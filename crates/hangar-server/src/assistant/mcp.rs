@@ -346,8 +346,14 @@ impl Handler {
             }
             "assistant_pending_resolve" => {
                 let a: ResolveArgs = parse(raw)?;
-                let (pending, changed) =
-                    self.in_round(round, move |store, _, _| store.resolve_pending_key(&a.key, &a.reason, Utc::now())).await?;
+                let (pending, changed) = self
+                    .in_round(round, move |store, _, writes| {
+                        let resolved = store.resolve_pending_key(&a.key, &a.reason, Utc::now())?;
+                        // Resolvida sozinha é novidade que a rodada avisa: não vira "nada novo".
+                        writes.acted |= resolved.1;
+                        Ok(resolved)
+                    })
+                    .await?;
                 if changed {
                     self.st.assistant.mark_pendings_changed();
                 }
