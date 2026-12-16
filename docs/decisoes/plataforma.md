@@ -557,7 +557,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   sessão da bancada (`bench_env`) para no limite sem troca.
   [Decisão](#conta-claude-não-escolhida-vai-para-a-de-mais-folga-por-hora-até-o-reset-05122026).
 - **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%.** O plano sai do
-  `subscriptionType` da credencial, no campo `plano` de `/api/cotas`, e vale na mesma ordem
+  `subscriptionType` da credencial (ou do `organizationRateLimitTier` do `.claude.json`), no campo `plano` de `/api/cotas`, e vale na mesma ordem
   (`claude_row_priority`) e também nas tarefas de fundo: resumos da memória, sonho, `claude -p` e Assistente.
   Pedida pelo nome, ou sendo a única conta, a Pro segue valendo.
   [Medição](#conta-pro-fora-da-escolha-automática-16122026).
@@ -1080,14 +1080,20 @@ a conta Pro do dono estourou a janela de 5 h 15 vezes, sempre entre US$ 12 e 33 
 enquanto nenhuma Max 20x passou de US$ 218 em 5 h seguidas. Em 16/12, a Pro tinha 49% da semana livre e o
 reset semanal no mesmo dia, e a folga semanal por hora a pôs em primeiro: `1017-gerador-casos-bench`,
 `switch-controle-companion` e outras nasceram ou foram trocadas para ela, e a janela acabou às 12:35 com
-US$ 17 de uso, com a sessão do Switch parada no meio da primeira tarefa.
+US$ 17 de uso, com a sessão do Switch parada no meio da primeira tarefa. Pelo medidor da própria Anthropic
+(`/api/oauth/usage`, lido a cada minuto), a janela seguinte da Pro foi de 0% a 4% entre 15:10 e 15:14 sem
+nenhuma resposta de conversa nela: no mesmo intervalo a memória gravou 13 vezes e os resumos
+(`claude -p --model sonnet`) rodavam com a credencial da Pro, escolhida pela mesma folga por hora.
 
 - **Decisão.** Abaixo de 95%, a Pro fica atrás de qualquer outra conta (`Priority` ganha o plano,
   comparado logo depois de estar abaixo do limite); a 95% ou mais, vale só a folga, como antes. Os
   pontos sem `Priority` (sonho, `claude -p` do laço e do Assistente, destino do "Liberar conta" e a lista
-  de destinos da troca manual) põem a Pro depois das maiores ou a tiram enquanto houver outra.
+  de destinos da troca manual) põem a Pro depois das maiores; o sonho a tira só enquanto houver uma maior abaixo do teto semanal dele,
+  e a Pro que entra no meio da rodada segue presa ao teto da noite.
 - Conta pedida pelo nome, `--forcar-conta` e conversa retomada na dona continuam onde estão. Quem só
-  tem a Pro segue nela. Plano desconhecido (credencial sem `subscriptionType`) conta como conta maior.
+  tem a Pro segue nela. O plano vem do `subscriptionType` da credencial ou, sem ele (macOS guarda a
+  credencial no Keychain), do `organizationRateLimitTier` do `.claude.json` da conta; desconhecido conta
+  como conta maior.
 
 ## Login recusado não troca de agente (15/12/2026)
 
