@@ -57,6 +57,7 @@ import { pickKey } from '../pair/groupPairs';
 import { useIdentities } from '../pair/identities';
 import { ConversationList } from './ConversationList';
 import { KeyringNotice } from './KeyringNotice';
+import { LoginExpiringNotice } from './LoginExpiringNotice';
 import { VaultRequests } from '../vault/VaultRequests';
 import { IntegrationRequests } from '../integrations/IntegrationRequests';
 import { OutboxRequests } from '../whatsapp/OutboxRequests';
@@ -100,6 +101,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const rows = useSessions((s) => s.rows);
   const loading = useSessions((s) => s.loading);
   const byServer = useSessions((s) => s.byServer);
+  const loginExpiring = useSessions((s) => s.loginExpiring);
   // Antes do SecureStore resolver, usa os servidores do snapshot de boot para manter o agrupamento estável no Frame 0.
   const todos = useMemo(
     () => (!ready && savedTodos.length === 0 && byServer.length > 0 ? byServer.map((b) => b.server) : savedTodos),
@@ -738,6 +740,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   )) : null;
   const keyringNotices = byServer.filter((bucket) => bucket.keyringLocked)
     .map((bucket) => <KeyringNotice key={bucket.server.id} server={bucket.server} />);
+  // Máquina com erro não mostra o aviso: o último evento dela pode estar velho.
+  const loginNotices = byServer.filter((bucket) => !bucket.error && loginExpiring[bucket.server.id]?.accounts.length)
+    .map((bucket) => <LoginExpiringNotice key={bucket.server.id} server={bucket.server} accounts={loginExpiring[bucket.server.id].accounts} />);
 
   let corpo: ReactNode;
   if (bootWaiting) corpo = vazio(null, m.comum_carregando(), false, true);
@@ -850,6 +855,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         {conversas ? null : buscarDentro}
         {machineStatus}
         {keyringNotices}
+        {loginNotices}
         <VaultRequests byServer={byServer} />
         <IntegrationRequests byServer={byServer} />
         <OutboxRequests byServer={byServer} />

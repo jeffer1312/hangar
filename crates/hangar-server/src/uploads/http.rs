@@ -84,7 +84,7 @@ pub(crate) fn failure(status: u16, code: &'static str, message: &str) -> Respons
         code,
     )
 }
-fn storage_error(error: std::io::Error, upload: bool) -> Response {
+pub(crate) fn storage_error(error: std::io::Error, upload: bool) -> Response {
     match error.kind() {
         std::io::ErrorKind::FileTooLarge => {
             failure(413, "erro_arquivo_grande", "arquivo maior que 100 MiB")
@@ -147,7 +147,7 @@ pub fn retention_from(read: std::io::Result<Vec<u8>>, env: Option<&str>) -> Resu
 }
 
 /// Sem retenção legível, nada expira nem é podado; a causa vai ao diário.
-async fn retention(st: &AppState) -> i64 {
+pub(crate) async fn retention(st: &AppState) -> i64 {
     let path = st.accounts.env.claude_base.join("runtime-config.json");
     let env = std::env::var("CP_UPLOAD_RETENTION_DAYS").ok();
     retention_from(tokio::fs::read(&path).await, env.as_deref()).unwrap_or_else(|code| {
@@ -227,12 +227,7 @@ async fn handle(st: &Arc<AppState>, name: &str, tail: &str, req: Request) -> Res
             .collect();
     let writing = tail == "upload";
     let filename = if writing {
-        req.headers()
-            .get("x-filename")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-            .or_else(|| query.get("name").cloned())
-            .unwrap_or_default()
+        upload_name(&req, &query)
     } else {
         let raw = tail.strip_prefix("uploads/").unwrap_or_default();
         match percent_encoding::percent_decode_str(raw).decode_utf8() {
@@ -273,12 +268,42 @@ pub(super) fn vault(st: &AppState, facts: &Facts) -> Result<(UploadStore, String
     Ok((store.with_naming(st.upload_naming.clone()), project))
 }
 
-/// Publica o anexo e poda o projeto; falha da poda não custa o anexo que acabou de entrar.
-pub(super) async fn publish<S>(st: &AppState, store: &UploadStore, project: &str, facts: &Facts, filename: &str, length: Option<u64>, stream: S)
-    -> Result<PathBuf, Response>
+/// O nome do arquivo enviado: `X-Filename`, senão `?name=`.
+pub(crate) fn upload_name(req: &Request, query: &HashMap<String, String>) -> String {
+    req.headers()
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .or_else(|| query.get("name").cloned())
+        .unwrap_or_default()
+}
+
+/// O corpo do pedido como o fluxo que o cofre grava, com o tamanho declarado.
+pub(crate) fn upload_body(req: Request) -> (Option<u64>, impl futures_util::Stream<Item = std::io::Result<bytes::Bytes>> + Send + Unpin) {
+    let length = req
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse().ok());
+    let stream = req
+        .into_body()
+        .into_data_stream()
+        // O teto do corpo da borda (`edge_rules`) é o mesmo do arquivo: estourar é 413, não falha do disco.
+        .map(|item| item.map_err(|error| if crate::http_body_limit::is_limit(&error) {
+            std::io::ErrorKind::FileTooLarge.into()
+        } else {
+            std::io::Error::other(error)
+        }));
+    (length, stream)
+}
+
+/// Publica o anexo na pasta `folder` do projeto e poda o projeto; falha da poda não custa o anexo que acabou de entrar.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn publish<S>(st: &AppState, store: &UploadStore, project: &str, folder: &str, retention: i64, filename: &str,
+    length: Option<u64>, stream: S) -> Result<PathBuf, Response>
 where S: futures_util::Stream<Item = std::io::Result<bytes::Bytes>> + Send + Unpin {
-    let path = store.publish(project, &facts.session, filename, length, stream).await.map_err(|e| storage_error(e, true))?;
-    let (store, project, retention, now) = (store.clone(), project.to_owned(), facts.retention, (st.upload_naming.now)());
+    let path = store.publish(project, folder, filename, length, stream).await.map_err(|e| storage_error(e, true))?;
+    let (store, project, now) = (store.clone(), project.to_owned(), (st.upload_naming.now)());
     if blocking(move || store.prune(&project, retention, now)).await.is_err() {
         tracing::warn!(code = "upload_prune_failed", "poda de anexos falhou após o upload");
     }
@@ -325,21 +350,8 @@ async fn execute(
             Some("later") => true,
             Some(_) => return response(json!({"detail":"valor de media inválido"}), 422),
         };
-        let length = req
-            .headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse().ok());
-        let stream = req
-            .into_body()
-            .into_data_stream()
-            // O teto do corpo da borda (`edge_rules`) é o mesmo do arquivo: estourar é 413, não falha do disco.
-            .map(|item| item.map_err(|error| if crate::http_body_limit::is_limit(&error) {
-                std::io::ErrorKind::FileTooLarge.into()
-            } else {
-                std::io::Error::other(error)
-            }));
-        let path = match publish(st, &store, &project, &facts, filename, length, stream).await {
+        let (length, stream) = upload_body(req);
+        let path = match publish(st, &store, &project, &facts.session, facts.retention, filename, length, stream).await {
             Ok(path) => path,
             Err(r) => return r,
         };
@@ -378,6 +390,17 @@ async fn execute(
             Err(e) => storage_error(e, false),
         };
     }
+    let (session, fallback, agy, name) = (facts.session.clone(), facts.fallback.clone(), facts.agy.clone(), filename.to_owned());
+    serve(req, &query, &facts.media, move || open_any(&store, &project, &session, fallback.as_ref(), agy.as_ref(), &name)).await
+}
+
+/// O `GET|HEAD` de um anexo do cofre (`?download=`, `?w=` miniatura): confere a consulta antes de `open` abrir o arquivo.
+pub(crate) async fn serve(
+    req: Request,
+    query: &HashMap<String, String>,
+    media: &str,
+    open: impl FnOnce() -> std::io::Result<(PathBuf, std::fs::File)> + Send + 'static,
+) -> Response {
     let download = match boolean(query.get("download")) {
         Ok(v) => v,
         Err(()) => return response(json!({"detail":"valor booleano inválido"}), 422),
@@ -386,22 +409,20 @@ async fn execute(
         Ok(w) => w,
         Err(r) => return r,
     };
-    let (session, fallback, agy, name) = (facts.session.clone(), facts.fallback.clone(), facts.agy.clone(), filename.to_owned());
-    let (path, file) = match blocking(move || open_any(&store, &project, &session, fallback.as_ref(), agy.as_ref(), &name)).await {
+    let (path, file) = match blocking(open).await {
         Ok(v) => v,
         Err(e) => return storage_error(e, false),
     };
-    let head = *req.method() == Method::HEAD;
     let mut response = crate::thumbnail::serve(
         tokio::fs::File::from_std(file),
         &path,
         req.headers(),
         download,
-        Some(&facts.media),
+        Some(media),
         width,
     )
     .await;
-    if head {
+    if *req.method() == Method::HEAD {
         *response.body_mut() = axum::body::Body::empty();
     }
     response

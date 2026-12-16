@@ -52,6 +52,7 @@ mod machine_move;
 mod hangar_live;
 mod harness;
 mod keyring;
+mod login_expiring;
 pub(crate) mod ext_float;
 mod plugins;
 mod integrations;
@@ -127,10 +128,12 @@ pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use org_photo::person_photo;
 pub(crate) use costs::week_news;
+pub(crate) use assistant::{card_view as assistant_card_view, topbar_button as assistant_topbar_button};
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
 pub(crate) use tags::{account_icon, machine_icon};
+pub(crate) use login_expiring::{login_expiring_banner, login_expiring_button, login_expiring_line};
 pub(crate) use notice_line::{api_error_box, auto_continue_row, fix_open_button, fix_result_row, ignore_button, ignored_text, notice_action_button, notice_body,
     notice_fixed, notice_fixing, notice_head, notice_head_marked, notice_reinstalled, notice_rule_line, notice_spin, undo_button};
 pub(crate) use voice_ui::{call_actions, call_footer, call_header, call_status, equalizer as voice_equalizer, mute_button, speech_pause_button, stop_button};
@@ -227,6 +230,7 @@ mod work_review;
 mod visual;
 mod worktrees;
 mod reviews;
+mod assistant;
 mod artifacts;
 mod stats;
 mod search;
@@ -458,6 +462,11 @@ pub(crate) fn split_model_label(text: &str) -> (String, Option<String>) {
     }
 }
 
+/// A linha de baixo do compositor (pasta, branch, anéis), que quebra em duas na coluna estreita.
+fn composer_footer() -> Div {
+    div().pt(px(7.)).px(px(6.)).flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(2.)).text_xs().text_color(theme::faint())
+}
+
 pub(crate) fn composer_control_row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, action: impl IntoElement) -> Div {
     div().w_full().flex().flex_wrap().items_center().gap_1().gap_y(px(4.))
         .child(div().flex_shrink_0().flex().items_center().gap_1().children(left))
@@ -479,6 +488,30 @@ fn column_padding() -> f32 { if COLUMN_FRAME.get() >= 1280. { 32. } else { 24. }
 
 /// Põe uma faixa na coluna da conversa: mesma margem e mesma largura das mensagens.
 fn in_column(el: impl IntoElement) -> Div { in_column_with(el, false) }
+
+/// O cartão de pedido que espera você (plano, opções, cartões do Assistente): título, conteúdo e as ações embaixo.
+pub(crate) fn interaction_card_view(title: String, body: AnyElement, footer: AnyElement) -> AnyElement {
+    if theme::before_themes() {
+        // Pedido que espera você: mesmo material do compositor (legível sobre papel de parede e vidro), com a
+        // moldura na cor escolhida em Aparência (destaque ou âmbar).
+        return in_column(div().p(px(14.)).rounded(px(14.)).border_1().border_color(theme::ask_highlight().opacity(0.55))
+                .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().gap(px(10.))
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(body).child(footer)).py_2()
+            .into_any_element();
+    }
+    // Pedido que espera você: superfície elevada com faixa e borda na cor escolhida em Aparência (destaque ou âmbar).
+    let header = div().flex().items_center().gap_2().px(px(14.)).py(px(10.)).bg(theme::ask_card_header_bg())
+        .border_b_1().border_color(theme::ask_highlight().opacity(0.28))
+        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text()).child(title));
+    in_column(div().rounded(px(14.)).overflow_hidden().border_1().border_color(theme::ask_card_border())
+            .bg(theme::ask_card_bg()).shadow(theme::card_shadow()).flex().flex_col()
+            .child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight()))
+            .child(header)
+            .child(div().p(px(14.)).flex().flex_col().gap(px(10.)).child(body).child(footer))).py_2()
+        .into_any_element()
+}
 
 /// O material das pílulas sobre a conversa ("Ir para o fim", a pergunta minimizada), sem ícone nem rótulo. O hover usa
 /// o mesmo material; o `hover()` do tema é translúcido na caixa solta.
@@ -579,12 +612,30 @@ fn conversation_line(user: bool) -> f32 {
 fn run<V: 'static, T: Send + 'static, F>(runtime: &Runtime, request: F, window: &mut Window, cx: &mut Context<V>,
     then: impl FnOnce(&mut V, Result<T, Failure>, &mut Window, &mut Context<V>) + 'static)
 where F: Future<Output = Result<T, Failure>> + Send + 'static {
-    let (done, result) = tokio::sync::oneshot::channel();
-    runtime.spawn(async move { let _ = done.send(request.await); });
+    let result = spawn_request(runtime, request);
     cx.spawn_in(window, async move |this, cx| {
-        let result = result.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+        let result = result.await;
         let _ = this.update_in(cx, |this, window, cx| { then(this, result, window, cx); cx.notify(); });
     }).detach();
+}
+
+/// Como `run`, para a volta que não mexe na janela (e pode partir de onde não há uma).
+fn run_no_window<V: 'static, T: Send + 'static, F>(runtime: &Runtime, request: F, cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, Result<T, Failure>, &mut Context<V>) + 'static)
+where F: Future<Output = Result<T, Failure>> + Send + 'static {
+    let result = spawn_request(runtime, request);
+    cx.spawn(async move |this, cx| {
+        let result = result.await;
+        let _ = this.update(cx, |this, cx| { then(this, result, cx); cx.notify(); });
+    }).detach();
+}
+
+/// Põe o pedido no runtime já; a resposta vem pelo futuro devolvido, ou `network_error` se o runtime o largar.
+fn spawn_request<T: Send + 'static, F>(runtime: &Runtime, request: F) -> impl Future<Output = Result<T, Failure>> + use<T, F>
+where F: Future<Output = Result<T, Failure>> + Send + 'static {
+    let (done, result) = tokio::sync::oneshot::channel();
+    runtime.spawn(async move { let _ = done.send(request.await); });
+    async move { result.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) }
 }
 const DETAIL_MAX: usize = 20_000;
 const LIVE_THINKING_TAIL: usize = 1_500;
@@ -606,6 +657,8 @@ enum Payload {
     UploadStep(SessionKey, u64, Option<Result<Uploaded, Failure>>),
     /// A legenda e as referências do Enter vão com os uploads até a mensagem sair.
     UploadsDone(SessionKey, String, String, Vec<crate::context_refs::ContextRef>, SendTiming, HashSet<String>, Option<Vec<String>>),
+    /// O lote do compositor do Assistente fechou: a máquina dona e o texto do Enter vão com ele até a mensagem sair.
+    AssistantUploadsDone(Api, String),
     QueueJev(String, u64, Result<bool, String>),
     Commands(String, u64, Result<Vec<CommandInfo>, Failure>),
     Recent(SessionKey, Result<Vec<UploadFile>, Failure>),
@@ -1209,6 +1262,10 @@ pub struct Hangar {
     /// Máquinas (chave `servers::norm`, ativa e outras) com o chaveiro trancado, pelo evento `keyring` da lista de cada uma.
     /// Só a queda do stream dela limpa: o servidor reenvia o estado ao reconectar.
     keyring: HashMap<String, keyring::Prompt>,
+    /// Contas Claude com o login vencendo, por máquina (evento `login_expiring` da lista de cada uma); a queda do stream limpa.
+    login_expiring: HashMap<String, Vec<login_expiring::Expiring>>,
+    /// Redesenho de minuto em minuto da lista enquanto `login_expiring` tem aviso.
+    login_expiring_redraw: Option<Task<()>>,
     /// Pedidos do cofre esperando resposta, pelo evento `vault` da lista de cada máquina dona (chave `servers::norm`).
     vault: HashMap<String, Entity<vault_requests::VaultRequests>>,
     /// Pedidos de aprovação de escrita das integrações MCP esperando resposta (evento `integrations_approvals`).
@@ -1506,6 +1563,7 @@ pub struct Hangar {
     costs: costs::Costs,
     worktrees: worktrees::Worktrees,
     reviews: reviews::Reviews,
+    assistant: assistant::Assistant,
     mission: mission::Mission,
     artifacts: artifacts::Artifacts,
     usage_stats: stats::UsageStats,
@@ -1869,7 +1927,7 @@ impl Hangar {
             history_limit: 400, has_older: false, history_fallback: None, revalidate_after_online: false, etag: None, tail_etag: None, history_req_id: 0, cached_bytes: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
-            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
+            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
@@ -1895,7 +1953,7 @@ impl Hangar {
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
-            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
+            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
             window_tray: window_tray::WindowTray::new(tray_tx), presence: Default::default(), client_telemetry,
@@ -2094,7 +2152,7 @@ impl Hangar {
     /// Alguma página ocupa a janela (Configurações fora do modo ao vivo, Custos, Worktrees, Revisões, Mission Control).
     pub(super) fn page_open(&self) -> bool {
         self.settings.is_some() && !self.settings_live() || self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some()
-            || self.mission.open
+            || self.mission.open || self.assistant.open
     }
 
     pub(super) fn session_api(&self) -> Option<Api> { self.open_api.clone().or_else(|| self.api.clone()) }
@@ -2104,6 +2162,7 @@ impl Hangar {
     /// Conexão de quem guarda `key`. Os anexos da tela sem sessão e da Central ficam numa chave sem máquina: usam a
     /// conexão ativa.
     pub(super) fn attachment_api(&self, key: &SessionKey) -> Option<Api> {
+        if *key == assistant::assistant_key() { return self.assistant_api(); }
         if *key == create::new_chat_key() { self.api.clone() } else { self.api_for(&key.server) }
     }
 
@@ -2937,6 +2996,7 @@ impl Hangar {
                 cx.notify();
                 return;
             }
+            Payload::AssistantUploadsDone(api, text) => { self.finish_assistant_uploads(api, text, window, cx); cx.notify(); return; }
             Payload::UploadProgress(key, id, sent, total) => {
                 let key = self.delivery.current(key);
                 if let Some(attachment) = self.attachments.get_mut(&key).and_then(|list| list.iter_mut().find(|a| a.id == id))
@@ -3083,6 +3143,13 @@ impl Hangar {
                         servers::RemoteUpdate::Stream(Update::Frame(frame)) if frame.event == "keyring" => keyring::locked(&frame.data),
                         _ => None,
                     };
+                    // Recusada (401/403/410), a conexão termina sem stream e sem queda: o aviso velho sai aqui.
+                    let login = match &update {
+                        servers::RemoteUpdate::Stream(Update::Offline(_)) => Some(Vec::new()),
+                        servers::RemoteUpdate::Sessions(Err(error)) if matches!(error.status, Some(401 | 403 | 410)) => Some(Vec::new()),
+                        servers::RemoteUpdate::Stream(Update::Frame(frame)) if frame.event == "login_expiring" => login_expiring::parse(&frame.data),
+                        _ => None,
+                    };
                     // Pedidos do cofre e rascunhos de WhatsApp dela, com a mesma regra da queda: o stream caído apaga os dois.
                     let (vault, whatsapp) = match &update {
                         servers::RemoteUpdate::Stream(Update::Offline(_)) => (Some(None), Some(None)),
@@ -3127,6 +3194,7 @@ impl Hangar {
                         }
                         if live { self.window_tray.live_dirty.insert(key.clone()); }
                         if let Some(locked) = keyring { let _ = self.set_keyring(&key, locked, window, cx); }
+                        if let Some(accounts) = login { let _ = self.set_login_expiring(&key, accounts, cx); }
                         if let Some(data) = vault { let _ = self.set_vault_requests(&key, data.as_ref(), window, cx); }
                         if let Some(data) = integrations { let _ = self.set_integration_requests(&key, data.as_ref(), cx); }
                         if let Some(data) = whatsapp { let _ = self.set_whatsapp_outbox(&key, data.as_ref(), cx); }
@@ -3154,6 +3222,9 @@ impl Hangar {
                     self.forget_closed(&key, &gone, cx);
                     if live { self.live_changed(&key, window, cx); }
                     if let Some(locked) = keyring && self.set_keyring(&key, locked, window, cx) {
+                        self.notify_areas(panes::AreaSet::NAV, cx);
+                    }
+                    if let Some(accounts) = login && self.set_login_expiring(&key, accounts, cx) {
                         self.notify_areas(panes::AreaSet::NAV, cx);
                     }
                     if let Some(data) = vault && self.set_vault_requests(&key, data.as_ref(), window, cx) {
@@ -3250,6 +3321,11 @@ impl Hangar {
             }
             Payload::Sessions(Err(error)) => {
                 notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
+                // Recusada, a conexão termina sem stream (nem a queda que limparia): o aviso velho ficaria sem quem o atualize.
+                if matches!(error.status, Some(401 | 403 | 410)) {
+                    let key = self.active_key();
+                    self.set_login_expiring(&key, Vec::new(), cx);
+                }
                 self.pending_open = None;
                 self.first_list_arrived(false, window);
                 if self.auth_lost(&error) {
@@ -3333,6 +3409,7 @@ impl Hangar {
                     self.list_down_since.get_or_insert_with(Instant::now);
                     let server = self.active_key();
                     if self.set_keyring(&server, false, window, cx) { self.redraw(panes::Area::Nav, cx); }
+                    if self.set_login_expiring(&server, Vec::new(), cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_vault_requests(&server, None, window, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_integration_requests(&server, None, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_whatsapp_outbox(&server, None, cx) == Some(true) { self.redraw(panes::Area::Nav, cx); }
@@ -3453,6 +3530,14 @@ impl Hangar {
                     visible = state.is_some_and(|locked| self.set_keyring(&server, locked, window, cx));
                     state.is_some()
                 }
+                else if frame.event == "login_expiring" {
+                    notify_areas = Some(panes::AreaSet::NAV);
+                    let server = self.active_key();
+                    let read = login_expiring::parse(&frame.data);
+                    let known = read.is_some();
+                    visible = read.is_some_and(|accounts| self.set_login_expiring(&server, accounts, cx));
+                    known
+                }
                 else if frame.event == "vault" {
                     notify_areas = Some(panes::AreaSet::NAV);
                     let server = self.active_key();
@@ -3469,6 +3554,13 @@ impl Hangar {
                     notify_areas = Some(panes::AreaSet::NAV);
                     let server = self.active_key();
                     let read = self.set_whatsapp_outbox(&server, Some(&frame.data), cx);
+                    visible = read == Some(true);
+                    read.is_some()
+                }
+                else if frame.event == "assistant" {
+                    notify_areas = Some(panes::AreaSet::TOP);
+                    let server = self.active_key();
+                    let read = self.assistant_event(&server, &frame.data, cx);
                     visible = read == Some(true);
                     read.is_some()
                 }
@@ -3957,7 +4049,7 @@ impl Hangar {
             Payload::Dossier(key, seq, result) => { self.receive_dossier(key, seq, result, cx); return; }
             Payload::DesktopPalette(seq, result) => { self.receive_desktop_palette(seq, result, window, cx); return; }
             Payload::Sent(..) | Payload::Interrupted(..) | Payload::Acted(..) | Payload::Files(..) | Payload::UploadStep(..)
-                | Payload::UploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
+                | Payload::UploadsDone(..) | Payload::AssistantUploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
                 | Payload::AppearanceSaved(..) | Payload::RowLayoutSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
                 | Payload::Remote(..) | Payload::Route(..) | Payload::Keyring(..) | Payload::Presence(..) | Payload::Voice(..) | Payload::VoiceGate(..) | Payload::VoiceMemory(..) | Payload::VoiceModels(..) | Payload::QueueJev(..)
                 | Payload::Mermaid(..) | Payload::TourProgress(..) | Payload::PrefetchHistory(..) => unreachable!(),
@@ -5460,9 +5552,15 @@ impl Hangar {
         true
     }
 
-    // Sobe um por vez; o que já subiu não sobe de novo numa nova tentativa, e falha para a fila sem repetir.
     fn start_uploads(&mut self, key: SessionKey, draft: String, field: String, refs: Vec<crate::context_refs::ContextRef>, steer: SendTiming, known: HashSet<String>, group: Option<Vec<String>>, cx: &mut Context<Self>) {
         let Some(api) = self.api_for(&key.server) else { return; };
+        let done = Payload::UploadsDone(key.clone(), draft, field, refs, steer, known, group);
+        self.upload_batch(key, api, done, cx);
+    }
+
+    /// Os anexos de `key` sobem por `api` um por vez: o que já subiu não sobe de novo numa nova tentativa, e falha para a
+    /// fila sem repetir. `done` chega à tela no fim; o compositor do Assistente fecha o lote dele com outro.
+    fn upload_batch(&mut self, key: SessionKey, api: Api, done: Payload, cx: &mut Context<Self>) {
         let Some(list) = self.attachments.get_mut(&key) else { return; };
         let mut jobs = Vec::new();
         for attachment in list.iter_mut() {
@@ -5475,7 +5573,7 @@ impl Hangar {
         self.uploading.insert(key.clone(), list.iter().map(|a| a.id).collect());
         let (connection, tx, uploads) = (self.connection, self.tx.clone(), self.uploads_for(&key));
         self.runtime.spawn(async move {
-            let retention = match uploads { disk::Uploads::Local { .. } => disk::retention(&api).await, disk::Uploads::Remote => None };
+            let retention = if matches!(uploads, disk::Uploads::Local { .. }) { disk::retention(&api).await } else { None };
             for (id, name, bytes, background) in jobs {
                 if let Some(mut background) = background {
                     let done = background.wait_for(Option::is_some).await.ok().and_then(|done| (*done).clone()).and_then(Result::ok);
@@ -5492,7 +5590,7 @@ impl Hangar {
                 if tx.send(Envelope { connection, selection: None, payload: Payload::UploadStep(key.clone(), id, Some(result)) }).await.is_err() { return; }
                 if failed { break; }
             }
-            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::UploadsDone(key, draft, field, refs, steer, known, group) }).await;
+            let _ = tx.send(Envelope { connection, selection: None, payload: done }).await;
         });
         cx.notify();
     }
@@ -5553,12 +5651,12 @@ impl Hangar {
     // Na sessão que já existe o anexo sobe ao entrar; a conversa por nascer só sobe depois de criada.
     fn background_upload(&self, key: &SessionKey, id: u64, name: &str, bytes: &Arc<Vec<u8>>) -> Option<Background> {
         if *key == create::new_chat_key() { return None; }
-        let api = self.api_for(&key.server)?;
+        let api = self.attachment_api(key)?;
         let (connection, tx, uploads) = (self.connection, self.tx.clone(), self.uploads_for(key));
         let (key, name, bytes) = (key.clone(), name.to_owned(), bytes.clone());
         let (done, result) = tokio::sync::watch::channel(None);
         let task = self.runtime.spawn(async move {
-            let retention = match uploads { disk::Uploads::Local { .. } => disk::retention(&api).await, disk::Uploads::Remote => None };
+            let retention = if matches!(uploads, disk::Uploads::Local { .. }) { disk::retention(&api).await } else { None };
             let report = upload_reporter(tx.clone(), connection, key.clone(), id);
             let outcome = uploads.upload(&api, &key.name, &name, bytes.to_vec(), retention, report).await;
             // A tela recebe antes do envio que espera: quando ele fecha o lote, o estado já está no anexo.
@@ -5576,7 +5674,8 @@ impl Hangar {
         let mut attached = false;
         for file in files {
             match file {
-                Ok(picked) if composer::is_audio(&picked.name) => {
+                // O Assistente não transcreve arquivo: o áudio cai no anexo, que o recusa com o motivo.
+                Ok(picked) if composer::is_audio(&picked.name) && key != assistant::assistant_key() => {
                     let result = if generation != current_generation || owner.is_none() || owner != self.dictation_owner(cx)
                         || self.composer_key().as_ref() != Some(&key) {
                         Err(tr("attach_audio_session_changed"))
@@ -5596,9 +5695,14 @@ impl Hangar {
         else { self.action_feedback.insert(attachment_key, (problems.join(" "), true)); }
     }
 
+    /// O compositor que recebe anexos agora: o do Assistente com a conversa dele à vista, senão o da sessão.
+    fn attach_key(&self) -> Option<SessionKey> {
+        if self.assistant_composing() { Some(assistant::assistant_key()) } else { self.composer_key() }
+    }
+
     // Leitura do disco fora da janela; tamanho conferido antes de ler.
     fn read_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some(key) = self.composer_key() else { return; };
+        let Some(key) = self.attach_key() else { return; };
         if paths.is_empty() || self.uploading.contains_key(&key) { return; }
         let generation = self.check_dictation_owner(cx);
         let owner = self.dictation_owner(cx);
@@ -5617,13 +5721,14 @@ impl Hangar {
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.composer_key() else { return; };
+        let Some(key) = self.attach_key() else { return; };
         let prompt = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
         cx.spawn(async move |this, cx| {
             let chosen = prompt.await;
             let Some(this) = this.upgrade() else { return; };
             this.update(cx, |this, cx| match chosen {
-                Ok(Ok(Some(paths))) if this.composer_key().as_ref() == Some(&key) => this.read_paths(paths, cx),
+                // A escolha volta depois: só vale se o compositor à vista ainda é o mesmo.
+                Ok(Ok(Some(paths))) if this.attach_key().as_ref() == Some(&key) => this.read_paths(paths, cx),
                 Ok(Ok(_)) => {}
                 _ => { this.action_feedback.insert(key, (tr("picker_failed"), true)); cx.notify(); }
             });
@@ -5632,7 +5737,7 @@ impl Hangar {
 
     // Colar: imagem vira anexo e arquivo copiado vira anexo; texto segue para o campo.
     fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
-        let Some(key) = self.composer_key() else { return false; };
+        let Some(key) = self.attach_key() else { return false; };
         let mut paths = Vec::new();
         let mut took = false;
         let mut attached = false;
@@ -5660,7 +5765,7 @@ impl Hangar {
     }
 
     fn remove_attachment(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.composer_key() else { return; };
+        let Some(key) = self.attach_key() else { return; };
         if self.uploading.contains_key(&key) { return; }
         if let Some(list) = self.attachments.get_mut(&key) {
             let gone = list.iter().position(|a| a.id == id).map(|n| list.remove(n));
@@ -5725,18 +5830,24 @@ impl Hangar {
 
     fn ensure_media(&mut self, source: &Source, reveal: bool) {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return; };
+        self.ensure_media_for(&api, &key, source, reveal);
+    }
+
+    /// O mesmo para os anexos de `key`, lidos por `api`: o Assistente guarda os dele fora de qualquer sessão.
+    fn ensure_media_for(&mut self, api: &Api, key: &SessionKey, source: &Source, reveal: bool) {
         let slot = (key.clone(), source.clone());
         let width = media::thumb_width(media::THUMB_BOX_SIDE, self.display_scale);
         // Roda a cada quadro: a pasta da sessão só é olhada quando há o que buscar.
         let fresh = !self.media.contains(&slot);
         if fresh { self.media.start_at(slot, width); } else if !self.media.grow(&slot, width) { return; }
-        let uploads = self.uploads_for(&key);
+        let uploads = self.uploads_for(key);
         // Miniatura de outra máquina vem reduzida ao `w` pedido: numa tela mais densa ela é pedida de novo, maior. A
         // daqui é o arquivo inteiro, reduzido na decodificação a um tamanho fixo.
-        if !fresh && !matches!(uploads, disk::Uploads::Remote) { return; }
+        if !fresh && matches!(uploads, disk::Uploads::Local { .. }) { return; }
         let reveal = reveal && fresh;
         media::trace(format_args!("thumb start {source:?}"));
         let (connection, tx, source, fetches) = (self.connection, self.tx.clone(), source.clone(), self.media_fetches.clone());
+        let (api, key) = (api.clone(), key.clone());
         self.runtime.spawn(async move {
             // A vaga vale até decodificar: o que pesa é ler e decodificar, não só baixar.
             let _slot = fetches.acquire_owned().await.ok();
@@ -5785,6 +5896,11 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Conexão que lê os arquivos de `key`: a da conversa aberta, ou a de quem guarda a chave.
+    fn files_api(&self, key: &SessionKey) -> Option<Api> {
+        if self.selected_key().as_ref() == Some(key) { self.session_api() } else { self.attachment_api(key) }
+    }
+
     // Abrir entrega ao programa do sistema o próprio arquivo, quando a sessão é desta máquina, ou uma cópia privada;
     // salvar pergunta o destino. Nunca há token em URL.
     fn keep_file(&mut self, source: Source, name: String, open: bool, cx: &mut Context<Self>) {
@@ -5794,9 +5910,7 @@ impl Hangar {
 
     /// O mesmo para a sessão `key`: o visor guarda a dele, que pode já não ser a aberta.
     pub(super) fn keep_file_for(&mut self, key: SessionKey, source: Source, name: String, open: bool, cx: &mut Context<Self>) {
-        let selected = self.selected_key().as_ref() == Some(&key);
-        let api = if selected { self.session_api() } else { self.attachment_api(&key) };
-        let Some(api) = api else { return; };
+        let Some(api) = self.files_api(&key) else { return; };
         let safe = composer::safe_name(&name);
         // Único ponto por onde os botões passam: não abre o que o sistema executaria.
         if open && !composer::openable(&safe) {
@@ -7707,28 +7821,7 @@ impl Hangar {
             .into_any_element())
     }
 
-    fn interaction_card(&self, title: String, body: AnyElement, footer: AnyElement) -> AnyElement {
-        if theme::before_themes() {
-            // Pedido que espera você: mesmo material do compositor (legível sobre papel de parede e vidro), com a
-            // moldura na cor escolhida em Aparência (destaque ou âmbar).
-            return in_column(div().p(px(14.)).rounded(px(14.)).border_1().border_color(theme::ask_highlight().opacity(0.55))
-                    .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().gap(px(10.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                    .child(body).child(footer)).py_2()
-                .into_any_element();
-        }
-        // Pedido que espera você: superfície elevada com faixa e borda na cor escolhida em Aparência (destaque ou âmbar).
-        let header = div().flex().items_center().gap_2().px(px(14.)).py(px(10.)).bg(theme::ask_card_header_bg())
-            .border_b_1().border_color(theme::ask_highlight().opacity(0.28))
-            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text()).child(title));
-        in_column(div().rounded(px(14.)).overflow_hidden().border_1().border_color(theme::ask_card_border())
-                .bg(theme::ask_card_bg()).shadow(theme::card_shadow()).flex().flex_col()
-                .child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight()))
-                .child(header)
-                .child(div().p(px(14.)).flex().flex_col().gap(px(10.)).child(body).child(footer))).py_2()
-            .into_any_element()
-    }
+    fn interaction_card(&self, title: String, body: AnyElement, footer: AnyElement) -> AnyElement { interaction_card_view(title, body, footer) }
 
     /// `ts` é a hora da mensagem: só a que acabou de chegar abre a imagem com a revelação; a do histórico aparece direto.
     fn render_refs(&mut self, row: &str, refs: Vec<(Source, String, bool)>, ts: Option<f64>, cx: &mut Context<Self>) -> AnyElement {
@@ -7843,24 +7936,33 @@ impl Hangar {
         let (open_source, open_name) = (source.clone(), name.clone());
         let save_name = name.clone();
         let cancel_card = key.map(|key| (key.clone(), source.clone()));
+        // O anexo do Assistente não é da conversa aberta: Abrir e Baixar vão pela chave dele; o resto, pela conversa aberta
+        // na hora do clique.
+        let target = key.filter(|key| **key == assistant::assistant_key()).cloned();
+        let save_target = target.clone();
         let still = cx.reduce_motion();
         file_card(row, n, &name, state, openable, page, play,
-            cx.listener(move |this, _, _, cx| this.keep_file(open_source.clone(), open_name.clone(), true, cx)),
-            cx.listener(move |this, _, _, cx| this.keep_file(source.clone(), save_name.clone(), false, cx)),
+            cx.listener(move |this, _, _, cx| if let Some(key) = target.clone().or_else(|| this.selected_key()) {
+                this.keep_file_for(key, open_source.clone(), open_name.clone(), true, cx);
+            }),
+            cx.listener(move |this, _, _, cx| if let Some(key) = save_target.clone().or_else(|| this.selected_key()) {
+                this.keep_file_for(key, source.clone(), save_name.clone(), false, cx);
+            }),
             cx.listener(move |this, _, _, cx| if let Some(card) = cancel_card.clone() { this.cancel_download(card, cx); }),
             still)
     }
 
     /// Miniaturas da bolha do usuário (`.thumb-row` do `UserBubble` web): 96 px, 80 quando há várias. Abrir e salvar
     /// ficam no visor, que o clique abre.
-    fn render_thumbs(&mut self, row: &str, images: Vec<Source>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// `key`: de quem são os anexos, a conversa aberta ou o Assistente.
+    fn render_thumbs(&mut self, row: &str, key: Option<SessionKey>, images: Vec<Source>, cx: &mut Context<Self>) -> Option<AnyElement> {
         if images.is_empty() { return None; }
-        let key = self.selected_key();
+        let api = key.as_ref().and_then(|key| self.files_api(key));
         let side = px(if images.len() > 1 { 80. } else { 96. });
         let label = activity::web("anexos_ver_original");
         let mut tiles = Vec::new();
         for (n, source) in images.iter().enumerate() {
-            self.ensure_media(source, false);
+            if let (Some(api), Some(key)) = (&api, &key) { self.ensure_media_for(api, key, source, false); }
             let state = key.as_ref().and_then(|key| self.media.get(&(key.clone(), source.clone())));
             let failed = matches!(state, Some(MediaState::Failed(_)));
             let inner = match state {
@@ -8304,7 +8406,7 @@ impl Hangar {
                     .child(div().h(px(22.)).px(px(6.)).flex().items_center().text_color(theme::muted()).child(cost)));
             // Coluna estreita (painel direito aberto): os anéis descem para a linha de baixo em vez de vazar para baixo do
             // painel, que os cobria.
-            div().pt(px(7.)).px(px(6.)).flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(2.)).text_xs().text_color(theme::faint())
+            composer_footer()
                 .children(session.as_ref().map(|s| self.render_group_chips(s, cx)))
                 .child(place)
                 .children(review_chip)
@@ -8677,7 +8779,7 @@ impl Hangar {
         let peer_scope = peer.as_ref().map(|peer| peer.scope);
         let peer_head = peer.map(|peer| self.peer_head(&id, peer, cx));
         let (images, refs): (Vec<_>, Vec<_>) = refs.into_iter().partition(|(_, _, image)| user && *image);
-        let thumbs = self.render_thumbs(&id, images.into_iter().map(|(source, _, _)| source).collect(), cx);
+        let thumbs = self.render_thumbs(&id, self.selected_key(), images.into_iter().map(|(source, _, _)| source).collect(), cx);
         let ts = match self.conversation.items.get(index) { Some(Item::Event(i)) => self.chat.events.get(*i).and_then(|event| event.ts), _ => None };
         let files = (!refs.is_empty()).then(|| self.render_refs(&id, refs, ts, cx));
         let more_key = format!("{id}#more");
@@ -9266,6 +9368,8 @@ enum SidebarItem {
     Section { label: String, count: Option<usize> },
     ServerHead { id: String, key: String, label: String, count: usize, invite: bool, error: Option<String> },
     KeyringNotice { key: String },
+    /// `named`: sem o cabeçalho da máquina antes (lista mesclada), o aviso diz de qual máquina é.
+    LoginExpiringNotice { key: String, named: bool },
     /// A falha de uma máquina no topo da lista sem agrupar, que não tem o cabeçalho dela.
     MachineError { id: String, label: String, error: String },
     GroupHead { key: String, label: String, count: usize, awaiting: usize },
@@ -9336,6 +9440,7 @@ impl Hangar {
                 error.hash(&mut h);
             }
             SidebarItem::KeyringNotice { key } => { 5u8.hash(&mut h); key.hash(&mut h); }
+            SidebarItem::LoginExpiringNotice { key, named } => { 13u8.hash(&mut h); key.hash(&mut h); named.hash(&mut h); self.login_expiring_lines(key).hash(&mut h); }
             SidebarItem::MachineError { label, error, .. } => { 12u8.hash(&mut h); label.hash(&mut h); error.hash(&mut h); }
             SidebarItem::GroupHead { .. } => { 6u8.hash(&mut h); }
             SidebarItem::PairHead { label, .. } => { 7u8.hash(&mut h); label.hash(&mut h); }
@@ -9430,6 +9535,7 @@ impl Hangar {
             SidebarItem::GroupHead { key, .. } => Some(Self::group_focus_handle(key, window, cx)),
             SidebarItem::HiddenHead { .. } => Some(Self::group_focus_handle(&format!("{}/sidebar", sidebar::HIDDEN_GROUP), window, cx)),
             SidebarItem::Recent(recent::RecentItem::Entry(entry)) => self.recents.focus.get(&entry.session_id).cloned(),
+            SidebarItem::LoginExpiringNotice { key, .. } => Some(Self::login_expiring_focus(key, window, cx)),
             _ => None,
         }
     }
@@ -9551,6 +9657,9 @@ impl Hangar {
             for m in machines.iter().filter(|m| self.keyring.contains_key(&m.key)) {
                 items.push((String::new(), format!("keyring/{}", m.key), SidebarItem::KeyringNotice { key: m.key.clone() }));
             }
+            for m in machines.iter().filter(|m| self.login_expiring.contains_key(&m.key)) {
+                items.push((String::new(), format!("login-expiring/{}", m.key), SidebarItem::LoginExpiringNotice { key: m.key.clone(), named: multi }));
+            }
         }
         let mut hidden = false;
         for ((part, list), count) in parts.iter().zip(&clustered).zip(counts) {
@@ -9575,6 +9684,9 @@ impl Hangar {
                     // Num servidor só, o aviso do chaveiro aparece embaixo da lista, junto da falha dela.
                     if multi && self.keyring.contains_key(&m.key) {
                         items.push((String::new(), format!("keyring/{}", m.key), SidebarItem::KeyringNotice { key: m.key.clone() }));
+                    }
+                    if multi && self.login_expiring.contains_key(&m.key) {
+                        items.push((String::new(), format!("login-expiring/{}", m.key), SidebarItem::LoginExpiringNotice { key: m.key.clone(), named: false }));
                     }
                     hidden = self.sidebar.is_collapsed(&format!("server:{}", m.key));
                     if !hidden { push_rows(list, m.remote.as_deref(), at, &mut items); }
@@ -9724,6 +9836,10 @@ impl Hangar {
                     this.render_server_header(id, key, label, *count, *invite, error.clone(), cx)
                 }
                 SidebarItem::KeyringNotice { key } => this.render_keyring_notice(key, false, cx).unwrap_or_else(|| div().into_any_element()),
+                SidebarItem::LoginExpiringNotice { key, named } => {
+                    let focus = Self::login_expiring_focus(key, window, cx);
+                    this.render_login_expiring_notice(key, false, *named, Some(focus), cx).unwrap_or_else(|| div().into_any_element())
+                }
                 // As peças do cabeçalho da máquina: o ponto na cor dela, o nome em caixa alta e a falha em aviso.
                 SidebarItem::MachineError { id, label, error } => div().id(SharedString::from(format!("machine-error-{id}"))).flex_shrink_0().mt(px(4.)).px(px(8.)).py(px(4.)).flex().items_center().gap(px(8.))
                     .role(Role::Group).aria_label(format!("{label} · {error}"))
@@ -9855,6 +9971,7 @@ impl Hangar {
                 .child(div().flex_1().min_w_0().child(text))
                 .child(Button::new("reconnect").xsmall().ghost().label(tr("retry")).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))))
             .children((!multi).then(|| self.render_keyring_notice(&self.active_key(), false, cx)).flatten())
+            .children((!multi).then(|| self.render_login_expiring_notice(&self.active_key(), false, false, None, cx)).flatten())
             // O CTA do rodapé da barra do web, com o recolher ao lado.
             .child(div().flex_shrink_0().px(px(8.)).pt(px(8.)).pb(px(8.)).flex().items_center().gap_2()
                 // Na troca de forma, só enquanto esta camada está à vista (o par do trilho em `render_nav_rail`).
@@ -9951,6 +10068,7 @@ impl Hangar {
                 .child(div().min_w_0().truncate().text_xs().text_color(theme::warning()).child(text))
                 .child(Button::new("reconnect").xsmall().ghost().label(tr("retry")).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))))
             .children(self.keyring_keys().iter().filter_map(|key| self.render_keyring_notice(key, true, cx)).collect::<Vec<_>>())
+            .children(self.login_expiring_keys().iter().filter_map(|key| self.render_login_expiring_notice(key, true, self.multi_server(), None, cx)).collect::<Vec<_>>())
             .children(self.render_vault_chips(false, cx))
             .children(self.render_integration_chips(false, cx))
             .children(self.render_whatsapp_chips(false, cx)),
@@ -12259,7 +12377,8 @@ impl Render for Hangar {
         let page = self.settings.filter(|_| !self.settings_ui.live);
         let costs_page = self.costs.view.is_some();
         // Worktrees, Revisões e Mission Control: páginas por cima da conversa, sem a lista ao lado.
-        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open;
+        self.assistant_yield();
+        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open;
         let navigation = appearance::get().navigation;
         let (tabs, bottom_tabs) = (navigation.tabs(), navigation == appearance::Navigation::BottomTabs);
         let cutout = chat_background && page.is_none() && !costs_page && !tool_page && (desktop_window || floating);
@@ -12590,7 +12709,10 @@ impl Render for Hangar {
                 this.apply_appearance(next, true, cx);
                 this.recents_sessions_changed(false, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| this.toggle_dictation(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| match this.assistant_dictation_field() {
+                Some(field) => this.toggle_field_dictation(field, window, cx),
+                None => this.toggle_dictation(window, cx),
+            }))
             .on_action(cx.listener(|this, _: &CopyLastReply, _, cx| {
                 let page_open = this.settings.is_some() && !this.settings_live();
                 if let Some(text) = this.last_reply().filter(|_| !page_open) { cx.write_to_clipboard(ClipboardItem::new_string(text)); }
@@ -12650,6 +12772,7 @@ impl Render for Hangar {
                 if this.worktrees.view.is_some() { this.close_worktrees(window, cx); cx.stop_propagation(); return; }
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
+                if this.assistant.open { this.close_assistant(window, cx); cx.stop_propagation(); return; }
                 // O painel preso a um botão é a camada de cima: fecha antes de arquivos e terminal, e o foco volta ao campo.
                 // Com a página de configurações aberta nenhum painel está na tela; a flag das pastas fica para quando ela fechar.
                 if (this.settings.is_none() || this.settings_live()) && this.close_popups() {
@@ -12729,6 +12852,7 @@ impl Render for Hangar {
                 _ if self.worktrees.view.is_some() => el.child(self.render_worktrees(window, cx)),
                 _ if costs_page => el.child(self.render_costs(window, cx)),
                 _ if self.mission.open => el.child(self.render_mission(window, cx)),
+                _ if self.assistant.open => el.child(self.render_assistant(window, cx)),
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),
                 // Abas: a faixa em cima (ou embaixo), a conversa e o painel do outro lado, sem barra lateral.
                 (None, Some(bar)) if tabs => {

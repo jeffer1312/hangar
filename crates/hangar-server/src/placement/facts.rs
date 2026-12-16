@@ -27,6 +27,9 @@ pub async fn facts(State(state): State<Arc<AppState>>, ConnectInfo(peer): Connec
     }
 }
 
+/// Os agentes que a máquina pode ter, pelo nome do provider e do programa que o prova instalado.
+pub const AGENTS: [(&str, &str); 6] = [("claude", "claude"), ("codex", "codex"), ("antigravity", "agy"), ("pi", "pi"), ("omp", "omp"), ("kimi", "kimi")];
+
 /// Teto de `git config` simultâneos: usa o pool de blocking do Tokio sem instanciar o pool global do Rayon.
 const ORIGIN_CONCURRENCY: usize = 8;
 
@@ -125,14 +128,7 @@ fn collect_local_meta(st: &AppState) -> LocalMeta {
     };
     let services = hangar_placement::profile::load_services(home);
     let mut providers = Vec::new();
-    for (name, cli) in [
-        ("claude", "claude"),
-        ("codex", "codex"),
-        ("antigravity", "agy"),
-        ("pi", "pi"),
-        ("omp", "omp"),
-        ("kimi", "kimi"),
-    ] {
+    for (name, cli) in AGENTS {
         if crate::cli_probe::resolve_program(cli, &st.accounts.env).is_some() {
             providers.push(name.to_owned());
         }

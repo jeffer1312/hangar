@@ -1224,7 +1224,7 @@ fn schedule_label(schedule: &Value, timezone: &str) -> String {
         }
     }
 }
-fn weekday(day: usize) -> String {
+pub(super) fn weekday(day: usize) -> String {
     t([
         "scheduled_weekday_sun",
         "scheduled_weekday_mon",

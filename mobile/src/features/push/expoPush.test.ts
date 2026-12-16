@@ -129,6 +129,11 @@ describe('openFromNotification', () => {
     openWhatsAppDraft(null);
   });
 
+  it('aviso do Assistente abre a conversa dele pela máquina que avisou', () => {
+    openFromNotification({ server_id: 'casa', assistant_message_id: 'm1' }, [casa]);
+    expect(h.push).toHaveBeenCalledWith({ pathname: '/assistant', params: { server: 'casa' } });
+  });
+
   it('rascunho de máquina fora da lista do aparelho não abre folha', () => {
     openWhatsAppDraft(null);
     openFromNotification({ server_id: 'outro', whatsapp_draft_id: 'd1' }, [casa]);

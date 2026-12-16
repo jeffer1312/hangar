@@ -2,6 +2,7 @@
 
 mod account_tags;
 mod api_keys;
+mod assistant;
 mod agy_account;
 mod agent_fix;
 mod agent_mcps;
@@ -41,6 +42,7 @@ mod conversation_gallery;
 mod desktop_tool_look;
 mod dictation_pill;
 mod login_browser;
+mod login_expiring;
 mod memory_dream;
 mod private_memory;
 mod model_handoff;
@@ -233,6 +235,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "janela-de-plugin" => Some(plugin_float::render),
         "acoes-arvore-arquivos" => Some(tree_actions::render),
         "api-keys" => Some(api_keys::render),
+        "aviso-login-vencendo" => Some(login_expiring::render),
+        "assistente" => Some(assistant::render),
         _ => None,
     }
 }

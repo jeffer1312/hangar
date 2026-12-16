@@ -729,6 +729,16 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   relaunch_bypass_already_enabled: () => m.relaunch_bypass_already_enabled(),
   relaunch_read_only: () => m.relaunch_read_only(),
   relaunch_not_claude: () => m.relaunch_not_claude(),
+  assistant_owner_only: () => m.assistant_error_owner_only(),
+  assistant_disabled: () => m.assistant_error_disabled(),
+  assistant_card_not_open: () => m.assistant_error_card_not_open(),
+  assistant_card_state: () => m.assistant_error_card_state(),
+  assistant_card_stale: () => m.assistant_card_stale(),
+  assistant_invalid: () => m.assistant_error_invalid(),
+  assistant_unavailable: () => m.assistant_error_unavailable(),
+  assistant_not_found: () => m.assistant_error_not_found(),
+  assistant_note_not_found: () => m.assistant_error_note_not_found(),
+  assistant_send_failed: () => m.assistant_error_send_failed(),
 };
 
 // Etapas internas da troca de vida da sessão: uma frase por família basta a quem lê.

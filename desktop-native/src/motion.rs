@@ -93,6 +93,35 @@ pub const ROW_OPEN: Spec = Spec::new(200, EASE_OUT_EXPO);
 pub const QUEUE_OPEN: Spec = Spec::new(240, EASE_OUT_EXPO);
 /// `zeron-pulse`: período dos esqueletos de carregando.
 pub const PULSE: Duration = Duration::from_millis(2400);
+/// O Assistente parado: o arco de fora da marca e o halo respiram uma vez a cada 3,2 s.
+pub const ASSISTANT_BREATHE: Duration = Duration::from_millis(3200);
+/// O Assistente rodando, como um radar: uma volta do arco de fora, outra ao contrário do de dentro e uma do anel de cor.
+pub const ASSISTANT_SWEEP_OUTER: Duration = Duration::from_millis(2400);
+pub const ASSISTANT_SWEEP_INNER: Duration = Duration::from_millis(1800);
+pub const ASSISTANT_RING: Duration = Duration::from_millis(1400);
+/// A marca do Assistente trocando entre parada e radar: o anel entra (ou sai) e os arcos aceleram a partir da marca
+/// parada (ou voltam ao descanso dela).
+pub const ASSISTANT_MODE: Spec = Spec::new(400, EASE);
+/// Cartão novo: o pulso circular que sai da marca uma vez.
+pub const ASSISTANT_PING: Spec = Spec::new(900, EASE_OUT);
+/// O número do botão do Assistente com cartão novo: duas batidas.
+pub const ASSISTANT_BADGE: Spec = Spec::new(1600, EASE);
+/// Mensagem nova do Assistente entrando: sobe 12 px com fade.
+pub const ASSISTANT_ENTER: Spec = Spec::new(550, [0.2, 0.8, 0.2, 1.]);
+/// Intervalo entre as mensagens que chegam juntas.
+pub const ASSISTANT_STAGGER: Duration = Duration::from_millis(140);
+/// Os três pontos do "lendo…": um pulo por ciclo, cada ponto um pouco atrás do anterior.
+pub const ASSISTANT_DOTS: Duration = Duration::from_millis(1000);
+pub const ASSISTANT_DOTS_LAG: f32 = 0.15;
+/// Abertura do Assistente: as ondas saindo da marca, a órbita dos logos e o Iniciar sendo apertado.
+pub const ONBOARDING_WAVE: Duration = Duration::from_millis(2400);
+pub const ONBOARDING_ORBIT: Duration = Duration::from_millis(9000);
+pub const ONBOARDING_PRESS: Duration = Duration::from_millis(2600);
+/// Uma linha da abertura entrando (conquista, etapa conectada).
+pub const ONBOARDING_ITEM: Spec = Spec::new(500, EASE_OUT_EXPO);
+/// O círculo do "Tudo pronto" desenhando-se, e o check depois dele.
+pub const ONBOARDING_CIRCLE: Spec = Spec::new(700, EASE_OUT);
+pub const ONBOARDING_CHECK: Spec = Spec::new(450, EASE_OUT).after(600);
 
 impl Spec {
     const fn new(ms: u64, curve: [f32; 4]) -> Self { Self { ms, delay: 0, curve } }
@@ -136,6 +165,9 @@ pub fn pulse_wave(phase: f32) -> f32 { 0.5 - 0.5 * (phase * std::f32::consts::TA
 // Os desenhos de cada entrada, para `t` já com a curva (0 = começo, 1 = no lugar).
 
 pub fn fade_in<E: Styled>(el: E, t: f32) -> E { el.relative().opacity(t).top(px(4. * (1. - t))) }
+
+/// Mensagem do Assistente chegando: como o `fade_in`, subindo mais.
+pub fn rise_in<E: Styled>(el: E, t: f32) -> E { el.relative().opacity(t).top(px(12. * (1. - t))) }
 
 /// A tela sem sessão chegando: desce 10 px até o lugar, como um objeto só.
 pub fn settle_down<E: Styled>(el: E, t: f32) -> E { el.relative().opacity(t).top(px(-10. * (1. - t))) }

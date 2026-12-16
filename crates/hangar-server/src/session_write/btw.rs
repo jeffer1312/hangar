@@ -194,14 +194,16 @@ async fn run_fork(argv: &[String], programs: &Programs, cwd: &str, config_dir: O
     })?;
     let _ = tree.attach(&child);
     let mut stdout = child.stdout.take().expect("stdout com pipe");
+    // Pedido cancelado ou prazo estourado não matam o Claude no meio da renovação do token.
+    let mut process = crate::accounts::refresh_guard::SettlingChild::new(tree, child);
     let work = async {
         let mut bytes = Vec::new();
         stdout.read_to_end(&mut bytes).await?;
-        let status = child.wait().await?;
+        let status = process.child().wait().await?;
         Ok::<_, std::io::Error>((status.success(), bytes))
     };
     let result = tokio::time::timeout(timeout, work).await;
-    crate::terminal_process::finish(&mut tree).await;
+    process.stop().await;
     match result {
         Ok(Ok(done)) => Ok(done),
         Ok(Err(_)) => Err(fail(502, "erro_btw_fork_falhou", "a pergunta lateral falhou")),

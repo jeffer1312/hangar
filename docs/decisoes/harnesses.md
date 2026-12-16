@@ -160,7 +160,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `hangar-codex-transfer` quando a janela do modelo não vem informada). A estimativa em tokens inclui
   o dossiê e as instruções, sem consultar os catálogos de skills e ferramentas do destino
   ([medição da transferência](#orçamento-da-transferência-para-o-codex-12122026)). O Claude retoma uma conversa
-  preparada com texto atribuído; Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
+  preparada com texto atribuído; na volta de uma ida registrada que saiu do Claude na mesma sessão
+  (mesma chave), ele retoma a conversa original (`origin_meta.session_id`, com o arquivo copiado para a
+  conta de destino quando ela muda) e só os turnos do outro agente depois do corte entram, encadeados no fim
+  dela, pela mesma seleção por orçamento do dossiê (o cabeçalho anexado diz quantos itens ficaram de fora e aponta
+  a fonte completa) ([volta à conversa original](#volta-ao-claude-retoma-a-conversa-original-15122026)); Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
   por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
   para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
   combina a fonte integral com os turnos novos, sem a cópia injetada. O agendamento `when_idle` vale
@@ -828,6 +832,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `accounts/claude_config.rs`) — senão cada reconciliação acha "deriva" e gaveta de novo, e a trava
   da renovação dividida deixa duas renovações do mesmo login correrem juntas (relatório `szuy5pse`,
   11/12/2026: as duas contas da máquina perderam o login no mesmo dia).
+- **Antes de matar um Claude, o Hangar espera a trava de renovação do token sumir**
+  (`accounts/refresh_guard.rs`: `settle` olha `.oauth_refresh.lock` em toda pasta `.claude*` da home e no
+  `CLAUDE_CONFIG_DIR` do servidor, ignora trava de dono morto e para em 10 s). Vale para cano, pane,
+  janela de renovação e auxiliar; auxiliar cancelado ou no prazo usa `SettlingChild` ou o `finish` dela, nunca
+  `terminate`/`start_kill` síncrono no `Drop`. Matar no meio da renovação apaga o login da conta. A varredura de órfãos da subida também espera.
+  Fica de fora o servidor saindo sem runtime. Trava com data mais velha que 20 s conta como abandonada. Ver
+  [medição](accounts-uploads-rust.md#matar-o-claude-no-meio-da-renovação-apaga-o-login-15122026).
 - **O diálogo de confiança do Claude Code derruba três coisas**: a chave do pre-trust usa barra
   normal no Windows, `is_overlay` tem que ignorar as linhas em branco do fim do pane, e o Enter
   às cegas cai em "No, exit".
@@ -1540,6 +1551,24 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `launch_bench_clean_pool`). Nos dois, a memória do Hangar recusa a sessão também pelas tools (`memory_*` do
   MCP e `hangar-send --memory` saem `memory_disabled`). Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
+
+## Volta ao Claude retoma a conversa original (15/12/2026)
+
+**Medição.** Três sessões que o login recusado levou ao Codex em 15/12/2026 voltaram ao Claude pela
+transferência e cada uma ganhou uma conversa nova, feita do resumo portátil: `transfer_to_claude` sempre
+gerava `new_session_id()` e ignorava o registro da ida em `~/.hangar/conversation-transfers/`, que guarda
+`origin_meta.session_id`, o `jsonl` e a conta originais. A conversa inteira só voltou à mão.
+
+**Decisão.** Com registro concluído da ida saída do Claude na mesma chave de sessão e o arquivo original
+presente, a volta retoma o `session_id` de antes: no mesmo caminho quando a conta é a mesma, copiado para a
+pasta da conta de destino quando muda. Só os turnos do outro agente depois do corte (os mesmos que a troca
+encadeada já separa pelo `boundary`) viram texto atribuído, encadeados na última mensagem da original
+(`parentUuid`), com uuids gerados pelo id da troca para não repetir os de uma volta anterior. O registro da
+volta não leva `source` nem `boundary`: o arquivo já tem a conversa inteira, e a próxima saída lê o arquivo
+como está. Falha no meio devolve o arquivo ao que era antes (ou o apaga, se a troca o criou),
+depois de o destino parar; sem a parada confirmada o arquivo fica como está, e a volta seguinte parte dele sem
+repetir os turnos. Sem registro,
+a volta continua criando conversa nova pelo resumo.
 
 ## Ambiente limpo da bancada (14/12/2026)
 

@@ -244,7 +244,7 @@ fn safe_ext(filename: &str) -> String {
 
 /// `w` da miniatura pedida a outra máquina: só nas rotas que reduzem, e nunca para GIF.
 fn preview_width(source: &Source, width: u32) -> Option<u32> {
-    let name = match source { Source::Upload(name) | Source::Cited(name) | Source::Workspace(name) => name, _ => return None };
+    let name = match source { Source::Upload(name) | Source::Cited(name) | Source::Workspace(name) | Source::Assistant(name) => name, _ => return None };
     (composer::extension(name) != "gif").then_some(width)
 }
 
@@ -299,14 +299,15 @@ async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, Failure> + 
 }
 
 /// Onde os anexos de uma sessão são lidos e gravados. Local, também as imagens citadas e as do transcript vêm do disco.
+/// `Assistant` é o cofre do Assistente na máquina dona: lido como o de outra máquina, gravado pela rota dele.
 #[derive(Clone)]
-pub(super) enum Uploads { Local { dir: PathBuf, cwd: PathBuf, jsonl: PathBuf, use_api_list: bool }, Remote }
+pub(super) enum Uploads { Local { dir: PathBuf, cwd: PathBuf, jsonl: PathBuf, use_api_list: bool }, Remote, Assistant }
 
 impl Uploads {
     pub(super) async fn list(&self, api: &Api, name: &str) -> Result<Vec<UploadFile>, Failure> {
         match self {
             Uploads::Local { dir, use_api_list: false, .. } => { let dir = dir.clone(); blocking(move || Ok(list(&dir))).await }
-            Uploads::Local { use_api_list: true, .. } | Uploads::Remote => api.uploads(name).await,
+            Uploads::Local { use_api_list: true, .. } | Uploads::Remote | Uploads::Assistant => api.uploads(name).await,
         }
     }
 
@@ -321,7 +322,7 @@ impl Uploads {
             },
             Source::Cited(path) => cited(&cwd, &path).map(|path| read_file(&path)),
             Source::Transcript(id, index) => transcript_image(&jsonl, &id, index).map(Ok),
-            Source::Remote(_) | Source::Workspace(_) => None,
+            Source::Remote(_) | Source::Workspace(_) | Source::Assistant(_) => None,
             Source::Memory(_, bytes) => Some(Ok(bytes.0.to_vec())),
         })).await?;
         match read { Some(result) => result, None => api.fetch(name, source).await }
@@ -333,7 +334,7 @@ impl Uploads {
     pub(super) async fn fetch_preview(&self, api: &Api, name: &str, source: &Source, width: u32) -> Result<Vec<u8>, Failure> {
         match self {
             Uploads::Local { .. } => self.fetch(api, name, source).await,
-            Uploads::Remote => api.fetch_sized(name, source, preview_width(source, width)).await,
+            Uploads::Remote | Uploads::Assistant => api.fetch_sized(name, source, preview_width(source, width)).await,
         }
     }
 
@@ -344,7 +345,7 @@ impl Uploads {
         let real = match source {
             Source::Upload(file) => resolve(dir, file).ok()?,
             Source::Cited(path) | Source::Workspace(path) => cited(cwd, path)?,
-            Source::Transcript(..) | Source::Remote(_) | Source::Memory(..) => return None,
+            Source::Transcript(..) | Source::Remote(_) | Source::Memory(..) | Source::Assistant(_) => return None,
         };
         Some(real.to_str().map_or_else(|| real.clone(), |text| PathBuf::from(plain_path(text))))
     }
@@ -365,7 +366,7 @@ impl Uploads {
             },
             Source::Cited(path) => cited(&cwd, &path).map(|path| Ok(Here::File(path))),
             Source::Transcript(id, index) => transcript_image(&jsonl, &id, index).map(|bytes| Ok(Here::Bytes(bytes))),
-            Source::Remote(_) | Source::Workspace(_) | Source::Memory(..) => None,
+            Source::Remote(_) | Source::Workspace(_) | Source::Memory(..) | Source::Assistant(_) => None,
         })).await?;
         match here {
             Some(Ok(Here::File(path))) => crate::api::download::copy_file(path, target, report).await,
@@ -388,6 +389,7 @@ impl Uploads {
                     Ok(saved)
                 }).await
             }
+            Uploads::Assistant => api.assistant_upload(filename, bytes, report).await,
             _ => api.upload_with_progress(name, filename, composer::mime_for(filename), bytes, report).await,
         }
     }
@@ -522,6 +524,7 @@ impl Hangar {
 
     /// Anexos da sessão aberta: da pasta desta máquina quando dá, senão pelo backend.
     pub(super) fn uploads_for(&self, key: &SessionKey) -> Uploads {
+        if *key == super::assistant::assistant_key() { return Uploads::Assistant; }
         let local = self.local_cwd(self.api_for(&key.server), &key.name).and_then(|(_, real)| {
             let id = upload_session_id(key)?;
             let dir = uploads_dir(&std::env::home_dir()?, &real, &id)?;

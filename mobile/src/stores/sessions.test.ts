@@ -1265,6 +1265,20 @@ test('evento keyring marca o chaveiro trancado do servidor e sobrevive à lista 
   rel();
 });
 
+test('evento login_expiring guarda as contas da máquina, mantém o último com frame torto e limpa com lista vazia', async () => {
+  const rel = useSessions.getState().retain();
+  await settle();
+  const id = useSessions.getState().byServer[0].server.id;
+  const accounts = [{ label: 'Felizardo 2', expires_at: 1765800000 }];
+  created[0].trigger('login_expiring', JSON.stringify({ accounts }));
+  expect(useSessions.getState().loginExpiring[id]?.accounts).toEqual(accounts);
+  created[0].trigger('login_expiring', '{torto');
+  expect(useSessions.getState().loginExpiring[id]?.accounts).toEqual(accounts);
+  created[0].trigger('login_expiring', JSON.stringify({ accounts: [] }));
+  expect(useSessions.getState().loginExpiring[id]?.accounts).toEqual([]);
+  rel();
+});
+
 test('evento tags dá nome e conta à linha e sobrevive à lista seguinte e a frame torto', async () => {
   const rel = useSessions.getState().retain();
   await settle();
