@@ -135,7 +135,8 @@ pub async fn start(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
             name: Some(child.clone()), cwd: row.cwd.clone().unwrap_or_default(),
             config_dir: crate::list::context::config_dir_of(row.conta.as_deref()).map(|dir| dir.display().to_string()),
             provider: Some("claude".into()), headless: Some(true), model: Some("sonnet".into()), initial_prompt: Some(prompt),
-            creator: Some(name.clone()), disable_hooks: body.blocking, ..SessionOpenRequest::default()
+            // A volta do conserto é a dela (`fixes`): a sessão do aviso não vira pai pelo padrão de ligar.
+            creator: Some(name.clone()), link: Some(false), disable_hooks: body.blocking, ..SessionOpenRequest::default()
         };
         let fix = Fix { parent: name.clone(), notice_id: body.notice_id, attempt, subject: body.subject };
         match open_owned(&st, open).await {

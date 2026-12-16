@@ -34,7 +34,7 @@ async fn answer(tools: Arc<Tools>, child: String, owner: Option<super::OwnerTran
     };
     let (me, voice) = match tools.caller(&headers).await { Ok(caller) => caller, Err(refusal) => return refusal_response(&refusal) };
     if voice {
-        return refused(StatusCode::CONFLICT, "voice_has_no_child", "recusado: a voz não tem filha ligada; só quem abriu a filha com `link` a alcança");
+        return refused(StatusCode::CONFLICT, "voice_has_no_child", "recusado: a voz não tem filha ligada; só a sessão que abriu a filha a alcança");
     }
     let message = if let Some(owner) = owner && let Some(source) = crate::session_write::message_source::declared_source(&headers)
         && let Some(telemetry) = tools.telemetry() && owner.current(telemetry) {

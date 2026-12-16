@@ -18,8 +18,10 @@ const LAST_SEEN_SECS: f64 = 6.0 * 3600.0;
 const DEVICE_SECS: f64 = 3600.0;
 const FAR: &str = "Lá endereço local desta máquina (127.0.0.1, localhost) só abre pelo túnel de portas do app, e só porta que a \
     sessão listou: página vai pelo `html_render` com `html`; imagem vai pelo caminho absoluto numa linha de texto da resposta.";
-const OTHER_DESKTOP: &str = "Endereço local desta máquina (127.0.0.1, localhost) só abre lá pela `url` do `html_render`, que o \
-    app repassa; link solto para ele não abre.";
+const OTHER_DESKTOP: &str = "Lá, endereço local desta máquina (127.0.0.1, localhost) abre pelo túnel de portas do app, \
+    menos a porta do servidor do Hangar, e IP de rede não abre: no navegador da sessão, o rascunho do `html_render` vai a \
+    `browser_open` pela `url` relativa dele, e outro conteúdo, servido em 127.0.0.1 por um processo da sessão; na conversa, \
+    pela `url` do `html_render`. Link solto na resposta não abre.";
 
 /// Recado de outra sessão ou aviso do app (`[de: …]`, `[grupo: …]`, `[de fora: …]`, `[painel: …]`); o servidor usa a mesma.
 pub static RELAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\[(de|grupo|de fora|painel):\s*([A-Za-z0-9._:-]{1,64})").unwrap());

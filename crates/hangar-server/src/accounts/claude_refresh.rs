@@ -203,6 +203,22 @@ fn loop_action(auth: &Value, at: f64) -> LoopAction {
     }
 }
 
+/// Folga de quem sobe o Claude só para perguntar algo e o encerra logo: maior que a do CLI para renovar
+/// ao subir, para que ele nunca seja quem renova.
+const HELPER_REFRESH_MARGIN_SECS: f64 = 2.5 * CLI_REFRESH_MARGIN_SECS;
+
+/// O token de acesso aguenta um Claude auxiliar sem que ele renove. Sem o arquivo (chaveiro do macOS,
+/// conta sem login) não há token a perder.
+pub fn token_clear_for_helper(home: &Path, at: f64) -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
+    let auth = oauth(home);
+    auth.is_null()
+        || (filled(&auth, "accessToken")
+            && positive_seconds(&auth, "expiresAt").is_none_or(|exp| exp - at > HELPER_REFRESH_MARGIN_SECS))
+}
+
 fn next_loop_wait(until_window: f64) -> f64 {
     (until_window + LOOP_WAKE_BUFFER_SECS).clamp(LOOP_MIN_INTERVAL_SECS, LOOP_MAX_INTERVAL_SECS)
 }

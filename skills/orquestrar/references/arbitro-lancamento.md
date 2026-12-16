@@ -80,10 +80,10 @@ One selector per role in `vez` column (rotation ≠ parallelism, 1 session/Task)
 
 ## Opening a session
 
-1. Create via `hangar-send --new <name> <cwd>` with exact row params (`--model <id> --effort <level> --permissao <mode>`; Pi translates `--effort` → `--thinking`; Kimi: `--model` only; `--permissao` Claude-only; `--engine` only if named; Codex `conta` other than `openai-codex` → `--conta <name>`; server with Jev key: add `--jev` on executors/reviewers; copy `abertura` verbatim). Same model via another gateway is a different provider and never substitutes. HTTP 400 = session not born: recreate with right flags, never create-then-switch (old `hangar-send` without flags → API `POST` with `model`/`effort`/`permission_mode`).
+1. Create via `hangar-send --new <name> <cwd> --no-link` (sessions open as linked children by default, and the `orq` group refuses them) with exact row params (`--model <id> --effort <level> --permissao <mode>`; Pi translates `--effort` → `--thinking`; Kimi: `--model` only; `--permissao` Claude-only; `--engine` only if named; Codex `conta` other than `openai-codex` → `--conta <name>`; server with Jev key: add `--jev` on executors/reviewers; copy `abertura` verbatim). Same model via another gateway is a different provider and never substitutes. HTTP 400 = session not born: recreate with right flags, never create-then-switch (old `hangar-send` without flags → API `POST` with `model`/`effort`/`permission_mode`).
 
    ```bash
-   hangar-send --new <name> <repo> --provider pi --model <provider>/<id> --effort <level>
+   hangar-send --new <name> <repo> --no-link --provider pi --model <provider>/<id> --effort <level>
    ```
 
    Read-only roles (research, review, final, verification): add `--read-only` and prove protection (`protecao.md`). Capture initial `consumo.md` snapshot before first request and final at close/swap (including executor and arbiter).

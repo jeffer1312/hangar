@@ -4,7 +4,7 @@
 //! Um marcador por sessão, só a última url; vence em 10 min e sobrevive ao reinício em
 //! `~/.hangar/nav/_pendentes.json`, que o Python lê para o que ele ainda serve (8768, modo `python`).
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -207,6 +207,77 @@ pub fn resolve_url(name: &str, raw: &str, listen: SocketAddr, tickets: &PageTick
     Ok(if SCHEME.is_match(u) { u.to_owned() } else { format!("http://{u}") })
 }
 
+/// Por que o navegador da sessão no app de outra máquina não alcança `raw`, no lugar do erro de proxy cru. Esse app
+/// chega aqui só pelo túnel de portas: loopback desta máquina pelo número, menos as portas do próprio servidor
+/// (`reserved`); nome que resolve para esta máquina ou para a rede o proxy dele recusa.
+pub async fn unreachable_elsewhere(raw: &str, reserved: impl Fn(u16) -> bool) -> Option<String> {
+    const HOW: &str = "sirva o conteúdo em 127.0.0.1 por um processo da sessão e abra http://127.0.0.1:<porta>; \
+        o rascunho do html_render abre pela url relativa dele";
+    let u = raw.trim_matches(py_space);
+    if u.starts_with('/') {
+        return (!PAGE.is_match(u)).then(|| format!("no app de outra máquina, caminho relativo só abre a página de rascunho do html_render; {HOW}"));
+    }
+    let with_scheme = if SCHEME.is_match(u) { u.to_owned() } else { format!("http://{u}") };
+    let url = reqwest::Url::parse(&with_scheme).ok()?;
+    let (host, port) = (url.host_str()?, url.port_or_known_default()?);
+    let network = || Some(format!("{host} é endereço desta máquina ou da rede, e o app de outra máquina só chega a esta pelo endereço local; {HOW}"));
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let ip = match bare.parse::<IpAddr>() {
+        Ok(ip) => ip,
+        Err(_) => {
+            let name = bare.trim_end_matches('.').to_ascii_lowercase();
+            if name == "localhost" || name.ends_with(".localhost") { IpAddr::from([127, 0, 0, 1]) }
+            else if name == "local" || name.ends_with(".local") { return network(); }
+            else {
+                // O app resolve o nome do lado de lá: daqui só vale o que dá igual nas duas pontas, esta máquina e o
+                // Tailscale; rede local com DNS próprio e falta de resposta ficam com o app.
+                let found = tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::lookup_host((name.as_str(), port))).await.ok()?.ok()?;
+                return found.map(|a| unmapped(a.ip())).any(|ip| ip.is_loopback() || tailnet(ip)).then(network).flatten();
+            }
+        }
+    };
+    let ip = unmapped(ip);
+    if ip.is_loopback() || ip.is_unspecified() {
+        return reserved(port).then(|| format!("a porta {port} é do servidor do Hangar e o túnel até o app de outra máquina a recusa; {HOW}"));
+    }
+    if local_or_network(ip) { return network(); }
+    None
+}
+
+fn tailnet(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+}
+
+/// O IPv4 que um IPv6 mapeado leva dentro, que é o destino de fato.
+fn unmapped(ip: IpAddr) -> IpAddr {
+    match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4), _ => ip }
+}
+
+/// Os endereços que o proxy do app recusa além do loopback: rede privada, de enlace, CGNAT (a do Tailscale),
+/// `198.18.0.0/15`, `0.0.0.0/8`, multicast, broadcast, ULA e site-local.
+fn local_or_network(ip: IpAddr) -> bool {
+    match unmapped(ip) {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private() || v4.is_link_local() || v4.is_broadcast() || v4.is_multicast() || a == 0
+                || (a == 100 && (64..128).contains(&b)) || (a == 198 && (b & 0xfe) == 18)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments()[0];
+            v6.is_multicast() || (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80 || (s & 0xffc0) == 0xfec0
+        }
+    }
+}
+
+static TICKET_IN_TEXT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(&format!(r"([?&]){TICKET_PARAM}=[^&#\s]*(&?)")).unwrap());
+
+/// A resposta do navegador sem o bilhete da página: ela vai ao transcript, que convidado e par leem.
+pub fn without_ticket(text: &str) -> std::borrow::Cow<'_, str> {
+    // `?bilhete&lang` vira `?lang`; o bilhete no fim leva o separador junto.
+    TICKET_IN_TEXT.replace_all(text, |c: &regex::Captures| if &c[2] == "&" { c[1].to_owned() } else { String::new() })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpenBody { url: String }
@@ -287,6 +358,23 @@ mod tests {
     use super::*;
 
     fn listen(s: &str) -> SocketAddr { s.parse().unwrap() }
+
+    /// O app de outra máquina só chega aqui pelo loopback, menos a porta do servidor; o resto volta com o motivo.
+    #[tokio::test]
+    async fn elsewhere_refuses_what_the_tunnel_cannot_reach() {
+        let reserved = |port: u16| port == 8765;
+        for open in ["/api/sessions/s/pages/abc", "http://127.0.0.1:8799/index.html", "localhost:5173", "http://[::1]:3000"] {
+            assert_eq!(unreachable_elsewhere(open, reserved).await, None, "{open}");
+        }
+        for (closed, says) in [("http://127.0.0.1:8765/api/sessions/s/pages/abc", "porta 8765"), ("http://100.64.0.2:8800/", "100.64.0.2"),
+            ("192.168.0.5:3000", "192.168.0.5"), ("http://pc.local/", "pc.local"), ("/api/sessions/s/visual/1-2/compare", "caminho relativo"),
+            ("http://[::ffff:127.0.0.1]:8765/", "porta 8765")] {
+            let why = unreachable_elsewhere(closed, reserved).await.unwrap_or_default();
+            assert!(why.contains(says) && why.contains("127.0.0.1"), "{closed}: {why}");
+        }
+        assert_eq!(without_ticket(&format!("ok: aba 2 http://127.0.0.1:4/api/sessions/s/pages/a?{TICKET_PARAM}=x.y#top")), "ok: aba 2 http://127.0.0.1:4/api/sessions/s/pages/a#top");
+        assert_eq!(without_ticket(&format!("http://h/c?{TICKET_PARAM}=x&lang=en")), "http://h/c?lang=en");
+    }
 
     /// B10: a transferência gravada em curso (a que a lista lê do disco) recusa como a `main`.
     #[test]

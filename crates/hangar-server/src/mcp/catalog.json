@@ -202,7 +202,7 @@
  },
  {
   "name": "new_session",
-  "description": "Cria outra sessão (`claude`, `codex`, `pi`, `omp`, `kimi` ou `antigravity`), local ou remota (`servidor::nome`/`machine`), substituindo `tmux new-session`. Suporta worktree (`branch`/`new_branch`/`base`), `resume`, `link: true` e `initial_prompt`. Delegar: `link: true` para subtarefa longa em sessão própria (`child_status`/`child_answer`); busca curta vai no subagente nativo. Use o `target` retornado. Herança e cota de 95%: `hangar_help(topic=\"new_session\")`.",
+  "description": "Cria outra sessão (`claude`, `codex`, `pi`, `omp`, `kimi` ou `antigravity`), local ou remota (`servidor::nome`/`machine`). Suporta worktree (`branch`/`new_branch`/`base`), `resume` e `initial_prompt`. Nasce filha sua por padrão: tarefa sua, que você acompanha (`child_status`/`child_answer`); sessão sem relação com o seu trabalho: `link: false`. Delegar: subtarefa longa; busca curta vai no subagente nativo. Use o `target` retornado. Herança, cota e ligação: `hangar_help(topic=\"new_session\")`.",
   "inputSchema": {
    "properties": {
     "nome": {
@@ -462,9 +462,17 @@
      "type": "boolean"
     },
     "link": {
-     "default": false,
-     "title": "Link",
-     "type": "boolean"
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Omitido: filha ligada a esta sessão quando cabe (senão abre solta, sem erro); com `servidor::nome`, só com `true`. `false`: solta, para sessão sem relação com o seu trabalho. `true`: exige a ligação, e a falha é erro.",
+     "title": "Link"
     },
     "machine": {
      "anyOf": [
@@ -551,7 +559,7 @@
  },
  {
   "name": "interrupt",
-  "description": "Interrompe o turno atual de uma sessão filha ligada (`link: true`, local ou `servidor::nome`), como pressionar Esc.",
+  "description": "Interrompe o turno atual de uma sessão filha ligada a você (aberta por você com `new_session` sem `link: false`, ou ligada por `pair`; local ou `servidor::nome`), como pressionar Esc.",
   "inputSchema": {
    "properties": {
     "alvo": {
@@ -573,7 +581,7 @@
  },
  {
   "name": "child_status",
-  "description": "Consulta estado, pergunta pendente (`interaction_id`) e resposta final paginada (8000 chars por página, com `offset` e `answer_key`) de uma filha ligada (`link: true`, local ou `servidor::filha`). Detalhes: `hangar_help(topic=\"sessions\")`.",
+  "description": "Consulta estado, pergunta pendente (`interaction_id`) e resposta final paginada (8000 chars por página, com `offset` e `answer_key`) de uma filha ligada a você (aberta por você com `new_session` sem `link: false`, ou ligada por `pair`; local ou `servidor::filha`). Detalhes: `hangar_help(topic=\"sessions\")`.",
   "inputSchema": {
    "properties": {
     "alvo": {
@@ -2021,7 +2029,7 @@
  },
  {
   "name": "webhooks",
-  "description": "Gerencia pontes públicas de webhook via Hangar Connect para porta local, com inspetor e reenvio (`list`, `create`, `update`, `pause`, `resume`, `rotate`, `delete`, `requests`, `clear`, `replay`).",
+  "description": "Pontes públicas do Hangar Connect para uma porta local desta máquina: receber webhook, ou dar a outra pessoa um link https para página ou servidor que a sessão serve em 127.0.0.1 (`create` com `name`, `port`, `scope: \"session\"` e `allowed_methods` `[\"GET\", \"HEAD\"]`; repassa qualquer subcaminho). Tudo o que a porta serve fica aberto a quem tiver a URL: crie só a pedido do dono, sirva só a pasta da página e apague (`delete`) ao terminar. Ações: `list`, `create`, `update`, `pause`, `resume`, `rotate`, `delete`, `requests`, `clear`, `replay`.",
   "inputSchema": {
    "properties": {
     "action": {
