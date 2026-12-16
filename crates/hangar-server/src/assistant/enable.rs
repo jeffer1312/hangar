@@ -1,0 +1,427 @@
+//! O Assistente liga sozinho na primeira integração com ferramenta de leitura, e uma máquina só fica com
+//! ele: com duas ligadas, vence a que ligou primeiro (`Settings::enabled_at`).
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use futures_util::future::{BoxFuture, join_all};
+use hangar_api::assistant::{MessageKind, RoundTrigger, Settings, Status, owner_key};
+use hangar_assistant::{Error, Store, stamp};
+use reqwest::Method;
+
+use super::with_store;
+use crate::mcp::integrations as checked;
+use crate::routes::AppState;
+
+const WELCOME: &str = "Olá! Sou o Assistente do Hangar. Algumas vezes por dia olho as suas integrações (como o Slack) \
+e aviso aqui o que pede a sua atenção, com cartões para começar uma tarefa ou aprovar uma resposta. \
+Dá para mudar os horários ou desligar nas configurações do Assistente.";
+/// A máquina que ligou depois descobre a outra ligada (a dona voltando de desligada) sem reiniciar.
+const CONFLICT_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// Leitura, conferência e gravação da configuração numa peça só: o liga-sozinho e o PUT não se cruzam.
+static SETTINGS: Mutex<()> = Mutex::new(());
+/// O gancho das integrações: (um liga-sozinho rodando, outro pedido chegou durante ele).
+static READY: Mutex<(bool, bool)> = Mutex::new((false, false));
+
+/// O que o liga-sozinho pergunta à máquina e aos peers; o teste troca.
+pub trait Probe: Send + Sync {
+    /// Existe o `claude` e uma conta Claude com a cota lida.
+    fn claude_ready(&self) -> BoxFuture<'_, bool>;
+    /// Há integração ligada, fora de projeto, com ferramenta de leitura (`checked::is_read_tool`).
+    fn read_integration(&self) -> BoxFuture<'_, bool>;
+    /// `GET /api/assistant` de cada peer, fora esta máquina; `Err` = não respondeu ou respondeu ilegível.
+    fn peers(&self) -> BoxFuture<'_, Vec<(String, Result<Status, String>)>>;
+    /// O relógio; lido depois da consulta aos peers, que pode demorar.
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+/// Esta máquina, pelo `AppState`.
+pub struct Machine {
+    pub st: Arc<AppState>,
+}
+
+impl Probe for Machine {
+    fn claude_ready(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            if self.st.accounts.claude_program().is_none() {
+                return false;
+            }
+            let bridge = crate::accounts::http::bridge(&self.st).ok();
+            let rows = match self.st.accounts.quotas(bridge, false, false).await {
+                Ok(rows) => rows.as_array().cloned().unwrap_or_default(),
+                Err(error) => {
+                    tracing::warn!(code = error.code, "cotas ilegíveis; o Assistente não liga sozinho agora");
+                    return false;
+                }
+            };
+            rows.iter().any(|row| row["provedor"] == "claude" && row["estado"] == "lida")
+        })
+    }
+
+    fn read_integration(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let configs = match self.st.integrations.registry.list() {
+                Ok(configs) => configs,
+                Err(error) => {
+                    tracing::warn!(code = "assistant_registry_unreadable", ?error, "registro de integrações ilegível; o Assistente não liga sozinho agora");
+                    return false;
+                }
+            };
+            for config in configs.into_iter().filter(|c| c.enabled && c.projects.is_empty()) {
+                let readable = match checked::has_read_tool(&self.st, &config) {
+                    Some(readable) => readable,
+                    None => match self.st.integrations.clients.list_tools(&config.id).await {
+                        Ok(tools) => tools.iter().any(|tool| checked::is_read_tool(&config, tool)),
+                        Err(error) => {
+                            tracing::warn!(code = "assistant_tools_unreadable", integration = %config.id, ?error, "ferramentas da integração ilegíveis");
+                            false
+                        }
+                    },
+                };
+                if readable {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+
+    fn peers(&self) -> BoxFuture<'_, Vec<(String, Result<Status, String>)>> {
+        Box::pin(async move {
+            // Com o próprio id no `peers.json`, esta máquina se acharia ligada noutra e se desligaria.
+            let me = self.st.current_server_id();
+            let ids = self.st.peers.enabled_ids().into_iter().filter(|id| me.is_empty() || *id != me);
+            let asks = ids.map(|peer| async move {
+                let answer = match self.st.peers.call(&peer, Method::GET, "/api/assistant", None).await {
+                    Ok(Some(value)) => serde_json::from_value(value).map_err(|e| {
+                        tracing::warn!(code = "assistant_peer_unreadable", %peer, error = %e, "peer respondeu o Assistente ilegível");
+                        format!("resposta ilegível: {e}")
+                    }),
+                    Ok(None) => Err("resposta vazia".to_owned()),
+                    // Versão sem o Assistente: lá ele nunca está ligado.
+                    Err(error) if error.missing_route() => Ok(Status::default()),
+                    Err(error) => Err(error.code().to_owned()),
+                };
+                (peer, answer)
+            });
+            join_all(asks).await
+        })
+    }
+}
+
+/// Liga o Assistente com a boas-vindas e a primeira rodada quando: o Beta está ligado, o dono nunca mexeu na configuração, há
+/// `claude` e conta lida, há integração com ferramenta de leitura e nenhum peer o tem ligado nem configurado.
+/// Peer calado não bloqueia: se voltar ligado, a conferência das máquinas desliga a mais nova.
+/// `true` = ligou agora.
+///
+/// # Errors
+///
+/// `assistant_unavailable` quando o banco falha.
+pub async fn auto_enable(st: &Arc<AppState>, probe: &dyn Probe) -> Result<bool, Error> {
+    if !untouched(&with_store(st, |store| store.settings()).await?) || !probe.claude_ready().await || !probe.read_integration().await {
+        return Ok(false);
+    }
+    for (peer, answer) in probe.peers().await {
+        match answer {
+            // Desligar numa máquina (`configured`) não deixa outra ligar sozinha.
+            Ok(status) if status.settings.enabled || status.settings.configured => return Ok(false),
+            Ok(_) => {}
+            Err(reason) => {
+                tracing::info!(code = "assistant_auto_enable_peer_silent", %peer, %reason, "peer calado; o liga-sozinho segue");
+            }
+        }
+    }
+    let now = probe.now();
+    let state = st.clone();
+    let turned = with_store(st, move |store| {
+        {
+            let _guard = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut settings = store.settings()?;
+            if !untouched(&settings) {
+                return Ok(false);
+            }
+            settings.enabled = true;
+            settings.enabled_at = Some(stamp(now));
+            store.save_settings(settings, now)?;
+        }
+        // O `mark_changed` daqui acorda a conferência das máquinas (`run`).
+        turned_on(&state, store, now);
+        Ok(true)
+    })
+    .await?;
+    if turned {
+        tracing::info!(code = "assistant_auto_enabled", "o Assistente ligou sozinho");
+    }
+    Ok(turned)
+}
+
+/// O liga-sozinho só mexe na configuração que o dono nunca tocou, com o Beta ligado.
+fn untouched(settings: &Settings) -> bool {
+    settings.beta && !settings.enabled && !settings.configured
+}
+
+/// O `PUT /settings`: o dono mexeu (`configured`). O Beta fica como está gravado: só o `PUT /beta` (`set_beta`) o
+/// muda. Lê e grava o banco: no async, só dentro de `blocking`.
+///
+/// # Errors
+///
+/// `assistant_invalid` para configuração inválida; `assistant_unavailable` quando o banco falha.
+pub fn save(st: &AppState, store: &Store, mut settings: Settings, now: DateTime<Utc>) -> Result<Settings, Error> {
+    store_settings(st, store, now, |before| {
+        settings.beta = before.beta;
+        settings.configured = true;
+        settings
+    })
+}
+
+/// O `PUT /beta`: grava só o Beta. Não é o dono mexendo no Assistente (`configured` e `enabled` ficam), para o
+/// liga-sozinho seguir valendo; religar o Beta com ele ligado é ligar de novo (`enabled_at`). Lê e grava o banco: no
+/// async, só dentro de `blocking`.
+///
+/// # Errors
+///
+/// `assistant_unavailable` quando o banco falha.
+pub fn set_beta(st: &AppState, store: &Store, beta: bool, now: DateTime<Utc>) -> Result<Settings, Error> {
+    store_settings(st, store, now, |before| Settings { beta, ..before.clone() })
+}
+
+/// Grava o que `next` monta da configuração gravada. Ligar (ou religar o Beta com ele ligado) grava quando; ligar
+/// também grava a boas-vindas e pede a primeira rodada, e a conferência das máquinas (`run`) roda na hora; desligar
+/// (ou sair do Beta) para a rodada em curso e mantém as mensagens.
+fn store_settings(st: &AppState, store: &Store, now: DateTime<Utc>, next: impl FnOnce(&Settings) -> Settings) -> Result<Settings, Error> {
+    let (before, saved) = {
+        let _guard = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = store.settings()?;
+        let mut settings = next(&before);
+        // Fora do Beta ele não roda: voltar a rodar (ligar, ou religar o Beta com ele ligado) é ligar de novo, e a
+        // primeira rodada olha no máximo 24 h antes disso, sem recuperar os dias parados.
+        settings.enabled_at = match (before.enabled, settings.enabled) {
+            (_, false) => None,
+            (true, true) if before.active() || !settings.beta => before.enabled_at.clone(),
+            (_, true) => Some(stamp(now)),
+        };
+        (before, store.save_settings(settings, now)?)
+    };
+    if before.active() && !saved.active() {
+        st.assistant.stop_round();
+    }
+    st.assistant.mark_changed();
+    if let Some(dispatch) = st.assistant.dispatch() {
+        dispatch.settings_changed();
+    }
+    if !before.enabled && saved.enabled {
+        turned_on(st, store, now);
+    }
+    Ok(saved)
+}
+
+/// Com esta máquina e um peer ativos (`Settings::active`), fica a de menor `owner_key` (a que ligou primeiro;
+/// empate, ou ligada antes de existir a data, decide pelo nome da máquina). A outra se desliga com uma mensagem
+/// `system` dizendo qual ficou, e fica `configured`: não religa sozinha quando a outra for desligada. Devolve a
+/// máquina que ficou quando esta se desligou.
+///
+/// # Errors
+///
+/// `assistant_unavailable` quando o banco falha.
+pub async fn settle_conflict(st: &Arc<AppState>, probe: &dyn Probe) -> Result<Option<String>, Error> {
+    if !with_store(st, |store| store.settings()).await?.active() {
+        return Ok(None);
+    }
+    let winner = probe
+        .peers()
+        .await
+        .into_iter()
+        .filter_map(|(peer, answer)| {
+            let status = answer
+                .inspect_err(|reason| {
+                    tracing::warn!(code = "assistant_peer_silent", %peer, %reason, "peer sem resposta na conferência das máquinas");
+                })
+                .ok()
+                .filter(|status| status.settings.active())?;
+            let machine = if status.machine.is_empty() { peer } else { status.machine };
+            Some((status.settings, machine))
+        })
+        .min_by(|(a, a_machine), (b, b_machine)| owner_key(a, a_machine).cmp(&owner_key(b, b_machine)));
+    let Some((peer_settings, peer)) = winner else { return Ok(None) };
+    let me = crate::dream::this_machine(st);
+    let now = probe.now();
+    let state = st.clone();
+    with_store(st, move |store| {
+        let text = format!("O Assistente já estava ligado em {peer}, que fica com ele. Aqui ele foi desligado.");
+        {
+            let _guard = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut settings = store.settings()?;
+            if !settings.active() || owner_key(&settings, &me) < owner_key(&peer_settings, &peer) {
+                return Ok(None);
+            }
+            settings.enabled = false;
+            settings.enabled_at = None;
+            settings.configured = true;
+            store.save_settings(settings, now)?;
+        }
+        state.assistant.stop_round();
+        store.add_message(MessageKind::System, &text, None, None, now)?;
+        state.assistant.mark_changed();
+        if let Some(dispatch) = state.assistant.dispatch() {
+            dispatch.settings_changed();
+        }
+        Ok(Some(peer))
+    })
+    .await
+}
+
+/// A boas-vindas e a primeira rodada na hora; o despachante limita o `since` dela a 24 h antes do ligar.
+fn turned_on(st: &AppState, store: &Store, now: DateTime<Utc>) {
+    if let Err(error) = store.add_message(MessageKind::System, WELCOME, None, None, now) {
+        tracing::warn!(code = error.code, detail = ?error.detail, "boas-vindas do Assistente não gravada");
+    }
+    st.assistant.mark_changed();
+    match st.assistant.dispatch() {
+        Some(dispatch) => dispatch.request(RoundTrigger::Manual),
+        // Na subida, antes do despachante: ele roda a primeira rodada que faltar quando subir.
+        None => tracing::info!(code = "assistant_dispatch_missing", "Assistente ligado antes do despachante; a primeira rodada fica para a subida dele"),
+    }
+}
+
+/// O gancho do registro: uma integração ficou pronta (criada, autorizada, testada ou alterada). Um liga-sozinho
+/// por vez; os pedidos que chegam durante ele viram um só, depois dele: cada POST de integração não relê cotas,
+/// ferramentas e peers.
+pub fn integration_ready(st: Arc<AppState>) {
+    {
+        let mut ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
+        if ready.0 {
+            ready.1 = true;
+            return;
+        }
+        *ready = (true, false);
+    }
+    tokio::spawn(async move {
+        let probe = Machine { st: st.clone() };
+        loop {
+            if let Err(error) = auto_enable(&st, &probe).await {
+                tracing::warn!(code = error.code, detail = ?error.detail, "liga-sozinho do Assistente falhou");
+            }
+            let mut ready = READY.lock().unwrap_or_else(PoisonError::into_inner);
+            if !std::mem::take(&mut ready.1) {
+                ready.0 = false;
+                return;
+            }
+        }
+    });
+}
+
+/// O liga-sozinho para quem já tinha integração antes desta versão, depois a conferência das máquinas ligadas:
+/// a cada 15 min e logo que esta máquina liga (à mão ou sozinha), pelo `Assistant::changed`.
+pub async fn run(st: Arc<AppState>, probe: impl Probe) {
+    let mut changed = st.assistant.changed();
+    if let Err(error) = auto_enable(&st, &probe).await {
+        tracing::warn!(code = error.code, detail = ?error.detail, "liga-sozinho do Assistente falhou");
+    }
+    let mut every = tokio::time::interval(CONFLICT_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut was_on = false;
+    loop {
+        // `st` guarda o emissor do `changed`: o `Err` dele não acontece.
+        let due = tokio::select! {
+            _ = every.tick() => true,
+            _ = changed.changed() => false,
+        };
+        let on = match with_store(&st, |store| store.settings()).await {
+            Ok(settings) => settings.active(),
+            Err(error) => {
+                tracing::warn!(code = error.code, detail = ?error.detail, "configuração do Assistente ilegível; a conferência das máquinas espera");
+                false
+            }
+        };
+        if on && (due || !was_on)
+            && let Err(error) = settle_conflict(&st, &probe).await
+        {
+            tracing::warn!(code = error.code, detail = ?error.detail, "conferência das máquinas do Assistente falhou");
+        }
+        was_on = on;
+    }
+}
+
+/// Na subida: `run` com esta máquina.
+pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(run(st.clone(), Machine { st }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use chrono::{DateTime, TimeZone, Utc};
+    use chrono_tz::Tz;
+    use hangar_api::assistant::{MessageKind, Round, RoundStatus, RoundTrigger, Settings};
+    use hangar_assistant::{Dispatcher, Error, Host, HostFuture, Store};
+    use tokio::sync::mpsc;
+
+    use crate::routes::AppState;
+
+    type Call = (RoundTrigger, Option<DateTime<Utc>>);
+
+    /// Relógio parado; cada rodada é gravada pronta e avisada ao teste.
+    struct Rounds {
+        store: Arc<Store>,
+        now: DateTime<Utc>,
+        calls: mpsc::UnboundedSender<Call>,
+    }
+
+    impl Host for Rounds {
+        fn now(&self) -> DateTime<Utc> {
+            self.now
+        }
+
+        fn timezone(&self) -> Tz {
+            chrono_tz::UTC
+        }
+
+        fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>) -> HostFuture<'_, Result<Round, Error>> {
+            Box::pin(async move {
+                let round = self.store.start_round(trigger, since, self.now)?;
+                self.calls.send((trigger, since)).unwrap();
+                self.store.finish_round(&round.id, RoundStatus::Done, None, Vec::new(), self.now)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn save_turning_on_by_hand_welcomes_and_runs_a_manual_round_over_the_last_24h() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = AppState::new(crate::config::Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            internal_secret: "s".into(),
+            auth_token: "owner".into(),
+            log_path: None,
+            trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
+        });
+        st.hangar_dir = dir.path().to_path_buf();
+        let st = Arc::new(st);
+        let store = st.assistant.store(&st.hangar_dir).unwrap();
+        store.save_settings(Settings { beta: true, ..Settings::default() }, Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap()).unwrap();
+        // Desligado há três dias: a primeira rodada depois de religar olha só as 24 h antes do ligar.
+        let old = store.start_round(RoundTrigger::Schedule, None, Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap()).unwrap();
+        store.finish_round(&old.id, RoundStatus::Done, None, Vec::new(), Utc.with_ymd_and_hms(2026, 12, 12, 8, 1, 0).unwrap()).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 11, 0, 0).unwrap();
+        let (sender, mut calls) = mpsc::unbounded_channel();
+        let (handle, dispatcher) = Dispatcher::new(store.clone(), Arc::new(Rounds { store: store.clone(), now, calls: sender }));
+        assert!(st.assistant.dispatch.set(handle).is_ok());
+        tokio::spawn(dispatcher.run());
+        let changed = st.assistant.changed();
+
+        let saved = super::save(&st, &store, Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
+
+        assert!(saved.configured, "ligar à mão é o dono mexendo");
+        assert_eq!(saved.enabled_at.as_deref(), Some("2026-12-15T11:00:00Z"));
+        let welcome = store.messages(None, 50).unwrap();
+        assert_eq!(welcome.len(), 1);
+        assert_eq!(welcome[0].kind, MessageKind::System);
+        assert!(changed.has_changed().unwrap(), "a mudança acorda a conferência das máquinas na hora");
+        let first = tokio::time::timeout(std::time::Duration::from_secs(10), calls.recv()).await.expect("a primeira rodada roda na hora");
+        assert_eq!(first, Some((RoundTrigger::Manual, Some(Utc.with_ymd_and_hms(2026, 12, 14, 11, 0, 0).unwrap()))));
+    }
+}

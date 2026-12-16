@@ -405,6 +405,11 @@ pub const WARN_CODES: &[&str] = &[
     "claude_mcp_mirror_lock_unavailable", "claude_trust_lock_unavailable", "skills_bridge_failed", "skills_sources_unreadable",
     "tail_watch_error", "tail_watch_overflow",
     "connect_hook_port_failed", "webhooks_store_unreadable", "webhooks_store_write_failed",
+    "assistant_auto_enable_peer_silent", "assistant_auto_enabled", "assistant_dispatch_missing",
+    "assistant_integration_secrets_unreadable", "assistant_integrations_unreadable", "assistant_machine_failed",
+    "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_registry_unreadable",
+    "assistant_round_failed", "assistant_round_panicked", "assistant_send_failed", "assistant_tools_unreadable",
+    "assistant_unavailable",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
@@ -440,6 +445,7 @@ pub const WARN_MODULES: &[&str] = &[
     "watchdog", "whatsapp", "whatsapp_outbox", "whatsapp_update", "work_review", "work_review_watch", "workflows",
     "workspace", "workspace_http", "workspace_routes", "worktree_context", "worktree_fetch", "worktree_policy",
     "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org", "webhooks",
+    "assistant",
 ];
 
 /// Rotas que os apps chamam e que não têm nome próprio em `FEATURE_ROUTES`/`CLIENT_READS`: o modelo (`{}` é um
@@ -632,4 +638,9 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/machine-moves/incoming/{}/abort", "machine_moves.incoming.abort"),
     ("/api/sessions/{}/move", "sessions.move"), ("/api/sessions/{}/move/preview", "sessions.move.preview"),
     ("/api/machine-moves/{}", "machine_moves.item"), ("/api/machine-moves/{}/back", "machine_moves.back"),
+    ("/api/assistant", "assistant"), ("/api/assistant/messages", "assistant.messages"),
+    ("/api/assistant/settings", "assistant.settings"), ("/api/assistant/beta", "assistant.beta"), ("/api/assistant/run", "assistant.run"),
+    ("/api/assistant/rounds/{}", "assistant.rounds.item"), ("/api/assistant/notes/{}", "assistant.notes.item"),
+    ("/api/assistant/cards/{}/approve", "assistant.cards.approve"), ("/api/assistant/cards/{}/hide", "assistant.cards.hide"),
+    ("/api/assistant/cards/{}/start", "assistant.cards.start"),
 ];

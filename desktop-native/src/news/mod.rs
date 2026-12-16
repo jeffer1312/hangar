@@ -2,6 +2,7 @@
 
 mod account_tags;
 mod api_keys;
+mod assistant;
 mod agy_account;
 mod agent_fix;
 mod agent_mcps;
@@ -235,6 +236,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "acoes-arvore-arquivos" => Some(tree_actions::render),
         "api-keys" => Some(api_keys::render),
         "aviso-login-vencendo" => Some(login_expiring::render),
+        "assistente" => Some(assistant::render),
         _ => None,
     }
 }

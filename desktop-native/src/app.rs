@@ -128,6 +128,7 @@ pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use org_photo::person_photo;
 pub(crate) use costs::week_news;
+pub(crate) use assistant::{card_view as assistant_card_view, topbar_button as assistant_topbar_button};
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
@@ -229,6 +230,7 @@ mod work_review;
 mod visual;
 mod worktrees;
 mod reviews;
+mod assistant;
 mod artifacts;
 mod stats;
 mod search;
@@ -460,6 +462,11 @@ pub(crate) fn split_model_label(text: &str) -> (String, Option<String>) {
     }
 }
 
+/// A linha de baixo do compositor (pasta, branch, anéis), que quebra em duas na coluna estreita.
+fn composer_footer() -> Div {
+    div().pt(px(7.)).px(px(6.)).flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(2.)).text_xs().text_color(theme::faint())
+}
+
 pub(crate) fn composer_control_row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, action: impl IntoElement) -> Div {
     div().w_full().flex().flex_wrap().items_center().gap_1().gap_y(px(4.))
         .child(div().flex_shrink_0().flex().items_center().gap_1().children(left))
@@ -481,6 +488,30 @@ fn column_padding() -> f32 { if COLUMN_FRAME.get() >= 1280. { 32. } else { 24. }
 
 /// Põe uma faixa na coluna da conversa: mesma margem e mesma largura das mensagens.
 fn in_column(el: impl IntoElement) -> Div { in_column_with(el, false) }
+
+/// O cartão de pedido que espera você (plano, opções, cartões do Assistente): título, conteúdo e as ações embaixo.
+pub(crate) fn interaction_card_view(title: String, body: AnyElement, footer: AnyElement) -> AnyElement {
+    if theme::before_themes() {
+        // Pedido que espera você: mesmo material do compositor (legível sobre papel de parede e vidro), com a
+        // moldura na cor escolhida em Aparência (destaque ou âmbar).
+        return in_column(div().p(px(14.)).rounded(px(14.)).border_1().border_color(theme::ask_highlight().opacity(0.55))
+                .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().gap(px(10.))
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(body).child(footer)).py_2()
+            .into_any_element();
+    }
+    // Pedido que espera você: superfície elevada com faixa e borda na cor escolhida em Aparência (destaque ou âmbar).
+    let header = div().flex().items_center().gap_2().px(px(14.)).py(px(10.)).bg(theme::ask_card_header_bg())
+        .border_b_1().border_color(theme::ask_highlight().opacity(0.28))
+        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text()).child(title));
+    in_column(div().rounded(px(14.)).overflow_hidden().border_1().border_color(theme::ask_card_border())
+            .bg(theme::ask_card_bg()).shadow(theme::card_shadow()).flex().flex_col()
+            .child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight()))
+            .child(header)
+            .child(div().p(px(14.)).flex().flex_col().gap(px(10.)).child(body).child(footer))).py_2()
+        .into_any_element()
+}
 
 /// O material das pílulas sobre a conversa ("Ir para o fim", a pergunta minimizada), sem ícone nem rótulo. O hover usa
 /// o mesmo material; o `hover()` do tema é translúcido na caixa solta.
@@ -581,12 +612,30 @@ fn conversation_line(user: bool) -> f32 {
 fn run<V: 'static, T: Send + 'static, F>(runtime: &Runtime, request: F, window: &mut Window, cx: &mut Context<V>,
     then: impl FnOnce(&mut V, Result<T, Failure>, &mut Window, &mut Context<V>) + 'static)
 where F: Future<Output = Result<T, Failure>> + Send + 'static {
-    let (done, result) = tokio::sync::oneshot::channel();
-    runtime.spawn(async move { let _ = done.send(request.await); });
+    let result = spawn_request(runtime, request);
     cx.spawn_in(window, async move |this, cx| {
-        let result = result.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+        let result = result.await;
         let _ = this.update_in(cx, |this, window, cx| { then(this, result, window, cx); cx.notify(); });
     }).detach();
+}
+
+/// Como `run`, para a volta que não mexe na janela (e pode partir de onde não há uma).
+fn run_no_window<V: 'static, T: Send + 'static, F>(runtime: &Runtime, request: F, cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, Result<T, Failure>, &mut Context<V>) + 'static)
+where F: Future<Output = Result<T, Failure>> + Send + 'static {
+    let result = spawn_request(runtime, request);
+    cx.spawn(async move |this, cx| {
+        let result = result.await;
+        let _ = this.update(cx, |this, cx| { then(this, result, cx); cx.notify(); });
+    }).detach();
+}
+
+/// Põe o pedido no runtime já; a resposta vem pelo futuro devolvido, ou `network_error` se o runtime o largar.
+fn spawn_request<T: Send + 'static, F>(runtime: &Runtime, request: F) -> impl Future<Output = Result<T, Failure>> + use<T, F>
+where F: Future<Output = Result<T, Failure>> + Send + 'static {
+    let (done, result) = tokio::sync::oneshot::channel();
+    runtime.spawn(async move { let _ = done.send(request.await); });
+    async move { result.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) }
 }
 const DETAIL_MAX: usize = 20_000;
 const LIVE_THINKING_TAIL: usize = 1_500;
@@ -1512,6 +1561,7 @@ pub struct Hangar {
     costs: costs::Costs,
     worktrees: worktrees::Worktrees,
     reviews: reviews::Reviews,
+    assistant: assistant::Assistant,
     mission: mission::Mission,
     artifacts: artifacts::Artifacts,
     usage_stats: stats::UsageStats,
@@ -1901,7 +1951,7 @@ impl Hangar {
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
-            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
+            costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
             window_tray: window_tray::WindowTray::new(tray_tx), presence: Default::default(), client_telemetry,
@@ -2100,7 +2150,7 @@ impl Hangar {
     /// Alguma página ocupa a janela (Configurações fora do modo ao vivo, Custos, Worktrees, Revisões, Mission Control).
     pub(super) fn page_open(&self) -> bool {
         self.settings.is_some() && !self.settings_live() || self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some()
-            || self.mission.open
+            || self.mission.open || self.assistant.open
     }
 
     pub(super) fn session_api(&self) -> Option<Api> { self.open_api.clone().or_else(|| self.api.clone()) }
@@ -3498,6 +3548,13 @@ impl Hangar {
                     notify_areas = Some(panes::AreaSet::NAV);
                     let server = self.active_key();
                     let read = self.set_whatsapp_outbox(&server, Some(&frame.data), cx);
+                    visible = read == Some(true);
+                    read.is_some()
+                }
+                else if frame.event == "assistant" {
+                    notify_areas = Some(panes::AreaSet::TOP);
+                    let server = self.active_key();
+                    let read = self.assistant_event(&server, &frame.data, cx);
                     visible = read == Some(true);
                     read.is_some()
                 }
@@ -7736,28 +7793,7 @@ impl Hangar {
             .into_any_element())
     }
 
-    fn interaction_card(&self, title: String, body: AnyElement, footer: AnyElement) -> AnyElement {
-        if theme::before_themes() {
-            // Pedido que espera você: mesmo material do compositor (legível sobre papel de parede e vidro), com a
-            // moldura na cor escolhida em Aparência (destaque ou âmbar).
-            return in_column(div().p(px(14.)).rounded(px(14.)).border_1().border_color(theme::ask_highlight().opacity(0.55))
-                    .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().gap(px(10.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                    .child(body).child(footer)).py_2()
-                .into_any_element();
-        }
-        // Pedido que espera você: superfície elevada com faixa e borda na cor escolhida em Aparência (destaque ou âmbar).
-        let header = div().flex().items_center().gap_2().px(px(14.)).py(px(10.)).bg(theme::ask_card_header_bg())
-            .border_b_1().border_color(theme::ask_highlight().opacity(0.28))
-            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text()).child(title));
-        in_column(div().rounded(px(14.)).overflow_hidden().border_1().border_color(theme::ask_card_border())
-                .bg(theme::ask_card_bg()).shadow(theme::card_shadow()).flex().flex_col()
-                .child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight()))
-                .child(header)
-                .child(div().p(px(14.)).flex().flex_col().gap(px(10.)).child(body).child(footer))).py_2()
-            .into_any_element()
-    }
+    fn interaction_card(&self, title: String, body: AnyElement, footer: AnyElement) -> AnyElement { interaction_card_view(title, body, footer) }
 
     /// `ts` é a hora da mensagem: só a que acabou de chegar abre a imagem com a revelação; a do histórico aparece direto.
     fn render_refs(&mut self, row: &str, refs: Vec<(Source, String, bool)>, ts: Option<f64>, cx: &mut Context<Self>) -> AnyElement {
@@ -8333,7 +8369,7 @@ impl Hangar {
                     .child(div().h(px(22.)).px(px(6.)).flex().items_center().text_color(theme::muted()).child(cost)));
             // Coluna estreita (painel direito aberto): os anéis descem para a linha de baixo em vez de vazar para baixo do
             // painel, que os cobria.
-            div().pt(px(7.)).px(px(6.)).flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(2.)).text_xs().text_color(theme::faint())
+            composer_footer()
                 .children(session.as_ref().map(|s| self.render_group_chips(s, cx)))
                 .child(place)
                 .children(review_chip)
@@ -12304,7 +12340,8 @@ impl Render for Hangar {
         let page = self.settings.filter(|_| !self.settings_ui.live);
         let costs_page = self.costs.view.is_some();
         // Worktrees, Revisões e Mission Control: páginas por cima da conversa, sem a lista ao lado.
-        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open;
+        self.assistant_yield();
+        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open;
         let navigation = appearance::get().navigation;
         let (tabs, bottom_tabs) = (navigation.tabs(), navigation == appearance::Navigation::BottomTabs);
         let cutout = chat_background && page.is_none() && !costs_page && !tool_page && (desktop_window || floating);
@@ -12695,6 +12732,7 @@ impl Render for Hangar {
                 if this.worktrees.view.is_some() { this.close_worktrees(window, cx); cx.stop_propagation(); return; }
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
+                if this.assistant.open { this.close_assistant(window, cx); cx.stop_propagation(); return; }
                 // O painel preso a um botão é a camada de cima: fecha antes de arquivos e terminal, e o foco volta ao campo.
                 // Com a página de configurações aberta nenhum painel está na tela; a flag das pastas fica para quando ela fechar.
                 if (this.settings.is_none() || this.settings_live()) && this.close_popups() {
@@ -12774,6 +12812,7 @@ impl Render for Hangar {
                 _ if self.worktrees.view.is_some() => el.child(self.render_worktrees(window, cx)),
                 _ if costs_page => el.child(self.render_costs(window, cx)),
                 _ if self.mission.open => el.child(self.render_mission(window, cx)),
+                _ if self.assistant.open => el.child(self.render_assistant(window, cx)),
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),
                 // Abas: a faixa em cima (ou embaixo), a conversa e o painel do outro lado, sem barra lateral.
                 (None, Some(bar)) if tabs => {
