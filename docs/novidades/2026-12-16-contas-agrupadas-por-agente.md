@@ -8,4 +8,4 @@ animacao: usage-card-by-harness
 
 O cartão de contas agora agrupa suas assinaturas por agente — Claude, Codex e Antigravity — com o ícone colorido de cada marca, filtro rápido no topo e quantas contas ainda têm folga.
 
-Cada janela de uso cabe numa única linha com o tempo até o reset ao lado da barra (e o horário completo ao passar o mouse), reduzindo a altura do cartão e evitando cortar emails longos ou confundir apelidos repetidos entre agentes.
+Cada janela de uso cabe numa única linha com o tempo até o reset ao lado da barra (e o tempo detalhado ao passar o mouse), reduzindo a altura do cartão, e o ícone de cada conta evita confundir apelidos repetidos entre agentes.
