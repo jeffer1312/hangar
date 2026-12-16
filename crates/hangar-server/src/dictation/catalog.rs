@@ -2,12 +2,17 @@
 use super::{context, process::Process};
 use crate::accounts::catalog::AccountService;
 use serde_json::{Value, json};
+mod disk;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+/// Folga maior que a do CLI para renovar ao subir: abaixo dela o catálogo não abre o Claude.
+const TOKEN_MARGIN_S: f64 = 600.0;
 
 #[derive(Clone)]
 struct Cached {
@@ -16,11 +21,15 @@ struct Cached {
     models: Vec<Value>,
     raw: Vec<Value>,
     version: String,
+    /// Lista do próprio CLI do Claude: só muda com a versão dele ou a conta, que a assinatura já cobre.
+    durable: bool,
 }
+
 #[derive(Default)]
 pub struct Models {
     cache: Mutex<BTreeMap<(String, PathBuf), Cached>>,
     gates: Mutex<BTreeMap<(String, PathBuf), Arc<tokio::sync::Mutex<()>>>>,
+    disk: Mutex<Option<PathBuf>>,
     #[cfg(test)]
     codex_endpoint: Option<String>,
 }
@@ -68,16 +77,15 @@ fn signature(home: &Path) -> Vec<Option<Vec<u8>>> {
                 }
                 value.to_string().into_bytes()
             }),
-            ".credentials.json" => serde_json::from_slice::<Value>(&bytes).ok().map(|mut value| {
-                if let Some(oauth) = value
-                    .get_mut("claudeAiOauth")
-                    .and_then(Value::as_object_mut)
-                {
+            // O CLI regrava o login dos MCPs no mesmo arquivo; só o login do Claude é a conta.
+            ".credentials.json" => serde_json::from_slice::<Value>(&bytes).ok().map(|value| {
+                let mut oauth = value["claudeAiOauth"].clone();
+                if let Some(oauth) = oauth.as_object_mut() {
                     for volatile in ["accessToken", "refreshToken", "expiresAt"] {
                         oauth.remove(volatile);
                     }
                 }
-                value.to_string().into_bytes()
+                oauth.to_string().into_bytes()
             }),
             // O Codex reescreve plugins, projetos e avisos ao abrir; só conta, endpoint e Fast mudam o catálogo.
             "config.toml" => std::str::from_utf8(&bytes)
@@ -105,6 +113,34 @@ fn signature(home: &Path) -> Vec<Option<Vec<u8>>> {
         )
     })
     .collect()
+}
+
+/// O CLI renova o token vencido ao subir, e o catálogo encerra o processo logo depois da resposta:
+/// encerrado no meio da renovação, o token novo se perde e a conta desloga. Sem o arquivo (chaveiro
+/// do macOS, conta sem login) não há token a perder.
+fn claude_token_usable(home: &Path, now: f64) -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
+    let Some(oauth) = std::fs::read(home.join(".credentials.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .map(|value| value["claudeAiOauth"].clone())
+    else {
+        return true;
+    };
+    oauth["accessToken"].as_str().is_some_and(|token| !token.is_empty())
+        && oauth["expiresAt"]
+            .as_f64()
+            .is_none_or(|ms| ms / 1000.0 - now > TOKEN_MARGIN_S)
+}
+
+fn disk_path(service: &AccountService) -> PathBuf {
+    crate::accounts::quotas::cache_path(
+        &service.env.home,
+        service.env.base.get("LOCALAPPDATA").map(String::as_str),
+    )
+    .with_file_name("model-catalog.json")
 }
 
 fn claude_cli_signature(service: &AccountService) -> Option<Vec<u8>> {
@@ -203,6 +239,7 @@ impl Models {
         } else {
             cache.clear();
         }
+        self.save(&cache);
     }
     pub async fn get(
         &self,
@@ -239,6 +276,8 @@ impl Models {
         );
         let provider = context.provider.as_str();
         let key = (provider.to_owned(), context.home.clone());
+        let durable = provider == "claude" && context.engine.is_none();
+        self.load(disk_path(service));
         let mut sig = signature(&context.home);
         let account_signature = sig.clone();
         if provider == "claude" && context.engine.is_none() {
@@ -267,9 +306,20 @@ impl Models {
         if !fresh
             && let Some(row) = cached
                 .as_ref()
-                .filter(|row| row.at.elapsed() < Duration::from_secs(600))
+                .filter(|row| row.durable || row.at.elapsed() < Duration::from_secs(600))
         {
             return Ok((row.models.clone(), row.raw.clone()));
+        }
+        if durable && !claude_token_usable(&context.home, crate::state::monitor::wall_now()) {
+            // A última lista da conta vale mais que arriscar o login; sem nenhuma, o catálogo espera o token novo.
+            return self
+                .cache
+                .lock()
+                .unwrap()
+                .get(&key)
+                .filter(|row| row.durable)
+                .map(|row| (row.models.clone(), row.raw.clone()))
+                .ok_or("dictation_catalog_unavailable");
         }
         // Só a consulta real ocupa vaga; o cache continua respondendo com as vagas cheias.
         let _slot = slots.try_acquire().map_err(|_| "dictation_busy")?;
@@ -377,8 +427,12 @@ impl Models {
                 models: models.clone(),
                 raw: raw.clone(),
                 version,
+                durable,
             },
         );
+        if durable {
+            self.save(&cache);
+        }
         Ok((models, raw))
     }
     pub async fn raw_model(
@@ -1020,6 +1074,7 @@ mod concurrency_tests {
                 models: vec![json!({"id":"old-model"})],
                 raw: vec![],
                 version: "0.162.1".into(),
+                durable: false,
             },
         );
         let pending = tokio::spawn({
@@ -1045,6 +1100,7 @@ mod concurrency_tests {
                 models: vec![json!({"id":"new-model"})],
                 raw: vec![],
                 version: "0.162.1".into(),
+                durable: false,
             },
         );
         assert_eq!(
@@ -1148,5 +1204,87 @@ mod parse_tests {
         assert!(validate(&pro, Some("m"), None, Some("ultrafast")).is_ok());
         assert!(validate(&plus, Some("m"), None, Some("ultrafast")).is_err(), "Ultra Fast só onde o catálogo da conta o lista");
         assert!(validate(&plus, Some("m"), None, Some("flex")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    const EXPIRED_MS: u64 = 1_000;
+    const FAR_MS: u64 = 4_102_444_800_000;
+
+    fn service(root: &Path) -> AccountService {
+        AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), root.to_string_lossy().into_owned())].into(),
+        ))
+    }
+
+    fn claude_account(service: &AccountService, root: &Path, expires_ms: u64) -> context::Context {
+        let home = root.join("conta");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":expires_ms}}).to_string(),
+        )
+        .unwrap();
+        context::account("claude", &home, &service.env).unwrap()
+    }
+
+    /// Lista gravada por uma subida anterior do servidor.
+    fn saved(service: &AccountService, context: &context::Context, id: &str) {
+        let mut sig = signature(&context.home);
+        sig.push(claude_cli_signature(service));
+        let path = disk_path(service);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rows = json!([{"home": context.home, "signature": sig, "models": [{"id": id}], "raw": [{"value": id}]}]);
+        std::fs::write(path, rows.to_string()).unwrap();
+    }
+
+    // Sem PATH no ambiente da conta o CLI não existe: abrir o Claude daria `dictation_cli_missing`.
+    #[tokio::test]
+    async fn expired_token_keeps_the_last_list_without_opening_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let context = claude_account(&service, root.path(), EXPIRED_MS);
+        saved(&service, &context, "anterior");
+        let fresh = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, true).await;
+        assert_eq!(fresh.unwrap().0, vec![json!({"id":"anterior"})]);
+    }
+
+    #[tokio::test]
+    async fn expired_token_without_a_list_answers_unavailable_without_opening_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let context = claude_account(&service, root.path(), EXPIRED_MS);
+        let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, false).await;
+        assert_eq!(answer, Err("dictation_catalog_unavailable"));
+    }
+
+    #[tokio::test]
+    async fn saved_list_survives_a_server_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let context = claude_account(&service, root.path(), FAR_MS);
+        saved(&service, &context, "gravado");
+        let before = Models::default();
+        before.load(disk_path(&service));
+        std::fs::remove_file(disk_path(&service)).unwrap();
+        before.invalidate(Some(&root.path().join("outra")));
+        let answer = Models::default().get_context(&service, &tokio::sync::Semaphore::new(4), &context, false).await;
+        assert_eq!(answer.unwrap().1, vec![json!({"value":"gravado"})]);
+    }
+
+    #[test]
+    fn mcp_login_rewrite_keeps_the_account_signature() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let write = |extra: Value| {
+            let mut value = json!({"claudeAiOauth":{"accessToken":"a","refreshToken":"r","expiresAt":FAR_MS,"accountUuid":"u"}});
+            value["mcpOAuth"] = extra;
+            std::fs::write(home.join(".credentials.json"), value.to_string()).unwrap();
+            signature(home)
+        };
+        assert_eq!(write(json!({"x":{"tokenlessRejectedAt":1}})), write(json!({"x":{"tokenlessRejectedAt":2}})));
     }
 }
