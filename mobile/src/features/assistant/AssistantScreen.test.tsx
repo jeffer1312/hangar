@@ -355,6 +355,26 @@ it('trocar a máquina nas configurações desliga a dona e liga a escolhida; má
   await opened();
 });
 
+it('a máquina escolhida recusar religa a dona e o erro fica nas configurações', async () => {
+  const note = { id: 'note', label: 'Notebook', baseUrl: 'https://note.test', token: 'owner' };
+  useServers.setState({ servers: [casa, note], activeId: 'casa' });
+  routes['GET note.test/api/assistant'] = () => json({ ...status, machine: 'notebook-jefferson', settings: { ...settings, enabled: false, enabled_at: null } });
+  const casaPuts: { enabled: boolean }[] = [];
+  routes['PUT casa.test/api/assistant/settings'] = (init) => {
+    casaPuts.push(JSON.parse(String(init?.body)));
+    return json({ ...settings, ...casaPuts.at(-1) });
+  };
+  routes['PUT note.test/api/assistant/settings'] = () => json({ detail: { code: 'boom', msg: 'Falhou no notebook.' } }, 500);
+  await mount(); await opened();
+  await act(async () => button(m.assistant_settings())!.click());
+  await until(() => expect(button(`${m.assistant_settings_machine()}: notebook-jefferson`)).toBeTruthy());
+  await act(async () => button(`${m.assistant_settings_machine()}: notebook-jefferson`)!.click());
+  await act(async () => button(m.assistant_settings_save())!.click());
+  await until(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
+  expect(casaPuts.map((x) => x.enabled)).toEqual([false, true]);
+  expect(button(m.assistant_settings_save())).toBeTruthy();
+});
+
 it('desligado pelas configurações, religar abre a conversa e não as configurações', async () => {
   routes['PUT /api/assistant/settings'] = (init) => {
     const body = JSON.parse(String(init?.body));

@@ -55,8 +55,14 @@ export function AssistantSettingsView({ server, status, onSaved, onMoved }: {
       if (moving) {
         // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.
         await putAssistantSettings(server, { ...input, enabled: false });
-        await putAssistantSettings(target.server, input);
+        try { await putAssistantSettings(target.server, input); }
+        catch (e) {
+          // A escolhida recusou: religa a dona; se nem isso passar, o aviso diz que ele ficou desligado.
+          await putAssistantSettings(server, input).catch(() => { throw new Error(m.assistant_settings_move_left_off()); });
+          throw e;
+        }
         haptic.success();
+        onMoved();
         return;
       }
       const settings = await putAssistantSettings(server, input);
@@ -67,11 +73,7 @@ export function AssistantSettingsView({ server, status, onSaved, onMoved }: {
       catch { fresh = { ...status, settings }; setError(m.assistant_status_stale()); }
       onSaved(fresh);
     } catch (e) { haptic.error(); setError(errorText(e)); }
-    finally {
-      setBusy(false);
-      // Mesmo na falha a dona pode ter mudado (ou desligado): a tela relê onde ele está.
-      if (moving) onMoved();
-    }
+    finally { setBusy(false); }
   };
   const removeNote = async (id: string) => {
     setBusy(true); setError('');

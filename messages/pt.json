@@ -15055,6 +15055,7 @@
   "assistant_attachment_expired_label": "Anexo expirado: {name}",
   "assistant_settings_enabled": "Ligado",
   "assistant_settings_machine": "Máquina do Assistente",
+  "assistant_settings_move_left_off": "A troca falhou e o Assistente ficou desligado em todas as máquinas. Ligue de novo numa delas.",
   "assistant_settings_times": "Horários",
   "assistant_settings_times_hint": "Horários no formato 08:00, separados por vírgula, no relógio da máquina.",
   "assistant_settings_times_invalid": "Use horários como 08:00, separados por vírgula.",

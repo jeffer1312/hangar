@@ -15055,6 +15055,7 @@
   "assistant_attachment_expired_label": "Attachment expired: {name}",
   "assistant_settings_enabled": "On",
   "assistant_settings_machine": "Assistant machine",
+  "assistant_settings_move_left_off": "The switch failed and the Assistant is now off on every machine. Turn it on again on one of them.",
   "assistant_settings_times": "Times",
   "assistant_settings_times_hint": "Times like 08:00, separated by commas, on the machine clock.",
   "assistant_settings_times_invalid": "Use times like 08:00, separated by commas.",
