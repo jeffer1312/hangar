@@ -3,6 +3,9 @@ import { syncProblem, type MemorySync } from './memorySync';
 import { memoryScope, memoryCorrection, memorySummaryChoices, sameSummaryMode, memorySettings, memorySemanticDescription, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
+import { intlLocale } from './i18n';
+import { memoryActivity, memoryDayText, memoryListCountText, memoryPlace, memoryPlaceName, memoryPlaces, memoryStats, memoryUsesText,
+  projectPlace, teamDraftExists } from './privateMemory';
 
 it('só o dono em sessão privada desta máquina pode abrir uma nota', () => {
   const machine = {id:'a'};
@@ -214,3 +217,97 @@ it('mostra bloqueios reais durante a reconexão automática', () => {
   expect(syncProblem(null)).toBeUndefined();
 });
 
+it('a página do dono fala com as rotas por lugar, sem sessão e com os campos do servidor', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  const sent = () => {
+    const [url, init] = fetch.mock.calls.at(-1)!;
+    return { url, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined };
+  };
+  const note = { id: 'pessoal:a', revision: 4, title: 'A', body: 'x', kind: 'note' as const, pinned: false,
+    validity: 'current' as const, updated_at: '2026-12-10T12:00:00Z' };
+  try {
+    fetch.mockResolvedValueOnce(Response.json({ layers: [], team: { drafts: 0 }, projects: [], storage_dir: '/m', team_supported: true, sync_supported: true }));
+    await memoryPlaces(server);
+    expect(sent()).toEqual({ url: 'https://memory.test/api/memory/places', method: 'GET', body: undefined });
+    fetch.mockResolvedValueOnce(Response.json({}));
+    await memoryStats(server);
+    expect(sent().url).toBe('https://memory.test/api/memory/stats?days=7');
+    fetch.mockResolvedValueOnce(Response.json({ items: [] }));
+    await memoryActivity(server, 5);
+    expect(sent().url).toBe('https://memory.test/api/memory/activity?limit=5');
+
+    const place = memoryPlace(server, 'pessoal');
+    fetch.mockResolvedValueOnce(Response.json({ notes: [], total: 0, search_mode: 'text' }));
+    await place.list({ sort: 'used', offset: 30, limit: 30 });
+    expect(sent()).toEqual({ url: 'https://memory.test/api/memory/place', method: 'POST',
+      body: { place: 'pessoal', action: 'list', sort: 'used', offset: 30, limit: 30 } });
+    fetch.mockResolvedValueOnce(Response.json({ note }));
+    await place.pin(note, true);
+    expect(sent().body).toEqual({ place: 'pessoal', action: 'pin', id: 'pessoal:a', pinned: true, expected_revision: 4 });
+    fetch.mockResolvedValueOnce(Response.json({ deleted: true }));
+    await place.forget(note);
+    expect(sent().body).toEqual({ place: 'pessoal', action: 'forget', id: 'pessoal:a', expected_revision: 4, confirm: true });
+    // Nota nova no Conhecimento leva o tema junto da nota.
+    fetch.mockResolvedValueOnce(Response.json({ note: { ...note, id: 'conhecimento:rust/x' } }));
+    await memoryPlace(server, 'conhecimento').save(memoryCorrection(null, 'X', 'y'), 'rust');
+    expect(sent().body).toEqual({ place: 'conhecimento', action: 'save', note: { title: 'X', body: 'y', topic: 'rust' } });
+    fetch.mockResolvedValueOnce(Response.json({ note }));
+    await place.save(memoryCorrection(note, 'A', 'z'));
+    expect(sent().body.note).not.toHaveProperty('topic');
+    fetch.mockResolvedValueOnce(Response.json({ batch: 'b', imported: 1 }));
+    await memoryPlace(server, 'conhecimento').import({ markdown: '# A', topic: 'rust' }, 'd', ['x']);
+    expect(sent().body).toEqual({ place: 'conhecimento', action: 'import', markdown: '# A', topic: 'rust', digest: 'd', selected: ['x'] });
+
+    expect(place).not.toHaveProperty('share');
+    expect(place).not.toHaveProperty('pause');
+    const project = memoryPlace(server, projectPlace('f'.repeat(64)));
+    fetch.mockResolvedValueOnce(Response.json({ paused: true }));
+    await project.pause(true);
+    expect(sent().body).toEqual({ place: `projeto:${'f'.repeat(64)}`, action: 'pause', paused: true });
+    fetch.mockResolvedValueOnce(Response.json({ code: 'memory_team_draft_exists', detail: { code: 'memory_team_draft_exists' } }, { status: 409 }));
+    const refused = await project.share('decisions/x').catch((e: unknown) => e);
+    expect(teamDraftExists(refused)).toBe(true);
+    expect(sent().body).toEqual({ place: `projeto:${'f'.repeat(64)}`, action: 'share', id: 'decisions/x', replace: false });
+    expect(teamDraftExists(new Error('outro'))).toBe(false);
+    expect(teamDraftExists(null)).toBe(false);
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
+
+it('dá nome ao lugar: camadas pela frase e projeto pelo rótulo da lista', () => {
+  const projects = [{ id: 'a'.repeat(64), label: 'hangar' }];
+  expect(memoryPlaceName('pessoal')).toBe(m.memory_page_place_personal());
+  expect(memoryPlaceName('conhecimento')).toBe(m.memory_page_place_knowledge());
+  expect(memoryPlaceName(projectPlace('a'.repeat(64)), projects)).toBe('hangar');
+  expect(memoryPlaceName(projectPlace('b'.repeat(64)), projects)).toBe(m.memory_page_place_unknown());
+});
+
+it('conta as leituras com o dia e o agente da última, sem inventar agente', () => {
+  const now = new Date(2026, 11, 16, 15, 0);
+  const at = (day: number, hour = 9) => new Date(2026, 11, day, hour).getTime() / 1000;
+  expect(memoryUsesText({ reads: 0, last_at: null, last_provider: null }, now)).toBe(m.memory_page_reads_none());
+  expect(memoryUsesText({ reads: 3, last_at: at(16), last_provider: 'claude' }, now))
+    .toBe(m.memory_page_reads_last_by({ reads: m.memory_page_reads_many({ n: 3 }), when: m.memory_page_today(), agent: 'Claude' }));
+  expect(memoryUsesText({ reads: 1, last_at: at(15, 23), last_provider: 'codex' }, now))
+    .toBe(m.memory_page_reads_last_by({ reads: m.memory_page_reads_one(), when: m.memory_page_yesterday(), agent: 'Codex' }));
+  // Provider que o app não conhece sai como veio, não como "Claude".
+  expect(memoryUsesText({ reads: 2, last_at: at(12), last_provider: 'novo' }, now))
+    .toBe(m.memory_page_reads_last_by({ reads: m.memory_page_reads_many({ n: 2 }), when: m.memory_page_days_ago({ n: 4 }), agent: 'novo' }));
+  expect(memoryUsesText({ reads: 2, last_at: at(12), last_provider: null }, now))
+    .toBe(m.memory_page_reads_last({ reads: m.memory_page_reads_many({ n: 2 }), when: m.memory_page_days_ago({ n: 4 }) }));
+  expect(memoryDayText(at(1), now)).toBe(new Date(2026, 11, 1, 9).toLocaleDateString(intlLocale()));
+});
+
+it('diz quantas notas aparecem e em que ordem', () => {
+  expect(memoryListCountText(30, 42, 'recent')).toBe(m.memory_page_count_recent({ shown: 30, total: 42 }));
+  expect(memoryListCountText(30, 42, 'used')).toBe(m.memory_page_count_used({ shown: 30, total: 42 }));
+  expect(memoryListCountText(5, 5, 'never')).toBe(m.memory_page_count_never({ shown: 5, total: 5 }));
+  expect(memoryListCountText(3, 8, 'recent', true)).toBe(m.memory_page_count_relevant({ shown: 3, total: 8 }));
+  expect(memoryListCountText(30, 100, 'recent', true, true))
+    .toBe(m.memory_page_count_relevant({ shown: 30, total: m.memory_page_at_least({ n: 100 }) }));
+});

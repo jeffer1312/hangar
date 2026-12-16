@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
-  dreamFirstMatch, dreamLineDiff, dreamMonthText, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUndoFailures, getDreamCall, getDreamCalls,
+  dreamFirstMatch, dreamLineDiff, dreamNextText, getDreamRuns, dreamMonthText, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUndoFailures, getDreamCall, getDreamCalls,
   getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, putDreamConfig, putDreamProject, startDream, stopDream, undoDreamRun, validDreamHour,
   type DreamProgress } from './dream';
 
@@ -148,4 +148,22 @@ it('acha a primeira leitura que casa sem esperar as lentas', async () => {
   expect(await dreamFirstMatch([never, Promise.reject(new Error('fora')), Promise.resolve(2)], (n) => n === 2)).toBe(2);
   expect(await dreamFirstMatch([Promise.resolve(1), Promise.reject(new Error('fora'))], (n) => n === 2)).toBeNull();
   expect(await dreamFirstMatch<number>([], () => true)).toBeNull();
+});
+
+it('pede as rodadas desde um instante, em segundos inteiros', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  fetch.mockImplementation(() => Promise.resolve(Response.json({ runs: [], month: { month: '2026-12', key_usd: 0, account_usd: 0 }, month_cap_usd: null })));
+  await getDreamRuns(server, 1765900000.7);
+  expect(fetch.mock.calls.at(-1)?.[0]).toBe('https://dream.test/api/dream/runs?since=1765900000');
+  await getDreamRuns(server);
+  expect(fetch.mock.calls.at(-1)?.[0]).toBe('https://dream.test/api/dream/runs');
+});
+
+it('diz quando é o próximo sonho: hoje antes do horário, amanhã depois dele', () => {
+  const now = new Date(2026, 11, 16, 0, 30);
+  expect(dreamNextText('01:00', now)).toBe(m.memory_page_next_dream_today_one({ time: '01:00' }));
+  expect(dreamNextText('03:15', now)).toBe(m.memory_page_next_dream_today({ time: '03:15' }));
+  expect(dreamNextText('00:30', now)).toBe(m.memory_page_next_dream_tomorrow({ time: '00:30' }));
+  expect(dreamNextText('01:00', new Date(2026, 11, 16, 2, 0))).toBe(m.memory_page_next_dream_tomorrow_one({ time: '01:00' }));
+  expect(dreamNextText('25:00', now)).toBe('');
 });

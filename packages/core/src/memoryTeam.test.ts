@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { _resetApiEnvForTests, configureApi } from './apiEnv';
 import { projectMemory } from './privateMemory';
 import {
-  mayKeepRevision, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft,
+  mayKeepRevision, memoryTeamOwner, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft,
   type TeamDecision, type TeamRegistry, type TeamStatus,
 } from './memoryTeam';
 
@@ -98,4 +98,33 @@ it('na renovação, restringe o texto em edição ao mesmo projeto, pessoa e rev
   const otherPage = {...registry,decisions:[],preview:{draft,token:'prévia'}};
   expect(mayKeepRevision(draft,registry,otherPage,false)).toBe(false);
   expect(mayKeepRevision(draft,registry,otherPage,true)).toBe(true);
+});
+
+it('o dono fala com a equipe pelo id do projeto, e sem ele pede as visões de todos', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  const body = () => JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+  const binding = { name: 'Time', org: 'acme', project: 'cartao', hosted: false, card: 'c' };
+  const status = { online: true, organizations: [], members: [], membership_tags: {}, binding, draft: null, registry: null };
+  try {
+    fetch.mockResolvedValueOnce(Response.json(status));
+    await memoryTeamOwner(server).run('local', { op: 'search', query: 'x' }, binding);
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe('https://memory.test/api/memory/team');
+    // O projeto de fora é o id local; o de dentro do comando continua sendo o do cartão.
+    expect(body()).toEqual({ project: 'local', command: { op: 'search', query: 'x', project: 'cartao' } });
+    fetch.mockResolvedValueOnce(Response.json({ drafts: [], unreadable: [] }));
+    await memoryTeamOwner(server).drafts();
+    expect(body()).toEqual({ command: 'drafts' });
+    fetch.mockResolvedValueOnce(Response.json({ items: [] }));
+    await memoryTeamOwner(server).published('', { local: 7 });
+    expect(body()).toEqual({ command: { op: 'published', query: '', before: { local: 7 } } });
+    // Registro de outro vínculo na resposta: a tela recarrega em vez de mostrar decisão errada.
+    fetch.mockResolvedValueOnce(Response.json({ ...status, registry: { project: 'outro', org: 'acme', name: 'Time' } }));
+    await expect(memoryTeamOwner(server).run('local', { op: 'status' }, binding)).rejects.toMatchObject({ code: 'memory_scope_changed' });
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
 });

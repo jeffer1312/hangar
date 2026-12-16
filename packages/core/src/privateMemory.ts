@@ -1,6 +1,7 @@
 import { apiFetchForServer } from './api';
 import type { CodexAccount } from './credenciais';
-import { claudeAccountFolder } from './format';
+import { claudeAccountFolder, providerName } from './format';
+import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
 import type { MemorySync, SyncCommand } from './memorySync';
 import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
@@ -26,11 +27,29 @@ export interface MemoryConfig {
   semantic?: boolean;
   semantic_available?: boolean;
   first_prompt?: boolean;
+  /** `null` = o padrão do modo; o efetivo vem em `effective_summary_model`. */
+  summary_model?: string | null;
+  effective_summary_model?: string | null;
+  summary_fallback?: MemorySummaryFallback | null;
+  effective_summary_fallback_model?: string | null;
+  summary_models?: MemorySummaryModels;
+  /** `null` = pasta padrão; a usada vem em `effective_storage_dir`. */
+  storage_dir?: string | null;
+  effective_storage_dir?: string;
 }
+export interface MemorySummaryFallback { provider: string; model?: string | null }
+export interface MemoryModelOption { id: string; label: string }
+export type MemorySummaryModels = Partial<Record<'dream_api' | 'openrouter' | 'claude' | 'codex' | 'api', MemoryModelOption[]>>;
 export interface MemoryConfigChange {
   enabled: boolean;
   summary?: SummaryMode;
+  /** Texto vazio volta ao padrão do modo. */
+  summary_model?: string;
+  /** `provider` vazio tira o plano B. */
+  summary_fallback?: { provider: string; model?: string };
   api_id?: string;
+  /** Texto vazio volta à pasta padrão; `~/` é a pasta pessoal do servidor. */
+  storage_dir?: string;
   semantic?: boolean;
   first_prompt?: boolean;
 }
@@ -182,4 +201,178 @@ export function projectMemory(server: Server, scope: MemoryScope) {
     undo: (batch:string) => post<{undone:true}>('undo_import',{batch}),
     export: () => post<{markdown:string}>('export'),
   };
+}
+
+export type MemoryLayerId = 'pessoal' | 'conhecimento';
+/** Lugar da página do dono: uma camada ou um projeto desta máquina pelo id. */
+export type MemoryPlaceId = MemoryLayerId | `projeto:${string}`;
+export const projectPlace = (id: string): `projeto:${string}` => `projeto:${id}`;
+
+export interface MemoryProject {
+  id: string;
+  label: string;
+  path?: string;
+  /** Pasta dos .md na máquina do servidor. */
+  dir: string;
+  count: number;
+  paused: boolean;
+  last_at: string | null;
+}
+export interface MemoryPlaces {
+  layers: { id: MemoryLayerId; count: number }[];
+  team: { drafts: number };
+  /** Do movimento mais novo para o mais velho. */
+  projects: MemoryProject[];
+  storage_dir: string;
+  team_supported: boolean;
+  sync_supported: boolean;
+}
+/** `reads` = leitura e acerto da consulta automática; `shown` = posta no início da conversa. `last_at` em segundos Unix. */
+export interface MemoryNoteUses { reads: number; shown: number; last_at: number | null; last_provider: string | null }
+export type MemoryPlaceNote = MemoryNote & { uses: MemoryNoteUses };
+export type MemoryListSort = 'recent' | 'used' | 'never';
+export interface MemoryListQuery { sort?: MemoryListSort; kind?: MemoryNote['kind']; query?: string; offset?: number; limit?: number }
+export interface MemoryPlaceList {
+  notes: MemoryPlaceNote[];
+  total: number;
+  next_offset?: number;
+  search_mode: 'text' | 'identifier';
+  paused?: boolean;
+  /** Com texto, a busca para num teto: `total` é um mínimo, não a conta exata. */
+  total_capped?: boolean;
+}
+export interface MemoryPlaceRead {
+  note: MemoryNote;
+  /** Caminho absoluto do .md na máquina do servidor. */
+  file: string;
+  /** `days` = os últimos 7 dias, do mais velho para hoje. */
+  uses: MemoryNoteUses & { days: number[] };
+}
+/** Origem de uma prévia: Markdown colado, OKF, projeto do Claude Code (só projeto) e tema (só Conhecimento). */
+export interface MemoryImportSource { markdown?: string; okf_base64?: string; claude_project?: string; topic?: string }
+
+export interface MemoryStats {
+  notes: { total: number; new_week: number; daily: number[] };
+  uses: { search: number; read: number; empty: number; daily: number[] };
+  /** `null` = a máquina que sonha não respondeu. */
+  dreams: { runs: number; notes_changed: number; daily: number[] } | null;
+  /** `cap_known: false` = máquina que sonha de versão anterior: o teto é desconhecido, não ausente. */
+  month: { key_usd: number; account_usd: number; cap_known: boolean; cap_usd?: number } | null;
+}
+export type MemoryActivityKind = 'dream' | 'agent_read' | 'agent_search' | 'agent_save' | 'agent_forget' | 'agent_recall'
+  | 'owner_taught' | 'owner_imported' | 'owner_forgot';
+export interface MemoryActivityItem {
+  /** Segundos Unix. */
+  at: number;
+  kind: MemoryActivityKind;
+  provider?: string;
+  project_label?: string;
+  title?: string;
+  hits?: number;
+  run_id?: string;
+}
+export interface MemoryActivity { items: MemoryActivityItem[]; dream_unavailable?: true }
+
+const ownerJson = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
+
+export const memoryPlaces = (server: Server) => apiFetchForServer<MemoryPlaces>(server, '/api/memory/places');
+export const memoryStats = (server: Server, days = 7) =>
+  apiFetchForServer<MemoryStats>(server, `/api/memory/stats?days=${days}`);
+export const memoryActivity = (server: Server, limit = 20) =>
+  apiFetchForServer<MemoryActivity>(server, `/api/memory/activity?limit=${limit}`);
+
+type PlacePost = <T>(action: string, params?: object, timeoutMs?: number) => Promise<T>;
+
+function placeApi(post: PlacePost) {
+  return {
+    list: (query: MemoryListQuery = {}) => post<MemoryPlaceList>('list', query),
+    search: (query: string, limit?: number) =>
+      post<{ notes: MemoryPlaceNote[]; search_mode: 'text' | 'identifier'; paused?: boolean }>('search', { query, limit }),
+    read: (id: string) => post<MemoryPlaceRead>('read', { id }),
+    history: (id: string) => post<{ notes: MemoryNote[] }>('history', { id }),
+    /** `topic`: tema da nota nova do Conhecimento (`rust`, `kubectl`). */
+    save: (note: ReturnType<typeof memoryCorrection>, topic?: string) =>
+      post<{ note: MemoryNote }>('save', { note: topic === undefined ? note : { ...note, topic } }),
+    forget: (note: Pick<MemoryNote, 'id' | 'revision'>) =>
+      post<{ deleted: true }>('forget', { id: note.id, expected_revision: note.revision, confirm: true }),
+    pin: (note: Pick<MemoryNote, 'id' | 'revision'>, pinned: boolean) =>
+      post<{ note: MemoryNote }>('pin', { id: note.id, pinned, expected_revision: note.revision }),
+    export: () => post<{ markdown: string }>('export'),
+    preview: (source: MemoryImportSource) => post<MemoryPreview>('preview', source),
+    import: (source: MemoryImportSource, digest: string, selected: string[]) =>
+      post<{ batch: string; imported: number }>('import', { ...source, digest, selected }),
+    undo: (batch: string) => post<{ undone: true }>('undo_import', { batch }),
+  };
+}
+
+function projectPlaceApi(post: PlacePost) {
+  return {
+    ...placeApi(post),
+    pause: (paused: boolean) => post<{ paused: boolean; semantic?: MemorySemantic }>('pause', { paused }),
+    /** Sem `replace`, um rascunho que já existe falha com `memory_team_draft_exists` ([teamDraftExists]). */
+    share: async (id: string, replace = false) => checkedTeamStatus(await post<TeamStatus>('share', { id, replace }, 90_000)),
+    sync: (command: SyncCommand) => post<MemorySync>('sync', { command }),
+  };
+}
+export type MemoryLayerPlaceApi = ReturnType<typeof placeApi>;
+export type MemoryProjectPlaceApi = ReturnType<typeof projectPlaceApi>;
+
+/** Notas de um lugar pela página do dono, sem sessão. Nas camadas, os ids vêm e vão qualificados (`pessoal:x`);
+ *  pausa, equipe e sincronização são só de projeto. */
+export function memoryPlace(server: Server, place: `projeto:${string}`): MemoryProjectPlaceApi;
+export function memoryPlace(server: Server, place: MemoryLayerId): MemoryLayerPlaceApi;
+export function memoryPlace(server: Server, place: MemoryPlaceId): MemoryLayerPlaceApi | MemoryProjectPlaceApi;
+export function memoryPlace(server: Server, place: MemoryPlaceId) {
+  const post: PlacePost = <T>(action: string, params: object = {}, timeoutMs?: number) =>
+    apiFetchForServer<T>(server, '/api/memory/place', ownerJson({ place, action, ...params }), timeoutMs);
+  return place.startsWith('projeto:') ? projectPlaceApi(post) : placeApi(post);
+}
+
+/** O projeto já tem rascunho da equipe: a tela pergunta antes de substituir. */
+export const teamDraftExists = (error: unknown) => (error as { code?: unknown } | null)?.code === 'memory_team_draft_exists';
+
+/** Nome do lugar na página; projeto fora da lista sai como desconhecido. */
+export function memoryPlaceName(place: MemoryPlaceId, projects: Pick<MemoryProject, 'id' | 'label'>[] = []) {
+  if (place === 'pessoal') return m.memory_page_place_personal();
+  if (place === 'conhecimento') return m.memory_page_place_knowledge();
+  const id = place.slice('projeto:'.length);
+  return projects.find((project) => project.id === id)?.label || m.memory_page_place_unknown();
+}
+
+const localDay = (at: Date) => new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime();
+
+/** "hoje", "ontem", "há N dias" na semana; antes disso, a data. `at` em segundos Unix. */
+export function memoryDayText(at: number, now = new Date()) {
+  const when = new Date(at * 1000);
+  const days = Math.round((localDay(now) - localDay(when)) / 86_400_000);
+  if (days <= 0) return m.memory_page_today();
+  if (days === 1) return m.memory_page_yesterday();
+  if (days < 7) return m.memory_page_days_ago({ n: days });
+  return when.toLocaleDateString(intlLocale());
+}
+
+/** "Lida N vezes · a última hoje, pelo Claude"; sem leitura, "Nenhum agente leu ainda". */
+export function memoryUsesText(uses: Pick<MemoryNoteUses, 'reads' | 'last_at' | 'last_provider'>, now = new Date()) {
+  if (!uses.reads) return m.memory_page_reads_none();
+  const reads = uses.reads === 1 ? m.memory_page_reads_one() : m.memory_page_reads_many({ n: uses.reads });
+  if (!uses.last_at) return reads;
+  const when = memoryDayText(uses.last_at, now);
+  return uses.last_provider
+    ? m.memory_page_reads_last_by({ reads, when, agent: agentName(uses.last_provider) })
+    : m.memory_page_reads_last({ reads, when });
+}
+
+// providerName põe "Claude" em provider desconhecido; aqui o nome cru é mais honesto.
+function agentName(provider: string) {
+  const name = providerName(provider as AggSession['provider']);
+  return name === providerName('claude') && provider !== 'claude' ? provider : name;
+}
+
+/** "N de M · as mais recentes primeiro"; com texto na busca, a ordem é a de relevância. `capped` = `total_capped` da lista. */
+export function memoryListCountText(shown: number, total: number, sort: MemoryListSort, searching = false, capped = false) {
+  // Busca que bateu no teto: o total é um mínimo ("30 de pelo menos 100").
+  const n = { shown, total: capped ? m.memory_page_at_least({ n: total }) : total };
+  if (sort === 'never') return m.memory_page_count_never(n);
+  if (sort === 'used') return m.memory_page_count_used(n);
+  return searching ? m.memory_page_count_relevant(n) : m.memory_page_count_recent(n);
 }
