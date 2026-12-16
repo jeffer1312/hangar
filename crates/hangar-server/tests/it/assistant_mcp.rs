@@ -317,7 +317,7 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
     let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
     let mut round = RoundClient::open(scene.addr, &token).await;
     let listed = round.tools().await;
-    for tool in ["sessions", "machines", "new_session", "send", "scheduled_tasks", "remote_read"] {
+    for tool in ["sessions", "machines", "new_session", "send", "scheduled_tasks", "session_read"] {
         assert!(listed.iter().any(|t| t == tool), "{tool}: {listed:?}");
     }
     for tool in ["browser", "vault_exec", "pair", "memory_save", "interrupt"] {
