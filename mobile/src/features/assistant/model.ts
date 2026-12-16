@@ -5,7 +5,6 @@ import {
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
-import { useServers } from '../../stores/servers';
 
 /** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou e se a rodada roda. */
 export interface AssistantLive { openCards: number; changes: number; running: boolean }
@@ -65,13 +64,6 @@ export function forgetAssistantServers(ids: readonly string[]): void {
   });
 }
 
-// Na remoção, não quando o id volta: outra máquina com o mesmo id não pode abrir com a conversa e o texto da anterior.
-useServers.subscribe((state, prev) => {
-  if (state.servers === prev.servers) return;
-  const kept = new Set(state.servers.map((server) => server.id));
-  const gone = prev.servers.filter((server) => !kept.has(server.id)).map((server) => server.id);
-  if (gone.length) forgetAssistantServers(gone);
-});
 
 const EMPTY_DRAFT: AssistantDraft = { text: '', sending: false };
 export const useAssistantDraft = (serverId: string) => useAssistantSnapshot((s) => s.drafts[serverId] ?? EMPTY_DRAFT);

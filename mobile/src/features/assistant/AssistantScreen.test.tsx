@@ -75,7 +75,7 @@ vi.mock('../../stores/servers', async () => {
 });
 
 import { useServers } from '../../stores/servers';
-import { AssistantScreen } from './AssistantScreen';
+import { AssistantScreen, watchAssistantServers } from './AssistantScreen';
 import { AssistantStart } from './AssistantStart';
 import { applyAssistantEvent, clearPendingStart, patchAssistantDraft, setPendingStart, useAssistantLive, useAssistantSnapshot } from './model';
 
@@ -514,6 +514,7 @@ it('a sessão criada pelo Iniciar fica ligada ao cartão; criada em outra máqui
 });
 
 it('remover a máquina esquece a conversa e o rascunho dela', () => {
+  watchAssistantServers();
   useAssistantSnapshot.setState({ chats: { casa: { messages: base as never, hasMore: false } } });
   patchAssistantDraft('casa', { text: 'rascunho velho' });
   useServers.setState({ servers: [] });

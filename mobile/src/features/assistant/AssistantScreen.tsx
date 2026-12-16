@@ -29,6 +29,7 @@ import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } fr
 import {
   assistantDraft, catalogApps, errorCode, errorStatus, hhmm, patchAssistantDraft, readingNames, setPendingStart, useAssistantBeta, useAssistantDraft,
   useAssistantLive, useAssistantSnapshot,
+  forgetAssistantServers,
 } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -66,11 +67,26 @@ function nextRunText(at: string | null | undefined) {
   return next.toDateString() === new Date().toDateString() ? hhmm(next) : `${taskWeekdays()[next.getDay()]} ${hhmm(next)}`;
 }
 
+let watching = false;
+/** Na remoção, não quando o id volta: outra máquina com o mesmo id não pode abrir com a conversa e o texto da anterior.
+ *  Liga na primeira tela do Assistente, não ao importar o módulo. */
+export function watchAssistantServers(): void {
+  if (watching) return;
+  watching = true;
+  useServers.subscribe((state, prev) => {
+    if (state.servers === prev.servers) return;
+    const kept = new Set(state.servers.map((server) => server.id));
+    const gone = prev.servers.filter((server) => !kept.has(server.id)).map((server) => server.id);
+    if (gone.length) forgetAssistantServers(gone);
+  });
+}
+
 /** O Assistente da máquina dona: conversa, cartões, campo e configurações. `?server=` (push) tenta essa máquina primeiro. */
 export function AssistantScreen() {
   const router = useRouter();
   const { server: wanted } = useLocalSearchParams<{ server?: string }>();
   const servers = useServers((s) => s.servers);
+  useEffect(() => { watchAssistantServers(); }, []);
   // A última dona vista abre na hora; a descoberta confirma em segundo plano.
   const [phase, setPhaseState] = useState<Phase>(() => {
     const last = useAssistantSnapshot.getState().place;
