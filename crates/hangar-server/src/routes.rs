@@ -997,8 +997,8 @@ async fn body_cap_and_access_line(st: &AppState, req: Request, next: axum::middl
 }
 
 /// Corpo declarado acima do teto: a recusa tem o formato que a rota dava (anexo, o do Assistente também, e
-/// transcrição em JSON, o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por até 2 s: fechar com
-/// dados ainda chegando vira RST, e o cliente perde a resposta.
+/// transcrição em JSON, o resto em texto), com tamanho fixo. O resto do corpo é lido e descartado por um tempo
+/// curto: fechar com dados ainda chegando vira RST, e o cliente perde a resposta.
 fn declared_too_large(req: Request) -> Response {
     let path = req.uri().path();
     let file = *req.method() == Method::POST

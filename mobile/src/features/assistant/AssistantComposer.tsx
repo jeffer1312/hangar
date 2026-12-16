@@ -6,7 +6,7 @@ import { MAX_ATTACHMENTS, type Server } from '@hangar/core';
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput } from '../../chat/ComposerField';
 import { AttachSheet } from '../../ui/AttachSheet';
 import type { PickedAttachment } from '../../ui/attachmentPicker';
-import { AttachmentStrip, createAttachmentSlot, useComposerAttachments } from '../attachments/composerAttachments';
+import { AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments } from '../attachments/composerAttachments';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
 import { useHomeDictation } from '../create/useHomeDictation';
 import { useServers } from '../../stores/servers';
@@ -56,9 +56,11 @@ export function AssistantComposer({ server, sending, onSend }: {
   const submit = async () => {
     if (!canSend) return;
     const sent = attachments;
+    const draft = text.trimEnd();
     if (!(await onSend(text.trim(), sent))) return;
-    // Pelo rascunho guardado: o campo pode ter desmontado durante o envio, e o que remontou mostra o campo limpo.
-    setText('');
+    // Pelo rascunho guardado: o campo pode ter desmontado durante o envio, e o que remontou mostra o campo limpo. Sai só o
+    // que o envio levou: a fala de um ditado anterior que chegou durante ele fica para o próximo.
+    setText((current) => (current.startsWith(draft) ? current.slice(draft.length).trimStart() : current));
     setAttachError('');
     // Entregue, a cópia de cada anexo já não serve a ninguém.
     for (const a of sent) removeAttachment(a.uri);
@@ -106,6 +108,31 @@ export function assistantDraftFiles(serverId: string): AssistantDraftFiles {
   let files = all.get(serverId);
   if (!files) { files = { slot: createAttachmentSlot(), published: new Map() }; all.set(serverId, files); }
   return files;
+}
+
+/** Antes de esquecer as máquinas removidas: apaga as cópias dos anexos do rascunho delas. As que um envio em curso leva
+ * só saem quando ele termina. */
+export function releaseAssistantDraftFiles(ids: readonly string[]): void {
+  const { drafts, draftFiles } = useAssistantSnapshot.getState();
+  for (const id of ids) {
+    const slot = draftFiles.get(id)?.slot;
+    if (!slot) continue;
+    // A cópia ainda em andamento se apaga sozinha ao terminar: a geração nova diz que o campo dela já não existe.
+    updateSlot(slot, { generation: slot.generation + 1 });
+    const drop = () => {
+      for (const a of slot.attachments) dropCopy(a.uri);
+      updateSlot(slot, { attachments: [] });
+    };
+    if (!drafts[id]?.sending) { drop(); continue; }
+    // O fim do envio regrava `sending: false` no rascunho já esquecido: aí as cópias saem, e o rascunho vazio também.
+    const stop = useAssistantSnapshot.subscribe((s) => {
+      if (s.drafts[id]?.sending !== false) return;
+      stop();
+      drop();
+      useAssistantSnapshot.setState((now) => (now.drafts[id]?.text ? {}
+        : { drafts: Object.fromEntries(Object.entries(now.drafts).filter(([key]) => key !== id)) }));
+    });
+  }
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -73,10 +73,12 @@ fn store_pages_messages_after_a_cursor_and_counts_open_cards() {
 
     assert_eq!(store.open_card_count().unwrap(), 0);
     let card = store.add_message(MessageKind::Assistant, "", None, Some(task()), now).unwrap().card.unwrap();
-    store.add_message(MessageKind::Assistant, "", None, Some(action()), now).unwrap();
+    let action_card = store.add_message(MessageKind::Assistant, "", None, Some(action()), now).unwrap().card.unwrap();
     assert_eq!(store.open_card_count().unwrap(), 2);
     store.set_card_state(&card.id, CardState::Hidden, None).unwrap();
-    assert_eq!(store.open_card_count().unwrap(), store.open_cards().unwrap().len());
+    assert_eq!(store.open_card_count().unwrap(), 1);
+    let open: Vec<String> = store.open_cards().unwrap().into_iter().map(|c| c.id).collect();
+    assert_eq!(open, [action_card.id]);
 }
 
 #[test]
@@ -386,6 +388,21 @@ fn store_start_task_records_the_session_once() {
     assert_eq!(store.card(&id).unwrap().session.as_deref(), Some("revisar"));
 }
 
+/// A sessão aberta marca o pedido que a rodada levou, mesmo com a rodada terminando parada.
+#[test]
+fn store_opened_task_marks_the_owner_message_of_its_round() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    assert_eq!(store.opened_owner_message().unwrap(), None);
+    let asked = store.add_owner_message("abre uma sessão", Vec::new(), now).unwrap();
+    let round = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&round.id, &asked.id).unwrap();
+    store.add_opened_task(Some(&round.id), task(), "revisar", now).unwrap();
+    store.finish_round(&round.id, RoundStatus::Failed, None, Vec::new(), now).unwrap();
+    assert_eq!(store.opened_owner_message().unwrap().as_deref(), Some(asked.id.as_str()));
+    assert_eq!(store.answered_owner_message("outra").unwrap(), None, "a rodada parada não responde os anexos");
+}
+
 #[test]
 fn store_owner_message_keeps_attachments_and_may_have_no_text() {
     let (_dir, store) = open();
@@ -451,11 +468,23 @@ fn store_owner_attachments_after_skips_answered_and_plain_messages() {
     for n in 0..40 {
         store.add_message(MessageKind::Assistant, &format!("resposta {n}"), None, None, now).unwrap();
     }
-    let (after, left_out) = store.owner_attachments_after(Some(&answered.id), 30).unwrap();
+    let (after, left_out) = store.owner_attachments_after(Some(&answered.id), None, 30).unwrap();
     assert_eq!(after.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [pending.id.as_str()]);
     assert_eq!(left_out, 0);
-    let (all, left_out) = store.owner_attachments_after(None, 30).unwrap();
+    let (all, left_out) = store.owner_attachments_after(None, None, 30).unwrap();
     assert_eq!((all.len(), left_out), (2, 0));
+}
+
+/// A imagem que chega depois da última mensagem lida fica para a rodada seguinte, com o texto dela.
+#[test]
+fn store_owner_attachments_after_stops_at_the_last_message_read() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let read = store.add_owner_message("lida", vec!["0.png".into()], now).unwrap();
+    store.add_owner_message("depois", vec!["1.png".into()], now).unwrap();
+    let (kept, left_out) = store.owner_attachments_after(None, Some(&read.id), 30).unwrap();
+    assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [read.id.as_str()]);
+    assert_eq!(left_out, 0);
 }
 
 /// Acima do teto vão as mais novas, e a conta das mais velhas cortadas volta junto: elas não passam caladas.
@@ -466,7 +495,7 @@ fn store_owner_attachments_after_counts_the_cut_ones() {
     store.add_owner_message("primeira", vec!["0.png".into()], now).unwrap();
     store.add_owner_message("segunda", vec!["1.png".into()], now).unwrap();
     let newest = store.add_owner_message("terceira", vec!["2.png".into()], now).unwrap();
-    let (kept, left_out) = store.owner_attachments_after(None, 1).unwrap();
+    let (kept, left_out) = store.owner_attachments_after(None, None, 1).unwrap();
     assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [newest.id.as_str()]);
     assert_eq!(left_out, 2);
 }

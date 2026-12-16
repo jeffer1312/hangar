@@ -55,7 +55,8 @@ export const useAssistantSnapshot = create<{
   draftFiles: Map<string, AssistantDraftFiles>;
 }>(() => ({ place: null, chats: {}, drafts: {}, draftFiles: new Map() }));
 
-/** Esquece a conversa e o rascunho das máquinas removidas. */
+/** Esquece a conversa e o rascunho das máquinas removidas. As cópias dos anexos saem antes, por
+ * `releaseAssistantDraftFiles`. */
 export function forgetAssistantServers(ids: readonly string[]): void {
   useAssistantSnapshot.setState((s) => {
     const drop = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => !ids.includes(id)));
@@ -63,7 +64,6 @@ export function forgetAssistantServers(ids: readonly string[]): void {
     return { chats: drop(s.chats), drafts: drop(s.drafts), draftFiles };
   });
 }
-
 
 const EMPTY_DRAFT: AssistantDraft = { text: '', sending: false };
 export const useAssistantDraft = (serverId: string) => useAssistantSnapshot((s) => s.drafts[serverId] ?? EMPTY_DRAFT);

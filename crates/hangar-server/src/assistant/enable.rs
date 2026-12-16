@@ -27,7 +27,8 @@ const CONFLICT_EVERY: Duration = Duration::from_secs(15 * 60);
 static SETTINGS: Mutex<()> = Mutex::new(());
 /// O gancho das integrações: (um liga-sozinho rodando, outro pedido chegou durante ele).
 static READY: Mutex<(bool, bool)> = Mutex::new((false, false));
-/// Muda a cada gancho das integrações: o desliga-sozinho que leu antes de uma mudança não grava com a leitura velha.
+/// Muda antes de cada mudança de integração (`integrations_changing`) e no gancho depois dela: o desliga-sozinho que
+/// leu antes ou durante a mudança não grava com a leitura velha.
 static INTEGRATIONS: AtomicU64 = AtomicU64::new(0);
 
 /// O que o liga-sozinho pergunta à máquina e aos peers; o teste troca.
@@ -234,11 +235,13 @@ fn store_settings(st: &AppState, store: &Store, now: DateTime<Utc>, next: impl F
             (true, true) if before.active() || !settings.beta => before.enabled_at.clone(),
             (_, true) => Some(stamp(now)),
         };
-        (before, store.save_settings(settings, now)?)
+        let saved = store.save_settings(settings, now)?;
+        // Sob a trava: um ligar logo depois não tem a rodada que pediu parada por este desligar.
+        if before.active() && !saved.active() {
+            st.assistant.stop_round();
+        }
+        (before, saved)
     };
-    if before.active() && !saved.active() {
-        st.assistant.stop_round();
-    }
     st.assistant.mark_changed();
     if let Some(dispatch) = st.assistant.dispatch() {
         dispatch.settings_changed();
@@ -309,8 +312,9 @@ fn turn_off(
         settings.enabled_at = None;
         settings.configured |= configured;
         store.save_settings(settings, now)?;
+        // Sob a trava: um ligar logo depois não tem a rodada que pediu parada por este desligar.
+        st.assistant.stop_round();
     }
-    st.assistant.stop_round();
     // O desligado já está gravado: a tela e o despachante precisam saber mesmo sem o aviso na conversa.
     let notice = store.add_message(MessageKind::System, why, None, None, now);
     st.assistant.mark_changed();
@@ -338,6 +342,12 @@ fn turned_on(st: &AppState, store: &Store, now: DateTime<Utc>) {
         // Na subida, antes do despachante: ele roda a primeira rodada que faltar quando subir.
         None => tracing::info!(code = "assistant_dispatch_missing", "Assistente ligado antes do despachante; a primeira rodada fica para a subida dele"),
     }
+}
+
+/// Antes de gravar uma mudança de integração: o desliga-sozinho em curso, que leu a integração velha, não desliga.
+/// O gancho (`integrations_changed`) confere de novo depois dela.
+pub fn integrations_changing() {
+    INTEGRATIONS.fetch_add(1, Ordering::SeqCst);
 }
 
 /// O gancho do registro: uma integração mudou (criada, autorizada, testada, alterada, desligada, apagada ou

@@ -277,9 +277,15 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 store.set_last_owner_message(&round_id, &last.id)?;
             }
             let answered = store.answered_owner_message(&round_id)?;
-            // A mensagem já respondida não autoriza outra sessão: um despertar repetido não reabre o mesmo pedido.
-            let owner_request = last.filter(|m| answered.as_deref() != Some(m.id.as_str())).map(|m| m.text.clone());
-            let (pending, left_out) = store.owner_attachments_after(answered.as_deref(), MESSAGES_IN_PROMPT)?;
+            let opened = store.opened_owner_message()?;
+            // A mensagem já respondida, ou que já virou sessão, não autoriza outra: um despertar repetido não reabre o
+            // mesmo pedido.
+            let owner_request = last
+                .filter(|m| ![answered.as_deref(), opened.as_deref()].contains(&Some(m.id.as_str())))
+                .map(|m| m.text.clone());
+            // Até a última mensagem lida: a imagem que chegou depois vai com o texto dela, na rodada seguinte.
+            let until = messages.last().map(|m| m.id.as_str());
+            let (pending, left_out) = store.owner_attachments_after(answered.as_deref(), until, MESSAGES_IN_PROMPT)?;
             // Da mensagem mais nova para a mais velha: passando do teto de imagens, quem fica de fora é a mais antiga.
             (pending.into_iter().rev().flat_map(|m| m.attachments).collect::<Vec<String>>(), left_out, owner_request)
         } else {

@@ -112,6 +112,8 @@ pub(super) struct Assistant {
     pub(super) beta_error: Option<String>,
     /// A última releitura do estado da dona falhou: o cabeçalho pode mostrar uma rodada que já acabou.
     status_stale: bool,
+    /// A dona mudou com um lote de anexos em voo: o que ele subiu está no cofre da anterior.
+    uploads_elsewhere: bool,
 }
 
 /// O que o desenho da conversa tira da lista, refeito só quando ela muda.
@@ -397,15 +399,10 @@ impl Hangar {
         // A mesma dona com a conversa lida não relê: o abrir da página já pediu o que chegou depois.
         let read = changed || a.messages.ok().is_none();
         // O anexo já subiu ao cofre da dona anterior, que a nova não tem: sobe de novo no próximo envio. Com um envio em
-        // curso, ele termina na dona para quem saiu.
-        if changed && !self.uploading.contains_key(&assistant_key())
-            && let Some(list) = self.attachments.get_mut(&assistant_key())
-        {
-            for attachment in list {
-                if let Some(upload) = attachment.upload.take() { upload.task.abort(); }
-                attachment.state = AttachState::Waiting;
-                attachment.sent = None;
-            }
+        // curso, ele termina na dona para quem saiu, e o fim do lote faz o mesmo com o que ficar no compositor.
+        if changed {
+            if self.uploading.contains_key(&assistant_key()) { self.assistant.uploads_elsewhere = true; }
+            else { self.forget_assistant_uploads(&self.assistant_attachment_ids()); }
         }
         let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
         self.assistant.beta = beta;
@@ -579,7 +576,7 @@ impl Hangar {
         match files {
             Some(files) => self.post_assistant_message(api, text, files, window, cx),
             None => {
-                self.uploading.remove(&key);
+                self.end_assistant_batch();
                 self.assistant.busy.remove("send");
                 self.assistant.notice = Some(tr("attach_not_sent"));
                 self.restore_assistant_text(text, window, cx);
@@ -596,7 +593,7 @@ impl Hangar {
         run(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "messages"], Some(body), TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
-                let ids = this.uploading.remove(&assistant_key()).unwrap_or_default();
+                let ids = this.end_assistant_batch();
                 match result {
                     Ok(value) => {
                         this.drop_assistant_attachments(&ids, window, cx);
@@ -637,6 +634,18 @@ impl Hangar {
                     this.drop_assistant_attachments(&sent.ids, window, cx);
                 } else { this.restore_assistant_text(sent.text, window, cx); }
             });
+    }
+
+    /// Fecha o lote do compositor e devolve os anexos dele. Com a dona trocada durante o lote, os que ficarem no
+    /// compositor perdem o nome do cofre da anterior e sobem de novo no próximo envio.
+    fn end_assistant_batch(&mut self) -> Vec<u64> {
+        let ids = self.uploading.remove(&assistant_key()).unwrap_or_default();
+        if std::mem::take(&mut self.assistant.uploads_elsewhere) { self.forget_assistant_uploads(&self.assistant_attachment_ids()); }
+        ids
+    }
+
+    fn assistant_attachment_ids(&self) -> Vec<u64> {
+        self.attachments.get(&assistant_key()).map(|list| list.iter().map(|a| a.id).collect()).unwrap_or_default()
     }
 
     /// Os anexos do lote voltam a esperar o envio, sem o nome que já tinham no cofre.

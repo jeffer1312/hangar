@@ -89,9 +89,7 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
   </View>;
 });
 
-// O nome publicado é único e o anexo que o cofre apagou não volta: o 404 vale enquanto o app vive, e a linha que a lista
-// remonta não pergunta de novo. O original que respondeu também fica: a miniatura falha de novo sem nova pergunta. Só
-// a queda de rede e o erro do servidor soltam a chave, e a próxima falha pergunta outra vez.
+// O anexo que o cofre apagou não volta (o nome é único): o 404 vale enquanto o app vive, sem perguntar de novo.
 const expiredUploads = new Set<string>();
 const probedUploads = new Set<string>();
 

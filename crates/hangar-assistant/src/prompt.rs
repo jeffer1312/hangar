@@ -59,8 +59,8 @@ pub const RULES: &str = "Você é o Assistente do Hangar e roda sozinho, sem o d
 /// o pedido diz isso para o modelo não tentar à toa.
 const OPEN_SESSION: &str = "\nUse assistant_open_session só quando a última mensagem do dono pedir, com essas palavras, para abrir, \
 criar ou começar uma sessão ou tarefa agora. O primeiro pedido da sessão é o texto dessa mensagem, como o dono escreveu: você \
-escolhe só o título, o cwd (copiado de uma das pastas recentes; fora da lista é recusada) e o provider (claude, codex ou \
-antigravity) entre os agentes instalados; a sessão nasce no modo que pede aprovação ao dono. Abre uma sessão por rodada. \
+escolhe só o título, o cwd (copiado de uma das pastas recentes; fora da lista é recusada) e o provider (claude ou codex) \
+entre os agentes instalados; a sessão nasce no modo que pede aprovação ao dono. Abre uma sessão por rodada. \
 Nesta rodada, leia integrações só se o pedido do dono precisar delas: depois de integrations_list, integration_tools, \
 integration_call ou assistant_propose_action, assistant_open_session é recusada, e a sessão vira \
 assistant_suggest_task, que o dono inicia. Depois diga no assistant_post qual sessão abriu, citando o cartão devolvido. Sem \

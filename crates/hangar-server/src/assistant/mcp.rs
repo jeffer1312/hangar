@@ -85,17 +85,16 @@ assistant_suggest_task. Devolve a sessão e o card_id, que o assistant_post cita
         &["title", "cwd"])
 });
 
-/// Os agentes que a sessão aberta pela rodada aceita: só os que abrem num modo que pede aprovação (o Pi não tem um;
-/// ele segue no cartão, que o dono inicia).
-const PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
+/// Os agentes que a sessão aberta pela rodada aceita: só os que comprovadamente abrem num modo que pede aprovação. O Pi
+/// não tem um, e o Antigravity sem terminal não confirma que pergunta; os dois seguem no cartão, que o dono inicia.
+const PROVIDERS: [&str; 2] = ["claude", "codex"];
 
 /// Sem escolha do modelo: o agente da própria rodada.
 const DEFAULT_PROVIDER: &str = "claude";
 
 /// O modo que pede aprovação de cada agente e a superfície em que ele existe (`headless`): Codex com terminal recusa
-/// modo pedido, e o Antigravity com terminal não abre no modo que pergunta.
-const SAFE_MODES: [(&str, Option<bool>, &str); 3] =
-    [("claude", None, "default"), ("codex", Some(true), "Ask for approval"), ("antigravity", Some(true), "manual")];
+/// modo pedido.
+const SAFE_MODES: [(&str, Option<bool>, &str); 2] = [("claude", None, "default"), ("codex", Some(true), "Ask for approval")];
 
 fn tool(name: &'static str, description: &'static str, read_only: bool, properties: Value, required: &[&str]) -> Tool {
     let mut schema = Map::new();
@@ -359,7 +358,7 @@ impl Handler {
         // O pedido vem do dono, não do modelo: texto de terceiros no contexto não vira ordem para o agente aberto.
         let Some(owner_request) = round.owner_request().filter(|text| !text.trim().is_empty()).map(str::to_owned) else {
             return Err("assistant_open_session_no_owner_text: a última mensagem do dono não tem texto para virar o pedido \
-da sessão; crie o cartão com assistant_suggest_task".into());
+da sessão, ou já virou uma; crie o cartão com assistant_suggest_task".into());
         };
         // A abertura acrescenta `-2`, `-3`… quando o nome do título está em uso.
         // O modo vem explícito: sem ele valeria o padrão da conta (bypass, Full Access), e o agente que o modelo decidiu

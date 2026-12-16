@@ -22,7 +22,7 @@ import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { AssistantSettingsView } from './AssistantSettings';
 import { AppsCard } from './AssistantApps';
-import { AssistantComposer, assistantDraftFiles } from './AssistantComposer';
+import { AssistantComposer, assistantDraftFiles, releaseAssistantDraftFiles } from './AssistantComposer';
 import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
@@ -77,7 +77,9 @@ export function watchAssistantServers(): void {
     if (state.servers === prev.servers) return;
     const kept = new Set(state.servers.map((server) => server.id));
     const gone = prev.servers.filter((server) => !kept.has(server.id)).map((server) => server.id);
-    if (gone.length) forgetAssistantServers(gone);
+    if (!gone.length) return;
+    releaseAssistantDraftFiles(gone);
+    forgetAssistantServers(gone);
   });
 }
 

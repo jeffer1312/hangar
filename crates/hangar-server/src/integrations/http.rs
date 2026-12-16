@@ -133,6 +133,9 @@ async fn public(
     }
     let headers = request.headers().clone();
     let changed = request.method() != Method::GET || request.uri().path().ends_with("/oauth/callback");
+    if changed {
+        crate::assistant::enable::integrations_changing();
+    }
     let mut response = reply(&state, peer.ok().map(|p| p.0), request).await;
     // A integração mudou (pronta ou não mais): o Assistente pode ligar ou se desligar sozinho.
     if changed && response.status().is_success() {

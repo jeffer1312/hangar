@@ -167,7 +167,23 @@ impl Store {
             card.state = CardState::Started;
             card.session = Some(session.to_owned());
         }
-        self.insert(message)
+        check_message(&message)?;
+        self.transaction(move |tx| {
+            insert_row(tx, &message)?;
+            // O pedido que a rodada levou já virou sessão: outra rodada com o mesmo texto não abre a segunda, mesmo com
+            // esta terminando parada (que não marca o respondido).
+            // Rodada já apagada não tem o que marcar; o cartão entra assim mesmo.
+            let owner = match round.map(|id| read_round(tx, id)) {
+                Some(Ok(found)) => found.last_owner_message,
+                Some(Err(error)) if error.code == "assistant_not_found" => None,
+                Some(Err(error)) => return Err(error),
+                None => None,
+            };
+            if let Some(owner) = owner {
+                advance_mark(tx, OPENED_MARK, &owner)?;
+            }
+            Ok(message)
+        })
     }
 
     fn insert_message(
@@ -183,24 +199,9 @@ impl Store {
     }
 
     fn insert(&self, message: Message) -> Result<Message, Error> {
-        if message.text.len() > TEXT_MAX
-            || message.text.contains('\0')
-            || (message.text.trim().is_empty() && message.card.is_none() && message.attachments.is_empty())
-        {
-            return Err(Error::invalid(
-                "A mensagem precisa de texto com até 32 KiB.",
-            ));
-        }
-        if let Some(card) = &message.card {
-            validate_card(&card.body)?;
-        }
-        self.transaction(|tx| {
-            let body = serde_json::to_string(&message)?;
-            let card_id = message.card.as_ref().map(|card| card.id.as_str());
-            tx.execute(
-                "INSERT INTO messages(id, card_id, body) VALUES(?1, ?2, ?3)",
-                params![message.id, card_id, body],
-            )?;
+        check_message(&message)?;
+        self.transaction(move |tx| {
+            insert_row(tx, &message)?;
             Ok(message)
         })
     }
@@ -429,7 +430,7 @@ impl Store {
                 && status == RoundStatus::Done
                 && let Some(message) = &round.last_owner_message
             {
-                advance_answered(tx, message)?;
+                advance_mark(tx, ANSWERED_MARK, message)?;
             }
             Ok(round)
         })
@@ -451,7 +452,7 @@ impl Store {
     /// A mensagem do dono mais nova que uma rodada dele, fora `current`, já respondeu: a maior
     /// `last_owner_message` entre as rodadas do dono terminadas `done`. A que falhou ou parou no limite não conta,
     /// mesmo tendo escrito: a próxima leva de novo os anexos. A marca fica fora das rodadas, que se apagam com o
-    /// tempo: sem ela, o Assistente desligado por um mês levaria de novo os anexos já respondidos.
+    /// tempo: sem ela, o Assistente desligado por muito tempo levaria de novo os anexos já respondidos.
     ///
     /// # Errors
     ///
@@ -471,27 +472,44 @@ impl Store {
             .optional()?)
     }
 
-    /// As até `limit` mensagens do dono com anexo depois de `after` (ou as últimas), da mais velha para a mais nova, e
-    /// quantas mais velhas que elas ficaram de fora. Fora da janela do texto: a imagem que a conversa já empurrou para
-    /// trás ainda não foi respondida. As de fora não voltam na rodada seguinte (a marca passa delas): quem chama as conta
-    /// como não abertas, para o corte não sumir calado.
+    /// A mensagem do dono mais nova que já virou sessão pelo `assistant_open_session` (`Store::add_opened_task`).
     ///
     /// # Errors
     ///
-    /// `assistant_not_found` quando `after` não é uma mensagem gravada.
-    pub fn owner_attachments_after(&self, after: Option<&str>, limit: usize) -> Result<(Vec<Message>, usize), Error> {
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn opened_owner_message(&self) -> Result<Option<String>, Error> {
+        let connection = self.lock()?;
+        Ok(connection
+            .query_row("SELECT value FROM marks WHERE name = ?1", [OPENED_MARK], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// As até `limit` mensagens do dono com anexo depois de `after` (ou as últimas) e até `until` (inclusive; sem ele,
+    /// até a mais nova), da mais velha para a mais nova, e quantas mais velhas que elas ficaram de fora. Fora da janela do
+    /// texto: a imagem que a conversa já empurrou para trás ainda não foi respondida. `until` é a última mensagem que o
+    /// texto da rodada leva: a que chega depois fica para a rodada seguinte, com o texto dela. As de fora não voltam na
+    /// rodada seguinte (a marca passa delas): quem chama as conta como não abertas, para o corte não sumir calado.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` quando `after` ou `until` não é uma mensagem gravada.
+    pub fn owner_attachments_after(&self, after: Option<&str>, until: Option<&str>, limit: usize) -> Result<(Vec<Message>, usize), Error> {
         let limit = i64::try_from(limit.clamp(1, PAGE_MAX)).unwrap_or(1);
         let connection = self.lock()?;
         let cursor = match after {
             Some(id) => message_seq(&connection, id)?,
             None => 0,
         };
-        const PENDING: &str = "FROM messages WHERE seq > ?1 AND json_extract(body, '$.kind') = 'owner'
+        let upto = match until {
+            Some(id) => message_seq(&connection, id)?,
+            None => i64::MAX,
+        };
+        const PENDING: &str = "FROM messages WHERE seq > ?1 AND seq <= ?2 AND json_extract(body, '$.kind') = 'owner'
             AND json_array_length(body, '$.attachments') > 0";
         let mut messages: Vec<Message> =
-            read_bodies(&connection, &format!("SELECT body {PENDING} ORDER BY seq DESC LIMIT ?2"), params![cursor, limit])?;
+            read_bodies(&connection, &format!("SELECT body {PENDING} ORDER BY seq DESC LIMIT ?3"), params![cursor, upto, limit])?;
         messages.reverse();
-        let pending: i64 = connection.query_row(&format!("SELECT COUNT(*) {PENDING}"), [cursor], |row| row.get(0))?;
+        let pending: i64 = connection.query_row(&format!("SELECT COUNT(*) {PENDING}"), params![cursor, upto], |row| row.get(0))?;
         let left_out = usize::try_from(pending).unwrap_or(0).saturating_sub(messages.len());
         Ok((messages, left_out))
     }
@@ -846,14 +864,44 @@ fn read_bodies<T: serde::de::DeserializeOwned>(
     Ok(items)
 }
 
-/// Avança a marca da última mensagem do dono respondida; nunca volta para uma mais velha.
-fn advance_answered(tx: &Transaction<'_>, message: &str) -> Result<(), Error> {
+fn check_message(message: &Message) -> Result<(), Error> {
+    if message.text.len() > TEXT_MAX
+        || message.text.contains('\0')
+        || (message.text.trim().is_empty() && message.card.is_none() && message.attachments.is_empty())
+    {
+        return Err(Error::invalid(
+            "A mensagem precisa de texto com até 32 KiB.",
+        ));
+    }
+    if let Some(card) = &message.card {
+        validate_card(&card.body)?;
+    }
+    Ok(())
+}
+
+fn insert_row(tx: &Transaction<'_>, message: &Message) -> Result<(), Error> {
+    let body = serde_json::to_string(message)?;
+    let card_id = message.card.as_ref().map(|card| card.id.as_str());
     tx.execute(
-        "INSERT INTO marks(name, value) VALUES('answered_owner_message', ?1)
+        "INSERT INTO messages(id, card_id, body) VALUES(?1, ?2, ?3)",
+        params![message.id, card_id, body],
+    )?;
+    Ok(())
+}
+
+/// A última mensagem do dono respondida por uma rodada `done`.
+const ANSWERED_MARK: &str = "answered_owner_message";
+/// A última mensagem do dono que já virou sessão (`Store::add_opened_task`).
+const OPENED_MARK: &str = "opened_owner_message";
+
+/// Avança a marca `name` para `message`; nunca volta para uma mensagem mais velha.
+fn advance_mark(tx: &Transaction<'_>, name: &str, message: &str) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO marks(name, value) VALUES(?1, ?2)
         ON CONFLICT(name) DO UPDATE SET value = excluded.value
         WHERE COALESCE((SELECT seq FROM messages WHERE id = excluded.value), 0)
             > COALESCE((SELECT seq FROM messages WHERE id = marks.value), 0)",
-        [message],
+        [name, message],
     )?;
     Ok(())
 }

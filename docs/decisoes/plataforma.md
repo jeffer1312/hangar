@@ -898,10 +898,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   configuração, a política e a ferramenta. `assistant_remember` e `assistant_open_session` só em rodada pedida pelo dono; a
   sessão abre nesta máquina pelo mesmo caminho da tela (`session_open::server::open_owned`) e fica num cartão de tarefa já iniciado. O
   primeiro pedido da sessão é o texto da última mensagem do dono ainda não respondida, como ele escreveu, nunca um texto
-  do modelo: o modelo escolhe só título, pasta e agente (Claude, Codex ou Antigravity; o Pi, sem modo que pergunte, fica
-  no cartão). A sessão nasce sempre num modo explícito que pede aprovação ao dono, nunca no padrão da conta: Claude em
-  `manual`, Codex sem terminal em `Ask for approval` e Antigravity sem terminal em `manual` (com terminal, nenhum dos
-  dois abre no modo pedido). O servidor confere o cartão antes de abrir, abre uma sessão por rodada, só em pasta
+  do modelo: o modelo escolhe só título, pasta e agente (Claude ou Codex; o Pi, sem modo que pergunte, e o Antigravity, que
+  sem terminal não confirma que pergunta, ficam no cartão). A sessão nasce sempre num modo explícito que pede aprovação ao dono, nunca no padrão da conta: Claude em
+  `manual`, Codex sem terminal em `Ask for approval` (com terminal, ele recusa modo pedido). O servidor confere o cartão antes de abrir, abre uma sessão por rodada, só em pasta
   recente desta máquina, e recusa a abertura depois de qualquer contato com integração na mesma rodada (`integrations_list`,
   `integration_tools`, `integration_call` ou `assistant_propose_action`, marcado antes da descoberta, porque até o erro
   dela é texto de terceiros): aí o pedido vira cartão que o dono inicia. Essa trava cobre só o que a rodada atual leu: texto

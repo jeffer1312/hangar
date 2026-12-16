@@ -77,6 +77,7 @@ vi.mock('../../stores/servers', async () => {
 import { useServers } from '../../stores/servers';
 import { AssistantScreen, watchAssistantServers } from './AssistantScreen';
 import { AssistantStart } from './AssistantStart';
+import { createAttachmentSlot } from '../attachments/composerAttachments';
 import { applyAssistantEvent, clearPendingStart, patchAssistantDraft, setPendingStart, useAssistantLive, useAssistantSnapshot } from './model';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -484,6 +485,21 @@ it('a conversa que desmonta durante o envio: entregue, o rascunho limpa e a cóp
   await until(() => expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(''));
 });
 
+it('a fala que chega durante o envio fica no campo para o próximo', async () => {
+  let deliver!: () => void;
+  routes['POST /api/assistant/messages'] = (init) => new Promise<Response>((resolve) => {
+    deliver = () => resolve(json({ id: 'm9', at, round: null, kind: 'owner', text: JSON.parse(String(init?.body)).text, card: null }));
+  });
+  await mount(); await opened();
+  await typeIn('olha isso');
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(calls('/api/assistant/messages', 'POST')).toHaveLength(1));
+  // O ditado de um campo que já desmontou entrega a fala no rascunho guardado.
+  await act(async () => patchAssistantDraft('casa', { text: 'olha isso e a reunião' }));
+  await act(async () => deliver());
+  await until(() => expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('e a reunião'));
+});
+
 it('o microfone transcreve sem sessão e põe o texto no campo', async () => {
   routes['POST /api/dictation/transcribe'] = () => json({ text: 'lembra da reunião' });
   await mount(); await opened();
@@ -513,11 +529,33 @@ it('a sessão criada pelo Iniciar fica ligada ao cartão; criada em outra máqui
   expect(calls('/api/assistant/cards/k1/start', 'POST')[1][1]?.body).toBeUndefined();
 });
 
-it('remover a máquina esquece a conversa e o rascunho dela', () => {
+const draftSlot = () => {
+  const slot = createAttachmentSlot();
+  slot.attachments = [{ uri: 'file:///copias/foto.png', name: 'foto.png', mime: 'image/png', kind: 'image', size: 10 } as never];
+  useAssistantSnapshot.setState({ draftFiles: new Map([['casa', { slot, published: new Map() }]]) });
+  return slot;
+};
+
+it('remover a máquina esquece a conversa e o rascunho dela, com as cópias dos anexos', () => {
   watchAssistantServers();
   useAssistantSnapshot.setState({ chats: { casa: { messages: base as never, hasMore: false } } });
+  const slot = draftSlot();
   patchAssistantDraft('casa', { text: 'rascunho velho' });
   useServers.setState({ servers: [] });
   expect(useAssistantSnapshot.getState().chats.casa).toBeUndefined();
+  expect(useAssistantSnapshot.getState().drafts.casa).toBeUndefined();
+  expect(useAssistantSnapshot.getState().draftFiles.has('casa')).toBe(false);
+  expect(copies.removed).toEqual(['file:///copias/foto.png']);
+  expect(slot.generation).toBe(1);
+});
+
+it('a cópia que um envio em curso leva só sai quando ele termina', () => {
+  watchAssistantServers();
+  draftSlot();
+  patchAssistantDraft('casa', { sending: true });
+  useServers.setState({ servers: [] });
+  expect(copies.removed).toEqual([]);
+  patchAssistantDraft('casa', { sending: false });
+  expect(copies.removed).toEqual(['file:///copias/foto.png']);
   expect(useAssistantSnapshot.getState().drafts.casa).toBeUndefined();
 });
