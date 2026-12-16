@@ -102,11 +102,13 @@ pub(crate) async fn generate<D: Driver>(
     }
     let file = case.dir.join("interface.md");
     std::fs::write(&file, format!("{text}\n")).map_err(|error| format!("{}: {error}", file.display()))?;
-    let cost = jsonl.and_then(|transcript| usage::read(competitor.harness, Path::new(&transcript), competitor.engine.is_some(), pricing).ok());
-    info.interface = Some(InterfaceInfo {
-        competitor: competitor.id.clone(),
-        model: cost.as_ref().and_then(|usage| usage.effective.model.clone()).or_else(|| Some(competitor.model.clone())),
-        cost_usd: cost.and_then(|usage| usage.cost.usd),
+    let cost = match jsonl {
+        Some(transcript) => usage::read(competitor.harness, Path::new(&transcript), competitor.engine.is_some(), pricing).map_err(|error| format!("transcript ilegível: {error}")),
+        None => Err("a sessão não mostrou o transcript".to_owned()),
+    };
+    info.interface = Some(match cost {
+        Ok(usage) => InterfaceInfo { competitor: competitor.id.clone(), model: usage.effective.model, cost_usd: usage.cost.usd, cost_error: None },
+        Err(error) => InterfaceInfo { competitor: competitor.id.clone(), model: None, cost_usd: None, cost_error: Some(error) },
     });
     draft::write_info(&case.dir, info)
 }

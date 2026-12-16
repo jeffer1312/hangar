@@ -46,6 +46,9 @@ pub(crate) struct InterfaceInfo {
     pub model: Option<String>,
     #[serde(default)]
     pub cost_usd: Option<f64>,
+    /// Por que o custo não saiu do transcript.
+    #[serde(default)]
+    pub cost_error: Option<String>,
 }
 
 pub(crate) fn drafts_dir(suite: &Suite) -> PathBuf {

@@ -372,9 +372,11 @@ async fn lfs_paths(clone: &Path, commit: &str, changes: &[Change]) -> Result<BTr
     }
     let mut args = vec!["check-attr".to_owned(), "-z".to_owned(), format!("--source={commit}"), "filter".to_owned(), "--".to_owned()];
     args.extend(changes.iter().map(|change| change.path.clone()));
-    let Ok(out) = copy::git(clone, &args).await else {
+    let out = match copy::git(clone, &args).await {
+        Ok(out) => out,
         // `check-attr --source` nasceu no git 2.40; antes dele, o `.gitattributes` da raiz do commit.
-        return lfs_by_root_attributes(clone, commit, changes).await;
+        Err(error) if error.to_string().contains("source") => return lfs_by_root_attributes(clone, commit, changes).await,
+        Err(error) => return Err(error.to_string()),
     };
     let text = String::from_utf8_lossy(&out);
     let fields: Vec<&str> = text.split('\0').collect();

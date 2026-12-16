@@ -204,14 +204,17 @@ fn draft_command(parsed: &Args) -> Result<ExitCode, String> {
     let wanted = (!parsed.commits.is_empty()).then_some(parsed.commits.as_slice());
     let scan = run_scan(&suite, &generator, &name, &clone, &parsed.range, wanted)?;
     let mut chosen = Vec::new();
+    let mut unresolved = 0;
     for wanted in &parsed.commits {
         let matches = |id: &str, commit: &str| id == wanted || (wanted.len() >= 7 && commit.starts_with(wanted.as_str()));
         // O mesmo id em dois commits (um revert que cita o PR, por exemplo): vale o que vira caso.
         if let Some(candidate) = scan.candidates().find(|candidate| matches(&candidate.id, &candidate.commit)) {
             chosen.push(candidate.clone());
         } else if let Some(skipped) = scan.skipped().find(|skipped| matches(&skipped.id, &skipped.commit)) {
+            unresolved += 1;
             eprintln!("hangar-server bench gen: {wanted} não vira caso: {}", skipped.reason);
         } else {
+            unresolved += 1;
             eprintln!("hangar-server bench gen: {wanted} não está na linha principal do período");
         }
     }
@@ -247,8 +250,9 @@ fn draft_command(parsed: &Args) -> Result<ExitCode, String> {
             }
         }
     }
-    println!("{made} rascunho(s), {dropped} descartado(s)");
-    Ok(if made == 0 && !chosen.is_empty() { ExitCode::from(1) } else { ExitCode::SUCCESS })
+    println!("{made} rascunho(s), {dropped} descartado(s), {unresolved} pedido(s) que não viram caso");
+    // Pedido que não virou rascunho é falha para quem encadeia o draft; o scan sem caso nenhum também.
+    Ok(if unresolved > 0 || (made == 0 && !chosen.is_empty()) { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }
 
 fn draft_dir(dir: &Path) -> Result<(Suite, crate::suite::Case), String> {
@@ -269,7 +273,9 @@ fn interface_command(dir: &Path, parsed: &Args, server: impl FnOnce() -> Result<
         return Err(refusal);
     }
     let pricing = Pricing::load(&default_dir());
-    let patch = std::fs::metadata(case.solution_patch()).map(|meta| usize::try_from(meta.len()).unwrap_or(usize::MAX)).unwrap_or(0);
+    let patch_file = case.solution_patch();
+    let patch = std::fs::metadata(&patch_file).map_err(|error| format!("{}: {error}", patch_file.display()))?;
+    let patch = usize::try_from(patch.len()).unwrap_or(usize::MAX);
     let mut estimate = match interface::minimum_usd(&case, patch, &competitor.model, &pricing) {
         Some(usd) => format!("estimativa mínima: US$ {usd:.2} (testes escondidos, diff da solução e pedido lidos uma vez, mais 2.000 tokens de resposta, pela tabela de custos; leitura repetida fica de fora)"),
         None => format!("estimativa mínima: sem preço para {} na tabela de custos", competitor.model),
@@ -298,7 +304,14 @@ fn interface_command(dir: &Path, parsed: &Args, server: impl FnOnce() -> Result<
             return Ok(ExitCode::from(130));
         }
     }
-    let cost = info.interface.as_ref().and_then(|interface| interface.cost_usd).map_or_else(|| "custo desconhecido".to_owned(), |usd| format!("US$ {usd:.2}"));
+    let cost = match info.interface.as_ref() {
+        Some(interface) => match (interface.cost_usd, &interface.cost_error) {
+            (Some(usd), _) => format!("US$ {usd:.2}"),
+            (None, Some(error)) => format!("custo desconhecido: {error}"),
+            (None, None) => "custo desconhecido: a tabela não tem o preço do modelo".to_owned(),
+        },
+        None => "custo desconhecido".to_owned(),
+    };
     println!("interface gravada em {} ({cost}); revise antes de aprovar", case.dir.join("interface.md").display());
     Ok(ExitCode::SUCCESS)
 }
@@ -306,14 +319,14 @@ fn interface_command(dir: &Path, parsed: &Args, server: impl FnOnce() -> Result<
 fn approve_command(dir: &Path, parsed: &Args) -> Result<ExitCode, String> {
     let (suite, case) = draft_dir(dir)?;
     let info = draft::read_info(&case.dir)?;
-    if let Some(category) = parsed.category {
-        review::set_category(&case.dir, category)?;
-    }
     let repos: Vec<(String, PathBuf)> = parsed.repo.clone().into_iter().collect();
     let validated = crate::cli::case_validate(&case.dir, &repos, false, &info.unstable);
     if validated != ExitCode::SUCCESS {
         eprintln!("hangar-server bench gen: o rascunho não passou na validação e continua em drafts/");
         return Ok(validated);
+    }
+    if let Some(category) = parsed.category {
+        review::set_category(&case.dir, category)?;
     }
     load_case(&case.dir).map_err(|error| error.to_string())?;
     let target = review::promote(&suite, &case.dir)?;

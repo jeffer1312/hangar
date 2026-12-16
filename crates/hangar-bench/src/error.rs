@@ -55,6 +55,8 @@ pub enum Error {
     UnknownHarness { file: PathBuf, id: String, value: String },
     #[error("{}: competidor {id:?}: engine só vale com harness = \"claude\", veio \"{harness}\"", .file.display())]
     EngineOutsideClaude { file: PathBuf, id: String, harness: Harness },
+    #[error("{}: competidor {id:?}: service_tier diferente de default só vale com harness = \"codex\" ou Claude por engine, veio \"{harness}\"", .file.display())]
+    TierOutsideCodex { file: PathBuf, id: String, harness: Harness },
 }
 
 /// Falha ao montar uma cópia, preparar o ambiente ou dar a nota. Na cópia do agente toda falha é

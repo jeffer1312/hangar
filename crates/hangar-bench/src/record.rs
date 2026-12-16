@@ -458,8 +458,11 @@ pub(crate) fn competitor_from_snapshot(value: &Value) -> Option<Competitor> {
         account: text("account"),
         engine: text("engine"),
         engine_account: text("engine_account"),
-        // Rodada de antes do campo: a retomada já passa a velocidade normal explícita.
-        service_tier: serde_json::from_value(value["service_tier"].clone()).unwrap_or(hangar_session_open_policy::ServiceTier::Default),
+        // Rodada de antes do campo: a retomada já passa a velocidade normal explícita; valor ilegível não retoma.
+        service_tier: match &value["service_tier"] {
+            Value::Null => hangar_session_open_policy::ServiceTier::Default,
+            tier => serde_json::from_value(tier.clone()).ok()?,
+        },
     })
 }
 

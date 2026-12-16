@@ -320,6 +320,10 @@ impl Competitor {
             if entry.engine.is_some() && harness != Harness::Claude {
                 return Err(Error::EngineOutsideClaude { file: file.to_owned(), id: entry.id, harness });
             }
+            // Fora do Codex (e do Claude por motor) o servidor descarta a velocidade: o placar mostraria uma que não rodou.
+            if entry.service_tier.is_some_and(ServiceTier::is_fast) && harness != Harness::Codex && entry.engine.is_none() {
+                return Err(Error::TierOutsideCodex { file: file.to_owned(), id: entry.id, harness });
+            }
             competitors.push(Self {
                 id: entry.id,
                 name: entry.name,
@@ -683,6 +687,8 @@ mod tests {
         assert_eq!(list.iter().map(|c| (c.id.as_str(), c.harness)).collect::<Vec<_>>(), [("cc", Harness::Claude), ("cx", Harness::Codex)]);
         assert_eq!(list.iter().map(|c| c.service_tier).collect::<Vec<_>>(), [ServiceTier::Default, ServiceTier::Priority]);
         assert!(competitors("[[competitor]]\nid = \"c\"\nname = \"C\"\nharness = \"codex\"\nmodel = \"m\"\nservice_tier = \"turbo\"\n").is_err());
+        let error = competitors("[[competitor]]\nid = \"c\"\nname = \"C\"\nharness = \"claude\"\nmodel = \"m\"\nservice_tier = \"priority\"\n").unwrap_err();
+        assert!(matches!(&error, Error::TierOutsideCodex { id, .. } if id == "c"), "{error}");
     }
 
     #[test]

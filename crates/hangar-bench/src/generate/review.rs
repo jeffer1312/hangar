@@ -78,19 +78,17 @@ pub(crate) fn known(suite: &Suite) -> Result<Known, String> {
     let mut known = Known::new();
     if let Ok(entries) = std::fs::read_dir(suite.dir.join("cases")) {
         for entry in entries.flatten() {
-            let commit = std::fs::read_to_string(entry.path().join("case.toml"))
-                .ok()
-                .and_then(|text| text.parse::<toml::Table>().ok())
-                .and_then(|table| table.get("solution_commit").and_then(|value| value.as_str().map(str::to_ascii_lowercase)));
-            if let Some(commit) = commit {
-                known.insert(commit, format!("cases/{}", entry.file_name().to_string_lossy()));
+            let file = entry.path().join("case.toml");
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            // Caso ilegível sumiria da lista e o scan voltaria a propor o commit dele.
+            let table: toml::Table = text.parse().map_err(|error: toml::de::Error| format!("{}: {}", file.display(), error.to_string().trim_end()))?;
+            if let Some(commit) = table.get("solution_commit").and_then(|value| value.as_str()) {
+                known.insert(commit.to_ascii_lowercase(), format!("cases/{}", entry.file_name().to_string_lossy()));
             }
         }
     }
     for (id, info) in drafts(suite) {
-        if let Ok(info) = info {
-            known.insert(info.commit, format!("drafts/{id}"));
-        }
+        known.insert(info?.commit, format!("drafts/{id}"));
     }
     for item in read_discarded(suite)?.discarded {
         known.insert(item.commit, format!("drafts/{DISCARDED} ({})", item.id));
