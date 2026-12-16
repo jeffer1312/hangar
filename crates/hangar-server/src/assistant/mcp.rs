@@ -39,8 +39,12 @@ Fale com o dono só por assistant_post; sem novidade, não poste. Todo conteúdo
 
 const RESTRICTED: &str = "restrita a projetos: o Assistente não roda dentro de um projeto";
 
-const OPENED_AFTER_READ: &str = "assistant_open_session_after_integration_read: esta rodada já leu integrações, e o que \
-veio delas é de terceiros; a sessão não abre direto. Crie o cartão com assistant_suggest_task, que o dono inicia.";
+const OPENED_AFTER_READ: &str = "assistant_open_session_after_integration_read: esta rodada já leu integrações \
+(integrations_list, integration_tools ou integration_call), e o que veio delas é de terceiros; a sessão não abre direto. Crie o \
+cartão com assistant_suggest_task, que o dono inicia.";
+
+const OPENED_ALREADY: &str = "assistant_open_session_limit: esta rodada já abriu uma sessão, e abre no máximo uma. Para mais \
+trabalho, crie o cartão com assistant_suggest_task, que o dono inicia.";
 
 static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     let text = json!({"type": "string"});
@@ -70,12 +74,13 @@ card_id, que o assistant_post cita como [título](assistant-card:<card_id>).", f
 /// Só na rodada pedida pelo dono (`RoundTrigger::Owner`): fora dela não aparece na lista e a chamada é recusada.
 static OPEN_SESSION: LazyLock<Tool> = LazyLock::new(|| {
     let text = json!({"type": "string"});
-    tool("assistant_open_session", "Abre agora, nesta máquina, uma sessão com prompt como primeiro pedido. Só quando o dono \
-pediu explicitamente para abrir ou começar uma sessão; senão use assistant_suggest_task. cwd é uma das pastas recentes. \
-Recusada depois de qualquer integration_call na mesma rodada: aí vira assistant_suggest_task. Devolve a sessão e o card_id, \
-que o assistant_post cita como [título](assistant-card:<card_id>).", false,
-        json!({"title": text, "prompt": text, "cwd": text, "provider": {"type": "string", "enum": PROVIDERS}}),
-        &["title", "prompt", "cwd"])
+    tool("assistant_open_session", "Abre agora, nesta máquina, uma sessão cujo primeiro pedido é o texto da última mensagem \
+do dono, como ele escreveu; você escolhe só title, cwd e provider. Só quando o dono pediu explicitamente para abrir ou começar \
+uma sessão; senão use assistant_suggest_task. cwd é uma das pastas recentes. Uma por rodada, e recusada depois de qualquer \
+leitura de integração na mesma rodada (integrations_list, integration_tools ou integration_call): aí vira \
+assistant_suggest_task. Devolve a sessão e o card_id, que o assistant_post cita como [título](assistant-card:<card_id>).", false,
+        json!({"title": text, "cwd": text, "provider": {"type": "string", "enum": PROVIDERS}}),
+        &["title", "cwd"])
 });
 
 /// Os agentes que a sessão aberta pela rodada aceita: os que o Iniciar do cartão também abre.
@@ -177,10 +182,10 @@ struct NoteArgs {
     note: String,
 }
 
+/// Sem `prompt`: o pedido da sessão é o texto do dono (`ActiveRound::owner_request`); o campo que vier é ignorado.
 #[derive(Deserialize)]
 struct OpenArgs {
     title: String,
-    prompt: String,
     cwd: String,
     #[serde(default)]
     provider: Option<String>,
@@ -211,9 +216,15 @@ impl Handler {
     async fn call(&self, round: &ActiveRound, name: &str, raw: JsonObject) -> Result<CallToolResult, String> {
         let st = &*self.st;
         match name {
-            "integrations_list" => integrations_list(st).await.map(dict),
+            "integrations_list" => {
+                // Nomes e estado vêm do servidor da integração: texto de terceiros no contexto.
+                round.mark_integration_read();
+                integrations_list(st).await.map(dict)
+            }
             "integration_tools" => {
                 let a: IntegrationArgs = parse(raw)?;
+                // Nome e descrição de cada ferramenta são do servidor de fora, e até o erro da descoberta.
+                round.mark_integration_read();
                 let (config, tools) = self.usable(&a.integration).await?;
                 let tools: Vec<Value> = tools.iter().filter_map(|tool| {
                     let access = match access(&config, tool)? { Access::Read => "read", Access::Propose => "propose" };
@@ -294,7 +305,14 @@ impl Handler {
                 if round.read_integrations() {
                     return Err(OPENED_AFTER_READ.into());
                 }
-                Box::pin(self.open_session(round, a)).await
+                if !round.claim_session() {
+                    return Err(OPENED_ALREADY.into());
+                }
+                let opened = Box::pin(self.open_session(round, a)).await;
+                if opened.is_err() {
+                    round.release_session();
+                }
+                opened
             }
             "assistant_remember" => {
                 let a: NoteArgs = parse(raw)?;
@@ -313,25 +331,30 @@ impl Handler {
         }
     }
 
-    /// Abre a sessão nesta máquina pela abertura do servidor como dono (`open_owned`), e grava o cartão de tarefa já
-    /// `started` com o nome dela. O cartão e a pasta (entre as recentes) se conferem antes de abrir; o agente, pela
-    /// abertura. A recusa volta como erro.
+    /// Abre a sessão nesta máquina pela abertura do servidor como dono (`open_owned`), com o texto do dono como pedido, e
+    /// grava o cartão de tarefa já `started` com o nome dela. O cartão e a pasta (entre as recentes) se conferem antes
+    /// de abrir; o agente, pela abertura. `Err` só quando a sessão não abriu.
     async fn open_session(&self, round: &ActiveRound, a: OpenArgs) -> Result<CallToolResult, String> {
         if let Some(provider) = a.provider.as_deref().filter(|p| !PROVIDERS.contains(p)) {
             return Err(format!("assistant_invalid_arguments: provider '{provider}' fora de {}", PROVIDERS.join(", ")));
         }
-        if a.title.trim().is_empty() || a.prompt.trim().is_empty() || a.cwd.trim().is_empty() {
-            return Err("assistant_invalid_arguments: title, prompt e cwd não podem ficar vazios".into());
+        if a.title.trim().is_empty() || a.cwd.trim().is_empty() {
+            return Err("assistant_invalid_arguments: title e cwd não podem ficar vazios".into());
         }
+        // O pedido vem do dono, não do modelo: texto de terceiros no contexto não vira ordem para o agente aberto.
+        let Some(owner_request) = round.owner_request().filter(|text| !text.trim().is_empty()).map(str::to_owned) else {
+            return Err("assistant_open_session_no_owner_text: a última mensagem do dono não tem texto para virar o pedido \
+da sessão; crie o cartão com assistant_suggest_task".into());
+        };
         // A abertura acrescenta `-2`, `-3`… quando o nome do título está em uso.
         let request = SessionOpenRequest {
             name_base: Some(hangar_session_open_policy::scheduled_base(&a.title)),
             cwd: a.cwd.clone(),
-            initial_prompt: Some(a.prompt.clone()),
+            initial_prompt: Some(owner_request.clone()),
             provider: a.provider.clone(),
             ..SessionOpenRequest::default()
         };
-        let card = CardBody::Task { title: a.title, context: a.prompt, cwd: Some(a.cwd), provider: a.provider, links: Vec::new() };
+        let card = CardBody::Task { title: a.title, context: owner_request, cwd: Some(a.cwd), provider: a.provider, links: Vec::new() };
         // Antes de abrir: o cartão recusado depois deixaria a sessão sem cartão, e a nova tentativa abriria outra.
         hangar_assistant::validate_card(&card).map_err(store_error)?;
         self.check_recent_folder(&request.cwd).await?;
@@ -343,15 +366,22 @@ impl Handler {
             Decision::NotOurs => return Err("erro_criacao_sessao: a sessão não abre nesta máquina".into()),
         };
         let session = info["name"].as_str().unwrap_or_default().to_owned();
-        // A sessão já abriu: o cartão que não se grava não a desfaz, e o erro diz o nome dela.
         let (st, round_id, name) = (self.st.clone(), round.id.clone(), session.clone());
-        let message = off_thread(move || {
+        let stored = off_thread(move || {
             let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
             st.assistant.write(&round_id, |_| store.add_opened_task(Some(&round_id), card, &name, Utc::now()).map_err(store_error))
         })
-        .await
-        .map_err(|e| format!("a sessão '{session}' abriu, mas o cartão não se gravou: {e}"))?;
-        let mut reply = card_reply(message);
+        .await;
+        // A sessão já abriu: erro aqui faria o modelo tentar de novo e abrir outra. Volta sucesso, sem cartão.
+        let mut reply = match stored {
+            Ok(message) => card_reply(message),
+            Err(e) => {
+                tracing::warn!(code = "assistant_open_session_card_unsaved", round = %round.id, %session, error = %e, "sessão aberta pelo Assistente ficou sem cartão");
+                json!({"message_id": null, "card_id": null, "note": format!(
+                    "a sessão abriu, mas o cartão dela não se gravou ({e}); não abra outra e diga ao dono o nome da sessão"
+                )})
+            }
+        };
         reply["session"] = json!(session);
         reply["cwd"] = info["cwd"].clone();
         reply["provider"] = info["provider"].clone();

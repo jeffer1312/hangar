@@ -102,6 +102,10 @@ pub struct Round {
     /// Só a ferramenta e os argumentos de cada chamada, nunca o que voltou.
     #[serde(default)]
     pub calls: Vec<RoundCall>,
+    /// Rodada do dono: a última mensagem dele que estava no pedido ao começar. Terminada `done`, o que veio até ela
+    /// está respondido e os anexos não voltam na rodada seguinte.
+    #[serde(default)]
+    pub last_owner_message: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,6 +4,7 @@ import {
   type AssistantPlace, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
+import type { AttachmentSlot } from '../attachments/composerAttachments';
 
 /** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou e se a rodada roda. */
 export interface AssistantLive { openCards: number; changes: number; running: boolean }
@@ -39,11 +40,27 @@ export async function refreshAssistantBeta(servers: readonly Server[], activeId:
 export const ownerOpenCards = (byServer: Record<string, AssistantLive>, owner: string | null) =>
   (owner ? byServer[owner]?.openCards ?? 0 : 0);
 
-/** O último Assistente visto: reabrir a tela mostra a conversa que já tinha enquanto relê em segundo plano, sem esperar
- * todas as máquinas responderem. `chats` é por servidor. */
-export const useAssistantSnapshot = create<{ place: AssistantPlace | null; chats: Record<string, { messages: AssistantMessage[]; hasMore: boolean }> }>(
-  () => ({ place: null, chats: {} }));
+/** O rascunho do campo de uma máquina: `sending` vale para a conversa que remonta no meio do envio. */
+export interface AssistantDraft { text: string; sending: boolean }
+/** Os anexos do rascunho e o nome publicado de cada um (pela uri da cópia), que o envio reaproveita ao tentar de novo. */
+export interface AssistantDraftFiles { slot: AttachmentSlot; published: Map<string, string> }
 
+/** O último Assistente visto: reabrir a tela mostra a conversa que já tinha enquanto relê em segundo plano, sem esperar
+ * todas as máquinas responderem. `chats`, `drafts` e `draftFiles` são por servidor: o rascunho sobrevive à conversa
+ * que desmonta (carregando de novo, sair e voltar). */
+export const useAssistantSnapshot = create<{
+  place: AssistantPlace | null;
+  chats: Record<string, { messages: AssistantMessage[]; hasMore: boolean }>;
+  drafts: Record<string, AssistantDraft>;
+  draftFiles: Map<string, AssistantDraftFiles>;
+}>(() => ({ place: null, chats: {}, drafts: {}, draftFiles: new Map() }));
+
+const EMPTY_DRAFT: AssistantDraft = { text: '', sending: false };
+export const useAssistantDraft = (serverId: string) => useAssistantSnapshot((s) => s.drafts[serverId] ?? EMPTY_DRAFT);
+export const assistantDraft = (serverId: string) => useAssistantSnapshot.getState().drafts[serverId] ?? EMPTY_DRAFT;
+export function patchAssistantDraft(serverId: string, patch: Partial<AssistantDraft>): void {
+  useAssistantSnapshot.setState((s) => ({ drafts: { ...s.drafts, [serverId]: { ...(s.drafts[serverId] ?? EMPTY_DRAFT), ...patch } } }));
+}
 // O cartão do Iniciar vai até a tela de criação por aqui: callback e objeto não cabem nos parâmetros da rota.
 let pendingStart: { serverId: string; card: AssistantCard } | null = null;
 export const setPendingStart = (value: { serverId: string; card: AssistantCard }) => { pendingStart = value; };

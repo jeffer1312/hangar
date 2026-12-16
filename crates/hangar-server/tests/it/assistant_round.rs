@@ -389,14 +389,57 @@ async fn assistant_owner_round_keeps_images_sent_while_another_round_wrote() {
     store.finish_round(&scheduled.id, RoundStatus::Done, None, Vec::new(), now()).unwrap();
 
     let sees = Sees::default();
-    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    let first = run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(1), "a rodada agendada não respondeu ao dono");
+    assert!(first.last_owner_message.is_some(), "a rodada do dono guarda a última mensagem dele que leu");
 
-    let owner = store.start_round(RoundTrigger::Owner, None, now()).unwrap();
-    store.add_message(MessageKind::Assistant, "Vi a imagem", Some(&owner.id), None, now()).unwrap();
-    store.finish_round(&owner.id, RoundStatus::Done, None, Vec::new(), now()).unwrap();
     store.add_owner_message("e agora?", Vec::new(), now()).unwrap();
     let sees = Sees::default();
     run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(0), "o que a rodada do dono respondeu não volta");
+}
+
+/// A imagem mandada com uma rodada do dono em curso chega depois do contexto dela: a resposta dessa rodada, gravada
+/// depois da imagem, não a dá por respondida.
+#[tokio::test]
+async fn assistant_owner_round_keeps_images_sent_while_an_owner_round_ran() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("1-a.png"), b"png").unwrap();
+    std::fs::write(folder.join("2-b.png"), b"png").unwrap();
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let asked = store.add_owner_message("olha isso", vec!["1-a.png".to_owned()], now()).unwrap();
+    let running = store.start_round(RoundTrigger::Owner, None, now()).unwrap();
+    store.set_last_owner_message(&running.id, &asked.id).unwrap();
+    store.add_owner_message("e esta", vec!["2-b.png".to_owned()], now()).unwrap();
+    store.add_message(MessageKind::Assistant, "Vi a primeira", Some(&running.id), None, now()).unwrap();
+    store.finish_round(&running.id, RoundStatus::Done, None, Vec::new(), now()).unwrap();
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    let (images, prompt) = sees.seen.lock().unwrap().clone().expect("a rodada rodou");
+    assert_eq!(images, 1, "{prompt}");
+    assert!(prompt.contains("vão junto deste pedido: 2-b.png"), "{prompt}");
+}
+
+/// A rodada do dono que escreveu e parou no limite não respondeu: a seguinte leva as imagens de novo.
+#[tokio::test]
+async fn assistant_owner_round_after_a_limited_one_takes_the_images_again() {
+    let dir = crate::physical_tempdir();
+    let state = state(dir.path());
+    let folder = dir.path().join("uploads").join("assistant").join("conversation");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("1-a.png"), b"png").unwrap();
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let asked = store.add_owner_message("olha isso", vec!["1-a.png".to_owned()], now()).unwrap();
+    let limited = store.start_round(RoundTrigger::Owner, None, now()).unwrap();
+    store.set_last_owner_message(&limited.id, &asked.id).unwrap();
+    store.add_message(MessageKind::Assistant, "Começando", Some(&limited.id), None, now()).unwrap();
+    store.finish_round(&limited.id, RoundStatus::Limited, None, Vec::new(), now()).unwrap();
+
+    let sees = Sees::default();
+    run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
+    assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(1));
 }

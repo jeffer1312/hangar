@@ -44,7 +44,8 @@ vi.mock('../ditado/useDitado', async () => {
 vi.mock('../../ui/AttachSheet', () => ({ AttachSheet: ({ open, onPick, onClose }: { open: boolean; onPick: (a: unknown) => void; onClose: () => void }) => open
   ? createElement('div', null,
     createElement('button', { 'aria-label': 'pick-image', onClick: () => { onPick({ uri: 'file:///foto.png', name: 'foto.png', mime: 'image/png', kind: 'image', size: 10 }); onClose(); } }),
-    createElement('button', { 'aria-label': 'pick-file', onClick: () => { onPick({ uri: 'file:///notas.zip', name: 'notas.zip', mime: 'application/zip', kind: 'file', size: 20 }); onClose(); } }))
+    createElement('button', { 'aria-label': 'pick-file', onClick: () => { onPick({ uri: 'file:///notas.zip', name: 'notas.zip', mime: 'application/zip', kind: 'file', size: 20 }); onClose(); } }),
+    createElement('button', { 'aria-label': 'pick-pdf', onClick: () => { onPick({ uri: 'file:///relatorio.pdf', name: 'relatorio.pdf', mime: 'application/pdf', kind: 'file', size: 30 }); onClose(); } }))
   : null }));
 // A cópia do anexo na pasta do app: o caminho troca de pasta, como o `retainDraftAttachment` de verdade.
 const copies = vi.hoisted(() => ({ removed: [] as string[] }));
@@ -105,7 +106,7 @@ beforeEach(() => {
   _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests();
   h.push.mockReset(); h.back.mockReset(); h.replace.mockReset(); h.params = {}; h.created = null; copies.removed = [];
   useAssistantLive.setState({ byServer: {} });
-  useAssistantSnapshot.setState({ place: null, chats: {} });
+  useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map() });
   useServers.setState({ servers: [casa], activeId: 'casa' });
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   // O Assistente lê o Slack; o Gmail está conectado mas sem ferramenta de leitura.
@@ -405,6 +406,82 @@ it('anexo que não subiu deixa texto e anexos no campo sem mandar a mensagem; de
   await until(() => expect(calls('/api/assistant/messages', 'POST')).toHaveLength(1));
   expect(uploads).toEqual(['foto.png', 'notas.zip', 'notas.zip']);
   expect(postedBody()).toEqual({ text: 'olha isso', attachments: ['up-foto.png', 'up-notas.zip'] });
+});
+
+it('anexo que a máquina já não conhece (400) sobe de novo ao tentar outra vez', async () => {
+  const uploads: string[] = [];
+  let attempt = 0;
+  let refuse = true;
+  routes['POST /api/assistant/uploads'] = (init) => { uploads.push(uploadName(init)); return json({ file: `up${attempt}-${uploadName(init)}` }); };
+  routes['POST /api/assistant/messages'] = (init) => refuse
+    ? json({ detail: { code: 'assistant_attachment_unknown', msg: 'sumiu' } }, 400)
+    : json({ id: 'm9', at, round: null, kind: 'owner', text: JSON.parse(String(init?.body)).text, card: null });
+  await mount(); await opened();
+  await attach('pick-image');
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
+  refuse = false; attempt = 1;
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(calls('/api/assistant/messages', 'POST')).toHaveLength(2));
+  expect(uploads).toEqual(['foto.png', 'foto.png']);
+  expect(postedBody(1)).toEqual({ text: '', attachments: ['up1-foto.png'] });
+});
+
+it('os anexos sobem dois de cada vez, e a mensagem os cita na ordem da escolha', async () => {
+  const started: string[] = [];
+  const release: (() => void)[] = [];
+  let inFlight = 0;
+  let peak = 0;
+  routes['POST /api/assistant/uploads'] = async (init) => {
+    const name = uploadName(init);
+    started.push(name);
+    peak = Math.max(peak, ++inFlight);
+    await new Promise<void>((resolve) => release.push(resolve));
+    inFlight--;
+    return json({ file: `up-${name}` });
+  };
+  routes['POST /api/assistant/messages'] = (init) => json({ id: 'm9', at, round: null, kind: 'owner', text: JSON.parse(String(init?.body)).text, card: null });
+  await mount(); await opened();
+  await attach('pick-image'); await attach('pick-file'); await attach('pick-pdf');
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(started).toEqual(['foto.png', 'notas.zip']));
+  // O segundo termina antes do primeiro: a ordem da mensagem continua a da escolha.
+  await act(async () => release[1]());
+  await until(() => expect(started).toEqual(['foto.png', 'notas.zip', 'relatorio.pdf']));
+  await act(async () => { release[0](); release[2](); });
+  await until(() => expect(calls('/api/assistant/messages', 'POST')).toHaveLength(1));
+  expect(peak).toBe(2);
+  expect(postedBody()).toEqual({ text: '', attachments: ['up-foto.png', 'up-notas.zip', 'up-relatorio.pdf'] });
+});
+
+it('o rascunho (texto e anexos) sobrevive à conversa que desmonta, sem apagar as cópias', async () => {
+  await mount(); await opened();
+  await typeIn('olha isso'); await attach('pick-image');
+  await until(() => expect(button(m.board_remover_anexo())).toBeTruthy());
+  await act(async () => { root.unmount(); root = createRoot(host); });
+  expect(copies.removed).toEqual([]);
+  await mount(); await opened();
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('olha isso');
+  expect(button(m.board_remover_anexo())).toBeTruthy();
+});
+
+it('a conversa que desmonta durante o envio: entregue, o rascunho limpa e a cópia some', async () => {
+  let deliver!: () => void;
+  routes['POST /api/assistant/uploads'] = (init) => json({ file: `up-${uploadName(init)}` });
+  routes['POST /api/assistant/messages'] = (init) => new Promise<Response>((resolve) => {
+    deliver = () => resolve(json({ id: 'm9', at, round: null, kind: 'owner', text: JSON.parse(String(init?.body)).text, card: null }));
+  });
+  await mount(); await opened();
+  await typeIn('olha isso'); await attach('pick-image');
+  await act(async () => button(m.assistant_send())!.click());
+  await until(() => expect(calls('/api/assistant/messages', 'POST')).toHaveLength(1));
+  await act(async () => { root.unmount(); root = createRoot(host); });
+  expect(copies.removed).toEqual([]);
+  await mount(); await opened();
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('olha isso');
+  await act(async () => deliver());
+  await until(() => expect(copies.removed).toEqual(['file:///copias/foto.png']));
+  await until(() => expect(host.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(''));
 });
 
 it('o microfone transcreve sem sessão e põe o texto no campo', async () => {

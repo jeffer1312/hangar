@@ -310,7 +310,7 @@ async fn assistant_mcp_remembers_only_when_the_owner_asked() {
 async fn assistant_mcp_opens_sessions_only_in_rounds_the_owner_started() {
     let scene = Scene::new().await;
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    let open = |cwd: &str, provider: &str| json!({"title": "Revisar o PR", "prompt": "Revise o PR 12", "cwd": cwd, "provider": provider});
+    let open = |cwd: &str, provider: &str| json!({"title": "Revisar o PR", "cwd": cwd, "provider": provider});
 
     let token = scene.state.assistant.begin_round("agenda", RoundTrigger::Schedule);
     let mut round = RoundClient::open(scene.addr, &token).await;
@@ -320,6 +320,7 @@ async fn assistant_mcp_opens_sessions_only_in_rounds_the_owner_started() {
     scene.state.assistant.end_round("agenda");
 
     let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    scene.state.assistant.set_owner_request("dono", "Revise o PR 12");
     let mut round = RoundClient::open(scene.addr, &token).await;
     assert!(round.tools().await.iter().any(|t| t == "assistant_open_session"));
     let unknown = round.call("assistant_open_session", open("/tmp", "vim")).await;
@@ -332,8 +333,9 @@ async fn assistant_mcp_opens_sessions_only_in_rounds_the_owner_started() {
     scene.shutdown().await;
 }
 
-/// O pedido de abrir sessão se confere antes de abrir: cartão nos limites e pasta entre as recentes. Depois de uma
-/// `integration_call` (conteúdo de terceiros no contexto), a rodada do dono não abre mais sessão e vai de cartão.
+/// O pedido de abrir sessão se confere antes de abrir: texto do dono para virar o pedido, cartão nos limites e pasta
+/// entre as recentes. Depois de ler integração (lista, ferramentas ou chamada: conteúdo de terceiros no contexto), a
+/// rodada do dono não abre mais sessão e vai de cartão.
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_mcp_refuses_sessions_outside_recent_folders_and_after_integration_reads() {
     let scene = Scene::new().await;
@@ -341,10 +343,13 @@ async fn assistant_mcp_refuses_sessions_outside_recent_folders_and_after_integra
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
     // Pasta que existe e nenhuma sessão usou.
     let unused = scene._dir.path().to_str().unwrap().to_owned();
-    let open = |title: &str| json!({"title": title, "prompt": "Revise o PR 12", "cwd": unused, "provider": "claude"});
+    let open = |title: &str| json!({"title": title, "cwd": unused, "provider": "claude"});
 
     let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
     let mut round = RoundClient::open(scene.addr, &token).await;
+    let silent = round.call("assistant_open_session", open("Revisar o PR")).await;
+    assert!(failure(&silent).starts_with("assistant_open_session_no_owner_text:"), "o pedido é do dono, não do modelo: {silent}");
+    scene.state.assistant.set_owner_request("dono", "Revise o PR 12");
     let long = round.call("assistant_open_session", open(&"t".repeat(201))).await;
     assert!(failure(&long).starts_with("assistant_invalid:"), "o cartão fora do limite recusa antes de abrir: {long}");
     let unknown = round.call("assistant_open_session", open("Revisar o PR")).await;
@@ -361,5 +366,17 @@ async fn assistant_mcp_refuses_sessions_outside_recent_folders_and_after_integra
 
     assert_eq!(store.messages(None, 10).unwrap().len(), 1, "as recusas não gravam cartão");
     assert_eq!(scene.state.assistant.end_round("dono").unwrap().messages, 1);
+
+    // Nomes e descrições também vêm de fora: listar já basta para a rodada ir de cartão.
+    for (name, arguments) in [("integrations_list", json!({})), ("integration_tools", json!({"integration": "gh"}))] {
+        let token = scene.state.assistant.begin_round(name, RoundTrigger::Owner);
+        scene.state.assistant.set_owner_request(name, "Revise o PR 12");
+        let mut round = RoundClient::open(scene.addr, &token).await;
+        let listed = round.call(name, arguments).await;
+        assert_ne!(listed["isError"], true, "{listed}");
+        let after = round.call("assistant_open_session", open("Revisar o PR")).await;
+        assert!(failure(&after).starts_with("assistant_open_session_after_integration_read:"), "{name}: {after}");
+        scene.state.assistant.end_round(name);
+    }
     scene.shutdown().await;
 }

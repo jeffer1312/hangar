@@ -15049,6 +15049,8 @@
   "assistant_start_failed": "A sessão abriu, mas o cartão não foi marcado: {error}",
   "assistant_open_session": "Abrir sessão",
   "assistant_attachments_max": "Até {max} anexos por mensagem.",
+  "assistant_attachment_expired": "Anexo expirado",
+  "assistant_attachment_expired_label": "Anexo expirado: {name}",
   "assistant_settings_enabled": "Ligado",
   "assistant_settings_machine": "Máquina do Assistente",
   "assistant_settings_times": "Horários",

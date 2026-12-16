@@ -365,6 +365,7 @@ impl Store {
             status: RoundStatus::Running,
             account: None,
             calls: Vec::new(),
+            last_owner_message: None,
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;
@@ -422,6 +423,39 @@ impl Store {
             write_round(tx, &round)?;
             Ok(round)
         })
+    }
+
+    /// Grava na rodada a última mensagem do dono que entrou no pedido dela (`Round::last_owner_message`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` para rodada apagada ou inexistente.
+    pub fn set_last_owner_message(&self, id: &str, message: &str) -> Result<(), Error> {
+        self.transaction(|tx| {
+            let mut round = read_round(tx, id)?;
+            round.last_owner_message = Some(message.to_owned());
+            write_round(tx, &round)
+        })
+    }
+
+    /// A mensagem do dono mais nova que uma rodada dele, fora `current`, já respondeu: a maior
+    /// `last_owner_message` entre as rodadas do dono terminadas `done`. A que falhou ou parou no limite não conta,
+    /// mesmo tendo escrito: a próxima leva de novo os anexos.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn answered_owner_message(&self, current: &str) -> Result<Option<String>, Error> {
+        let connection = self.lock()?;
+        Ok(connection
+            .query_row(
+                "SELECT m.id FROM rounds r JOIN messages m ON m.id = json_extract(r.body, '$.last_owner_message')
+                WHERE r.id <> ?1 AND json_extract(r.body, '$.trigger') = 'owner' AND json_extract(r.body, '$.status') = 'done'
+                ORDER BY m.seq DESC LIMIT 1",
+                [current],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// # Errors

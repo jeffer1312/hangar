@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
@@ -6,34 +6,28 @@ import { MAX_ATTACHMENTS, type Server } from '@hangar/core';
 import { ComposerActions, ComposerBox, ComposerDock, ComposerInput } from '../../chat/ComposerField';
 import { AttachSheet } from '../../ui/AttachSheet';
 import type { PickedAttachment } from '../../ui/attachmentPicker';
-import {
-  AttachmentStrip, createAttachmentSlot, dropCopy, updateSlot, useComposerAttachments,
-} from '../attachments/composerAttachments';
+import { AttachmentStrip, createAttachmentSlot, useComposerAttachments } from '../attachments/composerAttachments';
 import { DictationStyleMenu, useDictationStyleLabel } from '../ditado/EstiloPill';
 import { useHomeDictation } from '../create/useHomeDictation';
+import { assistantDraft, patchAssistantDraft, useAssistantDraft, useAssistantSnapshot, type AssistantDraftFiles } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /**
  * O compositor das conversas (campo, anexo pelo +, microfone com estilo no toque longo, Enviar) sem o que é de
  * sessão: modelo, fila, comandos e permissão. O ditado é o da tela inicial: só transcreve, sem sessão.
- * `onSend` devolve se a mensagem saiu: só então o campo e os anexos limpam.
+ * `onSend` devolve se a mensagem saiu: só então o campo e os anexos limpam. Texto e anexos são o rascunho da máquina
+ * (`useAssistantSnapshot`): sobrevivem ao campo que desmonta, e as cópias só somem quando a mensagem sai ou o anexo é removido.
  */
 export function AssistantComposer({ server, sending, onSend }: {
   server: Server; sending: boolean; onSend: (text: string, attachments: readonly PickedAttachment[]) => Promise<boolean>;
 }) {
-  const [text, setText] = useState('');
-  const [slot] = useState(createAttachmentSlot);
+  const text = useAssistantDraft(server.id).text;
+  const setText = (next: string | ((current: string) => string)) =>
+    patchAssistantDraft(server.id, { text: typeof next === 'function' ? next(assistantDraft(server.id).text) : next });
+  const slot = assistantDraftFiles(server.id).slot;
   const {
     attachments, copying, error: attachError, setError: setAttachError, pick, remove: removeAttachment, paste, pasteClipboard,
   } = useComposerAttachments(slot, { limit: { max: MAX_ATTACHMENTS, error: () => m.assistant_attachments_max({ max: MAX_ATTACHMENTS }) } });
-  // Saindo da tela, as cópias do campo já não servem a ninguém; com o envio em curso, o upload ainda lê delas.
-  const sendingRef = useRef(sending);
-  sendingRef.current = sending;
-  useEffect(() => () => {
-    if (sendingRef.current) return;
-    for (const a of slot.attachments) dropCopy(a.uri);
-    updateSlot(slot, { attachments: [], generation: slot.generation + 1 });
-  }, [slot]);
   const [attachOpen, setAttachOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -49,6 +43,7 @@ export function AssistantComposer({ server, sending, onSend }: {
   const remove = (uri: string) => {
     setAttachError('');
     removeAttachment(uri);
+    assistantDraftFiles(server.id).published.delete(uri);
   };
 
   const recording = dictation.gravando || dictation.transcribing;
@@ -57,6 +52,7 @@ export function AssistantComposer({ server, sending, onSend }: {
     if (!canSend) return;
     const sent = attachments;
     if (!(await onSend(text.trim(), sent))) return;
+    // Pelo rascunho guardado: o campo pode ter desmontado durante o envio, e o que remontou mostra o campo limpo.
     setText('');
     setAttachError('');
     // Entregue, a cópia de cada anexo já não serve a ninguém.
@@ -96,6 +92,15 @@ export function AssistantComposer({ server, sending, onSend }: {
       onPaste={() => pasteClipboard((pasted) => setText((current) => current + pasted))}
       dictationStyle={{ label: styleLabel, onPress: () => setStyleOpen(true) }} />
   </>;
+}
+
+/** Os anexos do rascunho de uma máquina. Guardados sem avisar ninguém: o slot avisa os próprios ouvintes, e criá-lo
+ * enquanto o campo desenha não pode mexer no estado. */
+export function assistantDraftFiles(serverId: string): AssistantDraftFiles {
+  const all = useAssistantSnapshot.getState().draftFiles;
+  let files = all.get(serverId);
+  if (!files) { files = { slot: createAttachmentSlot(), published: new Map() }; all.set(serverId, files); }
+  return files;
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -1,6 +1,5 @@
 //! A rodada do Assistente: um `claude -p` enxuto (sem perfil, sem ferramenta própria) que só fala com o
 //! `/mcp/assistant/`, pelo token da rodada num arquivo de `--mcp-config` 0600 apagado ao fim.
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -268,32 +267,57 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
     let store = store.clone();
     let by_owner = round.trigger == RoundTrigger::Owner;
     // `last_summary`, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
+    let round_id = round.id.clone();
     let read = blocking(move || {
         let messages = store.messages(None, MESSAGES_IN_PROMPT)?;
-        let answered = if by_owner { last_owner_reply(&store, &messages)? } else { None };
-        Ok((store.settings()?, messages, answered, store.open_cards()?, store.last_summary()?))
+        let (answered, owner_request) = if by_owner {
+            // A última do dono que este pedido leva: com a rodada `done`, o que veio até ela fica respondido.
+            let last = messages.iter().rev().find(|m| m.kind == MessageKind::Owner);
+            if let Some(last) = last {
+                store.set_last_owner_message(&round_id, &last.id)?;
+            }
+            (store.answered_owner_message(&round_id)?, last.map(|m| m.text.clone()))
+        } else {
+            (None, None)
+        };
+        Ok((store.settings()?, messages, answered, owner_request, store.open_cards()?, store.last_summary()?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, answered, cards, last_summary) = match read {
+    let (settings, messages, answered, owner_request, cards, last_summary) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
             return Outcome::Failed(error.message);
         }
     };
+    if let Some(text) = &owner_request {
+        st.assistant.set_owner_request(&round.id, text);
+    }
     let rows = rows.unwrap_or_else(|e| {
         tracing::warn!(code = "assistant_quotas_failed", "cotas ilegíveis ({e}); a rodada vai na conta padrão");
         Vec::new()
     });
     let mut attached = if by_owner {
-        let names = owner_attachments(&messages, answered);
+        let names = owner_attachments(&messages, answered.as_deref());
         let vault = super::uploads(st);
-        tokio::task::spawn_blocking(move || match vault {
-            Ok(vault) => load_attachments(&vault, &names),
-            Err(_) => Attached { unopened: names.iter().map(|name| format!("{name}: {UNOPENED}")).collect(), ..Attached::default() },
+        let unopened = |names: &[String]| Attached {
+            unopened: names.iter().map(|name| format!("{name}: {UNOPENED}")).collect(),
+            ..Attached::default()
+        };
+        let loading = names.clone();
+        match tokio::task::spawn_blocking(move || match vault {
+            Ok(vault) => load_attachments(&vault, &loading),
+            Err(_) => unopened(&loading),
         })
         .await
-        .unwrap_or_default()
+        {
+            Ok(attached) => attached,
+            // A leitura caiu: o modelo precisa saber que não viu os anexos, não achar que não havia nenhum.
+            Err(error) => {
+                tracing::warn!(code = "assistant_attachments_failed", round = %round.id, %error, "leitura dos anexos do dono caiu");
+                unopened(&names)
+            }
+        }
     } else {
         Attached::default()
     };
@@ -415,35 +439,11 @@ struct Attached {
     unopened: Vec<String>,
 }
 
-/// A última mensagem do modelo numa rodada pedida pelo dono: o que o dono mandou antes dela já foi respondido. A
-/// rodada já apagada do banco não conta como dele.
-fn last_owner_reply(store: &Store, messages: &[Message]) -> Result<Option<usize>, Error> {
-    let mut seen: HashMap<&str, bool> = HashMap::new();
-    for (index, message) in messages.iter().enumerate().rev() {
-        let Some(id) = message.round.as_deref().filter(|_| message.kind == MessageKind::Assistant) else { continue };
-        let by_owner = match seen.get(id) {
-            Some(by_owner) => *by_owner,
-            None => {
-                let by_owner = match store.round(id) {
-                    Ok(round) => round.trigger == RoundTrigger::Owner,
-                    Err(error) if error.code == "assistant_not_found" => false,
-                    Err(error) => return Err(error),
-                };
-                seen.insert(id, by_owner);
-                by_owner
-            }
-        };
-        if by_owner {
-            return Ok(Some(index));
-        }
-    }
-    Ok(None)
-}
-
-/// Os anexos das mensagens do dono depois de `answered` (`last_owner_reply`): a rodada agendada que escreveu no meio
-/// não responde ao dono e não os deixa para trás.
-fn owner_attachments(messages: &[Message], answered: Option<usize>) -> Vec<String> {
-    let start = answered.map_or(0, |index| index + 1);
+/// Os anexos das mensagens do dono depois de `answered` (`Store::answered_owner_message`), pela mensagem e não pela
+/// posição da resposta: a imagem mandada com outra rodada do dono em curso e a que uma rodada no limite deixou sem
+/// resposta ainda vão. `answered` fora da janela já ficou para trás de todas.
+fn owner_attachments(messages: &[Message], answered: Option<&str>) -> Vec<String> {
+    let start = answered.and_then(|id| messages.iter().position(|m| m.id == id)).map_or(0, |index| index + 1);
     messages[start..].iter().filter(|m| m.kind == MessageKind::Owner).flat_map(|m| m.attachments.iter().cloned()).collect()
 }
 
@@ -589,16 +589,17 @@ mod tests {
 
     #[test]
     fn only_the_unanswered_owner_messages_bring_attachments() {
-        let message = |kind, attachments: &[&str]| hangar_api::assistant::Message {
-            id: String::new(), at: String::new(), round: None, kind, text: "x".into(), card: None, summary: false,
+        let message = |id: &str, kind, attachments: &[&str]| hangar_api::assistant::Message {
+            id: id.into(), at: String::new(), round: None, kind, text: "x".into(), card: None, summary: false,
             attachments: attachments.iter().map(|a| (*a).to_owned()).collect(),
         };
-        let messages = [message(MessageKind::Owner, &["velho.png"]), message(MessageKind::Assistant, &[]),
-            message(MessageKind::Owner, &["a.png"]), message(MessageKind::Owner, &["b.pdf"])];
-        // A mensagem 1 respondeu ao dono (`last_owner_reply`): as de antes dela ficam.
-        assert_eq!(owner_attachments(&messages, Some(1)), ["a.png", "b.pdf"]);
-        assert!(owner_attachments(&messages[..2], Some(1)).is_empty());
-        // Nenhuma resposta da rodada do dono (a do meio é de rodada agendada): todas vão.
+        let messages = [message("m1", MessageKind::Owner, &["velho.png"]), message("m2", MessageKind::Owner, &["a.png"]),
+            message("m3", MessageKind::Assistant, &[]), message("m4", MessageKind::Owner, &["b.pdf"])];
+        // Uma rodada do dono respondeu até m1; a resposta dela (m3) depois de m2 não leva a imagem de m2 junto.
+        assert_eq!(owner_attachments(&messages, Some("m1")), ["a.png", "b.pdf"]);
+        assert!(owner_attachments(&messages, Some("m4")).is_empty());
+        // Nenhuma rodada do dono terminou, ou a que terminou ficou fora da janela: todas vão.
         assert_eq!(owner_attachments(&messages, None), ["velho.png", "a.png", "b.pdf"]);
+        assert_eq!(owner_attachments(&messages, Some("antiga")), ["velho.png", "a.png", "b.pdf"]);
     }
 }

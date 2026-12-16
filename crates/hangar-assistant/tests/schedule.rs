@@ -25,6 +25,7 @@ fn round(trigger: RoundTrigger, started: &str, finished: &str) -> Round {
         status: RoundStatus::Done,
         account: None,
         calls: Vec::new(),
+        last_owner_message: None,
     }
 }
 

@@ -22,16 +22,19 @@ import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { AssistantSettingsView } from './AssistantSettings';
 import { AppsCard } from './AssistantApps';
-import { AssistantComposer } from './AssistantComposer';
+import { AssistantComposer, assistantDraftFiles } from './AssistantComposer';
 import { AssistantIntro, introSeen } from './AssistantIntro';
 import { AssistantMark } from './AssistantMark';
 import { MessageRow, ReadingRow, enterUp, type CardHandlers, type RoundView } from './AssistantMessage';
 import {
-  catalogApps, errorCode, errorStatus, hhmm, readingNames, setPendingStart, useAssistantBeta, useAssistantLive, useAssistantSnapshot,
+  assistantDraft, catalogApps, errorCode, errorStatus, hhmm, patchAssistantDraft, readingNames, setPendingStart, useAssistantBeta, useAssistantDraft,
+  useAssistantLive, useAssistantSnapshot,
 } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PAGE = 100;
+// Anexos que sobem ao mesmo tempo: dez de 100 MiB juntos estrangulam a rede do celular.
+const UPLOADS_AT_ONCE = 2;
 // Na primeira carga só as últimas entram animadas; as de cima já estavam lá.
 const FIRST_STAGGER = 8;
 type Phase =
@@ -88,6 +91,8 @@ export function AssistantScreen() {
   routerRef.current = router;
   // O evento `assistant` chega pelo stream da lista: com esta tela aberta ele fica ligado.
   useEffect(() => useSessions.getState().retain(), []);
+  // A volta das integrações é desta tela: saindo dela antes, a próxima não relê por engano.
+  useEffect(() => () => { integrationsOpened = false; }, []);
 
   // Só a busca mais nova muda a tela: uma em segundo plano que volta depois de ligar não traz o desligado de volta.
   const discoverGen = useRef(0);
@@ -268,7 +273,8 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
   const [busyCards, setBusyCards] = useState<Set<string>>(new Set());
   const [rounds, setRounds] = useState<Record<string, RoundView>>({});
   const [openRounds, setOpenRounds] = useState<Set<string>>(new Set());
-  const [sending, setSending] = useState(false);
+  // No rascunho guardado: a conversa que remonta no meio do envio não deixa mandar de novo.
+  const sending = useAssistantDraft(server.id).sending;
   const [unseen, setUnseen] = useState(0);
   const listRef = useRef<FlatList<AssistantMessage>>(null);
   const atEnd = useRef(true);
@@ -443,14 +449,15 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     try { const round = await getAssistantRound(server, id); setRounds((r) => ({ ...r, [id]: round })); }
     catch (e) { setRounds((r) => ({ ...r, [id]: errorStatus(e) === 404 ? 'gone' : { error: errorText(e) } })); }
   }, [server]);
-  // Nome publicado de cada anexo já subido: tentar de novo depois de uma falha não sobe o mesmo arquivo outra vez.
-  const uploaded = useRef(new Map<string, string>());
   const send = async (body: string, files: readonly PickedAttachment[]): Promise<boolean> => {
-    if ((!body && !files.length) || sending) return false;
-    setSending(true); setNotice('');
+    if ((!body && !files.length) || assistantDraft(server.id).sending) return false;
+    patchAssistantDraft(server.id, { sending: true }); setNotice('');
+    // Nome publicado de cada anexo já subido: tentar de novo depois de uma falha não sobe o mesmo arquivo outra vez.
+    const uploaded = assistantDraftFiles(server.id).published;
+    const forget = () => { for (const f of files) uploaded.delete(f.uri); };
     const known = new Set((messagesRef.current ?? []).map((x) => x.id));
     const delivered = () => {
-      for (const f of files) uploaded.current.delete(f.uri);
+      forget();
       atEnd.current = true;
       listRef.current?.scrollToOffset({ offset: 0, animated: !reduced });
       roundAsked.current = true;
@@ -458,30 +465,34 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
     };
     let names: string[] | null = null;
     try {
-      // Sobem juntos; a mensagem cita os anexos na ordem da escolha.
-      names = await Promise.all(files.map(async (f) => {
-        const known = uploaded.current.get(f.uri);
+      // A mensagem cita os anexos na ordem da escolha.
+      names = await mapLimited(files, UPLOADS_AT_ONCE, async (f) => {
+        const known = uploaded.get(f.uri);
         if (known) return known;
         const size = f.size ?? await diskFileSize(f.uri);
         const name = (await uploadAssistantFile(server, { name: f.name, type: f.mime, size }, undefined, sendFromDisk(f.uri))).file;
-        uploaded.current.set(f.uri, name);
+        uploaded.set(f.uri, name);
         return name;
-      }));
+      });
       const sent = await postAssistantMessage(server, body, names);
       setMessages((current) => (current?.some((x) => x.id === sent.id) ? current : [...(current ?? []), sent]));
       delivered();
       return true;
     } catch (e) {
       if (errorCode(e) === 'assistant_disabled') { onDisabled(); return false; }
+      const code = errorStatus(e);
+      // Recusada pela máquina (o cofre perdeu o anexo, `assistant_attachment_unknown`): o nome guardado não serve mais,
+      // e tentar de novo sobe outra vez.
+      if (names && typeof code === 'number' && code >= 400 && code < 500) forget();
       // Sem resposta (queda, prazo) ao enviar pode ter chegado: a conversa relida diz; o texto só fica no campo se não saiu.
       // Falha ao subir anexo nunca chegou: a mensagem nem saiu.
-      if (names && typeof errorStatus(e) !== 'number') {
+      if (names && typeof code !== 'number') {
         const latest = await load();
         if (latest?.some((x) => x.kind === 'owner' && x.text === body && sameFiles(x.attachments, names!) && !known.has(x.id))) { delivered(); return true; }
         haptic.error(); setNotice(m.assistant_send_uncertain()); return false;
       }
       haptic.error(); setNotice(errorText(e)); return false;
-    } finally { setSending(false); }
+    } finally { patchAssistantDraft(server.id, { sending: false }); }
   };
   const connect = () => openIntegrations(router, server.id);
 
@@ -536,6 +547,20 @@ export function Chat({ server, status, names, onDisabled, onStatus }: {
 }
 
 const messageKey = (x: AssistantMessage) => x.id;
+/** `Promise.all` com no máximo `limit` em curso, na ordem da entrada; depois da primeira falha nenhum outro começa. */
+async function mapLimited<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const i = next++;
+      try { out[i] = await run(items[i]); } catch (e) { failed = true; throw e; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
 const sameFiles = (got: readonly string[] | undefined, sent: readonly string[]) =>
   (got ?? []).length === sent.length && sent.every((f, i) => got![i] === f);
 const Centered = ({ children }: { children: React.ReactNode }) => <View style={styles.centered}>{children}</View>;

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withTiming,
@@ -89,19 +89,45 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
   </View>;
 });
 
+// O nome publicado é único e o anexo que o cofre apagou não volta: a resposta vale enquanto o app vive, e a linha que a
+// lista remonta não pergunta de novo.
+const expiredUploads = new Set<string>();
+const probedUploads = new Set<string>();
+
 /** Mensagem do dono com anexos: o texto na bolha de sempre e, embaixo, miniaturas que abrem no visor e cartões de arquivo,
- * como na conversa da sessão. Os anexos vêm do cofre do Assistente, não de uma sessão. */
+ * como na conversa da sessão. Os anexos vêm do cofre do Assistente, não de uma sessão; o que ele já apagou vira um aviso. */
 function OwnerMessage({ text, files, serverId, ts }: { text: string; files: readonly string[]; serverId: string; ts: number }) {
   const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
   // Recalcula as URLs quando a rota do servidor muda (rede local ↔ Tailscale).
   useRouteBase(server);
   const headers = useMemo(() => (server ? fileAuthHeader(server) : undefined), [server]);
-  const { videos, images, others } = splitUploaded(files);
+  const [, setExpiredCount] = useState(0);
+  const markExpired = useCallback((f: string) => {
+    expiredUploads.add(`${serverId}/${f}`);
+    setExpiredCount((n) => n + 1);
+  }, [serverId]);
+  // A miniatura que falhou só é anexo expirado com um 404 do original: queda de rede continua falha comum, e a próxima
+  // falha pergunta de novo.
+  const probe = useCallback((f: string) => {
+    const key = `${serverId}/${f}`;
+    if (!server || probedUploads.has(key)) return;
+    probedUploads.add(key);
+    fetch(assistantUploadUrlNative(server, f), { method: 'HEAD', headers })
+      .then((r) => { if (r.status === 404) markExpired(f); })
+      .catch(() => { probedUploads.delete(key); });
+  }, [server, serverId, headers, markExpired]);
+  const expired = files.filter((f) => expiredUploads.has(`${serverId}/${f}`));
+  const { videos, images, others } = splitUploaded(files.filter((f) => !expired.includes(f)));
   const url = (f: string, width?: number) => assistantUploadUrlNative(server!, f, width);
   return <View style={styles.owner}>
     {text ? <UserBubble text={text} serverId={serverId} ts={ts} /> : null}
     {server ? <AttachmentGallery media={uploadedMedia(videos, images, url, headers)} files={others} url={url} headers={headers}
-      thumbsStyle={styles.ownerThumbs} filesStyle={styles.ownerFiles} /> : null}
+      thumbsStyle={styles.ownerThumbs} filesStyle={styles.ownerFiles} onMediaFailed={probe} onFileMissing={markExpired} /> : null}
+    {expired.length ? <View style={styles.expiredRow}>
+      {expired.map((f) => <View key={f} style={styles.expired} accessible accessibilityLabel={m.assistant_attachment_expired_label({ name: f })}>
+        <Text style={styles.expiredText} numberOfLines={1}>{m.assistant_attachment_expired()}</Text>
+      </View>)}
+    </View> : null}
   </View>;
 }
 
@@ -271,6 +297,10 @@ const styles = StyleSheet.create((theme) => ({
   ownerThumbs: { maxWidth: '82%', justifyContent: 'flex-end' },
   // O cartão de arquivo estica até a largura do pai: com largura fixa ele não vaza pela esquerda.
   ownerFiles: { width: '82%', gap: theme.base.space[2] },
+  expiredRow: { maxWidth: '82%', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: theme.base.space[1] },
+  expired: { borderWidth: 1, borderStyle: 'dashed', borderColor: theme.tokens.border.default, borderRadius: theme.base.radius.full,
+    paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5] },
+  expiredText: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
   rich: { alignSelf: 'stretch', gap: theme.base.space[1] },
   pieces: { gap: theme.base.space[1.5] },
   system: { alignSelf: 'stretch', borderWidth: 1, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[2] },

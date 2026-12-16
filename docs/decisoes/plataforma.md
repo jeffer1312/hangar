@@ -897,10 +897,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
   configuração, a política e a ferramenta. `assistant_remember` e `assistant_open_session` só em rodada pedida pelo dono; a
   sessão abre nesta máquina pelo mesmo caminho da tela (`session_open::server::open_owned`) e fica num cartão de tarefa já iniciado. O
-  servidor confere o cartão antes de abrir, só abre em pasta recente desta máquina e recusa a abertura depois de qualquer
-  `integration_call` da mesma rodada (conteúdo de terceiros no contexto): aí o pedido vira cartão que o dono inicia. O anexo
-  do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`); só imagem chega ao
-  modelo, como turno `--input-format stream-json`, até 5 por rodada e 5 MB cada. Das rodadas
+  primeiro pedido da sessão é o texto da última mensagem do dono, como ele escreveu, nunca um texto do modelo: o modelo
+  escolhe só título, pasta e agente. O servidor confere o cartão antes de abrir, abre uma sessão por rodada, só em pasta
+  recente desta máquina, e recusa a abertura depois de qualquer leitura de integração da mesma rodada (`integrations_list`,
+  `integration_tools` ou `integration_call`: conteúdo de terceiros no contexto): aí o pedido vira cartão que o dono inicia.
+  Aberta a sessão, o cartão que não se grava não vira erro, para o modelo não abrir outra. O anexo
+  do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`) e segue a retenção
+  dos anexos das sessões: o antigo expira e a conversa fica com o nome dele. Só imagem chega ao
+  modelo, como turno `--input-format stream-json`, até 5 por rodada e 5 MB cada, das mensagens do dono depois da última
+  que uma rodada dele terminada `done` tinha no pedido (`Round::last_owner_message`). Das rodadas
   fica só `{tool, arguments}` de cada chamada, nunca o que voltou, e por 30 dias. Um push por rodada, no
   fim. Roda numa máquina só: com duas ligadas, vence a que ligou primeiro e a outra se desliga com aviso.
   Liga sozinho só com integração de login válido e ferramenta de leitura (`checked::assistant_reads`); a que ligou

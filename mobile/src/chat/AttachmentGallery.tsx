@@ -34,16 +34,18 @@ export function splitUploaded(files: readonly string[]): { videos: string[]; ima
  * As miniaturas que abrem no visor e, embaixo, os cartões de arquivo de uma mensagem. `galleryKey` (o id do evento)
  * deixa o visor passar pela conversa inteira; `filesStyle` embrulha os cartões numa coluna própria.
  */
-export function AttachmentGallery({ media, files, url, headers, galleryKey, thumbsStyle, filesStyle }: {
+export function AttachmentGallery({ media, files, url, headers, galleryKey, thumbsStyle, filesStyle, onMediaFailed, onFileMissing }: {
   media: MediaItem[]; files: readonly string[]; url: UploadUrl; headers?: Record<string, string>; galleryKey?: string;
   thumbsStyle?: object; filesStyle?: object;
+  /** A miniatura que não carregou e o arquivo que o servidor não tem mais (404), pelo nome publicado. */
+  onMediaFailed?: (name: string) => void; onFileMissing?: (name: string) => void;
 }) {
-  const cards = files.map((f) => <FileCard key={f} uri={url(f)} headers={headers} name={f} />);
+  const cards = files.map((f) => <FileCard key={f} uri={url(f)} headers={headers} name={f} onMissing={onFileMissing && (() => onFileMissing(f))} />);
   return <>
     {media.length ? <View style={[styles.thumbs, thumbsStyle]}>
       {/* A URI muda com a rota (LAN ↔ Tailscale); como chave, remontaria a miniatura e fecharia o visor. */}
-      {media.map((_, i) => <ImageThumb key={i} items={media} index={i} style={styles.thumb}
-        galleryKey={galleryKey ? `${galleryKey}#${i}` : undefined} />)}
+      {media.map((item, i) => <ImageThumb key={i} items={media} index={i} style={styles.thumb}
+        galleryKey={galleryKey ? `${galleryKey}#${i}` : undefined} onFailed={onMediaFailed && (() => onMediaFailed(item.name))} />)}
     </View> : null}
     {cards.length && filesStyle ? <View style={filesStyle}>{cards}</View> : cards}
   </>;

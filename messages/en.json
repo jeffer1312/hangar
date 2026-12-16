@@ -15049,6 +15049,8 @@
   "assistant_start_failed": "The session opened, but the card was not marked: {error}",
   "assistant_open_session": "Open session",
   "assistant_attachments_max": "Up to {max} attachments per message.",
+  "assistant_attachment_expired": "Attachment expired",
+  "assistant_attachment_expired_label": "Attachment expired: {name}",
   "assistant_settings_enabled": "On",
   "assistant_settings_machine": "Assistant machine",
   "assistant_settings_times": "Times",

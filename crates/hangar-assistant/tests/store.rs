@@ -396,3 +396,24 @@ fn store_owner_message_keeps_attachments_and_may_have_no_text() {
     let many = (0..11).map(|n| format!("{n}.png")).collect();
     assert!(store.add_owner_message("oi", many, at("2026-12-15T12:00:00Z")).is_err());
 }
+
+/// Só a rodada do dono terminada `done` responde: a que falhou ou ficou no limite não, nem a rodada em curso.
+#[test]
+fn store_answered_owner_message_is_the_newest_one_a_finished_owner_round_had() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let first = store.add_owner_message("um", Vec::new(), now).unwrap();
+    let second = store.add_owner_message("dois", Vec::new(), now).unwrap();
+    let done = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&done.id, &first.id).unwrap();
+    store.finish_round(&done.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    let limited = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&limited.id, &second.id).unwrap();
+    store.finish_round(&limited.id, RoundStatus::Limited, None, Vec::new(), now).unwrap();
+    let current = store.start_round(RoundTrigger::Owner, None, now).unwrap();
+    store.set_last_owner_message(&current.id, &second.id).unwrap();
+    assert_eq!(store.round(&current.id).unwrap().last_owner_message.as_deref(), Some(second.id.as_str()));
+    assert_eq!(store.answered_owner_message(&current.id).unwrap().as_deref(), Some(first.id.as_str()));
+    store.finish_round(&current.id, RoundStatus::Done, None, Vec::new(), now).unwrap();
+    assert_eq!(store.answered_owner_message("outra").unwrap().as_deref(), Some(second.id.as_str()));
+}
