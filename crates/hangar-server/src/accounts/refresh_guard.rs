@@ -164,7 +164,7 @@ mod tests {
     fn release_after(dir: &Path, after: Duration) -> tokio::task::JoinHandle<()> {
         let dir = dir.to_owned();
         tokio::spawn(async move {
-            tokio::time::sleep(after).await;
+            tokio::time::sleep_until(tokio::time::Instant::now() + after).await;
             std::fs::remove_dir(dir.join(LOCK)).unwrap();
             let _ = std::fs::remove_file(dir.join(OWNER));
         })
