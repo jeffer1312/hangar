@@ -76,6 +76,7 @@ for unit in 3333333333333333 4444444444444444 5555555555555555; do
 done
 touch -t 200001010000 "$shared/debug/build/pkg/3333333333333333/.hangar-worktree"
 touch -t 200101010000 "$shared/debug/build/pkg/4444444444444444/.hangar-worktree"
+touch -t 200001010000 "$shared/debug/build/pkg/1111111111111111/.hangar-worktree"
 budget_prune() {
     touch -t 200001010000 "$shared/.hangar-budget-pruned"
     (cd "$repo" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HANGAR_CARGO_CACHE_WORKTREE="$repo" \
