@@ -201,6 +201,7 @@ mod tests {
             account: None,
             engine: None,
             engine_account: None,
+            service_tier: hangar_session_open_policy::ServiceTier::Default,
         }
     }
 

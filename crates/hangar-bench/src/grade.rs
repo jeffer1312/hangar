@@ -104,16 +104,17 @@ pub async fn run(clone: &Path, case: &Case, diff: &[u8], paths: &GradePaths) -> 
     run_command(case, &copy.dir, &paths.junit, &paths.log).await
 }
 
-/// Nota do caso a partir do resultado por teste. Id ausente no JUnit conta como falha e soma em
-/// `missing_ids`.
+/// Nota do caso a partir do resultado por teste. Id ausente no JUnit (ou curinga sem variante) conta como
+/// falha e soma em `missing_ids`.
 #[must_use]
 pub fn score(tests: &Tests, results: &Results) -> Grading {
-    let passed = |id: &String| results.get(id).copied().unwrap_or(false);
-    let missing_ids = tests.new.iter().chain(&tests.passing).filter(|id| !results.contains_key(*id)).count();
-    let new_ok = tests.new.iter().filter(|id| passed(id)).count();
-    let new_total = tests.new.len();
-    let regressions = tests.passing.iter().filter(|id| !passed(id)).count();
-    let failed = tests.new.iter().chain(&tests.passing).filter(|id| !passed(id)).cloned().collect();
+    let found = |ids: &[String]| -> Vec<(String, Option<bool>)> { ids.iter().map(|id| (id.clone(), entry_result(id, results))).collect() };
+    let (new, passing) = (found(&tests.new), found(&tests.passing));
+    let missing_ids = new.iter().chain(&passing).filter(|(_, result)| result.is_none()).count();
+    let new_ok = new.iter().filter(|(_, result)| *result == Some(true)).count();
+    let new_total = new.len();
+    let regressions = passing.iter().filter(|(_, result)| *result != Some(true)).count();
+    let failed = new.into_iter().chain(passing).filter(|(_, result)| *result != Some(true)).map(|(id, _)| id).collect();
     #[allow(clippy::cast_precision_loss, reason = "contagem de testes, muito abaixo de 2^52")]
     let pct = if new_total == 0 { 0.0 } else { (new_ok as f64 * 1000.0 / new_total as f64).round() / 10.0 };
     Grading { score: Score { new_ok, new_total, pct, regressions, missing_ids }, failed }
@@ -133,6 +134,130 @@ pub fn derive_lists(start: &Results, solution: &Results) -> Lists {
         list.push(id.clone());
     }
     lists
+}
+
+/// Prefixo e sufixo de uma entrada curinga de `[tests]`: termina em `[*]`, `(*)` ou `*` e junta as
+/// variantes de um teste parametrizado, cujos ids mudam com o código do agente.
+#[must_use]
+pub fn wildcard_parts(entry: &str) -> Option<(&str, &str)> {
+    for (tail, suffix) in [("[*]", "]"), ("(*)", ")")] {
+        if let Some(head) = entry.strip_suffix(tail) {
+            return Some((&entry[..=head.len()], suffix));
+        }
+    }
+    entry.strip_suffix('*').map(|prefix| (prefix, ""))
+}
+
+/// A entrada (id exato ou curinga) casa com o id do JUnit.
+#[must_use]
+pub fn entry_matches(entry: &str, id: &str) -> bool {
+    match wildcard_parts(entry) {
+        Some((prefix, suffix)) => id.len() >= prefix.len() + suffix.len() && id.starts_with(prefix) && id.ends_with(suffix),
+        None => entry == id,
+    }
+}
+
+/// Resultado de uma entrada: o do id, ou, no curinga, passou quando todas as variantes passaram.
+/// `None` quando o JUnit não trouxe nada que case.
+#[must_use]
+pub fn entry_result(entry: &str, results: &Results) -> Option<bool> {
+    if wildcard_parts(entry).is_none() {
+        return results.get(entry).copied();
+    }
+    let mut found = false;
+    let mut all = true;
+    for passed in results.iter().filter(|(id, _)| entry_matches(entry, id)).map(|(_, passed)| passed) {
+        found = true;
+        all &= *passed;
+    }
+    found.then_some(all)
+}
+
+/// Como os ids viram família: curingas que o caso já tem, a regex do gerador (1º grupo = começo do nome)
+/// e os parâmetros entre `[…]` (pytest) ou `(…)` (xUnit).
+#[derive(Debug, Default)]
+pub struct FamilyRule {
+    pub known: Vec<String>,
+    pub name_pattern: Option<regex::Regex>,
+}
+
+impl FamilyRule {
+    /// O curinga da família do id, ou `None` para teste sem parâmetros.
+    #[must_use]
+    pub fn family_of(&self, id: &str) -> Option<String> {
+        if let Some(known) = self.known.iter().find(|entry| entry_matches(entry, id)) {
+            return Some(known.clone());
+        }
+        let name_at = id.find("::").map_or(0, |at| at + 2);
+        let name = &id[name_at..];
+        if let Some(pattern) = &self.name_pattern
+            && let Some(base) = pattern.captures(name).and_then(|captures| captures.get(1))
+            && base.start() == 0
+            && !base.as_str().is_empty()
+        {
+            return Some(format!("{}{}*", &id[..name_at], base.as_str()));
+        }
+        for (open, close, wildcard) in [('[', ']', "[*]"), ('(', ')', "(*)")] {
+            if name.ends_with(close)
+                && let Some(at) = name.find(open).filter(|at| *at > 0)
+            {
+                return Some(format!("{}{wildcard}", &id[..name_at + at]));
+            }
+        }
+        None
+    }
+}
+
+/// Junta numa entrada curinga cada família parametrizada que não provou ser igual nos dois commits: só
+/// fica separada a família com as mesmas variantes na partida e na solução e nenhuma em `passing`. A
+/// família ausente na partida, com variantes que mudam ou já passando é a que depende do código do
+/// agente (rotas do app viram parâmetro). Curinga que não passa com a solução vai para o aviso.
+#[must_use]
+pub fn group_families(start: &Results, solution: &Results, rule: &FamilyRule) -> Lists {
+    let lists = derive_lists(start, solution);
+    let mut families: std::collections::BTreeMap<String, (Vec<&String>, Vec<&String>)> = std::collections::BTreeMap::new();
+    for id in solution.keys() {
+        if let Some(family) = rule.family_of(id) {
+            families.entry(family).or_default().1.push(id);
+        }
+    }
+    for id in start.keys() {
+        if let Some(family) = rule.family_of(id)
+            && let Some((in_start, _)) = families.get_mut(&family)
+        {
+            in_start.push(id);
+        }
+    }
+    let mut grouped = Lists::default();
+    let mut members = std::collections::BTreeSet::new();
+    for (wildcard, (in_start, in_solution)) in &families {
+        let same_variants = in_start == in_solution;
+        if same_variants && !in_solution.iter().any(|id| lists.passing.contains(id)) {
+            continue;
+        }
+        // Um curinga que também casaria um teste de fora da família contaria esse teste duas vezes.
+        let foreign = solution.keys().chain(start.keys()).any(|id| entry_matches(wildcard, id) && rule.family_of(id).as_deref() != Some(wildcard.as_str()));
+        if foreign {
+            continue;
+        }
+        members.extend(in_solution.iter().map(|id| id.as_str()));
+        let passed_with_solution = in_solution.iter().all(|id| solution[*id]);
+        let passed_at_start = !in_start.is_empty() && in_start.iter().all(|id| start[*id]);
+        let list = match (passed_with_solution, passed_at_start) {
+            (false, _) => &mut grouped.broken_with_solution,
+            (true, true) => &mut grouped.passing,
+            (true, false) => &mut grouped.new,
+        };
+        list.push(wildcard.clone());
+    }
+    let keep = |ids: Vec<String>, into: &mut Vec<String>| into.extend(ids.into_iter().filter(|id| !members.contains(id.as_str())));
+    keep(lists.new, &mut grouped.new);
+    keep(lists.passing, &mut grouped.passing);
+    keep(lists.broken_with_solution, &mut grouped.broken_with_solution);
+    for list in [&mut grouped.new, &mut grouped.passing, &mut grouped.broken_with_solution] {
+        list.sort();
+    }
+    grouped
 }
 
 /// Nota na partida (diff vazio) e com a solução, uma depois da outra, sob `work`.
@@ -219,6 +344,62 @@ pub(crate) mod tests {
         assert_eq!(lists.new, ["t::fixed", "t::module_new"]);
         assert_eq!(lists.passing, ["t::old"]);
         assert_eq!(lists.broken_with_solution, ["t::broken"]);
+    }
+
+    #[test]
+    fn wildcard_passes_when_every_variant_present_passes() {
+        let tests = tests_of(&["t::rota[*]", "t::Dobra(*)"], &["t::vazio[*]"]);
+        let results = results_of(&[("t::rota[GET-/a]", true), ("t::rota[GET-/b]", true), ("t::Dobra(x: 1)", false), ("t::rotas", false)]);
+        let grading = score(&tests, &results);
+        assert_eq!(grading.score, Score { new_ok: 1, new_total: 2, pct: 50.0, regressions: 1, missing_ids: 1 });
+        assert_eq!(grading.failed, ["t::Dobra(*)", "t::vazio[*]"]);
+    }
+
+    #[test]
+    fn families_that_did_not_prove_equal_become_one_wildcard() {
+        // A lista de rotas do app vira parâmetro: a rota nova muda as variantes entre os commits.
+        let start = results_of(&[("t::rota[GET-/a]", true), ("t::fixo[1]", false), ("t::fixo[2]", false), ("t::velho", true)]);
+        let solution = results_of(&[
+            ("t::rota[GET-/a]", true),
+            ("t::rota[GET-/b]", true),
+            ("t::fixo[1]", true),
+            ("t::fixo[2]", true),
+            ("t::novo[x]", true),
+            ("t::novo[y]", true),
+            ("t::quebra[1]", true),
+            ("t::quebra[2]", false),
+            ("t::velho", true),
+            ("t::sem_parametro", true),
+        ]);
+        let lists = group_families(&start, &solution, &FamilyRule::default());
+        assert_eq!(lists.new, ["t::fixo[1]", "t::fixo[2]", "t::novo[*]", "t::sem_parametro"]);
+        assert_eq!(lists.passing, ["t::rota[*]", "t::velho"]);
+        assert_eq!(lists.broken_with_solution, ["t::quebra[*]"]);
+    }
+
+    #[test]
+    fn name_pattern_groups_names_without_brackets() {
+        let rule = FamilyRule { known: Vec::new(), name_pattern: Some(regex::Regex::new(r"^(soma) \d").unwrap()) };
+        let solution = results_of(&[("src/a.test.ts::soma 1 + 1", true), ("src/a.test.ts::soma 2 + 2", true), ("src/a.test.ts::outro", true)]);
+        let lists = group_families(&Results::new(), &solution, &rule);
+        assert_eq!(lists.new, ["src/a.test.ts::outro", "src/a.test.ts::soma*"]);
+    }
+
+    #[test]
+    fn family_whose_wildcard_would_catch_a_sibling_stays_separate() {
+        let rule = FamilyRule { known: Vec::new(), name_pattern: Some(regex::Regex::new(r"^(.*?) \d+$").unwrap()) };
+        let solution = results_of(&[("a.ts::adds 1", true), ("a.ts::adds 2", true), ("a.ts::adds negative numbers", true)]);
+        let lists = group_families(&Results::new(), &solution, &rule);
+        assert_eq!(lists.new, ["a.ts::adds 1", "a.ts::adds 2", "a.ts::adds negative numbers"]);
+    }
+
+    #[test]
+    fn wildcards_already_in_the_case_keep_their_family() {
+        let rule = FamilyRule { known: vec!["src/a.test.ts::soma*".to_owned()], name_pattern: None };
+        let start = results_of(&[("src/a.test.ts::soma 1 + 1", false)]);
+        let solution = results_of(&[("src/a.test.ts::soma 1 + 1", true), ("src/a.test.ts::soma 3 + 3", true)]);
+        let lists = group_families(&start, &solution, &rule);
+        assert_eq!(lists.new, ["src/a.test.ts::soma*"]);
     }
 
     /// Repositório de brinquedo: 2 testes novos, 1 já passando e um auxiliar, com o comando de nota em

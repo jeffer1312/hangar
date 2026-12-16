@@ -39,6 +39,7 @@ pub(crate) struct Exec {
     pub cost_usd: Option<f64>,
     pub cost_null_reason: Option<String>,
     pub effective_model: Option<String>,
+    pub effective_tier: Option<String>,
     pub leak_suspects: Vec<LeakOut>,
     /// Por que a varredura de vazamento ou a conferência das instruções não rodou; nulo quando rodou ou não se aplica.
     pub unscanned: Option<String>,
@@ -54,6 +55,8 @@ pub(crate) struct CompetitorInfo {
     pub model: String,
     pub effort: Option<String>,
     pub engine: Option<String>,
+    /// A velocidade pedida; rodada de antes do campo não tem.
+    pub service_tier: Option<String>,
 }
 
 impl CompetitorInfo {
@@ -67,6 +70,7 @@ impl CompetitorInfo {
             model: text("model").unwrap_or_else(|| "?".to_owned()),
             effort: text("effort"),
             engine: text("engine"),
+            service_tier: text("service_tier"),
         })
     }
 
@@ -77,7 +81,8 @@ impl CompetitorInfo {
             None => self.harness.clone(),
         };
         let effort = self.effort.as_ref().map(|effort| format!(" · {effort}")).unwrap_or_default();
-        format!("{} ({harness} · {}{effort})", self.name, self.model)
+        let tier = self.service_tier.as_ref().map(|tier| format!(" · velocidade {tier}")).unwrap_or_default();
+        format!("{} ({harness} · {}{effort}{tier})", self.name, self.model)
     }
 }
 
@@ -141,6 +146,7 @@ pub(crate) fn parse_record(record: &Value) -> Option<Exec> {
         cost_usd: record["cost"]["usd"].as_f64(),
         cost_null_reason: text_of(&record["cost"]["null_reason"]),
         effective_model: text_of(&record["effective"]["model"]),
+        effective_tier: text_of(&record["effective"]["service_tier"]),
         leak_suspects,
         unscanned: unscanned_reason(record),
         account: text_of(&record["account"]),
@@ -292,6 +298,8 @@ pub(crate) struct CompetitorRow {
     pub mean_agent_s: Option<f64>,
     pub cost: CostSummary,
     pub tokens_scope: Vec<String>,
+    /// Velocidade que os transcripts mostram → execuções; `?` quando o transcript não diz.
+    pub effective_tiers: BTreeMap<String, usize>,
     pub ungraded: Vec<Ungraded>,
     pub ungraded_by_status: BTreeMap<String, usize>,
     /// Execuções sem a varredura de vazamento (ou sem a conferência das instruções), com o motivo.
@@ -626,6 +634,10 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
     let env: BTreeSet<EnvMark> =
         mine.iter().map(|(exec, _)| EnvMark { env: exec.env.clone(), left_on: exec.env_left_on.clone(), removed: exec.env_removed.clone() }).collect();
     let tokens_scope: BTreeSet<String> = mine.iter().filter_map(|(exec, _)| exec.tokens_scope.clone()).collect();
+    let mut effective_tiers = BTreeMap::new();
+    for (exec, _) in &mine {
+        *effective_tiers.entry(exec.effective_tier.clone().unwrap_or_else(|| "?".to_owned())).or_insert(0) += 1;
+    }
     let with_cost: Vec<(f64, &'static str)> = mine.iter().filter_map(|(_, cost)| cost.usd.zip(cost.source)).collect();
     let total_usd: f64 = with_cost.iter().map(|(usd, _)| usd).sum();
     // Com repetição, o custo de um caso é o das execuções dele juntas.
@@ -685,6 +697,7 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
         mean_agent_s: (!times.is_empty()).then(|| times.iter().sum::<u64>() as f64 / times.len() as f64),
         cost,
         tokens_scope: tokens_scope.into_iter().collect(),
+        effective_tiers,
         ungraded,
         ungraded_by_status,
         unscanned,
@@ -771,6 +784,10 @@ pub(crate) fn text(report: &Report) -> String {
             );
         }
         let _ = writeln!(out, "    custo {}", cost_line(&row.cost, &row.tokens_scope));
+        if !row.effective_tiers.is_empty() {
+            let tiers: Vec<String> = row.effective_tiers.iter().map(|(tier, count)| format!("{tier} {count}")).collect();
+            let _ = writeln!(out, "    velocidade no transcript: {}", tiers.join(", "));
+        }
         if row.ungraded.is_empty() {
             out.push_str("    sem nota: nenhuma\n");
         } else {

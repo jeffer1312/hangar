@@ -43,6 +43,9 @@ pub enum Error {
     /// O mesmo teste duas vezes (ou em `new` e `passing`) seria contado em dobro.
     #[error("{}: teste {id:?} repetido em [tests]", .file.display())]
     DuplicateTest { file: PathBuf, id: String },
+    /// O curinga já conta as variantes: o id dele de novo em [tests] contaria duas vezes.
+    #[error("{}: {id:?} já entra no curinga {wildcard:?} em [tests]", .file.display())]
+    CoveredByWildcard { file: PathBuf, wildcard: String, id: String },
     #[error("{}: competidor {id:?} repetido", .file.display())]
     DuplicateCompetitor { file: PathBuf, id: String },
     /// O nome da sessão troca '.' por '-': os dois abririam a mesma sessão, e com `--parallel` um fecharia o outro.
@@ -52,6 +55,8 @@ pub enum Error {
     UnknownHarness { file: PathBuf, id: String, value: String },
     #[error("{}: competidor {id:?}: engine só vale com harness = \"claude\", veio \"{harness}\"", .file.display())]
     EngineOutsideClaude { file: PathBuf, id: String, harness: Harness },
+    #[error("{}: competidor {id:?}: service_tier diferente de default só vale com harness = \"codex\" ou Claude por engine, veio \"{harness}\"", .file.display())]
+    TierOutsideCodex { file: PathBuf, id: String, harness: Harness },
 }
 
 /// Falha ao montar uma cópia, preparar o ambiente ou dar a nota. Na cópia do agente toda falha é
