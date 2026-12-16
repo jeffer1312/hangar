@@ -210,16 +210,19 @@ fn next_run_at(store: &Store, settings: &Settings, now: DateTime<Utc>) -> Result
     };
     Ok(at.map(stamp))
 }
-/// Gmail, Google Agenda e Slack aparecem sempre, nesta ordem; as outras integrações do servidor vêm depois.
-const FEATURED: [(&str, &str, IntegrationLogo); 3] = [
-    ("google-gmail", "Gmail", IntegrationLogo::Gmail),
-    ("google-calendar", "Google Agenda", IntegrationLogo::GoogleCalendar),
-    ("slack", "Slack", IntegrationLogo::Slack),
+/// Gmail, Google Agenda e Slack aparecem sempre, nesta ordem; as outras integrações do servidor vêm depois. O atalho
+/// de um Google aponta para o preset de um clique quando o catálogo servido o tem (build com o segredo do cliente),
+/// senão para o do projeto próprio.
+const FEATURED: [(&str, Option<&str>, &str, IntegrationLogo); 3] = [
+    ("google-gmail", Some("google-gmail-app"), "Gmail", IntegrationLogo::Gmail),
+    ("google-calendar", Some("google-calendar-app"), "Google Agenda", IntegrationLogo::GoogleCalendar),
+    ("slack", None, "Slack", IntegrationLogo::Slack),
 ];
 
-fn featured(status: IntegrationState) -> Vec<Integration> {
-    FEATURED.iter().map(|(id, name, logo)| Integration {
-        id: (*id).to_owned(), name: (*name).to_owned(), logo: Some(*logo), status, readable: false, used: true,
+fn featured(status: IntegrationState, served: impl Fn(&str) -> bool) -> Vec<Integration> {
+    FEATURED.iter().map(|(manual, app, name, logo)| {
+        let id = app.filter(|app| served(app)).unwrap_or(manual);
+        Integration { id: id.to_owned(), name: (*name).to_owned(), logo: Some(*logo), status, readable: false, used: true }
     }).collect()
 }
 
@@ -228,7 +231,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
         Ok(configs) => configs,
         Err(error) => {
             tracing::warn!(code = "assistant_integrations_unreadable", "registro de integrações ilegível: {}", checked::map_registry_error(error));
-            return featured(IntegrationState::Error);
+            return featured(IntegrationState::Error, hangar_integrations::serves_preset);
         }
     };
     // O cofre de segredos não lê em lote: uma leitura por integração, todas juntas.
@@ -255,7 +258,7 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
     });
     let mut rest = futures_util::future::join_all(rows).await;
     let mut out = Vec::with_capacity(rest.len() + FEATURED.len());
-    for placeholder in featured(IntegrationState::NotConnected) {
+    for placeholder in featured(IntegrationState::NotConnected, hangar_integrations::serves_preset) {
         let (found, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|row| row.logo == placeholder.logo);
         rest = others;
         if found.is_empty() {
@@ -562,4 +565,22 @@ async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Error> {
 fn failure(error: &Error) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     hangar_core::http::detail(status, error.code, &error.message, json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(apps: &[Integration]) -> Vec<&str> {
+        apps.iter().map(|app| app.id.as_str()).collect()
+    }
+
+    #[test]
+    fn google_shortcuts_point_to_the_one_click_preset_only_when_it_is_served() {
+        assert_eq!(ids(&featured(IntegrationState::NotConnected, |_| false)), ["google-gmail", "google-calendar", "slack"]);
+        assert_eq!(
+            ids(&featured(IntegrationState::NotConnected, |_| true)),
+            ["google-gmail-app", "google-calendar-app", "slack"]
+        );
+    }
 }

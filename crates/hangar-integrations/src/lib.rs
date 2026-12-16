@@ -24,6 +24,7 @@ pub use approvals::{
 pub use builtin::{BuiltinAccount, BuiltinApi};
 pub use catalog::{
     Brand, CatalogPreset, HangarAppOAuth, PresetAuthKind, SetupGuide, brand_for, catalog, catalog_for_port, find_preset,
+    is_served, serves_preset,
 };
 pub use client::{
     ClientConfig, ClientError, DEFAULT_CALL_TIMEOUT, DEFAULT_CONNECT_TIMEOUT, DEFAULT_EXIT_GRACE,

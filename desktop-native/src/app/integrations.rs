@@ -32,7 +32,7 @@ const RESERVED_HTTP_HEADERS: [&str; 5] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub(super) enum PresetAuthKind {
+pub(crate) enum PresetAuthKind {
     #[serde(rename = "none")]
     None,
     #[serde(rename = "bearer")]
@@ -53,7 +53,7 @@ pub(super) enum PresetAuthKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(super) struct SetupGuide {
+pub(crate) struct SetupGuide {
     pub title: String,
     #[serde(default)]
     pub steps: Vec<String>,
@@ -63,17 +63,20 @@ pub(super) struct SetupGuide {
     pub docs_url: Option<String>,
     #[serde(default)]
     pub redirect_uri: Option<String>,
+    /// Vídeo curto que mostra a configuração; abre no navegador do sistema.
+    #[serde(default)]
+    pub video_url: Option<String>,
 }
 
 /// Marca do serviço que o servidor manda: o logo embutido (`assets/integrations/<icon>.svg`) e a cor dele.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(super) struct Brand {
+pub(crate) struct Brand {
     pub icon: String,
     pub color: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(super) struct CatalogPreset {
+pub(crate) struct CatalogPreset {
     pub id: String,
     pub name: String,
     #[allow(dead_code)]
@@ -103,7 +106,7 @@ pub(super) struct CatalogPreset {
 
 /// Login pelo app do Hangar: o serviço nativo que a integração criada usa.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub(super) struct HangarApp {
+pub(crate) struct HangarApp {
     pub service: String,
 }
 
@@ -234,13 +237,17 @@ impl IntegrationItem {
         self.auth == AuthConfig::Bearer && self.status == IntegrationStatus::AuthRequired && !self.is_unknown()
     }
 
-    /// Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar no serviço nativo.
+    /// Login que abre no navegador: OAuth de MCP remoto ou o app do Hangar, que o servidor só aceita no serviço
+    /// nativo ou no MCP remoto do preset.
     fn is_oauth(&self) -> bool {
-        matches!(
-            (&self.transport, &self.auth),
-            (Transport::RemoteHttp { .. }, AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. })
-                | (Transport::Builtin { .. }, AuthConfig::OAuthHangarApp)
-        )
+        match self.auth {
+            _ if matches!(self.transport, Transport::Unknown) => false,
+            AuthConfig::OAuthHangarApp => true,
+            AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } => {
+                matches!(self.transport, Transport::RemoteHttp { .. })
+            }
+            _ => false,
+        }
     }
 }
 
@@ -422,6 +429,8 @@ pub(super) struct FormDraft {
     pub original_command: Option<(String, Vec<String>)>,
     /// Transporte salvo ao abrir a edição, para omitir `transport` do PATCH quando nada nele mudar.
     pub original_transport: Option<Transport>,
+    /// Autenticação salva ao abrir a edição: a do app do Hangar trava a conexão.
+    pub original_auth: Option<AuthConfig>,
     /// Política salva ao abrir a edição, para omitir `policy` do PATCH quando não for alterada.
     pub original_policy: Option<PermissionPolicy>,
 }
@@ -518,6 +527,7 @@ struct IntegrationForm {
     projects_input: Entity<TextareaState>,
     original_command: Option<(String, Vec<String>)>,
     original_transport: Option<Transport>,
+    original_auth: Option<AuthConfig>,
     original_policy: Option<PermissionPolicy>,
     found: Option<FoundPrefill>,
     /// Um campo por valor de `found.values`; só entram no rascunho no transporte de onde vieram.
@@ -550,6 +560,7 @@ struct InitialFormValues {
     projects: String,
     original_command: Option<(String, Vec<String>)>,
     original_transport: Option<Transport>,
+    original_auth: Option<AuthConfig>,
     original_policy: Option<PermissionPolicy>,
     bearer: String,
     found: Option<FoundPrefill>,
@@ -756,6 +767,11 @@ impl IntegrationsPage {
 
     fn bump_tools_seq(&mut self, id: &str) {
         let _ = self.next_tools_seq(id);
+    }
+
+    /// O catálogo já chegou e não traz o preset: a novidade que aponta para o cartão dele não tem onde aparecer.
+    pub(crate) fn catalog_lacks(&self, preset_id: &str) -> bool {
+        matches!(&self.catalog, Some(Ok(presets)) if !presets.iter().any(|preset| preset.id == preset_id))
     }
 
     fn preset_for(&self, preset_id: Option<&str>) -> Option<CatalogPreset> {
@@ -1343,7 +1359,10 @@ impl IntegrationsPage {
         let locked = busy || testing;
         let (status_text, status_fg, status_bg) = status_presentation(item.status);
         let unknown = item.is_unknown();
+        let hangar_app = item.auth == AuthConfig::OAuthHangarApp;
         let transport_summary = match &item.transport {
+            // Google pelo app do Hangar: a conta (e-mail) diz mais que o endereço fixo do preset.
+            Transport::RemoteHttp { url, .. } if !unknown && hangar_app => item.account_label.clone().unwrap_or_else(|| url.clone()),
             Transport::RemoteHttp { url, .. } if !unknown => url.clone(),
             Transport::LocalStdio { command, .. } if !unknown => command.join(" "),
             Transport::Builtin { .. } if !unknown => item
@@ -1352,21 +1371,13 @@ impl IntegrationsPage {
                 .unwrap_or_else(|| tr_shared("integrations_transport_builtin", &[])),
             _ => tr_shared("integrations_unknown_kind", &[]),
         };
-        let hangar_app = item.auth == AuthConfig::OAuthHangarApp;
         let is_oauth = item.is_oauth();
         let needs_auth = is_oauth
             && matches!(
                 item.status,
                 IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error
             );
-        let is_google_expiring = item
-            .preset
-            .as_deref()
-            .is_some_and(|p| p.starts_with("google-"))
-            && matches!(
-                item.status,
-                IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired
-            );
+        let google_hint = google_hint_key(item.preset.as_deref(), hangar_app, item.status).map(|key| tr_shared(key, &[]));
 
         let (projects_badge, projects_tooltip) = if item.projects.is_empty() {
             (
@@ -1639,13 +1650,13 @@ impl IntegrationsPage {
                         .child(text),
                 )
             })
-            .when(is_google_expiring, |el| {
+            .when_some(google_hint, |el, hint| {
                 el.child(
                     div()
                         .text_xs()
                         .text_color(theme::warning_text())
                         .whitespace_normal()
-                        .child(tr_shared("integrations_google_testing_hint", &[])),
+                        .child(hint),
                 )
             })
             .child(
@@ -1868,10 +1879,10 @@ impl IntegrationsPage {
             }));
         let card = preset_card_view(preset, connected > 0, true, connect.into_any_element())
             .hover(|style| style.border_color(theme::accent().opacity(0.6)));
-        if preset.id == SLACK_APP_PRESET {
-            popup::anchor(card, crate::tour::anchors::SLACK_APP).into_any_element()
-        } else {
-            card.into_any_element()
+        match preset.id.as_str() {
+            SLACK_APP_PRESET => popup::anchor(card, crate::tour::anchors::SLACK_APP).into_any_element(),
+            GMAIL_APP_PRESET => popup::anchor(card, crate::tour::anchors::GOOGLE_APP).into_any_element(),
+            _ => card.into_any_element(),
         }
     }
 
@@ -2083,6 +2094,7 @@ impl InitialFormValues {
                     projects: String::new(),
                     original_command: None,
                     original_transport: None,
+                    original_auth: None,
                     original_policy: None,
                     bearer: String::new(),
                     found: None,
@@ -2111,6 +2123,7 @@ impl InitialFormValues {
                 projects: String::new(),
                 original_command: None,
                 original_transport: None,
+                original_auth: None,
                 original_policy: None,
                 bearer: String::new(),
                 found: None,
@@ -2177,6 +2190,7 @@ impl InitialFormValues {
                     projects: String::new(),
                     original_command,
                     original_transport: None,
+                    original_auth: None,
                     original_policy: None,
                     bearer,
                     found: Some(found),
@@ -2262,6 +2276,7 @@ impl InitialFormValues {
                     projects: item.projects.join("\n"),
                     original_command,
                     original_transport,
+                    original_auth: Some(item.auth.clone()),
                     original_policy: Some(item.policy),
                     bearer: String::new(),
                     found: None,
@@ -2397,6 +2412,7 @@ impl IntegrationForm {
             projects_input,
             original_command: initial.original_command,
             original_transport: initial.original_transport,
+            original_auth: initial.original_auth,
             original_policy: initial.original_policy,
             found_transport: initial.transport,
             found: initial.found,
@@ -2449,6 +2465,7 @@ impl IntegrationForm {
             projects_raw: self.projects_input.read(cx).value().to_string(),
             original_command: self.original_command.clone(),
             original_transport: self.original_transport.clone(),
+            original_auth: self.original_auth.clone(),
             original_policy: self.original_policy,
         }
     }
@@ -2723,6 +2740,7 @@ impl Render for IntegrationForm {
 
         if let Some(guide) = &self.setup_guide {
             let docs_url = guide.docs_url.clone().and_then(|url| safe_authorize_url(&url));
+            let video_url = guide.video_url.clone().and_then(|url| safe_authorize_url(&url));
             body = body.child(
                 div()
                     .p_3()
@@ -2743,6 +2761,19 @@ impl Render for IntegrationForm {
                                 guide.title
                             )),
                     )
+                    // O vídeo vem antes dos passos: mostra o caminho inteiro que os passos descrevem.
+                    .when_some(video_url, |el, url| {
+                        el.child(
+                            div().child(
+                                Button::new("integrations-open-video")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .label(tr_shared("integrations_setup_video", &[]))
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            ),
+                        )
+                    })
                     .children(guide.steps.iter().enumerate().map(|(ix, step)| {
                         div()
                             .text_xs()
@@ -2867,7 +2898,7 @@ impl Render for IntegrationForm {
             ));
         }
 
-        let fixed = fixed_connection(self.original_transport.as_ref());
+        let fixed = fixed_connection(self.original_auth.as_ref());
         match self.transport {
             _ if fixed => {}
             TransportKind::RemoteHttp => {
@@ -3779,12 +3810,24 @@ pub(super) fn preset_auth_summary(kind: PresetAuthKind) -> String {
     }
 }
 
-const SLACK_APP_PRESET: &str = "slack-app";
+pub(crate) const SLACK_APP_PRESET: &str = "slack-app";
+pub(crate) const GMAIL_APP_PRESET: &str = "google-gmail-app";
 
 /// O "Conectar" do cartão, sem ação: a página liga o clique e a novidade só o desenha.
 /// Presets da grade de adicionar: os escondidos ficam só para editar as integrações antigas.
 fn addable_presets(presets: &[CatalogPreset]) -> impl Iterator<Item = &CatalogPreset> {
     presets.iter().filter(|preset| !preset.hidden)
+}
+
+/// O aviso do cartão antes de conectar pelo app do Hangar: o que o provedor vai mostrar no login.
+fn preset_warning_key(preset: &CatalogPreset) -> Option<&'static str> {
+    if preset.id == SLACK_APP_PRESET {
+        Some("integrations_slack_app_warning")
+    } else if is_google_hangar_app(Some(&preset.id), preset.auth_kind == PresetAuthKind::OAuthHangarApp) {
+        Some("integrations_google_app_warning")
+    } else {
+        None
+    }
 }
 
 fn preset_connect_button(preset: &CatalogPreset, connected: bool) -> Button {
@@ -3846,48 +3889,67 @@ fn preset_card_view(preset: &CatalogPreset, connected: bool, details: bool, conn
                     .text_ellipsis()
                     .child(preset.description.clone()),
             )
-            .when(preset.id == SLACK_APP_PRESET, |el| {
+            .when_some(preset_warning_key(preset), |el, key| {
                 el.child(
                     div()
                         .text_xs()
                         .text_color(theme::warning_text())
                         .whitespace_normal()
-                        .child(tr_shared("integrations_slack_app_warning", &[])),
+                        .child(tr_shared(key, &[])),
                 )
             })
         })
         .child(div().flex().justify_end().child(connect))
 }
 
-/// O cartão do Slack do catálogo para a novidade, com o texto do catálogo do servidor; `decorate` enfeita o botão.
-pub(crate) fn slack_app_card_view(connected: bool, details: bool, decorate: impl FnOnce(Button) -> AnyElement) -> Stateful<Div> {
-    let preset = CatalogPreset {
-        id: SLACK_APP_PRESET.into(),
-        name: "Slack".into(),
-        category: String::new(),
-        description: tr_shared("news_slack_app_description", &[]),
-        url: "https://slack.com".into(),
-        url_editable: false,
-        auth_kind: PresetAuthKind::OAuthHangarApp,
-        default_scopes: Vec::new(),
-        requires_loopback_redirect: false,
-        setup_guide: None,
-        brand: Some(Brand { icon: "slack".into(), color: "#4A154B".into() }),
-        hangar_app: None,
-        hidden: false,
-    };
-    let connect = decorate(preset_connect_button(&preset, connected));
-    preset_card_view(&preset, connected, details, connect)
+impl CatalogPreset {
+    /// Preset de um clique (app do Hangar) com só o que o cartão desenha, para as novidades.
+    pub(crate) fn one_click_demo(id: &str, name: &str, description: String, brand: Brand) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            category: String::new(),
+            description,
+            url: String::new(),
+            url_editable: false,
+            auth_kind: PresetAuthKind::OAuthHangarApp,
+            default_scopes: Vec::new(),
+            requires_loopback_redirect: false,
+            setup_guide: None,
+            brand: Some(brand),
+            hangar_app: None,
+            hidden: false,
+        }
+    }
 }
 
-/// Criação pelo app do Hangar: o preset dá tudo, a pessoa só aperta "Conectar".
+/// O cartão de `preset` como no catálogo, com o mesmo aviso do cartão real, para as novidades; `decorate` enfeita o
+/// botão.
+pub(crate) fn demo_card_view(
+    preset: &CatalogPreset,
+    connected: bool,
+    details: bool,
+    decorate: impl FnOnce(Button) -> AnyElement,
+) -> Stateful<Div> {
+    let connect = decorate(preset_connect_button(preset, connected));
+    preset_card_view(preset, connected, details, connect)
+}
+
+/// Criação pelo app do Hangar: o preset dá tudo, a pessoa só aperta "Conectar". Com `hangar_app.service`, o serviço
+/// nativo; sem `hangar_app`, só nos do Google (o `/catalog` não o manda neles), o MCP remoto no endereço do preset.
+/// Outro preset assim é de um servidor mais novo: fica sem criar, e o cartão pede para atualizar o app.
 pub(super) fn hangar_app_create_body(preset: &CatalogPreset, existing: &[IntegrationItem]) -> Option<Value> {
-    let service = &preset.hangar_app.as_ref()?.service;
+    let hangar_app = preset.auth_kind == PresetAuthKind::OAuthHangarApp;
+    let transport = match &preset.hangar_app {
+        Some(app) => json!({ "kind": "builtin", "service": app.service }),
+        None if is_google_hangar_app(Some(&preset.id), hangar_app) => json!({ "kind": "remote_http", "url": preset.url }),
+        None => return None,
+    };
     Some(json!({
         "id": suggest_preset_id(&preset.id, existing),
         "name": preset.name,
         "preset": preset.id,
-        "transport": { "kind": "builtin", "service": service },
+        "transport": transport,
         "auth": { "kind": "oauth_hangar_app" },
     }))
 }
@@ -3927,9 +3989,31 @@ fn should_auto_start_oauth(created: bool, item: &IntegrationItem) -> bool {
     created && item.enabled && item.is_oauth()
 }
 
-/// Conexão que vem do preset (app do Hangar): a edição só mexe em nome, política, fixar e projetos.
-fn fixed_connection(original: Option<&Transport>) -> bool {
-    matches!(original, Some(Transport::Builtin { .. }))
+/// Conexão que vem do preset (app do Hangar, nativo ou MCP remoto; o servidor não aceita o serviço nativo sem ele): a
+/// edição só mexe em nome, política, fixar e projetos. Sem isso, editar um Google do app trocaria o login por "Sem
+/// autenticação".
+fn fixed_connection(auth: Option<&AuthConfig>) -> bool {
+    matches!(auth, Some(AuthConfig::OAuthHangarApp))
+}
+
+fn is_google_preset(preset: Option<&str>) -> bool {
+    preset.is_some_and(|id| id.starts_with("google-"))
+}
+
+/// Google pelo app do Hangar, sem verificação: o login passa pelo aviso de "app não verificado". O mesmo que
+/// `isGoogleHangarApp` do `@hangar/core`.
+fn is_google_hangar_app(preset: Option<&str>, hangar_app: bool) -> bool {
+    hangar_app && is_google_preset(preset)
+}
+
+/// Aviso do Google à espera de login: no app do Hangar, o do "app não verificado" e a saída pelo projeto próprio; no
+/// projeto próprio vencido, o do modo Testing. A mesma regra do Expo (`IntegrationSheets`).
+fn google_hint_key(preset: Option<&str>, hangar_app: bool, status: IntegrationStatus) -> Option<&'static str> {
+    if is_google_hangar_app(preset, hangar_app) {
+        return matches!(status, IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired)
+            .then_some("integrations_google_app_warning");
+    }
+    (is_google_preset(preset) && status == IntegrationStatus::AuthExpired).then_some("integrations_google_testing_hint")
 }
 
 pub(super) fn validate_slug(value: &str) -> bool {
@@ -4096,7 +4180,7 @@ pub(super) fn validate_draft(draft: &FormDraft) -> Result<(), String> {
     if name.is_empty() || name.len() > MAX_NAME_BYTES || name.contains('\0') {
         return Err(tr_shared("integrations_validation_name", &[]));
     }
-    if fixed_connection(draft.original_transport.as_ref()) {
+    if fixed_connection(draft.original_auth.as_ref()) {
         return Ok(());
     }
     match draft.transport {
@@ -4164,7 +4248,7 @@ pub(super) fn build_create_body(draft: &FormDraft) -> Result<Value, String> {
 
 pub(super) fn build_patch_body(draft: &FormDraft) -> Result<Value, String> {
     validate_draft(draft)?;
-    if fixed_connection(draft.original_transport.as_ref()) {
+    if fixed_connection(draft.original_auth.as_ref()) {
         let mut body = json!({
             "name": draft.name.trim(),
             "enabled": draft.enabled,
@@ -4541,6 +4625,7 @@ mod tests {
             projects_raw: "/home/user/proj-a\n/home/user/proj-b".into(),
             original_command: None,
             original_transport: None,
+            original_auth: None,
             original_policy: None,
         }
     }
@@ -4791,6 +4876,7 @@ mod tests {
             projects_raw: initial.projects,
             original_command: initial.original_command,
             original_transport: initial.original_transport,
+            original_auth: initial.original_auth,
             original_policy: initial.original_policy,
         };
 
@@ -4991,9 +5077,97 @@ mod tests {
                 "auth": { "kind": "oauth_hangar_app" },
             })
         );
-        let mut old = slack_preset();
-        old.hangar_app = None;
-        assert_eq!(hangar_app_create_body(&old, &[]), None);
+        let mut manual = slack_preset();
+        manual.hangar_app = None;
+        assert_eq!(hangar_app_create_body(&manual, &[]), None, "fora do Google, sem `hangar_app` o app pede atualização");
+        manual.auth_kind = PresetAuthKind::OAuthManualClient;
+        assert_eq!(hangar_app_create_body(&manual, &[]), None);
+    }
+
+    fn gmail_app_preset() -> CatalogPreset {
+        // Formato do `/catalog` para os Google de um clique: sem `hangar_app`.
+        serde_json::from_value(json!({
+            "id": "google-gmail-app",
+            "name": "Gmail",
+            "url": "https://gmailmcp.googleapis.com/mcp/v1self",
+            "auth_kind": "oauth_hangar_app",
+            "requires_loopback_redirect": true
+        }))
+        .expect("preset do Google pelo app do Hangar")
+    }
+
+    #[test]
+    fn google_app_card_creates_the_remote_integration_at_the_preset_address() {
+        let body = hangar_app_create_body(&gmail_app_preset(), &[]).expect("Google do app do Hangar");
+        assert_eq!(
+            body,
+            json!({
+                "id": "google-gmail-app",
+                "name": "Gmail",
+                "preset": "google-gmail-app",
+                "transport": { "kind": "remote_http", "url": "https://gmailmcp.googleapis.com/mcp/v1self" },
+                "auth": { "kind": "oauth_hangar_app" },
+            })
+        );
+        assert_eq!(preset_warning_key(&gmail_app_preset()), Some("integrations_google_app_warning"));
+        let mut manual = gmail_app_preset();
+        manual.id = "google-gmail".into();
+        manual.auth_kind = PresetAuthKind::OAuthManualClient;
+        assert_eq!(preset_warning_key(&manual), None, "o projeto próprio não passa pelo app do Hangar");
+    }
+
+    #[test]
+    fn google_app_integration_opens_the_login_right_after_the_card_creates_it() {
+        let item: IntegrationItem = serde_json::from_value(json!({
+            "id": "google-gmail-app", "name": "Gmail", "preset": "google-gmail-app", "status": "auth_required",
+            "transport": { "kind": "remote_http", "url": "https://gmailmcp.googleapis.com/mcp/v1self" },
+            "auth": { "kind": "oauth_hangar_app" },
+            "account_label": "pessoa@gmail.com"
+        }))
+        .expect("integração do Google pelo app");
+        assert!(item.is_oauth());
+        assert!(should_auto_start_oauth(true, &item), "o Conectar do cartão já abre o login");
+    }
+
+    #[test]
+    fn editing_a_google_app_integration_never_sends_transport_auth_or_secrets() {
+        let mut draft = sample_draft();
+        draft.is_edit = true;
+        draft.preset = Some("google-gmail-app".into());
+        draft.auth_kind = AuthKindChoice::None;
+        draft.original_transport = Some(Transport::RemoteHttp {
+            url: "https://gmailmcp.googleapis.com/mcp/v1self".into(),
+            header_names: Vec::new(),
+        });
+        draft.original_auth = Some(AuthConfig::OAuthHangarApp);
+        draft.original_policy = Some(PermissionPolicy::ReadFreeAskWrite);
+        let body = build_patch_body(&draft).expect("edição do Gmail do app");
+        assert_eq!(body.get("transport"), None);
+        assert_eq!(body.get("auth"), None);
+        assert_eq!(body.get("secrets"), None);
+        assert_eq!(body["name"], json!("Gmail Pessoal"));
+    }
+
+    #[test]
+    fn setup_guide_reads_the_optional_video() {
+        let guide: SetupGuide = serde_json::from_value(json!({
+            "title": "Criar o acesso", "steps": ["um"],
+            "video_url": "https://hangar.dev.br/assets/media/google-projeto-proprio-v1.mp4"
+        }))
+        .expect("guia com vídeo");
+        assert_eq!(guide.video_url.as_deref(), Some("https://hangar.dev.br/assets/media/google-projeto-proprio-v1.mp4"));
+        let old: SetupGuide = serde_json::from_value(json!({ "title": "Criar o acesso", "steps": [] })).expect("guia sem vídeo");
+        assert_eq!(old.video_url, None);
+    }
+
+    #[test]
+    fn google_hint_follows_the_same_rule_as_expo() {
+        use IntegrationStatus::{AuthExpired, AuthRequired, Ready};
+        assert_eq!(google_hint_key(Some("google-gmail-app"), true, AuthRequired), Some("integrations_google_app_warning"));
+        assert_eq!(google_hint_key(Some("google-gmail-app"), true, Ready), None);
+        assert_eq!(google_hint_key(Some("google-gmail"), false, AuthRequired), None, "os 7 dias só depois de vencer");
+        assert_eq!(google_hint_key(Some("google-gmail"), false, AuthExpired), Some("integrations_google_testing_hint"));
+        assert_eq!(google_hint_key(Some("slack-app"), true, AuthExpired), None);
     }
 
     #[test]
@@ -5058,6 +5232,7 @@ mod tests {
         draft.url = String::new();
         draft.client_id = String::new();
         draft.original_transport = Some(Transport::Builtin { service: "slack".into() });
+        draft.original_auth = Some(AuthConfig::OAuthHangarApp);
         draft.original_policy = Some(PermissionPolicy::ReadFreeAskWrite);
         let body = build_patch_body(&draft).expect("edição do Slack");
         assert_eq!(body.get("transport"), None);

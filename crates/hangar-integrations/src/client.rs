@@ -36,7 +36,8 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::builtin::{
-    AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinApi, BuiltinAuth, builtin_account, save_account_label, serve_builtin,
+    AUTH_EXPIRED_CODE, BuiltinAccount, BuiltinApi, BuiltinAuth, UserinfoFailure, builtin_account, save_account_label,
+    serve_builtin,
 };
 use crate::model::{AuthConfig, BuiltinService, IntegrationConfig, Transport, config_fingerprint};
 use http_client::McpHttpClient;
@@ -341,6 +342,58 @@ impl McpClientManager {
         let (account, used) = builtin_account(service, &self.inner.builtin, auth).await?;
         save_account_label(self.inner.registry.clone(), &self.inner.secrets, &config.id, used, account.label()).await;
         Ok(account)
+    }
+
+    /// E-mail da conta Google de uma integração pelo app do Hangar, lido no userinfo com o token do cofre e gravado se
+    /// ele ainda for o atual; `None` sem token ou sem resposta do Google, porque o rótulo é só exibição. Só a renovação
+    /// recusada vira erro: o login caiu e o Testar não pode dizer que está pronto.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::AuthExpired`] quando o userinfo recusa o token e a renovação também é recusada.
+    pub async fn google_account_label(&self, config: &IntegrationConfig) -> Result<Option<String>, ClientError> {
+        let secrets = match self.inner.secrets.get(&config.id).await {
+            Ok(secrets) => secrets.unwrap_or_default(),
+            Err(error) => {
+                tracing::warn!(%error, "não deu para ler o token para o nome da conta Google");
+                return Ok(None);
+            }
+        };
+        let auth = match builtin_auth(config, &secrets, None, self.inner.refresher.clone()) {
+            Ok(auth) => auth,
+            Err(error) => {
+                tracing::warn!(%error, "sem token para o nome da conta Google");
+                return Ok(None);
+            }
+        };
+        let api = &self.inner.builtin;
+        let mut token = auth.access_token;
+        let label = match crate::builtin::google_account_label(api, &token).await {
+            Ok(label) => label,
+            // Token vencido no cofre: renova uma vez, como no uso das ferramentas.
+            Err(UserinfoFailure::Unauthorized) => {
+                let Some(refresher) = auth.refresher else {
+                    tracing::warn!("userinfo do Google recusou o token e não há quem o renove; a conta fica sem nome");
+                    return Ok(None);
+                };
+                match refresher.refresh(&config.id).await {
+                    Ok(fresh) => token = Zeroizing::new(fresh),
+                    Err(error @ ClientError::AuthExpired(_)) => return Err(error),
+                    Err(error) => {
+                        tracing::warn!(%error, "não deu para renovar o token para o nome da conta Google");
+                        return Ok(None);
+                    }
+                }
+                match crate::builtin::google_account_label(api, &token).await {
+                    Ok(label) => label,
+                    Err(_) => return Ok(None),
+                }
+            }
+            Err(UserinfoFailure::Other) => return Ok(None),
+        };
+        let registry = self.inner.registry.clone();
+        save_account_label(registry, &self.inner.secrets, &config.id, token, Some(label.clone())).await;
+        Ok(Some(label))
     }
 
     /// Lista os `integration_id` com conexão atualmente ativa em memória.
@@ -1599,6 +1652,8 @@ async fn connect_transport(
         }
         Transport::RemoteHttp { url, .. } => {
             let config_fp = config_fingerprint(config);
+            // O app do Hangar fala com o endereço do preset, mesmo que o gravado seja de um catálogo anterior.
+            let url = config.hangar_app_mcp_url().unwrap_or(url.as_str());
             connect_http(url, &config.auth, config_fp, secrets, override_oauth_token).await
         }
         Transport::Builtin { service } => {
@@ -1613,7 +1668,7 @@ async fn connect_transport(
     }
 }
 
-/// Token do cofre (ou o renovado em memória) e o renovador de uma integração nativa.
+/// Token do cofre (ou o renovado em memória) e o renovador de uma integração pelo app do Hangar.
 fn builtin_auth(
     config: &IntegrationConfig,
     secrets: &IntegrationSecrets,

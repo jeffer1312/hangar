@@ -3,6 +3,7 @@ import { Alert } from 'react-native';
 import * as Linking from 'expo-linking';
 import {
   deleteIntegration,
+  isGoogleHangarApp,
   isUnknownIntegration,
   supportsIntegrationOAuth,
   listIntegrationTools,
@@ -34,6 +35,18 @@ import { rememberPendingOAuth } from '../../stores/oauthPending';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+
+/**
+ * Aviso do Google à espera de login: no app do Hangar, o do "app não verificado" e a saída pelo projeto próprio; no
+ * projeto próprio vencido, o do modo Testing. A mesma regra do desktop (`google_hint_key`).
+ */
+function googleHint(view: IntegrationView): string | null {
+  if (isGoogleHangarApp(view.preset, view.auth.kind)) {
+    return view.status === 'auth_required' || view.status === 'auth_expired' ? m.integrations_google_app_warning() : null;
+  }
+  if (view.preset?.startsWith('google-') && view.status === 'auth_expired') return m.integrations_google_testing_hint();
+  return null;
+}
 
 /** Folha de detalhes, OAuth (mobile vs handoff desktop), ferramentas, política e remoção. */
 export function IntegrationDetailSheet({
@@ -138,7 +151,8 @@ export function IntegrationDetailSheet({
     return () => { toolsVersionRef.current += 1; };
   }, [refreshTools]);
 
-  const hangarApp = view.transport.kind === 'builtin' && view.auth.kind === 'oauth_hangar_app';
+  const hangarApp = view.auth.kind === 'oauth_hangar_app';
+  const googleNotice = googleHint(view);
   const supportsOAuth = supportsIntegrationOAuth(view);
   const unknownKind = isUnknownIntegration(view);
 
@@ -379,9 +393,7 @@ export function IntegrationDetailSheet({
       </MachineGroup>
 
       {view.last_error ? <Notice text={view.last_error} error /> : null}
-      {view.preset?.startsWith('google-') && view.status === 'auth_expired'
-        ? <InfoNotice text={m.integrations_google_testing_hint()} />
-        : null}
+      {googleNotice ? <InfoNotice text={googleNotice} /> : null}
 
       <MachineGroup>
         {supportsOAuth ? (

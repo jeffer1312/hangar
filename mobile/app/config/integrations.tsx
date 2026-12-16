@@ -371,9 +371,10 @@ export default function IntegrationsScreen() {
                     onPress={(picked) => openEditor({ mode: 'preset', preset: picked })}
                   />
                 );
-                return preset.id === 'slack-app'
-                  ? <TourAnchor key={preset.id} id="settings-integrations-slack">{row}</TourAnchor>
-                  : row;
+                const anchor = preset.id === 'slack-app'
+                  ? 'settings-integrations-slack'
+                  : preset.id === 'google-gmail-app' ? 'settings-integrations-google' : null;
+                return anchor ? <TourAnchor key={preset.id} id={anchor}>{row}</TourAnchor> : row;
               })}
             </MachineGroup>
           )}

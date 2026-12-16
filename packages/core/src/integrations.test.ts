@@ -13,6 +13,7 @@ import {
   deleteIntegration,
   formatCommandArgs,
   hangarAppIntegrationInput,
+  isGoogleHangarApp,
   isUnknownIntegration,
   integrationFailureText,
   supportsIntegrationOAuth,
@@ -578,7 +579,9 @@ describe('MCPs achados nos agentes', () => {
 
 describe('integração pelo app do Hangar', () => {
   it('Slack pelo app do Hangar é criado com transporte nativo e login sem segredo', () => {
-    expect(hangarAppIntegrationInput({ id: 'slack-app', name: 'Slack', hangar_app: { service: 'slack' } }, 'slack-app-2')).toEqual({
+    expect(hangarAppIntegrationInput({
+      id: 'slack-app', name: 'Slack', auth_kind: 'oauth_hangar_app', url: 'https://slack.com', hangar_app: { service: 'slack' },
+    }, 'slack-app-2')).toEqual({
       id: 'slack-app-2',
       name: 'Slack',
       preset: 'slack-app',
@@ -587,15 +590,36 @@ describe('integração pelo app do Hangar', () => {
     });
   });
 
-  it('preset sem o serviço do app do Hangar não vira criação', () => {
-    expect(hangarAppIntegrationInput({ id: 'google-app', name: 'Google' }, 'google-app')).toBeNull();
-    expect(hangarAppIntegrationInput({ id: 'google-app', name: 'Google', hangar_app: null }, 'google-app')).toBeNull();
+  it('Google pelo app do Hangar (sem hangar_app no catálogo) é criado no MCP remoto do preset', () => {
+    const url = 'https://gmailmcp.googleapis.com/mcp/v1self';
+    expect(hangarAppIntegrationInput({ id: 'google-gmail-app', name: 'Gmail', auth_kind: 'oauth_hangar_app', url }, 'google-gmail-app')).toEqual({
+      id: 'google-gmail-app',
+      name: 'Gmail',
+      preset: 'google-gmail-app',
+      transport: { kind: 'remote_http', url },
+      auth: { kind: 'oauth_hangar_app' },
+    });
   });
 
-  it('só OAuth de MCP remoto e o app do Hangar no serviço nativo abrem login', () => {
+  it('preset que não é do app do Hangar não vira criação de um clique', () => {
+    expect(hangarAppIntegrationInput({ id: 'google-gmail', name: 'Gmail', auth_kind: 'oauth_manual_client', url: 'https://x' }, 'google-gmail')).toBeNull();
+  });
+
+  it('app do Hangar sem hangar_app fora do Google fica sem criar (servidor mais novo)', () => {
+    expect(hangarAppIntegrationInput({ id: 'slack-app', name: 'Slack', auth_kind: 'oauth_hangar_app', url: 'https://slack.com' }, 'slack-app')).toBeNull();
+  });
+
+  it('Google pelo app do Hangar só quando o login é o do app', () => {
+    expect(isGoogleHangarApp('google-gmail-app', 'oauth_hangar_app')).toBe(true);
+    expect(isGoogleHangarApp('google-gmail', 'oauth_manual_client')).toBe(false);
+    expect(isGoogleHangarApp('slack-app', 'oauth_hangar_app')).toBe(false);
+  });
+
+  it('só OAuth de MCP remoto e o app do Hangar abrem login', () => {
     const view = (transport: string, auth: string) =>
       ({ transport: { kind: transport }, auth: { kind: auth } }) as unknown as IntegrationView;
     expect(supportsIntegrationOAuth(view('builtin', 'oauth_hangar_app'))).toBe(true);
+    expect(supportsIntegrationOAuth(view('remote_http', 'oauth_hangar_app'))).toBe(true);
     expect(supportsIntegrationOAuth(view('remote_http', 'oauth_dcr'))).toBe(true);
     expect(supportsIntegrationOAuth(view('remote_http', 'oauth_manual_client'))).toBe(true);
     expect(supportsIntegrationOAuth(view('remote_http', 'bearer'))).toBe(false);
