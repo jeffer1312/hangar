@@ -112,6 +112,8 @@ const OVERLAP: f32 = 12.;
 // Partes da aba por dado simples, sem foco nem clique: a barra põe os dois, a miniatura das novidades (`crate::news`)
 // usa as mesmas sem nenhum.
 
+fn tab_width(grouped: bool) -> f32 { if appearance::conversation_beta() && !grouped { BETA_TAB_WIDTH } else { TAB_WIDTH } }
+
 /// A caixa da aba: medida, borda e as cores de aberta, de grupo ou solta.
 pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -> Div {
     // Conversa nova: a aba aberta fica neutra com um traço embaixo, e o contorno colorido passa a ser só da que espera
@@ -119,7 +121,7 @@ pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -
     // dentro dela.
     let beta = appearance::conversation_beta();
     let roomy = beta && !grouped;
-    div().flex_shrink_0().w(px(if roomy { BETA_TAB_WIDTH } else { TAB_WIDTH })).h(px(tab_height())).px(px(8.))
+    div().flex_shrink_0().w(px(tab_width(grouped))).h(px(tab_height())).px(px(8.))
         .when(roomy, |el| el.pr(px(12.)))
         .when(compact, |el| el.pl(px(20.)))
         .flex().items_center().gap(px(if compact { 4. } else if roomy { 10. } else { 6. })).rounded(px(theme::tab_radius(if roomy { 10. } else { 6. }, tab_height()))).border_1()
@@ -785,24 +787,34 @@ impl Hangar {
                 .children(below).into_any_element()
         }, cx);
         let window_tabs = was_open.then(|| {
-            let tabs = kids.iter().enumerate().filter_map(|(i, (t, s, _))| match self.outside_owner(&t.server, &t.name) {
-                Some(owner) => Some(self.render_outside_tab(t, s, &owner, window, cx)),
-                None => self.render_session_tab(t, None, None, true, tab_index + 1 + i, machines, window, cx),
+            let tabs = kids.iter().enumerate().filter_map(|(i, (t, s, _))| {
+                let tab = match self.outside_owner(&t.server, &t.name) {
+                    Some(owner) => self.render_outside_tab(t, s, &owner, window, cx),
+                    None => self.render_session_tab(t, None, None, true, tab_index + 1 + i, machines, window, cx)?,
+                };
+                // Fecha no clique, não ao soltar o mouse: o arraste da barra de rolagem solto sobre uma filha fecharia a janela.
+                Some(div().id(SharedString::from(format!("tab-kid-slot-{}", t.id()))).child(tab)
+                    .on_click(cx.listener(|this, _, _, cx| { this.tab_group_open = None; cx.notify(); })).into_any_element())
             }).collect::<Vec<_>>();
-            // O nome do grupo numa linha própria, inteiro, e as filhas embaixo: ao lado delas ele saía cortado.
+            // O nome do grupo numa linha própria, na largura das abas, e as filhas embaixo, uma por linha, rolando quando não
+            // cabem: numa linha só, as do fim saíam da janela sem como chegar nelas.
+            let room = (f32::from(window.viewport_size().height) - bar_height() - 96.).max(tab_height() * 2.);
+            // A placa de cada aba sobe 6 px acima dela: a folga em cima e entre as abas não a deixa cortada nem por cima da anterior.
+            let list = div().pt(px(8.)).flex().flex_col().gap(px(10.)).children(tabs);
             let body = div().id("tab-group-window").p(px(6.)).flex().flex_col().gap(px(4.))
-                .child(div().px(px(4.)).max_w(px(560.)).flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
+                .child(div().px(px(4.)).max_w(px(tab_width(false))).flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
                     // Com "Cor por grupo" nas abas, o nome do grupo leva a cor dele.
                     .text_color(if frame.options.group_colors { group_color } else { theme::accent_text() })
                     .children(group_tag.clone().map(|tag| row_pieces::tag_pill(tag, group_color, 120.)))
                     .child(div().min_w_0().truncate().child(label.to_owned())))
-                .child(div().flex().items_center().gap(px(2.)).children(tabs))
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.tab_group_open = None; cx.notify(); }))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { this.tab_group_open = None; cx.notify(); }));
+                .child(super::scrolled("tab-group-kids", &self.tab_group_scroll, room, list))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.tab_group_open = None; cx.notify(); }));
             // Âncora num canto fixo da aba: dentro da linha `items_center` a origem do `anchored` seria o meio dela.
             div().absolute().top_0().left_0().child(deferred(anchored().anchor(if bottom { gpui_kit::Anchor::BottomLeft } else { gpui_kit::Anchor::TopLeft })
                 .snap_to_window_with_margin(px(8.))
-                .child(div().map(|el| if bottom { el.pb(px(6.)) } else { el.pt(px(tab_height() + 6.)) }).child(chrome::popover(body.into_any_element(), false)))))
+                .child(div().map(|el| if bottom { el.pb(px(6.)) } else { el.pt(px(tab_height() + 6.)) })
+                    // Sem bloquear, a roda sobre a lista rolava também a tela de trás.
+                    .child(div().occlude().child(chrome::popover(body.into_any_element(), false))))))
         });
         let (pick, open, menu_target, key) = (mother.clone(), mother.clone(), mother.clone(), mother.clone());
         let weak = cx.entity().downgrade();
@@ -840,6 +852,7 @@ impl Hangar {
                 .child(chrome::small_icon(if bottom { IconName::ChevronUp } else { IconName::ChevronDown }, 10., theme::faint()))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                     this.tab_group_open = (!was_open).then(|| key.clone());
+                    this.tab_group_scroll.set_offset(point(px(0.), px(0.)));
                     cx.stop_propagation();
                     cx.notify();
                 }))
