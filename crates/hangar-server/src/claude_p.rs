@@ -43,20 +43,19 @@ pub(crate) fn exhausted(row: &Value) -> bool {
 /// menor semana gasta. Conta Pro, a padrão inclusive, vai depois das maiores.
 pub fn order(rows: &[Value]) -> Vec<Option<String>> {
     let claude: Vec<&Value> = rows.iter().filter(|r| r["provedor"] == "claude").collect();
-    let default_exhausted = claude.iter().any(|r| r["ativa"] == true && exhausted(r));
+    let default = claude.iter().find(|r| r["ativa"] == true);
     let mut others: Vec<&Value> = claude.iter().copied().filter(|r| r["ativa"] != true && r["estado"] == "lida"
         && r["janelas"].as_array().is_some_and(|w| !w.is_empty()) && !exhausted(r)).collect();
     let week = |r: &Value| r["janelas"].as_array().into_iter().flatten().filter(|j| j["rotulo"] == "7d")
         .filter_map(|j| j["pct"].as_f64()).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p)))).unwrap_or(0.0);
-    let small = |r: &Value| hangar_quota_priority::is_small_plan(r["plano"].as_str());
+    let small = |r: &Value| hangar_quota_priority::is_small_plan_row(r);
     others.sort_by(|a, b| small(a).cmp(&small(b)).then(week(a).total_cmp(&week(b))));
     let mut out: Vec<Option<String>> = others.iter().map(|r| {
         let id = r["id"].as_str().unwrap_or("");
         Some(id.strip_prefix("claude:").unwrap_or(id).to_owned())
     }).collect();
-    if !default_exhausted {
-        let default_small = claude.iter().any(|r| r["ativa"] == true && small(r));
-        out.insert(if default_small { others.iter().take_while(|r| !small(r)).count() } else { 0 }, None);
+    if !default.is_some_and(|r| exhausted(r)) {
+        out.insert(if default.is_some_and(|r| small(r)) { others.partition_point(|r| !small(r)) } else { 0 }, None);
     }
     if out.is_empty() { out.push(None); }
     out

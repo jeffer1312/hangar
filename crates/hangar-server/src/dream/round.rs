@@ -332,7 +332,7 @@ pub(crate) async fn weekly(st: &AppState) -> Vec<(PathBuf, f64)> {
     let usable: Vec<&serde_json::Value> = rows.as_array().into_iter().flatten()
         .filter(|r| r["provedor"] == "claude" && r["estado"] == "lida" && !crate::claude_p::exhausted(r))
         .collect();
-    let small = |r: &serde_json::Value| hangar_quota_priority::is_small_plan(r["plano"].as_str());
+    let small = |r: &&serde_json::Value| hangar_quota_priority::is_small_plan_row(r);
     let larger = usable.iter().any(|r| !small(r));
     usable.into_iter()
         .filter(|r| !larger || !small(r))

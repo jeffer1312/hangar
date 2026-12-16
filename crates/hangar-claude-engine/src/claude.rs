@@ -119,10 +119,8 @@ pub struct ClaudeEngine {
     /// `uuid` de cada mensagem escrita → operação: o eco com o mesmo `uuid` prova a entrega. Teto pequeno porque
     /// prompt barrado por hook nunca ecoa.
     echoes: std::collections::VecDeque<(String,String)>,
-    /// `task_id` do último `background_tasks_changed`: o trabalho de fundo segue vivo depois do `result`.
-    background: BTreeSet<String>,
-    /// Tudo em `background` é comando de shell: nenhum subagente ou outra tarefa que devolva resultado à conversa.
-    background_shells: bool,
+    /// `task_id` do último `background_tasks_changed` e se é comando de shell: o trabalho de fundo segue vivo depois do `result`.
+    background: BTreeMap<String,bool>,
     /// Último evento da CLI ou comando nosso, no relógio do motor: daqui conta o tempo parado.
     active_at: f64,
     /// O cano parou de repassar a saída da CLI (`headless_cano_surdo`): entrega desligada até trocar o processo.
@@ -233,7 +231,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),background_shells:false,active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),login_refused:false,problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeMap::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -1492,7 +1490,7 @@ impl ClaudeEngine {
                 self.end_turn_notices(effects);
                 // O agente de fundo ainda vivo segue no rótulo; o resto acabou com o turno.
                 let background = &self.background;
-                self.tasks.retain(|(key,_)|background.contains(key));
+                self.tasks.retain(|(key,_)|background.contains_key(key));
                 self.label = self.tasks_label();
                 self.pending.clear(); self.question = None; self.restore_plan = None;
                 if let Some(id) = self.active_input.take() {
@@ -1790,7 +1788,7 @@ impl ClaudeEngine {
                     self.compacting = false;
                     self.end_turn_notices(effects);
                     let background = &self.background;
-                    self.tasks.retain(|(key,_)|background.contains(key));
+                    self.tasks.retain(|(key,_)|background.contains_key(key));
                     self.label = self.tasks_label();
                     self.restore_plan = None;
                     if let Some(id) = self.active_input.take() {
@@ -1846,14 +1844,14 @@ impl ClaudeEngine {
             }
             // O conjunto vivo inteiro do trabalho de fundo: substitui o que se sabia dele (o que saiu terminou).
             "background_tasks_changed" => {
-                let live:BTreeSet<String> = event["tasks"].as_array().into_iter().flatten().filter_map(|task|task["task_id"].as_str().map(str::to_owned)).collect();
+                let live:BTreeMap<String,bool> = event["tasks"].as_array().into_iter().flatten().filter_map(|task|Some((task["task_id"].as_str()?.to_owned(),task["task_type"] == "local_bash"))).collect();
                 for task in event["tasks"].as_array().into_iter().flatten() {
                     self.track_subagent(task);
                     // Encerrado pelo resultado da chamada, mas ainda no conjunto vivo da CLI: não volta ao rótulo.
                     let ended = task["task_id"].as_str().and_then(|id|self.subagents.get(id)).is_some_and(|entry|entry["state"] != "running");
                     if !ended { self.start_task(task); }
                 }
-                let gone:Vec<String> = self.background.difference(&live).cloned().collect();
+                let gone:Vec<String> = self.background.keys().filter(|id|!live.contains_key(*id)).cloned().collect();
                 let ended_ms = (self.clock.epoch_s * 1000.0).round() as i64;
                 for id in &gone {
                     if let Some(entry) = self.subagents.get_mut(id).filter(|entry|entry["state"] == "running") {
@@ -1862,7 +1860,6 @@ impl ClaudeEngine {
                     }
                 }
                 self.tasks.retain(|(key,_)|!gone.contains(key));
-                self.background_shells = event["tasks"].as_array().into_iter().flatten().all(|task|task["task_type"] == "local_bash");
                 self.background = live;
                 self.label = self.tasks_label();
             }
@@ -2246,7 +2243,8 @@ impl ClaudeEngine {
     /// Segundos parada desde o último evento da CLI ou comando nosso, se nada está em aberto; `None` = não estaciona.
     /// Sem o socket a vista não sabe do turno nem das perguntas do processo: conta como aberta.
     pub fn park_idle(&self,now:f64) -> Option<f64> {
-        self.background.is_empty().then(||self.foreground_idle(now)).flatten()
+        if !self.background.is_empty() { return None; }
+        self.foreground_idle(now)
     }
 
     /// A parada sem olhar o trabalho de fundo.
@@ -2267,7 +2265,7 @@ impl ClaudeEngine {
     pub fn idle_compact_age(&self,now:f64) -> Option<f64> {
         self.idle_compact_tokens()?;
         // O comando de shell ao fundo sobrevive ao `/compact`, e o aviso do fim dele chega depois.
-        if !self.background.is_empty() && !self.background_shells { return None; }
+        if !self.background.values().all(|shell|*shell) { return None; }
         self.foreground_idle(now)?;
         Some(now - self.idle_compact.cache_at)
     }

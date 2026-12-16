@@ -273,8 +273,7 @@ const QUOTA_LIMIT: f64 = hangar_quota_priority::QUOTA_LIMIT;
 fn quota_rank(quota: &QuotaLine, now: f64) -> Option<(f64, hangar_quota_priority::Priority)> {
     let windows: Vec<_> = quota.windows().map(|(w, pct)| hangar_quota_priority::Window {
         label: &w.label, pct, reset_ts: w.reset_ts, by_model: w.by_model }).collect();
-    let priority = hangar_quota_priority::priority(&windows, now)?;
-    let priority = if hangar_quota_priority::is_small_plan(quota.plan.as_deref()) { priority.for_small_plan() } else { priority };
+    let priority = hangar_quota_priority::priority(&windows, now)?.for_plan(quota.plan.as_deref());
     Some((hangar_quota_priority::usage(&windows, now)?, priority))
 }
 

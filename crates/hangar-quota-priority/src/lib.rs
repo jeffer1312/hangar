@@ -21,12 +21,17 @@ impl Priority {
         Self { below_limit, large_plan: true, value: if below_limit { room / hours } else { 100.0 - usage } }
     }
 
-    /// A mesma prioridade numa conta Pro; acima do limite o plano não muda a ordem.
-    pub fn for_small_plan(self) -> Self { Self { large_plan: !self.below_limit, ..self } }
+    /// A prioridade com o plano da conta: a Pro perde a vez só abaixo do limite.
+    pub fn for_plan(self, plan: Option<&str>) -> Self {
+        if is_small_plan(plan) { Self { large_plan: !self.below_limit, ..self } } else { self }
+    }
 }
 
 /// O `plano` de uma linha de `/api/cotas` (o `subscriptionType` da credencial) é o Pro.
 pub fn is_small_plan(plan: Option<&str>) -> bool { plan == Some("pro") }
+
+/// `is_small_plan` de uma linha de `/api/cotas`.
+pub fn is_small_plan_row(row: &Value) -> bool { is_small_plan(row["plano"].as_str()) }
 
 /// Uma janela de cota já lida: `rotulo` (`5h`, `7d`), uso, reset e se é a de um modelo só.
 #[derive(Clone, Copy, Debug)]
@@ -74,8 +79,7 @@ pub fn claude_priority(values: &[Value], now: f64) -> Option<Priority> { priorit
 
 /// A prioridade de uma linha Claude de `/api/cotas`: as janelas e o plano.
 pub fn claude_row_priority(row: &Value, now: f64) -> Option<Priority> {
-    let priority = claude_priority(row["janelas"].as_array()?, now)?;
-    Some(if is_small_plan(row["plano"].as_str()) { priority.for_small_plan() } else { priority })
+    Some(claude_priority(row["janelas"].as_array()?, now)?.for_plan(row["plano"].as_str()))
 }
 
 #[cfg(test)]

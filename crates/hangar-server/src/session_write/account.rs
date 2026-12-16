@@ -30,20 +30,17 @@ pub use hangar_session_open_policy::FULL_PCT;
 /// das maiores), sem leitura depois e as cheias e sem login no fim. `pct` é a janela mais cheia (`None` sem leitura).
 pub fn targets(catalog:&Value,quotas:&[Value],current:Option<&str>,login:impl Fn(&str)->bool) -> Vec<Value> {
     let same=|a:&str,b:&str|a==b || real(a)==real(b);
-    let mut out:Vec<Value>=catalog.as_array().into_iter().flatten().filter_map(|row| {
+    let mut out:Vec<(bool,Value)>=catalog.as_array().into_iter().flatten().filter_map(|row| {
         let path=row["path"].as_str()?;
         if current.is_some_and(|current|same(current,path)) {return None;}
         let read=quotas.iter().find(|q|q["estado"]=="lida" && q["id"].as_str().and_then(|id|id.strip_prefix("claude:")).is_some_and(|p|same(p,path)));
         let pct=read.and_then(|q|q["janelas"].as_array()?.iter().filter(|w|w["por_modelo"]!=true).filter_map(|w|w["pct"].as_f64()).reduce(f64::max));
-        let small=read.is_some_and(|q|hangar_quota_priority::is_small_plan(q["plano"].as_str()));
-        Some(json!({"path":path,"label":row["label"],"pct":pct,"low":pct.is_some_and(|p|p>=LOW_PCT),"full":pct.is_some_and(|p|p>=FULL_PCT),"login":login(path),"pro":small}))
+        let small=read.is_some_and(hangar_quota_priority::is_small_plan_row);
+        Some((small,json!({"path":path,"label":row["label"],"pct":pct,"low":pct.is_some_and(|p|p>=LOW_PCT),"full":pct.is_some_and(|p|p>=FULL_PCT),"login":login(path)})))
     }).collect();
-    out.sort_by(|a,b|{
-        let key=|v:&Value|(v["full"]==true || v["login"]==false,v["pct"].is_null(),v["low"]==true,v["pro"]==true,v["pct"].as_f64().unwrap_or(0.0));
-        let (ka,kb)=(key(a),key(b));
-        (ka.0,ka.1,ka.2,ka.3).cmp(&(kb.0,kb.1,kb.2,kb.3)).then(ka.4.total_cmp(&kb.4))
-    });
-    out
+    let key=|(small,v):&(bool,Value)|((v["full"]==true || v["login"]==false,v["pct"].is_null(),v["low"]==true,*small),v["pct"].as_f64().unwrap_or(0.0));
+    out.sort_by(|a,b|{let ((ka,pa),(kb,pb))=(key(a),key(b)); ka.cmp(&kb).then(pa.total_cmp(&pb))});
+    out.into_iter().map(|(_,v)|v).collect()
 }
 
 fn logged_in(path:&str) -> bool { crate::accounts::claude_refresh::has_login(Path::new(path)) }

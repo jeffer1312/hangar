@@ -669,17 +669,12 @@ impl AccountService {
                 .map(|at| json!(now() - at))
                 .unwrap_or(Value::Null);
             let oauth = match &origin {
-                Origin::Account(Provider::Claude, account) => std::fs::read(account.home.join(".credentials.json"))
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                    .map(|mut v| v["claudeAiOauth"].take()),
-                _ => None,
+                Origin::Account(Provider::Claude, account) => super::claude_refresh::oauth(&account.home),
+                _ => Value::Null,
             };
-            value["refresh_expires_at"] = oauth.as_ref()
-                .and_then(|o| o["refreshTokenExpiresAt"].as_f64())
-                .map_or(Value::Null, |ms| json!(ms / 1000.0));
+            value["refresh_expires_at"] = oauth["refreshTokenExpiresAt"].as_f64().map_or(Value::Null, |ms| json!(ms / 1000.0));
             // Da credencial, fora do cache: o plano acompanha o login, e a escolha automática deixa a Pro por último.
-            if let Some(plan) = oauth.as_ref().and_then(|o| o["subscriptionType"].as_str()) {
+            if let Some(plan) = oauth["subscriptionType"].as_str() {
                 value["plano"] = json!(plan);
             }
             output.push(value);

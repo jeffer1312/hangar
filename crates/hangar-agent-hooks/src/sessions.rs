@@ -54,19 +54,16 @@ fn full(lines: &BTreeMap<String, String>) -> String {
 /// inteira vai sempre, senão sumiria com o resumo.
 fn unsent(stdin: &[u8], context: &Context, lines: &BTreeMap<String, String>) -> Option<String> {
     let event = input::parse(&input::decode(stdin))?;
-    let key = event.get("session_id").and_then(input::file_key).filter(|_| context.var("CP_PROVIDER") == Some("claude"));
-    let (Some(key), Some(base)) = (key, context.config_base()) else { return Some(full(lines)) };
-    let dir = base.join(SENT);
-    let sent: Option<BTreeMap<String, String>> = std::fs::read(dir.join(format!("{key}.json"))).ok()
+    let sid = event.get("session_id").filter(|_| context.var("CP_PROVIDER") == Some("claude"));
+    let (Some(sid), Some(base)) = (sid, context.config_base()) else { return Some(full(lines)) };
+    let Some(key) = input::file_key(sid) else { return Some(full(lines)) };
+    let sent: Option<BTreeMap<String, String>> = hangar_core::fs::read_replaced(&base.join(SENT).join(format!("{key}.json"))).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     if sent.as_ref() == Some(lines) {
         return None;
     }
-    let saved = std::fs::create_dir_all(&dir)
-        .and_then(|()| crate::marker::write(&dir, key, &serde_json::to_vec(lines).map_err(std::io::Error::other)?));
-    if let Err(error) = saved {
-        // Sem a marca, a próxima diferença sairia contra uma lista velha.
-        crate::log::record(context, crate::state::LOG, &format!("{SENT} não gravado ({error})"));
+    // Sem a marca, a próxima diferença sairia contra uma lista velha.
+    if crate::state::marker(context, &base, SENT, sid, &serde_json::json!(lines)).is_none() {
         return Some(full(lines));
     }
     let all = full(lines);

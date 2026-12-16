@@ -133,7 +133,7 @@ fn remember_write(context: &Context, base: &Path, sid: &Value, root: &str) -> Op
 /// A pasta nasce antes de conferir a chave, como no Python (chave que não é texto deixava a pasta).
 /// Falha de disco segue sem saída e com 0, mas deixa a linha no log privado: sem ela, a lista ficava
 /// sem estado e sem pista.
-fn marker(context: &Context, base: &Path, folder: &str, key: &Value, payload: &Value) -> Option<()> {
+pub(crate) fn marker(context: &Context, base: &Path, folder: &str, key: &Value, payload: &Value) -> Option<()> {
     let dir = base.join(folder);
     if let Err(error) = std::fs::create_dir_all(&dir) {
         crate::log::record(context, LOG, &format!("{folder} não criada ({error})"));
