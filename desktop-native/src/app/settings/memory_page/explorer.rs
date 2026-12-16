@@ -126,6 +126,25 @@ impl Explorer {
 
     pub(super) fn team_supported(&self) -> bool { self.places.ok().is_some_and(|p| p.team_supported) }
 
+    /// A resposta de "Ensinar algo" chegou. Se o dono trocou de lugar no meio do pedido, a lista e o "ocupado" já são
+    /// do outro lugar: devolve `false` e não mexe neles.
+    fn teach_answered(&mut self, taught_in: &PlaceKey) -> bool {
+        if self.place.as_ref() != Some(taught_in) { return false; }
+        if self.busy == Some(Busy::Teach) { self.busy = None; }
+        true
+    }
+
+    /// Põe a nota ensinada no topo da lista; a lista relida no meio do pedido pode já trazê-la.
+    fn add_taught(&mut self, note: Note) -> String {
+        let id = note.id.clone();
+        if !self.list.notes.iter().any(|n| n.note.id == id) {
+            self.list.notes.insert(0, ListedNote { note, uses: Default::default() });
+            self.list.total += 1;
+        }
+        self.fresh = Some((id.clone(), Instant::now()));
+        id
+    }
+
     /// A nota aberta: a da lista, com o que a leitura trouxe por cima quando já chegou.
     pub(super) fn current(&self) -> Option<(&ListedNote, Option<&PlaceRead>)> {
         let id = self.selected.as_deref()?;
@@ -405,17 +424,16 @@ impl Hangar {
         let ex = &mut self.settings_ui.memory_page.explorer;
         (ex.busy, ex.teach_failure) = (Some(Busy::Teach), None);
         cx.notify();
-        self.memory_place_post(json!({"action": "save", "note": note}), cx, |this, result, cx| {
+        self.memory_place_post(json!({"action": "save", "note": note}), cx, move |this, result, cx| {
             let ex = &mut this.settings_ui.memory_page.explorer;
-            ex.busy = None;
+            let here = ex.teach_answered(&place);
             match result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value::<Note>(v["note"].clone()).map_err(|_| tr("invalid_response"))) {
                 Ok(note) => {
-                    let id = note.id.clone();
-                    ex.list.notes.insert(0, ListedNote { note, uses: Default::default() });
-                    ex.list.total += 1;
-                    ex.fresh = Some((id.clone(), Instant::now()));
                     ex.clear_teach = true;
-                    this.load_memory_note(id, cx);
+                    if here {
+                        let id = ex.add_taught(note);
+                        this.load_memory_note(id, cx);
+                    }
                     this.memory_page_toast(tr("memory_page_taught"), cx);
                     this.memory_counts_changed(cx);
                 }
@@ -496,7 +514,33 @@ pub(super) fn teach_title(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaceKey, teach_title};
+    use super::{Busy, Explorer, Note, PlaceKey, teach_title};
+
+    fn note(id: &str) -> Note {
+        serde_json::from_value(serde_json::json!({"id": id, "revision": 1, "title": "t", "body": "b", "kind": "note",
+            "validity": "current", "pinned": false, "updated_at": "2026-01-01T00:00:00Z"})).unwrap()
+    }
+
+    #[test]
+    fn a_note_taught_before_switching_places_stays_out_of_the_new_list() {
+        let mut ex = Explorer { place: Some(PlaceKey::Project("b".into())), busy: Some(Busy::Teach), ..Default::default() };
+        assert!(!ex.teach_answered(&PlaceKey::Project("a".into())));
+        // O "ocupado" é do lugar novo: a resposta do antigo não o solta.
+        assert_eq!(ex.busy, Some(Busy::Teach));
+        assert!(ex.list.notes.is_empty());
+
+        assert!(ex.teach_answered(&PlaceKey::Project("b".into())));
+        assert_eq!(ex.busy, None);
+    }
+
+    #[test]
+    fn the_taught_note_enters_once_even_if_the_reread_list_has_it() {
+        let mut ex = Explorer::default();
+        assert_eq!(ex.add_taught(note("n1")), "n1");
+        assert_eq!(ex.add_taught(note("n1")), "n1");
+        assert_eq!((ex.list.notes.len(), ex.list.total), (1, 1));
+        assert_eq!(ex.fresh.as_ref().map(|(id, _)| id.as_str()), Some("n1"));
+    }
 
     #[test]
     fn the_taught_title_is_the_first_line_cut_at_70() {

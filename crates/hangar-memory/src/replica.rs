@@ -239,6 +239,15 @@ pub fn batch(store: &Store, after: &Cursor, max_bytes: usize) -> Result<Batch, E
 /// [Error::Invalid] se a versão, sequência ou conteúdo não conferir.
 /// [Error::Unavailable] em falha de persistência.
 pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error> {
+    apply_reporting(store, channel, batch).map(|(cursor, _)| cursor)
+}
+
+/// Como [apply], devolvendo também os IDs que o lote excluiu neste store. A exclusão que só se
+/// completa na recuperação de uma publicação interrompida não entra.
+///
+/// # Errors
+/// Como em [apply].
+pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<(Cursor, Vec<String>), Error> {
     if batch.version != VERSION
         || encode(&batch)?.len() > MAX_BYTES
         || (batch.frames.is_empty() && batch.more)
@@ -253,7 +262,7 @@ pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error
         .as_ref()
         .is_some_and(|old| *old != cursor || batch.after != Cursor::default())
     {
-        return Ok(cursor);
+        return Ok((cursor, Vec::new()));
     }
     let start = batch.after.seq;
     let mut end = batch.after.clone();
@@ -267,26 +276,27 @@ pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error
     }
     if batch.replaces.is_none() {
         if !journal.matches_prefix(channel, &batch.after, &chain) {
-            return Ok(cursor);
+            return Ok((cursor, Vec::new()));
         }
         // Um backup pode reenviar o mesmo prefixo com texto que antes não era vigente.
         if end.seq <= cursor.seq {
+            let mut deleted = Vec::new();
             if batch.frames.is_empty() {
                 // Versões que a versão anterior deixou em conflito também se resolvem aqui.
                 if journal.conflicted() {
                     journal.settle(store)?;
                 }
             } else {
-                journal.accept(store, channel, cursor.seq, Vec::new(), batch.frames)?;
+                deleted = journal.accept(store, channel, cursor.seq, Vec::new(), batch.frames)?;
                 Journal::open(store)?.settle(store)?;
             }
             // Confirme só a página reaplicada. O próximo lote pode completar mais cabeçalhos.
-            return Ok(end);
+            return Ok((end, deleted));
         }
     }
-    journal.accept(store, channel, start, chain, batch.frames)?;
+    let deleted = journal.accept(store, channel, start, chain, batch.frames)?;
     Journal::open(store)?.settle(store)?;
-    Ok(end)
+    Ok((end, deleted))
 }
 
 fn portable(text: &str) -> String {

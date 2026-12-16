@@ -602,7 +602,14 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
     let mut results = Vec::new();
     for record in records.iter().filter(|r| project.map_or(true, |p| p == r.project)) {
         if memory.enabled {
-            let result = load_state(st).and_then(|state| private::undo(&st.hangar_dir,memory.generation,record,&state));
+            // As notas que o Desfazer apagou levam o uso junto.
+            let result = load_state(st)
+                .and_then(|state| private::undo(&st.hangar_dir, memory.generation, record, &state))
+                .map(|removed| {
+                    for (place, ids) in removed {
+                        crate::memory::forget_usage(st, &place, &ids);
+                    }
+                });
             results.push(json!({"project":record.project, "machine":me, "root":record.project, "ok":result.is_ok(), "error":result.err()}));
             continue;
         }

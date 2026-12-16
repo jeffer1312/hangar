@@ -78,22 +78,22 @@ pub fn import_layer(
 ///
 /// # Errors
 /// Como em [undo]; falha ao devolver uma cópia interrompe e pode ser repetida.
-pub fn undo_layer(memory_root: &Path, layer: Layer, batch: &str) -> Result<(), Error> {
+pub fn undo_layer(memory_root: &Path, layer: Layer, batch: &str) -> Result<Vec<String>, Error> {
     let store = layer::open(memory_root, layer)?;
-    undo(&store, batch)?;
+    let undone = undo(&store, batch)?;
     let file = store.runtime_path(&receipt(batch))?;
     if file.is_symlink() {
         return Err(Error::Invalid);
     }
     let copies: Vec<Replaced> = match fs::read(&file) {
         Ok(data) => serde_json::from_slice(&data).map_err(|_| Error::Unavailable)?,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(undone),
         Err(err) => return Err(err.into()),
     };
     for copy in copies {
         restore(memory_root, &copy)?;
     }
-    Ok(())
+    Ok(undone)
 }
 
 fn receipt(batch: &str) -> String {

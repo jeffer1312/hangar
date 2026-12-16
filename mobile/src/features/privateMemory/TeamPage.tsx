@@ -4,7 +4,7 @@ import { Stack, useRouter } from 'expo-router';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  draftReady, errorText, memoryPlaces, memoryTeamOwner, teamFailure, type MemoryProject, type TeamDecision, type TeamDraft, type TeamDraftEntry, type TeamPublished,
+  draftReady, errorText, memoryPlaces, memoryTeamOwner, publishedBinding, teamFailure, type MemoryProject, type TeamBinding, type TeamDecision, type TeamDraft, type TeamDraftEntry, type TeamPublished,
   type TeamRegistry, type TeamRequest,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -135,7 +135,11 @@ function TeamDetail({ open, run, onAccess, onDone }: {
   const { theme } = useUnistyles();
   const project = open.type === 'draft' ? open.entry.project : open.item.project;
   const label = open.type === 'draft' ? open.entry.label : open.item.label;
-  const binding = open.type === 'draft' ? open.entry.binding : null;
+  const draftBinding = open.type === 'draft' ? open.entry.binding : null;
+  const item = open.type === 'published' ? open.item : null;
+  // A decisão publicada não traz o cartão do vínculo: retirar usa o que a consulta de status devolve.
+  const [card, setCard] = useState<TeamBinding | null>(null);
+  const binding = draftBinding ?? card;
   const [registry, setRegistry] = useState<Load<TeamRegistry | null>>({ kind: 'loading' });
   const [draft, setDraft] = useState<TeamDraft | null>(open.type === 'draft' ? open.entry.draft : null);
   const [editing, setEditing] = useState(false);
@@ -145,8 +149,11 @@ function TeamDetail({ open, run, onAccess, onDone }: {
   const send = useCallback(async (request: TeamRequest) => run(project, request, binding), [run, project, binding]);
   useEffect(() => {
     // Quem vai ver: o registro do vínculo do projeto, lido na hora.
-    send({ op: 'status' }).then((s) => setRegistry({ kind: 'ok', data: s.registry }), (e: unknown) => setRegistry({ kind: 'error', text: teamFailure(e) }));
-  }, [send]);
+    run(project, { op: 'status' }, draftBinding).then((s) => {
+      setRegistry({ kind: 'ok', data: s.registry });
+      if (item) setCard(publishedBinding(item, s));
+    }, (e: unknown) => setRegistry({ kind: 'error', text: teamFailure(e) }));
+  }, [run, project, draftBinding, item]);
 
   const act = async (request: TeamRequest, ok: string) => {
     setBusy(true);
@@ -224,7 +231,7 @@ function TeamDetail({ open, run, onAccess, onDone }: {
         <HoldBar label={m.mobile_memory_team_hold_discard()} disabled={busy} onDone={discard}
           onConfirm={() => confirmHold(m.mobile_memory_team_discard_title(), m.mobile_memory_team_discard(), discard)} />
       </> : null}
-      {open.type === 'published' && open.decision.can_revise ? <HoldBar label={m.mobile_memory_team_hold_withdraw()} disabled={busy}
+      {open.type === 'published' && open.decision.can_revise ? <HoldBar label={m.mobile_memory_team_hold_withdraw()} disabled={busy || !binding}
         onDone={withdraw} onConfirm={() => confirmHold(m.mobile_memory_team_withdraw_title(), m.mobile_memory_team_withdraw(), withdraw)} /> : null}
       <Foot>{m.mobile_memory_team_lead()}</Foot>
     </ScrollView>

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use hangar_memory::{access, project, settings};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::{Census, Week, summarize};
+use super::{Census, Week, summarize, timeline};
 use crate::dream::peers::MonthSpend;
 use crate::dream::round::{RunNotes, RunSummary};
 
@@ -42,6 +43,7 @@ fn the_week_counts_new_notes_searches_and_dreams_on_each_local_day() {
             Census { count: 2, first_saves: vec![local(16, 10)], ..Census::default() },
         ],
         days,
+        unreadable: 0,
     };
     let runs = [
         run("b", local(15, 3), RunNotes { new: 1, changed: 2, removed: 0 }),
@@ -236,4 +238,52 @@ async fn stats_stop_waiting_for_a_slow_dreamer_and_answer_null() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!((&body["dreams"], &body["month"]), (&Value::Null, &Value::Null), "{body}");
     assert_eq!(body["notes"]["daily"].as_array().unwrap().len(), 7);
+}
+
+#[test]
+fn the_owner_import_line_says_how_many_notes_came_in() {
+    let imported = usage::Recent {
+        at: 10,
+        project: "p1".into(),
+        provider: usage::OWNER.into(),
+        action: Action::Import,
+        result: Outcome::Hit,
+        layer: Layer::Project,
+        hits: 7,
+        label: None,
+        note_ids: Vec::new(),
+    };
+    let labels = HashMap::from([("p1".to_owned(), "alpha".to_owned())]);
+    assert_eq!(
+        timeline(&[imported], &labels, &[], 10),
+        vec![json!({"at": 10, "kind": "owner_imported", "project_label": "alpha", "hits": 7})]
+    );
+}
+
+#[tokio::test]
+async fn stats_leave_out_a_project_that_could_not_be_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let st = super::super::tests::state(home);
+    let hangar_dir = st.hangar_dir.clone();
+    let generation = settings::read(&hangar_dir).unwrap().generation;
+    let (alpha, beta) = (home.join("alpha"), home.join("beta"));
+    for (cwd, title) in [(&alpha, "Fila"), (&beta, "Cache")] {
+        fs::create_dir_all(cwd).unwrap();
+        let draft = hangar_memory::store::Draft { title: title.into(), body: "Corpo.".into(), ..Default::default() };
+        access::in_project(&hangar_dir, generation, cwd, |store| store.save(draft)).unwrap();
+    }
+    // Uma pasta no lugar da trava do store: ler as notas de beta falha.
+    let root = hangar_dir.join("memory");
+    let beta_id = project::resolve(&root, &beta).unwrap();
+    let lock = project::project_dir(&root, &beta_id, None).unwrap().join(".hangar").join("store.lock");
+    fs::create_dir_all(lock).unwrap();
+    hangar_dream::config::Config { machine: "vps".into(), ..Default::default() }
+        .save(&hangar_dir.join("dream").join("config.json"))
+        .unwrap();
+
+    let app = super::super::router(Arc::new(st));
+    let (status, body) = get(&app, "/api/memory/stats?days=7", false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["notes"]["total"], 1, "{body}");
 }

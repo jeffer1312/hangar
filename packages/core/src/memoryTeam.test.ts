@@ -3,7 +3,7 @@ import { _resetApiEnvForTests, configureApi } from './apiEnv';
 import * as m from './paraglide/messages';
 import { projectMemory } from './privateMemory';
 import {
-  draftReady, mayKeepRevision, memoryTeamOwner, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft, teamFailure,
+  draftReady, mayKeepRevision, memoryTeamOwner, publishedBinding, verifiedRevision, checkedTeamStatus, expireTeam, reviseDecision, teamCommand, teamDraft, teamFailure,
   type TeamDecision, type TeamRegistry, type TeamStatus,
 } from './memoryTeam';
 
@@ -140,4 +140,14 @@ it('erro da equipe pelo código do servidor', () => {
   expect(teamFailure({ status: 409 })).toBe(m.memory_team_conflict());
   expect(teamFailure({ status: 403 })).toBe(m.memory_team_denied());
   expect(teamFailure(new Error('x'))).toBe(m.memory_team_failure());
+});
+
+it('retirar uma decisão publicada leva o cartão da consulta, só se ainda for a equipe da lista', () => {
+  const item = {org:binding.org, name:binding.name};
+  expect(publishedBinding(item, sample)).toBe(binding);
+  expect(teamCommand({op:'withdraw',id:'a',expected_revision:3}, publishedBinding(item, sample)))
+    .toEqual({op:'withdraw',id:'a',expected_revision:3,project:'equipe-a'});
+  expect(publishedBinding({...item, name:'Outra'}, sample)).toBeNull();
+  expect(publishedBinding({...item, org:'outra'}, sample)).toBeNull();
+  expect(publishedBinding(item, {binding:null})).toBeNull();
 });

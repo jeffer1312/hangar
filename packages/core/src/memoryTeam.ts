@@ -130,6 +130,15 @@ export interface TeamPublished {
   next_before: number | null;
 }
 
+/**
+ * Vínculo para agir numa decisão publicada: a lista não traz o projeto do cartão, então vem da consulta de status,
+ * e só vale se ainda é a equipe que a lista mostrou.
+ */
+export function publishedBinding(item: Pick<TeamPublished, 'org' | 'name'>, status: Pick<TeamStatus, 'binding'>): TeamBinding | null {
+  const { binding } = status;
+  return binding && binding.org === item.org && binding.name === item.name ? binding : null;
+}
+
 /** Equipe pela página do dono, por id local do projeto e sem sessão. Só o aparelho do dono. */
 export function memoryTeamOwner(server: Server) {
   const post = <T>(body: object) =>

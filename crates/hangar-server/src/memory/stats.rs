@@ -17,7 +17,7 @@ use hangar_memory::store::Store;
 use hangar_memory::{Error, project, settings, usage};
 use serde_json::{Value, json};
 
-use super::places::{Census, census};
+use super::places::{Census, census, report_unreadable};
 use super::{denied, failure};
 use crate::dream::peers::{self, DreamerView, MonthSpend};
 use crate::dream::round::RunSummary;
@@ -40,6 +40,8 @@ struct Week {
     dates: Vec<NaiveDate>,
     census: Vec<Census>,
     days: Vec<usage::Day>,
+    /// Lugares que não deu para contar: ficam fora dos números e vão ao diário.
+    unreadable: usize,
 }
 
 fn number(parts: &Parts, key: &str) -> Option<usize> {
@@ -66,6 +68,9 @@ async fn stats_within(st: Arc<AppState>, req: Request, deadline: impl Future<Out
         Ok(Err(error)) => return failure(error),
         Err(_) => return failure(Error::Unavailable),
     };
+    if week.unreadable > 0 {
+        report_unreadable(&st);
+    }
     let runs = dreamer.as_ref().map(|d| d.runs.as_slice());
     json_response(StatusCode::OK, summarize(&week, runs, dreamer.as_ref().map(|d| &d.month)))
 }
@@ -152,13 +157,16 @@ fn local_week(hangar_dir: &Path, days: usize, now: i64) -> Result<Week, Error> {
         }
         Ok((root.to_path_buf(), stores))
     })?;
-    let census = stores.iter().map(census).collect::<Result<Vec<_>, _>>()?;
+    // Um lugar ilegível sai da soma; o resto da semana continua.
+    let counted: Vec<_> = stores.iter().map(census).collect();
+    let unreadable = counted.iter().filter(|c| c.is_err()).count();
+    let census = counted.into_iter().filter_map(Result::ok).collect();
     let days = usage::daily(&root, days, now)?;
     let dates = days
         .iter()
         .map(|d| NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").map_err(|_| Error::Invalid))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Week { dates, census, days })
+    Ok(Week { dates, census, days, unreadable })
 }
 
 fn summarize(week: &Week, runs: Option<&[RunSummary]>, month: Option<&MonthSpend>) -> Value {
@@ -261,7 +269,8 @@ fn timeline(recent: &[usage::Recent], labels: &HashMap<String, String>, runs: &[
             if let Some(title) = &item.label {
                 value["title"] = json!(title);
             }
-            if matches!(item.action, usage::Action::Search | usage::Action::Recall) {
+            // Na importação do dono, `hits` é quantas notas entraram.
+            if matches!(item.action, usage::Action::Search | usage::Action::Recall | usage::Action::Import) {
                 value["hits"] = json!(item.hits);
             }
             Some((item.at, value))

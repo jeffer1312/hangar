@@ -680,6 +680,11 @@ async fn request(State(st): State<Arc<AppState>>, req: Request) -> Response {
     }
 }
 
+/// Apaga o uso das notas que saíram por fora da memória (o Desfazer do Sonho).
+pub(crate) fn forget_usage(st: &AppState, place: &str, ids: &[String]) {
+    usage::forget(st, place, ids);
+}
+
 enum Caller {
     Owner(Option<String>),
     Agent {
@@ -811,6 +816,11 @@ async fn execute(
         }
     };
     let plan = if agent { usage::Plan::of(&action) } else { None };
+    // O esquecer do agente apaga o uso pelo registro dele; o do dono não passa por lá.
+    let owner_forgot = match &action {
+        Action::Forget { id, confirm: true, .. } if !agent => Some(id.clone()),
+        _ => None,
+    };
     if let Action::Team { command } = action {
         if agent {
             return Err(Error::UnknownProject);
@@ -937,6 +947,13 @@ async fn execute(
                     let sources = portable::list_claude_sources(&home, &path)?;
                     return Ok(json!({"sources": sources}));
                 }
+                Action::UndoImport { batch } => {
+                    let undone = portable::undo(store, &batch)?;
+                    state.embeddings.changed();
+                    state.memory_sync.wake.notify_one();
+                    usage::forget(&state, &check.project, &undone);
+                    return Ok(json!({"undone": true}));
+                }
                 other => other,
             };
             let result = if matches!(other, Action::Brief) {
@@ -951,10 +968,7 @@ async fn execute(
             } else {
                 let changed = matches!(
                     other,
-                    Action::Save { .. }
-                        | Action::Forget { .. }
-                        | Action::Import { .. }
-                        | Action::UndoImport { .. }
+                    Action::Save { .. } | Action::Forget { .. } | Action::Import { .. }
                 );
                 let mut result = perform(store, other, &home)?;
                 if changed {
@@ -971,6 +985,9 @@ async fn execute(
             }
             Ok(result)
         })?;
+        if let Some(id) = owner_forgot {
+            usage::forget(&state, &check.project, &[id]);
+        }
         Ok((result, shown))
     })
     .await
@@ -1155,10 +1172,6 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
             let data = preview(markdown, okf_base64, claude_project, home)?;
             let (batch, imported) = portable::import(store, data, &digest, selected)?;
             json!({"batch":batch,"imported":imported})
-        }
-        Action::UndoImport { batch } => {
-            portable::undo(store, &batch)?;
-            json!({"undone":true})
         }
         Action::Read { id } => {
             if let Some(meta) = store.read_meta_doc(&id)? {

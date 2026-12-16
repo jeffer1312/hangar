@@ -271,7 +271,7 @@ fn usage_forgets_the_counts_of_a_forgotten_note() {
     record(root, &event(now, Action::Read, Outcome::Hit, &["pessoal:prefs/x"])).unwrap();
     record(root, &event(now + 1, Action::Forget, Outcome::Hit, &["decisions/a"])).unwrap();
     // O dono esquece pela página sem registrar uso do agente.
-    forget_note(root, "p1", "pessoal:prefs/x").unwrap();
+    forget_notes(root, "p1", &ids(&["pessoal:prefs/x"])).unwrap();
     let uses = note_uses(root, "p1", &ids(&["decisions/a", "decisions/b", "pessoal:prefs/x"]), now).unwrap();
     assert_eq!(uses["decisions/a"], NoteUses::default());
     assert_eq!(uses["decisions/b"].reads, 1);
@@ -280,7 +280,23 @@ fn usage_forgets_the_counts_of_a_forgotten_note() {
     record(root, &event(now + 2, Action::Read, Outcome::Hit, &["decisions/a"])).unwrap();
     assert_eq!(note_uses(root, "p1", &ids(&["decisions/a"]), now).unwrap()["decisions/a"].reads, 1);
     // Esquecer nota sem uso não falha.
-    forget_note(root, "p9", "decisions/nunca").unwrap();
+    forget_notes(root, "p9", &ids(&["decisions/nunca"])).unwrap();
+}
+
+#[test]
+fn usage_forgets_layer_notes_by_the_local_id_of_the_layer_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let now = noon();
+    record(root, &event(now, Action::Read, Outcome::Hit, &["pessoal:prefs/x", "pessoal:prefs/y", "prefs/x"])).unwrap();
+    // O Desfazer da importação e a sincronização da camada só conhecem o ID do store dela.
+    let personal = Layer::Personal.id().unwrap();
+    forget_notes(root, &personal, &ids(&["prefs/x"])).unwrap();
+    let uses = note_uses(root, "p1", &ids(&["pessoal:prefs/x", "pessoal:prefs/y", "prefs/x"]), now).unwrap();
+    assert_eq!(uses["pessoal:prefs/x"], NoteUses::default());
+    assert_eq!(uses["pessoal:prefs/y"].reads, 1);
+    // A nota de mesmo ID local no projeto não é a da camada.
+    assert_eq!(uses["prefs/x"].reads, 1);
 }
 
 #[test]

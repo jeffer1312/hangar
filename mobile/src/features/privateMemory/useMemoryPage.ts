@@ -70,9 +70,12 @@ export function useMemoryPage(server: Server | null) {
       const next = await settings;
       if (id === seq.current) apply(server, next, false);
     } catch (e) {
-      if (id === seq.current) setConfig({ kind: 'error', text: failure(e) });
+      if (id !== seq.current) return;
+      // Sem o ajuste não se sabe se a memória está ligada: os blocos de dados também mostram a falha, com "tentar de novo".
+      const failed: Load<never> = { kind: 'error', text: failure(e) };
+      setConfig(failed); setPlaces(failed); setStats(failed); setActivity(failed);
     }
-  }, [server, apply]);
+  }, [server, apply, loadData]);
 
   useFocusEffect(useCallback(() => {
     void load();
@@ -80,6 +83,8 @@ export function useMemoryPage(server: Server | null) {
   }, [load]));
 
   /** Grava um ajuste e mostra o que o servidor devolveu; a falha volta por toast com o motivo. */
+  const configFailed = config.kind === 'error';
+
   const change = useCallback(async (patch: MemoryConfigChange): Promise<boolean> => {
     if (!server) return false;
     const id = ++seq.current;
@@ -99,7 +104,11 @@ export function useMemoryPage(server: Server | null) {
     }
   }, [server, config, apply]);
 
-  const reloadData = useCallback(() => { if (server) loadData(server); }, [server, loadData]);
+  // Com o ajuste em falha, o "tentar de novo" dos blocos relê o ajuste junto: só ele diz se há dados a ler.
+  const reloadData = useCallback(() => {
+    if (!server) return;
+    if (configFailed) void load(); else loadData(server);
+  }, [server, configFailed, load, loadData]);
 
   return { config, places, stats, activity, busy, load, change, reloadData };
 }

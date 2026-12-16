@@ -126,7 +126,15 @@ pub(super) async fn record(st: &Arc<AppState>, event: Event) {
     }
 }
 
-fn unrecorded(st: &AppState) {
+/// Apaga o uso das notas que saíram sem passar por [usage::record]; a falha vai ao diário e não
+/// muda a resposta, porque a nota já saiu.
+pub(super) fn forget(st: &AppState, place: &str, ids: &[String]) {
+    if usage::forget_notes(&st.hangar_dir.join("memory"), place, ids).is_err() {
+        unrecorded(st);
+    }
+}
+
+pub(super) fn unrecorded(st: &AppState) {
     st.diag.report(
         "rust.memory_usage_unavailable",
         "",

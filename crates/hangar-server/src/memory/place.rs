@@ -209,23 +209,24 @@ async fn execute(st: Arc<AppState>, place: Place, request: PlaceRequest, now: i6
             return Err(Error::Invalid.into());
         };
         let dir = st.hangar_dir.clone();
-        let draft = tokio::task::spawn_blocking(move || {
+        let (draft, source) = tokio::task::spawn_blocking(move || {
             settings::with_enabled(&dir, generation, |root| {
                 let note = open(root, &place)?.get(place.local(&id)?)?;
-                Ok(TeamDraft {
+                let source = evidence_provider(note.evidence.as_deref());
+                let draft = TeamDraft {
                     id: None,
                     expected_revision: 0,
                     title: note.title,
                     body: note.body,
                     rationale: String::new(),
                     applies_to: String::new(),
-                })
+                };
+                Ok((draft, source))
             })
         })
         .await
         .map_err(|_| Error::Unavailable)??;
-        // Rascunho preparado pelo dono: sem agente de origem.
-        return team::share_draft(&st, &project, draft, None, replace).await;
+        return team::share_draft(&st, &project, draft, source.as_deref(), replace).await;
     }
     // A pausa devolve o status da busca por significado, como no caminho com sessão.
     let available = matches!(request, PlaceRequest::Pause { .. }) && embedding::available(&st).await;
@@ -256,6 +257,15 @@ async fn execute(st: Arc<AppState>, place: Place, request: PlaceRequest, now: i6
         super::usage::record(&st, event).await;
     }
     Ok(value)
+}
+
+/// O agente que escreveu a nota, quando ela veio do resumo de uma conversa (`{provider,
+/// conversation}`); nota do dono, importada ou de texto livre fica como "você preparou".
+fn evidence_provider(evidence: Option<&str>) -> Option<String> {
+    let value: Value = serde_json::from_str(evidence?.trim()).ok()?;
+    value["conversation"].as_str()?;
+    let provider = value["provider"].as_str()?.trim();
+    (!provider.is_empty()).then(|| provider.to_owned())
 }
 
 /// O store do lugar, já sob a trava da memória. Projeto só abre se está na lista desta máquina
@@ -389,11 +399,12 @@ impl Job<'_> {
                 result
             }
             PlaceRequest::UndoImport { batch } => {
-                match self.place {
+                let undone = match self.place {
                     Place::Project(_) => portable::undo(self.store, &batch)?,
                     Place::Layer(which) => portable::undo_layer(self.root, *which, &batch)?,
-                }
+                };
                 self.changed();
+                super::usage::forget(self.st, &self.place.key(), &undone);
                 json!({"undone": true})
             }
             PlaceRequest::Sync { command } => {

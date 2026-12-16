@@ -79,9 +79,12 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
         let (drafts, bound) = team::saved_summary(root)?;
         Ok((root.to_path_buf(), layers, projects, drafts, bound))
     })?;
+    // Um lugar que não deu para contar segue na lista com zero: a página não some por causa dele.
+    let mut unreadable = 0usize;
     let mut layer_counts = Vec::new();
     for (which, store) in layers {
-        layer_counts.push(json!({"id": which.name(), "count": census(&store)?.count}));
+        let count = census(&store).map_or_else(|_| { unreadable += 1; 0 }, |census| census.count);
+        layer_counts.push(json!({"id": which.name(), "count": count}));
     }
     // A ordem é só um apoio da tela: um arquivo de uso ilegível não esconde a lista.
     let used = usage::last_used_all(&root).unwrap_or_default();
@@ -89,13 +92,13 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
     let mut stores = Vec::new();
     for (info, paused) in projects {
         let store = Store::with_project(&info.dir, info.id.clone(), Some(info.label.clone()));
-        let census = census(&store)?;
-        let last_at = project_last_at(census.newest, used.get(&info.id).copied());
+        let census = census(&store).inspect_err(|_| unreadable += 1).ok();
+        let last_at = project_last_at(census.as_ref().and_then(|c| c.newest), used.get(&info.id).copied());
         let mut entry = json!({
             "id": info.id,
             "label": info.label,
             "dir": info.dir.to_string_lossy(),
-            "count": census.count,
+            "count": census.as_ref().map_or(0, |c| c.count),
             "paused": paused,
             "last_at": last_at,
         });
@@ -103,9 +106,14 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
             entry["path"] = json!(path);
         }
         listed.push((last_at, entry));
-        if store.path().is_dir() {
+        if let Some(census) = census
+            && store.path().is_dir()
+        {
             stores.push((store, census.stamp));
         }
+    }
+    if unreadable > 0 {
+        report_unreadable(st);
     }
     let semantic = if cfg.semantic_all.is_none() {
         json!({"state": "off", "indexed": 0, "total": 0})
@@ -127,6 +135,16 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
         "semantic": semantic,
     });
     Ok((data, bound))
+}
+
+/// A contagem de um lugar falhou e a resposta seguiu sem ela.
+pub(super) fn report_unreadable(st: &AppState) {
+    st.diag.report(
+        "rust.memory_census_unavailable",
+        "",
+        "memory_census_unavailable",
+        "contagem de notas de um lugar indisponível",
+    );
 }
 
 /// Do pior para o melhor: o estado geral é o pior entre os projetos.

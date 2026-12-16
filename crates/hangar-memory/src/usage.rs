@@ -255,14 +255,29 @@ pub fn recent(root: &Path, limit: usize) -> Result<Vec<Recent>, Error> {
     Ok(items)
 }
 
-/// Apaga o uso de uma nota esquecida, para quem esquece sem passar por [record].
+/// Apaga o uso das notas que saíram de `place` (projeto ou camada) sem passar por [record]: um ID
+/// reaproveitado depois não herda a contagem. IDs como em [Event::note_ids]; numa camada, o ID
+/// local ganha o prefixo dela, porque o Desfazer e a sincronização só conhecem o ID do store.
 ///
 /// # Errors
 /// Pasta inválida ou falha de leitura e gravação.
-pub fn forget_note(root: &Path, project: &str, id: &str) -> Result<(), Error> {
+pub fn forget_notes(root: &Path, place: &str, ids: &[String]) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = match Layer::from_id(place) {
+        Some(which) => ids
+            .iter()
+            .map(|id| match layer::split(id) {
+                (Layer::Project, local) => layer::qualify(which, local),
+                _ => id.clone(),
+            })
+            .collect(),
+        None => ids.to_vec(),
+    };
     let dir = prepare(root)?;
     let _lock = lock_file(&dir.join("usage.lock"))?;
-    remove_notes(&dir, project, &[id.to_owned()])
+    remove_notes(&dir, place, &ids)
 }
 
 /// Última ação de agente no projeto, em segundos Unix.
