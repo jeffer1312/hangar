@@ -524,16 +524,23 @@ impl Hangar {
     fn load_assistant_messages(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
         let seq = self.assistant.messages.start();
+        let rev = self.assistant.pendings_rev;
         run_no_window(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, cx,
-            move |this: &mut Self, result, _| this.finish_assistant_messages(seq, result));
+            move |this: &mut Self, result, cx| this.finish_assistant_messages(seq, rev, result, cx));
     }
 
-    fn finish_assistant_messages(&mut self, seq: u64, result: Result<Value, Failure>) {
+    /// `rev`: a versão das pendências no pedido; as que vieram valem até ela, e uma mais nova chegada no caminho relê.
+    fn finish_assistant_messages(&mut self, seq: u64, rev: Option<u64>, result: Result<Value, Failure>, cx: &mut Context<Self>) {
         let pendings = result.as_ref().ok().map(pending::parse_pendings);
         let value = result.map_err(|e| Self::failure(&e)).and_then(|v| parse_messages(&v)).map(Rc::new);
         let before = self.assistant_ids();
         if !self.assistant.messages.finish(seq, value) { return; }
+        let read = pendings.as_ref().is_some_and(Result::is_ok);
         self.take_message_pendings(pendings);
+        if read {
+            self.assistant.pendings_read_rev = rev;
+            self.sync_assistant_pendings(cx);
+        }
         self.assistant.cursor = self.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
         self.assistant_arrived(before);
     }
@@ -677,11 +684,12 @@ impl Hangar {
         // Até a releitura dizer, o mesmo texto e anexos não saem de novo.
         self.assistant.busy.insert("send".into());
         let seq = (self.assistant.owner == sent.owner).then(|| self.assistant.messages.start());
+        let rev = self.assistant.pendings_rev;
         run(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
                 let arrived = result.as_ref().ok().and_then(|v| parse_messages(v).ok()).is_some_and(|list| list.iter().any(|m| sent.matches(m)));
-                if let Some(seq) = seq { this.finish_assistant_messages(seq, result); }
+                if let Some(seq) = seq { this.finish_assistant_messages(seq, rev, result, cx); }
                 if arrived {
                     this.assistant.notice = None;
                     this.drop_assistant_attachments(&sent.ids, window, cx);

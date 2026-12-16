@@ -90,10 +90,20 @@ fn snoozed_pending_counts_as_open_again_when_it_expires() {
     assert_eq!(store.track_pending(track("gmail:t1", "2026-12-16T09:00:00Z"), now).unwrap().1, Change::Reopened, "a pessoa escreveu de novo");
     let snoozed = store.snooze_pending(&pending.id, now + Duration::hours(21), now).unwrap();
 
+    let woke = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = woke.clone();
+    store.on_pendings_expired(move || {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert_eq!(store.next_snooze_end().unwrap(), Some(now + Duration::hours(21)));
+    store.open_pending_count(now).unwrap();
+    assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 0, "nada vencido, nada avisado");
     let later = now + Duration::days(1);
     let rev = store.pendings_rev().unwrap();
     assert_eq!(store.open_pending_count(later).unwrap(), 1, "o adiamento venceu");
     assert!(store.pendings_rev().unwrap() > rev, "vencer o adiamento é gravação de pendência");
+    assert_eq!(woke.load(std::sync::atomic::Ordering::SeqCst), 1, "o vencimento avisa as telas");
+    assert_eq!(store.next_snooze_end().unwrap(), None);
     let shown = store.pendings(&[pending.id.clone(), "nao-existe".into(), pending.id.clone()], later).unwrap();
     assert_eq!((shown.len(), shown[0].state, shown[0].snooze_until.as_deref()), (1, PendingState::Open, Some("2026-12-17T09:00:00Z")),
         "o adiamento vencido fica gravado: a rodada avisa de novo a que voltou: {snoozed:?}");
@@ -185,4 +195,29 @@ fn settings_check_the_ignored_list_and_the_hours() {
     }
     assert!(store.save_settings(Settings { pending_after_hours: 3, ..Settings::default() }, now).is_err());
     assert!(store.save_settings(Settings { pending_after_hours: 24, ..Settings::default() }, now).is_ok());
+}
+
+#[test]
+fn reopened_pending_drops_the_old_cards_and_a_hangar_session_keeps_it_open() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let reply_card = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
+    let mut first = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    first.reply_card = Some(reply_card);
+    first.session = Some("barra".into());
+    let (pending, _) = store.track_pending(first, now).unwrap();
+    assert_eq!(pending.state, PendingState::Working, "sessão no assunto de uma conversa: em andamento");
+    store.resolve_pending(&pending.id, now).unwrap();
+    let (back, change) = store.track_pending(track("slack:C1:1", "2026-12-16T10:00:00Z"), now).unwrap();
+    assert_eq!((change, back.state, back.session, back.reply_card), (Change::Reopened, PendingState::Open, None, None),
+        "a reaberta pede ação de novo, sem o cartão já usado");
+
+    let mut waiting = track("hangar:barra", "2026-12-16T09:00:00Z");
+    waiting.kind = PendingKind::Hangar;
+    waiting.source = "hangar".into();
+    waiting.session = Some("barra".into());
+    let (hangar, _) = store.track_pending(waiting.clone(), now).unwrap();
+    assert_eq!((hangar.state, hangar.session.as_deref()), (PendingState::Open, Some("barra")), "a sessão do Hangar espera o dono");
+    waiting.why = "parada há 2 h".into();
+    assert_eq!(store.track_pending(waiting, now).unwrap().0.state, PendingState::Open);
 }

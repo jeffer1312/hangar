@@ -932,6 +932,8 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
 /// `Settings::active` as telas escondem o Assistente: o selo da lista não conta cartão que ninguém vê.
 fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, bool, usize, u64), hangar_assistant::Error> {
     let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
+    // Antes do contador: o adiamento que vence agora já sai neste evento.
+    store.expire_due(chrono::Utc::now())?;
     let rev = store.pendings_rev()?;
     if !store.settings()?.active() {
         return Ok((0, running, 0, rev));

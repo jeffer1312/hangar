@@ -648,14 +648,18 @@ async fn assistant_settings_keep_what_the_put_left_out_and_overview_has_the_week
 async fn assistant_routes_serve_and_change_pendings() {
     let scene = Scene::new().await;
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    let reply = CardBody::Action {
-        integration: "slack".into(),
-        tool: "send_message".into(),
-        arguments: json!({"channel": "C1", "text": "Olho às 15h"}),
-        preview: format_arguments_preview(&json!({"channel": "C1", "text": "Olho às 15h"})),
-        config_fingerprint: "abc".into(),
+    let gh = scene.register("gh", &scene.upstream_url);
+    let draft = |text: &str| json!({"title": "Corrigir login", "text": text});
+    let action = |integration: &str, fingerprint: String| CardBody::Action {
+        integration: integration.into(),
+        tool: "create_issue".into(),
+        arguments: draft("Olho às 15h"),
+        preview: format_arguments_preview(&draft("Olho às 15h")),
+        config_fingerprint: fingerprint,
     };
-    let reply_card = store.add_message(MessageKind::Assistant, "", None, Some(reply), at()).unwrap().card.unwrap().id;
+    let fingerprint = config_fingerprint(&gh).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let reply_card = store.add_message(MessageKind::Assistant, "", None, Some(action("gh", fingerprint)), at()).unwrap().card.unwrap().id;
+    let gone = store.add_message(MessageKind::Assistant, "", None, Some(action("removida", "abc".into())), at()).unwrap().card.unwrap().id;
     let task = CardBody::Task { title: "t".into(), context: "c".into(), cwd: None, provider: None, links: Vec::new() };
     let task_card = store.add_message(MessageKind::Assistant, "", None, Some(task), at()).unwrap().card.unwrap().id;
     let track = |key: &str| hangar_assistant::Track {
@@ -691,7 +695,9 @@ async fn assistant_routes_serve_and_change_pendings() {
 
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{reply_card}/edit"), Some(json!({"text": "Olho amanhã"}))).await;
     assert_eq!((status, &card["arguments"]["text"]), (200, &json!("Olho amanhã")), "{card}");
-    assert_eq!(card["preview"], json!(format_arguments_preview(&json!({"channel": "C1", "text": "Olho amanhã"}))));
+    assert_eq!(card["preview"], json!(format_arguments_preview(&draft("Olho amanhã"))));
+    let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{gone}/edit"), Some(json!({"text": "x"}))).await;
+    assert_eq!((status, code(&body)), (409, &json!("assistant_card_stale")), "a ferramenta do cartão precisa existir: {body}");
     let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{task_card}/edit"), Some(json!({"text": "x"}))).await;
     assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "tarefa não tem rascunho");
     scene.shutdown().await;

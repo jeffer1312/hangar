@@ -495,7 +495,7 @@ impl Executor for OnlyNotes {
             let store = self.state.assistant.store(&self.state.hangar_dir).unwrap();
             let round = store.last_round().unwrap().expect("a rodada já foi aberta");
             self.state.assistant.write(&round.id, |writes| {
-                writes.noted = true;
+                writes.acted = true;
                 Ok(())
             }).unwrap();
             (attempt.on_line)(SUCCESS);

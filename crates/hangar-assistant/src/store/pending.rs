@@ -64,14 +64,13 @@ impl Store {
         check_track(&track)?;
         let at = parse_stamp(&track.at).ok_or_else(|| Error::invalid("`at` precisa ser uma data RFC 3339."))?;
         self.transaction(|tx| {
-            expire(tx, now)?;
             if !watched(&read_settings(tx)?, track.kind) {
                 return Err(Error::new(409, "assistant_pending_unwatched", "O dono desligou o acompanhamento deste tipo de pendência."));
             }
             check_card(tx, track.reply_card.as_deref(), false)?;
             check_card(tx, track.task_card.as_deref(), true)?;
             let Some(old) = by_key(tx, &track.key)? else {
-                let state = if track.session.is_some() { PendingState::Working } else { PendingState::Open };
+                let state = if works(track.kind, track.session.as_deref()) { PendingState::Working } else { PendingState::Open };
                 let pending = Pending {
                     id: hangar_core::ids::random_hex(16),
                     key: track.key.clone(),
@@ -114,15 +113,20 @@ impl Store {
             if newer {
                 next.at = stamp(at);
             }
-            next.session = track.session.or(next.session);
-            next.reply_card = track.reply_card.or(next.reply_card);
-            next.task_card = track.task_card.or(next.task_card);
             if reopen {
+                // A reaberta pede ação de novo: sessão e cartões antigos (já enviados ou iniciados) não valem mais.
+                next.session = track.session;
+                next.reply_card = track.reply_card;
+                next.task_card = track.task_card;
                 next.snooze_until = None;
                 next.resolved_reason = None;
                 next.state = PendingState::Open;
+            } else {
+                next.session = track.session.or(next.session);
+                next.reply_card = track.reply_card.or(next.reply_card);
+                next.task_card = track.task_card.or(next.task_card);
             }
-            if next.session.is_some() && next.state == PendingState::Open {
+            if next.state == PendingState::Open && works(next.kind, next.session.as_deref()) {
                 next.state = PendingState::Working;
             }
             let change = match (reopen, next == old) {
@@ -215,10 +219,12 @@ impl Store {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let found: Vec<Pending> = self.transaction(|tx| {
-            expire(tx, now)?;
-            read_bodies(tx, "SELECT body FROM pendings WHERE id IN (SELECT value FROM json_each(?1))", [serde_json::to_string(ids)?])
-        })?;
+        self.expire_due(now)?;
+        let found: Vec<Pending> = read_bodies(
+            &*self.lock()?,
+            "SELECT body FROM pendings WHERE id IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(ids)?],
+        )?;
         let mut by_id: HashMap<String, Pending> = found.into_iter().map(|p| (p.id.clone(), p)).collect();
         Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
     }
@@ -229,10 +235,12 @@ impl Store {
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn tracked_pendings(&self, now: DateTime<Utc>) -> Result<Vec<Pending>, Error> {
-        self.transaction(|tx| {
-            expire(tx, now)?;
-            read_bodies(tx, "SELECT body FROM pendings WHERE json_extract(body, '$.state') IN ('open', 'working', 'snoozed') ORDER BY seq", [])
-        })
+        self.expire_due(now)?;
+        read_bodies(
+            &*self.lock()?,
+            "SELECT body FROM pendings WHERE json_extract(body, '$.state') IN ('open', 'working', 'snoozed') ORDER BY seq",
+            [],
+        )
     }
 
     /// As últimas `limit` dispensadas pelo dono, da mais recente para a mais velha.
@@ -255,7 +263,55 @@ impl Store {
     ///
     /// `assistant_unavailable` quando o banco falha.
     pub fn open_pending_count(&self, now: DateTime<Utc>) -> Result<usize, Error> {
-        self.transaction(|tx| open_count(tx, now))
+        self.expire_due(now)?;
+        open_count(&*self.lock()?)
+    }
+
+    /// Volta a `open` o adiamento vencido: a única conta de datas das pendências, antes de cada leitura. Sem nada vencido
+    /// não abre transação de escrita. Mudou alguma, chama o aviso de `on_pendings_expired`. O `snooze_until` fica: o
+    /// pedido da rodada marca a que voltou desde a anterior para ser avisada de novo.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn expire_due(&self, now: DateTime<Utc>) -> Result<(), Error> {
+        let now = stamp(now);
+        let due: bool = self.lock()?.query_row(&format!("SELECT EXISTS(SELECT 1 {DUE})"), [&now], |row| row.get(0))?;
+        if !due {
+            return Ok(());
+        }
+        let changed = self.transaction(|tx| {
+            let changed = tx.execute(&format!("UPDATE pendings SET body = json_set(body, '$.state', 'open', '$.updated_at', ?1) WHERE id IN (SELECT id {DUE})"), [&now])?;
+            if changed > 0 {
+                bump(tx)?;
+            }
+            Ok(changed)
+        })?;
+        if changed > 0
+            && let Some(notify) = self.expired.get()
+        {
+            notify();
+        }
+        Ok(())
+    }
+
+    /// O aviso que o vencimento de um adiamento dá a quem mostra as pendências.
+    pub fn on_pendings_expired(&self, notify: impl Fn() + Send + Sync + 'static) {
+        let _ = self.expired.set(Box::new(notify));
+    }
+
+    /// O próximo fim de adiamento, para acordar nele mesmo sem leitura.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn next_snooze_end(&self) -> Result<Option<DateTime<Utc>>, Error> {
+        let next: Option<String> = self.lock()?.query_row(
+            "SELECT MIN(json_extract(body, '$.snooze_until')) FROM pendings WHERE json_extract(body, '$.state') = 'snoozed'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(next.as_deref().and_then(parse_stamp))
     }
 
     /// Sobe a cada gravação de pendência (`ListEvent::pendings_rev`).
@@ -280,10 +336,9 @@ impl Store {
     }
 }
 
-/// As `open` depois de vencer os adiamentos.
-pub(super) fn open_count(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Error> {
-    expire(tx, now)?;
-    let count: i64 = tx.query_row("SELECT COUNT(*) FROM pendings WHERE json_extract(body, '$.state') = 'open'", [], |row| row.get(0))?;
+/// As `open`; quem chama vence os adiamentos antes (`Store::expire_due`).
+pub(super) fn open_count(connection: &Connection) -> Result<usize, Error> {
+    let count: i64 = connection.query_row("SELECT COUNT(*) FROM pendings WHERE json_extract(body, '$.state') = 'open'", [], |row| row.get(0))?;
     Ok(usize::try_from(count).unwrap_or_default())
 }
 
@@ -331,20 +386,8 @@ pub(super) fn card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>
     Ok(())
 }
 
-/// O adiamento vencido volta a `open`: a única conta de datas das pendências, antes de cada leitura. O `snooze_until`
-/// fica: o pedido da rodada marca a que voltou desde a anterior para ser avisada de novo. O `stamp` grava em UTC até o
-/// segundo, e a comparação de texto vale como a de datas.
-fn expire(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<(), Error> {
-    let changed = tx.execute(
-        "UPDATE pendings SET body = json_set(body, '$.state', 'open', '$.updated_at', ?1)
-        WHERE json_extract(body, '$.state') = 'snoozed' AND json_extract(body, '$.snooze_until') <= ?1",
-        [stamp(now)],
-    )?;
-    if changed > 0 {
-        bump(tx)?;
-    }
-    Ok(())
-}
+/// O adiamento vencido; o `stamp` grava em UTC até o segundo, e a comparação de texto vale como a de datas.
+const DUE: &str = "FROM pendings WHERE json_extract(body, '$.state') = 'snoozed' AND json_extract(body, '$.snooze_until') <= ?1";
 
 fn bump(tx: &Transaction<'_>) -> Result<(), Error> {
     tx.execute(
@@ -352,6 +395,12 @@ fn bump(tx: &Transaction<'_>) -> Result<(), Error> {
         [REV_MARK],
     )?;
     Ok(())
+}
+
+/// Em andamento só quando uma sessão trabalha no assunto. Na pendência do Hangar a sessão é a que espera o dono: segue
+/// aberta, e a tela oferece abri-la.
+fn works(kind: PendingKind, session: Option<&str>) -> bool {
+    session.is_some() && kind != PendingKind::Hangar
 }
 
 fn watched(settings: &Settings, kind: PendingKind) -> bool {

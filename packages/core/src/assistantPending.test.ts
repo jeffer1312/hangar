@@ -19,6 +19,12 @@ it('a pílula segue os cartões abertos; cartão já usado ou pendência fora de
   expect(assistantPendingPill(pending({ kind: 'hangar', session: 'PM-1' }), undefined, undefined)).toEqual({ kind: 'session', session: 'PM-1' });
   expect(assistantPendingPill(pending({ reply_card: 'c1' }), { ...reply, state: 'sent' } as AssistantCard, undefined)).toBeNull();
   expect(assistantPendingPill(pending({ reply_card: 'c1', state: 'working' }), reply, undefined)).toBeNull();
+  // A tarefa iniciada some da conversa: a linha em andamento leva à sessão dela.
+  const started = { ...task, state: 'started', session: 'PM-9' } as AssistantCard;
+  expect(assistantPendingPill(pending({ task_card: 'c2', state: 'working', session: 'PM-9' }), undefined, started)).toEqual({ kind: 'session', session: 'PM-9' });
+  expect(assistantPendingPill(pending({ task_card: 'c2', state: 'working' }), undefined, { ...task, state: 'started' } as AssistantCard)).toBeNull();
+  // A pendência reaberta vem sem os cartões: no Hangar com sessão, Abrir sessão.
+  expect(assistantPendingPill(pending({ kind: 'hangar', session: 'PM-3' }), undefined, undefined)).toEqual({ kind: 'session', session: 'PM-3' });
 });
 
 it('o estado sem pílula: verde em andamento e resolvida, apagado no adiamento com a volta formatada', () => {

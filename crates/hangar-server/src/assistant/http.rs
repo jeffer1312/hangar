@@ -134,8 +134,13 @@ async fn handle(routes: &Routes, req: Request) -> Result<Value, Error> {
             }
             let Edit { text } = body(req).await?;
             let id = (*id).to_owned();
+            let schema = edit_schema(routes, &id).await?;
             let card = with_store(st, move |store| {
                 store.edit_action_card(&id, &text, |arguments| {
+                    // A mesma conferência da proposta: o texto editado precisa caber na ferramenta.
+                    if let (Some(schema), Some(fields)) = (&schema, arguments.as_object()) {
+                        super::mcp::check_schema(schema, fields).map_err(|e| Error::invalid(format!("O texto não serve para a ferramenta: {e}")))?;
+                    }
                     super::mcp::checked_preview(arguments).map_err(|()| Error::invalid("O texto ficou grande demais para a prévia do cartão."))
                 })
             })
@@ -512,6 +517,22 @@ impl Answer {
 
 /// O que o `config_fingerprint` não cobre também se confere: ligada, sem restrição de projeto (o Assistente
 /// não roda dentro de um), a ferramenta ainda existe e a política ainda deixa escrever. Nada sai daqui.
+/// O `input_schema` da ferramenta do cartão de ação aberto, pela mesma admissão do Aprovar (`assistant_card_stale` ou
+/// `assistant_unavailable` quando não dá). Cartão de tarefa, já usado ou do Hangar: `None`, e o banco decide.
+async fn edit_schema(routes: &Routes, id: &str) -> Result<Option<Value>, Error> {
+    let card = {
+        let id = id.to_owned();
+        with_store(&routes.st, move |store| store.card(&id)).await?
+    };
+    match card.body {
+        CardBody::Action { integration, tool, config_fingerprint, .. } if card.state == CardState::Open && integration != super::mcp::HANGAR => {
+            let (_, tool, _) = admission(&routes.st, &routes.api, &integration, &tool, &config_fingerprint).await?;
+            Ok(Some(tool.input_schema))
+        }
+        _ => Ok(None),
+    }
+}
+
 async fn admission(st: &AppState, api: &Router, integration: &str, tool: &str, proposed: &str)
     -> Result<(IntegrationConfig, DiscoveredTool, [u8; 32]), Error> {
     let stale = |what: &str| Error::new(409, "assistant_card_stale", format!("{what} depois da proposta; nada foi enviado"));

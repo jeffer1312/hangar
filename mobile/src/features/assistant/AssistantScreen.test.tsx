@@ -660,3 +660,16 @@ it('a revisão das pendências que sobe no evento relê as das mensagens carrega
   await until(() => expect(host.textContent).toContain(m.assistant_pending_resolved()));
   expect(new URL(String(calls('/api/assistant/pendings')[0][0])).searchParams.get('ids')).toBe('p1,p3,p4');
 });
+
+it('a pendência em andamento pela tarefa iniciada leva à sessão, já que o cartão da tarefa não aparece solto', async () => {
+  withPendings();
+  const started = { ...job, state: 'started', session: 'PM-9' };
+  messages = summary.map((x) => (x.id === 'c4' ? { ...x, card: started } : x));
+  routes['GET /api/assistant/messages'] = () => json({ messages, pendings: pendList().map((p) => (p.id === 'p1' ? { ...p, state: 'working', session: 'PM-9' } : p)) });
+  await mount(); await pendingsShown();
+  expect(host.textContent).not.toContain(m.assistant_task_tag());
+  const open = buttons(m.assistant_open_session());
+  expect(open).toHaveLength(2);
+  await act(async () => open[0].click());
+  expect(h.push).toHaveBeenCalledWith('/s/casa/PM-9');
+});

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -46,6 +46,8 @@ static RECOVERED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 pub struct Store {
     connection: Mutex<Connection>,
+    /// O aviso do vencimento de adiamento (`Store::on_pendings_expired`).
+    expired: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Store {
@@ -104,6 +106,7 @@ impl Store {
         }
         let store = Self {
             connection: Mutex::new(connection),
+            expired: OnceLock::new(),
         };
         if !recovered.contains(path) {
             store.recover(Utc::now())?;
@@ -180,10 +183,14 @@ impl Store {
     /// O único caminho de gravação de mensagem nova.
     fn insert(&self, mut message: Message, now: DateTime<Utc>) -> Result<Message, Error> {
         check_message(&message)?;
+        let quiet = message.kind == MessageKind::Quiet;
+        if quiet {
+            self.expire_due(now)?;
+        }
         self.transaction(move |tx| {
             pending::check_cited(tx, &message.pendings, &message.filtered)?;
-            if message.kind == MessageKind::Quiet {
-                message.open_pendings = Some(u32::try_from(pending::open_count(tx, now)?).unwrap_or(u32::MAX));
+            if quiet {
+                message.open_pendings = Some(u32::try_from(pending::open_count(tx)?).unwrap_or(u32::MAX));
             }
             insert_row(tx, &message)?;
             Ok(message)

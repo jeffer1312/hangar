@@ -37,9 +37,13 @@ pub(super) fn day_time(at: &str, today: chrono::NaiveDate) -> Option<String> {
 }
 
 /// `reply`/`task`: o cartão existe na conversa e ainda está aberto.
-pub(super) fn row_end(pending: &Pending, reply: bool, task: bool) -> RowEnd {
+/// `started`: a sessão que o Iniciar da tarefa abriu; em andamento com ela, "Abrir sessão" leva até lá.
+pub(super) fn row_end(pending: &Pending, reply: bool, task: bool, started: Option<String>) -> RowEnd {
     match pending.state {
-        PendingState::Working => RowEnd::State { text: tr("assistant_pending_working"), done: true },
+        PendingState::Working => match started {
+            Some(session) => RowEnd::Session(session),
+            None => RowEnd::State { text: tr("assistant_pending_working"), done: true },
+        },
         PendingState::Resolved => RowEnd::State { text: tr("assistant_pending_resolved"), done: true },
         PendingState::Dismissed => RowEnd::State { text: tr("assistant_pending_dismissed"), done: false },
         PendingState::Snoozed => RowEnd::State {
@@ -156,7 +160,9 @@ impl Hangar {
         let key = format!("{message}#p:{}", pending.id);
         let state = pending.state;
         let usable = |id: &Option<String>| id.as_deref().and_then(|id| feed.card(id)).is_some_and(card_open);
-        let end = row_end(pending, usable(&pending.reply_card), usable(&pending.task_card));
+        let started = pending.task_card.as_deref().and_then(|id| feed.card(id))
+            .filter(|card| card.state == CardState::Started).and_then(|card| card.session.clone()).filter(|s| !s.is_empty());
+        let end = row_end(pending, usable(&pending.reply_card), usable(&pending.task_card), started);
         let linked = matches!(state, PendingState::Open | PendingState::Snoozed);
         let expanded = linked && self.assistant.cited_open.contains(&key);
         let toggle = |key: &str| { let key = key.to_owned(); cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.toggle_pending(key.clone(), cx)) };
@@ -355,9 +361,8 @@ impl Hangar {
     pub(super) fn sync_assistant_pendings(&mut self, cx: &mut Context<Self>) {
         let a = &mut self.assistant;
         if !a.open || a.pendings_rev.is_none() || a.pendings_read_rev == a.pendings_rev { return; }
-        let first = a.pendings_read_rev.is_none();
         a.pendings_read_rev = a.pendings_rev;
-        if !first { self.reload_assistant_pendings(cx); }
+        self.reload_assistant_pendings(cx);
     }
 
     /// Relê as pendências que as mensagens carregadas mostram: o estado delas muda sem mensagem nova.
@@ -484,19 +489,20 @@ mod tests {
     fn assistant_pending_row_end_follows_cards_and_state() {
         let mut p = pending("a", PendingKind::Waiting, PendingState::Open);
         p.task_card = Some("t".into());
-        assert_eq!(row_end(&p, true, true), RowEnd::View);
-        assert_eq!(row_end(&p, true, false), RowEnd::Reply { draft: false });
-        assert_eq!(row_end(&p, false, true), RowEnd::Start("t".into()));
+        assert_eq!(row_end(&p, true, true, None), RowEnd::View);
+        assert_eq!(row_end(&p, true, false, None), RowEnd::Reply { draft: false });
+        assert_eq!(row_end(&p, false, true, None), RowEnd::Start("t".into()));
         p.kind = PendingKind::Promised;
-        assert_eq!(row_end(&p, true, false), RowEnd::Reply { draft: true }, "promessa: Rascunhar");
+        assert_eq!(row_end(&p, true, false, None), RowEnd::Reply { draft: true }, "promessa: Rascunhar");
         let mut h = pending("h", PendingKind::Hangar, PendingState::Open);
         h.session = Some("casa::filtro-datas".into());
-        assert_eq!(row_end(&h, false, false), RowEnd::Session("casa::filtro-datas".into()));
+        assert_eq!(row_end(&h, false, false, None), RowEnd::Session("casa::filtro-datas".into()));
         h.state = PendingState::Working;
-        assert_eq!(row_end(&h, false, false), RowEnd::State { text: tr("assistant_pending_working"), done: true });
+        assert_eq!(row_end(&h, false, false, None), RowEnd::State { text: tr("assistant_pending_working"), done: true });
+        assert_eq!(row_end(&h, false, false, Some("video-yuri".into())), RowEnd::Session("video-yuri".into()), "a tarefa iniciada leva à sessão");
         h.state = PendingState::Dismissed;
-        assert_eq!(row_end(&h, false, false), RowEnd::State { text: tr("assistant_pending_dismissed"), done: false });
-        assert_eq!(row_end(&pending("x", PendingKind::Waiting, PendingState::Open), false, false), RowEnd::Nothing);
+        assert_eq!(row_end(&h, false, false, None), RowEnd::State { text: tr("assistant_pending_dismissed"), done: false });
+        assert_eq!(row_end(&pending("x", PendingKind::Waiting, PendingState::Open), false, false, None), RowEnd::Nothing);
     }
 
     #[test]

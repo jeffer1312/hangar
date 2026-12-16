@@ -17,8 +17,12 @@ const openCard = (card: AssistantCard | undefined, type: AssistantCard['type']) 
 
 export type AssistantPendingPill =
   | { kind: 'view' } | { kind: 'reply' } | { kind: 'start'; card: AssistantCard } | { kind: 'session'; session: string };
-/** A pílula da linha, só na pendência aberta: Ver (resposta e tarefa), Responder, Iniciar ou, no Hangar sem cartão, Abrir sessão. */
+/** A pílula da linha. Aberta: Ver (resposta e tarefa), Responder, Iniciar ou, no Hangar sem cartão, Abrir sessão. Em andamento
+ * pela tarefa que o dono iniciou: Abrir sessão, porque o cartão dela não aparece mais solto na conversa. */
 export function assistantPendingPill(p: AssistantPending, reply: AssistantCard | undefined, task: AssistantCard | undefined): AssistantPendingPill | null {
+  if (p.state === 'working') {
+    return task?.type === 'task' && task.state === 'started' && task.session ? { kind: 'session', session: task.session } : null;
+  }
   if (p.state !== 'open') return null;
   const r = openCard(reply, 'action');
   const t = openCard(task, 'task');

@@ -332,7 +332,13 @@ impl Handler {
             "assistant_pending_track" => {
                 let track: Track = parse(raw)?;
                 self.check_source(&track.source).await?;
-                let (pending, change) = self.in_round(round, move |store, _, _| store.track_pending(track, Utc::now())).await?;
+                let (pending, change) = self
+                    .in_round(round, move |store, _, writes| {
+                        let tracked = store.track_pending(track, Utc::now())?;
+                        writes.acted |= matches!(tracked.1, Change::New | Change::Reopened);
+                        Ok(tracked)
+                    })
+                    .await?;
                 if change != Change::Unchanged {
                     self.st.assistant.mark_pendings_changed();
                 }
@@ -381,7 +387,7 @@ impl Handler {
                 let note = self
                     .in_round(round, move |store, _, writes| {
                         let note = store.add_note(&a.note, Utc::now())?;
-                        writes.noted = true;
+                        writes.acted = true;
                         Ok(note)
                     })
                     .await?;
@@ -558,7 +564,7 @@ fn find(config: &IntegrationConfig, tools: Vec<DiscoveredTool>, name: &str) -> R
 /// Confere os argumentos contra o `input_schema` no primeiro nível: obrigatórios, campo a mais quando o
 /// schema o proíbe, tipo e `enum` de cada campo.
 // ponytail: não desce em objeto aninhado nem lê `$ref`/`oneOf`; o servidor externo valida de novo no envio.
-fn check_schema(schema: &Value, args: &Map<String, Value>) -> Result<(), String> {
+pub(crate) fn check_schema(schema: &Value, args: &Map<String, Value>) -> Result<(), String> {
     for name in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         if !args.contains_key(name) {
             return Err(format!("falta o campo obrigatório '{name}'"));

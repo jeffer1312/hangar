@@ -131,7 +131,7 @@ export function getAssistantMessages(server: Server, opts: { before?: string; af
   const qs = query.toString();
   return apiFetchForServer<{ messages: AssistantMessage[]; pendings?: AssistantPending[] }>(server, `${root}/messages${qs ? `?${qs}` : ''}`);
 }
-/** As pendências pedidas pelo id (as que não existem ficam de fora); sem ids, as abertas. Servidor antigo: 404. */
+/** As pendências pedidas pelo id (as que não existem ficam de fora); sem ids o servidor responde 400. Servidor antigo: 404. */
 export function getAssistantPendings(server: Server, ids?: readonly string[]) {
   const qs = ids?.length ? `?ids=${ids.map(encodeURIComponent).join(',')}` : '';
   return apiFetchForServer<{ pendings: AssistantPending[] }>(server, `${root}/pendings${qs}`);
@@ -144,7 +144,7 @@ export const resolveAssistantPending = (server: Server, id: string) =>
  * nova da pessoa reabre antes. */
 export const snoozeAssistantPending = (server: Server, id: string, until: 'tomorrow' | 'week') =>
   apiFetchForServer<AssistantPending>(server, pendingPath(id, 'snooze'), json('POST', { until }));
-/** "Não me avise disso": não volta nem com mensagem nova, e vira uma linha nas instruções do dono quando cabe. */
+/** "Não me avise disso": não volta nem com mensagem nova, e a rodada passa a listar o assunto entre os dispensados. */
 export const muteAssistantPending = (server: Server, id: string) =>
   apiFetchForServer<AssistantPending>(server, pendingPath(id, 'mute'), { method: 'POST' });
 /** Troca o texto da resposta de um cartão de ação aberto; o servidor monta a `preview` de novo. */

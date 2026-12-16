@@ -193,7 +193,7 @@ pub async fn run_round(
     let mut writes = st.assistant.end_round(&round.id).unwrap_or_default();
     let end = now + chrono::Duration::from_std(clock.elapsed()).unwrap_or_default();
     // Decidido pelo que a rodada deixou na conversa, já no banco: sem nada dela, "nada novo" ou o que não leu.
-    let quiet = (matches!(outcome, Outcome::Done) && !writes.noted).then(|| unwritten(&writes));
+    let quiet = (matches!(outcome, Outcome::Done) && !writes.acted).then(|| unwritten(&writes));
     let (status, note) = match outcome {
         Outcome::Done => (RoundStatus::Done, None),
         Outcome::Limited => (RoundStatus::Limited, Some((MessageKind::System,
@@ -574,6 +574,36 @@ impl Host for ServerHost {
     }
 }
 
+/// Teto da espera pelo próximo fim de adiamento: o relógio da máquina pode mudar no meio.
+const SNOOZE_WAIT_MAX: Duration = Duration::from_secs(60 * 60);
+const SNOOZE_RETRY: Duration = Duration::from_secs(60);
+
+/// O adiamento vence mesmo sem ninguém ler as pendências: acorda no próximo `snooze_until` e roda o vencimento, que
+/// avisa as telas. Uma pendência que muda (outro adiamento) refaz a conta.
+async fn wake_snoozed(st: Arc<AppState>, store: Arc<Store>) {
+    let mut changed = st.assistant.pendings_changed();
+    loop {
+        let read = store.clone();
+        let wait = match blocking(move || read.next_snooze_end()).await {
+            Ok(next) => next.map_or(SNOOZE_WAIT_MAX, |at| (at - Utc::now()).to_std().unwrap_or_default().min(SNOOZE_WAIT_MAX)),
+            Err(error) => {
+                tracing::warn!(code = "assistant_snooze_wake_failed", detail = ?error.detail, "próximo fim de adiamento ilegível; tenta de novo depois");
+                SNOOZE_WAIT_MAX
+            }
+        };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            _ = changed.changed() => continue,
+        }
+        let expire = store.clone();
+        if let Err(error) = blocking(move || expire.expire_due(Utc::now())).await {
+            tracing::warn!(code = "assistant_snooze_wake_failed", detail = ?error.detail, "adiamento vencido não voltou a aberto");
+            // O vencido segue no passado: sem a pausa, a volta seguinte tentaria na hora, sem fim.
+            tokio::time::sleep(SNOOZE_RETRY).await;
+        }
+    }
+}
+
 /// Espera entre as tentativas de abrir o banco na subida: começa em 5 s e dobra até 5 min.
 const OPEN_RETRY_FIRST: Duration = Duration::from_secs(5);
 const OPEN_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
@@ -594,6 +624,7 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 }
             }
         };
+        tokio::spawn(wake_snoozed(st.clone(), store.clone()));
         let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
         let (handle, dispatcher) = Dispatcher::new(store, host);
         let _ = st.assistant.dispatch.set(handle);

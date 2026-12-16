@@ -90,8 +90,9 @@ pub struct RoundWrites {
     pub read_failures: Vec<(String, String)>,
     /// As tools do Hangar que agiram direto (`Round::actions`).
     pub actions: Vec<RoundCall>,
-    /// Gravou nota (`assistant_remember`): a nota não é mensagem da conversa, e a rodada não vira "nada novo".
-    pub noted: bool,
+    /// Gravou fora da conversa (nota, pendência nova ou reaberta, ação direta do Hangar): a rodada não vira "nada novo"
+    /// mesmo sem mensagem dela.
+    pub acted: bool,
 }
 
 struct Grant {
@@ -106,7 +107,7 @@ pub struct Assistant {
     store: OnceLock<Arc<Store>>,
     rounds: Mutex<HashMap<String, Grant>>,
     changed: watch::Sender<u64>,
-    pendings: watch::Sender<u64>,
+    pendings: Arc<watch::Sender<u64>>,
     /// Muda a cada `stop_round`; a rodada em curso para quando ele muda.
     stop: watch::Sender<u64>,
     dispatch: OnceLock<DispatchHandle>,
@@ -118,7 +119,7 @@ impl Default for Assistant {
             store: OnceLock::new(),
             rounds: Mutex::default(),
             changed: watch::Sender::new(0),
-            pendings: watch::Sender::new(0),
+            pendings: Arc::new(watch::Sender::new(0)),
             stop: watch::Sender::new(0),
             dispatch: OnceLock::new(),
         }
@@ -172,6 +173,8 @@ impl Assistant {
             return Ok(store.clone());
         }
         let opened = Arc::new(Store::open(&store_path(hangar_dir))?);
+        let pendings = self.pendings.clone();
+        opened.on_pendings_expired(move || pendings.send_modify(|n| *n = n.wrapping_add(1)));
         Ok(self.store.get_or_init(|| opened).clone())
     }
 
@@ -243,6 +246,7 @@ impl Assistant {
         let Some(slot) = self.slot(round_id) else { return };
         if let Some(writes) = lock(&slot).as_mut() {
             writes.actions.push(call);
+            writes.acted = true;
         }
         self.mark_changed();
     }
