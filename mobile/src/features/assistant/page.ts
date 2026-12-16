@@ -1,8 +1,9 @@
 import {
   assistantSettingsBody, errorText, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
-  type AssistantPlace, type AssistantSettings,
+  type AssistantPlace, type AssistantSettings, type AssistantSettingsInput,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import { taskWeekdays } from '../scheduledTasks/TaskRow';
 import { hhmm } from './model';
 
@@ -65,13 +66,32 @@ export function activityLine(a: AssistantActivity, appName: (id: string) => stri
   return { lead: m.assistant_page_act_quiet(), sep: dot, rest: read ? m.assistant_page_act_read({ what: read }) : '', hi: false };
 }
 
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+/** A data, quantos dias ela está de hoje (negativo no passado) e a hora "HH:MM"; `null` com data torta. */
+export function relativeDayTime(at: string, now = new Date()): { date: Date; days: number; time: string } | null {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return null;
+  // Arredonda: a troca de horário de verão deixa um dia com 23 ou 25 horas.
+  return { date, days: Math.round((startOfDay(date) - startOfDay(now)) / 86_400_000), time: hhmm(date) };
+}
+
 /** "11:00" hoje, "ontem", ou o dia da semana. */
 export function activityTime(at: string, now = new Date()): string {
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return '';
-  if (sameDay(d, now)) return hhmm(d);
-  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
-  return sameDay(d, yesterday) ? m.assistant_page_yesterday() : weekdayName(d.getDay());
+  const r = relativeDayTime(at, now);
+  if (!r) return '';
+  if (r.days === 0) return r.time;
+  return r.days === -1 ? m.assistant_page_yesterday() : weekdayName(r.date.getDay());
+}
+
+/** O quando da pendência: "14:12" hoje, "ontem 14:12", "amanhã 09:00", "seg 14:12" na semana; mais longe, dia e mês. */
+export function pendingWhen(at: string, now = new Date()): string {
+  const r = relativeDayTime(at, now);
+  if (!r) return '';
+  if (r.days === 0) return r.time;
+  if (r.days === -1) return m.assistant_pending_when_yesterday({ time: r.time });
+  if (r.days === 1) return m.assistant_pending_when_tomorrow({ time: r.time });
+  if (Math.abs(r.days) < 7) return `${weekdayName(r.date.getDay())} ${r.time}`;
+  return r.date.toLocaleDateString(getLocale(), { day: '2-digit', month: '2-digit' });
 }
 
 type DayKey = Exclude<keyof AssistantDay, 'date'>;
@@ -107,11 +127,13 @@ export async function turnOffAssistant(found: AssistantDiscovery): Promise<void>
   if (failed.length) throw new Error(m.assistant_page_off_failed({ machines: failed.join(', ') }));
 }
 
+// Da máquina, não da configuração: o Beta e as notas ficam onde estão, e ligar é a própria troca.
+const NOT_CARRIED = new Set(['beta', 'notes', 'enabled', 'enabled_at', 'configured']);
 /** Troca de máquina: Beta ligado na escolhida se preciso, desliga a dona e liga a escolhida com a configuração dela. */
 export async function moveAssistant(from: AssistantPlace, settings: AssistantSettings, to: AssistantPlace): Promise<void> {
-  const carry = { times: settings.times, weekdays: settings.weekdays, model: settings.model, budget_usd: settings.budget_usd,
-    ...(settings.instructions !== undefined ? { instructions: settings.instructions } : {}),
-    ...(settings.excluded_integrations !== undefined ? { excluded_integrations: settings.excluded_integrations } : {}) };
+  // Leva o que a escolhida também conhece: campo que ela não tem seria recusado.
+  const carry = Object.fromEntries(Object.entries(settings)
+    .filter(([k, v]) => v !== undefined && !NOT_CARRIED.has(k) && k in to.status.settings)) as AssistantSettingsInput;
   // Fora do Beta a escolhida não roda: liga antes, e a falha aqui ainda não mexeu em nada.
   if (to.status.settings.beta !== true) await putAssistantBeta(to.server, true);
   // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.

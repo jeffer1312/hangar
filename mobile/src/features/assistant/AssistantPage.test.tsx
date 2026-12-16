@@ -12,8 +12,13 @@ vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, navigate: h.na
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: h.ok, erro: h.erro } }));
-// O nome dos dias vem da lista de tarefas, que traz o menu nativo.
-vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
+// O menu nativo vira os filhos e um botão por ação (o "Avisar depois de" escolhe por ele).
+vi.mock('@react-native-menu/menu', () => ({
+  MenuView: ({ children, actions, onPressAction }: { children: ReactNode; actions: { id: string; title: string; state?: string }[];
+    onPressAction: (event: { nativeEvent: { event: string } }) => void }) => createElement('div', null, children,
+    ...actions.map((a) => createElement('button', { key: a.id, 'data-action': a.id, 'data-state': a.state,
+      onClick: () => onPressAction({ nativeEvent: { event: a.id } }) }, a.title))),
+}));
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
 vi.mock('../../stores/sessions', () => ({
   useSessions: Object.assign((pick: (s: { rows: unknown[] }) => unknown) => pick({ rows: [] }), { getState: () => ({ retain: () => () => {} }) }),
@@ -300,4 +305,44 @@ it('máquina anterior à API 48 (sem `instructions`) recebe a configuração int
   await act(async () => find(m.assistant_page_master())!.click());
   await until(() => expect(checked(m.assistant_page_master())).toBe('false'));
   expect(sent('casa.test', '/api/assistant/settings', 'PUT').at(-1)).toEqual({ ...full, enabled: false });
+});
+
+it('o que ele acompanha: interruptores, horas e a lista do que ignorar gravam só o campo mudado', async () => {
+  states['casa.test'].settings = { ...baseSettings(), watch_waiting: true, watch_promised: true, watch_hangar: true, pending_after_hours: 4,
+    ignored: ['#alertas'] };
+  await mount(); await opened();
+  await until(() => expect(host.textContent).toContain(m.assistant_watch_title()));
+  expect(checked(m.assistant_watch_promised())).toBe('true');
+  await act(async () => find(m.assistant_watch_promised())!.click());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([{ watch_promised: false }]));
+  expect(checked(m.assistant_watch_promised())).toBe('false');
+
+  expect(host.querySelector('[data-action="4"]')?.getAttribute('data-state')).toBe('on');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-action="8"]')!.click());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT').at(-1)).toEqual({ pending_after_hours: 8 }));
+  expect(host.querySelector('[data-action="8"]')?.getAttribute('data-state')).toBe('on');
+
+  await type(m.assistant_watch_ignore_placeholder(), '  @bot alerta ');
+  await act(async () => find(m.assistant_watch_ignore_add())!.click());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT').at(-1)).toEqual({ ignored: ['#alertas', '@bot alerta'] }));
+  // Repetido, sem olhar maiúsculas, não grava de novo.
+  const puts = sent('casa.test', '/api/assistant/settings', 'PUT').length;
+  await type(m.assistant_watch_ignore_placeholder(), '#ALERTAS');
+  await act(async () => find(m.assistant_watch_ignore_add())!.click());
+  expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toHaveLength(puts);
+  await act(async () => find(m.assistant_watch_ignore_remove({ name: '#alertas' }))!.click());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT').at(-1)).toEqual({ ignored: ['@bot alerta'] }));
+});
+
+it('servidor sem o que ele acompanha não mostra a seção; a gravação que falha volta o interruptor', async () => {
+  await mount(); await opened();
+  expect(host.textContent).not.toContain(m.assistant_watch_title());
+  await act(async () => root.unmount());
+  host = document.createElement('div'); root = createRoot(host);
+  states['casa.test'].settings = { ...baseSettings(), watch_waiting: true, watch_promised: true, watch_hangar: true, pending_after_hours: 4, ignored: [] };
+  failPut('casa.test');
+  await mount(); await opened();
+  await act(async () => find(m.assistant_watch_hangar())!.click());
+  await until(() => expect(checked(m.assistant_watch_hangar())).toBe('true'));
+  await until(() => expect(host.textContent).toContain(m.assistant_page_save_failed({ error: 'boom' })));
 });

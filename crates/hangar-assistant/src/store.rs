@@ -7,9 +7,13 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use hangar_api::assistant::{
-    Card, CardBody, CardState, MAX_ATTACHMENTS, MAX_INSTRUCTIONS, Message, MessageKind, Note, Round, RoundCall, RoundStatus,
-    RoundTrigger, Settings,
+    Card, CardBody, CardState, Filtered, IGNORED_ITEM_MAX, editable_field, IGNORED_MAX, MAX_ATTACHMENTS, MAX_INSTRUCTIONS, Message, MessageKind,
+    Note, PENDING_AFTER_HOURS, Round, RoundCall, RoundStatus, RoundTrigger, Settings,
 };
+
+mod pending;
+
+pub use pending::{Change, Track};
 
 /// O que só o fim da rodada sabe: as tools do Hangar que agiram direto e o gasto informado pelo `claude -p`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -80,6 +84,10 @@ impl Store {
                 CREATE TABLE IF NOT EXISTS rounds (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, started INTEGER NOT NULL, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS pendings (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
+                CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
+                CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
                 CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;",
             )?;
@@ -104,7 +112,8 @@ impl Store {
         Ok(store)
     }
 
-    /// Grava uma mensagem; o cartão dela nasce `open`. Texto vazio só com cartão.
+    /// Grava uma mensagem; o cartão dela nasce `open`. Texto vazio só com cartão. A linha "nada novo" (`Quiet`) leva as
+    /// pendências que seguem abertas (`Message::open_pendings`).
     ///
     /// # Errors
     ///
@@ -117,21 +126,30 @@ impl Store {
         card: Option<CardBody>,
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
-        self.insert_message(kind, text, round, card, false, now)
+        self.insert(new_message(kind, text, round, card, false, now), now)
     }
 
-    /// Grava o resumo da manhã: mensagem do Assistente marcada `summary`.
+    /// O `assistant_post`: texto, resumo da manhã (`summary`), as pendências que ele mostra e o que a rodada deixou de
+    /// fora. Texto vazio só com pendência.
     ///
     /// # Errors
     ///
-    /// `assistant_invalid` para texto vazio ou acima de 32 KiB.
-    pub fn add_summary(
+    /// `assistant_invalid` para texto fora dos limites ou listas grandes demais; `assistant_pending_not_found` (404)
+    /// para pendência que não existe.
+    pub fn add_post(
         &self,
         text: &str,
         round: Option<&str>,
+        summary: bool,
+        pendings: Vec<String>,
+        filtered: Vec<Filtered>,
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
-        self.insert_message(MessageKind::Assistant, text, round, None, true, now)
+        let mut message = new_message(MessageKind::Assistant, text, round, None, summary, now);
+        let mut seen = BTreeSet::new();
+        message.pendings = pendings.into_iter().filter(|id| seen.insert(id.clone())).collect();
+        message.filtered = filtered;
+        self.insert(message, now)
     }
 
     /// Mensagem do dono, com os anexos já conferidos pela rota (`POST /api/assistant/uploads`). Texto vazio só
@@ -156,24 +174,17 @@ impl Store {
         }
         let mut message = new_message(MessageKind::Owner, text, None, None, false, now);
         message.attachments = attachments;
-        self.insert(message)
+        self.insert(message, now)
     }
 
-    fn insert_message(
-        &self,
-        kind: MessageKind,
-        text: &str,
-        round: Option<&str>,
-        card: Option<CardBody>,
-        summary: bool,
-        now: DateTime<Utc>,
-    ) -> Result<Message, Error> {
-        self.insert(new_message(kind, text, round, card, summary, now))
-    }
-
-    fn insert(&self, message: Message) -> Result<Message, Error> {
+    /// O único caminho de gravação de mensagem nova.
+    fn insert(&self, mut message: Message, now: DateTime<Utc>) -> Result<Message, Error> {
         check_message(&message)?;
         self.transaction(move |tx| {
+            pending::check_cited(tx, &message.pendings, &message.filtered)?;
+            if message.kind == MessageKind::Quiet {
+                message.open_pendings = Some(u32::try_from(pending::open_count(tx, now)?).unwrap_or(u32::MAX));
+            }
             insert_row(tx, &message)?;
             Ok(message)
         })
@@ -216,6 +227,20 @@ impl Store {
         )
     }
 
+    /// A rodada deixou mensagem na conversa (post, cartão, linha de ação direta): sem nenhuma, ela vira "nada novo".
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn round_wrote(&self, round: &str) -> Result<bool, Error> {
+        let connection = self.lock()?;
+        Ok(connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE json_extract(body, '$.round') = ?1)",
+            [round],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Quantos cartões estão `open`, pelo índice `messages_card_state`, sem ler as mensagens.
     ///
     /// # Errors
@@ -255,11 +280,7 @@ impl Store {
     /// `assistant_not_found` para cartão inexistente.
     pub fn card(&self, id: &str) -> Result<Card, Error> {
         let connection = self.lock()?;
-        let body: String = connection
-            .query_row("SELECT body FROM messages WHERE card_id=?1", [id], |row| row.get(0))
-            .optional()?
-            .ok_or_else(|| Error::missing("O cartão"))?;
-        parse::<Message>(&body)?.card.ok_or_else(|| Error::missing("O cartão"))
+        card_message(&connection, id)?.card.ok_or_else(|| Error::missing("O cartão"))
     }
 
     /// `open` → `started` (tarefa) | `approved` (ação) | `hidden`; `approved` → `sent` | `uncertain` |
@@ -300,23 +321,52 @@ impl Store {
         session: Option<&str>,
     ) -> Result<Card, Error> {
         self.transaction(|tx| {
-            let mut message: Message = tx
-                .query_row("SELECT body FROM messages WHERE card_id=?1", [id], |row| {
-                    row.get::<_, String>(0)
-                })
-                .optional()?
-                .ok_or_else(|| Error::missing("O cartão"))
-                .and_then(|body| parse(&body))?;
-            let card = message
-                .card
-                .as_mut()
-                .ok_or_else(|| Error::missing("O cartão"))?;
+            let mut message = card_message(tx, id)?;
+            let card = message.card.as_mut().ok_or_else(|| Error::missing("O cartão"))?;
             check_transition(card, next)?;
             card.state = next;
             card.error = error.map(|error| error.chars().take(400).collect());
             if let Some(session) = session {
                 card.session = Some(session.to_owned());
             }
+            let card = card.clone();
+            write_message(tx, &message)?;
+            pending::card_changed(tx, &card, Utc::now())?;
+            Ok(card)
+        })
+    }
+
+    /// O Editar do rascunho: troca `text` no campo de texto do cartão de ação aberto (`editable_field`); `preview`
+    /// refaz a prévia como na proposta.
+    ///
+    /// # Errors
+    ///
+    /// - `assistant_not_found` para cartão que não existe.
+    /// - `assistant_card_not_open` (409) para cartão já usado.
+    /// - `assistant_invalid` para texto vazio, cartão sem campo de texto, o erro de `preview` ou o cartão que passou
+    ///   dos limites.
+    pub fn edit_action_card(
+        &self,
+        id: &str,
+        text: &str,
+        preview: impl FnOnce(&serde_json::Value) -> Result<String, Error>,
+    ) -> Result<Card, Error> {
+        if text.trim().is_empty() || text.contains('\0') {
+            return Err(Error::invalid("O rascunho precisa de texto."));
+        }
+        self.transaction(|tx| {
+            let mut message = card_message(tx, id)?;
+            let card = message.card.as_mut().ok_or_else(|| Error::missing("O cartão"))?;
+            if card.state != CardState::Open {
+                return Err(Error::new(409, "assistant_card_not_open", "Este cartão já foi usado ou escondido."));
+            }
+            let CardBody::Action { arguments, preview: shown, .. } = &mut card.body else {
+                return Err(Error::invalid("Só o cartão de ação tem texto para editar."));
+            };
+            let field = editable_field(arguments).ok_or_else(|| Error::invalid("Este cartão não tem texto para editar."))?;
+            arguments[field] = serde_json::Value::String(text.to_owned());
+            *shown = preview(arguments)?;
+            validate_card(&card.body)?;
             let card = card.clone();
             write_message(tx, &message)?;
             Ok(card)
@@ -741,7 +791,19 @@ fn new_message(
         }),
         summary,
         attachments: Vec::new(),
+        pendings: Vec::new(),
+        filtered: Vec::new(),
+        open_pendings: None,
     }
+}
+
+/// A mensagem do cartão `id`.
+fn card_message(connection: &Connection, id: &str) -> Result<Message, Error> {
+    let body: String = connection
+        .query_row("SELECT body FROM messages WHERE card_id=?1", [id], |row| row.get(0))
+        .optional()?
+        .ok_or_else(|| Error::missing("O cartão"))?;
+    parse(&body)
 }
 
 fn message_seq(connection: &Connection, id: &str) -> Result<i64, Error> {
@@ -852,6 +914,21 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
     if settings.excluded_integrations.len() > EXCLUDED_MAX || settings.excluded_integrations.iter().any(|id| !short(id, 128)) {
         return Err(Error::invalid("Lista de integrações fora do Assistente inválida."));
     }
+    if !PENDING_AFTER_HOURS.contains(&settings.pending_after_hours) {
+        return Err(Error::invalid(format!("Avisar depois de: escolha entre {PENDING_AFTER_HOURS:?} horas.")));
+    }
+    let mut seen = BTreeSet::new();
+    for item in &mut settings.ignored {
+        *item = item.trim().to_owned();
+        if !short(item, IGNORED_ITEM_MAX) || !seen.insert(item.to_lowercase()) {
+            return Err(Error::invalid(format!(
+                "Cada item ignorado precisa de até {IGNORED_ITEM_MAX} caracteres, sem repetir: '{item}'."
+            )));
+        }
+    }
+    if settings.ignored.len() > IGNORED_MAX {
+        return Err(Error::invalid(format!("Dá para ignorar até {IGNORED_MAX} itens.")));
+    }
     let model_ok = !settings.model.is_empty()
         && settings.model.len() <= 64
         && settings
@@ -893,7 +970,7 @@ fn read_bodies<T: serde::de::DeserializeOwned>(
 fn check_message(message: &Message) -> Result<(), Error> {
     if message.text.len() > TEXT_MAX
         || message.text.contains('\0')
-        || (message.text.trim().is_empty() && message.card.is_none() && message.attachments.is_empty())
+        || (message.text.trim().is_empty() && message.card.is_none() && message.attachments.is_empty() && message.pendings.is_empty())
     {
         return Err(Error::invalid(
             "A mensagem precisa de texto com até 32 KiB.",

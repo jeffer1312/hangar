@@ -23,7 +23,101 @@ pub struct Message {
     /// `GET /api/assistant/uploads/{nome}`.
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// As pendências que a mensagem mostra (`Pending::id`): no resumo, agrupadas por `PendingKind`; nas outras, em lista.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pendings: Vec<String>,
+    /// O que a rodada deixou de fora, para a linha "Deixei de fora" do resumo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filtered: Vec<Filtered>,
+    /// Na rodada "nada novo": quantas pendências seguiam abertas quando ela terminou.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_pendings: Option<u32>,
 }
+
+/// Uma pendência: conversa em que a última palavra não é do dono, promessa dele sem entrega, ou sessão do Hangar que
+/// precisa dele. Fica gravada entre as rodadas até haver prova de que foi resolvida.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    pub id: String,
+    /// Chave estável do assunto (`slack:<canal>:<thread_ts>`, `gmail:<thread_id>`, `hangar:<sessão>`): o mesmo assunto,
+    /// dito de outro jeito, não vira uma segunda pendência.
+    pub key: String,
+    pub kind: PendingKind,
+    /// A integração de onde veio (o id dela), ou `hangar`.
+    pub source: String,
+    #[serde(default)]
+    pub who: Option<String>,
+    pub title: String,
+    /// Uma linha escrita pelo modelo: onde, há quanto tempo e por que é pendência.
+    pub why: String,
+    #[serde(default)]
+    pub quote: Option<String>,
+    #[serde(default)]
+    pub link: Option<String>,
+    /// A última mensagem da outra pessoa no assunto (UTC, RFC 3339); mais nova que a gravada reabre a pendência.
+    pub at: String,
+    pub state: PendingState,
+    /// A sessão que trabalha no assunto (`servidor::nome` ou o nome local).
+    #[serde(default)]
+    pub session: Option<String>,
+    /// O cartão de ação com a resposta pronta.
+    #[serde(default)]
+    pub reply_card: Option<String>,
+    /// O cartão de tarefa que faz o pedido numa sessão.
+    #[serde(default)]
+    pub task_card: Option<String>,
+    /// Até quando ela fica guardada (`Snoozed`); passou, volta a contar como aberta.
+    #[serde(default)]
+    pub snooze_until: Option<String>,
+    /// Por que fechou, escrito pelo modelo ("Você respondeu na DM às 11:20"); fechada pelo dono ou pelo envio, vazio.
+    #[serde(default)]
+    pub resolved_reason: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PendingKind {
+    /// Alguém espera resposta ou entrega do dono.
+    Waiting,
+    /// O dono prometeu algo e não entregou.
+    Promised,
+    /// Sessão, tarefa agendada ou máquina do Hangar que precisa dele.
+    Hangar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PendingState {
+    Open,
+    /// Uma sessão trabalha nela: aparece "em andamento" e não pede nada ao dono.
+    Working,
+    Snoozed,
+    Resolved,
+    /// "Não me avise disso": não volta nem com mensagem nova.
+    Dismissed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filtered {
+    pub title: String,
+    pub reason: FilteredReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilteredReason {
+    Bot,
+    /// Só para saber: não pede nada ao dono.
+    Fyi,
+    /// O dono dispensou o assunto.
+    Dismissed,
+    Other,
+}
+
+/// As opções de `Settings::pending_after_hours`.
+pub const PENDING_AFTER_HOURS: [u32; 5] = [1, 2, 4, 8, 24];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -162,7 +256,21 @@ pub struct Settings {
     pub instructions: String,
     /// Ids das integrações conectadas que o Assistente não usa (Configurações › Assistente › "Ele usa").
     pub excluded_integrations: Vec<String>,
+    /// Acompanha quem espera o dono (`PendingKind::Waiting`).
+    pub watch_waiting: bool,
+    /// Acompanha o que o dono prometeu (`PendingKind::Promised`).
+    pub watch_promised: bool,
+    /// Acompanha as sessões, tarefas e máquinas do Hangar (`PendingKind::Hangar`).
+    pub watch_hangar: bool,
+    /// Horas sem resposta até a conversa virar pendência; uma de `PENDING_AFTER_HOURS`.
+    pub pending_after_hours: u32,
+    /// Canais, pessoas ou e-mails que ele não lê ("#alertas", "@bot alerta", "news@x.com"), como o dono escreveu.
+    pub ignored: Vec<String>,
 }
+
+/// Teto de `Settings::ignored` e do tamanho de cada item.
+pub const IGNORED_MAX: usize = 50;
+pub const IGNORED_ITEM_MAX: usize = 80;
 
 /// Teto do texto de `Settings::instructions`.
 pub const MAX_INSTRUCTIONS: usize = 2000;
@@ -299,6 +407,27 @@ pub struct ListEvent {
     pub open_cards: usize,
     /// Há rodada em curso; o evento sai também quando ela começa.
     pub running: bool,
+    /// Pendências abertas (`Open`, ou `Snoozed` vencida). Mudou sem mensagem nova: a tela relê as pendências que mostra.
+    #[serde(default)]
+    pub open_pendings: usize,
+    /// Sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra (a contagem sozinha não vê troca de estado).
+    #[serde(default)]
+    pub pendings_rev: u64,
+}
+
+/// O argumento de texto que o Editar do cartão de ação troca: o primeiro entre `text`, `body` e `message` que seja texto.
+#[must_use]
+pub fn editable_field(arguments: &Value) -> Option<&'static str> {
+    ["text", "body", "message"].into_iter().find(|key| arguments.get(key).is_some_and(Value::is_string))
+}
+
+/// O nome da origem de uma pendência para a tela: o da integração com esse id, "Hangar" para `hangar`, senão o próprio id.
+#[must_use]
+pub fn source_name<'a>(source: &'a str, integrations: &'a [Integration]) -> &'a str {
+    if source == "hangar" {
+        return "Hangar";
+    }
+    integrations.iter().find(|i| i.id == source).map_or(source, |i| i.name.as_str())
 }
 
 impl Default for Settings {
@@ -317,6 +446,11 @@ impl Default for Settings {
             notes: Vec::new(),
             instructions: String::new(),
             excluded_integrations: Vec::new(),
+            watch_waiting: true,
+            watch_promised: true,
+            watch_hangar: true,
+            pending_after_hours: 4,
+            ignored: Vec::new(),
         }
     }
 }

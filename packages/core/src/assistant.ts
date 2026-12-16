@@ -17,7 +17,43 @@ export type AssistantCard = { id: string; state: AssistantCardState; error: stri
 export interface AssistantMessage {
   id: string; at: string; round: string | null; kind: AssistantMessageKind; text: string; card: AssistantCard | null; summary: boolean;
   attachments?: string[];
+  /** Ids das pendências que a mensagem mostra (no resumo, agrupadas por `kind`); servidor antigo não manda. */
+  pendings?: string[];
+  /** O que a rodada deixou de fora, para a linha "Deixei de fora"; servidor antigo não manda. */
+  filtered?: AssistantFiltered[];
+  /** Na rodada "nada novo": pendências abertas quando ela terminou. */
+  open_pendings?: number;
 }
+export type AssistantPendingKind = 'waiting' | 'promised' | 'hangar';
+export type AssistantPendingState = 'open' | 'working' | 'snoozed' | 'resolved' | 'dismissed';
+/** Espelha `hangar_api::assistant::Pending`. `why`, `title`, `quote` e `resolved_reason` são texto do modelo. */
+export interface AssistantPending {
+  id: string; key: string; kind: AssistantPendingKind; source: string; who: string | null; title: string; why: string;
+  quote: string | null; link: string | null; at: string; state: AssistantPendingState; session: string | null;
+  reply_card: string | null; task_card: string | null; snooze_until: string | null; resolved_reason: string | null;
+  created_at: string; updated_at: string;
+}
+export type AssistantFilteredReason = 'bot' | 'fyi' | 'dismissed' | 'other';
+export interface AssistantFiltered { title: string; reason: AssistantFilteredReason }
+/** As opções de `pending_after_hours` (`hangar_api::assistant::PENDING_AFTER_HOURS`). */
+export const PENDING_AFTER_HOURS = [1, 2, 4, 8, 24] as const;
+export const IGNORED_MAX = 50;
+/** O argumento que o Editar troca (`hangar_api::assistant::editable_field`). */
+export function assistantEditableField(args: unknown): 'text' | 'body' | 'message' | null {
+  if (!args || typeof args !== 'object') return null;
+  const rec = args as Record<string, unknown>;
+  return (['text', 'body', 'message'] as const).find((k) => typeof rec[k] === 'string') ?? null;
+}
+/** O texto do rascunho de um cartão de ação, ou `null` sem campo editável. */
+export function assistantDraftText(card: AssistantCard): string | null {
+  if (card.type !== 'action') return null;
+  const field = assistantEditableField(card.arguments);
+  return field ? String((card.arguments as Record<string, unknown>)[field]) : null;
+}
+/** O nome da origem de uma pendência (`hangar_api::assistant::source_name`). */
+export const assistantSourceName = (source: string, integrations: readonly AssistantIntegration[]): string =>
+  source === 'hangar' ? 'Hangar' : integrations.find((i) => i.id === source)?.name ?? source;
+export const IGNORED_ITEM_MAX = 80;
 export type AssistantRoundTrigger = 'schedule' | 'catchup' | 'owner' | 'manual';
 export type AssistantRoundStatus = 'running' | 'done' | 'failed' | 'limited';
 export interface AssistantCall { tool: string; arguments: unknown }
@@ -40,6 +76,10 @@ export interface AssistantSettings {
   instructions?: string;
   /** Integrações conectadas que o Assistente não usa; servidor antigo não manda. */
   excluded_integrations?: string[];
+  /** O que ele acompanha e depois de quantas horas sem resposta vira pendência; servidor antigo não manda. */
+  watch_waiting?: boolean; watch_promised?: boolean; watch_hangar?: boolean; pending_after_hours?: number;
+  /** Canais, pessoas ou e-mails que ele não lê, como o dono escreveu (até `IGNORED_MAX`, cada um até `IGNORED_ITEM_MAX`). */
+  ignored?: string[];
 }
 /** O servidor marca `configured` e `enabled_at` e ignora `notes` e `beta` (o Beta só muda por `putAssistantBeta`);
  * campo ausente fica como está gravado. */
@@ -72,7 +112,8 @@ export interface AssistantStatus {
   integrations: AssistantIntegration[];
 }
 /** Evento `assistant` do SSE da lista. */
-export interface AssistantListEvent { messages_changed: boolean; open_cards: number; running: boolean }
+/** `pendings_rev` sobe a cada gravação de pendência: mudou, a tela relê as pendências que mostra. */
+export interface AssistantListEvent { messages_changed: boolean; open_cards: number; running: boolean; open_pendings?: number; pendings_rev?: number }
 
 const root = '/api/assistant';
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
@@ -88,8 +129,27 @@ export function getAssistantMessages(server: Server, opts: { before?: string; af
   if (opts.after) query.set('after', opts.after);
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));
   const qs = query.toString();
-  return apiFetchForServer<{ messages: AssistantMessage[] }>(server, `${root}/messages${qs ? `?${qs}` : ''}`);
+  return apiFetchForServer<{ messages: AssistantMessage[]; pendings?: AssistantPending[] }>(server, `${root}/messages${qs ? `?${qs}` : ''}`);
 }
+/** As pendências pedidas pelo id (as que não existem ficam de fora); sem ids, as abertas. Servidor antigo: 404. */
+export function getAssistantPendings(server: Server, ids?: readonly string[]) {
+  const qs = ids?.length ? `?ids=${ids.map(encodeURIComponent).join(',')}` : '';
+  return apiFetchForServer<{ pendings: AssistantPending[] }>(server, `${root}/pendings${qs}`);
+}
+const pendingPath = (id: string, action: string) => `${root}/pendings/${encodeURIComponent(id)}/${action}`;
+/** "Já resolvi". */
+export const resolveAssistantPending = (server: Server, id: string) =>
+  apiFetchForServer<AssistantPending>(server, pendingPath(id, 'resolve'), { method: 'POST' });
+/** "Lembrar amanhã" (`tomorrow`: amanhã às 9h no fuso da máquina) ou "Não é prioridade" (`week`: daqui a 7 dias). Mensagem
+ * nova da pessoa reabre antes. */
+export const snoozeAssistantPending = (server: Server, id: string, until: 'tomorrow' | 'week') =>
+  apiFetchForServer<AssistantPending>(server, pendingPath(id, 'snooze'), json('POST', { until }));
+/** "Não me avise disso": não volta nem com mensagem nova, e vira uma linha nas instruções do dono quando cabe. */
+export const muteAssistantPending = (server: Server, id: string) =>
+  apiFetchForServer<AssistantPending>(server, pendingPath(id, 'mute'), { method: 'POST' });
+/** Troca o texto da resposta de um cartão de ação aberto; o servidor monta a `preview` de novo. */
+export const editAssistantCard = (server: Server, id: string, text: string) =>
+  apiFetchForServer<AssistantCard>(server, cardPath(id, 'edit'), json('POST', { text }));
 /** Desligado: 409 `assistant_disabled`; anexo que não veio de `uploadAssistantFile`: 400 `assistant_attachment_unknown`.
  * Sem anexo o corpo fica só com `text`: o servidor antigo recusa campo que não conhece. */
 export const postAssistantMessage = (server: Server, text: string, attachments: readonly string[] = []) =>

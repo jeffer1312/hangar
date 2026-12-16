@@ -941,6 +941,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fica atrás de `Settings::beta`: fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
   dão 409 `assistant_disabled`. A pessoa não vê o Beta: o interruptor único de Configurações › Assistente liga o Beta e o
   Assistente juntos na máquina escolhida e desliga em todas as máquinas ligadas. [Medição](#assistente-proativo-15122026).
+- **O Assistente mantém as pendências do dono entre as rodadas** (tabela `pendings` do `hangar-assistant`, uma por
+  `key` estável do assunto). A rodada as registra por `assistant_pending_track` (só assunto novo ou que mudou; a origem é
+  `hangar` ou uma integração que o Assistente usa) e fecha por `assistant_pending_resolve` só com prova. A rodada sem
+  mensagem dela na conversa vira "nada novo", com `open_pendings`. Cada pendência é avisada uma vez: dispensada nunca
+  volta (o pedido lista as últimas dispensadas), resolvida ou adiada só volta com `at` mais novo; o adiamento vencido
+  volta a `open` por um único `UPDATE` antes de cada leitura. Toda gravação de pendência sobe `pendings_rev` (tabela
+  `marks`), publicado no `ListEvent` sem `messages_changed` quando nenhuma mensagem mudou. O Iniciar do `task_card` a
+  põe `working` na sessão aberta e o `reply_card` enviado a fecha. Tipo desligado em `Settings::watch_*` é recusado no
+  servidor; `Settings::ignored` só entra no pedido, como exclusão das buscas. O dono fecha, adia (amanhã 09:00 no fuso
+  da máquina, ou 7 dias) e dispensa por `/api/assistant/pendings/{id}/*`. O Editar do rascunho só troca o campo de texto
+  (`editable_field`) do cartão de ação aberto e refaz a prévia no servidor.
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag

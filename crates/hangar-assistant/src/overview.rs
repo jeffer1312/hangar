@@ -108,7 +108,7 @@ mod tests {
         Message { id: format!("{round}-{text}"), at: at.into(), round: Some(round.into()), kind: MessageKind::Assistant, text: text.into(),
             card: card.map(|state| Card { id: "c".into(), body: CardBody::Task { title: "t".into(), context: "c".into(), cwd: None,
                 provider: None, links: Vec::new() }, state, error: None, session: None }),
-            summary: false, attachments: Vec::new() }
+            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None }
     }
 
     #[test]

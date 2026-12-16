@@ -3,14 +3,15 @@ import {
   ActivityIndicator, Pressable, Text, TextInput, View, useWindowDimensions, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
 import { Image } from 'expo-image';
+import { MenuView } from '@react-native-menu/menu';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, { FadeOut, LinearTransition, withTiming, type EntryExitAnimationFunction } from 'react-native-reanimated';
 import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { useIsFocused, useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  assistantBetaMachine, assistantSettingsBody, deleteAssistantNote, discoverAssistant, errorText, getAssistant, getAssistantOverview, MAX_INSTRUCTIONS,
-  putAssistantSettings,
+  assistantBetaMachine, assistantSettingsBody, deleteAssistantNote, discoverAssistant, errorText, getAssistant, getAssistantOverview, IGNORED_ITEM_MAX,
+  IGNORED_MAX, MAX_INSTRUCTIONS, PENDING_AFTER_HOURS, putAssistantSettings,
   readsApp, runAssistant, validDreamHour, type AssistantDiscovery, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
   type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server,
 } from '@hangar/core';
@@ -40,7 +41,7 @@ type Load =
   | { kind: 'none' }
   | { kind: 'ready'; found: AssistantDiscovery; place: AssistantPlace };
 type Overview = { kind: 'loading' } | { kind: 'old' } | { kind: 'error'; text: string } | { kind: 'ok'; data: AssistantOverview };
-type Scope = 'master' | 'how' | 'notes' | 'machine' | 'apps' | 'when' | 'model';
+type Scope = 'master' | 'how' | 'notes' | 'machine' | 'apps' | 'watch' | 'when' | 'model';
 
 const MODELS = [
   { id: 'sonnet', label: 'Sonnet', hint: m.assistant_page_model_sonnet },
@@ -324,6 +325,8 @@ export function AssistantPage() {
                 onMoved={async () => { await discover(true); void refreshAssistantBeta(useServers.getState().servers, useServers.getState().activeId); }} />
               <AppsCard place={at} settings={settings} persist={persist} setSettings={setSettings} error={errors.apps ?? ''}
                 marquee={active && visible.apps} onConnect={openIntegrations} onLayout={measure('apps')} />
+              {settings.watch_waiting !== undefined ? <WatchCard settings={settings} persist={persist} setSettings={setSettings}
+                error={errors.watch ?? ''} setError={setError} /> : null}
               <CanCard />
               <WhenCard place={at} settings={settings} persist={persist} setSettings={setSettings} error={errors.when ?? ''}
                 setError={setError} refreshStatus={refreshStatus} />
@@ -740,6 +743,93 @@ function CanCard() {
   );
 }
 
+/** O que ele acompanha: os três tipos de pendência, depois de quantas horas sem resposta e o que ele não lê. Servidor sem
+ *  esses campos não mostra a seção: gravar um campo que ele não conhece seria recusado ou perdido. */
+function WatchCard({ settings, persist, setSettings, error, setError }: {
+  settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string; setError: (scope: Scope, text: string) => void;
+}) {
+  const p = usePalette();
+  const [draft, setDraft] = useState('');
+  const save = (patch: AssistantSettingsInput) => {
+    const before = pick(settings, patch);
+    setSettings((s) => (s ? { ...s, ...patch } : s));
+    void persist(patch, 'watch', { ok: m.assistant_page_saved(), revert: () => setSettings((s) => (s ? { ...s, ...before } : s)) });
+  };
+  const hours = settings.pending_after_hours ?? 4;
+  const hoursText = (n: number) => (n === 1 ? m.assistant_watch_hours_one() : m.assistant_watch_hours({ n }));
+  const ignored = settings.ignored;
+  const full = !!ignored && ignored.length >= IGNORED_MAX;
+  const add = () => {
+    const value = draft.trim();
+    if (!value || !ignored) return;
+    setDraft(''); setError('watch', '');
+    // Repetido (sem olhar maiúsculas) já está na lista: o servidor recusaria.
+    if (ignored.some((x) => x.toLowerCase() === value.toLowerCase())) return;
+    save({ ignored: [...ignored, value] });
+  };
+  const switches = [
+    { key: 'watch_waiting' as const, title: m.assistant_watch_waiting(), hint: m.assistant_watch_waiting_hint() },
+    { key: 'watch_promised' as const, title: m.assistant_watch_promised(), hint: m.assistant_watch_promised_hint() },
+    { key: 'watch_hangar' as const, title: m.assistant_watch_hangar(), hint: m.assistant_watch_hangar_hint() },
+  ];
+  return (
+    <PageCard icon="Eye" title={m.assistant_watch_title()}>
+      <View>
+        {switches.map((s, i) => <View key={s.key} style={[styles.appRow, i > 0 && { borderTopWidth: 1, borderTopColor: p.line }]}>
+          <View style={styles.appTexts}>
+            <Text style={[styles.appName, { color: p.ink }]}>{s.title}</Text>
+            <Text style={[styles.appDesc, { color: p.sub }]}>{s.hint}</Text>
+          </View>
+          <Toggle value={settings[s.key] !== false} onChange={(v) => save({ [s.key]: v })} label={s.title} />
+        </View>)}
+        <View style={[styles.appRow, { borderTopWidth: 1, borderTopColor: p.line }]}>
+          <View style={styles.appTexts}>
+            <Text style={[styles.appName, { color: p.ink }]}>{m.assistant_watch_after()}</Text>
+            <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_watch_after_hint()}</Text>
+          </View>
+          <MenuView title={m.assistant_watch_after()}
+            actions={PENDING_AFTER_HOURS.map((n) => ({ id: String(n), title: hoursText(n), state: (n === hours ? 'on' : 'off') as 'on' | 'off' }))}
+            onPressAction={({ nativeEvent }) => { const n = Number(nativeEvent.event); if (n !== hours) { haptic.selection(); save({ pending_after_hours: n }); } }}>
+            {/* Sem Pressable aqui dentro: ele roubaria o toque que abre o menu nativo. */}
+            {/* A margem em volta leva o toque aos 44 pt; o MenuView não repassa hitSlop. */}
+            <View accessible accessibilityRole="button" accessibilityLabel={`${m.assistant_watch_after()}: ${hoursText(hours)}`} style={styles.hoursTouch}>
+              <View style={[styles.pillBtn, styles.hoursPill, { backgroundColor: p.s2, borderColor: p.line2 }]}>
+                <Text style={[styles.pillBtnText, { color: p.ink }]}>{hoursText(hours)}</Text>
+                <Icon name="ChevronDown" size={14} color={p.sub} />
+              </View>
+            </View>
+          </MenuView>
+        </View>
+        {ignored ? <View style={[styles.watchIgnore, { borderTopColor: p.line }]}>
+          <View style={styles.appTexts}>
+            <Text style={[styles.appName, { color: p.ink }]}>{m.assistant_watch_ignore()}</Text>
+            <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_watch_ignore_hint()}</Text>
+          </View>
+          {ignored.length ? <View style={styles.chips}>
+            {ignored.map((item) => <Animated.View key={item} entering={popIn} exiting={popOut} layout={LinearTransition.duration(180)}
+              style={[styles.chip, { borderColor: p.line2, backgroundColor: p.s2 }]}>
+              <Text style={[styles.chipText, { color: p.ink }]}>{item}</Text>
+              <Pressable onPress={() => { haptic.selection(); save({ ignored: ignored.filter((x) => x !== item) }); }} hitSlop={10} accessibilityRole="button"
+                accessibilityLabel={m.assistant_watch_ignore_remove({ name: item })} style={styles.chipX}>
+                <Icon name="X" size={12} color={p.ter} />
+              </Pressable>
+            </Animated.View>)}
+          </View> : null}
+          {full ? <Text style={[styles.hint, { color: p.ter }]}>{m.assistant_watch_ignore_full({ n: IGNORED_MAX })}</Text>
+            : <View style={styles.ignoreAdd}>
+              <TextInput value={draft} onChangeText={setDraft} placeholder={m.assistant_watch_ignore_placeholder()} placeholderTextColor={p.ter}
+                maxLength={IGNORED_ITEM_MAX} autoCapitalize="none" autoCorrect={false} returnKeyType="done" onSubmitEditing={add}
+                accessibilityLabel={m.assistant_watch_ignore_placeholder()}
+                style={[styles.ignoreInput, { color: p.ink, borderColor: p.line2, backgroundColor: p.canvas }]} />
+              <Button label={m.assistant_watch_ignore_add()} onPress={add} disabled={!draft.trim()} />
+            </View>}
+        </View> : null}
+      </View>
+      <ErrorText text={error} />
+    </PageCard>
+  );
+}
+
 function WhenCard({ place, settings, persist, setSettings, error, setError, refreshStatus }: {
   place: AssistantPlace; settings: AssistantSettings; persist: Persist; setSettings: SetSettings; error: string;
   setError: (scope: Scope, text: string) => void; refreshStatus: () => Promise<unknown>;
@@ -1017,6 +1107,12 @@ const styles = StyleSheet.create((theme) => ({
   segBtn: { minHeight: 32, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.sm, borderWidth: 1, borderColor: 'transparent' },
   segText: { fontSize: theme.base.text.xs },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingVertical: theme.base.space[3], marginTop: theme.base.space[1.5] },
+  hoursTouch: { paddingVertical: 6 },
+  hoursPill: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
+  watchIgnore: { borderTopWidth: 1, paddingTop: theme.base.space[3], gap: theme.base.space[2] },
+  ignoreAdd: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
+  ignoreInput: { flex: 1, minHeight: 40, borderWidth: 1, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3],
+    fontSize: theme.base.text.sm },
   rowTitle: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   money: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: theme.base.radius.sm, overflow: 'hidden' },
   moneyUnit: { fontSize: theme.base.text.xs, paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[1.5], borderRightWidth: 1 },

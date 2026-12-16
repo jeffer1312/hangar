@@ -466,3 +466,58 @@ async fn assistant_owner_round_after_a_limited_one_takes_the_images_again() {
     run_round(&state, &sees, RoundTrigger::Owner, None, now()).await.unwrap();
     assert_eq!(sees.seen.lock().unwrap().as_ref().map(|seen| seen.0), Some(1));
 }
+
+#[tokio::test]
+async fn assistant_round_quiet_line_counts_the_open_pendings() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    let track = hangar_assistant::Track {
+        key: "slack:C1:1".into(), kind: hangar_api::assistant::PendingKind::Waiting, source: "slack".into(), who: None,
+        title: "Revisar o PR".into(), why: "DM há 5 h".into(), quote: None, link: None, at: "2026-12-15T06:00:00Z".into(),
+        session: None, reply_card: None, task_card: None,
+    };
+    store.track_pending(track, now()).unwrap();
+    let fake = Fake::new(Vec::new(), vec![(vec![LIST_CALL, SUCCESS], 0, "")]);
+
+    let (_, last) = round(&state, &fake).await;
+    assert_eq!((last.kind, last.open_pendings), (MessageKind::Quiet, Some(1)));
+}
+
+/// Só grava nota pelo MCP, como o `assistant_remember`, e termina bem.
+struct OnlyNotes {
+    state: Arc<AppState>,
+}
+
+impl Executor for OnlyNotes {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            let store = self.state.assistant.store(&self.state.hangar_dir).unwrap();
+            let round = store.last_round().unwrap().expect("a rodada já foi aberta");
+            self.state.assistant.write(&round.id, |writes| {
+                writes.noted = true;
+                Ok(())
+            }).unwrap();
+            (attempt.on_line)(SUCCESS);
+            Ok(Output { code: 0, stdout: SUCCESS.to_owned(), stderr: String::new() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+#[tokio::test]
+async fn assistant_round_that_only_saved_a_note_is_not_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let round = run_round(&state, &OnlyNotes { state: state.clone() }, RoundTrigger::Owner, None, now()).await.unwrap();
+    assert_eq!(round.status, RoundStatus::Done);
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    assert!(store.messages(None, 10).unwrap().iter().all(|m| m.kind != MessageKind::Quiet), "nota é gravação da rodada");
+}

@@ -522,7 +522,7 @@ async fn assistant_status_sends_the_next_run_and_the_integrations() {
 async fn assistant_messages_mark_the_morning_summary() {
     let scene = Scene::new().await;
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    let summary = store.add_summary("**Bom dia!**\n- [Revisar](assistant-card:abc)", None, at()).unwrap();
+    let summary = store.add_post("**Bom dia!**\n- [Revisar](assistant-card:abc)", None, true, Vec::new(), Vec::new(), at()).unwrap();
     let plain = store.add_message(MessageKind::Assistant, "oi", None, None, at()).unwrap();
     let (status, page) = scene.call(Method::GET, "/api/assistant/messages", None).await;
     assert_eq!(status, 200);
@@ -641,5 +641,58 @@ async fn assistant_settings_keep_what_the_put_left_out_and_overview_has_the_week
     let days = overview["days"].as_array().unwrap();
     assert_eq!(days.len(), 7);
     assert!(days.iter().all(|d| d["date"].as_str().is_some_and(|date| date.len() == 10)), "{overview}");
+    scene.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_routes_serve_and_change_pendings() {
+    let scene = Scene::new().await;
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let reply = CardBody::Action {
+        integration: "slack".into(),
+        tool: "send_message".into(),
+        arguments: json!({"channel": "C1", "text": "Olho às 15h"}),
+        preview: format_arguments_preview(&json!({"channel": "C1", "text": "Olho às 15h"})),
+        config_fingerprint: "abc".into(),
+    };
+    let reply_card = store.add_message(MessageKind::Assistant, "", None, Some(reply), at()).unwrap().card.unwrap().id;
+    let task = CardBody::Task { title: "t".into(), context: "c".into(), cwd: None, provider: None, links: Vec::new() };
+    let task_card = store.add_message(MessageKind::Assistant, "", None, Some(task), at()).unwrap().card.unwrap().id;
+    let track = |key: &str| hangar_assistant::Track {
+        key: key.into(), kind: hangar_api::assistant::PendingKind::Waiting, source: "slack".into(), who: None,
+        title: format!("Assunto {key}"), why: "DM há 5 h".into(), quote: None, link: None, at: "2026-12-15T08:00:00Z".into(),
+        session: None, reply_card: None, task_card: None,
+    };
+    let (first, _) = store.track_pending(track("a"), at()).unwrap();
+    let (second, _) = store.track_pending(track("b"), at()).unwrap();
+    store.add_post("Bom dia", None, true, vec![first.id.clone()], Vec::new(), at()).unwrap();
+
+    let (status, body) = scene.call(Method::GET, "/api/assistant/messages", None).await;
+    assert_eq!(status, 200);
+    let cited: Vec<&str> = body["pendings"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(cited, [first.id.as_str()], "só as citadas pelas mensagens devolvidas: {body}");
+    let (_, body) = scene.call(Method::GET, &format!("/api/assistant/pendings?ids={},nao-existe", second.id), None).await;
+    assert_eq!(body["pendings"].as_array().unwrap().len(), 1, "{body}");
+    let (status, body) = scene.call(Method::GET, "/api/assistant/pendings", None).await;
+    assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "sem ids: {body}");
+
+    let (status, snoozed) = scene.call(Method::POST, &format!("/api/assistant/pendings/{}/snooze", first.id), Some(json!({"until": "tomorrow"}))).await;
+    assert_eq!((status, &snoozed["state"]), (200, &json!("snoozed")), "{snoozed}");
+    assert!(snoozed["snooze_until"].is_string(), "{snoozed}");
+    let (status, _) = scene.call(Method::POST, &format!("/api/assistant/pendings/{}/snooze", first.id), Some(json!({"until": "never"}))).await;
+    assert_eq!(status, 400);
+    let (status, resolved) = scene.call(Method::POST, &format!("/api/assistant/pendings/{}/resolve", first.id), None).await;
+    assert_eq!((status, &resolved["state"], &resolved["resolved_reason"]), (200, &json!("resolved"), &Value::Null), "{resolved}");
+    let (status, muted) = scene.call(Method::POST, &format!("/api/assistant/pendings/{}/mute", second.id), None).await;
+    assert_eq!((status, &muted["state"]), (200, &json!("dismissed")), "{muted}");
+    assert!(store.settings().unwrap().instructions.is_empty(), "dispensar não escreve nas instruções");
+    let (status, body) = scene.call(Method::POST, "/api/assistant/pendings/nao-existe/resolve", None).await;
+    assert_eq!((status, code(&body)), (404, &json!("assistant_not_found")));
+
+    let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{reply_card}/edit"), Some(json!({"text": "Olho amanhã"}))).await;
+    assert_eq!((status, &card["arguments"]["text"]), (200, &json!("Olho amanhã")), "{card}");
+    assert_eq!(card["preview"], json!(format_arguments_preview(&json!({"channel": "C1", "text": "Olho amanhã"}))));
+    let (status, body) = scene.call(Method::POST, &format!("/api/assistant/cards/{task_card}/edit"), Some(json!({"text": "x"}))).await;
+    assert_eq!((status, code(&body)), (400, &json!("assistant_invalid")), "tarefa não tem rascunho");
     scene.shutdown().await;
 }

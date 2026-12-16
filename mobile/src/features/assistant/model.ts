@@ -1,24 +1,29 @@
 import { create } from 'zustand';
 import {
   assistantBetaMachine, discoverAssistant, featuredApps, readsApp, type AssistantCard, type AssistantIntegration, type AssistantMessage,
-  type AssistantPlace, type AssistantStatus, type Server,
+  type AssistantPending, type AssistantPlace, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
 
-/** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou e se a rodada roda. */
-export interface AssistantLive { openCards: number; changes: number; running: boolean }
+/** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou, se a rodada roda e a
+ * revisão das pendências (sobe a cada gravação; servidor antigo não manda: 0). */
+export interface AssistantLive { openCards: number; changes: number; running: boolean; pendingsRev: number }
 export const useAssistantLive = create<{ byServer: Record<string, AssistantLive> }>(() => ({ byServer: {} }));
 
 /** Frame torto ou repetido mantém o último. */
 export function applyAssistantEvent(serverId: string, data: string): void {
   let raw: unknown;
   try { raw = JSON.parse(data); } catch { return; }
-  const { open_cards: open, messages_changed: changed, running } = (raw ?? {}) as { open_cards?: unknown; messages_changed?: unknown; running?: unknown };
+  const { open_cards: open, messages_changed: changed, running, pendings_rev: rev } = (raw ?? {}) as {
+    open_cards?: unknown; messages_changed?: unknown; running?: unknown; pendings_rev?: unknown;
+  };
   if (typeof open !== 'number' || !Number.isFinite(open)) return;
   const prev = useAssistantLive.getState().byServer[serverId];
-  const next = { openCards: Math.max(0, open), changes: (prev?.changes ?? 0) + (changed === true ? 1 : 0), running: running === true };
-  if (prev && prev.openCards === next.openCards && prev.changes === next.changes && prev.running === next.running) return;
+  const next = { openCards: Math.max(0, open), changes: (prev?.changes ?? 0) + (changed === true ? 1 : 0), running: running === true,
+    pendingsRev: typeof rev === 'number' && Number.isFinite(rev) ? rev : 0 };
+  if (prev && prev.openCards === next.openCards && prev.changes === next.changes && prev.running === next.running
+    && prev.pendingsRev === next.pendingsRev) return;
   useAssistantLive.setState((s) => ({ byServer: { ...s.byServer, [serverId]: next } }));
 }
 
@@ -27,7 +32,7 @@ export function applyAssistantEvent(serverId: string, data: string): void {
 export function markAssistantRunning(serverId: string, seen: AssistantLive | undefined): void {
   const byServer = useAssistantLive.getState().byServer;
   if (byServer[serverId] !== seen) return;
-  useAssistantLive.setState({ byServer: { ...byServer, [serverId]: { openCards: seen?.openCards ?? 0, changes: seen?.changes ?? 0, running: true } } });
+  useAssistantLive.setState({ byServer: { ...byServer, [serverId]: { openCards: seen?.openCards ?? 0, changes: seen?.changes ?? 0, running: true, pendingsRev: seen?.pendingsRev ?? 0 } } });
 }
 
 /** O Beta da máquina do Assistente (ou da ativa): desligado, o botão, a tela e a abertura não aparecem. `owner` é o id do
@@ -61,7 +66,9 @@ export const useAssistantSnapshot = create<{
   chats: Record<string, { messages: AssistantMessage[]; hasMore: boolean }>;
   drafts: Record<string, AssistantDraft>;
   draftFiles: Map<string, AssistantDraftFiles>;
-}>(() => ({ place: null, chats: {}, drafts: {}, draftFiles: new Map() }));
+  /** As pendências citadas pelas mensagens carregadas, por id. */
+  pendings: Record<string, Record<string, AssistantPending>>;
+}>(() => ({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} }));
 
 /** Esquece a conversa e o rascunho das máquinas removidas. As cópias dos anexos saem antes, por
  * `releaseAssistantDraftFiles`. */
@@ -69,7 +76,24 @@ export function forgetAssistantServers(ids: readonly string[]): void {
   useAssistantSnapshot.setState((s) => {
     const drop = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => !ids.includes(id)));
     const draftFiles = new Map([...s.draftFiles].filter(([id]) => !ids.includes(id)));
-    return { chats: drop(s.chats), drafts: drop(s.drafts), draftFiles };
+    return { chats: drop(s.chats), drafts: drop(s.drafts), draftFiles, pendings: drop(s.pendings) };
+  });
+}
+
+const NO_PENDINGS: Readonly<Record<string, AssistantPending>> = {};
+export const useAssistantPendings = (serverId: string) => useAssistantSnapshot((s) => s.pendings[serverId] ?? NO_PENDINGS);
+/** Junta as pendências lidas às guardadas; a que não mudou fica com o mesmo objeto, para a linha não redesenhar. */
+export function mergeAssistantPendings(serverId: string, list: readonly AssistantPending[] | undefined): void {
+  if (!list?.length) return;
+  useAssistantSnapshot.setState((s) => {
+    const current = s.pendings[serverId] ?? NO_PENDINGS;
+    let next: Record<string, AssistantPending> | null = null;
+    for (const p of list) {
+      const old = current[p.id];
+      if (old && old.updated_at === p.updated_at && old.state === p.state) continue;
+      (next ??= { ...current })[p.id] = p;
+    }
+    return next ? { pendings: { ...s.pendings, [serverId]: next } } : s;
   });
 }
 

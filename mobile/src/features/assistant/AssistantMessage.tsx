@@ -1,15 +1,16 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, Text, View } from 'react-native';
+import { Alert, Pressable, Text, TextInput, View } from 'react-native';
 import Animated, {
-  cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withTiming,
+  cancelAnimation, Easing, FadeIn, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withTiming,
   type EntryExitAnimationFunction,
 } from 'react-native-reanimated';
 import Svg, { Path } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
-  assistantUploadUrlNative, fileAuthHeader, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantMessage,
-  type AssistantMessagePiece as MessagePiece, type AssistantRound,
+  assistantDraftText, assistantFilteredText, assistantPendingPill, assistantPendingStatus, assistantUploadUrlNative, fileAuthHeader,
+  groupAssistantPendings, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantFiltered, type AssistantMessage,
+  type AssistantMessagePiece as MessagePiece, type AssistantPending, type AssistantPendingKind, type AssistantPendingPill, type AssistantRound,
 } from '@hangar/core';
 import { AssistantBubble, mkMarkdownStyle, mkMutedMarkdownStyle } from '../../chat/AssistantBubble';
 import { UserBubble } from '../../chat/UserBubble';
@@ -22,7 +23,9 @@ import { superficie } from '../../theme/superficie';
 import { Pill } from '../config/PageHeader';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { ASSISTANT_GLOW } from './AssistantMark';
+import { Button } from './AssistantPageParts';
 import { hhmm } from './model';
+import { pendingWhen } from './page';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type RoundView = AssistantRound | 'loading' | 'gone' | { error: string };
@@ -33,10 +36,27 @@ export interface CardHandlers {
   onStart: (card: AssistantCard) => void;
   /** Abre a sessão que o cartão de tarefa abriu (`card.session`). */
   onOpenSession: (card: AssistantCard) => void;
+  /** As ações das pendências; sem elas (animação das novidades) as linhas só mostram o estado. */
+  pending?: PendingHandlers;
 }
+export type PendingAction = 'resolve' | 'week' | 'tomorrow' | 'mute';
+export interface PendingHandlers {
+  /** `busy` de `CardHandlers` com a pendência em curso, pela chave `pendingBusyKey`. */
+  onAction: (pending: AssistantPending, action: PendingAction) => void;
+  /** Grava o texto novo da resposta; `true` quando a máquina aceitou. */
+  onEditCard: (card: AssistantCard, text: string) => Promise<boolean>;
+  onOpenSession: (session: string) => void;
+  sourceName: (source: string) => string;
+}
+export const pendingBusyKey = (id: string) => `pending:${id}`;
 type Markdown = ReturnType<typeof mkMarkdownStyle>;
 type Theme = ReturnType<typeof useUnistyles>['theme'];
 const NO_CARDS: ReadonlyMap<string, AssistantCard> = new Map();
+const NO_PENDINGS: readonly AssistantPending[] = [];
+const PENDING_SECTION: Record<AssistantPendingKind, () => string> = {
+  waiting: m.assistant_pending_section_waiting, promised: m.assistant_pending_section_promised, hangar: m.assistant_pending_section_hangar,
+};
+const pendingStatus = (p: AssistantPending) => assistantPendingStatus(p, (at) => pendingWhen(at));
 
 // A lista é invertida (o fim da conversa embaixo): dentro da célula o eixo Y está virado, então o
 // deslocamento negativo começa abaixo do lugar e sobe.
@@ -52,11 +72,11 @@ export const enterUp = (delay: number): EntryExitAnimationFunction => () => {
   };
 };
 
-/** Memorizada: `cards` só chega à mensagem que cita cartão (as outras recebem o mapa vazio fixo), para a linha não
- * redesenhar a cada mudança da conversa. */
-export const MessageRow = memo(function MessageRow({ message, serverId, cards = NO_CARDS, cardCited, handlers, round, roundOpen, onRound }: {
-  message: AssistantMessage; serverId: string; cards?: ReadonlyMap<string, AssistantCard>; cardCited: boolean;
-  handlers: CardHandlers; round?: RoundView; roundOpen: boolean; onRound: (id: string) => void;
+/** Memorizada: `cards` só chega à mensagem que cita cartão, e `pendings` traz só as pendências dela, na ordem da mensagem
+ * (as outras recebem o vazio fixo), para a linha não redesenhar a cada mudança da conversa. */
+export const MessageRow = memo(function MessageRow({ message, serverId, cards = NO_CARDS, pendings = NO_PENDINGS, cardCited, handlers, round, roundOpen, onRound }: {
+  message: AssistantMessage; serverId: string; cards?: ReadonlyMap<string, AssistantCard>; pendings?: readonly AssistantPending[];
+  cardCited: boolean; handlers: CardHandlers; round?: RoundView; roundOpen: boolean; onRound: (id: string) => void;
 }) {
   const { theme } = useUnistyles();
   const ts = Date.parse(message.at) / 1000;
@@ -65,7 +85,8 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
     return <View style={styles.quietWrap}>
       <Pressable onPress={id ? () => onRound(id) : undefined} disabled={!id} accessibilityRole={id ? 'button' : undefined}
         accessibilityState={id ? { expanded: roundOpen } : undefined} style={styles.quiet} hitSlop={8}>
-        <Text style={styles.quietText}>{[m.assistant_quiet({ time: hhmm(new Date(message.at)) }), id ? (roundOpen ? m.assistant_quiet_hide() : m.assistant_quiet_show()) : ''].filter(Boolean).join(' · ')}</Text>
+        <Text style={styles.quietText}>{[m.assistant_quiet({ time: hhmm(new Date(message.at)) }), quietOpen(message.open_pendings),
+          id ? (roundOpen ? m.assistant_quiet_hide() : m.assistant_quiet_show()) : ''].filter(Boolean).join(' · ')}</Text>
       </Pressable>
       {roundOpen ? <RoundCalls round={round} /> : null}
     </View>;
@@ -74,9 +95,18 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
     ? <OwnerMessage text={message.text} files={message.attachments} serverId={serverId} ts={ts} />
     : <UserBubble text={message.text} serverId={serverId} ts={ts} />;
   const card = message.card && !cardCited ? message.card : null;
-  const text = message.text
-    ? message.summary ? <SummaryCard text={message.text} cards={cards} handlers={handlers} ts={ts} serverId={serverId} />
-      : hasCardLinks(message.text) ? <View style={styles.rich}>
+  const extra = message.pendings?.length || message.filtered?.length
+    ? <PendingBlock list={pendings} grouped={message.summary} filtered={message.filtered ?? []}
+      cards={cards} handlers={handlers} />
+    : null;
+  const text = message.summary ? <SummaryCard text={message.text} cards={cards} handlers={handlers} ts={ts} serverId={serverId} extra={extra} />
+    // Mensagem do dia com pendências: o texto e as linhas, no mesmo quadro do resumo, sem os grupos.
+    : extra ? <View style={styles.rich}>
+      <View style={styles.summary}>{message.text ? <RichText text={message.text} cards={cards} handlers={handlers} /> : null}{extra}</View>
+      {message.text ? <BubbleActions text={message.text} ts={ts} serverId={serverId} /> : null}
+    </View>
+    : message.text
+    ? hasCardLinks(message.text) ? <View style={styles.rich}>
         <RichText text={message.text} cards={cards} handlers={handlers} />
         <BubbleActions text={message.text} ts={ts} serverId={serverId} />
       </View>
@@ -85,7 +115,7 @@ export const MessageRow = memo(function MessageRow({ message, serverId, cards = 
   return <View style={styles.item}>
     {text && message.kind === 'system' ? <View style={[styles.system, { borderColor: theme.tokens.status.warning }]}>{text}</View> : text}
     {card ? <CardView card={card} busy={handlers.busy.has(card.id)} handlers={handlers} /> : null}
-    {card && !message.text ? <Text style={styles.time}>{hhmm(new Date(message.at))}</Text> : null}
+    {(card || extra) && !message.text ? <Text style={styles.time}>{hhmm(new Date(message.at))}</Text> : null}
   </View>;
 });
 
@@ -131,8 +161,8 @@ function OwnerMessage({ text, files, serverId, ts }: { text: string; files: read
 }
 
 /** Mensagem com `summary: true`: o resumo da manhã, com o desenho no canto e a saudação em destaque. */
-function SummaryCard({ text, cards, handlers, ts, serverId }: {
-  text: string; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers; ts: number; serverId: string;
+function SummaryCard({ text, cards, handlers, ts, serverId, extra }: {
+  text: string; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers; ts: number; serverId: string; extra?: React.ReactNode;
 }) {
   const { theme } = useUnistyles();
   const greeting = /^\s*\*\*(.+?)\*\*[ \t]*(?:\n|$)/.exec(text);
@@ -146,6 +176,7 @@ function SummaryCard({ text, cards, handlers, ts, serverId }: {
       </View>
       {greeting ? <Text style={styles.greeting} accessibilityRole="header">{greeting[1]}</Text> : null}
       <RichText text={rest} cards={cards} handlers={handlers} />
+      {extra}
     </View>
     <BubbleActions text={text} ts={ts} serverId={serverId} />
   </View>;
@@ -261,6 +292,193 @@ export function CardView({ card, busy, handlers }: { card: AssistantCard; busy: 
   </View>;
 }
 
+const quietOpen = (n: number | undefined) => (!n ? '' : n === 1 ? m.assistant_quiet_open_one() : m.assistant_quiet_open({ n }));
+
+/** As pendências da mensagem: no resumo, agrupadas por tipo com o cabeçalho; nas outras, só as linhas. Embaixo, o que ficou
+ * de fora. */
+function PendingBlock({ list, grouped, filtered, cards, handlers }: {
+  list: readonly AssistantPending[]; grouped: boolean; filtered: readonly AssistantFiltered[]; cards: ReadonlyMap<string, AssistantCard>;
+  handlers: CardHandlers;
+}) {
+  const { theme } = useUnistyles();
+  const row = (p: AssistantPending) => <PendingRow key={p.id} pending={p} cards={cards} handlers={handlers} />;
+  return <View style={styles.pendings}>
+    {grouped ? groupAssistantPendings(list).map((g) => <View key={g.kind} style={styles.pendingGroup}>
+      <View style={styles.section}>
+        <Text style={styles.sectionText} accessibilityRole="header">{PENDING_SECTION[g.kind]()}</Text>
+        <View style={[styles.sectionCount, { backgroundColor: withAlpha(theme.tokens.text.primary, 0.08) }]}>
+          <Text style={styles.sectionCountText}>{g.items.length}</Text>
+        </View>
+      </View>
+      {g.items.map(row)}
+    </View>) : list.map(row)}
+    {filtered.length ? <FilteredFooter list={filtered} /> : null}
+  </View>;
+}
+
+/** Uma pendência: o título abre o cartão dela; à direita, a ação da vez ou o estado. */
+const PendingRow = memo(function PendingRow({ pending: p, cards, handlers }: {
+  pending: AssistantPending; cards: ReadonlyMap<string, AssistantCard>; handlers: CardHandlers;
+}) {
+  const { theme } = useUnistyles();
+  const c = useSettingsColors();
+  const muted = useMemo(() => mkMutedMarkdownStyle(theme), [theme]);
+  const [open, setOpen] = useState(false);
+  const reply = p.reply_card ? cards.get(p.reply_card) : undefined;
+  const task = p.task_card ? cards.get(p.task_card) : undefined;
+  const pill = assistantPendingPill(p, reply, task);
+  const status = pendingStatus(p);
+  // Em andamento, resolvida ou dispensada não pede nada: o título é só texto.
+  const linked = p.state === 'open' || p.state === 'snoozed';
+  return <View style={styles.linkWrap}>
+    <View style={styles.linkRow}>
+      <View style={[styles.bullet, { backgroundColor: theme.tokens.text.muted }]} />
+      {linked ? <Pressable onPress={() => setOpen((v) => !v)} hitSlop={6} style={styles.linkTitle} accessibilityRole="button"
+        accessibilityState={{ expanded: open }}>
+        <Text style={[styles.linkText, { color: theme.tokens.accent.base }]}>{p.title}</Text>
+      </Pressable> : <Text style={[styles.linkTitle, styles.plainTitle]}>{p.title}</Text>}
+      {pill ? <RowPill pill={pill} pending={p} handlers={handlers} onOpen={() => setOpen(true)} />
+        : status ? <Text style={[styles.linkState, { color: status.ok ? theme.tokens.status.success : c.muted }]}
+          accessibilityLiveRegion="polite" numberOfLines={2}>{status.text}</Text> : null}
+    </View>
+    {p.why ? <View style={styles.why}>
+      <EnrichedMarkdownText markdown={p.why} markdownStyle={muted} flavor="github" onLinkPress={({ url }) => openTextLink(url)} />
+    </View> : null}
+    {open && linked ? <PendingCard pending={p} reply={reply} task={task} handlers={handlers} /> : null}
+  </View>;
+});
+
+function RowPill({ pill, pending, handlers, onOpen }: { pill: AssistantPendingPill; pending: AssistantPending; handlers: CardHandlers; onOpen: () => void }) {
+  const actions = handlers.pending;
+  if (pill.kind === 'view') return <Button kind="primary" label={m.assistant_pending_view()} onPress={onOpen} />;
+  if (pill.kind === 'reply') {
+    return <Button label={pending.kind === 'promised' ? m.assistant_pending_draft() : m.assistant_pending_reply()} onPress={onOpen} />;
+  }
+  if (pill.kind === 'start') {
+    const card = pill.card;
+    return <Button label={m.assistant_start()} onPress={() => handlers.onStart(card)} disabled={handlers.busy.has(card.id)} />;
+  }
+  const session = pill.session;
+  return actions ? <Button label={m.assistant_open_session()} onPress={() => actions.onOpenSession(session)} /> : null;
+}
+
+/** O que a pendência traz: de onde veio, a citação, o rascunho de resposta, a tarefa e o dispensar. */
+function PendingCard({ pending: p, reply, task, handlers }: {
+  pending: AssistantPending; reply?: AssistantCard; task?: AssistantCard; handlers: CardHandlers;
+}) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const reduced = useReducedMotion();
+  const actions = handlers.pending;
+  const [menu, setMenu] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const busy = handlers.busy.has(pendingBusyKey(p.id));
+  const when = pendingWhen(p.at);
+  const source = actions ? actions.sourceName(p.source) : p.source;
+  const tag = p.who ? m.assistant_pending_tag_who({ source, who: p.who, when }) : m.assistant_pending_tag({ source, when });
+  const act = (action: 'resolve' | 'week' | 'tomorrow' | 'mute') => {
+    setMenu(false);
+    actions?.onAction(p, action);
+  };
+  // O envio daqui mostra o que sai, montado pelo servidor, como o Aprovar do cartão citado.
+  const send = (card: AssistantCard) => {
+    if (card.type !== 'action') return;
+    Alert.alert(m.assistant_approve_confirm(), card.preview, [
+      { text: m.comum_cancelar(), style: 'cancel' },
+      { text: m.assistant_pending_send(), onPress: () => handlers.onApprove(card) },
+    ]);
+  };
+  const save = async (card: AssistantCard, text: string) => {
+    if (actions && await actions.onEditCard(card, text)) setEditing(null);
+  };
+  const status = pendingStatus(p);
+  const replyBusy = !!reply && handlers.busy.has(reply.id);
+  // Sem campo de texto nos argumentos o servidor não edita: o Editar some.
+  const draftText = reply ? assistantDraftText(reply) : null;
+  const menuItems = [
+    { action: 'resolve' as const, title: m.assistant_pending_done(), hint: m.assistant_pending_done_hint() },
+    { action: 'week' as const, title: m.assistant_pending_later(), hint: m.assistant_pending_later_hint() },
+    { action: 'mute' as const, title: m.assistant_pending_mute(), hint: m.assistant_pending_mute_hint() },
+  ];
+  return <Animated.View entering={reduced ? undefined : FadeIn.duration(160)} style={[styles.card, { borderColor: c.border }]}>
+    <Text style={styles.tag}>{tag}</Text>
+    {p.quote ? <View style={[styles.quote, { borderLeftColor: c.borderStrong }]}>
+      <Text selectable style={styles.quoteText}>{p.quote}</Text>
+      {/* Só quem espera resposta tem a última mensagem de outra pessoa; a promessa é do próprio dono. */}
+      {p.kind === 'waiting' ? <Text style={styles.quoteNote}>{m.assistant_pending_last_not_yours()}</Text> : null}
+    </View> : null}
+    {reply?.type === 'action' ? <View style={[styles.opt, { borderColor: c.border, backgroundColor: theme.tokens.bg.base }]}>
+      <Text style={styles.optTitle}>{m.assistant_pending_reply_title()}</Text>
+      {editing !== null
+        ? <TextInput multiline autoFocus value={editing} onChangeText={setEditing} accessibilityLabel={m.assistant_pending_reply_title()}
+          style={[styles.draft, styles.draftInput, { borderColor: c.borderStrong }]} />
+        : <Text selectable style={styles.draft}>{reply.preview}</Text>}
+      {reply.state !== 'open' ? <CardStatus card={reply} handlers={handlers} />
+        : editing !== null ? <View style={styles.cardActions}>
+          <Button kind="ghost" label={m.comum_cancelar()} onPress={() => setEditing(null)} disabled={replyBusy} />
+          <Button kind="primary" label={m.assistant_pending_edit_save()} busy={replyBusy} disabled={!editing.trim()}
+            onPress={() => void save(reply, editing.trim())} />
+        </View> : <View style={styles.cardActions}>
+          {actions && draftText !== null ? <Button kind="ghost" label={m.assistant_pending_edit()} onPress={() => setEditing(draftText)} disabled={replyBusy} /> : null}
+          <Button kind="primary" label={m.assistant_pending_send()} onPress={() => send(reply)} busy={replyBusy} />
+        </View>}
+    </View> : null}
+    {task?.type === 'task' ? <View style={[styles.opt, { borderColor: c.border, backgroundColor: theme.tokens.bg.base }]}>
+      <Text style={styles.optTitle}>{m.assistant_pending_task_title()}</Text>
+      <Text selectable style={styles.cardBody}>{task.context}</Text>
+      {task.cwd || task.provider ? <Text selectable style={styles.meta}>{[task.cwd, task.provider].filter(Boolean).join(' · ')}</Text> : null}
+      {task.state === 'open' ? <View style={styles.cardActions}>
+        <Button kind="primary" label={m.assistant_start()} onPress={() => handlers.onStart(task)} disabled={handlers.busy.has(task.id)} />
+      </View> : <CardStatus card={task} handlers={handlers} />}
+    </View> : null}
+    {p.state === 'open' && actions ? <>
+      <View style={styles.cardActions}>
+        <Button kind="ghost" label={m.assistant_pending_dismiss()} onPress={() => setMenu((v) => !v)} disabled={busy} />
+        <Button kind="ghost" label={m.assistant_pending_remind()} onPress={() => act('tomorrow')} busy={busy} />
+      </View>
+      {menu ? <View style={[styles.menu, { borderColor: c.borderStrong, backgroundColor: c.hover }]}>
+        {menuItems.map((it) => <Pressable key={it.action} onPress={() => act(it.action)} disabled={busy} accessibilityRole="button"
+          accessibilityLabel={it.title} style={styles.menuItem}>
+          <Text style={styles.menuTitle}>{it.title}</Text>
+          <Text style={styles.menuHint}>{it.hint}</Text>
+        </Pressable>)}
+      </View> : null}
+    </> : status ? <Text accessibilityLiveRegion="polite" style={[styles.tag, { color: status.ok ? theme.tokens.status.success : c.muted }]}>
+      {status.text}
+    </Text> : null}
+  </Animated.View>;
+}
+
+/** O estado do cartão já usado, como no cartão solto. */
+function CardStatus({ card, handlers }: { card: AssistantCard; handlers: CardHandlers }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const status = stateText(card);
+  return <>
+    {status ? <Text selectable accessibilityLiveRegion="polite" style={[styles.tag, { color: stateColor(card, theme, c.muted) }]}>{status}</Text> : null}
+    {opensSession(card) ? <View style={styles.cardActions}><OpenSessionPill card={card} handlers={handlers} /></View> : null}
+  </>;
+}
+
+/** "Deixei de fora…": o que a rodada filtrou, com os títulos à mostra no Ver. */
+function FilteredFooter({ list }: { list: readonly AssistantFiltered[] }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const [open, setOpen] = useState(false);
+  return <View style={[styles.foot, { borderTopColor: c.border }]}>
+    <View style={styles.footRow}>
+      <Text style={styles.footText}>{assistantFilteredText(list)}</Text>
+      <Pressable onPress={() => setOpen((v) => !v)} hitSlop={10} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+        <Text style={styles.footLink}>{open ? m.assistant_pending_filtered_hide() : m.assistant_pending_filtered_show()}</Text>
+      </Pressable>
+    </View>
+    {open ? list.map((f, i) => <View key={i} style={styles.footItem}>
+      <View style={[styles.bullet, { backgroundColor: theme.tokens.text.muted }]} />
+      <Text selectable style={styles.footText}>{f.title}</Text>
+    </View>) : null}
+  </View>;
+}
+
 function RoundCalls({ round }: { round?: RoundView }) {
   const text = !round || round === 'loading' ? m.assistant_loading()
     : round === 'gone' ? m.assistant_round_gone()
@@ -330,4 +548,30 @@ const styles = StyleSheet.create((theme) => ({
   dots: { flexDirection: 'row', gap: theme.base.space[1], alignItems: 'center', height: 16 },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.full, backgroundColor: ASSISTANT_GLOW },
   readingText: { fontSize: theme.base.text.sm, color: theme.tokens.text.secondary },
+  pendings: { gap: theme.base.space[1] },
+  pendingGroup: { gap: theme.base.space[1] },
+  section: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], marginTop: theme.base.space[2] },
+  sectionText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold, letterSpacing: 0.6, textTransform: 'uppercase',
+    color: theme.tokens.text.muted },
+  sectionCount: { borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[2] },
+  sectionCountText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.medium, color: theme.tokens.text.secondary },
+  plainTitle: { fontSize: theme.base.text.base * theme.conversa.texto, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  quote: { borderLeftWidth: 2, paddingLeft: theme.base.space[2], paddingVertical: theme.base.space[0.5], gap: theme.base.space[0.5] },
+  quoteText: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
+  quoteNote: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
+  opt: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[2], gap: theme.base.space[1.5] },
+  optTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  draft: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary, backgroundColor: withAlpha(theme.tokens.text.primary, 0.06),
+    borderRadius: theme.base.radius.sm, padding: theme.base.space[2] },
+  draftInput: { borderWidth: 1, minHeight: 88, textAlignVertical: 'top' },
+  meta: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
+  menu: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[1] },
+  menuItem: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[1.5] },
+  menuTitle: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
+  menuHint: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
+  foot: { borderTopWidth: 1, marginTop: theme.base.space[2], paddingTop: theme.base.space[2], gap: theme.base.space[1] },
+  footRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.base.space[1.5] },
+  footText: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
+  footLink: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium, color: theme.tokens.text.secondary, textDecorationLine: 'underline' },
+  footItem: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
 }));

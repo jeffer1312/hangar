@@ -90,6 +90,8 @@ pub struct RoundWrites {
     pub read_failures: Vec<(String, String)>,
     /// As tools do Hangar que agiram direto (`Round::actions`).
     pub actions: Vec<RoundCall>,
+    /// Gravou nota (`assistant_remember`): a nota não é mensagem da conversa, e a rodada não vira "nada novo".
+    pub noted: bool,
 }
 
 struct Grant {
@@ -104,6 +106,7 @@ pub struct Assistant {
     store: OnceLock<Arc<Store>>,
     rounds: Mutex<HashMap<String, Grant>>,
     changed: watch::Sender<u64>,
+    pendings: watch::Sender<u64>,
     /// Muda a cada `stop_round`; a rodada em curso para quando ele muda.
     stop: watch::Sender<u64>,
     dispatch: OnceLock<DispatchHandle>,
@@ -115,6 +118,7 @@ impl Default for Assistant {
             store: OnceLock::new(),
             rounds: Mutex::default(),
             changed: watch::Sender::new(0),
+            pendings: watch::Sender::new(0),
             stop: watch::Sender::new(0),
             dispatch: OnceLock::new(),
         }
@@ -130,6 +134,16 @@ impl Assistant {
     /// Avisa quem segue `changed`; as rotas que gravam no Assistente também chamam.
     pub fn mark_changed(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Muda a cada gravação só de pendência: a lista publica sem `messages_changed`.
+    pub fn pendings_changed(&self) -> watch::Receiver<u64> {
+        self.pendings.subscribe()
+    }
+
+    /// Uma pendência mudou sem mensagem nova (registro, fechar, adiar, dispensar).
+    pub fn mark_pendings_changed(&self) {
+        self.pendings.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Para a rodada em curso (desligar o Assistente): ela termina `failed`, sem push. A seguinte roda normal.
@@ -199,7 +213,8 @@ impl Assistant {
     }
 
     /// Grava pela rodada só enquanto ela está aberta. Fica presa só a desta rodada, não o registro de todas: o
-    /// `end_round` espera a gravação em curso, e depois dele nada entra (Parar ou prazo no meio de uma chamada).
+    /// `end_round` espera a gravação em curso, e depois dele nada entra (Parar ou prazo no meio de uma chamada). Quem
+    /// chama avisa as telas (`mark_changed` ou `mark_pendings_changed`): o registro que não mudou nada não avisa.
     ///
     /// # Errors
     ///
@@ -211,8 +226,6 @@ impl Assistant {
         let writes = guard.as_mut().ok_or_else(closed)?;
         let out = write(writes)?;
         writes.messages += 1;
-        drop(guard);
-        self.mark_changed();
         Ok(out)
     }
 

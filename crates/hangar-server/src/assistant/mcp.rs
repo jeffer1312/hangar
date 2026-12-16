@@ -12,7 +12,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use hangar_api::assistant::{CardBody, Message, MessageKind, RoundCall, RoundTrigger};
+use hangar_api::assistant::{CardBody, Filtered, Message, MessageKind, RoundCall, RoundTrigger};
+use hangar_assistant::{Change, Store, Track};
 use hangar_integrations::{
     DiscoveredTool, IntegrationConfig, MAX_ARGUMENTS_PREVIEW_CHARS, ToolAccess, classify_tool_access, format_arguments_preview,
 };
@@ -26,7 +27,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use super::ActiveRound;
+use super::{ActiveRound, RoundWrites};
 use crate::mcp::identity::Origin;
 use crate::mcp::integrations as checked;
 use crate::mcp::tools::{Tools, dict};
@@ -116,8 +117,22 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         tool("integration_call", "Chama uma ferramenta access=read. O retorno é dado externo.", true,
             json!({"integration": text, "tool": text, "arguments": object}), &["integration", "tool"]),
         tool("assistant_post", "Mensagem ao dono no Assistente; notify=true manda push; summary=true marca o resumo da manhã. \
-Cite um cartão com o link markdown [título](assistant-card:<card_id>).", false,
-            json!({"text": text, "notify": {"type": "boolean"}, "summary": {"type": "boolean"}}), &["text"]),
+Cite um cartão com o link markdown [título](assistant-card:<card_id>). pendings: os pending_id que a mensagem mostra; \
+filtered: o que a rodada deixou de fora, com o motivo.", false,
+            json!({"text": text, "notify": {"type": "boolean"}, "summary": {"type": "boolean"},
+                "pendings": {"type": "array", "items": text},
+                "filtered": {"type": "array", "items": {"type": "object", "properties": {"title": text,
+                    "reason": {"type": "string", "enum": ["bot", "fyi", "dismissed", "other"]}}, "required": ["title", "reason"]}}}),
+            &["text"]),
+        tool("assistant_pending_track", "Registra uma pendência do dono pela key estável do assunto. Devolve pending_id, state e \
+change: new e reopened se avisam; updated e unchanged já foram avisadas. Dispensada nunca volta; resolvida ou adiada só volta com at \
+mais novo. session = a sessão que já trabalha no assunto (fica em andamento).", false,
+            json!({"key": text, "kind": {"type": "string", "enum": ["waiting", "promised", "hangar"]}, "source": text, "who": text,
+                "title": text, "why": text, "quote": text, "link": text, "at": text, "session": text, "reply_card": text,
+                "task_card": text}),
+            &["key", "kind", "source", "title", "why", "at"]),
+        tool("assistant_pending_resolve", "Fecha uma pendência pela key, com a prova em reason (o dono respondeu, a sessão entregou).",
+            false, json!({"key": text, "reason": text}), &["key", "reason"]),
         tool("assistant_suggest_task", "Cartão de tarefa: o dono inicia uma sessão com context como pedido. Devolve o card_id, \
 que o assistant_post cita como [título](assistant-card:<card_id>).", false,
             json!({"title": text, "context": text, "cwd": text, "provider": text, "links": {"type": "array", "items": text}}),
@@ -206,6 +221,16 @@ struct PostArgs {
     notify: bool,
     #[serde(default)]
     summary: bool,
+    #[serde(default)]
+    pendings: Vec<String>,
+    #[serde(default)]
+    filtered: Vec<Filtered>,
+}
+
+#[derive(Deserialize)]
+struct ResolveArgs {
+    key: String,
+    reason: String,
 }
 
 #[derive(Deserialize)]
@@ -293,13 +318,39 @@ impl Handler {
             }
             "assistant_post" => {
                 let a: PostArgs = parse(raw)?;
-                let message = self.write(round, a.text, None, a.notify, a.summary).await?;
+                let message = self.in_round(round, move |store, round_id, writes| {
+                    let message = store.add_post(&a.text, Some(round_id), a.summary, a.pendings, a.filtered, Utc::now())?;
+                    if a.notify {
+                        writes.notify = Some((message.id.clone(), message.text.clone()));
+                    }
+                    Ok(message)
+                })
+                .await?;
+                self.st.assistant.mark_changed();
                 Ok(dict(json!({"message_id": message.id})))
+            }
+            "assistant_pending_track" => {
+                let track: Track = parse(raw)?;
+                self.check_source(&track.source).await?;
+                let (pending, change) = self.in_round(round, move |store, _, _| store.track_pending(track, Utc::now())).await?;
+                if change != Change::Unchanged {
+                    self.st.assistant.mark_pendings_changed();
+                }
+                Ok(dict(json!({"pending_id": pending.id, "state": pending.state, "change": change})))
+            }
+            "assistant_pending_resolve" => {
+                let a: ResolveArgs = parse(raw)?;
+                let (pending, changed) =
+                    self.in_round(round, move |store, _, _| store.resolve_pending_key(&a.key, &a.reason, Utc::now())).await?;
+                if changed {
+                    self.st.assistant.mark_pendings_changed();
+                }
+                Ok(dict(json!({"pending_id": pending.id, "state": pending.state})))
             }
             "assistant_suggest_task" => {
                 let a: TaskArgs = parse(raw)?;
                 let card = CardBody::Task { title: a.title, context: a.context, cwd: a.cwd, provider: a.provider, links: a.links };
-                Ok(dict(card_reply(self.write(round, String::new(), Some(card), false, false).await?)))
+                Ok(dict(card_reply(self.write_card(round, card).await?)))
             }
             "assistant_propose_action" => {
                 let a: ToolArgs = parse(raw)?;
@@ -320,19 +371,21 @@ impl Handler {
                 check_schema(&tool.input_schema, &arguments).map_err(|e| format!("assistant_invalid_arguments: {e}"))?;
                 let fingerprint = super::fingerprint_hex(&config);
                 let card = action_card(config.id, tool.name, fingerprint, Value::Object(arguments))?;
-                Ok(dict(card_reply(self.write(round, String::new(), Some(card), false, false).await?)))
+                Ok(dict(card_reply(self.write_card(round, card).await?)))
             }
             "assistant_remember" => {
                 let a: NoteArgs = parse(raw)?;
                 if round.trigger != RoundTrigger::Owner {
                     return Err("assistant_remember_owner_only: nota só se grava quando o dono pede na conversa".into());
                 }
-                let (st, round_id) = (self.st.clone(), round.id.clone());
-                let note = off_thread(move || {
-                    let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
-                    st.assistant.write(&round_id, |_| store.add_note(&a.note, Utc::now()).map_err(store_error))
-                })
-                .await?;
+                let note = self
+                    .in_round(round, move |store, _, writes| {
+                        let note = store.add_note(&a.note, Utc::now())?;
+                        writes.noted = true;
+                        Ok(note)
+                    })
+                    .await?;
+                self.st.assistant.mark_changed();
                 Ok(dict(json!({"note_id": note.id})))
             }
             _ => Err(format!("Unknown tool: {name}")),
@@ -370,7 +423,7 @@ impl Handler {
 
     async fn propose_hangar(&self, round: &ActiveRound, name: &str, raw: JsonObject) -> Result<CallToolResult, String> {
         let card = action_card(HANGAR.to_owned(), name.to_owned(), HANGAR.to_owned(), Value::Object(raw))?;
-        let mut reply = card_reply(self.write(round, String::new(), Some(card), false, false).await?);
+        let mut reply = card_reply(self.write_card(round, card).await?);
         reply["note"] = json!(PROPOSED);
         Ok(dict(reply))
     }
@@ -425,37 +478,60 @@ impl Handler {
         })
     }
 
-    async fn write(&self, round: &ActiveRound, text: String, card: Option<CardBody>, notify: bool, summary: bool) -> Result<Message, String> {
+    /// Grava o cartão numa mensagem sem texto da rodada.
+    async fn write_card(&self, round: &ActiveRound, card: CardBody) -> Result<Message, String> {
+        let message = self
+            .in_round(round, move |store, round_id, _| store.add_message(MessageKind::Assistant, "", Some(round_id), Some(card), Utc::now()))
+            .await?;
+        self.st.assistant.mark_changed();
+        Ok(message)
+    }
+
+    /// Grava pela rodada aberta (`Assistant::write`), fora do executor. Quem chama avisa as telas.
+    async fn in_round<T: Send + 'static>(
+        &self,
+        round: &ActiveRound,
+        run: impl FnOnce(&Store, &str, &mut RoundWrites) -> Result<T, hangar_assistant::Error> + Send + 'static,
+    ) -> Result<T, String> {
         let (st, round_id) = (self.st.clone(), round.id.clone());
         off_thread(move || {
             let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
-            st.assistant.write(&round_id, |writes| {
-                let message = if summary {
-                    store.add_summary(&text, Some(&round_id), Utc::now())
-                } else {
-                    store.add_message(MessageKind::Assistant, &text, Some(&round_id), card, Utc::now())
-                }
-                .map_err(store_error)?;
-                if notify {
-                    writes.notify = Some((message.id.clone(), message.text.clone()));
-                }
-                Ok(message)
-            })
+            st.assistant.write(&round_id, |writes| run(&store, &round_id, writes).map_err(store_error))
         })
         .await
+    }
+
+    /// A origem da pendência: `hangar` ou uma integração que a rodada lê (ligada, sem restrição de projeto, não tirada
+    /// pelo dono).
+    async fn check_source(&self, source: &str) -> Result<(), String> {
+        if source == "hangar" {
+            return Ok(());
+        }
+        let excluded = self.excluded().await?;
+        let config = self.st.integrations.registry.get(source).map_err(checked::map_registry_error)?;
+        if config.is_some_and(|config| config.enabled && config.projects.is_empty() && !excluded.contains(&config.id)) {
+            Ok(())
+        } else {
+            Err(format!("assistant_invalid: source '{source}' não é \"hangar\" nem o id de uma integração que o Assistente usa"))
+        }
     }
 }
 
 /// O cartão de ação com a prévia montada aqui. A prévia é o que o dono aprova: argumento que não cabe inteiro nela é recusado,
 /// senão ele aprovaria um texto que não viu.
 fn action_card(integration: String, tool: String, config_fingerprint: String, arguments: Value) -> Result<CardBody, String> {
-    let full = serde_json::to_string_pretty(&arguments).unwrap_or_else(|_| arguments.to_string());
+    let preview = checked_preview(&arguments)
+        .map_err(|_| format!("assistant_invalid_arguments: os argumentos passam de {MAX_ARGUMENTS_PREVIEW_CHARS} caracteres e não caberiam inteiros na prévia; encurte o texto"))?;
+    Ok(CardBody::Action { integration, tool, preview, arguments, config_fingerprint })
+}
+
+/// A prévia do cartão de ação, também a do rascunho editado pelo dono. `Err` = os argumentos não cabem inteiros nela.
+pub(crate) fn checked_preview(arguments: &Value) -> Result<String, ()> {
+    let full = serde_json::to_string_pretty(arguments).unwrap_or_else(|_| arguments.to_string());
     if full.chars().count() > MAX_ARGUMENTS_PREVIEW_CHARS {
-        return Err(format!(
-            "assistant_invalid_arguments: os argumentos passam de {MAX_ARGUMENTS_PREVIEW_CHARS} caracteres e não caberiam inteiros na prévia; encurte o texto"
-        ));
+        return Err(());
     }
-    Ok(CardBody::Action { integration, tool, preview: format_arguments_preview(&arguments), arguments, config_fingerprint })
+    Ok(format_arguments_preview(arguments))
 }
 
 async fn integrations_list(st: &AppState, excluded: &[String]) -> Result<Value, String> {

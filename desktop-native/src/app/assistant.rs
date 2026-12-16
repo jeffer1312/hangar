@@ -11,6 +11,8 @@ mod feed;
 mod mark;
 #[path = "assistant_onboarding.rs"]
 mod onboarding;
+#[path = "assistant_pending.rs"]
+mod pending;
 // A página Configurações › Assistente: mora com as Configurações, mas é deste módulo, dono do estado.
 #[path = "settings/assistant_page.rs"]
 mod page;
@@ -20,7 +22,7 @@ use std::time::Instant;
 use super::device::Remote;
 use chrono::{Local, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
-use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, Message, MessageKind, Round, Settings, Status, owner_key};
+use hangar_api::assistant::{Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, Message, MessageKind, Pending, Round, Settings, Status, owner_key};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -105,6 +107,19 @@ pub(super) struct Assistant {
     status_stale: bool,
     /// A dona mudou com um lote de anexos em voo: o que ele subiu está no cofre da anterior.
     uploads_elsewhere: bool,
+    /// As pendências que as mensagens lidas mostram, pelo id, no estado da última leitura.
+    pendings: HashMap<String, Pending>,
+    /// A releitura das pendências mais nova: a resposta de uma anterior não desfaz o que veio depois.
+    pendings_seq: u64,
+    /// A versão das pendências da dona no último evento e a das mostradas: diferentes, as mostradas são relidas.
+    pendings_rev: Option<u64>,
+    pendings_read_rev: Option<u64>,
+    /// O "Dispensar" aberto, pela linha (`<mensagem>#p:<pendência>`).
+    pending_menu: Option<String>,
+    /// O rascunho de resposta em edição: o cartão e o campo.
+    reply_edit: Option<(String, Entity<TextareaState>)>,
+    /// Mensagens com a lista do "Deixei de fora" aberta.
+    filtered_open: HashSet<String>,
 }
 
 /// O que o desenho da conversa tira da lista, refeito só quando ela muda.
@@ -324,7 +339,12 @@ impl Hangar {
             running_changed = true;
         }
         let watching = self.assistant.open || self.assistant_page_open();
-        if event.messages_changed && watching && self.assistant.owner.as_deref() == Some(server) {
+        let is_owner = self.assistant.owner.as_deref() == Some(server);
+        // A pendência muda de estado sem mensagem nova (resolvida, iniciada): as mostradas são relidas. A mensagem nova já
+        // traz as dela no GET de mensagens.
+        if is_owner { self.assistant.pendings_rev = Some(event.pendings_rev); }
+        self.sync_assistant_pendings(cx);
+        if event.messages_changed && watching && is_owner {
             if self.assistant.open { self.load_assistant_news(cx); }
             // O evento não diz se a rodada começou ou acabou (o "lendo…"): o estado é relido a cada um.
             self.reload_assistant_owner(cx);
@@ -361,6 +381,7 @@ impl Hangar {
         self.discover_assistant(cx);
         // A conversa já lida aparece na hora; o que chegou com a página fechada vem por trás.
         if self.assistant.owner.is_some() { self.load_assistant_news(cx); }
+        self.sync_assistant_pendings(cx);
         cx.notify();
     }
 
@@ -429,7 +450,12 @@ impl Hangar {
             .min().map(|(_, key)| key.clone());
         let changed = owner != a.owner;
         a.owner = owner;
-        if changed { a.messages.reset(); a.cursor = None; a.rounds.clear(); }
+        if changed {
+            a.messages.reset();
+            a.cursor = None;
+            a.rounds.clear();
+            (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
+        }
         // A mesma dona com a conversa lida não relê: o abrir da página já pediu o que chegou depois.
         let read = changed || a.messages.ok().is_none();
         // O anexo já subiu ao cofre da dona anterior, que a nova não tem: sobe de novo no próximo envio. Com um envio em
@@ -503,9 +529,11 @@ impl Hangar {
     }
 
     fn finish_assistant_messages(&mut self, seq: u64, result: Result<Value, Failure>) {
+        let pendings = result.as_ref().ok().map(pending::parse_pendings);
         let value = result.map_err(|e| Self::failure(&e)).and_then(|v| parse_messages(&v)).map(Rc::new);
         let before = self.assistant_ids();
         if !self.assistant.messages.finish(seq, value) { return; }
+        self.take_message_pendings(pendings);
         self.assistant.cursor = self.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
         self.assistant_arrived(before);
     }
@@ -523,6 +551,7 @@ impl Hangar {
         }, cx, move |this: &mut Self, result, cx| {
             // Outra leitura já passou do cursor: ela traz o que esta trouxe.
             if this.assistant.cursor.as_deref() != Some(after.as_str()) { return; }
+            let pendings = result.as_ref().ok().map(pending::parse_pendings);
             let fresh = result.ok().and_then(|v| parse_messages(&v).ok()).filter(|fresh| !fresh.is_empty() && fresh.len() < NEWS_PAGE);
             let before = this.assistant_ids();
             let merged = fresh.is_some_and(|fresh| match this.assistant.messages.value.as_mut() {
@@ -530,9 +559,19 @@ impl Hangar {
                 _ => false,
             });
             if !merged { return this.load_assistant_messages(cx); }
+            this.take_message_pendings(pendings);
             this.assistant.cursor = this.assistant.messages.ok().and_then(|list| list.last()).map(|m| m.id.clone());
             this.assistant_arrived(before);
         });
+    }
+
+    /// As pendências que vieram com as mensagens; o corpo errado delas aparece no aviso da página.
+    fn take_message_pendings(&mut self, pendings: Option<Result<Vec<Pending>, String>>) {
+        match pendings {
+            Some(Ok(list)) => self.absorb_pendings(list),
+            Some(Err(error)) => self.assistant.notice = Some(error),
+            None => {}
+        }
     }
 
     fn assistant_ids(&self) -> Option<HashSet<String>> {
@@ -801,6 +840,10 @@ impl Hangar {
     /// "Abrir sessão" do cartão iniciado: a sessão na máquina dona, como o clique na lista; a página sai com a troca.
     fn open_assistant_session(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(server) = self.assistant.owner.clone() else { return };
+        self.open_assistant_session_on(server, name, window, cx);
+    }
+
+    fn open_assistant_session_on(&mut self, server: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let target = super::sidebar::Target::new(&server, &name);
         if self.target_session(&target).is_some() { self.open_target(&target, window, cx); }
         else if self.is_active_key(&server) { window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", &name)), cx); }
@@ -999,6 +1042,7 @@ impl Hangar {
         a.texts.retain(|key, _| live(key));
         a.cited_open.retain(|key| live(key));
         a.arrival.retain(|key, _| ids.contains(key.as_str()));
+        a.filtered_open.retain(|key| ids.contains(key.as_str()));
         a.feed = Some(feed.clone());
         feed
     }
@@ -1064,19 +1108,24 @@ impl Hangar {
         let mut out = Vec::new();
         let user = m.kind == MessageKind::Owner;
         let attached = user && !m.attachments.is_empty();
-        if !m.text.trim().is_empty() || attached {
+        let pendings = if user { None } else { self.render_assistant_pendings(m, feed, cx) };
+        if !m.text.trim().is_empty() || attached || pendings.is_some() {
             let dotted = !user && appearance::get().tool_look == appearance::ToolLook::Terminal;
             let blocks = feed.blocks.get(&m.id).map(Vec::as_slice).unwrap_or_default();
-            let plain = !m.summary && blocks.iter().all(|b| matches!(b, Block::Text(_)));
+            let framed = pendings.is_some();
+            let plain = !m.summary && !framed && blocks.iter().all(|b| matches!(b, Block::Text(_)));
             let content = if user || plain {
                 // Os anexos do dono como na bolha da sessão: miniaturas acima do texto e os outros arquivos embaixo.
                 let (thumbs, files) = if attached { self.render_assistant_attachments(m, cx) } else { (None, Vec::new()) };
                 let text = (!m.text.trim().is_empty()).then(|| { let view = self.assistant_text_view(&m.id, &m.text, cx); chat_text(&view, cx) });
                 conversation_text(div().flex().flex_col().gap_2(), user).children(thumbs).children(text).children(files)
             } else {
-                let body = self.render_assistant_blocks(&m.id, blocks, feed, cx);
-                // O resumo da manhã vai no cartão dele, com o desenho no canto.
-                conversation_text(div().flex().flex_col().gap_2(), false).child(if m.summary { summary_frame(body) } else { body })
+                // No resumo só o texto abre espaço para o desenho do canto; as linhas das pendências vão de lado a lado.
+                let body = div().flex().flex_col().child(self.render_assistant_blocks(&m.id, blocks, feed, cx).when(m.summary, |el| el.pr(px(52.))))
+                    .children(pendings);
+                // O resumo da manhã vai no cartão dele, com o desenho no canto; a mensagem com pendências, no mesmo cartão sem ele.
+                let body = if m.summary { summary_frame(body) } else if framed { pending::pending_frame(body) } else { body };
+                conversation_text(div().flex().flex_col().gap_2(), false).child(body)
             };
             let copy = m.text.clone();
             let actions = div().h(px(24.)).flex().items_center().gap_1().when(dotted, |el| el.pl(px(15.))).opacity(0.).group_hover(ROW_GROUP, |s| s.opacity(1.))
@@ -1110,6 +1159,7 @@ impl Hangar {
         let key = run[0].id.clone();
         let times: Vec<String> = run.iter().map(|m| when(&m.at)).collect();
         let title = quiet_title(&times, (run.len() == 1).then(|| run[0].text.as_str()));
+        let title = match pending::quiet_open(run.last().and_then(|m| m.open_pendings)) { Some(open) => format!("{title} · {open}"), None => title };
         let expanded = self.assistant.quiet_open.contains(&key);
         let rounds: Vec<String> = run.iter().filter_map(|m| m.round.clone()).collect();
         let focus = window.use_keyed_state(SharedString::from(format!("assistant-quiet-focus-{key}")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
@@ -1359,7 +1409,8 @@ mod tests {
     }
 
     fn msg(id: &str, kind: MessageKind) -> Message {
-        Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false, attachments: Vec::new() }
+        Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false, attachments: Vec::new(),
+            pendings: Vec::new(), filtered: Vec::new(), open_pendings: None }
     }
 
     fn ids(list: &[Message]) -> Vec<&str> { list.iter().map(|m| m.id.as_str()).collect() }
