@@ -64,14 +64,33 @@ const HANGAR_TOOLS: [(&str, Kind); 17] = [
     ("whatsapp_chats", Kind::External), ("whatsapp_read", Kind::External), ("whatsapp_search", Kind::External),
 ];
 
-/// Sessão nova num modo que não pede aprovação: o pedido dela pode carregar texto de terceiros que já estava na conversa
-/// (cartão, resumo), então só sai como cartão.
-fn skips_approval(name: &str, raw: &JsonObject) -> bool {
-    name == "new_session"
-        && raw.get("permissao").and_then(Value::as_str).is_some_and(|mode| {
-            let mode = mode.to_ascii_lowercase();
-            ["bypass", "full", "danger", "yolo", "never"].iter().any(|word| mode.contains(word))
-        })
+/// Os modos que pedem aprovação ao dono, por agente, e a superfície em que existem (Codex com terminal recusa modo pedido).
+const ASK_MODES: [(&str, &[&str], Option<bool>); 2] = [("claude", &["default", "plan"], None), ("codex", &["Ask for approval"], Some(true))];
+
+/// A sessão nova que a rodada abre direto sempre pede aprovação ao dono: o pedido dela pode carregar texto de terceiros
+/// que já estava na conversa (cartão, resumo). Sem modo dito, entra o que pergunta, não o padrão salvo, que pode pular a
+/// aprovação; modo que pula, herdar, retomar ou agente sem modo que pergunte devolvem `None` e viram cartão. As outras
+/// tools passam como vieram.
+fn asks_approval(name: &str, mut raw: JsonObject) -> Option<JsonObject> {
+    if name != "new_session" {
+        return Some(raw);
+    }
+    if raw.get("inherit").and_then(Value::as_bool) == Some(true) || raw.get("resume").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let provider = raw.get("provider").and_then(Value::as_str).unwrap_or("claude").to_owned();
+    let &(_, modes, headless) = ASK_MODES.iter().find(|(agent, _, _)| *agent == provider)?;
+    match raw.get("permissao").and_then(Value::as_str) {
+        Some(mode) if !modes.contains(&mode) => return None,
+        Some(_) => {}
+        None => {
+            raw.insert("permissao".into(), json!(modes[0]));
+        }
+    }
+    if let Some(headless) = headless {
+        raw.insert("headless".into(), json!(headless));
+    }
+    Some(raw)
 }
 
 /// A tool que um cartão `HANGAR` pode rodar ao ser aprovado: só as que agem, da lista da rodada.
@@ -326,16 +345,21 @@ impl Handler {
             Kind::Read => {}
             // Antes da chamada: até o erro dela traz texto de terceiros.
             Kind::External => round.mark_third_party_read(),
-            Kind::Act if round.trigger != RoundTrigger::Owner || round.read_third_party() || skips_approval(name, &raw) => {
-                return self.propose_hangar(round, name, raw).await;
-            }
             Kind::Act => {
+                let raw = match (round.trigger == RoundTrigger::Owner && !round.read_third_party()).then(|| asks_approval(name, raw.clone())) {
+                    Some(Some(raw)) => raw,
+                    _ => return self.propose_hangar(round, name, raw).await,
+                };
                 // Conta como gravação antes de agir: a rodada que bate no limite no meio não repete a ação noutra conta.
                 self.st.assistant.mark_acting(&round.id);
+                // Uma leitura de terceiros que chegou em paralelo, depois da conferência acima, também vale.
+                if round.read_third_party() {
+                    return self.propose_hangar(round, name, raw).await;
+                }
                 let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()) };
                 let result = self.tools.call_as_assistant(name, raw).await;
                 if result.is_error != Some(true) {
-                    self.st.assistant.record_action(&round.id, call);
+                    self.record_done(round, call).await;
                 }
                 return Ok(result);
             }
@@ -371,6 +395,22 @@ impl Handler {
             }
         };
         Ok((config, tools))
+    }
+
+    /// A ação direta que deu certo: entra no registro da rodada e numa linha da conversa, que a próxima rodada lê e não
+    /// repete (a rodada parada não marca a mensagem do dono como respondida).
+    async fn record_done(&self, round: &ActiveRound, call: RoundCall) {
+        let text = format!("Fiz pelo Hangar: {} {}", call.tool, format_arguments_preview(&call.arguments).chars().take(300).collect::<String>());
+        self.st.assistant.record_action(&round.id, call);
+        let (st, round_id) = (self.st.clone(), round.id.clone());
+        let saved = off_thread(move || {
+            let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
+            store.add_message(MessageKind::System, &text, Some(&round_id), None, Utc::now()).map_err(store_error)
+        })
+        .await;
+        if let Err(error) = saved {
+            tracing::warn!(code = "assistant_action_note_unsaved", round = %round.id, %error, "a ação do Assistente ficou sem linha na conversa");
+        }
     }
 
     /// As integrações que o dono tirou do Assistente (`Settings::excluded_integrations`).

@@ -910,8 +910,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   integração usa), e o Aprovar roda a tool como o Assistente, só se ela for uma das que agem. A ação direta conta como
   gravação da rodada antes de rodar: a rodada que bate no limite depois dela não repete na outra conta. Texto de integração de rodadas anteriores que está na conversa
   do pedido é risco aceito, assim como a pergunta e a descrição de outras sessões que `sessions` traz; por isso a sessão
-  que ele abre direto nunca nasce num modo que pula a aprovação (`permissao` com bypass, full, danger, yolo ou never vira
-  cartão). Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
+  que ele abre direto sempre pede aprovação (Claude em `default` ou `plan`, Codex sem terminal em `Ask for approval`; sem
+  modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, herdar ou retomar vira cartão. Cada ação
+  direta deixa uma linha na conversa, que a próxima rodada lê e não repete. Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
   regras e não liberam o que elas proíbem: quem segura as ações é o servidor. Integração em `Settings::excluded_integrations` some
   da lista da rodada, recusa chamada e não conta para o liga-sozinho. O `PUT /settings` grava só os campos que vieram; o ausente
   fica como está. A rodada guarda as ações diretas (`Round::actions`) e o gasto informado pelo `claude -p` (`Round::cost_usd`),

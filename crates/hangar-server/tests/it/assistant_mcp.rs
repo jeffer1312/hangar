@@ -341,8 +341,11 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
     // Sessão num modo que pula a aprovação sai como cartão mesmo no pedido do dono.
     let token = scene.state.assistant.begin_round("bypass", RoundTrigger::Owner);
     let mut round = RoundClient::open(scene.addr, &token).await;
-    let proposed = success(&round.call("new_session", json!({"nome": "x", "permissao": "bypassPermissions"})).await);
-    assert!(proposed["card_id"].is_string(), "{proposed}");
+    for arguments in [json!({"nome": "x", "permissao": "bypassPermissions"}), json!({"nome": "x", "provider": "pi"}),
+        json!({"nome": "x", "inherit": true})] {
+        let proposed = success(&round.call("new_session", arguments.clone()).await);
+        assert!(proposed["card_id"].is_string(), "{arguments}: {proposed}");
+    }
     scene.state.assistant.end_round("bypass");
 
     // Depois de texto de terceiros, até a chamada que falha (aqui, sem os argumentos) conta: o que age vira cartão.
@@ -355,7 +358,7 @@ async fn assistant_mcp_hangar_tools_act_only_when_the_owner_asked_without_third_
         assert!(proposed["card_id"].is_string(), "{name}: {proposed}");
         scene.state.assistant.end_round(name);
     }
-    assert_eq!(cards().len(), 7);
+    assert_eq!(cards().len(), 9);
     scene.shutdown().await;
 }
 

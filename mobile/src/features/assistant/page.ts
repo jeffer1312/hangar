@@ -110,7 +110,8 @@ export async function turnOffAssistant(found: AssistantDiscovery): Promise<void>
 /** Troca de máquina: Beta ligado na escolhida se preciso, desliga a dona e liga a escolhida com a configuração dela. */
 export async function moveAssistant(from: AssistantPlace, settings: AssistantSettings, to: AssistantPlace): Promise<void> {
   const carry = { times: settings.times, weekdays: settings.weekdays, model: settings.model, budget_usd: settings.budget_usd,
-    ...(settings.instructions !== undefined ? { instructions: settings.instructions } : {}) };
+    ...(settings.instructions !== undefined ? { instructions: settings.instructions } : {}),
+    ...(settings.excluded_integrations !== undefined ? { excluded_integrations: settings.excluded_integrations } : {}) };
   // Fora do Beta a escolhida não roda: liga antes, e a falha aqui ainda não mexeu em nada.
   if (to.status.settings.beta !== true) await putAssistantBeta(to.server, true);
   // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.
