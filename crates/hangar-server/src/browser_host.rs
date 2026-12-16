@@ -139,6 +139,7 @@ fn text_response(text: String) -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
 }
 
+/// A `browser-cmd` só atende o app de outra máquina (o canal `/api/browser-host` do desktop é para isso).
 /// O endereço que o app de outra máquina abre: o rascunho vai pela porta local só dele, que o túnel de portas alcança;
 /// o que o túnel não alcança volta com o motivo, no lugar do erro de proxy cru. O `tab-new` fica de fora: no Windows
 /// e no macOS a aba nova não passa pelo encaminhamento de porta do app.

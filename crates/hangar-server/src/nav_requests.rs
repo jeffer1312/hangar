@@ -229,9 +229,10 @@ pub async fn unreachable_elsewhere(raw: &str, reserved: impl Fn(u16) -> bool) ->
             if name == "localhost" || name.ends_with(".localhost") { IpAddr::from([127, 0, 0, 1]) }
             else if name == "local" || name.ends_with(".local") { return network(); }
             else {
-                // Sem resposta do DNS, quem decide é o app: o nome público segue direto de lá.
+                // O app resolve o nome do lado de lá: daqui só vale o que dá igual nas duas pontas, esta máquina e o
+                // Tailscale; rede local com DNS próprio e falta de resposta ficam com o app.
                 let found = tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::lookup_host((name.as_str(), port))).await.ok()?.ok()?;
-                return found.map(|a| a.ip()).any(|ip| local_or_network(ip) || unmapped(ip).is_loopback()).then(network).flatten();
+                return found.map(|a| unmapped(a.ip())).any(|ip| ip.is_loopback() || tailnet(ip)).then(network).flatten();
             }
         }
     };
@@ -241,6 +242,10 @@ pub async fn unreachable_elsewhere(raw: &str, reserved: impl Fn(u16) -> bool) ->
     }
     if local_or_network(ip) { return network(); }
     None
+}
+
+fn tailnet(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
 }
 
 /// O IPv4 que um IPv6 mapeado leva dentro, que é o destino de fato.
@@ -265,10 +270,13 @@ fn local_or_network(ip: IpAddr) -> bool {
 }
 
 static TICKET_IN_TEXT: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(&format!(r"[?&]{TICKET_PARAM}=[^&#\s]*")).unwrap());
+    LazyLock::new(|| regex::Regex::new(&format!(r"([?&]){TICKET_PARAM}=[^&#\s]*(&?)")).unwrap());
 
 /// A resposta do navegador sem o bilhete da página: ela vai ao transcript, que convidado e par leem.
-pub fn without_ticket(text: &str) -> std::borrow::Cow<'_, str> { TICKET_IN_TEXT.replace_all(text, "") }
+pub fn without_ticket(text: &str) -> std::borrow::Cow<'_, str> {
+    // `?bilhete&lang` vira `?lang`; o bilhete no fim leva o separador junto.
+    TICKET_IN_TEXT.replace_all(text, |c: &regex::Captures| if &c[2] == "&" { c[1].to_owned() } else { String::new() })
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -365,6 +373,7 @@ mod tests {
             assert!(why.contains(says) && why.contains("127.0.0.1"), "{closed}: {why}");
         }
         assert_eq!(without_ticket(&format!("ok: aba 2 http://127.0.0.1:4/api/sessions/s/pages/a?{TICKET_PARAM}=x.y#top")), "ok: aba 2 http://127.0.0.1:4/api/sessions/s/pages/a#top");
+        assert_eq!(without_ticket(&format!("http://h/c?{TICKET_PARAM}=x&lang=en")), "http://h/c?lang=en");
     }
 
     /// B10: a transferência gravada em curso (a que a lista lê do disco) recusa como a `main`.
