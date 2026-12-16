@@ -41,6 +41,9 @@ fn mark_ended(name: &str) {
 /// O nome que um servidor órfão segura: o psmux recusa outra sessão com ele.
 pub fn holds(name: &str) -> bool { NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(name) }
 
+#[cfg(test)]
+pub(super) fn hold_for_test(name: &str) { NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.to_owned()); }
+
 #[cfg(windows)]
 const SETTLE: Duration = Duration::from_secs(60);
 

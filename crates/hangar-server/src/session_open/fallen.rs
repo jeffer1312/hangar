@@ -1,7 +1,8 @@
-//! Sessões com terminal que o systemd derrubou (o `systemd-oomd` mata o escopo do pane inteiro quando a
-//! máquina fica sem memória). Saem do multiplexador sem o fechamento pelo Hangar e, sem isto, sumiam da
-//! lista sem jeito de voltar. Só vira registro a que tem no journal `Failed with result` da unidade do pane:
-//! a saída pelo próprio agente (`/exit`) não deixa essa linha e é a pessoa saindo.
+//! Sessões com terminal que saíram do multiplexador sem o fechamento pelo Hangar (`forget`): o `systemd-oomd`
+//! que mata o escopo do pane, o pane derrubado junto com o servidor, qualquer morte do agente. Todas viram
+//! registro: só deixa de ser reabrível a sessão que o Hangar fechou ou que a pessoa encerrou no próprio agente
+//! (`/exit`, que o plugin do Claude avisa no `session.end` com `USER_EXIT`). A causa vem do journal da
+//! unidade do pane (`Failed with result`) quando há; sem ela, `terminal_died`.
 //!
 //! O registro é pelo nome, em memória atrás de `MAP` e espelhado em `~/.hangar/fallen-sessions.json`. A lista
 //! mostra cada um como linha `dead`; o Reabrir volta pelo spec (`restore::reopen`) e o `DELETE` o dispensa.
@@ -40,7 +41,7 @@ pub struct Fallen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub died_at: f64,
-    /// O `<r>` de `Failed with result '<r>'` (`oom-kill`, …), ou `psmux_orphan`.
+    /// O `<r>` de `Failed with result '<r>'` (`oom-kill`, …), `psmux_orphan`, ou `terminal_died` sem a linha.
     pub cause: String,
     /// O servidor do psmux que perdeu a ficha e segue de pé: Reabrir e Dispensar o encerram antes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +115,31 @@ fn with_persisted<T>(home: &Path, change: impl FnOnce(&mut BTreeMap<String, Fall
     (out, true)
 }
 
+/// O motivo do `session.end` do Claude quando a pessoa sai pelo próprio agente (`/exit`, Ctrl+D). O pane
+/// derrubado (SIGHUP, SIGTERM) chega como `other`.
+pub const USER_EXIT: &str = "prompt_input_exit";
+
+/// Quando cada nome avisou a saída pela pessoa. À parte do estado do plugin (`plugin::Store`), que a morte da
+/// sessão apaga antes de o laço do restore ver a sumida.
+static LEFT: std::sync::Mutex<BTreeMap<String, (std::time::Instant, String)>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Cada estado que o plugin manda: `fim` com `USER_EXIT` marca a saída daquela vida (a chave da sessão); qualquer
+/// outro a desfaz.
+pub fn note_state(name: &str, key: &str, state: &str, reason: Option<&str>) {
+    let mut left = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    left.retain(|_, (at, _)| at.elapsed() < LEFT_FOR);
+    if state == "fim" && reason == Some(USER_EXIT) { left.insert(name.to_owned(), (std::time::Instant::now(), key.to_owned())); } else { left.remove(name); }
+}
+
+/// A sessão sumida foi encerrada pela pessoa: a marca é do Claude, de perto da saída e da mesma vida. A chave
+/// atravessa o `/clear` e o `/resume`, que trocam a conversa; a sessão nova com o nome nasce com outra.
+pub fn left_by_user(name: &str, provider: AgentProvider, key: &str) -> bool {
+    provider == AgentProvider::Claude && LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name)
+        .is_some_and(|(at, left)| at.elapsed() < LEFT_FOR && left == key)
+}
+
+const LEFT_FOR: Duration = Duration::from_secs(300);
+
 pub fn get(home: &Path, name: &str) -> Option<Fallen> { with(home, |map| (map.get(name).cloned(), false)) }
 
 #[cfg(windows)]
@@ -137,6 +163,10 @@ pub fn insert_unless_forgotten(home: &Path, name: &str, since: std::time::Instan
     let cause = fallen.problem();
     let (inserted, new) = with(home, |map| {
         if forgotten_since(name, since) { return ((false, false), false); }
+        // O órfão do psmux guarda o pid que o Reabrir e o Dispensar encerram: a morte comum do pane não o troca.
+        if fallen.cause != super::orphans::CAUSE && map.get(name).is_some_and(|old| old.cause == super::orphans::CAUSE) {
+            return ((false, false), false);
+        }
         let changed = map.insert(name.to_owned(), fallen.clone()).as_ref() != Some(&fallen);
         ((true, changed), changed)
     });
@@ -145,10 +175,18 @@ pub fn insert_unless_forgotten(home: &Path, name: &str, since: std::time::Instan
         use hangar_telemetry::events::{Code, Dims, Event};
         telemetry.count(Event::SessionFallen, Dims::new().with("cause", Code::fixed(cause)), 1);
         // O contador não sai do aparelho; o registro leva a hora e o retrato da máquina (memória, swap, carga).
-        crate::telemetry_hooks::report_health("terminal_fallen", if cause == OOM { "out_of_memory" } else { "died" },
-            hangar_usage_diary::Severity::Error, None, vec![("provider", fallen.provider.name().to_owned()), ("surface", "terminal".to_owned())], None);
+        if let Some(health) = health_cause(&fallen.cause) {
+            crate::telemetry_hooks::report_health("terminal_fallen", health, hangar_usage_diary::Severity::Error, None,
+                vec![("provider", fallen.provider.name().to_owned()), ("surface", "terminal".to_owned())], None);
+        }
     }
     inserted
+}
+
+/// O relatório de erro só sai com a queda que o journal provou: sem a linha, a sumida pode ser a saída normal de
+/// um agente que não avisa (o `/quit` do Codex).
+fn health_cause(cause: &str) -> Option<&'static str> {
+    match cause { "oom-kill" => Some("out_of_memory"), OTHER => None, _ => Some("died") }
 }
 
 pub(crate) fn remember_provider_switch(home: &Path, name: &str, fallen: Fallen) -> bool {
@@ -418,17 +456,17 @@ async fn journal(unit: &str) -> Option<String> {
 const JOURNAL_TRIES: u32 = 4;
 const JOURNAL_GAP: Duration = Duration::from_secs(5);
 
-/// A falha do escopo `unit`, esperando o journal alcançar a morte. O `Consumed …` sai por último, também
-/// no `/exit`: com ele e sem `Failed`, a unidade acabou bem e não há o que esperar.
-pub async fn cause(unit: &str) -> Option<String> {
+/// A falha do escopo `unit`, esperando o journal alcançar a morte; sem ela, `OTHER`. O `Consumed …` sai por
+/// último: com ele e sem `Failed`, não há o que esperar.
+pub async fn cause(unit: &str) -> String {
     for attempt in 0..JOURNAL_TRIES {
         let text = journal(unit).await.unwrap_or_default();
-        if let Some(found) = failure(&text) { return Some(found); }
-        if text.contains(": Consumed ") { return None; }
+        if let Some(found) = failure(&text) { return found; }
+        if text.contains(": Consumed ") { return OTHER.to_owned(); }
         if attempt + 1 < JOURNAL_TRIES { tokio::time::sleep(JOURNAL_GAP).await; }
     }
-    tracing::warn!(code = "fallen_journal_silent", %unit, "o journal não disse como a unidade acabou; a sessão não fica na lista");
-    None
+    tracing::warn!(code = "fallen_journal_silent", %unit, "o journal não disse como a unidade acabou; a sessão fica na lista como terminal_died");
+    OTHER.to_owned()
 }
 
 #[cfg(test)]
@@ -503,6 +541,25 @@ mod tests {
         assert!(!insert_unless_forgotten(home.path(), "depois", started, oom("k2")));
         assert_eq!(get(home.path(), "depois"), None);
         assert_eq!(get(home.path(), "antes"), Some(oom("k1")));
+    }
+
+    /// Só a queda que o journal provou vai como erro de saúde: a sumida sem a linha pode ser o `/quit` do Codex.
+    #[test]
+    fn only_a_fall_the_journal_proved_is_reported_as_an_error() {
+        assert_eq!(health_cause("oom-kill"), Some("out_of_memory"));
+        assert_eq!(health_cause("signal"), Some("died"));
+        assert_eq!(health_cause(OTHER), None);
+    }
+
+    /// A morte do pane não troca o registro do servidor do psmux órfão: sem o pid dele o Reabrir não o encerra.
+    #[tokio::test(start_paused = true)]
+    async fn a_plain_death_does_not_replace_a_psmux_orphan() {
+        let home = tempfile::tempdir().unwrap();
+        let orphan = Fallen { cause: super::super::orphans::CAUSE.into(), orphan_pid: Some(7), ..oom("k1") };
+        let started = tokio::time::Instant::now().into_std();
+        assert!(insert_unless_forgotten(home.path(), "orfa", started, orphan.clone()));
+        insert_unless_forgotten(home.path(), "orfa", started, Fallen { cause: OTHER.into(), ..oom("k1") });
+        assert_eq!(get(home.path(), "orfa"), Some(orphan));
     }
 
     /// Um nome reabre uma vez por vez, e fica livre quando a reabertura acaba (o fim da tarefa solta a marca).

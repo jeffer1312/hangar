@@ -258,6 +258,8 @@ impl ServerHost {
         if let Err(error) = super::record::remove(&self.env.home, &opened.key) {
             tracing::warn!(kind = ?error.kind(), "registro da sessão do convidado ficou para trás");
         }
+        // Sem o spec ela não reabre: não fica na lista como caída.
+        super::restore::forget(&self.env.home, &name);
         self.st.side.hubs.forget_pages(&name);
         crate::visual::forget(&self.st, &name);
         self.st.list.forget(&name);
