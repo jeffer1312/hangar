@@ -831,9 +831,7 @@ pub(super) async fn ordered_harness_homes(
                     exhausted_paths.push(std::path::PathBuf::from(raw_path));
                     continue;
                 }
-                let prio = row["janelas"]
-                    .as_array()
-                    .and_then(|w| hangar_quota_priority::claude_priority(w, now));
+                let prio = hangar_quota_priority::claude_row_priority(row, now);
                 ranked.push((prio, row["ativa"] == true, std::path::PathBuf::from(raw_path)));
             }
             ranked.sort_by(|a, b| {
