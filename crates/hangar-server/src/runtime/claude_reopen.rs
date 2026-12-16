@@ -1175,6 +1175,11 @@ impl RuntimeRegistry {
             Some(SwitchMark::provider(&self.codex_environment().home, &current, &next, guest).map_err(|error|
                 ReopenFailure::refused(refused("reopen_switch_mark", &format!("a troca não pôde ser registrada ({error})"))))?)
         } else { None };
+        // Para o sem terminal, fora da fotografia antes de o pane fechar, como no sono: o tique no meio a daria por caída.
+        if next.surface==Surface::Headless && current.spec.surface==Surface::Terminal {
+            let (home,owned)=(self.codex_environment().home,name.to_owned());
+            let _=tokio::task::spawn_blocking(move||crate::session_open::restore::forget(&home,&owned)).await;
+        }
         match self.stop_claude(name,&current,next.surface).await {
             Ok(())=>{},
             Err(Stop::Before(error))=>{

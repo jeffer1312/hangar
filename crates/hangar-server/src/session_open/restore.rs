@@ -378,7 +378,7 @@ fn vanish_seen() -> std::time::Instant { std::time::Instant::now() }
 /// ela não existe e a máquina de pé. A causa vem do journal da unidade (`Failed with result`); sem a linha,
 /// ou sem a unidade, é `terminal_died`.
 async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String, entry: Entry, seen: std::time::Instant) {
-    if super::fallen::left_by_user(&entry.name, entry.provider, entry.conversation.as_deref()) {
+    if super::fallen::left_by_user(&entry.name, entry.provider, &key) {
         tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
         return;
     }
@@ -396,7 +396,7 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     }
     let cause = match &entry.unit { Some(unit) => super::fallen::cause(unit).await, None => super::fallen::OTHER.to_owned() };
     // O aviso do `session.end` pode chegar depois de o laço ver a sessão sumir.
-    if super::fallen::left_by_user(&entry.name, entry.provider, entry.conversation.as_deref()) {
+    if super::fallen::left_by_user(&entry.name, entry.provider, &key) {
         tracing::info!(session = %entry.name, "a pessoa encerrou a sessão no próprio agente; não fica na lista");
         return;
     }
@@ -1786,8 +1786,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("tmux");
         crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
-        super::super::fallen::note_state("saiu-pelo-exit", "c1", "fim", Some("prompt_input_exit"));
-        super::super::fallen::note_state("derrubada", "c1", "fim", Some("other"));
+        super::super::fallen::note_state("saiu-pelo-exit", "k-saiu-pelo-exit", "fim", Some("prompt_input_exit"));
+        super::super::fallen::note_state("derrubada", "k-derrubada", "fim", Some("other"));
         for name in ["saiu-pelo-exit", "derrubada"] {
             confirm_fallen(dir.path().to_owned(), program.clone().into(), format!("k-{name}"), entry(name, Some("c1")), vanish_seen()).await;
         }
@@ -1804,38 +1804,37 @@ mod tests {
         let program = dir.path().join("tmux");
         let gone = dir.path().join("gone");
         crate::write_test_executable(&program, format!("#!/bin/sh\n[ -e '{}' ] && exit 1\nexit 0\n", gone.display()));
-        super::super::fallen::note_state("saiu-devagar", "c1", "fim", Some("prompt_input_exit"));
+        super::super::fallen::note_state("saiu-devagar", "k1", "fim", Some("prompt_input_exit"));
         confirm_fallen(dir.path().to_owned(), program.clone().into(), "k1".into(), entry("saiu-devagar", Some("c1")), vanish_seen()).await;
         std::fs::write(&gone, "").unwrap();
         confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("saiu-devagar", Some("c1")), vanish_seen()).await;
         assert_eq!(super::super::fallen::get(dir.path(), "saiu-devagar"), None);
     }
 
-    /// A saída pela pessoa vale só para a conversa em que ela saiu: a vida nova com o nome, noutra conversa ou
-    /// noutro agente, que cai fica na lista.
+    /// A saída pela pessoa vale só para a vida em que ela saiu: a sessão nova com o nome, que cai, fica na lista.
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_exit_of_one_conversation_does_not_hide_another_with_the_name() {
+    async fn the_exit_of_one_life_does_not_hide_another_with_the_name() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("tmux");
         crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
-        super::super::fallen::note_state("reaberta-depois", "c-velha", "fim", Some("prompt_input_exit"));
-        confirm_fallen(dir.path().to_owned(), program.into(), "k1".into(), entry("reaberta-depois", Some("c-nova")), vanish_seen()).await;
+        super::super::fallen::note_state("reaberta-depois", "k-velha", "fim", Some("prompt_input_exit"));
+        confirm_fallen(dir.path().to_owned(), program.into(), "k-nova".into(), entry("reaberta-depois", Some("c1")), vanish_seen()).await;
         assert!(super::super::fallen::get(dir.path(), "reaberta-depois").is_some());
     }
 
-    /// Sem a conversa na fotografia (saiu antes de o transcript ser lido), a saída pelo Claude ainda vale; a de
-    /// outro agente com o mesmo nome, que nunca tem a conversa ali, não.
+    /// O `/clear` logo antes do `/exit` troca a conversa sem a fotografia ver: a saída pelo Claude vale pela vida.
+    /// A de outro agente com o nome, que não avisa a saída, não.
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_exit_mark_without_a_known_conversation_counts_only_for_claude() {
+    async fn the_exit_mark_follows_the_life_across_a_clear_and_counts_only_for_claude() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("tmux");
         crate::write_test_executable(&program, "#!/bin/sh\nexit 1\n");
-        super::super::fallen::note_state("saiu-cedo", "c1", "fim", Some("prompt_input_exit"));
-        confirm_fallen(dir.path().to_owned(), program.clone().into(), "k1".into(), entry("saiu-cedo", None), vanish_seen()).await;
-        assert_eq!(super::super::fallen::get(dir.path(), "saiu-cedo"), None, "o Claude que saiu antes do transcript");
-        super::super::fallen::note_state("virou-codex", "c1", "fim", Some("prompt_input_exit"));
+        super::super::fallen::note_state("saiu-depois-do-clear", "k1", "fim", Some("prompt_input_exit"));
+        confirm_fallen(dir.path().to_owned(), program.clone().into(), "k1".into(), entry("saiu-depois-do-clear", Some("c-antes-do-clear")), vanish_seen()).await;
+        assert_eq!(super::super::fallen::get(dir.path(), "saiu-depois-do-clear"), None, "o /exit depois do /clear");
+        super::super::fallen::note_state("virou-codex", "k2", "fim", Some("prompt_input_exit"));
         let codex = Entry { provider: AgentProvider::Codex, ..entry("virou-codex", None) };
         confirm_fallen(dir.path().to_owned(), program.into(), "k2".into(), codex, vanish_seen()).await;
         assert!(super::super::fallen::get(dir.path(), "virou-codex").is_some(), "o Codex com o nome cai e fica na lista");
@@ -1900,9 +1899,11 @@ mod tests {
     #[test]
     fn a_session_closed_on_purpose_leaves_the_snapshot_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let snap = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(), sessions: [("k1".into(), entry("a", Some("c1"))), ("k2".into(), entry("b", Some("c2")))].into() };
+        // Nomes só deste teste: `CLOSED` é do processo, e o `forget` de outro teste com o mesmo nome a tiraria daqui.
+        let snap = Snapshot { mux_started: Some(1), mux_pid: None, stranded: Vec::new(),
+            sessions: [("k1".into(), entry("fechada-agora", Some("c1"))), ("k2".into(), entry("segue-aberta", Some("c2")))].into() };
         write(dir.path(), &snap).unwrap();
-        forget(dir.path(), "a");
+        forget(dir.path(), "fechada-agora");
         assert_eq!(read(dir.path()).sessions.keys().collect::<Vec<_>>(), ["k2"], "o arquivo, já");
         let mut memory = snap.clone();
         let mut closed = CLOSED.lock().unwrap();

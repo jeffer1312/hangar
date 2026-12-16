@@ -436,7 +436,7 @@ async fn state_event(State(st): State<Arc<RouteState>>, Json(body): Json<Envelop
     let estado = body.estado.clone();
     let left = body.motivo.clone();
     if let Err(error) = st.store.record_state(&identity.binding, body.estado, body.motivo, Instant::now()) { return fail(error); }
-    crate::session_open::fallen::note_state(&identity.name, &identity.binding.conversation, &estado, left.as_deref());
+    crate::session_open::fallen::note_state(&identity.name, &identity.binding.key, &estado, left.as_deref());
     // O antes que sobrou de um turno interrompido não vale para o turno que começa.
     if turn_start && let Err(error) = st.sources.visual(&identity, VisualMoment::Start).await {
         tracing::warn!(session = %identity.name, code = error.0, "começo de turno: o antes pendente não foi descartado");

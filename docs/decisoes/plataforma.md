@@ -278,9 +278,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `fallen-sessions.json` (linha `dead`) com a causa do journal quando há e `terminal_died` quando não há,
   inclusive sem unidade do pane. Só não entra a que o Hangar fechou (`restore::forget`) e a que a pessoa
   encerrou no próprio agente: o `session.end` do Claude com `prompt_input_exit`, que o plugin manda ao
-  servidor. Agente sem esse aviso (Codex, Pi, omp, Kimi, Antigravity) fica na lista e se dispensa. O órfão
+  servidor, preso à chave da vida (atravessa o `/clear`). Agente sem esse aviso (Codex, Pi, omp, Kimi, Antigravity) fica na lista e se dispensa. O órfão
   do psmux não é trocado pela morte comum do pane, e o nome que um órfão segura fica só com a busca dos
-  órfãos. Quem mata o terminal de propósito sem reabrir chama `forget` (exclusão da conta, convidado sem dono). Evidência em
+  órfãos. Quem mata o terminal de propósito sem reabrir chama `forget` (exclusão da conta, convidado sem dono,
+  o sono e a troca para sem terminal, antes de fechar o pane). Só a queda com a linha do journal vai à
+  telemetria como erro de saúde; a sem linha só conta. Evidência em
   [plataforma.md](#sessão-sumida-sem-fechamento-vira-caída-15122026).
 
 ### Grupos, filhas e orquestração
@@ -994,7 +996,9 @@ essa linha como a pessoa saindo. Agora a sumida sem `forget` sempre entra, e o s
 serve: nenhum transcript desta máquina tem o `/exit` gravado. O código de saída do pane também não: o
 comando é `exec claude …` sem `remain-on-exit`, e ele some com a sessão. A marca vale 5 min e sai com
 qualquer estado seguinte do plugin; servidor reiniciado entre a saída e a leitura perde a marca, e a sessão
-fica na lista para dispensar. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
+fica na lista para dispensar. A marca é da chave da sessão, não da conversa: o `/clear` e o `/resume` trocam a
+conversa, e a fotografia só a relê a cada 30 s. Como a sumida sem linha no journal inclui o `/quit` do Codex e a
+saída dos agentes sem aviso, ela não vai como erro de saúde. No Windows a sumida também passa a entrar, e o registro do órfão do psmux
 (com o pid que o Reabrir encerra) não é trocado pela morte comum.
 
 ## Worker Python da narração no Colab (14/12/2026)

@@ -123,19 +123,19 @@ pub const USER_EXIT: &str = "prompt_input_exit";
 /// sessão apaga antes de o laço do restore ver a sumida.
 static LEFT: std::sync::Mutex<BTreeMap<String, (std::time::Instant, String)>> = std::sync::Mutex::new(BTreeMap::new());
 
-/// Cada estado que o plugin manda: `fim` com `USER_EXIT` marca a saída da conversa; qualquer outro a desfaz.
-pub fn note_state(name: &str, conversation: &str, state: &str, reason: Option<&str>) {
+/// Cada estado que o plugin manda: `fim` com `USER_EXIT` marca a saída daquela vida (a chave da sessão); qualquer
+/// outro a desfaz.
+pub fn note_state(name: &str, key: &str, state: &str, reason: Option<&str>) {
     let mut left = LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     left.retain(|_, (at, _)| at.elapsed() < LEFT_FOR);
-    if state == "fim" && reason == Some(USER_EXIT) { left.insert(name.to_owned(), (std::time::Instant::now(), conversation.to_owned())); } else { left.remove(name); }
+    if state == "fim" && reason == Some(USER_EXIT) { left.insert(name.to_owned(), (std::time::Instant::now(), key.to_owned())); } else { left.remove(name); }
 }
 
-/// A sessão sumida foi encerrada pela pessoa: a marca é do Claude, de perto da saída e da mesma conversa (ou de
-/// conversa ainda não lida pela fotografia). A vida nova de outro agente não a herda, e a de outro Claude a
-/// apaga no primeiro estado que o plugin dela manda.
-pub fn left_by_user(name: &str, provider: AgentProvider, conversation: Option<&str>) -> bool {
+/// A sessão sumida foi encerrada pela pessoa: a marca é do Claude, de perto da saída e da mesma vida. A chave
+/// atravessa o `/clear` e o `/resume`, que trocam a conversa; a sessão nova com o nome nasce com outra.
+pub fn left_by_user(name: &str, provider: AgentProvider, key: &str) -> bool {
     provider == AgentProvider::Claude && LEFT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(name)
-        .is_some_and(|(at, left)| at.elapsed() < LEFT_FOR && conversation.is_none_or(|c| c == left))
+        .is_some_and(|(at, left)| at.elapsed() < LEFT_FOR && left == key)
 }
 
 const LEFT_FOR: Duration = Duration::from_secs(300);
@@ -175,10 +175,18 @@ pub fn insert_unless_forgotten(home: &Path, name: &str, since: std::time::Instan
         use hangar_telemetry::events::{Code, Dims, Event};
         telemetry.count(Event::SessionFallen, Dims::new().with("cause", Code::fixed(cause)), 1);
         // O contador não sai do aparelho; o registro leva a hora e o retrato da máquina (memória, swap, carga).
-        crate::telemetry_hooks::report_health("terminal_fallen", if cause == OOM { "out_of_memory" } else { "died" },
-            hangar_usage_diary::Severity::Error, None, vec![("provider", fallen.provider.name().to_owned()), ("surface", "terminal".to_owned())], None);
+        if let Some(health) = health_cause(&fallen.cause) {
+            crate::telemetry_hooks::report_health("terminal_fallen", health, hangar_usage_diary::Severity::Error, None,
+                vec![("provider", fallen.provider.name().to_owned()), ("surface", "terminal".to_owned())], None);
+        }
     }
     inserted
+}
+
+/// O relatório de erro só sai com a queda que o journal provou: sem a linha, a sumida pode ser a saída normal de
+/// um agente que não avisa (o `/quit` do Codex).
+fn health_cause(cause: &str) -> Option<&'static str> {
+    match cause { "oom-kill" => Some("out_of_memory"), OTHER => None, _ => Some("died") }
 }
 
 pub(crate) fn remember_provider_switch(home: &Path, name: &str, fallen: Fallen) -> bool {
@@ -533,6 +541,14 @@ mod tests {
         assert!(!insert_unless_forgotten(home.path(), "depois", started, oom("k2")));
         assert_eq!(get(home.path(), "depois"), None);
         assert_eq!(get(home.path(), "antes"), Some(oom("k1")));
+    }
+
+    /// Só a queda que o journal provou vai como erro de saúde: a sumida sem a linha pode ser o `/quit` do Codex.
+    #[test]
+    fn only_a_fall_the_journal_proved_is_reported_as_an_error() {
+        assert_eq!(health_cause("oom-kill"), Some("out_of_memory"));
+        assert_eq!(health_cause("signal"), Some("died"));
+        assert_eq!(health_cause(OTHER), None);
     }
 
     /// A morte do pane não troca o registro do servidor do psmux órfão: sem o pid dele o Reabrir não o encerra.
