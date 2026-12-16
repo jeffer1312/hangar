@@ -268,7 +268,7 @@ impl Store {
     }
     fn protect_memory(&self, name: &str, life: Option<&str>) -> Result<()> {
         if let (Some(dir), Some(life)) = (self.memory_home.get(), life) {
-            hangar_memory::privacy::share(dir, hangar_memory::privacy::Identity::life(name, life))
+            hangar_memory::privacy::exclude_guest_session(dir, hangar_memory::privacy::Identity::life(name, life))
                 .map_err(|error| Failure::io(io::Error::other(error)))?;
         }
         Ok(())
@@ -383,8 +383,7 @@ impl Store {
             let other_life = matches!((entry["life"].as_str(), life), (Some(a), Some(b)) if a != b);
             !other_life && guests.iter().any(|g| entry["guest"] == g.id.as_str())
         });
-        let visible = owned || guests.iter().any(|g| g.sees_owner);
-        Ok(visible)
+        Ok(owned || guests.iter().any(|g| g.sees_owner))
     }
     pub(crate) fn bind_memory(&self, home:PathBuf) {
         let _ = self.memory_home.set(home);
@@ -393,13 +392,12 @@ impl Store {
         self.memory_home.get().is_some_and(|home| hangar_memory::privacy::private_conversation(home, sid))
     }
     pub fn visible(&self, viewer: Option<&Guest>, name: &str, life: Option<&str>) -> bool {
-        let granted = match (viewer, self.owner(name, life, true)) {
+        match (viewer, self.owner(name, life, true)) {
             (None, None) => true,
             (None, Some(owner)) => owner.owner_sees,
             (Some(viewer), None) => viewer.sees_owner,
             (Some(viewer), Some(owner)) => viewer.id == owner.id,
-        };
-        granted
+        }
     }
 }
 fn missing() -> Failure {

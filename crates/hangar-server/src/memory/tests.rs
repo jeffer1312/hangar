@@ -429,7 +429,7 @@ async fn memory_first_prompt_discards_cancelled_edited_and_unauthorized_results(
                 continue;
             }
             "share" => {
-                hangar_memory::privacy::share(
+                hangar_memory::privacy::exclude_guest_session(
                     &st.hangar_dir,
                     hangar_memory::privacy::Identity::life(NAME, &format!("k:{KEY}")),
                 )
