@@ -1034,9 +1034,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
-- **O worker de narração da ferramenta de vídeo é o único Python fora das ferramentas de git e CI.**
-  `site/tools/video/colab/omnivoice_job.py` roda só numa VM do Google Colab, mandado pela
-  `site/tools/video/scripts/omnivoice.mjs`; nada do servidor, do pacote ou dos instaladores o chama.
+- **A síntese de voz dos vídeos no Colab é o único uso de Python fora das ferramentas de git e CI.**
+  `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
+  de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
 
 ## Login recusado não troca de agente (15/12/2026)
