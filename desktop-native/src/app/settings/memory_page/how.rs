@@ -214,8 +214,9 @@ impl Hangar {
             .gap(px(8.)).pl(px(6.)).pr(px(12.)).py(px(6.)).rounded_full().whitespace_nowrap()
             .text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
             .focus_visible(|s| s.border_2().border_color(theme::accent_focus()))
+            // Borda e não anel de sombra: o fundo é translúcido e a sombra apareceria através dele.
             .child(div().absolute().left(inset).right(inset).top(inset).bottom(inset).rounded_full().bg(s2())
-                .shadow(vec![BoxShadow { color: theme::border_strong(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false }])
+                .border_1().border_color(theme::border_strong())
                 .group_hover(group, |s| s.bg(s3())))
             .child(div().size(px(22.)).rounded_full().flex().items_center().justify_center().bg(theme::accent())
                 .child(div().ml(px(1.)).child(svg_icon(ICON_PLAY, 11., theme::on_accent()))))
